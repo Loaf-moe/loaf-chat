@@ -65,3 +65,9 @@ pattern_type_mismatch = "allow"
 unneeded_field_pattern = "allow"
 # `?` is how Rust propagates None and Err; the alternative is a match per call.
 question_mark_used = "allow"
+
+# Dependencies build optimized in dev and test: the store's PBKDF2 key
+# (200,000 rounds), Olm key generation and SQLite take seconds per sign-in
+# unoptimized, milliseconds optimized. Loaf's own crates stay debuggable.
+[profile.dev.package."*"]
+opt-level = 3
