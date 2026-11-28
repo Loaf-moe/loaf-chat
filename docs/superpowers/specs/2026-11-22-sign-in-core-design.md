@@ -52,6 +52,20 @@ its own.
 | Screens, copy, device names, platform `SecretStore`/`AuthBrowser` | Desktop and iOS steps |
 | `Arc` wrapping of the handles for Swift | `loaf-ffi`, in the iOS step |
 
+## Approaches
+
+| | Shape | Trade-off |
+|---|---|---|
+| A | Sign-in and session keeping over a Matrix port; the adapter wraps matrix-sdk, a fake drives the logic tests | A trait and a fake buy deterministic timing tests on paused tokio time |
+| **B (chosen)** | The session calls matrix-sdk directly; every test goes through matrix-sdk's mock server | Fewer types; the mock server is a real socket on real time |
+| C | A, with discovery over hand-rolled HTTP | Only needed to tell discovery failures apart, which isn't wanted: one "couldn't reach" is enough |
+
+A was chosen first, for paused-time tests of debounce, countdown, cancel and
+late answers. Those moved to the UI ("Shape"), so the core has no timing left
+for paused time to test, and A's port and fake would only restate
+matrix-sdk. B is chosen. The architecture spec's "Platform ports" now keeps
+ports for what differs per platform only.
+
 ## Public surface
 
 ```rust
@@ -60,11 +74,14 @@ let core = Core::start(CoreConfig {
     device_name,             // shown to other sessions; the shell builds it
     platform: Platform { secrets, auth_browser },
 }).await?;                   // Result<Arc<Core>, StartError>; restore is done
+core.set_app_state(state).await      // Foreground | Background; Background closes the store
 
 let session = core.session();
 session.state()              // eyeball Subscriber<SessionState>; first next() is the current state
 session.discover(input).await        // Result<Server, DiscoverError>
 session.sign_out().await             // never fails visibly
+session.device_key().await           // Option<String>: this device's ed25519 key; None signed out
+session.display_name().await         // Result<Option<String>, ProfileError>
 
 server.name()                // the host as typed, never the delegated base URL
 server.password_sign_in()    // Option<PasswordSignIn>, a clone
@@ -138,6 +155,15 @@ enum FinishError {
     Secrets(SecretStoreError),
 }
 
+enum ProfileError {
+    NotSignedIn,
+    CouldntReach(Unreachable),
+    Refused { code: String, message: String },
+    Sdk { message: String },
+}
+
+enum StartError { Runtime(io::Error), DataDir(io::Error) }
+
 /// What the server said about the account itself, the same for every way
 /// of signing in, mapped in one place.
 enum AccountError {
@@ -148,8 +174,22 @@ enum AccountError {
 ```
 
 `Core::start` is async and resolves once restore has finished, so a shell
-opens on the right screen with no flash of sign-in. `Core` has only
-`session()` for now.
+opens on the right screen with no flash of sign-in. Besides `session()`,
+`Core` has `set_app_state`: `Background` closes the Matrix store
+(`Client::pause`) and `Foreground` reopens it. iOS must report `Background`
+before it suspends the app, and a shell reports it on quit.
+
+**Runtime.** `Core::start` builds a multi-threaded tokio runtime the core
+owns (architecture spec, "Runtime"). Every public `async fn` spawns its work
+there and awaits the task, so its future runs on any executor, GPUI's and
+Swift's included, and none needs tokio. Background tasks (the token watcher,
+sign-out) spawn on it too. Dropping the last `Arc<Session>` stops it without
+waiting (`shutdown_background`), so the core can be dropped on any thread.
+
+`device_key` and `display_name` are what a settings screen shows for the
+account: the session key other clients list for this device, and the
+account's name. `display_name` is an authenticated request, so it is also
+how the token refresh below is reached until sync exists.
 
 **Handles are moves.** `sign_in` takes `self`: success consumes the handle,
 failure returns it in `Failed`; the provider's name is on the handle
@@ -249,6 +289,11 @@ accepts:
    restored.
 2. Publish `SignedIn`.
 
+A `/login` the server answers but the client won't take (matrix-sdk fails
+to set the session up locally) logs out the token from that answer (best
+effort, 15 s) before `CouldntFinish(Sdk { .. })`, so no token stays valid on
+the server with nothing here to log it out.
+
 Any other failure wipes the store before returning.
 
 **Every wipe closes the client's stores first** (`Client::pause`, which waits
@@ -319,10 +364,15 @@ enum AuthBrowserError { Cancelled, CouldntOpen }
 - `session/server.rs`: input parsing and the method rules (pure).
 - `session/sign_in.rs`: `Server`, `PasswordSignIn`, `BrowserSignIn`.
 - `session/error.rs`: every public error type.
+- `core.rs`: `Core`, `AppState`, and the runtime the core owns.
 - `session/sdk.rs`: the only file that touches matrix-sdk types: building
-  clients, discovery, the browser sign-ins, error mapping, session conversion.
+  clients, discovery, the sign-ins, error mapping, session conversion, and
+  `MatrixClient`, which the rest of the core holds in place of `Client`: its
+  stores, logout, device key, display name and token changes (`TokenChange`:
+  `Refreshed` or `Lost`).
 - `session/lifecycle.rs`: `Session` itself, the account on this device:
-  `discover`, committing a sign-in, restore, refresh persistence, sign-out.
+  `discover`, committing a sign-in, restore, refresh persistence, sign-out,
+  the device key and display name.
   `Core` holds it as `Arc<Session>`; the sign-in handles hold the same `Arc`.
 - `session/stored.rs`: the `session` secret.
 - `ports/`: `SecretStore`, `AuthBrowser`.
@@ -332,7 +382,8 @@ lint policy applies. Tokens, passwords and the store passphrase are never
 logged.
 
 **Dependencies:** `matrix-sdk` 0.19.1 (`e2e-encryption`, `sqlite`,
-`bundled-sqlite`, `rustls-aws-lc-rs`, defaults off), `tokio`, `eyeball`,
+`bundled-sqlite`, `rustls-aws-lc-rs`, defaults off), `tokio` (with
+`rt-multi-thread`), `eyeball`,
 `thiserror`, `tracing`, `url`, `serde`/`serde_json`, `rand`, `async-trait`;
 dev: `matrix-sdk`'s `testing` feature, `wiremock`, `tempfile`,
 `tracing-subscriber`.
@@ -340,8 +391,15 @@ dev: `matrix-sdk`'s `testing` feature, `wiremock`, `tempfile`,
 ## Tests
 
 Against `MatrixMockServer` with real clients on temp dirs, plus in-memory
-doubles for `SecretStore` and `AuthBrowser` (`#[cfg(test)]`). Each rule gets
-at least one test:
+doubles for `SecretStore` and `AuthBrowser` (`#[cfg(test)]`). Tests use only
+the public surface, and the doubles expose only their port: what a test
+reads from the secret store it reads through `get`, and what it checks of
+a page the browser opens it checks in that page's scripted step. Each test
+checks one behaviour, and each rule gets at least one test.
+
+Dependencies build optimized in the dev profile: unoptimized, the store's
+PBKDF2 key (200,000 rounds), Olm key generation and SQLite take seconds per
+sign-in, and the suite takes about twenty seconds instead of three.
 
 **Server input:** names, URLs and user ids give the host; ports are kept as
 typed; case and whitespace normalised; every prefix of a typed name, URL or
@@ -378,11 +436,12 @@ port.
 success with another handle is `NotSignedOut`.
 
 **Keeping the session:** nothing stored starts signed out; a stored session
-restores signed in with the server unreachable and keeps the device keys
-made at sign-in; a failed `SecretStore` write is
+restores signed in with the server unreachable and keeps the device key
+made at sign-in; signed out there is no device key and `display_name` is
+`NotSignedIn`; a failed `SecretStore` write is
 `CouldntFinish(Secrets(..))`, logs out and wipes; a `SecretStore` error at start signs out without wiping; a corrupt
 session or a store that won't restore wipes; refreshed tokens reach
-`SecretStore`; an unrefreshable token signs out and wipes; signing out wipes
+`SecretStore` (reached through `display_name`); an unrefreshable token signs out and wipes; signing out wipes
 even when server logout fails; a second sign-out in flight does nothing;
 signing in again after signing out works.
 

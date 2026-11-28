@@ -2,7 +2,7 @@
 
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::mem::take;
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -17,7 +17,7 @@ use crate::ports::secret_store::{SecretStore, SecretStoreError};
 pub struct FakeSecretStore {
     values: Mutex<HashMap<String, String>>,
     fail_next_set_of: Mutex<Option<String>>,
-    fail_gets: AtomicBool,
+    fail_next_get: Mutex<bool>,
 }
 
 impl FakeSecretStore {
@@ -30,14 +30,9 @@ impl FakeSecretStore {
         *lock(&self.fail_next_set_of) = Some(key.to_owned());
     }
 
-    /// Every `get` fails from now on.
-    pub fn fail_gets(&self) {
-        self.fail_gets.store(true, Ordering::SeqCst);
-    }
-
-    /// What is stored under `key`, read without going through the port.
-    pub fn value(&self, key: &str) -> Option<String> {
-        self.values().get(key).cloned()
+    /// The next `get` fails; later ones succeed.
+    pub fn fail_next_get(&self) {
+        *lock(&self.fail_next_get) = true;
     }
 
     // A poisoned lock only means another test thread panicked; the map is still sound.
@@ -49,10 +44,10 @@ impl FakeSecretStore {
 #[async_trait]
 impl SecretStore for FakeSecretStore {
     async fn get(&self, key: &str) -> Result<Option<String>, SecretStoreError> {
-        if self.fail_gets.load(Ordering::SeqCst) {
+        if take(&mut *lock(&self.fail_next_get)) {
             return Err(SecretStoreError::Unavailable);
         }
-        Ok(self.value(key))
+        Ok(self.values().get(key).cloned())
     }
 
     async fn set(&self, key: &str, value: &str) -> Result<(), SecretStoreError> {
@@ -86,11 +81,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 type Step = Box<dyn FnOnce(&Url) -> Result<Url, AuthBrowserError> + Send>;
 
 /// An `AuthBrowser` that answers each `authenticate` with the next step a
-/// test scripted, and records every page it was asked to open.
+/// test scripted.
 pub struct ScriptedAuthBrowser {
     redirect: Url,
     steps: Mutex<VecDeque<Step>>,
-    opened: Mutex<Vec<Url>>,
 }
 
 impl ScriptedAuthBrowser {
@@ -98,18 +92,12 @@ impl ScriptedAuthBrowser {
         Arc::new(Self {
             redirect: Url::parse(redirect).unwrap(),
             steps: Mutex::new(VecDeque::new()),
-            opened: Mutex::new(Vec::new()),
         })
     }
 
     /// The next `authenticate` resolves with what `step` makes of the page.
     pub fn then(&self, step: impl FnOnce(&Url) -> Result<Url, AuthBrowserError> + Send + 'static) {
         lock(&self.steps).push_back(Box::new(step));
-    }
-
-    /// Every page opened so far, oldest first.
-    pub fn opened(&self) -> Vec<Url> {
-        lock(&self.opened).clone()
     }
 }
 
@@ -120,7 +108,6 @@ impl AuthBrowser for ScriptedAuthBrowser {
     }
 
     async fn authenticate(&self, url: Url) -> Result<Url, AuthBrowserError> {
-        lock(&self.opened).push(url.clone());
         let step = lock(&self.steps).pop_front();
         // An unscripted page is a browser the person closed.
         step.map_or(Err(AuthBrowserError::Cancelled), |run| run(&url))

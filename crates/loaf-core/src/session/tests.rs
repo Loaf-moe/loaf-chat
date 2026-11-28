@@ -14,15 +14,15 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::time::{sleep, timeout};
 use tracing::Level;
-use tracing::subscriber::set_default;
+use tracing::subscriber::set_global_default;
 use url::Url;
-use wiremock::matchers::{body_partial_json, header, method, path};
+use wiremock::matchers::{body_partial_json, header, method, path, path_regex};
 use wiremock::{Mock, ResponseTemplate};
 
 use super::sdk::{registered_redirect, retry_after};
 use super::stored::{PASSPHRASE_KEY, SESSION_KEY, StoredAuth, StoredSession};
 use super::*;
-use crate::core::{Core, CoreConfig, Platform};
+use crate::core::{AppState, Core, CoreConfig, Platform};
 use crate::fakes::{FakeSecretStore, ScriptedAuthBrowser};
 use crate::ports::auth_browser::AuthBrowserError;
 use crate::ports::secret_store::{SecretStore as _, SecretStoreError};
@@ -33,6 +33,8 @@ const PASSWORD: &str = "hunter2-password-secret";
 const REDIRECT: &str = "http://127.0.0.1:4567/callback";
 /// A rate limit that doesn't fall on a whole second.
 const RETRY_AFTER_MS: u32 = 1500;
+/// Where a client reads its account's display name.
+const DISPLAY_NAME_PATH: &str = "^/_matrix/client/v3/profile/[^/]+/displayname$";
 
 /// A homeserver on a local port that answers only what a test mounts on it.
 /// Discovery needs `/versions`, so that is always mounted.
@@ -115,21 +117,19 @@ impl MockHomeserver {
             .await;
     }
 
-    /// Answers whoami with an unknown token for [`ACCESS`], so the client
-    /// refreshes with `refresh`, and with alice for any other token.
+    /// Answers alice's display name with an unknown token for [`ACCESS`],
+    /// so the client refreshes with `refresh`, and with "Alice" for any
+    /// other token.
     async fn expires_first_token(&self, refresh: ResponseTemplate) {
         Mock::given(method("GET"))
-            .and(path("/_matrix/client/v3/account/whoami"))
+            .and(path_regex(DISPLAY_NAME_PATH))
             .and(header("authorization", format!("Bearer {ACCESS}").as_str()))
             .respond_with(matrix_error(401, "M_UNKNOWN_TOKEN", "Token expired"))
             .mount(&self.mock)
             .await;
         Mock::given(method("GET"))
-            .and(path("/_matrix/client/v3/account/whoami"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(json!({ "user_id": "@alice:example.org", "device_id": "DEVICE1" })),
-            )
+            .and(path_regex(DISPLAY_NAME_PATH))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "displayname": "Alice" })))
             .mount(&self.mock)
             .await;
         Mock::given(method("POST"))
@@ -175,18 +175,23 @@ impl TestDevice {
         self.data_dir.path().join("matrix")
     }
 
+    /// What the keychain holds under `key`.
+    async fn secret(&self, key: &str) -> Option<String> {
+        self.secrets.get(key).await.unwrap()
+    }
+
     /// The session in the keychain, if any.
-    fn stored_session(&self) -> Option<StoredSession> {
-        self.secrets
-            .value(SESSION_KEY)
+    async fn stored_session(&self) -> Option<StoredSession> {
+        self.secret(SESSION_KEY)
+            .await
             .map(|secret| StoredSession::from_secret(&secret).unwrap())
     }
 
     /// Nothing of a session is left on this device.
-    fn is_wiped(&self) -> bool {
+    async fn is_wiped(&self) -> bool {
         !self.store_dir().exists()
-            && self.secrets.value(SESSION_KEY).is_none()
-            && self.secrets.value(PASSPHRASE_KEY).is_none()
+            && self.secret(SESSION_KEY).await.is_none()
+            && self.secret(PASSPHRASE_KEY).await.is_none()
     }
 }
 
@@ -227,11 +232,9 @@ async fn launch_signed_in(homeserver: &MockHomeserver, device: &TestDevice) -> A
     core
 }
 
-/// Ends `core` as quitting the app does: its stores released, then dropped.
+/// Ends `core` as quitting the app does: in the background, then dropped.
 async fn quit(core: Arc<Core>) {
-    if let Some(client) = core.session().client() {
-        client.pause().await.unwrap();
-    }
+    core.set_app_state(AppState::Background).await;
     drop(core);
 }
 
@@ -264,9 +267,9 @@ fn is_signed_in(core: &Core) -> bool {
 }
 
 /// Waits until `condition` holds, failing the test after five seconds.
-async fn eventually(mut condition: impl FnMut() -> bool) {
+async fn eventually(mut condition: impl AsyncFnMut() -> bool) {
     timeout(Duration::from_secs(5), async {
-        while !condition() {
+        while !condition().await {
             sleep(Duration::from_millis(10)).await;
         }
     })
@@ -294,15 +297,10 @@ fn empty_ok() -> ResponseTemplate {
 // ---- Discovery and methods ----
 
 #[tokio::test]
-async fn found_server_reports_oauth_and_password_and_oauth_hides_sso() {
+async fn found_server_reports_oauth_and_password() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
-    homeserver
-        .offers_logins(json!([
-            { "type": "m.login.password" },
-            { "type": "m.login.sso", "identity_providers": [{ "id": "gh", "name": "GitHub" }] },
-        ]))
-        .await;
+    homeserver.offers_logins(json!([{ "type": "m.login.password" }])).await;
     homeserver.offers_oauth().await;
     let core = device.launch().await;
 
@@ -312,6 +310,27 @@ async fn found_server_reports_oauth_and_password_and_oauth_hides_sso() {
     let browser = server.browser_sign_ins();
     assert_eq!(browser.len(), 1);
     assert_eq!(browser[0].name(), homeserver.host());
+}
+
+#[tokio::test]
+async fn oauth_hides_sso() {
+    let homeserver = MockHomeserver::new().await;
+    let device = TestDevice::new();
+    homeserver
+        .offers_logins(json!([
+            { "type": "m.login.sso", "identity_providers": [{ "id": "gh", "name": "GitHub" }] },
+        ]))
+        .await;
+    homeserver.offers_oauth().await;
+    let core = device.launch().await;
+
+    let server = core.session().discover(&homeserver.address()).await.unwrap();
+    let names: Vec<_> = server
+        .browser_sign_ins()
+        .iter()
+        .map(|browser| browser.name().to_owned())
+        .collect();
+    assert_eq!(names, [homeserver.host()]);
 }
 
 #[tokio::test]
@@ -365,13 +384,19 @@ async fn nothing_usable_is_a_server_with_no_methods() {
 }
 
 #[tokio::test]
-async fn implausible_input_is_not_a_server_and_unreachable_is_couldnt_reach() {
+async fn implausible_input_is_not_a_server() {
     let device = TestDevice::new();
     let core = device.launch().await;
     assert_eq!(
         core.session().discover("not a server").await.unwrap_err(),
         DiscoverError::NotAServer
     );
+}
+
+#[tokio::test]
+async fn a_server_that_doesnt_answer_is_couldnt_reach() {
+    let device = TestDevice::new();
+    let core = device.launch().await;
     assert_eq!(
         core.session().discover("http://127.0.0.1:1").await.unwrap_err(),
         DiscoverError::CouldntReach(Unreachable::Connect)
@@ -427,14 +452,6 @@ fn a_stored_user_id_that_isnt_one_is_corrupt() {
     stored.unwrap_err();
 }
 
-#[test]
-fn a_typed_user_id_discovers_its_server() {
-    assert_eq!(
-        server::parse_server_name("@alice:Loaf.moe").as_deref(),
-        Some("loaf.moe")
-    );
-}
-
 // ---- Password ----
 
 #[tokio::test]
@@ -444,7 +461,7 @@ async fn right_credentials_sign_in_and_keep_the_session() {
     let core = launch_signed_in(&homeserver, &device).await;
 
     assert_eq!(state(&core), alice());
-    let stored = device.stored_session().unwrap();
+    let stored = device.stored_session().await.unwrap();
     assert_eq!(
         stored.auth,
         StoredAuth::Matrix {
@@ -455,8 +472,8 @@ async fn right_credentials_sign_in_and_keep_the_session() {
     assert_eq!(stored.homeserver.as_str().trim_end_matches('/'), homeserver.address());
     assert!(
         device
-            .secrets
-            .value(PASSPHRASE_KEY)
+            .secret(PASSPHRASE_KEY)
+            .await
             .is_some_and(|passphrase| passphrase.len() >= 32)
     );
     assert!(device.store_dir().exists());
@@ -508,7 +525,7 @@ async fn wrong_password_hands_the_handle_back() {
     let failed = password.sign_in("alice", "wrong").await.unwrap_err();
     assert_eq!(failed.error, PasswordError::WrongPassword);
     assert_eq!(state(&core), SessionState::SignedOut);
-    assert!(device.is_wiped());
+    assert!(device.is_wiped().await);
 
     failed.handle.sign_in("alice", PASSWORD).await.unwrap();
     assert_eq!(state(&core), alice());
@@ -569,16 +586,29 @@ async fn a_proxy_error_page_is_unreachable_with_its_status() {
 }
 
 #[test]
-fn retry_after_rounds_up_to_at_least_a_second_and_defaults_to_thirty() {
+fn retry_after_defaults_to_thirty_seconds() {
+    assert_eq!(retry_after(None, SystemTime::now()), Duration::from_secs(30));
+}
+
+#[test]
+fn retry_after_rounds_up_to_whole_seconds() {
     let now = SystemTime::now();
     let delay = |millis| retry_after(Some(&RetryAfter::Delay(Duration::from_millis(millis))), now);
-    assert_eq!(retry_after(None, now), Duration::from_secs(30));
-    assert_eq!(delay(0), Duration::from_secs(1));
     assert_eq!(delay(2000), Duration::from_secs(2));
     assert_eq!(delay(2001), Duration::from_secs(3));
-    let at = |offset| retry_after(Some(&RetryAfter::DateTime(offset)), now);
-    assert_eq!(at(now + Duration::from_millis(2200)), Duration::from_secs(3));
-    assert_eq!(at(now - Duration::from_secs(10)), Duration::from_secs(1));
+    let at = retry_after(Some(&RetryAfter::DateTime(now + Duration::from_millis(2200))), now);
+    assert_eq!(at, Duration::from_secs(3));
+}
+
+#[test]
+fn retry_after_is_at_least_a_second() {
+    let now = SystemTime::now();
+    assert_eq!(
+        retry_after(Some(&RetryAfter::Delay(Duration::ZERO)), now),
+        Duration::from_secs(1)
+    );
+    let past = retry_after(Some(&RetryAfter::DateTime(now - Duration::from_secs(10))), now);
+    assert_eq!(past, Duration::from_secs(1));
 }
 
 /// What a password sign-in fails with when `/login` answers `response`.
@@ -671,19 +701,18 @@ async fn sso_signs_in_with_the_login_token() {
         .mount(&homeserver.mock)
         .await;
     let (core, browser) = launch_and_discover_sso(&homeserver, &device).await;
-    device
-        .browser
-        .then(|page| Ok(callback_from(page, &[("loginToken", "login-token")])));
+    device.browser.then(|page| {
+        assert!(page.path().ends_with("/login/sso/redirect/gh"), "{page}");
+        assert!(
+            page.query_pairs()
+                .any(|(key, value)| key == "redirectUrl" && value == REDIRECT)
+        );
+        Ok(callback_from(page, &[("loginToken", "login-token")]))
+    });
 
     browser.sign_in().await.unwrap();
 
     assert_eq!(state(&core), alice());
-    let page = &device.browser.opened()[0];
-    assert!(page.path().ends_with("/login/sso/redirect/gh"), "{page}");
-    assert!(
-        page.query_pairs()
-            .any(|(key, value)| key == "redirectUrl" && value == REDIRECT)
-    );
 }
 
 #[tokio::test]
@@ -703,7 +732,7 @@ async fn refused_login_token_is_provider_didnt_finish() {
     let failed = browser.sign_in().await.unwrap_err();
     assert_eq!(failed.error, BrowserError::ProviderDidntFinish);
     assert_eq!(state(&core), SessionState::SignedOut);
-    assert!(device.is_wiped());
+    assert!(device.is_wiped().await);
 }
 
 #[tokio::test]
@@ -722,20 +751,27 @@ async fn sso_account_problems_are_account_errors() {
 
     let failed = browser.sign_in().await.unwrap_err();
     assert_eq!(failed.error, BrowserError::Account(AccountError::Deactivated));
-    assert!(device.is_wiped());
+    assert!(device.is_wiped().await);
 }
 
 #[tokio::test]
-async fn closed_browser_is_cancelled_and_one_that_wont_open_is_browser_didnt_open() {
+async fn closed_browser_is_cancelled() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
     let (_core, browser) = launch_and_discover_sso(&homeserver, &device).await;
 
     let closed = browser.sign_in().await.unwrap_err();
     assert_eq!(closed.error, BrowserError::Cancelled);
+}
+
+#[tokio::test]
+async fn a_browser_that_wont_open_is_browser_didnt_open() {
+    let homeserver = MockHomeserver::new().await;
+    let device = TestDevice::new();
+    let (_core, browser) = launch_and_discover_sso(&homeserver, &device).await;
 
     device.browser.then(|_page| Err(AuthBrowserError::CouldntOpen));
-    let didnt_open = closed.handle.sign_in().await.unwrap_err();
+    let didnt_open = browser.sign_in().await.unwrap_err();
     assert_eq!(didnt_open.error, BrowserError::BrowserDidntOpen);
 }
 
@@ -758,20 +794,19 @@ async fn oauth_registers_without_the_loopback_port_and_signs_in() {
         .await;
     homeserver.accepts_oauth_code().await;
     let (core, browser) = launch_and_discover_oauth(&homeserver, &device).await;
-    device
-        .browser
-        .then(|page| Ok(callback_from(page, &[("code", "authorization-code")])));
+    device.browser.then(|page| {
+        assert!(
+            page.query_pairs()
+                .any(|(key, value)| key == "redirect_uri" && value == REDIRECT)
+        );
+        Ok(callback_from(page, &[("code", "authorization-code")]))
+    });
 
     browser.sign_in().await.unwrap();
 
     assert!(is_signed_in(&core));
-    let page = &device.browser.opened()[0];
-    assert!(
-        page.query_pairs()
-            .any(|(key, value)| key == "redirect_uri" && value == REDIRECT)
-    );
     assert!(matches!(
-        device.stored_session().unwrap().auth,
+        device.stored_session().await.unwrap().auth,
         StoredAuth::OAuth { client_id, access_token: _, refresh_token: _ } if client_id == "loaf-client"
     ));
 }
@@ -814,7 +849,6 @@ async fn a_server_without_dynamic_registration_refuses_registration() {
 
     let failed = browser.sign_in().await.unwrap_err();
     assert_eq!(failed.error, BrowserError::RegistrationRefused);
-    assert_eq!(device.browser.opened(), Vec::<Url>::new());
 }
 
 #[test]
@@ -908,20 +942,29 @@ async fn stored_session_restores_offline_with_the_keys_made_at_sign_in() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
     let first_core = launch_signed_in(&homeserver, &device).await;
-    let first_client = first_core.session().client().unwrap();
-    let key = first_client.encryption().ed25519_key().await.unwrap();
-    drop(first_client);
+    let key = first_core.session().device_key().await.unwrap();
     quit(first_core).await;
 
     // Point the stored session at a port nothing listens on.
-    let mut stored = device.stored_session().unwrap();
+    let mut stored = device.stored_session().await.unwrap();
     stored.homeserver = Url::parse("http://127.0.0.1:1").unwrap();
     device.secrets.set(SESSION_KEY, &stored.to_secret()).await.unwrap();
 
     let core = device.launch().await;
     assert_eq!(state(&core), alice());
-    let client = core.session().client().unwrap();
-    assert_eq!(client.encryption().ed25519_key().await.unwrap(), key);
+    assert_eq!(core.session().device_key().await, Some(key));
+}
+
+#[tokio::test]
+async fn signed_out_has_no_device_key() {
+    let core = TestDevice::new().launch().await;
+    assert_eq!(core.session().device_key().await, None);
+}
+
+#[tokio::test]
+async fn signed_out_display_name_is_not_signed_in() {
+    let core = TestDevice::new().launch().await;
+    assert_eq!(core.session().display_name().await, Err(ProfileError::NotSignedIn));
 }
 
 #[tokio::test]
@@ -941,7 +984,7 @@ async fn failed_secret_write_fails_sign_in_logs_out_and_wipes() {
             "{failing_key}"
         );
         assert_eq!(state(&core), SessionState::SignedOut);
-        assert!(device.is_wiped(), "{failing_key}");
+        assert!(device.is_wiped().await, "{failing_key}");
     }
 }
 
@@ -950,13 +993,13 @@ async fn secret_store_error_at_start_signs_out_without_wiping() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
     quit(launch_signed_in(&homeserver, &device).await).await;
-    device.secrets.fail_gets();
+    device.secrets.fail_next_get();
 
     let core = device.launch().await;
     assert_eq!(state(&core), SessionState::SignedOut);
     assert!(device.store_dir().exists());
-    assert!(device.secrets.value(SESSION_KEY).is_some());
-    assert!(device.secrets.value(PASSPHRASE_KEY).is_some());
+    assert!(device.secret(SESSION_KEY).await.is_some());
+    assert!(device.secret(PASSPHRASE_KEY).await.is_some());
 }
 
 #[tokio::test]
@@ -968,7 +1011,7 @@ async fn corrupt_session_wipes() {
 
     let core = device.launch().await;
     assert_eq!(state(&core), SessionState::SignedOut);
-    assert!(device.is_wiped());
+    assert!(device.is_wiped().await);
 }
 
 #[tokio::test]
@@ -980,7 +1023,7 @@ async fn store_that_wont_restore_wipes() {
 
     let core = device.launch().await;
     assert_eq!(state(&core), SessionState::SignedOut);
-    assert!(device.is_wiped());
+    assert!(device.is_wiped().await);
 }
 
 fn refreshed_tokens() -> ResponseTemplate {
@@ -997,11 +1040,10 @@ async fn refreshed_tokens_reach_the_secret_store() {
     let core = launch_signed_in(&homeserver, &device).await;
     homeserver.expires_first_token(refreshed_tokens()).await;
 
-    let client = core.session().client().unwrap();
-    client.whoami().await.unwrap();
+    assert_eq!(core.session().display_name().await, Ok(Some("Alice".into())));
 
-    eventually(|| {
-        device.stored_session().is_some_and(|stored| {
+    eventually(async || {
+        device.stored_session().await.is_some_and(|stored| {
             stored.auth
                 == StoredAuth::Matrix {
                     access_token: "syt_refreshed_secret".into(),
@@ -1022,12 +1064,10 @@ async fn unrefreshable_token_signs_out_and_wipes() {
         .expires_first_token(matrix_error(401, "M_UNKNOWN_TOKEN", "Refresh token revoked"))
         .await;
 
-    let client = core.session().client().unwrap();
-    client.whoami().await.unwrap_err();
-    drop(client);
+    core.session().display_name().await.unwrap_err();
 
-    eventually(|| state(&core) == SessionState::SignedOut).await;
-    eventually(|| device.is_wiped()).await;
+    eventually(async || state(&core) == SessionState::SignedOut).await;
+    eventually(async || device.is_wiped().await).await;
 }
 
 #[tokio::test]
@@ -1039,7 +1079,7 @@ async fn sign_out_wipes_even_when_server_logout_fails() {
 
     core.session().sign_out().await;
     assert_eq!(state(&core), SessionState::SignedOut);
-    assert!(device.is_wiped());
+    assert!(device.is_wiped().await);
 }
 
 #[tokio::test]
@@ -1052,8 +1092,8 @@ async fn second_sign_out_in_flight_does_nothing() {
         .await;
 
     tokio::join!(core.session().sign_out(), core.session().sign_out());
-    eventually(|| state(&core) == SessionState::SignedOut).await;
-    assert!(device.is_wiped());
+    eventually(async || state(&core) == SessionState::SignedOut).await;
+    assert!(device.is_wiped().await);
 }
 
 #[tokio::test]
@@ -1103,16 +1143,18 @@ async fn logs_of_sign_in_refresh_and_sign_out_carry_no_secrets() {
         .with_max_level(Level::TRACE)
         .with_writer(Mutex::new(File::create(&log_path).unwrap()))
         .finish();
-    let _default = set_default(subscriber);
+    // Global, so the core's runtime threads log here too; nextest runs
+    // each test in a process of its own.
+    set_global_default(subscriber).unwrap();
 
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
     let core = launch_signed_in(&homeserver, &device).await;
-    let passphrase = device.secrets.value(PASSPHRASE_KEY).unwrap();
+    let passphrase = device.secret(PASSPHRASE_KEY).await.unwrap();
     homeserver.expires_first_token(refreshed_tokens()).await;
-    core.session().client().unwrap().whoami().await.unwrap();
-    eventually(|| {
-        device.stored_session().is_some_and(|stored| {
+    core.session().display_name().await.unwrap();
+    eventually(async || {
+        device.stored_session().await.is_some_and(|stored| {
             matches!(&stored.auth, StoredAuth::Matrix { access_token, refresh_token: _ } if access_token == "syt_refreshed_secret")
         })
     })

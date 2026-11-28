@@ -3,38 +3,34 @@
 
 use alloc::sync::{Arc, Weak};
 use core::sync::atomic::{AtomicBool, Ordering};
-use core::time::Duration;
 use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use eyeball::{SharedObservable, Subscriber};
-use matrix_sdk::{Client, SessionChange};
 use rand::distr::{Alphanumeric, SampleString as _};
 use tokio::fs::remove_dir_all;
 use tokio::sync::Mutex as AsyncMutex;
-use tokio::sync::broadcast::Receiver;
-use tokio::sync::broadcast::error::RecvError;
 use tokio::task::JoinHandle;
-use tokio::time::timeout;
 use url::Url;
 
-use super::error::{BrowserError, DiscoverError, FinishError, PasswordError};
+use super::error::{BrowserError, DiscoverError, FinishError, PasswordError, ProfileError};
+use super::sdk::{MatrixClient, TokenChange, TokenChanges};
 use super::sign_in::Server;
 use super::stored::{PASSPHRASE_KEY, SESSION_KEY, StoredSession};
 use super::{DeviceId, SessionState, UserId, sdk, server};
-use crate::core::Platform;
+use crate::core::{AppState, CoreRuntime, Platform};
 use crate::ports::auth_browser::AuthBrowser;
 use crate::ports::secret_store::{SecretStore, SecretStoreError};
 
-/// How long a server logout may take before local data is wiped anyway.
-const LOGOUT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Characters in the passphrase that encrypts the SDK store.
 const PASSPHRASE_LENGTH: usize = 32;
 
 /// The account on this device: its state, the signed-in client and the
 /// secrets behind them. A shell watches and changes it through `Core`.
 pub struct Session {
+    /// Where every public call does its work.
+    runtime: Arc<CoreRuntime>,
     /// What the shell observes.
     state: SharedObservable<SessionState>,
     /// Where the session and the store passphrase are kept.
@@ -56,8 +52,8 @@ pub struct Session {
 /// A signed-in client and the task writing its refreshed tokens.
 struct SignedInClient {
     /// Signed in and refreshing its own tokens.
-    client: Client,
-    /// Runs [`watch_session_changes`] for `client`.
+    client: MatrixClient,
+    /// Runs [`watch_token_changes`] for `client`.
     change_watcher: JoinHandle<()>,
 }
 
@@ -97,9 +93,11 @@ impl From<SignInError<BrowserError>> for BrowserError {
 }
 
 impl Session {
-    /// A session that starts signed out, before [`Self::restore`] has run.
-    pub(crate) fn new(platform: Platform, device_name: String, store_dir: PathBuf) -> Self {
+    /// A session that starts signed out, before
+    /// [`Self::restore_stored_session`] has run.
+    pub(crate) fn new(runtime: Arc<CoreRuntime>, platform: Platform, device_name: String, store_dir: PathBuf) -> Self {
         Self {
+            runtime,
             state: SharedObservable::new(SessionState::SignedOut),
             secrets: platform.secrets,
             auth_browser: platform.auth_browser,
@@ -133,8 +131,46 @@ impl Session {
         } else {
             host.clone()
         };
-        let discovered = sdk::discover_server(&address).await?;
+        let discovered = self.run(async move { sdk::discover_server(&address).await }).await?;
         Ok(Server::new(self, host, discovered))
+    }
+
+    /// This device's ed25519 key, which other clients show for it in their
+    /// device lists; `None` while signed out.
+    pub async fn device_key(&self) -> Option<String> {
+        let client = self.client()?;
+        self.run(async move { client.device_key().await }).await
+    }
+
+    /// The signed-in account's display name, as the server has it; `None`
+    /// when the account has none.
+    ///
+    /// # Errors
+    ///
+    /// See [`ProfileError`].
+    pub async fn display_name(&self) -> Result<Option<String>, ProfileError> {
+        let client = self.client().ok_or(ProfileError::NotSignedIn)?;
+        self.run(async move { client.display_name().await }).await
+    }
+
+    /// Closes the store in the background and opens it again in the foreground.
+    pub(crate) async fn set_app_state(&self, state: AppState) {
+        let Some(client) = self.client() else { return };
+        self.run(async move {
+            match state {
+                AppState::Background => client.close_stores().await,
+                AppState::Foreground => client.reopen_stores().await,
+            }
+        })
+        .await;
+    }
+
+    /// Runs `work` on the core's runtime.
+    pub(crate) async fn run<T>(&self, work: impl Future<Output = T> + Send + 'static) -> T
+    where
+        T: Send + 'static,
+    {
+        self.runtime.run(work).await
     }
 
     /// A poisoned lock only means a panic elsewhere; the slot is assigned
@@ -154,17 +190,17 @@ impl Session {
     }
 
     /// The signed-in client.
-    #[cfg(test)]
-    pub(crate) fn client(&self) -> Option<Client> {
+    fn client(&self) -> Option<MatrixClient> {
         self.lock_signed_in().as_ref().map(|signed_in| signed_in.client.clone())
     }
 
     /// Signs in to `homeserver` with `sign_in` on a fresh store, then keeps
-    /// the session: its secrets written, then `SignedIn` published.
+    /// the session: its secrets written, then `SignedIn` published. Runs on
+    /// the core's runtime; callers reach it through [`Self::run`].
     pub(crate) async fn sign_in_on_fresh_store<E>(
         self: &Arc<Self>,
         homeserver: &Url,
-        sign_in: impl AsyncFnOnce(&Client, &str) -> Result<(), E>,
+        sign_in: impl AsyncFnOnce(&MatrixClient, &str) -> Result<(), E>,
     ) -> Result<(), SignInError<E>> {
         let Ok(_guard) = self.signing_in.try_lock() else {
             return Err(SignInError::Busy);
@@ -185,7 +221,7 @@ impl Session {
             }
         };
         if let Err(error) = sign_in(&client, &self.device_name).await {
-            close_stores(client).await;
+            client.close_stores().await;
             self.wipe_store().await;
             return Err(SignInError::SignIn(error));
         }
@@ -204,8 +240,8 @@ impl Session {
             }
             Err(error) => {
                 tracing::warn!(%error, "couldn't store the signed-in session; logging it out");
-                log_out_on_server(&client).await;
-                close_stores(client).await;
+                client.log_out_on_server().await;
+                client.close_stores().await;
                 self.wipe_store_and_secrets().await;
                 Err(SignInError::CouldntFinish(error))
             }
@@ -254,10 +290,10 @@ impl Session {
 
     /// Holds `client` as the signed-in one, starts writing its refreshed
     /// tokens, and publishes `SignedIn`.
-    fn set_signed_in(self: &Arc<Self>, client: Client, user: UserId, device: DeviceId) {
+    fn set_signed_in(self: &Arc<Self>, client: MatrixClient, user: UserId, device: DeviceId) {
         // Subscribed before the task starts, so no change is missed.
-        let changes = client.subscribe_to_session_changes();
-        let change_watcher = tokio::spawn(watch_session_changes(Arc::downgrade(self), changes));
+        let changes = client.token_changes();
+        let change_watcher = self.runtime.spawn(watch_token_changes(Arc::downgrade(self), changes));
         *self.lock_signed_in() = Some(SignedInClient { client, change_watcher });
         self.state.set(SessionState::SignedIn { user, device });
     }
@@ -287,7 +323,7 @@ impl Session {
             change_watcher: _,
         }) = signed_in
         {
-            close_stores(client).await;
+            client.close_stores().await;
         }
         self.wipe_store_and_secrets().await;
         self.state.set(SessionState::SignedOut);
@@ -301,20 +337,19 @@ impl Session {
             return;
         }
         let session = Arc::clone(self);
-        let signing_out = tokio::spawn(async move {
+        // A task of its own, so it finishes even if the caller stops waiting.
+        self.run(async move {
             let signed_in = session.lock_signed_in().take();
             if let Some(SignedInClient { client, change_watcher }) = signed_in {
                 change_watcher.abort();
-                log_out_on_server(&client).await;
-                close_stores(client).await;
+                client.log_out_on_server().await;
+                client.close_stores().await;
                 session.wipe_store_and_secrets().await;
                 session.state.set(SessionState::SignedOut);
             }
             session.signing_out.store(false, Ordering::SeqCst);
-        });
-        if let Err(error) = signing_out.await {
-            tracing::warn!(%error, "sign-out stopped early");
-        }
+        })
+        .await;
     }
 
     /// Deletes the Matrix store and both secrets. A failing step is logged
@@ -339,35 +374,16 @@ impl Session {
     }
 }
 
-/// Closes `client`'s stores, waiting for anything in flight, so nothing it
-/// still holds writes into the store after it is wiped.
-async fn close_stores(client: Client) {
-    if let Err(error) = sdk::close_stores(&client).await {
-        tracing::warn!(%error, "couldn't close the Matrix store");
-    }
-}
-
-/// Logs `client` out on the server, giving up after [`LOGOUT_TIMEOUT`].
-async fn log_out_on_server(client: &Client) {
-    match timeout(LOGOUT_TIMEOUT, sdk::log_out_on_server(client)).await {
-        Ok(Ok(())) => {}
-        Ok(Err(error)) => tracing::warn!(%error, "server logout failed"),
-        Err(_elapsed) => tracing::warn!("server logout timed out"),
-    }
-}
-
-/// Follows the client's session changes for as long as it is kept: writes
+/// Follows the client's token changes for as long as it is kept: writes
 /// refreshed tokens, and signs out when the token is lost.
-async fn watch_session_changes(weak: Weak<Session>, mut changes: Receiver<SessionChange>) {
+async fn watch_token_changes(weak: Weak<Session>, mut changes: TokenChanges) {
     loop {
-        let change = changes.recv().await;
+        let change = changes.next().await;
         let Some(session) = weak.upgrade() else { return };
         match change {
-            // A missed change may have been a refresh; the client's current
-            // tokens are what to keep either way.
-            Ok(SessionChange::TokensRefreshed) | Err(RecvError::Lagged(_)) => session.write_refreshed_session().await,
-            Ok(SessionChange::UnknownToken(_)) => return session.sign_out_locally().await,
-            Err(RecvError::Closed) => return,
+            Some(TokenChange::Refreshed) => session.write_refreshed_session().await,
+            Some(TokenChange::Lost) => return session.sign_out_locally().await,
+            None => return,
         }
     }
 }

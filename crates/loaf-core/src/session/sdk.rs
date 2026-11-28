@@ -1,6 +1,6 @@
 //! The one place that touches matrix-sdk's types: building clients, probing
-//! a server, the browser sign-ins, and converting SDK errors and sessions
-//! into the core's own types.
+//! a server, the sign-ins, the signed-in client's stores, tokens and profile,
+//! and converting SDK errors and sessions into the core's own types.
 
 use core::error::Error;
 use core::iter::{empty, successors};
@@ -13,6 +13,7 @@ use matrix_sdk::authentication::oauth::error::{OAuthAuthorizationCodeError, OAut
 use matrix_sdk::authentication::oauth::registration::{ApplicationType, ClientMetadata, Localized, OAuthGrantType};
 use matrix_sdk::authentication::oauth::{ClientId, ClientRegistrationData, OAuthError, OAuthSession, UserSession};
 use matrix_sdk::config::RequestConfig;
+use matrix_sdk::reqwest::header::CONTENT_TYPE;
 use matrix_sdk::reqwest::{self, StatusCode};
 use matrix_sdk::ruma::api::client::session::get_login_types::v3::LoginType;
 use matrix_sdk::ruma::api::client::session::login::{
@@ -20,15 +21,18 @@ use matrix_sdk::ruma::api::client::session::login::{
     v3::{LoginInfo, Password, Token},
 };
 use matrix_sdk::ruma::api::client::uiaa::{MatrixUserIdentifier, UserIdentifier};
-use matrix_sdk::ruma::api::error::{ErrorBody, ErrorKind, RetryAfter};
+use matrix_sdk::ruma::api::error::{Error as ApiError, ErrorBody, ErrorKind, RetryAfter};
 use matrix_sdk::ruma::serde::Raw;
 use matrix_sdk::ruma::{OwnedDeviceId, OwnedUserId, UserId as SdkUserId};
 use matrix_sdk::store::RoomLoadSettings;
-use matrix_sdk::{AuthSession, Client, ClientBuildError, HttpError, SessionMeta, SessionTokens};
+use matrix_sdk::{AuthSession, Client, ClientBuildError, HttpError, SessionChange, SessionMeta, SessionTokens};
+use tokio::sync::broadcast::Receiver;
+use tokio::sync::broadcast::error::RecvError;
+use tokio::time::timeout;
 use url::{Host, Url};
 
 use super::UserId;
-use super::error::{AccountError, BrowserError, FinishError, PasswordError, Unreachable};
+use super::error::{AccountError, BrowserError, FinishError, PasswordError, ProfileError, Unreachable};
 use super::server::{IdentityProvider, ServerOffer};
 use super::stored::{CorruptSession, StoredAuth, StoredSession};
 use crate::ports::auth_browser::AuthBrowser;
@@ -38,6 +42,9 @@ const DEFAULT_RETRY_AFTER: Duration = Duration::from_secs(30);
 
 /// The query parameter an SSO callback carries the login token in.
 const LOGIN_TOKEN_PARAM: &str = "loginToken";
+
+/// How long a server logout may take before local data is wiped anyway.
+const LOGOUT_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Sign-in requests fail at once, so a rate limit reaches the UI instead of
 /// being waited out by the SDK.
@@ -112,20 +119,94 @@ pub(crate) async fn discover_server(address: &str) -> Result<DiscoveredServer, U
     })
 }
 
+/// A matrix-sdk client on a store; the rest of the core holds it without
+/// touching matrix-sdk's types.
+#[derive(Clone)]
+pub(crate) struct MatrixClient(Client);
+
+impl MatrixClient {
+    /// The client's token changes from now on.
+    pub(crate) fn token_changes(&self) -> TokenChanges {
+        TokenChanges(self.0.subscribe_to_session_changes())
+    }
+
+    /// Closes every store the client holds, waiting for operations in
+    /// flight, so nothing it holds writes into a store about to be wiped.
+    pub(crate) async fn close_stores(&self) {
+        if let Err(error) = self.0.pause().await {
+            tracing::warn!(%error, "couldn't close the Matrix store");
+        }
+    }
+
+    /// Opens the stores [`Self::close_stores`] closed.
+    pub(crate) async fn reopen_stores(&self) {
+        if let Err(error) = self.0.resume().await {
+            tracing::warn!(%error, "couldn't reopen the Matrix store");
+        }
+    }
+
+    /// Logs out on the server, giving up after [`LOGOUT_TIMEOUT`].
+    pub(crate) async fn log_out_on_server(&self) {
+        match timeout(LOGOUT_TIMEOUT, self.0.logout()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::warn!(%error, "server logout failed"),
+            Err(_elapsed) => tracing::warn!("server logout timed out"),
+        }
+    }
+
+    /// This device's ed25519 key: the session key other clients show for it.
+    pub(crate) async fn device_key(&self) -> Option<String> {
+        self.0.encryption().ed25519_key().await
+    }
+
+    /// The account's display name, as the server has it.
+    pub(crate) async fn display_name(&self) -> Result<Option<String>, ProfileError> {
+        self.0.account().get_display_name().await.map_err(|error| {
+            tracing::debug!(%error, "display name didn't load");
+            ProfileError::from(&error)
+        })
+    }
+}
+
+/// What happened to a signed-in client's tokens.
+pub(crate) enum TokenChange {
+    /// The client refreshed them, or may have: what it holds now is current.
+    Refreshed,
+    /// The server rejected the token and it couldn't be refreshed.
+    Lost,
+}
+
+/// A signed-in client's token changes, oldest first.
+pub(crate) struct TokenChanges(Receiver<SessionChange>);
+
+impl TokenChanges {
+    /// The next change; `None` once the client is gone.
+    pub(crate) async fn next(&mut self) -> Option<TokenChange> {
+        match self.0.recv().await {
+            // A missed change may have been a refresh; the client's current
+            // tokens are what to keep either way.
+            Ok(SessionChange::TokensRefreshed) | Err(RecvError::Lagged(_)) => Some(TokenChange::Refreshed),
+            Ok(SessionChange::UnknownToken(_)) => Some(TokenChange::Lost),
+            Err(RecvError::Closed) => None,
+        }
+    }
+}
+
 /// A client for signing in to `homeserver`, on a new store at `store`
 /// encrypted with `passphrase`, refreshing its own tokens once signed in.
 pub(crate) async fn build_sign_in_client(
     homeserver: &Url,
     store: &Path,
     passphrase: &str,
-) -> Result<Client, FinishError> {
-    Ok(Client::builder()
+) -> Result<MatrixClient, FinishError> {
+    let client = Client::builder()
         .homeserver_url(homeserver.as_str())
         .sqlite_store(store, Some(passphrase))
         .request_config(no_retry_requests())
         .handle_refresh_tokens()
         .build()
-        .await?)
+        .await?;
+    Ok(MatrixClient(client))
 }
 
 /// Why a stored session didn't come back.
@@ -147,32 +228,22 @@ pub(crate) async fn restore_client(
     session: &StoredSession,
     store: &Path,
     passphrase: &str,
-) -> Result<Client, RestoreError> {
+) -> Result<MatrixClient, RestoreError> {
     let auth = AuthSession::try_from(session)?;
-    let client = Client::builder()
-        .homeserver_url(session.homeserver.as_str())
-        .sqlite_store(store, Some(passphrase))
-        .handle_refresh_tokens()
-        .build()
-        .await?;
-    if let Err(error) = client.restore_session(auth).await {
+    let client = MatrixClient(
+        Client::builder()
+            .homeserver_url(session.homeserver.as_str())
+            .sqlite_store(store, Some(passphrase))
+            .handle_refresh_tokens()
+            .build()
+            .await?,
+    );
+    if let Err(error) = client.0.restore_session(auth).await {
         // Closed before the caller wipes the store it opened.
-        if let Err(close_error) = close_stores(&client).await {
-            tracing::warn!(error = %close_error, "couldn't close the Matrix store");
-        }
+        client.close_stores().await;
         return Err(error.into());
     }
     Ok(client)
-}
-
-/// Closes every store `client` holds, waiting for operations in flight.
-pub(crate) async fn close_stores(client: &Client) -> Result<(), matrix_sdk::Error> {
-    client.pause().await
-}
-
-/// Logs out on the server; the caller bounds how long it may take.
-pub(crate) async fn log_out_on_server(client: &Client) -> Result<(), matrix_sdk::Error> {
-    client.logout().await
 }
 
 /// Sends one `/login` with `info`, asking for a refresh token, and signs
@@ -183,6 +254,7 @@ async fn send_login(client: &Client, info: LoginInfo, device_name: &str) -> Resu
     request.initial_device_display_name = Some(device_name.to_owned());
     request.refresh_token = true;
     let response = client.send(request).with_request_config(no_retry_requests()).await?;
+    let access_token = response.access_token.clone();
     let session = MatrixSession {
         meta: SessionMeta {
             user_id: response.user_id,
@@ -193,15 +265,44 @@ async fn send_login(client: &Client, info: LoginInfo, device_name: &str) -> Resu
             refresh_token: response.refresh_token,
         },
     };
-    client
+    let restored = client
         .matrix_auth()
         .restore_session(session, RoomLoadSettings::default())
+        .await;
+    if restored.is_err() {
+        // The server issued a token the client won't hold; it would stay
+        // valid there with nothing on this device to log it out later.
+        log_out_token(client, &access_token).await;
+    }
+    restored
+}
+
+/// Logs `access_token` out on the server `client` points at, giving up after
+/// [`LOGOUT_TIMEOUT`]. The client doesn't hold the token, so the request
+/// goes out on its HTTP client directly.
+async fn log_out_token(client: &Client, access_token: &str) {
+    let url = format!(
+        "{}/_matrix/client/v3/logout",
+        client.homeserver().as_str().trim_end_matches('/')
+    );
+    let sent = client
+        .http_client()
+        .post(url)
+        .bearer_auth(access_token)
+        .header(CONTENT_TYPE, "application/json")
+        .body("{}")
+        .timeout(LOGOUT_TIMEOUT)
+        .send()
         .await
+        .and_then(reqwest::Response::error_for_status);
+    if let Err(error) = sent {
+        tracing::warn!(%error, "couldn't log out a token the client wouldn't hold");
+    }
 }
 
 /// Signs in as `m.id.user` with `user` and `password`.
 pub(crate) async fn password_sign_in(
-    client: &Client,
+    MatrixClient(client): &MatrixClient,
     user: &str,
     password: &str,
     device_name: &str,
@@ -216,7 +317,7 @@ pub(crate) async fn password_sign_in(
 /// Opens the server's SSO page for `provider` (or its only page) and signs
 /// in with the login token the browser comes back with.
 pub(crate) async fn sso_sign_in(
-    client: &Client,
+    MatrixClient(client): &MatrixClient,
     browser: &dyn AuthBrowser,
     provider: Option<&str>,
     device_name: &str,
@@ -245,7 +346,10 @@ pub(crate) async fn sso_sign_in(
 
 /// Registers loaf as a public client, opens the authorization page and
 /// finishes from the authorization code the browser comes back with.
-pub(crate) async fn oauth_sign_in(client: &Client, browser: &dyn AuthBrowser) -> Result<(), BrowserError> {
+pub(crate) async fn oauth_sign_in(
+    MatrixClient(client): &MatrixClient,
+    browser: &dyn AuthBrowser,
+) -> Result<(), BrowserError> {
     let redirect = browser.redirect_uri().await?;
     let registration = oauth_registration_data(&redirect)?;
     let oauth = client.oauth();
@@ -434,18 +538,42 @@ impl PasswordError {
                 retry_after: retry_after(limit.retry_after.as_ref(), now),
             },
             _ => {
-                let (code, message) = if let ErrorBody::Standard(body) = &api_error.body {
-                    (body.kind.errcode().as_str().to_owned(), body.message.clone())
-                } else {
-                    let status = api_error.status_code;
-                    (
-                        status.as_str().to_owned(),
-                        status.canonical_reason().unwrap_or_default().to_owned(),
-                    )
-                };
+                let (code, message) = code_and_message(api_error);
                 Self::Refused { code, message }
             }
         }
+    }
+}
+
+impl From<&matrix_sdk::Error> for ProfileError {
+    fn from(error: &matrix_sdk::Error) -> Self {
+        if let Some(unreachable) = Unreachable::from_login(error) {
+            return unreachable.into();
+        }
+        match error.as_client_api_error() {
+            Some(api_error) => {
+                let (code, message) = code_and_message(api_error);
+                Self::Refused { code, message }
+            }
+            None if matches!(error, matrix_sdk::Error::AuthenticationRequired) => Self::NotSignedIn,
+            None => Self::Sdk {
+                message: error.to_string(),
+            },
+        }
+    }
+}
+
+/// A server error kept whole: its `errcode` and text, or the HTTP status
+/// and its reason for a body that isn't a Matrix error.
+fn code_and_message(api_error: &ApiError) -> (String, String) {
+    if let ErrorBody::Standard(body) = &api_error.body {
+        (body.kind.errcode().as_str().to_owned(), body.message.clone())
+    } else {
+        let status = api_error.status_code;
+        (
+            status.as_str().to_owned(),
+            status.canonical_reason().unwrap_or_default().to_owned(),
+        )
     }
 }
 
@@ -515,11 +643,11 @@ impl From<NoSession> for FinishError {
     }
 }
 
-impl TryFrom<&Client> for StoredSession {
+impl TryFrom<&MatrixClient> for StoredSession {
     type Error = NoSession;
 
     /// The session `client` holds, in the form the secret store keeps.
-    fn try_from(client: &Client) -> Result<Self, NoSession> {
+    fn try_from(MatrixClient(client): &MatrixClient) -> Result<Self, NoSession> {
         let (meta, auth) = match client.session().ok_or(NoSession)? {
             AuthSession::Matrix(MatrixSession { meta, tokens }) => (
                 meta,

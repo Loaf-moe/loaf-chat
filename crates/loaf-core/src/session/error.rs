@@ -93,6 +93,22 @@ impl From<AuthBrowserError> for BrowserError {
     }
 }
 
+/// Why the account's display name didn't load.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ProfileError {
+    #[error("no account is signed in")]
+    NotSignedIn,
+    #[error(transparent)]
+    CouldntReach(#[from] Unreachable),
+    /// The server's answer, kept whole: the `errcode` (or the HTTP status for
+    /// a body that isn't a Matrix error) and the server's own text.
+    #[error("profile refused: {message} ({code})")]
+    Refused { code: String, message: String },
+    /// matrix-sdk failed on this device; `message` is its own text.
+    #[error("couldn't load the profile: {message}")]
+    Sdk { message: String },
+}
+
 /// Which fields of a password sign-in were empty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmptyFields {
