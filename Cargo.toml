@@ -68,6 +68,7 @@ question_mark_used = "allow"
 
 # Dependencies build optimized in dev and test: the store's PBKDF2 key
 # (200,000 rounds), Olm key generation and SQLite take seconds per sign-in
-# unoptimized, milliseconds optimized. Loaf's own crates stay debuggable.
+# unoptimized, milliseconds optimized. Level 1 runs the tests as fast as 3
+# and builds a third faster. Loaf's own crates stay debuggable.
 [profile.dev.package."*"]
-opt-level = 3
+opt-level = 1
