@@ -6,6 +6,7 @@ use std::io;
 
 use gpui::Global;
 use loaf_core::core::{Core, CoreConfig, StartError};
+use loaf_core::ports::secret_store::SecretStoreError;
 use tokio::runtime::{Builder, Runtime};
 
 /// The tokio runtime and the core running on it.
@@ -24,6 +25,9 @@ pub enum BridgeError {
     /// The tokio runtime couldn't be built.
     #[error("couldn't start the async runtime: {0}")]
     Runtime(#[source] io::Error),
+    /// The Keychain couldn't be opened.
+    #[error("couldn't open the keychain: {0}")]
+    Keychain(#[from] SecretStoreError),
     /// The core couldn't start.
     #[error(transparent)]
     Core(#[from] StartError),
