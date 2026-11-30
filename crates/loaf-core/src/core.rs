@@ -6,8 +6,8 @@ use std::panic::resume_unwind;
 use std::path::PathBuf;
 
 use tokio::fs::create_dir_all;
-use tokio::runtime::{Builder, Runtime};
-use tokio::task::JoinHandle;
+use tokio::runtime::{Builder, EnterGuard, Runtime};
+use tokio::task::{JoinError, JoinHandle};
 
 use crate::ports::auth_browser::AuthBrowser;
 use crate::ports::secret_store::SecretStore;
@@ -66,7 +66,7 @@ impl Core {
         let runtime = Arc::new(CoreRuntime::new().map_err(StartError::Runtime)?);
         let session_runtime = Arc::clone(&runtime);
         runtime
-            .run(async move {
+            .run_to_end(async move {
                 create_dir_all(&config.data_dir).await.map_err(StartError::DataDir)?;
                 let session = Arc::new(Session::new(
                     session_runtime,
@@ -118,19 +118,51 @@ impl CoreRuntime {
             .map_or_else(|| no_runtime(), |runtime| runtime.spawn(work))
     }
 
-    /// Runs `work` on the runtime and waits for it from any executor. A panic
+    /// Runs `work` on the runtime and waits for it from any executor.
+    /// Dropping the returned future stops `work` at its next await. A panic
     /// in `work` carries on in the caller.
     pub(crate) async fn run<T>(&self, work: impl Future<Output = T> + Send + 'static) -> T
     where
         T: Send + 'static,
     {
-        match self.spawn(work).await {
-            Ok(value) => value,
-            Err(error) => match error.try_into_panic() {
-                Ok(payload) => resume_unwind(payload),
-                Err(_cancelled) => no_runtime(),
-            },
-        }
+        let mut task = AbortOnDrop(self.spawn(work));
+        joined((&mut task.0).await)
+    }
+
+    /// Runs `work` on the runtime and waits for it from any executor; `work`
+    /// goes to the end even if the caller stops waiting. A panic in `work`
+    /// carries on in the caller.
+    pub(crate) async fn run_to_end<T>(&self, work: impl Future<Output = T> + Send + 'static) -> T
+    where
+        T: Send + 'static,
+    {
+        joined(self.spawn(work).await)
+    }
+
+    /// Makes this runtime current on the calling thread until the guard is
+    /// dropped, for code that needs a tokio context outside a task.
+    pub(crate) fn enter(&self) -> Option<EnterGuard<'_>> {
+        self.0.as_ref().map(Runtime::enter)
+    }
+}
+
+/// Aborts its task when dropped: the caller stopped waiting for it.
+struct AbortOnDrop<T>(JoinHandle<T>);
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// The value a finished task returned, or its panic carried on.
+fn joined<T>(result: Result<T, JoinError>) -> T {
+    match result {
+        Ok(value) => value,
+        Err(error) => match error.try_into_panic() {
+            Ok(payload) => resume_unwind(payload),
+            Err(_cancelled) => no_runtime(),
+        },
     }
 }
 

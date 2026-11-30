@@ -182,9 +182,14 @@ before it suspends the app, and a shell reports it on quit.
 **Runtime.** `Core::start` builds a multi-threaded tokio runtime the core
 owns (architecture spec, "Runtime"). Every public `async fn` spawns its work
 there and awaits the task, so its future runs on any executor, GPUI's and
-Swift's included, and none needs tokio. Background tasks (the token watcher,
-sign-out) spawn on it too. Dropping the last `Arc<Session>` stops it without
-waiting (`shutdown_background`), so the core can be dropped on any thread.
+Swift's included, and none needs tokio. Dropping that future aborts the task
+(`discover`, the sign-ins, `device_key`, `display_name`); `Core::start`,
+`sign_out` and `set_app_state` go to the end even if the caller stops
+waiting. Background tasks (the token watcher) spawn on it too. Dropping the
+last `Arc<Session>` drops the signed-in client inside the runtime's context,
+since matrix-sdk's store pool needs a reactor to close, then stops the
+runtime without waiting (`shutdown_background`), so the core can be dropped
+on any thread.
 
 `device_key` and `display_name` are what a settings screen shows for the
 account: the session key other clients list for this device, and the
