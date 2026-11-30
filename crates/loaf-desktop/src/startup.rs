@@ -82,19 +82,12 @@ pub fn run() {
         if let Err(error) = fonts::register(cx) {
             tracing::error!(%error, "fonts");
         }
-        let root = match started {
-            Ok(bridge) => {
-                cx.set_global(bridge);
-                Root::Started
-            }
-            Err(failure) => Root::Failed(failure),
-        };
-        open_window(root, cx);
+        open_window(started, cx);
     });
 }
 
-/// Opens the app's one window on `root`.
-fn open_window(root: Root, cx: &mut App) {
+/// Opens the app's one window, on how startup went.
+fn open_window(started: Result<Bridge, Failure>, cx: &mut App) {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
@@ -110,7 +103,7 @@ fn open_window(root: Root, cx: &mut App) {
     };
     let opened = cx.open_window(options, |window, cx| {
         cx.set_global(Theme::for_appearance(window.appearance()));
-        let view = cx.new(|_| root);
+        let view = cx.new(|cx| Root::new(started, cx));
         cx.new(|cx| gpui_component::Root::new(view, window, cx))
     });
     if let Err(error) = opened {
