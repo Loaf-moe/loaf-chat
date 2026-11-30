@@ -263,7 +263,8 @@ impl Ports {
 }
 
 /// Runs the app until `done` holds, waiting in real time for the core's work
-/// on tokio threads the test executor can't see. Fails after 5 s.
+/// on tokio threads the test executor can't see. Fails after 30 s: a debug
+/// build of the core takes seconds to sign in when the suite runs in parallel.
 pub fn eventually<C>(cx: &mut C, mut done: impl FnMut(&mut C) -> bool)
 where
     C: RunUntilParked,
@@ -274,7 +275,7 @@ where
         if done(cx) {
             return;
         }
-        assert!(start.elapsed() < Duration::from_secs(5), "timed out waiting");
+        assert!(start.elapsed() < Duration::from_secs(30), "timed out waiting");
         sleep(Duration::from_millis(20));
     }
 }
