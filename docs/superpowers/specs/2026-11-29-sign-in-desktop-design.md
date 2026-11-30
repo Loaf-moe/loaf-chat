@@ -71,8 +71,10 @@ futures must run in a tokio runtime; GPUI's executor isn't one.
   `loaf-core` under PR #28 for the benefit of desktop alone.
 - Running tokio on GPUI's main thread was dropped: it blocks rendering.
 
-Chris chose A. Architecture §1 is updated to say the shells provide the
-runtime.
+Chris chose A at first. Core's own review then moved it to B (PR #28):
+`Core::start` builds a runtime the core owns, and its futures can be
+awaited on any executor. Chris then had the bridge's runtime dropped, so
+desktop awaits Core's futures on GPUI's background executor.
 
 **The macOS browser step.** `ASWebAuthenticationSession` (chosen by Chris)
 over the loopback listener, per the native-first rule; Linux and Windows
@@ -92,9 +94,9 @@ navy panel, and approved the eight states below and their copy.
 
 ```
 crates/loaf-desktop/
-├─ src/main.rs           builds the runtime, starts Core, opens the window
+├─ src/main.rs           starts logging, then the app (startup.rs: Core, window)
 ├─ src/app.rs            the root view: routes session state to a screen
-├─ src/bridge.rs         the tokio runtime, Core commands, the session entity
+├─ src/bridge.rs         the running Core and the session entity
 ├─ src/ui/               theme tokens, fonts, components
 ├─ src/features/sign_in/ the sign-in screen state and its views
 ├─ src/features/signed_in.rs  the placeholder
@@ -112,17 +114,18 @@ GPUI's platform crate is `gpui-pre-platform` with `runtime_shaders` (the
 build-time Metal compile isn't available here) and `font-kit` (without
 it the macOS text system loads no fonts), as the PoC used.
 
-**Startup.** `main` builds the runtime and, on it, `Core::start` with:
+**Startup.** Once the app has launched, it awaits `Core::start` with:
 - `data_dir`: `~/Library/Application Support/moe.loaf.chat`. Logs go to
   `data_dir/logs`, rotated daily, through `tracing-appender`.
 - `device_name`: `Loaf Chat on macOS`.
 - the platform's `SecretStore` and `AuthBrowser`.
 
-`Core::start` resolves after restore with no network, so `main` blocks on
-it before opening the window: no flash of the sign-in screen. If startup
-fails, the window opens on a face naming what failed, with "try again":
-the data folder couldn't be created (naming the path), the keychain
-couldn't be opened, or the async runtime couldn't start.
+`Core::start` resolves after restore with no network, and the window
+opens only then: no flash of the sign-in screen. If startup fails, the
+window opens on a face naming what failed, with "try again": the data
+folder couldn't be created (naming the path), the keychain couldn't be
+opened, or the core's runtime couldn't start. On quit, the app reports
+`AppState::Background` so the core closes its store.
 
 The binary is unbundled. Its data and keychain entries are its own, so it
 never touches the installed Dart Loaf Chat's data.
@@ -135,15 +138,14 @@ gpui-component's own theme is synced with it, so its inputs match.
 
 The only code that calls Core.
 
-- `Bridge` holds the runtime and `Arc<Core>`, and is a GPUI global.
-- `bridge.run(cx, future)` spawns the future on the runtime and returns a
-  GPUI `Task` resolving with its output. The tokio `JoinHandle` sits in a
-  guard that aborts on drop, so dropping the GPUI task cancels the Core
-  call (how "cancel" and leaving a screen work).
+- `Bridge` holds `Arc<Core>` and is a GPUI global.
+- Views await Core's calls on GPUI's background executor
+  (`cx.background_executor().spawn(..)`); the screen state owns the task,
+  so dropping it drops the Core future (how "cancel" and leaving a screen
+  work, as Core's spec says dropping a `sign_in` cancels it).
 - The session observable becomes an entity, `SessionModel`, holding the
-  latest `SessionState`. A tokio task forwards each new value into a
-  channel; a GPUI task receives it, updates the entity and calls
-  `cx.notify()`. The root view observes it.
+  latest `SessionState`; a GPUI task awaits each new value, updates the
+  entity and calls `cx.notify()`. The root view observes it.
 
 ## Screens
 

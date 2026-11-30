@@ -3,10 +3,9 @@
 use alloc::rc::Rc;
 
 use gpui::{Context, Window};
-use loaf_core::session::{BrowserError, BrowserSignIn, Failed, FinishError};
+use loaf_core::session::{BrowserError, BrowserSignIn, Failed};
 
 use super::{Screen, SignInScreen, copy};
-use crate::bridge::Bridge;
 
 impl SignInScreen {
     /// Starts the browser sign-in at `index` in the server's list. The
@@ -26,7 +25,7 @@ impl SignInScreen {
         };
         let (server, prefill) = (Rc::clone(server), prefill.clone());
         let name = handle.name().to_owned();
-        let attempt = cx.global::<Bridge>().run(cx, handle.sign_in());
+        let attempt = cx.background_executor().spawn(handle.sign_in());
         let task = cx.spawn_in(window, async move |this, cx| {
             let outcome = attempt.await;
             drop(this.update(cx, |this, cx| this.browser_answered(outcome, cx)));
@@ -60,11 +59,7 @@ impl SignInScreen {
 
     /// Shows how the browser step went; success needs nothing, as the root
     /// switches to the signed-in screen.
-    fn browser_answered(
-        &mut self,
-        outcome: Option<Result<(), Failed<BrowserSignIn, BrowserError>>>,
-        cx: &mut Context<Self>,
-    ) {
+    fn browser_answered(&mut self, outcome: Result<(), Failed<BrowserSignIn, BrowserError>>, cx: &mut Context<Self>) {
         let Screen::Browser {
             server,
             name,
@@ -74,12 +69,8 @@ impl SignInScreen {
         else {
             return;
         };
-        let error = match outcome {
-            Some(Ok(())) => return,
-            Some(Err(Failed { handle: _, error })) => error,
-            None => BrowserError::CouldntFinish(FinishError::Sdk {
-                message: "the sign-in stopped unexpectedly".to_owned(),
-            }),
+        let Err(Failed { handle: _, error }) = outcome else {
+            return;
         };
         let error = copy::browser_error(server.name(), name, &error);
         self.screen = Screen::Choose {

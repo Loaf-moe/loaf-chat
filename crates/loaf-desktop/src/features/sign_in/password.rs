@@ -4,11 +4,10 @@ use alloc::rc::Rc;
 
 use gpui::{AppContext as _, Context, Entity, Focusable as _, Subscription, Task, Window};
 use gpui_component::input::{InputEvent, InputState};
-use loaf_core::session::{EmptyFields, Failed, FinishError, PasswordError, PasswordSignIn, Server};
+use loaf_core::session::{EmptyFields, Failed, PasswordError, PasswordSignIn, Server};
 
 use super::countdown::Countdown;
 use super::{Screen, SignInScreen, copy};
-use crate::bridge::Bridge;
 
 /// The form's state; the screen owns it while it shows.
 pub struct PasswordForm {
@@ -103,7 +102,7 @@ impl SignInScreen {
         };
         let user = form.username.read(cx).value().to_string();
         let password = form.password.read(cx).value().to_string();
-        let attempt = cx.global::<Bridge>().run(cx, sign_in(handle, user, password));
+        let attempt = cx.background_executor().spawn(sign_in(handle, user, password));
         form.error = None;
         form.running = Some(cx.spawn_in(window, async move |this, cx| {
             let outcome = attempt.await;
@@ -116,7 +115,7 @@ impl SignInScreen {
     /// switches to the signed-in screen.
     fn password_answered(
         &mut self,
-        outcome: Option<Result<(), Failed<PasswordSignIn, PasswordError>>>,
+        outcome: Result<(), Failed<PasswordSignIn, PasswordError>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -124,12 +123,8 @@ impl SignInScreen {
             return;
         };
         form.running = None;
-        let error = match outcome {
-            Some(Ok(())) => return,
-            Some(Err(Failed { handle: _, error })) => error,
-            None => PasswordError::CouldntFinish(FinishError::Sdk {
-                message: "the sign-in stopped unexpectedly".to_owned(),
-            }),
+        let Err(Failed { handle: _, error }) = outcome else {
+            return;
         };
         form.error = Some(copy::password_error(form.server.name(), &error));
         if let PasswordError::RateLimited { retry_after } = &error {

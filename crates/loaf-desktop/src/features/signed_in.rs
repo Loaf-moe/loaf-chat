@@ -17,7 +17,7 @@ pub struct SignedIn {
     user: UserId,
     /// The sign-out in flight; it can't be stopped, so the button stays
     /// disabled until the core reports signed out.
-    signing_out: Option<Task<Option<()>>>,
+    signing_out: Option<Task<()>>,
 }
 
 impl SignedIn {
@@ -36,7 +36,7 @@ impl SignedIn {
         }
         let session = Arc::clone(cx.global::<Bridge>().core().session());
         // The core finishes a sign-out even if this task is dropped with the page.
-        self.signing_out = Some(cx.global::<Bridge>().run(cx, async move { session.sign_out().await }));
+        self.signing_out = Some(cx.background_executor().spawn(async move { session.sign_out().await }));
         cx.notify();
     }
 }

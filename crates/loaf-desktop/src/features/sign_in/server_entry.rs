@@ -101,13 +101,12 @@ impl SignInScreen {
         let prefill = copy::username_prefill(&text);
         let session = Arc::clone(cx.global::<Bridge>().core().session());
         let discovery = cx
-            .global::<Bridge>()
-            .run(cx, async move { session.discover(&text).await });
+            .background_executor()
+            .spawn(async move { session.discover(&text).await });
         let named = host.clone();
         let task = cx.spawn(async move |this, cx| {
-            if let Some(result) = discovery.await {
-                drop(this.update(cx, |this, cx| this.looked_up(&named, result, prefill, cx)));
-            }
+            let result = discovery.await;
+            drop(this.update(cx, |this, cx| this.looked_up(&named, result, prefill, cx)));
         });
         entry.lookup = Lookup::Looking { host, _task: task };
         cx.notify();
