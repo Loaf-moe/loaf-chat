@@ -28,13 +28,13 @@ fn data_dir() -> PathBuf {
 /// # Errors
 ///
 /// What stopped it, worded for the window.
-pub fn start() -> Result<Bridge, Failure> {
+pub async fn start() -> Result<Bridge, Failure> {
     let config = CoreConfig {
         data_dir: data_dir(),
         device_name: "Loaf Chat on macOS".to_owned(),
         platform: platform::ports().map_err(BridgeError::from)?,
     };
-    Ok(Bridge::start(config)?)
+    Ok(Bridge::start(config).await?)
 }
 
 /// Why the app couldn't start, as the window says it.
@@ -54,7 +54,7 @@ impl From<BridgeError> for Failure {
                 format!("couldn't create the data folder at {}", data_dir().display())
             }
             BridgeError::Keychain(_) => "couldn't open your keychain".to_owned(),
-            BridgeError::Runtime(_) | BridgeError::Core(StartError::Runtime(_)) => "loaf couldn't start".to_owned(),
+            BridgeError::Core(StartError::Runtime(_)) => "loaf couldn't start".to_owned(),
         };
         Self {
             heading,
@@ -88,14 +88,18 @@ fn start_logging() -> Option<WorkerGuard> {
 /// Starts the core, then runs the app until its window closes.
 pub fn run() {
     let _logs = start_logging();
-    let started = start();
     gpui_platform::application().run(move |cx: &mut App| {
         gpui_component::init(cx);
         quit::install(cx, |cx| cx.quit());
         if let Err(error) = fonts::register(cx) {
             tracing::error!(%error, "fonts");
         }
-        open_window(started, cx);
+        // Restore is offline and quick; the window opens on the right screen.
+        cx.spawn(async move |cx| {
+            let started = start().await;
+            cx.update(|cx| open_window(started, cx));
+        })
+        .detach();
     });
 }
 

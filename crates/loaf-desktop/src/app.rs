@@ -3,7 +3,7 @@
 use alloc::sync::Arc;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Subscription,
-    Window, div,
+    Task, Window, div,
 };
 
 use loaf_core::core::AppState;
@@ -31,6 +31,11 @@ pub enum Root {
     },
     /// The app couldn't start; "try again" retries.
     Failed(Failure),
+    /// Starting again after a failure.
+    Starting {
+        /// The start; dropping it stops it.
+        _task: Task<()>,
+    },
 }
 
 /// The page for the session's state.
@@ -55,6 +60,7 @@ impl Render for Root {
                 session: _,
                 _observing: _,
             } => screen.clone().into_any_element(),
+            Self::Starting { _task: _ } => div().size_full().bg(theme.surface).into_any_element(),
             Self::Failed(failure) => div()
                 .size_full()
                 .flex()
@@ -98,7 +104,7 @@ impl Root {
                 session: _,
                 _observing: _,
             } => Some(page),
-            Self::Failed(_) => None,
+            Self::Failed(_) | Self::Starting { _task: _ } => None,
         }
     }
 
@@ -111,13 +117,8 @@ impl Root {
         // The core closes its store when told the app is going away.
         cx.on_app_quit(|_, cx| {
             let core = Arc::clone(cx.global::<Bridge>().core());
-            let closing = cx
-                .global::<Bridge>()
-                .run(cx, async move { core.set_app_state(AppState::Background).await });
-            async move {
-                // `None` only if the core's task panicked; the app is quitting either way.
-                let _closed: Option<()> = closing.await;
-            }
+            cx.background_executor()
+                .spawn(async move { core.set_app_state(AppState::Background).await })
         })
         .detach();
         Self::Started {
@@ -159,7 +160,17 @@ impl Root {
 
     /// Starts the core again after a failed start.
     fn retry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        *self = Self::new(startup::start(), window, cx);
+        if matches!(self, Self::Starting { _task: _ }) {
+            return;
+        }
+        let starting = cx.spawn_in(window, async move |this, cx| {
+            let started = startup::start().await;
+            drop(this.update_in(cx, |this, window, cx| {
+                *this = Self::new(started, window, cx);
+                cx.notify();
+            }));
+        });
+        *self = Self::Starting { _task: starting };
         cx.notify();
     }
 }

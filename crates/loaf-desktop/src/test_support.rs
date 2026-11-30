@@ -250,14 +250,14 @@ impl Ports {
 
     /// A bridge on these ports.
     pub fn bridge(&self) -> Bridge {
-        Bridge::start(CoreConfig {
+        self.block_on(Bridge::start(CoreConfig {
             data_dir: self.data_dir.path().to_owned(),
             device_name: "Loaf test".to_owned(),
             platform: Platform {
                 secrets: Arc::<MemorySecrets>::clone(&self.secrets),
                 auth_browser: Arc::<ScriptedBrowser>::clone(&self.browser),
             },
-        })
+        }))
         .unwrap()
     }
 }

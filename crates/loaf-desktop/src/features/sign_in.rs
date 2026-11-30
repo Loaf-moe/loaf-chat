@@ -132,14 +132,13 @@ impl SignInScreen {
         let session = Arc::clone(cx.global::<Bridge>().core().session());
         let input = name.clone();
         let lookup = cx
-            .global::<Bridge>()
-            .run(cx, async move { session.discover(&input).await });
+            .background_executor()
+            .spawn(async move { session.discover(&input).await });
         let looked_up = name.clone();
         let task = cx.spawn(async move |this, cx| {
-            if let Some(result) = lookup.await {
-                // The screen is gone when the person signed in or closed it.
-                drop(this.update(cx, |this, cx| this.discovered(looked_up, result, prefill, cx)));
-            }
+            let result = lookup.await;
+            // The screen is gone when the person signed in or closed it.
+            drop(this.update(cx, |this, cx| this.discovered(looked_up, result, prefill, cx)));
         });
         Screen::Discovering { name, _task: task }
     }
