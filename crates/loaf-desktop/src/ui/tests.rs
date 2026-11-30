@@ -104,3 +104,14 @@ fn button_disabled_ignores_click(cx: &mut TestAppContext) {
     click(cx, "button stop");
     assert_eq!(clicks.get(), 0);
 }
+
+#[gpui::test]
+fn link_is_taller_than_its_padding(cx: &mut TestAppContext) {
+    let clicks = Rc::new(Cell::new(0));
+    let (_, cx) = themed_window(cx, WindowAppearance::Light, |window, cx| {
+        Gallery::new(clicks, window, cx)
+    });
+    cx.run_until_parked();
+    let bounds = cx.debug_bounds("button back").unwrap();
+    assert!(bounds.size.height > gpui::px(8.0), "the label adds height: {bounds:?}");
+}

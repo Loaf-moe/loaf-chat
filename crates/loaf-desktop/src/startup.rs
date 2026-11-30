@@ -3,7 +3,7 @@
 use std::env::home_dir;
 use std::path::PathBuf;
 
-use gpui::{App, AppContext as _, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
+use gpui::{App, AppContext as _, Bounds, TitlebarOptions, Window, WindowBounds, WindowOptions, px, size};
 use loaf_core::core::{CoreConfig, StartError};
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_appender::rolling::daily;
@@ -102,11 +102,21 @@ fn open_window(started: Result<Bridge, Failure>, cx: &mut App) {
         ..WindowOptions::default()
     };
     let opened = cx.open_window(options, |window, cx| {
-        cx.set_global(Theme::for_appearance(window.appearance()));
+        apply_appearance(window, cx);
+        // The window lives as long as the app, and the observer with it.
+        window.observe_window_appearance(apply_appearance).detach();
         let view = cx.new(|cx| Root::new(started, window, cx));
         cx.new(|cx| gpui_component::Root::new(view, window, cx))
     });
     if let Err(error) = opened {
         tracing::error!(%error, "couldn't open the window");
     }
+}
+
+/// Sets loaf's tokens and gpui-component's own theme for the window's
+/// appearance, so both follow the system's light and dark.
+fn apply_appearance(window: &mut Window, cx: &mut App) {
+    cx.set_global(Theme::for_appearance(window.appearance()));
+    gpui_component::Theme::sync_system_appearance(Some(window), cx);
+    window.refresh();
 }
