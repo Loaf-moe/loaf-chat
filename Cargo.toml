@@ -9,9 +9,11 @@ rust-version = "1.100"
 license = "AGPL-3.0-only"
 publish = false
 
-# A crate that needs unsafe opts out in its own [lints] table.
+# Code that needs unsafe carries #[expect(unsafe_code, reason)] on its module, each block with a SAFETY comment.
 [workspace.lints.rust]
-unsafe_code = "forbid"
+unsafe_code = "deny"
+# ld notes that GPUI's debug binary has too large an __eh_frame for compact unwind; it is not a defect in our code.
+linker_messages = "allow"
 
 # pedantic and restriction on whole. restriction contradicts itself in places
 # (mod_module_files vs self_named_module_files); one side of each is allowed
@@ -65,3 +67,5 @@ pattern_type_mismatch = "allow"
 unneeded_field_pattern = "allow"
 # `?` is how Rust propagates None and Err; the alternative is a match per call.
 question_mark_used = "allow"
+# GPUI hands every closure its own context, named `cx` by convention, over the outer one.
+shadow_reuse = "allow"
