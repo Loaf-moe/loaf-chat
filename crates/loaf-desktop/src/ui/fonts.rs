@@ -8,6 +8,8 @@ use gpui::App;
 pub const DISPLAY: &str = "Lora";
 /// Everything in the interface.
 pub const BODY: &str = "Outfit";
+/// Small uppercase labels.
+pub const MONO: &str = "IBM Plex Mono";
 
 /// The font files, in the order the text system reads them.
 const FILES: [&[u8]; 7] = [
