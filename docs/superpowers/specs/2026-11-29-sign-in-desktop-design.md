@@ -108,7 +108,9 @@ it pins (the fork, vendored later, is replayed onto this snapshot);
 `objc2`, `objc2-foundation`, `objc2-app-kit`,
 `objc2-authentication-services`, `block2`, `dispatch2`;
 `tracing`, `tracing-subscriber`, `tracing-appender`; `url`.
-Builder's call (minor): GPUI's platform crate and its macOS features.
+GPUI's platform crate is `gpui-pre-platform` with `runtime_shaders` (the
+build-time Metal compile isn't available here) and `font-kit` (without
+it the macOS text system loads no fonts), as the PoC used.
 
 **Startup.** `main` builds the runtime and, on it, `Core::start` with:
 - `data_dir`: `~/Library/Application Support/moe.loaf.chat`. Logs go to
@@ -117,15 +119,17 @@ Builder's call (minor): GPUI's platform crate and its macOS features.
 - the platform's `SecretStore` and `AuthBrowser`.
 
 `Core::start` resolves after restore with no network, so `main` blocks on
-it before opening the window: no flash of the sign-in screen. If it fails
-(`StartError::DataDir`), the window opens on a face saying the data folder
-couldn't be created, naming the path, with "try again".
+it before opening the window: no flash of the sign-in screen. If startup
+fails, the window opens on a face naming what failed, with "try again":
+the data folder couldn't be created (naming the path), the keychain
+couldn't be opened, or the async runtime couldn't start.
 
 The binary is unbundled. Its data and keychain entries are its own, so it
 never touches the installed Dart Loaf Chat's data.
 
 **Window.** Default 960 × 620, minimum 760 × 520, titled "Loaf Chat".
-The theme follows the system appearance (light and dark), switching live.
+The theme follows the system appearance (light and dark), switching live;
+gpui-component's own theme is synced with it, so its inputs match.
 
 ## Bridge
 

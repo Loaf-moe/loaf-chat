@@ -1,8 +1,8 @@
 //! Pills and text links: the red primary, the white secondary, the link.
 
 use gpui::{
-    App, BoxShadow, ClickEvent, ElementId, InteractiveElement as _, IntoElement, RenderOnce, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, point, prelude::FluentBuilder as _, px,
+    App, BoxShadow, ClickEvent, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, point, prelude::FluentBuilder as _, px,
 };
 
 use crate::ui::theme::Theme;
@@ -124,6 +124,7 @@ impl RenderOnce for Button {
                 .underline()
                 .when(self.disabled, |link| link.opacity(0.5)),
         };
+        let styled = styled.child(self.label);
         match (self.on_click, self.disabled) {
             (Some(handler), false) => styled.cursor_pointer().on_click(handler),
             (Some(_) | None, true) | (None, false) => styled,
