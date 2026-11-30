@@ -72,6 +72,10 @@ shadow_reuse = "allow"
 shadow_unrelated = "allow"
 # One side of a contradicting pair; `7_u8` is the form default_numeric_fallback suggests, so unseparated_literal_suffix stays on.
 separated_literal_suffix = "allow"
+# GPUI's builders take `impl Into<SharedString>` and the like; that is the idiom the views follow.
+impl_trait_in_params = "allow"
+# Copy is written as people read it: emoji and typographic characters included.
+non_ascii_literal = "allow"
 
 # Dependencies build optimized in dev and test: the store's PBKDF2 key
 # (200,000 rounds), Olm key generation and SQLite take seconds per sign-in

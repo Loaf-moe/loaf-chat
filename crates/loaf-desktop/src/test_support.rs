@@ -24,6 +24,8 @@ use wiremock::matchers::{body_partial_json, method, path};
 use wiremock::{Mock, ResponseTemplate};
 
 use crate::bridge::Bridge;
+use crate::ui::fonts;
+use crate::ui::theme::Theme;
 
 /// Where the scripted browser says the provider sends it back to.
 pub const REDIRECT: &str = "http://127.0.0.1:4567/callback";
@@ -192,4 +194,22 @@ pub fn eventually(cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppCont
         assert!(start.elapsed() < Duration::from_secs(5), "timed out waiting");
         sleep(Duration::from_millis(20));
     }
+}
+
+/// Opens a test window on the root `build` makes, with the theme for
+/// `appearance`, the fonts and gpui-component ready.
+pub fn themed_window<V>(
+    cx: &mut TestAppContext,
+    appearance: gpui::WindowAppearance,
+    build: impl FnOnce(&mut gpui::Window, &mut gpui::Context<V>) -> V,
+) -> (gpui::Entity<V>, &mut gpui::VisualTestContext)
+where
+    V: gpui::Render,
+{
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        fonts::register(cx).unwrap();
+        cx.set_global(Theme::for_appearance(appearance));
+    });
+    cx.add_window_view(build)
 }
