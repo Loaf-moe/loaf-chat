@@ -47,9 +47,11 @@ feature is built inside the shell this step sets up.
 ## Constraints
 
 - Rust only. macOS's `ASWebAuthenticationSession` is reached through objc2,
-  so `platform/macos` needs `unsafe` and its module opts out of the
-  workspace's `unsafe_code = "forbid"` with `#[expect]`, each block with its
-  safety reason.
+  so `platform/auth_browser.rs` needs `unsafe`. The workspace's
+  `unsafe_code` moves from `forbid` to `deny` (forbid can't be lifted per
+  module, and a crate can't mix the workspace lints with its own); that one
+  module carries `#[expect(unsafe_code, reason)]`, each block with its
+  safety comment.
 - The workspace lint policy (pedantic and restriction, no unwrap or panic
   outside tests), `mise run check` green, every runnable step a mise task.
 - Core is used as it is on PR #28; no `loaf-core` changes.
@@ -102,7 +104,7 @@ crates/loaf-desktop/
 
 **Dependencies:** `gpui-component` 0.11 and the `gpui-pre` 0.3.14 snapshot
 it pins (the fork, vendored later, is replayed onto this snapshot);
-`loaf-core`; `tokio`; `keyring` 4 (Apple store only);
+`loaf-core`; `tokio`; `keyring-core` 1.1 and `apple-native-keyring-store` 1.0 (the crates `keyring` 4 is built from), and `security-framework` for the OSStatus;
 `objc2`, `objc2-foundation`, `objc2-app-kit`,
 `objc2-authentication-services`, `block2`, `dispatch2`;
 `tracing`, `tracing-subscriber`, `tracing-appender`; `url`.
@@ -242,16 +244,19 @@ Every error face keeps a way forward: the form or buttons it sits above,
 
 ## SecretStore
 
-`platform/secret_store.rs`, one type over `keyring` 4 with the macOS
-Keychain store. Entries use the service `moe.loaf.chat` and
+`platform/secret_store.rs`, one type over `keyring-core` with
+`apple-native-keyring-store`'s Keychain store. Entries use the service `moe.loaf.chat` and
 Core's keys (`session`, `store-passphrase`) as the account. Each call runs
 on `spawn_blocking`.
 
 - `get`: no entry is `Ok(None)`. `delete`: no entry is `Ok(())`.
-- Errors map through one `From<keyring::Error> for SecretStoreError`:
-  no storage access (keychain locked) → `Unavailable`; the person or OS
-  refusing access (`errSecUserCanceled`, `errSecAuthFailed`) → `Denied`;
-  everything else → `Other { message }` in the platform's words.
+- Errors map in one place, by the Keychain's OSStatus where the store
+  error carries one: user cancelled (-128), auth failed (-25293), and
+  another app's item (-61, -25244) → `Denied`; interaction not allowed
+  (-25308, a locked keychain), not available (-25291), no such or invalid
+  keychain (-25294, -25295) → `Unavailable`; anything else →
+  `Other { message }` in the platform's words. A storage-access error with
+  no OSStatus is `Unavailable`.
 
 ## AuthBrowser
 
@@ -315,8 +320,8 @@ binary and CI (`ci.yml` and the mise tasks) needs no change. Locally,
 Handed to the agent on a Linux machine as its own PR once this one is
 reviewed. Decided already, so the brief can carry it:
 
-- `SecretStore`: `keyring` 4's Secret Service store over zbus (Linux) and
-  Credential Manager (Windows), with the same error mapping (no Secret
+- `SecretStore`: `keyring-core` with the zbus Secret Service store (Linux)
+  and the Windows Credential Manager store, with the same error mapping (no Secret
   Service running → `Unavailable`, a dismissed prompt → `Denied`).
 - `AuthBrowser`: the system browser plus a loopback listener:
   - `redirect_uri()` binds a tokio `TcpListener` on `127.0.0.1:0`, keeps it,
