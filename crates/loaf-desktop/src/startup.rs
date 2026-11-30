@@ -103,7 +103,7 @@ fn open_window(started: Result<Bridge, Failure>, cx: &mut App) {
     };
     let opened = cx.open_window(options, |window, cx| {
         cx.set_global(Theme::for_appearance(window.appearance()));
-        let view = cx.new(|cx| Root::new(started, cx));
+        let view = cx.new(|cx| Root::new(started, window, cx));
         cx.new(|cx| gpui_component::Root::new(view, window, cx))
     });
     if let Err(error) = opened {

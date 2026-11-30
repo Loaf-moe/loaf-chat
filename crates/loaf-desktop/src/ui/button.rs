@@ -119,6 +119,7 @@ impl RenderOnce for Button {
                 }
             }
             Kind::Link => base
+                .py(px(4.0))
                 .text_color(theme.text_body)
                 .underline()
                 .when(self.disabled, |link| link.opacity(0.5)),
