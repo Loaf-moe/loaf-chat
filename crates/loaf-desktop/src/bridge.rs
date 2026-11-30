@@ -39,10 +39,6 @@ pub enum BridgeError {
 impl Bridge {
     /// Runs `future` on the core's runtime. The returned task resolves with
     /// its output, or `None` if it panicked; dropping the task aborts it.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the sign-in screen, built next, runs its commands here")
-    )]
     pub fn run<T, F>(&self, cx: &App, future: F) -> Task<Option<T>>
     where
         T: Send + 'static,
@@ -102,10 +98,6 @@ impl Bridge {
     }
 
     /// The core, for the commands a view runs through [`Self::run`].
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the sign-in screen, built next, runs its commands here")
-    )]
     #[must_use]
     pub const fn core(&self) -> &Arc<Core> {
         &self.core

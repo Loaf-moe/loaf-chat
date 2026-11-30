@@ -76,6 +76,8 @@ separated_literal_suffix = "allow"
 impl_trait_in_params = "allow"
 # Copy is written as people read it: emoji and typographic characters included.
 non_ascii_literal = "allow"
+# A screen's transitions are split by state across files (password.rs, browser.rs…), each its own impl block.
+multiple_inherent_impl = "allow"
 
 # Dependencies build optimized in dev and test: the store's PBKDF2 key
 # (200,000 rounds), Olm key generation and SQLite take seconds per sign-in
