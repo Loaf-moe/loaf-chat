@@ -55,7 +55,7 @@ renders BT.709 video with BT.601 colours.
 | Core | Rust, tokio |
 | Matrix | matrix-rust-sdk and matrix-sdk-ui (`SyncService`, `RoomListService`, `Timeline`, `NotificationClient`) |
 | Calls | livekit (Rust SDK) on every platform |
-| Desktop | GPUI and gpui-component ("GPUIKit", gpui-kit.com), on the `gpui-pre` snapshot gpui-component pins; GPUI forked in-repo |
+| Desktop | GPUI and gpui-component ("GPUIKit", gpui-kit.com), on the `gpui-pre` snapshot gpui-component pins (0.11 and 0.3.14 since desktop sign-in); GPUI forked in-repo |
 | iOS | SwiftUI over UniFFI bindings |
 | iOS project | XcodeGen (`ios/project.yml`); the `.pbxproj` is generated, not committed |
 | Tooling | `mise.toml` pins toolchains and defines every task (build, test, lint, generate); CI only calls `mise run` |
