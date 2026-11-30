@@ -6,6 +6,7 @@ use core::time::Duration;
 use std::fs::{File, read_to_string};
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::thread;
 use std::time::SystemTime;
 
 use matrix_sdk::ruma::api::error::RetryAfter;
@@ -928,6 +929,25 @@ async fn sign_in_after_success_with_another_handle_is_not_signed_out() {
     );
 }
 
+#[tokio::test]
+async fn dropping_a_sign_in_stops_it() {
+    let homeserver = MockHomeserver::new().await;
+    let device = TestDevice::new();
+    Mock::given(method("POST"))
+        .and(path("/_matrix/client/v3/login"))
+        .respond_with(login_ok().set_delay(Duration::from_millis(500)))
+        .mount(&homeserver.mock)
+        .await;
+    let (core, password) = launch_and_discover_password(&homeserver, &device).await;
+
+    timeout(Duration::from_millis(100), password.sign_in("alice", PASSWORD))
+        .await
+        .unwrap_err();
+    // Past the server's answer: a sign-in still running would be signed in.
+    sleep(Duration::from_millis(800)).await;
+    assert_eq!(state(&core), SessionState::SignedOut);
+}
+
 // ---- Keeping the session across launches ----
 
 #[tokio::test]
@@ -1131,6 +1151,20 @@ async fn sign_in_futures_are_send() {
     assert_send(&password.sign_in("alice", PASSWORD));
     assert_send(&browser.sign_in());
     assert_send(&core.session().sign_out());
+}
+
+#[tokio::test]
+async fn a_signed_in_core_can_be_dropped_on_a_plain_thread() {
+    let homeserver = MockHomeserver::new().await;
+    let device = TestDevice::new();
+    let signed_in = launch_signed_in(&homeserver, &device).await;
+    thread::spawn(move || drop(signed_in)).join().unwrap();
+
+    // A restored client holds open store connections, whose pool needs a
+    // tokio reactor to close.
+    let restored = device.launch().await;
+    assert_eq!(state(&restored), alice());
+    thread::spawn(move || drop(restored)).join().unwrap();
 }
 
 // ---- Logs ----

@@ -57,6 +57,17 @@ struct SignedInClient {
     change_watcher: JoinHandle<()>,
 }
 
+impl Drop for Session {
+    /// matrix-sdk's store pool needs a tokio reactor to close, so the
+    /// signed-in client is dropped inside the core's runtime, whichever
+    /// thread drops the session.
+    fn drop(&mut self) {
+        let signed_in = self.signed_in.get_mut().unwrap_or_else(PoisonError::into_inner).take();
+        let _entered = self.runtime.enter();
+        drop(signed_in);
+    }
+}
+
 /// Why `Session::sign_in_on_fresh_store` didn't sign in.
 #[derive(Debug)]
 pub(crate) enum SignInError<E> {
@@ -156,16 +167,17 @@ impl Session {
     /// Closes the store in the background and opens it again in the foreground.
     pub(crate) async fn set_app_state(&self, state: AppState) {
         let Some(client) = self.client() else { return };
-        self.run(async move {
-            match state {
-                AppState::Background => client.close_stores().await,
-                AppState::Foreground => client.reopen_stores().await,
-            }
-        })
-        .await;
+        self.runtime
+            .run_to_end(async move {
+                match state {
+                    AppState::Background => client.close_stores().await,
+                    AppState::Foreground => client.reopen_stores().await,
+                }
+            })
+            .await;
     }
 
-    /// Runs `work` on the core's runtime.
+    /// Runs `work` on the core's runtime; dropping the returned future stops it.
     pub(crate) async fn run<T>(&self, work: impl Future<Output = T> + Send + 'static) -> T
     where
         T: Send + 'static,
@@ -337,19 +349,19 @@ impl Session {
             return;
         }
         let session = Arc::clone(self);
-        // A task of its own, so it finishes even if the caller stops waiting.
-        self.run(async move {
-            let signed_in = session.lock_signed_in().take();
-            if let Some(SignedInClient { client, change_watcher }) = signed_in {
-                change_watcher.abort();
-                client.log_out_on_server().await;
-                client.close_stores().await;
-                session.wipe_store_and_secrets().await;
-                session.state.set(SessionState::SignedOut);
-            }
-            session.signing_out.store(false, Ordering::SeqCst);
-        })
-        .await;
+        self.runtime
+            .run_to_end(async move {
+                let signed_in = session.lock_signed_in().take();
+                if let Some(SignedInClient { client, change_watcher }) = signed_in {
+                    change_watcher.abort();
+                    client.log_out_on_server().await;
+                    client.close_stores().await;
+                    session.wipe_store_and_secrets().await;
+                    session.state.set(SessionState::SignedOut);
+                }
+                session.signing_out.store(false, Ordering::SeqCst);
+            })
+            .await;
     }
 
     /// Deletes the Matrix store and both secrets. A failing step is logged
