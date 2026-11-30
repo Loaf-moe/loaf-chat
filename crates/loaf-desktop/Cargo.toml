@@ -22,7 +22,10 @@ tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "env-filter"] }
 thiserror = "2.0.20"
 url = "2.5.8"
+apple-native-keyring-store = { version = "1.0.3", features = ["keychain"] }
 block2 = "0.6.2"
+keyring-core = "1.1"
+security-framework = "3.7"
 dispatch2 = { version = "0.3.1", features = ["objc2"] }
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSWindow"] }

@@ -1,12 +1,9 @@
 //! The window's root view: routes the app's state to a screen.
 
-use std::path::PathBuf;
-
 use gpui::{Context, IntoElement, ParentElement as _, Render, Styled as _, Window, div};
 use gpui_component::button::Button;
 
-use crate::bridge::Bridge;
-use crate::startup;
+use crate::startup::{self, Failure};
 
 use crate::ui::fonts;
 use crate::ui::theme::Theme;
@@ -15,13 +12,8 @@ use crate::ui::theme::Theme;
 pub enum Root {
     /// The core is running.
     Started,
-    /// The core couldn't start: the data folder couldn't be created.
-    Failed {
-        /// The folder that couldn't be created.
-        data_dir: PathBuf,
-        /// Why, in the platform's words.
-        message: String,
-    },
+    /// The app couldn't start; "try again" retries.
+    Failed(Failure),
 }
 
 impl Render for Root {
@@ -38,14 +30,14 @@ impl Render for Root {
             .font_family(fonts::BODY);
         match self {
             Self::Started => body.child(div().font_family(fonts::DISPLAY).text_3xl().child("loaf")),
-            Self::Failed { data_dir, message } => body
+            Self::Failed(failure) => body
                 .child(
                     div()
                         .font_family(fonts::DISPLAY)
                         .text_2xl()
-                        .child(format!("couldn't create the data folder at {}", data_dir.display())),
+                        .child(failure.heading.clone()),
                 )
-                .child(div().text_color(theme.text_muted).child(message.clone()))
+                .child(div().text_color(theme.text_muted).child(failure.detail.clone()))
                 .child(
                     Button::new("try-again")
                         .label("try again")
@@ -58,16 +50,12 @@ impl Render for Root {
 impl Root {
     /// Starts the core again after a failed start.
     fn retry(&mut self, cx: &mut Context<Self>) {
-        match Bridge::start(startup::config()) {
+        match startup::start() {
             Ok(bridge) => {
                 cx.set_global(bridge);
                 *self = Self::Started;
             }
-            Err(error) => {
-                if let Self::Failed { message, data_dir: _ } = self {
-                    *message = error.to_string();
-                }
-            }
+            Err(failure) => *self = Self::Failed(failure),
         }
         cx.notify();
     }

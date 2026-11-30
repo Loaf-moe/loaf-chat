@@ -198,6 +198,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d301b3b94cb4b2f23d7917810addbbaff90738e0ca2be692bd027e70d7e0330c"
 
 [[package]]
+name = "apple-native-keyring-store"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "02e465454e78fda6f7cd9dab7eb47518ca28c59b1bc392ca865af61452741dd3"
+dependencies = [
+ "keyring-core",
+ "log",
+ "security-framework",
+]
+
+[[package]]
 name = "ar_archive_writer"
 version = "0.5.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4185,6 +4196,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "keyring-core"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "281c851dbae0de36d405299dd463126df4826dc32665c1314e931696b8cdee77"
+dependencies = [
+ "log",
+]
+
+[[package]]
 name = "khronos-egl"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4383,17 +4403,20 @@ dependencies = [
 name = "loaf-desktop"
 version = "0.1.0"
 dependencies = [
+ "apple-native-keyring-store",
  "async-trait",
  "block2 0.6.2",
  "dispatch2",
  "gpui-component",
  "gpui-pre",
  "gpui-pre-platform",
+ "keyring-core",
  "loaf-core",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-authentication-services",
  "objc2-foundation 0.3.2",
+ "security-framework",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
