@@ -55,7 +55,7 @@ renders BT.709 video with BT.601 colours.
 | Core | Rust, tokio |
 | Matrix | matrix-rust-sdk and matrix-sdk-ui (`SyncService`, `RoomListService`, `Timeline`, `NotificationClient`) |
 | Calls | livekit (Rust SDK) on every platform |
-| Desktop | GPUI and gpui-component ("GPUIKit", gpui-kit.com), on the `gpui-pre` snapshot gpui-component pins; GPUI forked in-repo |
+| Desktop | GPUI and gpui-component ("GPUIKit", gpui-kit.com), on the `gpui-pre` snapshot gpui-component pins (0.11 and 0.3.14 since desktop sign-in); GPUI forked in-repo |
 | iOS | SwiftUI over UniFFI bindings |
 | iOS project | XcodeGen (`ios/project.yml`); the `.pbxproj` is generated, not committed |
 | Tooling | `mise.toml` pins toolchains and defines every task (build, test, lint, generate); CI only calls `mise run` |
@@ -93,9 +93,10 @@ emitting `VectorDiff`, so a new message is one `PushBack`. Values are
 immutable view models the core defines (`RoomSummary`, `TimelineItem`,
 `Participant`, …). No matrix-sdk or livekit type crosses the boundary.
 
-**Runtime.** The core owns a tokio runtime. Each public `async fn` runs its
-work on that runtime and returns a future any executor can await, so GPUI's
-executor and Swift's concurrency never need tokio.
+**Runtime.** The core's futures run on tokio, and the shell provides the
+runtime: the desktop bridge holds one and spawns each call on it, awaiting
+the result from GPUI's executor; on iOS, UniFFI's `async_runtime = "tokio"`
+does the same for Swift's concurrency.
 
 **Inside.** Each area runs tasks that subscribe to its ports' streams, apply Loaf's
 own rules (unread state, mentions, the notifier's decision) and publish view
