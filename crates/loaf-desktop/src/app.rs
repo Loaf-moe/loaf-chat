@@ -8,6 +8,7 @@ use loaf_core::session::SessionState;
 
 use crate::bridge::{Bridge, SessionModel};
 use crate::features::sign_in::{LOAF_MOE, SignInScreen};
+use crate::features::signed_in::SignedIn;
 use crate::startup::{self, Failure};
 use crate::ui::button::Button;
 use crate::ui::fonts;
@@ -16,12 +17,12 @@ use crate::ui::theme::Theme;
 
 /// What the window shows.
 pub enum Root {
-    /// The core is running; the screen follows its session.
+    /// The core is running; the page follows its session.
     Started {
         /// The session's state.
         session: Entity<SessionModel>,
-        /// The sign-in screen, while signed out; a new one each time.
-        sign_in: Option<Entity<SignInScreen>>,
+        /// The page for that state.
+        page: Page,
         /// Follows the session.
         _observing: Subscription,
     },
@@ -29,29 +30,38 @@ pub enum Root {
     Failed(Failure),
 }
 
+/// The page for the session's state.
+pub enum Page {
+    /// Signed out: a fresh sign-in screen each time.
+    SignIn(Entity<SignInScreen>),
+    /// Signed in.
+    SignedIn(Entity<SignedIn>),
+}
+
 impl Render for Root {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.global::<Theme>();
         let content: AnyElement = match self {
             Self::Started {
-                sign_in: Some(sign_in),
+                page: Page::SignIn(screen),
                 session: _,
                 _observing: _,
-            } => sign_in.clone().into_any_element(),
+            } => screen.clone().into_any_element(),
             Self::Started {
-                session,
-                sign_in: None,
+                page: Page::SignedIn(screen),
+                session: _,
                 _observing: _,
-            } => {
-                let line = match session.read(cx).state() {
-                    SessionState::SignedOut => String::new(),
-                    SessionState::SignedIn { user, device: _ } => format!("signed in as {}", user.as_str()),
-                };
-                centred(&theme)
-                    .child(div().font_family(fonts::DISPLAY).text_3xl().child(line))
-                    .into_any_element()
-            }
-            Self::Failed(failure) => centred(&theme)
+            } => screen.clone().into_any_element(),
+            Self::Failed(failure) => div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .items_center()
+                .justify_center()
+                .bg(theme.surface)
+                .text_color(theme.text)
+                .font_family(fonts::BODY)
                 .child(Heading::new(failure.heading.clone(), ""))
                 .child(div().text_color(theme.text_muted).child(failure.detail.clone()))
                 .child(
@@ -66,20 +76,6 @@ impl Render for Root {
     }
 }
 
-/// A full-window column with its content centred.
-fn centred(theme: &Theme) -> gpui::Div {
-    div()
-        .size_full()
-        .flex()
-        .flex_col()
-        .gap_4()
-        .items_center()
-        .justify_center()
-        .bg(theme.surface)
-        .text_color(theme.text)
-        .font_family(fonts::BODY)
-}
-
 impl Root {
     /// The root for how startup went.
     pub fn new(started: Result<Bridge, Failure>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -89,38 +85,60 @@ impl Root {
         }
     }
 
+    /// The page showing, once started.
+    #[cfg(test)]
+    #[must_use]
+    pub const fn page(&self) -> Option<&Page> {
+        match self {
+            Self::Started {
+                page,
+                session: _,
+                _observing: _,
+            } => Some(page),
+            Self::Failed(_) => None,
+        }
+    }
+
     /// Keeps the bridge for the app and follows its session.
     fn started(bridge: Bridge, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let session = bridge.session_model(cx);
         cx.set_global(bridge);
+        let page = Self::page_for(session.read(cx).state().clone(), window, cx);
         let observing = cx.observe_in(&session, window, |this, _, window, cx| this.follow_session(window, cx));
-        let mut root = Self::Started {
+        Self::Started {
             session,
-            sign_in: None,
+            page,
             _observing: observing,
-        };
-        root.follow_session(window, cx);
-        root
+        }
     }
 
-    /// Shows a fresh sign-in screen when the session signs out, and drops it
-    /// when it signs in.
+    /// The page for `state`.
+    fn page_for(state: SessionState, window: &mut Window, cx: &mut Context<Self>) -> Page {
+        match state {
+            SessionState::SignedOut => Page::SignIn(cx.new(|cx| SignInScreen::new(LOAF_MOE.to_owned(), window, cx))),
+            SessionState::SignedIn { user, device: _ } => Page::SignedIn(cx.new(|_| SignedIn::new(user))),
+        }
+    }
+
+    /// Swaps the page when the session signs in or out; a page already
+    /// showing its state stays as it is.
     fn follow_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Self::Started {
             session,
-            sign_in,
+            page,
             _observing: _,
         } = self
         {
-            match session.read(cx).state() {
-                SessionState::SignedOut => {
-                    if sign_in.is_none() {
-                        *sign_in = Some(cx.new(|cx| SignInScreen::new(LOAF_MOE.to_owned(), window, cx)));
-                    }
-                }
-                SessionState::SignedIn { user: _, device: _ } => *sign_in = None,
+            let state = session.read(cx).state().clone();
+            let showing = matches!(
+                (&state, &*page),
+                (SessionState::SignedOut, Page::SignIn(_))
+                    | (SessionState::SignedIn { user: _, device: _ }, Page::SignedIn(_))
+            );
+            if !showing {
+                *page = Self::page_for(state, window, cx);
+                cx.notify();
             }
-            cx.notify();
         }
     }
 
@@ -128,5 +146,77 @@ impl Root {
     fn retry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         *self = Self::new(startup::start(), window, cx);
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::sync::Arc;
+
+    use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, WindowAppearance};
+
+    use super::{Page, Root};
+    use crate::test_support::{Homeserver, Ports, eventually, themed_window};
+
+    /// A root on a bridge over `ports`.
+    fn root<'cx>(cx: &'cx mut TestAppContext, ports: &Ports) -> (Entity<Root>, &'cx mut VisualTestContext) {
+        cx.executor().allow_parking();
+        let bridge = ports.bridge();
+        themed_window(cx, WindowAppearance::Light, move |window, cx| {
+            Root::new(Ok(bridge), window, cx)
+        })
+    }
+
+    fn signed_in(cx: &mut VisualTestContext, root: &Entity<Root>) -> bool {
+        cx.read(|cx| matches!(root.read(cx).page(), Some(Page::SignedIn(_))))
+    }
+
+    fn signing_in(cx: &mut VisualTestContext, root: &Entity<Root>) -> bool {
+        cx.read(|cx| matches!(root.read(cx).page(), Some(Page::SignIn(_))))
+    }
+
+    /// Signs in once on `ports`, so their secrets hold a session.
+    fn stored_session(ports: &Ports, server: &Homeserver) {
+        let bridge = ports.bridge();
+        let session = Arc::clone(bridge.core().session());
+        let address = server.address();
+        ports.block_on(async move {
+            let server = session.discover(&address).await.unwrap();
+            server.password_sign_in().unwrap().sign_in("alice", "pw").await.unwrap();
+        });
+    }
+
+    fn server(ports: &Ports) -> Homeserver {
+        ports.block_on(async {
+            let server = Homeserver::new().await;
+            server.offers_password().await;
+            server.accepts_password("alice", "pw").await;
+            server.accepts_logout().await;
+            server
+        })
+    }
+
+    #[gpui::test]
+    fn restored_session_opens_signed_in(cx: &mut TestAppContext) {
+        let ports = Ports::new();
+        let server = server(&ports);
+        stored_session(&ports, &server);
+        let (root, cx) = root(cx, &ports);
+        assert!(signed_in(cx, &root));
+        assert!(cx.debug_bounds("button sign out").is_some());
+    }
+
+    #[gpui::test]
+    fn sign_out_returns_to_sign_in(cx: &mut TestAppContext) {
+        let ports = Ports::new();
+        let server = server(&ports);
+        stored_session(&ports, &server);
+        let (root, cx) = root(cx, &ports);
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds("button sign out").unwrap();
+        cx.simulate_click(bounds.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert!(signing_in(cx, &root) || cx.debug_bounds("button signing out…").is_some());
+        eventually(cx, |cx| signing_in(cx, &root));
     }
 }
