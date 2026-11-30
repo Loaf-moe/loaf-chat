@@ -43,6 +43,9 @@ pub struct Session {
     store_dir: PathBuf,
     /// Held for the whole of a sign-in, so a second one finds it taken.
     signing_in: AsyncMutex<()>,
+    /// What the shell last reported. Held while it is applied to a client,
+    /// so a client signed in meanwhile gets it too, in order.
+    app_state: AsyncMutex<AppState>,
     /// A sign-out is under way; another call does nothing.
     signing_out: AtomicBool,
     /// The signed-in client and the task keeping its tokens.
@@ -115,6 +118,7 @@ impl Session {
             device_name,
             store_dir,
             signing_in: AsyncMutex::new(()),
+            app_state: AsyncMutex::new(AppState::Foreground),
             signing_out: AtomicBool::new(false),
             signed_in: Mutex::new(None),
         }
@@ -164,11 +168,20 @@ impl Session {
         self.run(async move { client.display_name().await }).await
     }
 
-    /// Closes the store in the background and opens it again in the foreground.
-    pub(crate) async fn set_app_state(&self, state: AppState) {
-        let Some(client) = self.client() else { return };
+    /// Records `state` and applies it to the signed-in client: the store
+    /// closes in the background and opens again in the foreground. A sign-in
+    /// under way keeps its store open until it finishes, then gets the state
+    /// recorded here.
+    pub(crate) async fn set_app_state(self: &Arc<Self>, state: AppState) {
+        let session = Arc::clone(self);
         self.runtime
             .run_to_end(async move {
+                let mut current = session.app_state.lock().await;
+                if *current == state {
+                    return;
+                }
+                *current = state;
+                let Some(client) = session.client() else { return };
                 match state {
                     AppState::Background => client.close_stores().await,
                     AppState::Foreground => client.reopen_stores().await,
@@ -247,7 +260,7 @@ impl Session {
         };
         match written {
             Ok(session) => {
-                self.set_signed_in(client, session.user, session.device);
+                self.set_signed_in(client, session.user, session.device).await;
                 Ok(())
             }
             Err(error) => {
@@ -292,7 +305,7 @@ impl Session {
             Err(error) => return tracing::warn!(%error, "secret store unavailable at start; staying signed out"),
         };
         match sdk::restore_client(&session, &self.store_dir, &passphrase).await {
-            Ok(client) => self.set_signed_in(client, session.user, session.device),
+            Ok(client) => self.set_signed_in(client, session.user, session.device).await,
             Err(error) => {
                 tracing::warn!(%error, "wiping local data");
                 self.wipe_store_and_secrets().await;
@@ -302,7 +315,13 @@ impl Session {
 
     /// Holds `client` as the signed-in one, starts writing its refreshed
     /// tokens, and publishes `SignedIn`.
-    fn set_signed_in(self: &Arc<Self>, client: MatrixClient, user: UserId, device: DeviceId) {
+    async fn set_signed_in(self: &Arc<Self>, client: MatrixClient, user: UserId, device: DeviceId) {
+        // Held until the client is in place, so a state reported meanwhile
+        // waits and then reaches it.
+        let app_state = self.app_state.lock().await;
+        if *app_state == AppState::Background {
+            client.close_stores().await;
+        }
         // Subscribed before the task starts, so no change is missed.
         let changes = client.token_changes();
         let change_watcher = self.runtime.spawn(watch_token_changes(Arc::downgrade(self), changes));

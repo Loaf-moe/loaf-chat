@@ -3,7 +3,7 @@
 
 use alloc::sync::Arc;
 use core::time::Duration;
-use std::fs::{File, read_to_string};
+use std::fs::{File, read_dir, read_to_string};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::thread;
@@ -118,6 +118,15 @@ impl MockHomeserver {
             .await;
     }
 
+    /// Answers alice's display name with "Alice".
+    async fn answers_display_name(&self) {
+        Mock::given(method("GET"))
+            .and(path_regex(DISPLAY_NAME_PATH))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "displayname": "Alice" })))
+            .mount(&self.mock)
+            .await;
+    }
+
     /// Answers alice's display name with an unknown token for [`ACCESS`],
     /// so the client refreshes with `refresh`, and with "Alice" for any
     /// other token.
@@ -186,6 +195,16 @@ impl TestDevice {
         self.secret(SESSION_KEY)
             .await
             .map(|secret| StoredSession::from_secret(&secret).unwrap())
+    }
+
+    /// Some connection to the Matrix store is open: SQLite keeps a `-shm`
+    /// file beside each database exactly while one is.
+    fn has_open_store(&self) -> bool {
+        read_dir(self.store_dir()).is_ok_and(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .any(|entry| entry.file_name().to_string_lossy().ends_with("-shm"))
+        })
     }
 
     /// Nothing of a session is left on this device.
@@ -946,6 +965,50 @@ async fn dropping_a_sign_in_stops_it() {
     // Past the server's answer: a sign-in still running would be signed in.
     sleep(Duration::from_millis(800)).await;
     assert_eq!(state(&core), SessionState::SignedOut);
+}
+
+#[tokio::test]
+async fn background_closes_the_signed_in_store() {
+    let homeserver = MockHomeserver::new().await;
+    let device = TestDevice::new();
+    let core = launch_signed_in(&homeserver, &device).await;
+    assert!(device.has_open_store());
+
+    core.set_app_state(AppState::Background).await;
+    assert!(!device.has_open_store());
+}
+
+#[tokio::test]
+async fn foreground_after_background_opens_the_store_again() {
+    let homeserver = MockHomeserver::new().await;
+    let device = TestDevice::new();
+    homeserver.answers_display_name().await;
+    let core = launch_signed_in(&homeserver, &device).await;
+
+    core.set_app_state(AppState::Background).await;
+    core.set_app_state(AppState::Foreground).await;
+    assert!(device.has_open_store());
+    assert_eq!(core.session().display_name().await, Ok(Some("Alice".into())));
+}
+
+#[tokio::test]
+async fn a_sign_in_that_finishes_in_the_background_closes_its_store() {
+    let homeserver = MockHomeserver::new().await;
+    let device = TestDevice::new();
+    Mock::given(method("POST"))
+        .and(path("/_matrix/client/v3/login"))
+        .respond_with(login_ok().set_delay(Duration::from_millis(300)))
+        .mount(&homeserver.mock)
+        .await;
+    let (core, password) = launch_and_discover_password(&homeserver, &device).await;
+
+    let (signed_in, ()) = tokio::join!(password.sign_in("alice", PASSWORD), async {
+        sleep(Duration::from_millis(100)).await;
+        core.set_app_state(AppState::Background).await;
+    });
+    signed_in.unwrap();
+    assert_eq!(state(&core), alice());
+    assert!(!device.has_open_store());
 }
 
 // ---- Keeping the session across launches ----

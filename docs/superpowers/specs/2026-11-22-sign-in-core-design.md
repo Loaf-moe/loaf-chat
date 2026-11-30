@@ -176,8 +176,11 @@ enum AccountError {
 `Core::start` is async and resolves once restore has finished, so a shell
 opens on the right screen with no flash of sign-in. Besides `session()`,
 `Core` has `set_app_state`: `Background` closes the Matrix store
-(`Client::pause`) and `Foreground` reopens it. iOS must report `Background`
-before it suspends the app, and a shell reports it on quit.
+(`Client::pause`) and `Foreground` reopens it. The session keeps the state
+last reported. A sign-in under way keeps its store open, since it needs it;
+one that finishes in the background closes its store as it publishes
+`SignedIn`. iOS must report `Background` before it suspends the app, and a
+shell reports it on quit.
 
 **Runtime.** `Core::start` builds a multi-threaded tokio runtime the core
 owns (architecture spec, "Runtime"). Every public `async fn` spawns its work
@@ -438,7 +441,13 @@ retried after a cancel signs in; a loopback redirect registers without its
 port.
 
 **One at a time:** a sign-in during another is `Busy`; a sign-in after
-success with another handle is `NotSignedOut`.
+success with another handle is `NotSignedOut`; dropping a sign-in stops it.
+
+**App state:** `Background` closes the signed-in store; `Foreground` after
+it opens the store again and `display_name` answers; a sign-in that finishes
+in the background closes its store. A store is open while SQLite keeps a
+`-shm` file beside a database, so tests read that from the device's data
+directory.
 
 **Keeping the session:** nothing stored starts signed out; a stored session
 restores signed in with the server unreachable and keeps the device key
@@ -448,7 +457,8 @@ made at sign-in; signed out there is no device key and `display_name` is
 session or a store that won't restore wipes; refreshed tokens reach
 `SecretStore` (reached through `display_name`); an unrefreshable token signs out and wipes; signing out wipes
 even when server logout fails; a second sign-out in flight does nothing;
-signing in again after signing out works.
+signing in again after signing out works; a signed-in core, fresh or
+restored, can be dropped on a thread with no runtime.
 
 **Logs:** the `tracing` output of a full sign-in, refresh and sign-out
 contains no token, password or passphrase.
