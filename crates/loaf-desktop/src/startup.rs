@@ -1,19 +1,20 @@
 //! Startup: logging, the core, the window.
 
 use std::env::home_dir;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui::{App, AppContext as _, Bounds, TitlebarOptions, Window, WindowBounds, WindowOptions, px, size};
 use loaf_core::core::{CoreConfig, StartError};
+use tracing_appender::non_blocking::NonBlocking;
 use tracing_appender::non_blocking::WorkerGuard;
-use tracing_appender::rolling::daily;
+use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::EnvFilter;
 
 use crate::app::Root;
 use crate::bridge::{Bridge, BridgeError};
-use crate::platform;
 use crate::ui::fonts;
 use crate::ui::theme::Theme;
+use crate::{platform, quit};
 
 /// Where the app keeps the Matrix store and its logs.
 fn data_dir() -> PathBuf {
@@ -62,15 +63,26 @@ impl From<BridgeError> for Failure {
     }
 }
 
-/// Logs to `data_dir/logs`, a file a day. The guard flushes on drop.
-fn start_logging() -> WorkerGuard {
-    let (writer, guard) = tracing_appender::non_blocking(daily(data_dir().join("logs"), "loaf.log"));
+/// A writer to `dir`, a file a day, or `None` if the folder can't be made:
+/// the start-failure face reports that, so logging stays quiet.
+fn log_writer(dir: &Path) -> Option<(NonBlocking, WorkerGuard)> {
+    RollingFileAppender::builder()
+        .rotation(Rotation::DAILY)
+        .filename_prefix("loaf.log")
+        .build(dir)
+        .ok()
+        .map(tracing_appender::non_blocking)
+}
+
+/// Logs to `data_dir/logs` when it can. The guard flushes on drop.
+fn start_logging() -> Option<WorkerGuard> {
+    let (writer, guard) = log_writer(&data_dir().join("logs"))?;
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
         .with_writer(writer)
         .with_ansi(false)
         .init();
-    guard
+    Some(guard)
 }
 
 /// Starts the core, then runs the app until its window closes.
@@ -79,6 +91,7 @@ pub fn run() {
     let started = start();
     gpui_platform::application().run(move |cx: &mut App| {
         gpui_component::init(cx);
+        quit::install(cx, |cx| cx.quit());
         if let Err(error) = fonts::register(cx) {
             tracing::error!(%error, "fonts");
         }
@@ -119,4 +132,27 @@ fn apply_appearance(window: &mut Window, cx: &mut App) {
     cx.set_global(Theme::for_appearance(window.appearance()));
     gpui_component::Theme::sync_system_appearance(Some(window), cx);
     window.refresh();
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::write;
+
+    use tempfile::TempDir;
+
+    use super::log_writer;
+
+    #[test]
+    fn unwritable_log_folder_gives_no_writer() {
+        let dir = TempDir::new().unwrap();
+        let file = dir.path().join("not-a-folder");
+        write(&file, "x").unwrap();
+        assert!(log_writer(&file.join("logs")).is_none());
+    }
+
+    #[test]
+    fn writable_log_folder_gives_a_writer() {
+        let dir = TempDir::new().unwrap();
+        assert!(log_writer(&dir.path().join("logs")).is_some());
+    }
 }
