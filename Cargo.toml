@@ -69,3 +69,6 @@ unneeded_field_pattern = "allow"
 question_mark_used = "allow"
 # GPUI hands every closure its own context, named `cx` by convention, over the outer one.
 shadow_reuse = "allow"
+shadow_unrelated = "allow"
+# One side of a contradicting pair; `7_u8` is the form default_numeric_fallback suggests, so unseparated_literal_suffix stays on.
+separated_literal_suffix = "allow"

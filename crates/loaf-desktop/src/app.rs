@@ -1,17 +1,24 @@
 //! The window's root view: routes the app's state to a screen.
 
-use gpui::{Context, IntoElement, ParentElement as _, Render, Styled as _, Window, div};
+use gpui::{Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Subscription, Window, div};
 use gpui_component::button::Button;
 
-use crate::startup::{self, Failure};
+use loaf_core::session::SessionState;
 
+use crate::bridge::{Bridge, SessionModel};
+use crate::startup::{self, Failure};
 use crate::ui::fonts;
 use crate::ui::theme::Theme;
 
 /// What the window shows.
 pub enum Root {
-    /// The core is running.
-    Started,
+    /// The core is running; the screen follows its session.
+    Started {
+        /// The session's state.
+        session: Entity<SessionModel>,
+        /// Re-renders when it changes.
+        _observing: Subscription,
+    },
     /// The app couldn't start; "try again" retries.
     Failed(Failure),
 }
@@ -29,7 +36,14 @@ impl Render for Root {
             .text_color(theme.text)
             .font_family(fonts::BODY);
         match self {
-            Self::Started => body.child(div().font_family(fonts::DISPLAY).text_3xl().child("loaf")),
+            Self::Started { session, _observing: _ } => {
+                let line = match session.read(cx).state() {
+                    SessionState::SignedOut => "signed out".to_owned(),
+                    SessionState::SignedIn { user, device: _ } => format!("signed in as {}", user.as_str()),
+                };
+                body.child(div().font_family(fonts::DISPLAY).text_3xl().child("loaf"))
+                    .child(div().text_color(theme.text_muted).child(line))
+            }
             Self::Failed(failure) => body
                 .child(
                     div()
@@ -48,15 +62,28 @@ impl Render for Root {
 }
 
 impl Root {
+    /// The root for how startup went.
+    pub fn new(started: Result<Bridge, Failure>, cx: &mut Context<Self>) -> Self {
+        match started {
+            Ok(bridge) => Self::started(bridge, cx),
+            Err(failure) => Self::Failed(failure),
+        }
+    }
+
+    /// Keeps the bridge for the app and follows its session.
+    fn started(bridge: Bridge, cx: &mut Context<Self>) -> Self {
+        let session = bridge.session_model(cx);
+        cx.set_global(bridge);
+        let observing = cx.observe(&session, |_, _, cx| cx.notify());
+        Self::Started {
+            session,
+            _observing: observing,
+        }
+    }
+
     /// Starts the core again after a failed start.
     fn retry(&mut self, cx: &mut Context<Self>) {
-        match startup::start() {
-            Ok(bridge) => {
-                cx.set_global(bridge);
-                *self = Self::Started;
-            }
-            Err(failure) => *self = Self::Failed(failure),
-        }
+        *self = Self::new(startup::start(), cx);
         cx.notify();
     }
 }

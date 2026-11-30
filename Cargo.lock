@@ -4412,17 +4412,21 @@ dependencies = [
  "gpui-pre-platform",
  "keyring-core",
  "loaf-core",
+ "matrix-sdk",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-authentication-services",
  "objc2-foundation 0.3.2",
  "security-framework",
+ "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
  "url",
+ "wiremock",
 ]
 
 [[package]]
