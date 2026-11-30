@@ -1,9 +1,12 @@
 //! The window's root view: routes the app's state to a screen.
 
+use alloc::sync::Arc;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Subscription,
     Window, div,
 };
+
+use loaf_core::core::AppState;
 use loaf_core::session::SessionState;
 
 use crate::bridge::{Bridge, SessionModel};
@@ -105,6 +108,18 @@ impl Root {
         cx.set_global(bridge);
         let page = Self::page_for(session.read(cx).state().clone(), window, cx);
         let observing = cx.observe_in(&session, window, |this, _, window, cx| this.follow_session(window, cx));
+        // The core closes its store when told the app is going away.
+        cx.on_app_quit(|_, cx| {
+            let core = Arc::clone(cx.global::<Bridge>().core());
+            let closing = cx
+                .global::<Bridge>()
+                .run(cx, async move { core.set_app_state(AppState::Background).await });
+            async move {
+                // `None` only if the core's task panicked; the app is quitting either way.
+                let _closed: Option<()> = closing.await;
+            }
+        })
+        .detach();
         Self::Started {
             session,
             page,

@@ -17,7 +17,8 @@ mod stored;
 mod tests;
 
 pub use error::{
-    AccountError, BrowserError, DiscoverError, EmptyFields, FinishError, InvalidUserId, PasswordError, Unreachable,
+    AccountError, BrowserError, DiscoverError, EmptyFields, FinishError, InvalidUserId, PasswordError, ProfileError,
+    Unreachable,
 };
 pub use lifecycle::Session;
 pub use sign_in::{BrowserSignIn, Failed, PasswordSignIn, Server};

@@ -54,7 +54,7 @@ impl From<BridgeError> for Failure {
                 format!("couldn't create the data folder at {}", data_dir().display())
             }
             BridgeError::Keychain(_) => "couldn't open your keychain".to_owned(),
-            BridgeError::Runtime(_) => "loaf couldn't start".to_owned(),
+            BridgeError::Runtime(_) | BridgeError::Core(StartError::Runtime(_)) => "loaf couldn't start".to_owned(),
         };
         Self {
             heading,

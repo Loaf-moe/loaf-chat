@@ -112,12 +112,20 @@ impl PasswordSignIn {
                 error: PasswordError::Empty(fields),
             });
         }
-        let trimmed = user.trim();
+        let session = Arc::clone(&self.session);
+        let homeserver = self.homeserver.clone();
+        let user_text = user.trim().to_owned();
+        let password_text = password.to_owned();
         let signed_in = self
             .session
-            .sign_in_on_fresh_store(&self.homeserver, async |client, device_name| {
-                sdk::password_sign_in(client, trimmed, password, device_name).await
-            })
+            // Boxed: the sign-in's future is too large to move by value.
+            .run(Box::pin(async move {
+                session
+                    .sign_in_on_fresh_store(&homeserver, async |client, device_name| {
+                        sdk::password_sign_in(client, &user_text, &password_text, device_name).await
+                    })
+                    .await
+            }))
             .await;
         signed_in.map_err(|kept| Failed {
             handle: self,
@@ -165,15 +173,23 @@ impl BrowserSignIn {
         reason = "the handle comes back by value so the UI can retry; it is returned once per attempt"
     )]
     pub async fn sign_in(self) -> Result<(), Failed<Self, BrowserError>> {
-        let browser = self.session.auth_browser();
+        let session = Arc::clone(&self.session);
+        let homeserver = self.homeserver.clone();
+        let method = self.method.clone();
         let signed_in = self
             .session
-            .sign_in_on_fresh_store(&self.homeserver, async |client, device_name| match &self.method {
-                BrowserMethod::OAuth => sdk::oauth_sign_in(client, browser.as_ref()).await,
-                BrowserMethod::Sso { provider, name: _ } => {
-                    sdk::sso_sign_in(client, browser.as_ref(), provider.as_deref(), device_name).await
-                }
-            })
+            // Boxed: the sign-in's future is too large to move by value.
+            .run(Box::pin(async move {
+                let browser = session.auth_browser();
+                session
+                    .sign_in_on_fresh_store(&homeserver, async |client, device_name| match &method {
+                        BrowserMethod::OAuth => sdk::oauth_sign_in(client, browser.as_ref()).await,
+                        BrowserMethod::Sso { provider, name: _ } => {
+                            sdk::sso_sign_in(client, browser.as_ref(), provider.as_deref(), device_name).await
+                        }
+                    })
+                    .await
+            }))
             .await;
         signed_in.map_err(|kept| Failed {
             handle: self,
