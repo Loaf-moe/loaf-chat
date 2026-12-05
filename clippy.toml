@@ -2,3 +2,5 @@ allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
 allow-indexing-slicing-in-tests = true
+# semicolon_inside_block and semicolon_outside_block contradict on blocks rustfmt splits over lines; inside wins there.
+semicolon-outside-block-ignore-multiline = true
