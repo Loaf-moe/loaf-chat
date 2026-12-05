@@ -44,7 +44,7 @@ its own.
 | Debounce, countdown, re-pointing from a typed user id, cancel buttons | The shells: they react to the state and errors below |
 | Starting `SyncService`, sync state, MSC4186 | Sync and the room list (phase 2) |
 | `trust` on `SignedIn` | Sync: device keys only load once sync runs |
-| `SoftLoggedOut` and `SessionRevoked` | Sync: they're detected on authenticated requests. Until then a token the SDK can't refresh signs out |
+| `SoftLoggedOut` and `SessionRevoked` | Sync: they're detected on authenticated requests. Until then a token the server refuses to refresh signs out |
 | Removing the pusher on sign-out | iOS push |
 | Clearing downloaded media on sign-out | Media |
 | The SDK's cross-process refresh lock | The Notification Service Extension |
@@ -186,9 +186,9 @@ shell reports it on quit.
 owns (architecture spec, "Runtime"). Every public `async fn` spawns its work
 there and awaits the task, so its future runs on any executor, GPUI's and
 Swift's included, and none needs tokio. Dropping that future aborts the task
-(`discover`, the sign-ins, `device_key`, `display_name`); `Core::start`,
-`sign_out` and `set_app_state` go to the end even if the caller stops
-waiting. Background tasks (the token watcher) spawn on it too. Dropping the
+(`discover`, `device_key`, `display_name`, and a sign-in the server hasn't
+answered yet); `Core::start`, `sign_out`, `set_app_state` and a sign-in the
+server has answered go to the end even if the caller stops waiting. Background tasks (the token watcher) spawn on it too. Dropping the
 last `Arc<Session>` drops the signed-in client inside the runtime's context,
 since matrix-sdk's store pool needs a reactor to close, then stops the
 runtime without waiting (`shutdown_background`), so the core can be dropped
@@ -202,7 +202,9 @@ how the token refresh below is reached until sync exists.
 **Handles are moves.** `sign_in` takes `self`: success consumes the handle,
 failure returns it in `Failed`; the provider's name is on the handle
 (`browser.name()`), so errors don't repeat it. The `Server` and its handles are plain values;
-the UI drops what it no longer needs. Dropping a `sign_in` future cancels it.
+the UI drops what it no longer needs. Dropping a `sign_in` future cancels it
+until the server answers; after that the sign-in completes and the UI learns
+of it from `SessionState` ("Keeping the session").
 For Swift, `loaf-ffi` wraps each handle (iOS step).
 
 ## Rules
@@ -274,7 +276,8 @@ A browser the person closed is `Cancelled`; one that couldn't open is
 server without dynamic registration, or one refusing loaf's, is
 `RegistrationRefused` (before any page opens); a login token answered with one
 of the account codes above is `Account(..)`; any other login token,
-authorization code or callback the server refused is `ProviderDidntFinish`.
+authorization code or callback the server refused, with a Matrix error or
+without one, is `ProviderDidntFinish`.
 Network failures are `CouldntReach(..)` as for passwords.
 
 **OAuth client metadata:** `application_type: native`, `client_name: "Loaf
@@ -289,8 +292,16 @@ the authorization request uses the port. The shells' redirects: desktop
 **Signing in.** A sign-in first wipes `data_dir/matrix` (the session is
 signed out, so nothing there is kept), then signs in on a client with its
 SQLite store there, end-to-end encryption on, encrypted with a fresh random
-passphrase. The device's keys are made there at sign-in. Once the server
-accepts:
+passphrase. The device's keys are made there at sign-in.
+
+**The server's answer is the point of no return.** Before it, dropping the
+sign-in stops it: nothing was issued, and the store it leaves has no
+`session` secret, so the next sign-in or start wipes it. From the answer on
+(the `/login` response, or the browser's callback for OAuth) a token may
+exist on the server, so the rest runs in a task of its own to the end, and
+the session is kept even if nobody is waiting any more. That task is spawned
+with no `.await` after the answer arrives, so an abort can't land in
+between. Once the server accepts:
 1. Write the session and the passphrase to `SecretStore`. A failed write
    logs the token out (best effort, 15 s), wipes the store and is
    `CouldntFinish(Secrets(..))`, rather than leave a session that can't be
@@ -306,9 +317,7 @@ Any other failure wipes the store before returning.
 
 **Every wipe closes the client's stores first** (`Client::pause`, which waits
 for operations in flight), so nothing the old client still holds writes a
-file back into the wiped directory. A sign-in dropped
-mid-way leaves a store with no `session` secret, which the next sign-in or
-start wipes.
+file back into the wiped directory.
 
 What `SecretStore` holds: `session` (homeserver URL, user id, device id, and
 either the access and refresh tokens or, for OAuth, the client id and its
@@ -316,14 +325,27 @@ tokens) as JSON, and `store-passphrase`.
 
 **Restoring at start.** If `session` is present, build the client on the
 store and restore it: `SignedIn` with no network. A missing or corrupt
-`session` or passphrase, or a store that won't restore, wipes what's there
-and starts `SignedOut`. A `SecretStore` that errors (any `SecretStoreError`:
+`session` or passphrase, a missing store, or a store that won't restore,
+wipes what's there and starts `SignedOut`. Secrets with no store are what a
+wipe that couldn't delete them leaves behind; restoring them would open a
+new, empty store and make new keys under the old device id. A `SecretStore` that errors (any `SecretStoreError`:
 a keychain not yet unlocked, access denied) starts `SignedOut` *without*
 wiping, so the next launch can still restore.
 
 **Token refresh** is matrix-sdk's (`handle_refresh_tokens`). On the client's
-session changes, refreshed tokens are written to `SecretStore` at once; a
-token that couldn't be refreshed wipes local data and publishes `SignedOut`.
+session changes, refreshed tokens are written to `SecretStore` at once.
+matrix-sdk doesn't persist tokens, so `SecretStore` holds the only copy: a
+write that fails keeps the session and is tried again after 1 s, then at
+twice the wait each time up to 60 s, on the next refresh, and when the app
+goes to the `Background`, always with the tokens the client holds then.
+
+matrix-sdk reports a rejected token the same way whether the server refused
+the refresh or was never reached (for password and SSO sessions). So on that
+report the core refreshes once more to learn which. Only a refusal wipes
+local data and publishes `SignedOut`: a Matrix error with status 401 or 403,
+OAuth's `invalid_grant`, or a rejected token with no refresh token to try.
+Anything else (no connection, a timeout, a 5xx, a rate limit) keeps the
+session, and the next authenticated request refreshes again.
 A refresh in flight never changes `SessionState`.
 
 **Signing out.** A second call while one is in flight does nothing, and a
@@ -377,7 +399,7 @@ enum AuthBrowserError { Cancelled, CouldntOpen }
   clients, discovery, the sign-ins, error mapping, session conversion, and
   `MatrixClient`, which the rest of the core holds in place of `Client`: its
   stores, logout, device key, display name and token changes (`TokenChange`:
-  `Refreshed` or `Lost`).
+  `Refreshed` or `Rejected`).
 - `session/lifecycle.rs`: `Session` itself, the account on this device:
   `discover`, committing a sign-in, restore, refresh persistence, sign-out,
   the device key and display name.
@@ -434,14 +456,15 @@ the HTTP status) and the text; a proxy's 502 page is
 
 **Browser:** SSO and OAuth each sign in through the `AuthBrowser` double; a
 closed browser is `Cancelled`; one that won't open is `BrowserDidntOpen`; a
-refused login token is `ProviderDidntFinish`; a login token answered with an
-account code is `Account`; `access_denied` is `Declined`; a server without
+refused login token is `ProviderDidntFinish`, with a Matrix error or a bare
+403; a login token answered with an account code is `Account`; `access_denied` is `Declined`; a server without
 dynamic registration is `RegistrationRefused` before any page opens; OAuth
 retried after a cancel signs in; a loopback redirect registers without its
 port.
 
 **One at a time:** a sign-in during another is `Busy`; a sign-in after
-success with another handle is `NotSignedOut`; dropping a sign-in stops it.
+success with another handle is `NotSignedOut`; dropping a sign-in before the
+server answers stops it; one dropped after the answer is kept.
 
 **App state:** `Background` closes the signed-in store; `Foreground` after
 it opens the store again and `display_name` answers; a sign-in that finishes
@@ -453,9 +476,13 @@ directory.
 restores signed in with the server unreachable and keeps the device key
 made at sign-in; signed out there is no device key and `display_name` is
 `NotSignedIn`; a failed `SecretStore` write is
-`CouldntFinish(Secrets(..))`, logs out and wipes; a `SecretStore` error at start signs out without wiping; a corrupt
-session or a store that won't restore wipes; refreshed tokens reach
-`SecretStore` (reached through `display_name`); an unrefreshable token signs out and wipes; signing out wipes
+`CouldntFinish(Secrets(..))`, logs out and wipes; a `/login` the client
+won't take (its store broken while the server answers) logs that token out
+and is `CouldntFinish(Sdk)`; a `SecretStore` error at start signs out without wiping; a corrupt
+session, secrets with no store, or a store that won't restore wipes; refreshed tokens reach
+`SecretStore` (reached through `display_name`); a refused write of them is
+tried again, and going to the background writes them; a refresh the server
+couldn't answer keeps the session; an unrefreshable token signs out and wipes; signing out wipes
 even when server logout fails; a second sign-out in flight does nothing;
 signing in again after signing out works; a signed-in core, fresh or
 restored, can be dropped on a thread with no runtime.

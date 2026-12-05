@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
+use tokio::sync::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard, Notify};
 use url::Url;
 
 use crate::ports::auth_browser::{AuthBrowser, AuthBrowserError};
@@ -18,6 +19,10 @@ pub struct FakeSecretStore {
     values: Mutex<HashMap<String, String>>,
     fail_next_set_of: Mutex<Option<String>>,
     fail_next_get: Mutex<bool>,
+    /// Locked by a test to make every `set` wait.
+    holding_sets: AsyncMutex<()>,
+    /// Signalled each time a `set` arrives.
+    set_arrived: Notify,
 }
 
 impl FakeSecretStore {
@@ -33,6 +38,16 @@ impl FakeSecretStore {
     /// The next `get` fails; later ones succeed.
     pub fn fail_next_get(&self) {
         *lock(&self.fail_next_get) = true;
+    }
+
+    /// Every `set` waits until the returned guard is dropped.
+    pub async fn hold_sets(&self) -> AsyncMutexGuard<'_, ()> {
+        self.holding_sets.lock().await
+    }
+
+    /// Resolves once a `set` has arrived, whether or not it is held.
+    pub async fn set_arrived(&self) {
+        self.set_arrived.notified().await;
     }
 
     // A poisoned lock only means another test thread panicked; the map is still sound.
@@ -51,6 +66,8 @@ impl SecretStore for FakeSecretStore {
     }
 
     async fn set(&self, key: &str, value: &str) -> Result<(), SecretStoreError> {
+        self.set_arrived.notify_one();
+        let _released = self.holding_sets.lock().await;
         let failing_key = {
             let mut failing = lock(&self.fail_next_set_of);
             let matches = failing.as_deref() == Some(key);

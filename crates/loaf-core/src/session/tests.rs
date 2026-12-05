@@ -3,7 +3,7 @@
 
 use alloc::sync::Arc;
 use core::time::Duration;
-use std::fs::{File, read_dir, read_to_string};
+use std::fs::{File, read_dir, read_to_string, remove_dir_all, write};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::thread;
@@ -147,6 +147,15 @@ impl MockHomeserver {
             .respond_with(refresh)
             .mount(&self.mock)
             .await;
+    }
+
+    /// How many times the server was asked to refresh a token.
+    async fn refreshes_asked(&self) -> usize {
+        let requests = self.mock.server().received_requests().await.unwrap();
+        requests
+            .iter()
+            .filter(|request| request.url.path() == "/_matrix/client/v3/refresh")
+            .count()
     }
 }
 
@@ -756,6 +765,24 @@ async fn refused_login_token_is_provider_didnt_finish() {
 }
 
 #[tokio::test]
+async fn login_token_refused_without_a_matrix_error_is_provider_didnt_finish() {
+    let homeserver = MockHomeserver::new().await;
+    let device = TestDevice::new();
+    Mock::given(method("POST"))
+        .and(path("/_matrix/client/v3/login"))
+        .respond_with(ResponseTemplate::new(403).set_body_string("Forbidden"))
+        .mount(&homeserver.mock)
+        .await;
+    let (_core, browser) = launch_and_discover_sso(&homeserver, &device).await;
+    device
+        .browser
+        .then(|page| Ok(callback_from(page, &[("loginToken", "stale")])));
+
+    let failed = browser.sign_in().await.unwrap_err();
+    assert_eq!(failed.error, BrowserError::ProviderDidntFinish);
+}
+
+#[tokio::test]
 async fn sso_account_problems_are_account_errors() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
@@ -949,7 +976,7 @@ async fn sign_in_after_success_with_another_handle_is_not_signed_out() {
 }
 
 #[tokio::test]
-async fn dropping_a_sign_in_stops_it() {
+async fn dropping_a_sign_in_before_the_server_answers_stops_it() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
     Mock::given(method("POST"))
@@ -965,6 +992,27 @@ async fn dropping_a_sign_in_stops_it() {
     // Past the server's answer: a sign-in still running would be signed in.
     sleep(Duration::from_millis(800)).await;
     assert_eq!(state(&core), SessionState::SignedOut);
+}
+
+#[tokio::test]
+async fn a_sign_in_dropped_after_the_server_answered_is_kept() {
+    let homeserver = MockHomeserver::new().await;
+    let device = TestDevice::new();
+    homeserver.accepts_password().await;
+    let (core, password) = launch_and_discover_password(&homeserver, &device).await;
+    let held = device.secrets.hold_sets().await;
+
+    let mut sign_in = Box::pin(password.sign_in("alice", PASSWORD));
+    // The session is only written once the server has answered.
+    tokio::select! {
+        _ = &mut sign_in => panic!("signed in while the secret store was held"),
+        () = device.secrets.set_arrived() => {}
+    }
+    drop(sign_in);
+    drop(held);
+
+    eventually(async || state(&core) == alice()).await;
+    assert!(device.stored_session().await.is_some());
 }
 
 #[tokio::test]
@@ -1072,6 +1120,40 @@ async fn failed_secret_write_fails_sign_in_logs_out_and_wipes() {
 }
 
 #[tokio::test]
+async fn a_login_the_client_wont_take_logs_its_token_out() {
+    let homeserver = MockHomeserver::new().await;
+    let device = TestDevice::new();
+    Mock::given(method("POST"))
+        .and(path("/_matrix/client/v3/login"))
+        .respond_with(login_ok().set_delay(Duration::from_millis(400)))
+        .mount(&homeserver.mock)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/_matrix/client/v3/logout"))
+        .and(header("authorization", format!("Bearer {ACCESS}").as_str()))
+        .respond_with(empty_ok())
+        .expect(1)
+        .mount(&homeserver.mock)
+        .await;
+    let (core, password) = launch_and_discover_password(&homeserver, &device).await;
+
+    let (signed_in, ()) = tokio::join!(password.sign_in("alice", PASSWORD), async {
+        sleep(Duration::from_millis(200)).await;
+        // The store breaks while the server is still answering.
+        for entry in read_dir(device.store_dir()).unwrap() {
+            write(entry.unwrap().path(), "not a database").unwrap();
+        }
+    });
+    let error = signed_in.unwrap_err().error;
+    assert!(
+        matches!(error, PasswordError::CouldntFinish(FinishError::Sdk { message: _ })),
+        "{error:?}"
+    );
+    assert_eq!(state(&core), SessionState::SignedOut);
+    assert!(device.is_wiped().await);
+}
+
+#[tokio::test]
 async fn secret_store_error_at_start_signs_out_without_wiping() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
@@ -1109,6 +1191,18 @@ async fn store_that_wont_restore_wipes() {
     assert!(device.is_wiped().await);
 }
 
+#[tokio::test]
+async fn secrets_left_without_their_store_are_wiped_at_start() {
+    let homeserver = MockHomeserver::new().await;
+    let device = TestDevice::new();
+    quit(launch_signed_in(&homeserver, &device).await).await;
+    remove_dir_all(device.store_dir()).unwrap();
+
+    let core = device.launch().await;
+    assert_eq!(state(&core), SessionState::SignedOut);
+    assert!(device.is_wiped().await);
+}
+
 fn refreshed_tokens() -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(json!({
         "access_token": "syt_refreshed_secret",
@@ -1136,6 +1230,66 @@ async fn refreshed_tokens_reach_the_secret_store() {
     })
     .await;
     assert_eq!(state(&core), alice());
+}
+
+/// The stored session holds the tokens [`refreshed_tokens`] hands out.
+async fn has_stored_refreshed_tokens(device: &TestDevice) -> bool {
+    device.stored_session().await.is_some_and(|stored| {
+        stored.auth
+            == StoredAuth::Matrix {
+                access_token: "syt_refreshed_secret".into(),
+                refresh_token: Some("syr_refreshed_secret".into()),
+            }
+    })
+}
+
+#[tokio::test]
+async fn refreshed_tokens_the_secret_store_refused_are_written_again() {
+    let homeserver = MockHomeserver::new().await;
+    let device = TestDevice::new();
+    let core = launch_signed_in(&homeserver, &device).await;
+    homeserver.expires_first_token(refreshed_tokens()).await;
+    device.secrets.fail_next_set_of(SESSION_KEY);
+
+    core.session().display_name().await.unwrap();
+
+    eventually(async || has_stored_refreshed_tokens(&device).await).await;
+    assert_eq!(state(&core), alice());
+}
+
+#[tokio::test]
+async fn going_to_the_background_writes_tokens_the_secret_store_refused() {
+    let homeserver = MockHomeserver::new().await;
+    let device = TestDevice::new();
+    let core = launch_signed_in(&homeserver, &device).await;
+    homeserver.expires_first_token(refreshed_tokens()).await;
+    device.secrets.fail_next_set_of(SESSION_KEY);
+    core.session().display_name().await.unwrap();
+    // Long enough for the write to have failed, well short of its first retry.
+    sleep(Duration::from_millis(200)).await;
+    assert!(!has_stored_refreshed_tokens(&device).await);
+
+    core.set_app_state(AppState::Background).await;
+    assert!(has_stored_refreshed_tokens(&device).await);
+}
+
+#[tokio::test]
+async fn a_refresh_the_server_couldnt_answer_keeps_the_session() {
+    let homeserver = MockHomeserver::new().await;
+    let device = TestDevice::new();
+    let core = launch_signed_in(&homeserver, &device).await;
+    homeserver
+        .expires_first_token(ResponseTemplate::new(502).set_body_string("Bad Gateway"))
+        .await;
+
+    core.session().display_name().await.unwrap_err();
+
+    // matrix-sdk's own refresh, then the one that asks why it failed.
+    eventually(async || homeserver.refreshes_asked().await >= 2).await;
+    sleep(Duration::from_millis(200)).await;
+    assert_eq!(state(&core), alice());
+    assert!(device.stored_session().await.is_some());
+    assert!(device.store_dir().exists());
 }
 
 #[tokio::test]

@@ -3,15 +3,17 @@
 
 use alloc::sync::{Arc, Weak};
 use core::sync::atomic::{AtomicBool, Ordering};
+use core::time::Duration;
 use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use eyeball::{SharedObservable, Subscriber};
 use rand::distr::{Alphanumeric, SampleString as _};
-use tokio::fs::remove_dir_all;
+use tokio::fs::{remove_dir_all, try_exists};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinHandle;
+use tokio::time::timeout;
 use url::Url;
 
 use super::error::{BrowserError, DiscoverError, FinishError, PasswordError, ProfileError};
@@ -25,6 +27,13 @@ use crate::ports::secret_store::{SecretStore, SecretStoreError};
 
 /// Characters in the passphrase that encrypts the SDK store.
 const PASSPHRASE_LENGTH: usize = 32;
+
+/// How long after a failed write of refreshed tokens the first retry comes.
+const FIRST_WRITE_RETRY: Duration = Duration::from_secs(1);
+
+/// The longest wait between two retries of that write; each wait is twice
+/// the one before, up to this.
+const LONGEST_WRITE_RETRY: Duration = Duration::from_secs(60);
 
 /// The account on this device: its state, the signed-in client and the
 /// secrets behind them. A shell watches and changes it through `Core`.
@@ -42,12 +51,16 @@ pub struct Session {
     /// matrix-sdk's store: `data_dir/matrix`.
     store_dir: PathBuf,
     /// Held for the whole of a sign-in, so a second one finds it taken.
-    signing_in: AsyncMutex<()>,
+    /// Shared so the guard can move into the task that finishes a sign-in.
+    signing_in: Arc<AsyncMutex<()>>,
     /// What the shell last reported. Held while it is applied to a client,
     /// so a client signed in meanwhile gets it too, in order.
     app_state: AsyncMutex<AppState>,
     /// A sign-out is under way; another call does nothing.
     signing_out: AtomicBool,
+    /// The secret store wouldn't take the last refreshed tokens, so the
+    /// client's current ones are only in memory until a write works.
+    tokens_unsaved: AtomicBool,
     /// The signed-in client and the task keeping its tokens.
     signed_in: Mutex<Option<SignedInClient>>,
 }
@@ -117,9 +130,10 @@ impl Session {
             auth_browser: platform.auth_browser,
             device_name,
             store_dir,
-            signing_in: AsyncMutex::new(()),
+            signing_in: Arc::new(AsyncMutex::new(())),
             app_state: AsyncMutex::new(AppState::Foreground),
             signing_out: AtomicBool::new(false),
+            tokens_unsaved: AtomicBool::new(false),
             signed_in: Mutex::new(None),
         }
     }
@@ -169,9 +183,11 @@ impl Session {
     }
 
     /// Records `state` and applies it to the signed-in client: the store
-    /// closes in the background and opens again in the foreground. A sign-in
-    /// under way keeps its store open until it finishes, then gets the state
-    /// recorded here.
+    /// closes in the background and opens again in the foreground. Going to
+    /// the background first writes refreshed tokens the secret store hasn't
+    /// taken yet: the last chance before the app may be suspended or killed.
+    /// A sign-in under way keeps its store open until it finishes, then gets
+    /// the state recorded here.
     pub(crate) async fn set_app_state(self: &Arc<Self>, state: AppState) {
         let session = Arc::clone(self);
         self.runtime
@@ -183,7 +199,12 @@ impl Session {
                 *current = state;
                 let Some(client) = session.client() else { return };
                 match state {
-                    AppState::Background => client.close_stores().await,
+                    AppState::Background => {
+                        if session.tokens_unsaved.load(Ordering::SeqCst) {
+                            session.write_refreshed_session().await;
+                        }
+                        client.close_stores().await;
+                    }
                     AppState::Foreground => client.reopen_stores().await,
                 }
             })
@@ -219,15 +240,27 @@ impl Session {
         self.lock_signed_in().as_ref().map(|signed_in| signed_in.client.clone())
     }
 
-    /// Signs in to `homeserver` with `sign_in` on a fresh store, then keeps
-    /// the session: its secrets written, then `SignedIn` published. Runs on
-    /// the core's runtime; callers reach it through [`Self::run`].
-    pub(crate) async fn sign_in_on_fresh_store<E>(
+    /// Signs in to `homeserver` on a fresh store, then keeps the session: its
+    /// secrets written, then `SignedIn` published. Runs on the core's
+    /// runtime; callers reach it through [`Self::run`].
+    ///
+    /// `ask` is everything up to the server's answer, and `finish` signs the
+    /// client in with that answer. Dropping the returned future stops the
+    /// sign-in only while `ask` runs. Once the server has answered, a token
+    /// may exist there, so the rest runs to the end in a task of its own and
+    /// the session is kept even if nobody is waiting for it any more.
+    pub(crate) async fn sign_in_on_fresh_store<A, E, F>(
         self: &Arc<Self>,
         homeserver: &Url,
-        sign_in: impl AsyncFnOnce(&MatrixClient, &str) -> Result<(), E>,
-    ) -> Result<(), SignInError<E>> {
-        let Ok(_guard) = self.signing_in.try_lock() else {
+        ask: impl AsyncFnOnce(&MatrixClient, &str) -> Result<A, E>,
+        finish: impl FnOnce(A) -> F + Send + 'static,
+    ) -> Result<(), SignInError<E>>
+    where
+        A: Send + 'static,
+        E: Send + 'static,
+        F: Future<Output = Result<(), E>> + Send + 'static,
+    {
+        let Ok(guard) = Arc::clone(&self.signing_in).try_lock_owned() else {
             return Err(SignInError::Busy);
         };
         if !self.is_signed_out() {
@@ -245,14 +278,44 @@ impl Session {
                 return Err(SignInError::CouldntFinish(error));
             }
         };
-        if let Err(error) = sign_in(&client, &self.device_name).await {
+        let answer = match ask(&client, &self.device_name).await {
+            Ok(answer) => answer,
+            Err(error) => {
+                client.close_stores().await;
+                self.wipe_store().await;
+                return Err(SignInError::SignIn(error));
+            }
+        };
+        // The server has answered. A dropped sign-in is stopped at an
+        // `.await`, and there is none between the answer arriving and this
+        // task being spawned, so from here the sign-in can't be cut short.
+        let session = Arc::clone(self);
+        self.runtime
+            .run_to_end(async move {
+                let kept = session.keep_answered_sign_in(client, &passphrase, finish(answer)).await;
+                drop(guard);
+                kept
+            })
+            .await
+    }
+
+    /// The rest of a sign-in the server has answered: `finishing` signs
+    /// `client` in, then the session and `passphrase` are written and
+    /// `SignedIn` is published. Any failure leaves nothing behind.
+    async fn keep_answered_sign_in<E>(
+        self: &Arc<Self>,
+        client: MatrixClient,
+        passphrase: &str,
+        finishing: impl Future<Output = Result<(), E>>,
+    ) -> Result<(), SignInError<E>> {
+        if let Err(error) = finishing.await {
             client.close_stores().await;
             self.wipe_store().await;
             return Err(SignInError::SignIn(error));
         }
         let written = match StoredSession::try_from(&client) {
             Ok(session) => self
-                .write_session_and_passphrase(&session, &passphrase)
+                .write_session_and_passphrase(&session, passphrase)
                 .await
                 .map(|()| session)
                 .map_err(FinishError::from),
@@ -284,8 +347,9 @@ impl Session {
     }
 
     /// Signs in from the stored session with no network. A missing or
-    /// unreadable session, or a store that won't restore, wipes local data;
-    /// a secret store that errors leaves it alone so the next launch can retry.
+    /// unreadable session, a missing store, or a store that won't restore,
+    /// wipes local data; a secret store that errors leaves it alone so the
+    /// next launch can retry.
     pub(crate) async fn restore_stored_session(self: &Arc<Self>) {
         let secret = match self.secrets.get(SESSION_KEY).await {
             Ok(Some(secret)) => secret,
@@ -304,6 +368,13 @@ impl Session {
             }
             Err(error) => return tracing::warn!(%error, "secret store unavailable at start; staying signed out"),
         };
+        // Secrets without their store are what a wipe that couldn't delete
+        // them leaves behind. Restoring would open a new, empty store and
+        // make new keys under the old device id.
+        if matches!(try_exists(&self.store_dir).await, Ok(false)) {
+            tracing::warn!("stored session has no Matrix store; wiping local data");
+            return self.wipe_store_and_secrets().await;
+        }
         match sdk::restore_client(&session, &self.store_dir, &passphrase).await {
             Ok(client) => self.set_signed_in(client, session.user, session.device).await,
             Err(error) => {
@@ -326,27 +397,42 @@ impl Session {
         let changes = client.token_changes();
         let change_watcher = self.runtime.spawn(watch_token_changes(Arc::downgrade(self), changes));
         *self.lock_signed_in() = Some(SignedInClient { client, change_watcher });
+        self.tokens_unsaved.store(false, Ordering::SeqCst);
         self.state.set(SessionState::SignedIn { user, device });
     }
 
     /// Writes the session as the client now holds it, after a token refresh.
-    async fn write_refreshed_session(&self) {
+    /// `false` when the secret store wouldn't take it: the stored tokens are
+    /// then stale, and the write has to be tried again.
+    async fn write_refreshed_session(&self) -> bool {
         let current = self
             .lock_signed_in()
             .as_ref()
             .and_then(|signed_in| StoredSession::try_from(&signed_in.client).ok());
-        let Some(session) = current else { return };
-        if let Err(error) = self.secrets.set(SESSION_KEY, &session.to_secret()).await {
-            tracing::warn!(%error, "couldn't store refreshed tokens");
+        // Signed out meanwhile: nothing is left to write.
+        let Some(session) = current else { return true };
+        let written = self.secrets.set(SESSION_KEY, &session.to_secret()).await;
+        if let Err(error) = &written {
+            tracing::warn!(%error, "couldn't store refreshed tokens; will try again");
         }
+        self.tokens_unsaved.store(written.is_err(), Ordering::SeqCst);
+        written.is_ok()
     }
 
-    /// The token couldn't be refreshed: wipes local data and publishes `SignedOut`.
+    /// Whether the server refused to refresh the signed-in client's token;
+    /// `false` when it couldn't be reached, which loses nothing.
+    async fn token_is_lost(&self) -> bool {
+        let Some(client) = self.client() else { return false };
+        client.refresh_is_refused().await
+    }
+
+    /// The server refused to refresh the token: wipes local data and
+    /// publishes `SignedOut`.
     async fn sign_out_locally(&self) {
         if self.signing_out.load(Ordering::SeqCst) {
             return;
         }
-        tracing::warn!("session token couldn't be refreshed; signing out");
+        tracing::warn!("the server refused to refresh the session token; signing out");
         // Detaches the change watcher, which is the task running this.
         let signed_in = self.lock_signed_in().take();
         if let Some(SignedInClient {
@@ -406,15 +492,45 @@ impl Session {
 }
 
 /// Follows the client's token changes for as long as it is kept: writes
-/// refreshed tokens, and signs out when the token is lost.
+/// refreshed tokens, trying again until the secret store takes them, and
+/// signs out when the server refuses to refresh the token.
 async fn watch_token_changes(weak: Weak<Session>, mut changes: TokenChanges) {
+    // `Some` while the last write of refreshed tokens failed: how long to
+    // wait before trying it again.
+    let mut retry_write_in: Option<Duration> = None;
     loop {
-        let change = changes.next().await;
+        let change = match retry_write_in {
+            None => changes.next().await,
+            // A change that arrives first is handled as usual. With none,
+            // the wait is over and the write is due again.
+            Some(delay) => timeout(delay, changes.next())
+                .await
+                .unwrap_or(Some(TokenChange::Refreshed)),
+        };
         let Some(session) = weak.upgrade() else { return };
         match change {
-            Some(TokenChange::Refreshed) => session.write_refreshed_session().await,
-            Some(TokenChange::Lost) => return session.sign_out_locally().await,
+            Some(TokenChange::Refreshed) => {
+                retry_write_in = if session.write_refreshed_session().await {
+                    None
+                } else {
+                    Some(next_write_retry(retry_write_in))
+                };
+            }
+            Some(TokenChange::Rejected) => {
+                if session.token_is_lost().await {
+                    return session.sign_out_locally().await;
+                }
+            }
             None => return,
         }
     }
+}
+
+/// The wait before the next retry of a failed write: [`FIRST_WRITE_RETRY`]
+/// after the first failure, then twice the `previous` wait, up to
+/// [`LONGEST_WRITE_RETRY`].
+fn next_write_retry(previous: Option<Duration>) -> Duration {
+    previous.map_or(FIRST_WRITE_RETRY, |delay| {
+        delay.saturating_mul(2).min(LONGEST_WRITE_RETRY)
+    })
 }

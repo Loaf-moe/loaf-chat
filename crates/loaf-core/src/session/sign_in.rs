@@ -8,7 +8,7 @@ use url::Url;
 
 use super::Session;
 use super::error::{BrowserError, EmptyFields, PasswordError};
-use super::sdk::{self, DiscoveredServer};
+use super::sdk::{self, BrowserAnswer, DiscoveredServer, LoginAnswer};
 use super::server::{BrowserMethod, auth_methods};
 
 /// A server that answered discovery, and the ways it offers to sign in.
@@ -121,9 +121,13 @@ impl PasswordSignIn {
             // Boxed: the sign-in's future is too large to move by value.
             .run(Box::pin(async move {
                 session
-                    .sign_in_on_fresh_store(&homeserver, async |client, device_name| {
-                        sdk::password_sign_in(client, &user_text, &password_text, device_name).await
-                    })
+                    .sign_in_on_fresh_store(
+                        &homeserver,
+                        async |client, device_name| {
+                            sdk::password_sign_in(client, &user_text, &password_text, device_name).await
+                        },
+                        |answer: LoginAnswer| async move { answer.finish().await.map_err(PasswordError::from) },
+                    )
                     .await
             }))
             .await;
@@ -182,12 +186,16 @@ impl BrowserSignIn {
             .run(Box::pin(async move {
                 let browser = session.auth_browser();
                 session
-                    .sign_in_on_fresh_store(&homeserver, async |client, device_name| match &method {
-                        BrowserMethod::OAuth => sdk::oauth_sign_in(client, browser.as_ref()).await,
-                        BrowserMethod::Sso { provider, name: _ } => {
-                            sdk::sso_sign_in(client, browser.as_ref(), provider.as_deref(), device_name).await
-                        }
-                    })
+                    .sign_in_on_fresh_store(
+                        &homeserver,
+                        async |client, device_name| match &method {
+                            BrowserMethod::OAuth => sdk::oauth_sign_in(client, browser.as_ref()).await,
+                            BrowserMethod::Sso { provider, name: _ } => {
+                                sdk::sso_sign_in(client, browser.as_ref(), provider.as_deref(), device_name).await
+                            }
+                        },
+                        BrowserAnswer::finish,
+                    )
                     .await
             }))
             .await;

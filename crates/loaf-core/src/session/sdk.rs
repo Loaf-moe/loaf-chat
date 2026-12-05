@@ -9,7 +9,9 @@ use std::path::Path;
 use std::time::SystemTime;
 
 use matrix_sdk::authentication::matrix::MatrixSession;
-use matrix_sdk::authentication::oauth::error::{OAuthAuthorizationCodeError, OAuthDiscoveryError};
+use matrix_sdk::authentication::oauth::error::{
+    BasicErrorResponseType, OAuthAuthorizationCodeError, OAuthDiscoveryError, RequestTokenError,
+};
 use matrix_sdk::authentication::oauth::registration::{ApplicationType, ClientMetadata, Localized, OAuthGrantType};
 use matrix_sdk::authentication::oauth::{ClientId, ClientRegistrationData, OAuthError, OAuthSession, UserSession};
 use matrix_sdk::config::RequestConfig;
@@ -25,7 +27,9 @@ use matrix_sdk::ruma::api::error::{Error as ApiError, ErrorBody, ErrorKind, Retr
 use matrix_sdk::ruma::serde::Raw;
 use matrix_sdk::ruma::{OwnedDeviceId, OwnedUserId, UserId as SdkUserId};
 use matrix_sdk::store::RoomLoadSettings;
-use matrix_sdk::{AuthSession, Client, ClientBuildError, HttpError, SessionChange, SessionMeta, SessionTokens};
+use matrix_sdk::{
+    AuthSession, Client, ClientBuildError, HttpError, RefreshTokenError, SessionChange, SessionMeta, SessionTokens,
+};
 use tokio::sync::broadcast::Receiver;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::timeout;
@@ -154,6 +158,34 @@ impl MatrixClient {
         }
     }
 
+    /// Refreshes the tokens once more and says whether the server refused:
+    /// `true` only when the session is gone for good. matrix-sdk reports a
+    /// rejected token the same way whether its refresh was refused or never
+    /// reached the server, so the refresh is tried again to tell the two
+    /// apart. A refresh that works this time arrives as
+    /// [`TokenChange::Refreshed`].
+    pub(crate) async fn refresh_is_refused(&self) -> bool {
+        let Err(error) = self.0.refresh_access_token().await else {
+            return false;
+        };
+        tracing::debug!(%error, "token refresh failed again");
+        match error {
+            // The server rejected the access token and there is nothing to
+            // refresh it with.
+            RefreshTokenError::RefreshTokenRequired => true,
+            RefreshTokenError::MatrixAuth(http) => http.as_client_api_error().is_some_and(|api_error| {
+                let refused =
+                    api_error.status_code == StatusCode::UNAUTHORIZED || api_error.status_code == StatusCode::FORBIDDEN;
+                refused && matches!(api_error.body, ErrorBody::Standard(_))
+            }),
+            RefreshTokenError::OAuth(oauth) => matches!(
+                oauth.as_ref(),
+                OAuthError::RefreshToken(RequestTokenError::ServerResponse(response))
+                    if *response.error() == BasicErrorResponseType::InvalidGrant
+            ),
+        }
+    }
+
     /// This device's ed25519 key: the session key other clients show for it.
     pub(crate) async fn device_key(&self) -> Option<String> {
         self.0.encryption().ed25519_key().await
@@ -172,8 +204,10 @@ impl MatrixClient {
 pub(crate) enum TokenChange {
     /// The client refreshed them, or may have: what it holds now is current.
     Refreshed,
-    /// The server rejected the token and it couldn't be refreshed.
-    Lost,
+    /// The server rejected the access token and the client's own refresh
+    /// didn't replace it. That refresh may have failed only because the
+    /// server couldn't be reached; [`MatrixClient::refresh_is_refused`] tells.
+    Rejected,
 }
 
 /// A signed-in client's token changes, oldest first.
@@ -186,7 +220,7 @@ impl TokenChanges {
             // A missed change may have been a refresh; the client's current
             // tokens are what to keep either way.
             Ok(SessionChange::TokensRefreshed) | Err(RecvError::Lagged(_)) => Some(TokenChange::Refreshed),
-            Ok(SessionChange::UnknownToken(_)) => Some(TokenChange::Lost),
+            Ok(SessionChange::UnknownToken(_)) => Some(TokenChange::Rejected),
             Err(RecvError::Closed) => None,
         }
     }
@@ -246,35 +280,87 @@ pub(crate) async fn restore_client(
     Ok(client)
 }
 
-/// Sends one `/login` with `info`, asking for a refresh token, and signs
-/// `client` in with the answer. The SDK's own login builder retries on its
-/// own, which would hide a rate limit from the UI.
-async fn send_login(client: &Client, info: LoginInfo, device_name: &str) -> Result<(), matrix_sdk::Error> {
+/// A `/login` the server accepted: its tokens exist on the server, and
+/// [`Self::finish`] sets the client up with them.
+pub(crate) struct LoginAnswer {
+    /// The client that sent the `/login`.
+    client: Client,
+    /// The server's answer, tokens included.
+    response: login::v3::Response,
+}
+
+impl LoginAnswer {
+    /// Signs the client in with the answer. If matrix-sdk fails to set the
+    /// session up on this device, the answer's token is logged out first.
+    pub(crate) async fn finish(self) -> Result<(), FinishError> {
+        let Self { client, response } = self;
+        let access_token = response.access_token.clone();
+        let session = MatrixSession {
+            meta: SessionMeta {
+                user_id: response.user_id,
+                device_id: response.device_id,
+            },
+            tokens: SessionTokens {
+                access_token: response.access_token,
+                refresh_token: response.refresh_token,
+            },
+        };
+        let restored = client
+            .matrix_auth()
+            .restore_session(session, RoomLoadSettings::default())
+            .await;
+        if let Err(error) = restored {
+            tracing::warn!(%error, "the client wouldn't take the server's login; logging it out");
+            // The server issued a token the client won't hold; it would stay
+            // valid there with nothing on this device to log it out later.
+            log_out_token(&client, &access_token).await;
+            return Err(FinishError::from(&error));
+        }
+        Ok(())
+    }
+}
+
+/// What a browser sign-in came back with: the rest of the sign-in is
+/// [`Self::finish`].
+pub(crate) enum BrowserAnswer {
+    /// SSO: the server accepted the login token.
+    Login(LoginAnswer),
+    /// OAuth: the browser came back with a callback to finish from.
+    OAuth {
+        /// The client the authorization was started on.
+        client: Client,
+        /// Where the browser came back to, authorization code included.
+        callback: Url,
+    },
+}
+
+impl BrowserAnswer {
+    /// Signs the client in with the answer.
+    pub(crate) async fn finish(self) -> Result<(), BrowserError> {
+        match self {
+            Self::Login(login) => Ok(login.finish().await?),
+            Self::OAuth { client, callback } => client.oauth().finish_login(callback.into()).await.map_err(|error| {
+                tracing::debug!(%error, "OAuth authorization didn't finish");
+                BrowserError::from_browser_login(&error)
+            }),
+        }
+    }
+}
+
+/// Sends one `/login` with `info`, asking for a refresh token, and returns
+/// as soon as the server has answered, with nothing awaited in between: the
+/// caller decides what happens to a token that now exists. The SDK's own
+/// login builder retries on its own, which would hide a rate limit from the
+/// UI.
+async fn send_login(client: &Client, info: LoginInfo, device_name: &str) -> Result<LoginAnswer, matrix_sdk::Error> {
     let mut request = login::v3::Request::new(info);
     request.initial_device_display_name = Some(device_name.to_owned());
     request.refresh_token = true;
     let response = client.send(request).with_request_config(no_retry_requests()).await?;
-    let access_token = response.access_token.clone();
-    let session = MatrixSession {
-        meta: SessionMeta {
-            user_id: response.user_id,
-            device_id: response.device_id,
-        },
-        tokens: SessionTokens {
-            access_token: response.access_token,
-            refresh_token: response.refresh_token,
-        },
-    };
-    let restored = client
-        .matrix_auth()
-        .restore_session(session, RoomLoadSettings::default())
-        .await;
-    if restored.is_err() {
-        // The server issued a token the client won't hold; it would stay
-        // valid there with nothing on this device to log it out later.
-        log_out_token(client, &access_token).await;
-    }
-    restored
+    Ok(LoginAnswer {
+        client: client.clone(),
+        response,
+    })
 }
 
 /// Logs `access_token` out on the server `client` points at, giving up after
@@ -300,13 +386,13 @@ async fn log_out_token(client: &Client, access_token: &str) {
     }
 }
 
-/// Signs in as `m.id.user` with `user` and `password`.
+/// Sends the `/login` for `m.id.user` with `user` and `password`.
 pub(crate) async fn password_sign_in(
     MatrixClient(client): &MatrixClient,
     user: &str,
     password: &str,
     device_name: &str,
-) -> Result<(), PasswordError> {
+) -> Result<LoginAnswer, PasswordError> {
     let identifier = UserIdentifier::Matrix(MatrixUserIdentifier::new(user.to_owned()));
     let info = LoginInfo::Password(Password::new(identifier, password.to_owned()));
     send_login(client, info, device_name)
@@ -314,14 +400,14 @@ pub(crate) async fn password_sign_in(
         .map_err(|error| PasswordError::from_login(&error, SystemTime::now()))
 }
 
-/// Opens the server's SSO page for `provider` (or its only page) and signs
-/// in with the login token the browser comes back with.
+/// Opens the server's SSO page for `provider` (or its only page) and sends
+/// the `/login` for the login token the browser comes back with.
 pub(crate) async fn sso_sign_in(
     MatrixClient(client): &MatrixClient,
     browser: &dyn AuthBrowser,
     provider: Option<&str>,
     device_name: &str,
-) -> Result<(), BrowserError> {
+) -> Result<BrowserAnswer, BrowserError> {
     let redirect = browser.redirect_uri().await?;
     let page_text = client
         .matrix_auth()
@@ -338,6 +424,7 @@ pub(crate) async fn sso_sign_in(
         .ok_or(BrowserError::ProviderDidntFinish)?;
     send_login(client, LoginInfo::Token(Token::new(token)), device_name)
         .await
+        .map(BrowserAnswer::Login)
         .map_err(|error| {
             tracing::debug!(%error, "server refused the login token");
             BrowserError::from_browser_login(&error)
@@ -345,11 +432,11 @@ pub(crate) async fn sso_sign_in(
 }
 
 /// Registers loaf as a public client, opens the authorization page and
-/// finishes from the authorization code the browser comes back with.
+/// returns the callback the browser comes back with.
 pub(crate) async fn oauth_sign_in(
     MatrixClient(client): &MatrixClient,
     browser: &dyn AuthBrowser,
-) -> Result<(), BrowserError> {
+) -> Result<BrowserAnswer, BrowserError> {
     let redirect = browser.redirect_uri().await?;
     let registration = oauth_registration_data(&redirect)?;
     let oauth = client.oauth();
@@ -362,9 +449,9 @@ pub(crate) async fn oauth_sign_in(
             BrowserError::from_oauth_start(&error)
         })?;
     let callback = browser.authenticate(authorization.url).await?;
-    oauth.finish_login(callback.into()).await.map_err(|error| {
-        tracing::debug!(%error, "OAuth authorization didn't finish");
-        BrowserError::from_browser_login(&error)
+    Ok(BrowserAnswer::OAuth {
+        client: client.clone(),
+        callback,
     })
 }
 
@@ -594,8 +681,12 @@ impl BrowserError {
         if let Some(unreachable) = Unreachable::from_login(error) {
             return unreachable.into();
         }
-        match error.client_api_error_kind() {
-            Some(kind) => AccountError::from_kind(kind).map_or(Self::ProviderDidntFinish, Self::from),
+        match error.as_client_api_error() {
+            // The server answered and refused, with a Matrix error or without.
+            Some(api_error) => api_error
+                .error_kind()
+                .and_then(AccountError::from_kind)
+                .map_or(Self::ProviderDidntFinish, Self::from),
             None => FinishError::from(error).into(),
         }
     }
