@@ -1,0 +1,166 @@
+//! The session's state and the handle each state carries. What can be done
+//! signed out or signed in is reached only through that state's handle, and
+//! a handle that outlived its state says so.
+
+use alloc::sync::Arc;
+use core::fmt;
+
+use eyeball::Subscriber;
+
+use super::error::{DiscoverError, ProfileError};
+use super::lifecycle::Session;
+use super::sign_in::Server;
+use super::{DeviceId, UserId};
+
+/// Who is signed in on this device. A device id belongs to one sign-in, so
+/// it tells that sign-in from any later one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Login {
+    /// The account.
+    user: UserId,
+    /// The device this sign-in made.
+    device: DeviceId,
+}
+
+impl Login {
+    /// `user` signed in as `device`.
+    pub(crate) const fn new(user: UserId, device: DeviceId) -> Self {
+        Self { user, device }
+    }
+}
+
+/// Whether this device holds a signed-in account, with the handle for what
+/// can be done in that state.
+#[derive(Debug, Clone)]
+pub enum SessionState {
+    SignedOut(SignedOut),
+    SignedIn(Account),
+}
+
+impl SessionState {
+    /// The state for who is `signed_in` (`None` is signed out), with its
+    /// handle on `session`.
+    fn new(session: Arc<Session>, signed_in: Option<Login>) -> Self {
+        match signed_in {
+            None => Self::SignedOut(SignedOut { session }),
+            Some(login) => Self::SignedIn(Account { session, login }),
+        }
+    }
+}
+
+/// The session's state now and as it changes.
+pub struct SessionStates {
+    /// What the handles in each state act on.
+    session: Arc<Session>,
+    /// Who is signed in, as the session publishes it.
+    logins: Subscriber<Option<Login>>,
+}
+
+impl SessionStates {
+    /// The states of `session`, read from `logins`.
+    pub(crate) const fn new(session: Arc<Session>, logins: Subscriber<Option<Login>>) -> Self {
+        Self { session, logins }
+    }
+
+    /// The state now.
+    #[must_use]
+    pub fn get(&self) -> SessionState {
+        SessionState::new(Arc::clone(&self.session), self.logins.get())
+    }
+
+    /// The current state at once on the first call; each later call waits
+    /// for a change. `None` only once the session is gone, which holding
+    /// this prevents.
+    pub async fn next(&mut self) -> Option<SessionState> {
+        let login = self.logins.next().await?;
+        Some(SessionState::new(Arc::clone(&self.session), login))
+    }
+}
+
+/// No account is signed in: signing in starts here.
+#[derive(Clone)]
+pub struct SignedOut {
+    /// Discovers and signs in.
+    session: Arc<Session>,
+}
+
+impl SignedOut {
+    /// Finds the server `input` names (a server name, URL or full user id)
+    /// and what it offers to sign in with.
+    ///
+    /// # Errors
+    ///
+    /// See [`DiscoverError`]; [`DiscoverError::NotSignedOut`] when an account
+    /// has signed in since this handle was handed out.
+    pub async fn discover(&self, input: &str) -> Result<Server, DiscoverError> {
+        self.session.discover(input).await
+    }
+}
+
+// Has nothing of its own to show.
+impl fmt::Debug for SignedOut {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SignedOut").finish_non_exhaustive()
+    }
+}
+
+/// The account signed in on this device. Once it has been signed out, by
+/// [`Self::sign_out`] or by the server, its calls say so.
+#[derive(Clone)]
+pub struct Account {
+    /// Holds the signed-in client.
+    session: Arc<Session>,
+    /// Which sign-in this is.
+    login: Login,
+}
+
+impl Account {
+    #[must_use]
+    pub const fn user(&self) -> &UserId {
+        &self.login.user
+    }
+
+    #[must_use]
+    pub const fn device(&self) -> &DeviceId {
+        &self.login.device
+    }
+
+    /// This device's ed25519 key, which other clients show for it in their
+    /// device lists; `None` once the account has been signed out.
+    pub async fn device_key(&self) -> Option<String> {
+        let client = self.session.client_of(&self.login.device)?;
+        self.session.run(async move { client.device_key().await }).await
+    }
+
+    /// The account's display name, as the server has it; `None` when the
+    /// account has none.
+    ///
+    /// # Errors
+    ///
+    /// See [`ProfileError`].
+    pub async fn display_name(&self) -> Result<Option<String>, ProfileError> {
+        let client = self
+            .session
+            .client_of(&self.login.device)
+            .ok_or(ProfileError::SignedOut)?;
+        self.session.run(async move { client.display_name().await }).await
+    }
+
+    /// Logs out on the server where it can, then always wipes this device's
+    /// data and publishes `SignedOut`. Runs to the end even if the caller
+    /// stops waiting. Does nothing while a sign-out is under way, or once
+    /// the account has been signed out.
+    pub async fn sign_out(&self) {
+        self.session.sign_out(&self.login.device).await;
+    }
+}
+
+// Shows who is signed in, not the core behind it.
+impl fmt::Debug for Account {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Account")
+            .field("user", &self.login.user)
+            .field("device", &self.login.device)
+            .finish_non_exhaustive()
+    }
+}

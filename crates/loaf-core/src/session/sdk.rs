@@ -642,7 +642,7 @@ impl From<&matrix_sdk::Error> for ProfileError {
                 let (code, message) = code_and_message(api_error);
                 Self::Refused { code, message }
             }
-            None if matches!(error, matrix_sdk::Error::AuthenticationRequired) => Self::NotSignedIn,
+            None if matches!(error, matrix_sdk::Error::AuthenticationRequired) => Self::SignedOut,
             None => Self::Sdk {
                 message: error.to_string(),
             },

@@ -229,7 +229,11 @@ async fn launch_and_discover_password(homeserver: &MockHomeserver, device: &Test
     homeserver.offers_logins(json!([{ "type": "m.login.password" }])).await;
     homeserver.offers_no_oauth().await;
     let core = device.launch().await;
-    let server = core.session().discover(&homeserver.address()).await.unwrap();
+    let server = signed_out(&core)
+        .unwrap()
+        .discover(&homeserver.address())
+        .await
+        .unwrap();
     (core, server.password_sign_in().unwrap())
 }
 
@@ -240,7 +244,11 @@ async fn launch_and_discover_sso(homeserver: &MockHomeserver, device: &TestDevic
         .await;
     homeserver.offers_no_oauth().await;
     let core = device.launch().await;
-    let server = core.session().discover(&homeserver.address()).await.unwrap();
+    let server = signed_out(&core)
+        .unwrap()
+        .discover(&homeserver.address())
+        .await
+        .unwrap();
     (core, server.browser_sign_ins().remove(0))
 }
 
@@ -249,7 +257,11 @@ async fn launch_and_discover_oauth(homeserver: &MockHomeserver, device: &TestDev
     homeserver.offers_logins(json!([{ "type": "m.login.sso" }])).await;
     homeserver.offers_oauth().await;
     let core = device.launch().await;
-    let server = core.session().discover(&homeserver.address()).await.unwrap();
+    let server = signed_out(&core)
+        .unwrap()
+        .discover(&homeserver.address())
+        .await
+        .unwrap();
     (core, server.browser_sign_ins().remove(0))
 }
 
@@ -280,19 +292,39 @@ fn matrix_error(status: u16, errcode: &str, message: &str) -> ResponseTemplate {
     ResponseTemplate::new(status).set_body_json(json!({ "errcode": errcode, "error": message }))
 }
 
-fn alice() -> SessionState {
-    SessionState::SignedIn {
-        user: UserId::try_from("@alice:example.org").unwrap(),
-        device: DeviceId::from("DEVICE1".to_owned()),
-    }
-}
-
+/// The current state of `core`'s session.
 fn state(core: &Core) -> SessionState {
     core.session().state().get()
 }
 
+/// Where signing in starts; `None` when `core` is signed in.
+fn signed_out(core: &Core) -> Option<SignedOut> {
+    match state(core) {
+        SessionState::SignedOut(handle) => Some(handle),
+        SessionState::SignedIn(_) => None,
+    }
+}
+
+/// The signed-in account; `None` when `core` is signed out.
+fn account(core: &Core) -> Option<Account> {
+    match state(core) {
+        SessionState::SignedOut(_) => None,
+        SessionState::SignedIn(signed_in) => Some(signed_in),
+    }
+}
+
+/// `core` is signed in as alice on the device [`login_ok`] names.
+fn is_alice(core: &Core) -> bool {
+    account(core)
+        .is_some_and(|alice| alice.user().as_str() == "@alice:example.org" && alice.device().as_str() == "DEVICE1")
+}
+
 fn is_signed_in(core: &Core) -> bool {
-    matches!(state(core), SessionState::SignedIn { user: _, device: _ })
+    account(core).is_some()
+}
+
+fn is_signed_out(core: &Core) -> bool {
+    signed_out(core).is_some()
 }
 
 /// Waits until `condition` holds, failing the test after five seconds.
@@ -333,7 +365,11 @@ async fn found_server_reports_oauth_and_password() {
     homeserver.offers_oauth().await;
     let core = device.launch().await;
 
-    let server = core.session().discover(&homeserver.address()).await.unwrap();
+    let server = signed_out(&core)
+        .unwrap()
+        .discover(&homeserver.address())
+        .await
+        .unwrap();
     assert_eq!(server.name(), homeserver.host());
     assert!(server.password_sign_in().is_some());
     let browser = server.browser_sign_ins();
@@ -353,7 +389,11 @@ async fn oauth_hides_sso() {
     homeserver.offers_oauth().await;
     let core = device.launch().await;
 
-    let server = core.session().discover(&homeserver.address()).await.unwrap();
+    let server = signed_out(&core)
+        .unwrap()
+        .discover(&homeserver.address())
+        .await
+        .unwrap();
     let names: Vec<_> = server
         .browser_sign_ins()
         .iter()
@@ -375,7 +415,11 @@ async fn sso_keeps_order_and_falls_back_to_the_id() {
     homeserver.offers_no_oauth().await;
     let core = device.launch().await;
 
-    let server = core.session().discover(&homeserver.address()).await.unwrap();
+    let server = signed_out(&core)
+        .unwrap()
+        .discover(&homeserver.address())
+        .await
+        .unwrap();
     let names: Vec<_> = server
         .browser_sign_ins()
         .iter()
@@ -393,7 +437,11 @@ async fn sso_with_no_providers_is_one_method_named_after_the_server() {
     let core = device.launch().await;
 
     // Wiremock's bare 404 for the OAuth metadata, as a proxy would send.
-    let server = core.session().discover(&homeserver.address()).await.unwrap();
+    let server = signed_out(&core)
+        .unwrap()
+        .discover(&homeserver.address())
+        .await
+        .unwrap();
     let browser = server.browser_sign_ins();
     assert_eq!(browser.len(), 1);
     assert_eq!(browser[0].name(), homeserver.host());
@@ -407,7 +455,11 @@ async fn nothing_usable_is_a_server_with_no_methods() {
     homeserver.offers_no_oauth().await;
     let core = device.launch().await;
 
-    let server = core.session().discover(&homeserver.address()).await.unwrap();
+    let server = signed_out(&core)
+        .unwrap()
+        .discover(&homeserver.address())
+        .await
+        .unwrap();
     assert!(server.password_sign_in().is_none());
     assert!(server.browser_sign_ins().is_empty());
 }
@@ -417,7 +469,7 @@ async fn implausible_input_is_not_a_server() {
     let device = TestDevice::new();
     let core = device.launch().await;
     assert_eq!(
-        core.session().discover("not a server").await.unwrap_err(),
+        signed_out(&core).unwrap().discover("not a server").await.unwrap_err(),
         DiscoverError::NotAServer
     );
 }
@@ -427,7 +479,11 @@ async fn a_server_that_doesnt_answer_is_couldnt_reach() {
     let device = TestDevice::new();
     let core = device.launch().await;
     assert_eq!(
-        core.session().discover("http://127.0.0.1:1").await.unwrap_err(),
+        signed_out(&core)
+            .unwrap()
+            .discover("http://127.0.0.1:1")
+            .await
+            .unwrap_err(),
         DiscoverError::CouldntReach(Unreachable::Connect)
     );
 }
@@ -439,7 +495,11 @@ async fn a_web_server_that_isnt_matrix_is_not_matrix() {
     let device = TestDevice::new();
     let core = device.launch().await;
     assert_eq!(
-        core.session().discover(&web_server.uri()).await.unwrap_err(),
+        signed_out(&core)
+            .unwrap()
+            .discover(&web_server.uri())
+            .await
+            .unwrap_err(),
         DiscoverError::CouldntReach(Unreachable::NotMatrix)
     );
 }
@@ -448,9 +508,12 @@ async fn a_web_server_that_isnt_matrix_is_not_matrix() {
 async fn discover_while_signed_in_is_not_signed_out() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
-    let core = launch_signed_in(&homeserver, &device).await;
+    homeserver.accepts_password().await;
+    let (core, password) = launch_and_discover_password(&homeserver, &device).await;
+    let from_before = signed_out(&core).unwrap();
+    password.sign_in("alice", PASSWORD).await.unwrap();
     assert_eq!(
-        core.session().discover(&homeserver.address()).await.unwrap_err(),
+        from_before.discover(&homeserver.address()).await.unwrap_err(),
         DiscoverError::NotSignedOut
     );
 }
@@ -489,7 +552,7 @@ async fn right_credentials_sign_in_and_keep_the_session() {
     let device = TestDevice::new();
     let core = launch_signed_in(&homeserver, &device).await;
 
-    assert_eq!(state(&core), alice());
+    assert!(is_alice(&core));
     let stored = device.stored_session().await.unwrap();
     assert_eq!(
         stored.auth,
@@ -515,7 +578,7 @@ async fn username_is_trimmed() {
     homeserver.accepts_password().await;
     let (core, password) = launch_and_discover_password(&homeserver, &device).await;
     password.sign_in("  alice ", PASSWORD).await.unwrap();
-    assert_eq!(state(&core), alice());
+    assert!(is_alice(&core));
 }
 
 #[tokio::test]
@@ -531,15 +594,15 @@ async fn empty_fields_are_refused_without_a_request() {
     let (_core, password) = launch_and_discover_password(&homeserver, &device).await;
 
     let no_user = password.sign_in("   ", PASSWORD).await.unwrap_err();
-    assert_eq!(no_user.error, PasswordError::Empty(EmptyFields::Username));
-    let no_password = no_user.handle.sign_in("alice", "").await.unwrap_err();
-    assert_eq!(no_password.error, PasswordError::Empty(EmptyFields::Password));
-    let neither = no_password.handle.sign_in("", "").await.unwrap_err();
-    assert_eq!(neither.error, PasswordError::Empty(EmptyFields::Both));
+    assert_eq!(no_user, PasswordError::Empty(EmptyFields::Username));
+    let no_password = password.sign_in("alice", "").await.unwrap_err();
+    assert_eq!(no_password, PasswordError::Empty(EmptyFields::Password));
+    let neither = password.sign_in("", "").await.unwrap_err();
+    assert_eq!(neither, PasswordError::Empty(EmptyFields::Both));
 }
 
 #[tokio::test]
-async fn wrong_password_hands_the_handle_back() {
+async fn a_handle_signs_in_after_a_wrong_password() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
     Mock::given(method("POST"))
@@ -552,12 +615,12 @@ async fn wrong_password_hands_the_handle_back() {
     let (core, password) = launch_and_discover_password(&homeserver, &device).await;
 
     let failed = password.sign_in("alice", "wrong").await.unwrap_err();
-    assert_eq!(failed.error, PasswordError::WrongPassword);
-    assert_eq!(state(&core), SessionState::SignedOut);
+    assert_eq!(failed, PasswordError::WrongPassword);
+    assert!(is_signed_out(&core));
     assert!(device.is_wiped().await);
 
-    failed.handle.sign_in("alice", PASSWORD).await.unwrap();
-    assert_eq!(state(&core), alice());
+    password.sign_in("alice", PASSWORD).await.unwrap();
+    assert!(is_alice(&core));
 }
 
 #[tokio::test]
@@ -578,7 +641,7 @@ async fn rate_limit_is_rounded_up_and_requested_once() {
 
     let failed = password.sign_in("alice", PASSWORD).await.unwrap_err();
     assert_eq!(
-        failed.error,
+        failed,
         PasswordError::RateLimited {
             retry_after: Duration::from_secs(2)
         }
@@ -598,7 +661,7 @@ async fn rate_limit_reads_the_retry_after_header() {
 
     let failed = password.sign_in("alice", PASSWORD).await.unwrap_err();
     assert_eq!(
-        failed.error,
+        failed,
         PasswordError::RateLimited {
             retry_after: Duration::from_secs(5)
         }
@@ -650,7 +713,7 @@ async fn password_error_for(response: ResponseTemplate) -> PasswordError {
         .mount(&homeserver.mock)
         .await;
     let (_core, password) = launch_and_discover_password(&homeserver, &device).await;
-    password.sign_in("alice", PASSWORD).await.unwrap_err().error
+    password.sign_in("alice", PASSWORD).await.unwrap_err()
 }
 
 #[tokio::test]
@@ -741,7 +804,7 @@ async fn sso_signs_in_with_the_login_token() {
 
     browser.sign_in().await.unwrap();
 
-    assert_eq!(state(&core), alice());
+    assert!(is_alice(&core));
 }
 
 #[tokio::test]
@@ -759,8 +822,8 @@ async fn refused_login_token_is_provider_didnt_finish() {
         .then(|page| Ok(callback_from(page, &[("loginToken", "stale")])));
 
     let failed = browser.sign_in().await.unwrap_err();
-    assert_eq!(failed.error, BrowserError::ProviderDidntFinish);
-    assert_eq!(state(&core), SessionState::SignedOut);
+    assert_eq!(failed, BrowserError::ProviderDidntFinish);
+    assert!(is_signed_out(&core));
     assert!(device.is_wiped().await);
 }
 
@@ -779,7 +842,7 @@ async fn login_token_refused_without_a_matrix_error_is_provider_didnt_finish() {
         .then(|page| Ok(callback_from(page, &[("loginToken", "stale")])));
 
     let failed = browser.sign_in().await.unwrap_err();
-    assert_eq!(failed.error, BrowserError::ProviderDidntFinish);
+    assert_eq!(failed, BrowserError::ProviderDidntFinish);
 }
 
 #[tokio::test]
@@ -797,7 +860,7 @@ async fn sso_account_problems_are_account_errors() {
         .then(|page| Ok(callback_from(page, &[("loginToken", "login-token")])));
 
     let failed = browser.sign_in().await.unwrap_err();
-    assert_eq!(failed.error, BrowserError::Account(AccountError::Deactivated));
+    assert_eq!(failed, BrowserError::Account(AccountError::Deactivated));
     assert!(device.is_wiped().await);
 }
 
@@ -808,7 +871,7 @@ async fn closed_browser_is_cancelled() {
     let (_core, browser) = launch_and_discover_sso(&homeserver, &device).await;
 
     let closed = browser.sign_in().await.unwrap_err();
-    assert_eq!(closed.error, BrowserError::Cancelled);
+    assert_eq!(closed, BrowserError::Cancelled);
 }
 
 #[tokio::test]
@@ -819,7 +882,7 @@ async fn a_browser_that_wont_open_is_browser_didnt_open() {
 
     device.browser.then(|_page| Err(AuthBrowserError::CouldntOpen));
     let didnt_open = browser.sign_in().await.unwrap_err();
-    assert_eq!(didnt_open.error, BrowserError::BrowserDidntOpen);
+    assert_eq!(didnt_open, BrowserError::BrowserDidntOpen);
 }
 
 #[tokio::test]
@@ -869,8 +932,8 @@ async fn oauth_declined_on_the_providers_page_is_declined() {
         .then(|page| Ok(callback_from(page, &[("error", "access_denied")])));
 
     let failed = browser.sign_in().await.unwrap_err();
-    assert_eq!(failed.error, BrowserError::Declined);
-    assert_eq!(state(&core), SessionState::SignedOut);
+    assert_eq!(failed, BrowserError::Declined);
+    assert!(is_signed_out(&core));
 }
 
 #[tokio::test]
@@ -886,8 +949,8 @@ async fn a_server_without_dynamic_registration_refuses_registration() {
         .mount()
         .await;
     let core = device.launch().await;
-    let browser = core
-        .session()
+    let browser = signed_out(&core)
+        .unwrap()
         .discover(&homeserver.address())
         .await
         .unwrap()
@@ -895,7 +958,7 @@ async fn a_server_without_dynamic_registration_refuses_registration() {
         .remove(0);
 
     let failed = browser.sign_in().await.unwrap_err();
-    assert_eq!(failed.error, BrowserError::RegistrationRefused);
+    assert_eq!(failed, BrowserError::RegistrationRefused);
 }
 
 #[test]
@@ -915,12 +978,12 @@ async fn oauth_retried_after_a_cancel_signs_in() {
     let (core, browser) = launch_and_discover_oauth(&homeserver, &device).await;
 
     let failed = browser.sign_in().await.unwrap_err();
-    assert_eq!(failed.error, BrowserError::Cancelled);
+    assert_eq!(failed, BrowserError::Cancelled);
 
     device
         .browser
         .then(|page| Ok(callback_from(page, &[("code", "authorization-code")])));
-    failed.handle.sign_in().await.unwrap();
+    browser.sign_in().await.unwrap();
     assert!(is_signed_in(&core));
 }
 
@@ -956,8 +1019,8 @@ async fn sign_in_during_another_is_busy() {
         second.sign_in("alice", PASSWORD).await
     });
     first_result.unwrap();
-    assert_eq!(second_result.unwrap_err().error, PasswordError::Busy);
-    assert_eq!(state(&core), alice());
+    assert_eq!(second_result.unwrap_err(), PasswordError::Busy);
+    assert!(is_alice(&core));
 }
 
 #[tokio::test]
@@ -970,7 +1033,7 @@ async fn sign_in_after_success_with_another_handle_is_not_signed_out() {
 
     first.sign_in("alice", PASSWORD).await.unwrap();
     assert_eq!(
-        second.sign_in("alice", PASSWORD).await.unwrap_err().error,
+        second.sign_in("alice", PASSWORD).await.unwrap_err(),
         PasswordError::NotSignedOut
     );
 }
@@ -991,7 +1054,7 @@ async fn dropping_a_sign_in_before_the_server_answers_stops_it() {
         .unwrap_err();
     // Past the server's answer: a sign-in still running would be signed in.
     sleep(Duration::from_millis(800)).await;
-    assert_eq!(state(&core), SessionState::SignedOut);
+    assert!(is_signed_out(&core));
 }
 
 #[tokio::test]
@@ -1011,7 +1074,7 @@ async fn a_sign_in_dropped_after_the_server_answered_is_kept() {
     drop(sign_in);
     drop(held);
 
-    eventually(async || state(&core) == alice()).await;
+    eventually(async || is_alice(&core)).await;
     assert!(device.stored_session().await.is_some());
 }
 
@@ -1036,7 +1099,7 @@ async fn foreground_after_background_opens_the_store_again() {
     core.set_app_state(AppState::Background).await;
     core.set_app_state(AppState::Foreground).await;
     assert!(device.has_open_store());
-    assert_eq!(core.session().display_name().await, Ok(Some("Alice".into())));
+    assert_eq!(account(&core).unwrap().display_name().await, Ok(Some("Alice".into())));
 }
 
 #[tokio::test]
@@ -1055,7 +1118,7 @@ async fn a_sign_in_that_finishes_in_the_background_closes_its_store() {
         core.set_app_state(AppState::Background).await;
     });
     signed_in.unwrap();
-    assert_eq!(state(&core), alice());
+    assert!(is_alice(&core));
     assert!(!device.has_open_store());
 }
 
@@ -1065,7 +1128,7 @@ async fn a_sign_in_that_finishes_in_the_background_closes_its_store() {
 async fn nothing_stored_starts_signed_out() {
     let device = TestDevice::new();
     let core = device.launch().await;
-    assert_eq!(state(&core), SessionState::SignedOut);
+    assert!(is_signed_out(&core));
 }
 
 #[tokio::test]
@@ -1073,7 +1136,7 @@ async fn stored_session_restores_offline_with_the_keys_made_at_sign_in() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
     let first_core = launch_signed_in(&homeserver, &device).await;
-    let key = first_core.session().device_key().await.unwrap();
+    let key = account(&first_core).unwrap().device_key().await.unwrap();
     quit(first_core).await;
 
     // Point the stored session at a port nothing listens on.
@@ -1082,20 +1145,55 @@ async fn stored_session_restores_offline_with_the_keys_made_at_sign_in() {
     device.secrets.set(SESSION_KEY, &stored.to_secret()).await.unwrap();
 
     let core = device.launch().await;
-    assert_eq!(state(&core), alice());
-    assert_eq!(core.session().device_key().await, Some(key));
+    assert!(is_alice(&core));
+    assert_eq!(account(&core).unwrap().device_key().await, Some(key));
 }
 
 #[tokio::test]
-async fn signed_out_has_no_device_key() {
-    let core = TestDevice::new().launch().await;
-    assert_eq!(core.session().device_key().await, None);
+async fn an_account_that_was_signed_out_says_so() {
+    let homeserver = MockHomeserver::new().await;
+    let device = TestDevice::new();
+    let core = launch_signed_in(&homeserver, &device).await;
+    homeserver.answers_logout(empty_ok(), 1).await;
+    let alice = account(&core).unwrap();
+    alice.sign_out().await;
+
+    assert_eq!(alice.device_key().await, None);
+    assert_eq!(alice.display_name().await, Err(ProfileError::SignedOut));
 }
 
 #[tokio::test]
-async fn signed_out_display_name_is_not_signed_in() {
-    let core = TestDevice::new().launch().await;
-    assert_eq!(core.session().display_name().await, Err(ProfileError::NotSignedIn));
+async fn an_account_that_was_signed_out_cant_sign_a_later_one_out() {
+    let homeserver = MockHomeserver::new().await;
+    let device = TestDevice::new();
+    // Each login makes a device of its own, as a real server's does.
+    for device_id in ["DEVICE1", "DEVICE2"] {
+        Mock::given(method("POST"))
+            .and(path("/_matrix/client/v3/login"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": ACCESS,
+                "refresh_token": REFRESH,
+                "device_id": device_id,
+                "user_id": "@alice:example.org",
+            })))
+            .up_to_n_times(1)
+            .mount(&homeserver.mock)
+            .await;
+    }
+    homeserver.answers_logout(empty_ok(), 1).await;
+    let (core, password) = launch_and_discover_password(&homeserver, &device).await;
+    let mut states = core.session().state();
+    assert!(matches!(states.next().await, Some(SessionState::SignedOut(_))));
+    password.sign_in("alice", PASSWORD).await.unwrap();
+    let Some(SessionState::SignedIn(first)) = states.next().await else {
+        return assert!(is_signed_in(&core));
+    };
+    first.sign_out().await;
+    password.sign_in("alice", PASSWORD).await.unwrap();
+
+    first.sign_out().await;
+    assert_eq!(first.display_name().await, Err(ProfileError::SignedOut));
+    assert!(account(&core).is_some_and(|second| second.device().as_str() == "DEVICE2"));
 }
 
 #[tokio::test]
@@ -1110,11 +1208,11 @@ async fn failed_secret_write_fails_sign_in_logs_out_and_wipes() {
 
         let failed = password.sign_in("alice", PASSWORD).await.unwrap_err();
         assert_eq!(
-            failed.error,
+            failed,
             PasswordError::CouldntFinish(FinishError::Secrets(SecretStoreError::Unavailable)),
             "{failing_key}"
         );
-        assert_eq!(state(&core), SessionState::SignedOut);
+        assert!(is_signed_out(&core));
         assert!(device.is_wiped().await, "{failing_key}");
     }
 }
@@ -1144,12 +1242,12 @@ async fn a_login_the_client_wont_take_logs_its_token_out() {
             write(entry.unwrap().path(), "not a database").unwrap();
         }
     });
-    let error = signed_in.unwrap_err().error;
+    let error = signed_in.unwrap_err();
     assert!(
         matches!(error, PasswordError::CouldntFinish(FinishError::Sdk { message: _ })),
         "{error:?}"
     );
-    assert_eq!(state(&core), SessionState::SignedOut);
+    assert!(is_signed_out(&core));
     assert!(device.is_wiped().await);
 }
 
@@ -1161,7 +1259,7 @@ async fn secret_store_error_at_start_signs_out_without_wiping() {
     device.secrets.fail_next_get();
 
     let core = device.launch().await;
-    assert_eq!(state(&core), SessionState::SignedOut);
+    assert!(is_signed_out(&core));
     assert!(device.store_dir().exists());
     assert!(device.secret(SESSION_KEY).await.is_some());
     assert!(device.secret(PASSPHRASE_KEY).await.is_some());
@@ -1175,7 +1273,7 @@ async fn corrupt_session_wipes() {
     device.secrets.set(SESSION_KEY, "{").await.unwrap();
 
     let core = device.launch().await;
-    assert_eq!(state(&core), SessionState::SignedOut);
+    assert!(is_signed_out(&core));
     assert!(device.is_wiped().await);
 }
 
@@ -1187,7 +1285,7 @@ async fn store_that_wont_restore_wipes() {
     device.secrets.set(PASSPHRASE_KEY, "not-the-passphrase").await.unwrap();
 
     let core = device.launch().await;
-    assert_eq!(state(&core), SessionState::SignedOut);
+    assert!(is_signed_out(&core));
     assert!(device.is_wiped().await);
 }
 
@@ -1199,7 +1297,7 @@ async fn secrets_left_without_their_store_are_wiped_at_start() {
     remove_dir_all(device.store_dir()).unwrap();
 
     let core = device.launch().await;
-    assert_eq!(state(&core), SessionState::SignedOut);
+    assert!(is_signed_out(&core));
     assert!(device.is_wiped().await);
 }
 
@@ -1217,7 +1315,7 @@ async fn refreshed_tokens_reach_the_secret_store() {
     let core = launch_signed_in(&homeserver, &device).await;
     homeserver.expires_first_token(refreshed_tokens()).await;
 
-    assert_eq!(core.session().display_name().await, Ok(Some("Alice".into())));
+    assert_eq!(account(&core).unwrap().display_name().await, Ok(Some("Alice".into())));
 
     eventually(async || {
         device.stored_session().await.is_some_and(|stored| {
@@ -1229,7 +1327,7 @@ async fn refreshed_tokens_reach_the_secret_store() {
         })
     })
     .await;
-    assert_eq!(state(&core), alice());
+    assert!(is_alice(&core));
 }
 
 /// The stored session holds the tokens [`refreshed_tokens`] hands out.
@@ -1251,10 +1349,10 @@ async fn refreshed_tokens_the_secret_store_refused_are_written_again() {
     homeserver.expires_first_token(refreshed_tokens()).await;
     device.secrets.fail_next_set_of(SESSION_KEY);
 
-    core.session().display_name().await.unwrap();
+    account(&core).unwrap().display_name().await.unwrap();
 
     eventually(async || has_stored_refreshed_tokens(&device).await).await;
-    assert_eq!(state(&core), alice());
+    assert!(is_alice(&core));
 }
 
 #[tokio::test]
@@ -1264,7 +1362,7 @@ async fn going_to_the_background_writes_tokens_the_secret_store_refused() {
     let core = launch_signed_in(&homeserver, &device).await;
     homeserver.expires_first_token(refreshed_tokens()).await;
     device.secrets.fail_next_set_of(SESSION_KEY);
-    core.session().display_name().await.unwrap();
+    account(&core).unwrap().display_name().await.unwrap();
     // Long enough for the write to have failed, well short of its first retry.
     sleep(Duration::from_millis(200)).await;
     assert!(!has_stored_refreshed_tokens(&device).await);
@@ -1282,12 +1380,12 @@ async fn a_refresh_the_server_couldnt_answer_keeps_the_session() {
         .expires_first_token(ResponseTemplate::new(502).set_body_string("Bad Gateway"))
         .await;
 
-    core.session().display_name().await.unwrap_err();
+    account(&core).unwrap().display_name().await.unwrap_err();
 
     // matrix-sdk's own refresh, then the one that asks why it failed.
     eventually(async || homeserver.refreshes_asked().await >= 2).await;
     sleep(Duration::from_millis(200)).await;
-    assert_eq!(state(&core), alice());
+    assert!(is_alice(&core));
     assert!(device.stored_session().await.is_some());
     assert!(device.store_dir().exists());
 }
@@ -1301,9 +1399,9 @@ async fn unrefreshable_token_signs_out_and_wipes() {
         .expires_first_token(matrix_error(401, "M_UNKNOWN_TOKEN", "Refresh token revoked"))
         .await;
 
-    core.session().display_name().await.unwrap_err();
+    account(&core).unwrap().display_name().await.unwrap_err();
 
-    eventually(async || state(&core) == SessionState::SignedOut).await;
+    eventually(async || is_signed_out(&core)).await;
     eventually(async || device.is_wiped().await).await;
 }
 
@@ -1314,8 +1412,8 @@ async fn sign_out_wipes_even_when_server_logout_fails() {
     let core = launch_signed_in(&homeserver, &device).await;
     homeserver.answers_logout(ResponseTemplate::new(500), 1).await;
 
-    core.session().sign_out().await;
-    assert_eq!(state(&core), SessionState::SignedOut);
+    account(&core).unwrap().sign_out().await;
+    assert!(is_signed_out(&core));
     assert!(device.is_wiped().await);
 }
 
@@ -1328,8 +1426,9 @@ async fn second_sign_out_in_flight_does_nothing() {
         .answers_logout(empty_ok().set_delay(Duration::from_millis(300)), 1)
         .await;
 
-    tokio::join!(core.session().sign_out(), core.session().sign_out());
-    eventually(async || state(&core) == SessionState::SignedOut).await;
+    let alice = account(&core).unwrap();
+    tokio::join!(alice.sign_out(), alice.sign_out());
+    eventually(async || is_signed_out(&core)).await;
     assert!(device.is_wiped().await);
 }
 
@@ -1339,16 +1438,20 @@ async fn signing_in_again_after_signing_out_works() {
     let device = TestDevice::new();
     let core = launch_signed_in(&homeserver, &device).await;
     homeserver.answers_logout(empty_ok(), 1).await;
-    core.session().sign_out().await;
+    account(&core).unwrap().sign_out().await;
 
-    let server = core.session().discover(&homeserver.address()).await.unwrap();
+    let server = signed_out(&core)
+        .unwrap()
+        .discover(&homeserver.address())
+        .await
+        .unwrap();
     server
         .password_sign_in()
         .unwrap()
         .sign_in("alice", PASSWORD)
         .await
         .unwrap();
-    assert_eq!(state(&core), alice());
+    assert!(is_alice(&core));
 }
 
 #[tokio::test]
@@ -1363,11 +1466,15 @@ async fn sign_in_futures_are_send() {
     let (core, password) = launch_and_discover_password(&homeserver, &device).await;
     let other_homeserver = MockHomeserver::new().await;
     let browser = launch_and_discover_sso(&other_homeserver, &TestDevice::new()).await.1;
-    let discover = core.session().discover("loaf.moe");
-    assert_send(&discover);
+    let signed_out_handle = signed_out(&core).unwrap();
+    assert_send(&signed_out_handle.discover("loaf.moe"));
     assert_send(&password.sign_in("alice", PASSWORD));
     assert_send(&browser.sign_in());
-    assert_send(&core.session().sign_out());
+    let third_homeserver = MockHomeserver::new().await;
+    let signed_in = launch_signed_in(&third_homeserver, &TestDevice::new()).await;
+    let alice = account(&signed_in).unwrap();
+    assert_send(&alice.sign_out());
+    assert_send(&alice.display_name());
 }
 
 #[tokio::test]
@@ -1380,7 +1487,7 @@ async fn a_signed_in_core_can_be_dropped_on_a_plain_thread() {
     // A restored client holds open store connections, whose pool needs a
     // tokio reactor to close.
     let restored = device.launch().await;
-    assert_eq!(state(&restored), alice());
+    assert!(is_alice(&restored));
     thread::spawn(move || drop(restored)).join().unwrap();
 }
 
@@ -1403,7 +1510,7 @@ async fn logs_of_sign_in_refresh_and_sign_out_carry_no_secrets() {
     let core = launch_signed_in(&homeserver, &device).await;
     let passphrase = device.secret(PASSPHRASE_KEY).await.unwrap();
     homeserver.expires_first_token(refreshed_tokens()).await;
-    core.session().display_name().await.unwrap();
+    account(&core).unwrap().display_name().await.unwrap();
     eventually(async || {
         device.stored_session().await.is_some_and(|stored| {
             matches!(&stored.auth, StoredAuth::Matrix { access_token, refresh_token: _ } if access_token == "syt_refreshed_secret")
@@ -1411,7 +1518,7 @@ async fn logs_of_sign_in_refresh_and_sign_out_carry_no_secrets() {
     })
     .await;
     homeserver.answers_logout(empty_ok(), 1).await;
-    core.session().sign_out().await;
+    account(&core).unwrap().sign_out().await;
 
     let logs = read_to_string(&log_path).unwrap();
     // The capture works: the SDK's per-request line is there.

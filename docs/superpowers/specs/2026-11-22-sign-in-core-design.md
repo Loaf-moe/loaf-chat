@@ -50,7 +50,6 @@ its own.
 | The SDK's cross-process refresh lock | The Notification Service Extension |
 | Log files | The shells' steps; this step only emits `tracing` events |
 | Screens, copy, device names, platform `SecretStore`/`AuthBrowser` | Desktop and iOS steps |
-| `Arc` wrapping of the handles for Swift | `loaf-ffi`, in the iOS step |
 
 ## Approaches
 
@@ -76,20 +75,25 @@ let core = Core::start(CoreConfig {
 }).await?;                   // Result<Arc<Core>, StartError>; restore is done
 core.set_app_state(state).await      // Foreground | Background; Background closes the store
 
-let session = core.session();
-session.state()              // eyeball Subscriber<SessionState>; first next() is the current state
-session.discover(input).await        // Result<Server, DiscoverError>
-session.sign_out().await             // never fails visibly
-session.device_key().await           // Option<String>: this device's ed25519 key; None signed out
-session.display_name().await         // Result<Option<String>, ProfileError>
+let states = core.session().state();  // SessionStates
+states.get()                 // SessionState, now
+states.next().await          // Option<SessionState>; the first is the current state, then each change
+
+signed_out.discover(input).await     // Result<Server, DiscoverError>
+
+account.user()               // &UserId
+account.device()             // &DeviceId
+account.sign_out().await             // never fails visibly
+account.device_key().await           // Option<String>: this device's ed25519 key
+account.display_name().await         // Result<Option<String>, ProfileError>
 
 server.name()                // the host as typed, never the delegated base URL
 server.password_sign_in()    // Option<PasswordSignIn>, a clone
 server.browser_sign_ins()    // Vec<BrowserSignIn>, clones
 
-password.sign_in(user, password).await   // Result<(), Failed<PasswordSignIn, PasswordError>>
+password.sign_in(user, password).await   // Result<(), PasswordError>
 browser.name()                            // provider name, or the server's for OAuth
-browser.sign_in().await                   // Result<(), Failed<BrowserSignIn, BrowserError>>
+browser.sign_in().await                   // Result<(), BrowserError>
 
 UserId::try_from(text)       // Result<UserId, InvalidUserId>; whitespace around it ignored
 user_id.server_name()        // "example.org", with any port: what the UI prefills
@@ -103,13 +107,20 @@ uses `.ok()`.
 
 ```rust
 enum SessionState {
-    SignedOut,
-    SignedIn { user: UserId, device: DeviceId },
+    SignedOut(SignedOut),    // where signing in starts
+    SignedIn(Account),       // the account, and what can be done with it
 }
-
-/// A failed sign-in hands its handle back, so the UI can try again.
-struct Failed<H, E> { pub handle: H, pub error: E }
 ```
+
+**Each state carries its handle.** `discover` is on `SignedOut`, and
+`sign_out`, `device_key` and `display_name` are on `Account`, so the only way
+to reach a call is to be handed the state it is valid in. A handle can
+outlive its state: the UI may keep an `Account` after the server ended the
+session, or a `SignedOut` after signing in. Its calls then say so
+(`ProfileError::SignedOut`, `DiscoverError::NotSignedOut`, `None` for the
+device key), and `sign_out` does nothing. An `Account` is one sign-in, told
+apart by its device id: after signing out and in again, the old `Account`
+is still signed out, and its `sign_out` leaves the new one alone.
 
 **Errors are rich.** Every answer a UI acts on differently is its own variant,
 so no UI parses a string; whatever has no variant still arrives whole. Causes
@@ -156,7 +167,7 @@ enum FinishError {
 }
 
 enum ProfileError {
-    NotSignedIn,
+    SignedOut,                             // the account's handle outlived it
     CouldntReach(Unreachable),
     Refused { code: String, message: String },
     Sdk { message: String },
@@ -199,13 +210,16 @@ account: the session key other clients list for this device, and the
 account's name. `display_name` is an authenticated request, so it is also
 how the token refresh below is reached until sync exists.
 
-**Handles are moves.** `sign_in` takes `self`: success consumes the handle,
-failure returns it in `Failed`; the provider's name is on the handle
-(`browser.name()`), so errors don't repeat it. The `Server` and its handles are plain values;
-the UI drops what it no longer needs. Dropping a `sign_in` future cancels it
-until the server answers; after that the sign-in completes and the UI learns
-of it from `SessionState` ("Keeping the session").
-For Swift, `loaf-ffi` wraps each handle (iOS step).
+**Handles are shared.** Every handle's calls take `&self`, so a sign-in that
+failed is tried again on the same handle, and the same API works from Swift,
+where a handle is always a shared reference (UniFFI objects are `Arc`s):
+`loaf-ffi` exports the handles as they are. The provider's name is on the
+handle (`browser.name()`), so errors don't repeat it. The `Server` and its
+handles are plain values; the UI drops what it no longer needs. A sign-in
+handle used once an account is signed in is `NotSignedOut`. Dropping a
+`sign_in` future cancels it until the server answers; after that the sign-in
+completes and the UI learns of it from `SessionState` ("Keeping the
+session").
 
 ## Rules
 
@@ -225,8 +239,8 @@ server often answers a bare 404 instead of `M_UNRECOGNIZED`. Any other failure
 is `CouldntReach` with its `Unreachable` cause: `Connect` or `Timeout` for a
 network failure (found anywhere in the error's causes), `Status` for a 5xx or
 a Matrix error, `NotMatrix` when what answered isn't a homeserver. A server that answers but offers no method loaf can use is a
-`Server` with no password and no browser methods. `discover` while signed in
-is `NotSignedOut`.
+`Server` with no password and no browser methods. `discover` on a
+`SignedOut` kept from before signing in is `NotSignedOut`.
 
 **Authentication methods.**
 - **OAuth 2.0** (Matrix v1.15) when the server publishes its metadata. It is
@@ -348,8 +362,9 @@ Anything else (no connection, a timeout, a 5xx, a rate limit) keeps the
 session, and the next authenticated request refreshes again.
 A refresh in flight never changes `SessionState`.
 
-**Signing out.** A second call while one is in flight does nothing, and a
-sign-out runs to the end even if its caller stops waiting. The core
+**Signing out.** A second call while one is in flight does nothing, as does
+one on an `Account` that is already signed out, and a sign-out runs to the
+end even if its caller stops waiting. The core
 logs out on the server (best effort, 15 s timeout), then always deletes
 `data_dir/matrix` and both `SecretStore` entries and publishes `SignedOut`. A
 wipe step that fails is logged and the rest still run.
@@ -390,7 +405,9 @@ enum AuthBrowserError { Cancelled, CouldntOpen }
 
 ## Inside
 
-- `session.rs`: `SessionState`, ids, and the public re-exports.
+- `session.rs`: ids and the public re-exports.
+- `session/state.rs`: `SessionState`, `SessionStates`, and the handles the
+  states carry, `SignedOut` and `Account`.
 - `session/server.rs`: input parsing and the method rules (pure).
 - `session/sign_in.rs`: `Server`, `PasswordSignIn`, `BrowserSignIn`.
 - `session/error.rs`: every public error type.
@@ -401,9 +418,10 @@ enum AuthBrowserError { Cancelled, CouldntOpen }
   stores, logout, device key, display name and token changes (`TokenChange`:
   `Refreshed` or `Rejected`).
 - `session/lifecycle.rs`: `Session` itself, the account on this device:
-  `discover`, committing a sign-in, restore, refresh persistence, sign-out,
-  the device key and display name.
-  `Core` holds it as `Arc<Session>`; the sign-in handles hold the same `Arc`.
+  `discover`, committing a sign-in, restore, refresh persistence and
+  sign-out. It publishes who is signed in; `SessionStates` turns that into
+  `SessionState`s with their handles.
+  `Core` holds it as `Arc<Session>`; every handle holds the same `Arc`.
 - `session/stored.rs`: the `session` secret.
 - `ports/`: `SecretStore`, `AuthBrowser`.
 
@@ -442,12 +460,12 @@ password as offered; OAuth hides SSO; SSO keeps the server's order and falls
 back to the id for a name; no providers is one method; password only when
 offered; a bare 404 for the OAuth metadata is a server without OAuth; an
 unreachable server is `CouldntReach(Connect)`; a web server that isn't a
-homeserver is `CouldntReach(NotMatrix)`; discover while signed in is
-`NotSignedOut`.
+homeserver is `CouldntReach(NotMatrix)`; discover on a `SignedOut` from
+before signing in is `NotSignedOut`.
 
 **Password:** right credentials sign in and publish `SignedIn`; each empty
 field case is `Empty` naming it, without a request; `M_FORBIDDEN` is
-`WrongPassword` and hands the handle back; `M_INVALID_USERNAME` is
+`WrongPassword`, and the same handle then signs in; `M_INVALID_USERNAME` is
 `InvalidUsername`; each account code is its `Account` error;
 `M_LIMIT_EXCEEDED` is `RateLimited` with the rounding above (and the request
 is made once); other errors are `Refused` with the code (standard, custom, or
@@ -474,8 +492,9 @@ directory.
 
 **Keeping the session:** nothing stored starts signed out; a stored session
 restores signed in with the server unreachable and keeps the device key
-made at sign-in; signed out there is no device key and `display_name` is
-`NotSignedIn`; a failed `SecretStore` write is
+made at sign-in; an `Account` that was signed out has no device key, its
+`display_name` is `SignedOut`, and its `sign_out` leaves a later sign-in
+alone; a failed `SecretStore` write is
 `CouldntFinish(Secrets(..))`, logs out and wipes; a `/login` the client
 won't take (its store broken while the server answers) logs that token out
 and is `CouldntFinish(Sdk)`; a `SecretStore` error at start signs out without wiping; a corrupt

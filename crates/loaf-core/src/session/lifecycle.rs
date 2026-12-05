@@ -8,7 +8,7 @@ use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use eyeball::{SharedObservable, Subscriber};
+use eyeball::SharedObservable;
 use rand::distr::{Alphanumeric, SampleString as _};
 use tokio::fs::{remove_dir_all, try_exists};
 use tokio::sync::Mutex as AsyncMutex;
@@ -16,11 +16,12 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use url::Url;
 
-use super::error::{BrowserError, DiscoverError, FinishError, PasswordError, ProfileError};
+use super::error::{BrowserError, DiscoverError, FinishError, PasswordError};
 use super::sdk::{MatrixClient, TokenChange, TokenChanges};
 use super::sign_in::Server;
+use super::state::{Login, SessionStates};
 use super::stored::{PASSPHRASE_KEY, SESSION_KEY, StoredSession};
-use super::{DeviceId, SessionState, UserId, sdk, server};
+use super::{DeviceId, UserId, sdk, server};
 use crate::core::{AppState, CoreRuntime, Platform};
 use crate::ports::auth_browser::AuthBrowser;
 use crate::ports::secret_store::{SecretStore, SecretStoreError};
@@ -40,8 +41,9 @@ const LONGEST_WRITE_RETRY: Duration = Duration::from_secs(60);
 pub struct Session {
     /// Where every public call does its work.
     runtime: Arc<CoreRuntime>,
-    /// What the shell observes.
-    state: SharedObservable<SessionState>,
+    /// Who is signed in, `None` signed out; the shell observes it as
+    /// [`SessionStates`].
+    state: SharedObservable<Option<Login>>,
     /// Where the session and the store passphrase are kept.
     secrets: Arc<dyn SecretStore>,
     /// The system browser for browser sign-ins.
@@ -69,6 +71,8 @@ pub struct Session {
 struct SignedInClient {
     /// Signed in and refreshing its own tokens.
     client: MatrixClient,
+    /// The device this sign-in made, which no other sign-in shares.
+    device: DeviceId,
     /// Runs [`watch_token_changes`] for `client`.
     change_watcher: JoinHandle<()>,
 }
@@ -125,7 +129,7 @@ impl Session {
     pub(crate) fn new(runtime: Arc<CoreRuntime>, platform: Platform, device_name: String, store_dir: PathBuf) -> Self {
         Self {
             runtime,
-            state: SharedObservable::new(SessionState::SignedOut),
+            state: SharedObservable::new(None),
             secrets: platform.secrets,
             auth_browser: platform.auth_browser,
             device_name,
@@ -138,19 +142,15 @@ impl Session {
         }
     }
 
-    /// A subscriber whose first `next()` yields the current state at once;
-    /// each later `next()` waits for a change.
-    pub fn state(&self) -> Subscriber<SessionState> {
-        self.state.subscribe_reset()
+    /// The session's state now and as it changes; its first `next()` yields
+    /// the current state at once.
+    pub fn state(self: &Arc<Self>) -> SessionStates {
+        SessionStates::new(Arc::clone(self), self.state.subscribe_reset())
     }
 
     /// Finds the server `input` names (a server name, URL or full user id)
     /// and what it offers to sign in with.
-    ///
-    /// # Errors
-    ///
-    /// See [`DiscoverError`].
-    pub async fn discover(self: &Arc<Self>, input: &str) -> Result<Server, DiscoverError> {
+    pub(crate) async fn discover(self: &Arc<Self>, input: &str) -> Result<Server, DiscoverError> {
         if !self.is_signed_out() {
             return Err(DiscoverError::NotSignedOut);
         }
@@ -162,24 +162,6 @@ impl Session {
         };
         let discovered = self.run(async move { sdk::discover_server(&address).await }).await?;
         Ok(Server::new(self, host, discovered))
-    }
-
-    /// This device's ed25519 key, which other clients show for it in their
-    /// device lists; `None` while signed out.
-    pub async fn device_key(&self) -> Option<String> {
-        let client = self.client()?;
-        self.run(async move { client.device_key().await }).await
-    }
-
-    /// The signed-in account's display name, as the server has it; `None`
-    /// when the account has none.
-    ///
-    /// # Errors
-    ///
-    /// See [`ProfileError`].
-    pub async fn display_name(&self) -> Result<Option<String>, ProfileError> {
-        let client = self.client().ok_or(ProfileError::NotSignedIn)?;
-        self.run(async move { client.display_name().await }).await
     }
 
     /// Records `state` and applies it to the signed-in client: the store
@@ -227,7 +209,7 @@ impl Session {
 
     /// No account is signed in.
     pub(crate) fn is_signed_out(&self) -> bool {
-        self.state.get() == SessionState::SignedOut
+        self.state.get().is_none()
     }
 
     /// The system browser browser sign-ins open their pages in.
@@ -238,6 +220,15 @@ impl Session {
     /// The signed-in client.
     fn client(&self) -> Option<MatrixClient> {
         self.lock_signed_in().as_ref().map(|signed_in| signed_in.client.clone())
+    }
+
+    /// The client of the sign-in that made `device`; `None` once that
+    /// sign-in has ended, whoever is signed in now.
+    pub(crate) fn client_of(&self, device: &DeviceId) -> Option<MatrixClient> {
+        self.lock_signed_in()
+            .as_ref()
+            .filter(|signed_in| signed_in.device == *device)
+            .map(|signed_in| signed_in.client.clone())
     }
 
     /// Signs in to `homeserver` on a fresh store, then keeps the session: its
@@ -396,9 +387,13 @@ impl Session {
         // Subscribed before the task starts, so no change is missed.
         let changes = client.token_changes();
         let change_watcher = self.runtime.spawn(watch_token_changes(Arc::downgrade(self), changes));
-        *self.lock_signed_in() = Some(SignedInClient { client, change_watcher });
+        *self.lock_signed_in() = Some(SignedInClient {
+            client,
+            device: device.clone(),
+            change_watcher,
+        });
         self.tokens_unsaved.store(false, Ordering::SeqCst);
-        self.state.set(SessionState::SignedIn { user, device });
+        self.state.set(Some(Login::new(user, device)));
     }
 
     /// Writes the session as the client now holds it, after a token refresh.
@@ -437,32 +432,43 @@ impl Session {
         let signed_in = self.lock_signed_in().take();
         if let Some(SignedInClient {
             client,
+            device: _,
             change_watcher: _,
         }) = signed_in
         {
             client.close_stores().await;
         }
         self.wipe_store_and_secrets().await;
-        self.state.set(SessionState::SignedOut);
+        self.state.set(None);
     }
 
-    /// Logs out on the server where it can, then always wipes this device's
-    /// data and publishes `SignedOut`. Runs to the end even if the caller
-    /// stops waiting; a call while one is under way does nothing.
-    pub async fn sign_out(self: &Arc<Self>) {
-        if self.signing_out.swap(true, Ordering::SeqCst) {
+    /// Signs out the sign-in that made `device`: logs out on the server
+    /// where it can, then always wipes this device's data and publishes
+    /// `SignedOut`. Runs to the end even if the caller stops waiting. Does
+    /// nothing while a sign-out is under way, or when that sign-in has
+    /// already ended: a later one is left alone.
+    pub(crate) async fn sign_out(self: &Arc<Self>, device: &DeviceId) {
+        // Checked before the flag is taken, so an ended sign-in's handle
+        // never holds up the sign-out of the current one.
+        if self.client_of(device).is_none() || self.signing_out.swap(true, Ordering::SeqCst) {
             return;
         }
         let session = Arc::clone(self);
+        let ending = device.clone();
         self.runtime
             .run_to_end(async move {
-                let signed_in = session.lock_signed_in().take();
-                if let Some(SignedInClient { client, change_watcher }) = signed_in {
+                let signed_in = session.lock_signed_in().take_if(|signed_in| signed_in.device == ending);
+                if let Some(SignedInClient {
+                    client,
+                    device: _,
+                    change_watcher,
+                }) = signed_in
+                {
                     change_watcher.abort();
                     client.log_out_on_server().await;
                     client.close_stores().await;
                     session.wipe_store_and_secrets().await;
-                    session.state.set(SessionState::SignedOut);
+                    session.state.set(None);
                 }
                 session.signing_out.store(false, Ordering::SeqCst);
             })

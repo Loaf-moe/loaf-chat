@@ -226,9 +226,9 @@ validation of the shaders the renderer compiles, ported from the PoC's
 
 **`loaf-ffi`** is UniFFI over `loaf-core`, with no logic of its own.
 Commands become `async throws`; area errors become Swift error enums. Core
-handles that are consumed by a transition (the sign-in handles) are wrapped
-here, each in an object holding `Mutex<Option<_>>`, since UniFFI objects are
-shared `Arc`s; a used one throws.
+handles are exported as they are: UniFFI objects are shared `Arc`s, so the
+core's handles take `&self`, and one used after its state ended throws the
+same error it returns in Rust.
 Subscriptions are `subscribe(listener) -> TaskHandle`, the listener a Swift
 callback interface receiving values or `VectorDiff`s; dropping the handle
 unsubscribes. It builds static libraries for `aarch64-apple-ios` and

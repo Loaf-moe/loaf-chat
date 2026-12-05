@@ -1,5 +1,5 @@
-//! A discovered server and the sign-ins it offers, each a handle that is
-//! used up by signing in and handed back when that fails.
+//! A discovered server and the sign-ins it offers, each a handle that can
+//! be tried again after a sign-in that failed.
 
 use alloc::sync::Arc;
 use core::fmt;
@@ -76,16 +76,6 @@ impl Server {
     }
 }
 
-/// A failed sign-in hands its handle back, so the UI can try again.
-#[derive(Debug, thiserror::Error)]
-#[error("{error}")]
-pub struct Failed<H, E> {
-    /// The sign-in, ready to try again.
-    pub handle: H,
-    /// Why it didn't sign in.
-    pub error: E,
-}
-
 /// Signing in to one server with a username and password.
 #[derive(Clone)]
 pub struct PasswordSignIn {
@@ -100,17 +90,11 @@ impl PasswordSignIn {
     ///
     /// # Errors
     ///
-    /// The handle comes back with why it didn't sign in; see [`PasswordError`].
-    #[expect(
-        clippy::result_large_err,
-        reason = "the handle comes back by value so the UI can retry; it is returned once per attempt"
-    )]
-    pub async fn sign_in(self, user: &str, password: &str) -> Result<(), Failed<Self, PasswordError>> {
+    /// See [`PasswordError`]; [`PasswordError::NotSignedOut`] once an
+    /// account is signed in.
+    pub async fn sign_in(&self, user: &str, password: &str) -> Result<(), PasswordError> {
         if let Some(fields) = EmptyFields::of(user, password) {
-            return Err(Failed {
-                handle: self,
-                error: PasswordError::Empty(fields),
-            });
+            return Err(PasswordError::Empty(fields));
         }
         let session = Arc::clone(&self.session);
         let homeserver = self.homeserver.clone();
@@ -131,10 +115,7 @@ impl PasswordSignIn {
                     .await
             }))
             .await;
-        signed_in.map_err(|kept| Failed {
-            handle: self,
-            error: kept.into(),
-        })
+        signed_in.map_err(Into::into)
     }
 }
 
@@ -171,12 +152,9 @@ impl BrowserSignIn {
     ///
     /// # Errors
     ///
-    /// The handle comes back with why it didn't sign in; see [`BrowserError`].
-    #[expect(
-        clippy::result_large_err,
-        reason = "the handle comes back by value so the UI can retry; it is returned once per attempt"
-    )]
-    pub async fn sign_in(self) -> Result<(), Failed<Self, BrowserError>> {
+    /// See [`BrowserError`]; [`BrowserError::NotSignedOut`] once an account
+    /// is signed in.
+    pub async fn sign_in(&self) -> Result<(), BrowserError> {
         let session = Arc::clone(&self.session);
         let homeserver = self.homeserver.clone();
         let method = self.method.clone();
@@ -199,10 +177,7 @@ impl BrowserSignIn {
                     .await
             }))
             .await;
-        signed_in.map_err(|kept| Failed {
-            handle: self,
-            error: kept.into(),
-        })
+        signed_in.map_err(Into::into)
     }
 }
 

@@ -96,8 +96,9 @@ impl From<AuthBrowserError> for BrowserError {
 /// Why the account's display name didn't load.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ProfileError {
-    #[error("no account is signed in")]
-    NotSignedIn,
+    /// The account has been signed out since its handle was handed out.
+    #[error("this account has been signed out")]
+    SignedOut,
     #[error(transparent)]
     CouldntReach(#[from] Unreachable),
     /// The server's answer, kept whole: the `errcode` (or the HTTP status for

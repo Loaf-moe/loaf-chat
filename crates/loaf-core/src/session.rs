@@ -11,6 +11,8 @@ mod sdk;
 mod server;
 /// A discovered server and its sign-in handles.
 mod sign_in;
+/// The session's state and the handle each state carries.
+mod state;
 /// The session as the secret store keeps it.
 mod stored;
 #[cfg(test)]
@@ -21,7 +23,8 @@ pub use error::{
     Unreachable,
 };
 pub use lifecycle::Session;
-pub use sign_in::{BrowserSignIn, Failed, PasswordSignIn, Server};
+pub use sign_in::{BrowserSignIn, PasswordSignIn, Server};
+pub use state::{Account, SessionState, SessionStates, SignedOut};
 
 use serde::{Deserialize, Serialize};
 
@@ -103,11 +106,4 @@ impl From<String> for DeviceId {
     fn from(id: String) -> Self {
         Self(id)
     }
-}
-
-/// Whether this device holds a signed-in account.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SessionState {
-    SignedOut,
-    SignedIn { user: UserId, device: DeviceId },
 }
