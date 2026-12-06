@@ -17,6 +17,7 @@ use gpui::TestAppContext;
 use loaf_core::core::{CoreConfig, Platform};
 use loaf_core::ports::auth_browser::{AuthBrowser, AuthBrowserError};
 use loaf_core::ports::secret_store::{SecretStore, SecretStoreError};
+use loaf_core::session::{SessionState, SignedOut};
 use matrix_sdk::test_utils::mocks::MatrixMockServer;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -324,8 +325,18 @@ pub fn sign_in_window<'cx>(
 ) -> (gpui::Entity<SignInScreen>, &'cx mut gpui::VisualTestContext) {
     cx.executor().allow_parking();
     let bridge = ports.bridge();
+    let signed_out = signed_out(&bridge);
     cx.update(|cx| cx.set_global(bridge));
     themed_window(cx, gpui::WindowAppearance::Light, move |window, cx| {
-        SignInScreen::new(home, window, cx)
+        SignInScreen::new(home, signed_out, window, cx)
     })
+}
+
+/// The signed-out handle of the session behind `bridge`, which must be
+/// signed out.
+pub fn signed_out(bridge: &Bridge) -> SignedOut {
+    match bridge.core().session().state().get() {
+        SessionState::SignedOut(signed_out) => signed_out,
+        SessionState::SignedIn(account) => panic!("{account:?} is signed in"),
+    }
 }

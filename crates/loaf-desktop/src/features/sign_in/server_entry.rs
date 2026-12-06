@@ -2,7 +2,6 @@
 //! up once typing pauses.
 
 use alloc::rc::Rc;
-use alloc::sync::Arc;
 use core::time::Duration;
 
 use gpui::{AppContext as _, Context, Entity, Focusable as _, Subscription, Task, Window};
@@ -10,7 +9,6 @@ use gpui_component::input::{InputEvent, InputState};
 use loaf_core::session::{DiscoverError, Server};
 
 use super::{Screen, SignInScreen, copy};
-use crate::bridge::Bridge;
 
 /// How long typing must pause before the server is looked up.
 const DEBOUNCE: Duration = Duration::from_millis(400);
@@ -99,10 +97,10 @@ impl SignInScreen {
         };
         let host = copy::lookup_host(&text);
         let prefill = copy::username_prefill(&text);
-        let session = Arc::clone(cx.global::<Bridge>().core().session());
+        let signed_out = self.signed_out.clone();
         let discovery = cx
             .background_executor()
-            .spawn(async move { session.discover(&text).await });
+            .spawn(async move { signed_out.discover(&text).await });
         let named = host.clone();
         let task = cx.spawn(async move |this, cx| {
             let result = discovery.await;

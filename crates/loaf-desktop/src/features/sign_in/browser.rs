@@ -3,7 +3,7 @@
 use alloc::rc::Rc;
 
 use gpui::{Context, Window};
-use loaf_core::session::{BrowserError, BrowserSignIn, Failed};
+use loaf_core::session::BrowserError;
 
 use super::{Screen, SignInScreen, copy};
 
@@ -25,7 +25,7 @@ impl SignInScreen {
         };
         let (server, prefill) = (Rc::clone(server), prefill.clone());
         let name = handle.name().to_owned();
-        let attempt = cx.background_executor().spawn(handle.sign_in());
+        let attempt = cx.background_executor().spawn(async move { handle.sign_in().await });
         let task = cx.spawn_in(window, async move |this, cx| {
             let outcome = attempt.await;
             drop(this.update(cx, |this, cx| this.browser_answered(outcome, cx)));
@@ -59,7 +59,7 @@ impl SignInScreen {
 
     /// Shows how the browser step went; success needs nothing, as the root
     /// switches to the signed-in screen.
-    fn browser_answered(&mut self, outcome: Result<(), Failed<BrowserSignIn, BrowserError>>, cx: &mut Context<Self>) {
+    fn browser_answered(&mut self, outcome: Result<(), BrowserError>, cx: &mut Context<Self>) {
         let Screen::Browser {
             server,
             name,
@@ -69,7 +69,7 @@ impl SignInScreen {
         else {
             return;
         };
-        let Err(Failed { handle: _, error }) = outcome else {
+        let Err(error) = outcome else {
             return;
         };
         let error = copy::browser_error(server.name(), name, &error);

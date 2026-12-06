@@ -116,9 +116,9 @@ impl Root {
         let observing = cx.observe_in(&session, window, |this, _, window, cx| this.follow_session(window, cx));
         // The core closes its store when told the app is going away.
         cx.on_app_quit(|_, cx| {
-            let core = Arc::clone(cx.global::<Bridge>().core());
+            let session = Arc::clone(cx.global::<Bridge>().core().session());
             cx.background_executor()
-                .spawn(async move { core.set_app_state(AppState::Background).await })
+                .spawn(async move { session.set_app_state(AppState::Background).await })
         })
         .detach();
         Self::Started {
@@ -131,8 +131,10 @@ impl Root {
     /// The page for `state`.
     fn page_for(state: SessionState, window: &mut Window, cx: &mut Context<Self>) -> Page {
         match state {
-            SessionState::SignedOut => Page::SignIn(cx.new(|cx| SignInScreen::new(LOAF_MOE.to_owned(), window, cx))),
-            SessionState::SignedIn { user, device: _ } => Page::SignedIn(cx.new(|_| SignedIn::new(user))),
+            SessionState::SignedOut(signed_out) => {
+                Page::SignIn(cx.new(|cx| SignInScreen::new(LOAF_MOE.to_owned(), signed_out, window, cx)))
+            }
+            SessionState::SignedIn(account) => Page::SignedIn(cx.new(|_| SignedIn::new(account))),
         }
     }
 
@@ -148,8 +150,7 @@ impl Root {
             let state = session.read(cx).state().clone();
             let showing = matches!(
                 (&state, &*page),
-                (SessionState::SignedOut, Page::SignIn(_))
-                    | (SessionState::SignedIn { user: _, device: _ }, Page::SignedIn(_))
+                (SessionState::SignedOut(_), Page::SignIn(_)) | (SessionState::SignedIn(_), Page::SignedIn(_))
             );
             if !showing {
                 *page = Self::page_for(state, window, cx);
@@ -177,12 +178,10 @@ impl Root {
 
 #[cfg(test)]
 mod tests {
-    use alloc::sync::Arc;
-
     use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, WindowAppearance};
 
     use super::{Page, Root};
-    use crate::test_support::{Homeserver, Ports, eventually, themed_window};
+    use crate::test_support::{Homeserver, Ports, eventually, signed_out, themed_window};
 
     /// A root on a bridge over `ports`.
     fn root<'cx>(cx: &'cx mut TestAppContext, ports: &Ports) -> (Entity<Root>, &'cx mut VisualTestContext) {
@@ -204,10 +203,10 @@ mod tests {
     /// Signs in once on `ports`, so their secrets hold a session.
     fn stored_session(ports: &Ports, server: &Homeserver) {
         let bridge = ports.bridge();
-        let session = Arc::clone(bridge.core().session());
+        let signed_out = signed_out(&bridge);
         let address = server.address();
         ports.block_on(async move {
-            let server = session.discover(&address).await.unwrap();
+            let server = signed_out.discover(&address).await.unwrap();
             server.password_sign_in().unwrap().sign_in("alice", "pw").await.unwrap();
         });
     }

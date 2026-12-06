@@ -1,7 +1,6 @@
 //! The sign-in screen's another server step.
 
 use alloc::rc::Rc;
-use alloc::sync::Arc;
 use core::time::Duration;
 use std::thread::sleep;
 
@@ -16,7 +15,7 @@ use super::super::server_entry::Lookup;
 use super::super::{Screen, SignInScreen};
 use super::wait_for;
 use crate::bridge::Bridge;
-use crate::test_support::{Homeserver, Ports, eventually, sign_in_window};
+use crate::test_support::{Homeserver, Ports, eventually, sign_in_window, signed_out};
 
 fn click(cx: &mut VisualTestContext, selector: &'static str) {
     let bounds = cx.debug_bounds(selector).unwrap();
@@ -118,9 +117,9 @@ fn found_user_id_prefills_username(cx: &mut TestAppContext) {
         home
     });
     let (screen, _field, cx) = server_field(cx, &ports, &home);
-    let session = cx.read(|cx| Arc::clone(cx.global::<Bridge>().core().session()));
+    let signed_out = cx.read(|cx| signed_out(cx.global::<Bridge>()));
     let address = home.address();
-    let server = ports.block_on(async move { session.discover(&address).await.unwrap() });
+    let server = ports.block_on(async move { signed_out.discover(&address).await.unwrap() });
     screen.update(cx, |screen, cx| {
         screen.lookup_found(Rc::new(server), Some("@alice:example.org".to_owned()), cx);
     });

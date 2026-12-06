@@ -2,7 +2,8 @@
 
 use loaf_core::ports::secret_store::SecretStoreError;
 use loaf_core::session::{
-    AccountError, BrowserError, DiscoverError, EmptyFields, FinishError, PasswordError, Unreachable, UserId,
+    AccountError, BrowserError, DiscoverError, EmptyFields, FinishError, NotStarted, PasswordError, Refusal,
+    Unreachable, UserId,
 };
 
 /// Why a server gave no answer, as the end of a sentence.
@@ -30,8 +31,7 @@ pub fn discover_error(name: &str, error: &DiscoverError) -> String {
 #[must_use]
 pub fn password_error(name: &str, error: &PasswordError) -> String {
     match error {
-        PasswordError::Busy => BUSY.to_owned(),
-        PasswordError::NotSignedOut => ALREADY_SIGNED_IN.to_owned(),
+        PasswordError::NotStarted(why) => not_started(*why),
         PasswordError::Empty(EmptyFields::Username) => "enter your username".to_owned(),
         PasswordError::Empty(EmptyFields::Password) => "enter your password".to_owned(),
         PasswordError::Empty(EmptyFields::Both) => "enter your username and password".to_owned(),
@@ -39,7 +39,7 @@ pub fn password_error(name: &str, error: &PasswordError) -> String {
         PasswordError::InvalidUsername => format!("that username isn't valid on {name}"),
         PasswordError::Account(account) => account_error(name, account),
         PasswordError::RateLimited { retry_after: _ } => "too many tries, so take a breather".to_owned(),
-        PasswordError::Refused { code, message } => format!("{name} said no: {message} ({code})"),
+        PasswordError::Refused(Refusal { code, message }) => format!("{name} said no: {message} ({code})"),
         PasswordError::CouldntReach(cause) => couldnt_reach(name, *cause),
         PasswordError::CouldntFinish(finish) => finish_error(finish),
     }
@@ -51,8 +51,7 @@ pub fn password_error(name: &str, error: &PasswordError) -> String {
 pub fn browser_error(name: &str, provider: &str, error: &BrowserError) -> Option<String> {
     let copy = match error {
         BrowserError::Cancelled => return None,
-        BrowserError::Busy => BUSY.to_owned(),
-        BrowserError::NotSignedOut => ALREADY_SIGNED_IN.to_owned(),
+        BrowserError::NotStarted(why) => not_started(*why),
         BrowserError::BrowserDidntOpen => "couldn't open your browser".to_owned(),
         BrowserError::Declined => format!("sign-in was declined on {provider}"),
         BrowserError::RegistrationRefused => format!("{name} doesn't let loaf sign in through the browser"),
@@ -80,6 +79,14 @@ pub fn username_prefill(text: &str) -> Option<String> {
 const BUSY: &str = "already signing in";
 /// Signed in already.
 const ALREADY_SIGNED_IN: &str = "you're already signed in";
+
+/// Why a sign-in didn't start.
+fn not_started(why: NotStarted) -> String {
+    match why {
+        NotStarted::Busy => BUSY.to_owned(),
+        NotStarted::NotSignedOut => ALREADY_SIGNED_IN.to_owned(),
+    }
+}
 
 /// "couldn't reach <name>. <cause>".
 fn couldnt_reach(name: &str, cause: Unreachable) -> String {
@@ -115,7 +122,8 @@ mod tests {
 
     use loaf_core::ports::secret_store::SecretStoreError;
     use loaf_core::session::{
-        AccountError, BrowserError, DiscoverError, EmptyFields, FinishError, PasswordError, Unreachable,
+        AccountError, BrowserError, DiscoverError, EmptyFields, FinishError, NotStarted, PasswordError, Refusal,
+        Unreachable,
     };
 
     use super::*;
@@ -155,8 +163,11 @@ mod tests {
     #[test]
     fn password_errors() {
         let cases = [
-            (PasswordError::Busy, "already signing in"),
-            (PasswordError::NotSignedOut, "you're already signed in"),
+            (PasswordError::NotStarted(NotStarted::Busy), "already signing in"),
+            (
+                PasswordError::NotStarted(NotStarted::NotSignedOut),
+                "you're already signed in",
+            ),
             (PasswordError::Empty(EmptyFields::Username), "enter your username"),
             (PasswordError::Empty(EmptyFields::Password), "enter your password"),
             (
@@ -186,10 +197,10 @@ mod tests {
                 "too many tries, so take a breather",
             ),
             (
-                PasswordError::Refused {
+                PasswordError::Refused(Refusal {
                     code: "M_UNKNOWN".to_owned(),
                     message: "nope".to_owned(),
-                },
+                }),
                 "loaf.moe said no: nope (M_UNKNOWN)",
             ),
             (
@@ -225,8 +236,11 @@ mod tests {
     #[test]
     fn browser_errors() {
         let cases = [
-            (BrowserError::Busy, Some("already signing in")),
-            (BrowserError::NotSignedOut, Some("you're already signed in")),
+            (BrowserError::NotStarted(NotStarted::Busy), Some("already signing in")),
+            (
+                BrowserError::NotStarted(NotStarted::NotSignedOut),
+                Some("you're already signed in"),
+            ),
             (BrowserError::Cancelled, None),
             (BrowserError::BrowserDidntOpen, Some("couldn't open your browser")),
             (BrowserError::Declined, Some("sign-in was declined on GitHub")),

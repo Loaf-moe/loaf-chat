@@ -4,7 +4,7 @@ use alloc::rc::Rc;
 
 use gpui::{AppContext as _, Context, Entity, Focusable as _, Subscription, Task, Window};
 use gpui_component::input::{InputEvent, InputState};
-use loaf_core::session::{EmptyFields, Failed, PasswordError, PasswordSignIn, Server};
+use loaf_core::session::{EmptyFields, PasswordError, PasswordSignIn, Server};
 
 use super::countdown::Countdown;
 use super::{Screen, SignInScreen, copy};
@@ -113,17 +113,12 @@ impl SignInScreen {
 
     /// Shows how a password try went; success needs nothing, as the root
     /// switches to the signed-in screen.
-    fn password_answered(
-        &mut self,
-        outcome: Result<(), Failed<PasswordSignIn, PasswordError>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn password_answered(&mut self, outcome: Result<(), PasswordError>, window: &mut Window, cx: &mut Context<Self>) {
         let Screen::Password(form) = &mut self.screen else {
             return;
         };
         form.running = None;
-        let Err(Failed { handle: _, error }) = outcome else {
+        let Err(error) = outcome else {
             return;
         };
         form.error = Some(copy::password_error(form.server.name(), &error));
@@ -138,12 +133,11 @@ impl SignInScreen {
                 &form.username
             }
             PasswordError::Empty(EmptyFields::Password)
-            | PasswordError::Busy
-            | PasswordError::NotSignedOut
+            | PasswordError::NotStarted(_)
             | PasswordError::WrongPassword
             | PasswordError::Account(_)
             | PasswordError::RateLimited { retry_after: _ }
-            | PasswordError::Refused { code: _, message: _ }
+            | PasswordError::Refused(_)
             | PasswordError::CouldntReach(_)
             | PasswordError::CouldntFinish(_) => &form.password,
         };
@@ -153,14 +147,6 @@ impl SignInScreen {
 }
 
 /// One password try, owning its inputs so it can run on the core's runtime.
-#[expect(
-    clippy::result_large_err,
-    reason = "Core's Failed hands the sign-in handle back with the error"
-)]
-async fn sign_in(
-    handle: PasswordSignIn,
-    user: String,
-    password: String,
-) -> Result<(), Failed<PasswordSignIn, PasswordError>> {
+async fn sign_in(handle: PasswordSignIn, user: String, password: String) -> Result<(), PasswordError> {
     handle.sign_in(&user, &password).await
 }

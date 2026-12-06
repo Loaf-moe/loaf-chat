@@ -84,12 +84,10 @@ impl SessionModel {
 
 #[cfg(test)]
 mod tests {
-    use alloc::sync::Arc;
-
     use gpui::TestAppContext;
     use loaf_core::session::SessionState;
 
-    use crate::test_support::{Homeserver, Ports, eventually};
+    use crate::test_support::{Homeserver, Ports, eventually, signed_out};
 
     #[gpui::test]
     fn session_model_follows_core(cx: &mut TestAppContext) {
@@ -104,27 +102,31 @@ mod tests {
         });
         let bridge = ports.bridge();
         let model = cx.update(|cx| bridge.session_model(cx));
-        assert_eq!(cx.read(|cx| model.read(cx).state().clone()), SessionState::SignedOut);
+        assert!(matches!(
+            cx.read(|cx| model.read(cx).state().clone()),
+            SessionState::SignedOut(_)
+        ));
 
-        let session = Arc::clone(bridge.core().session());
+        let signed_out = signed_out(&bridge);
         let address = server.address();
         let _signing_in = cx.update(|cx| {
             cx.background_executor().spawn(async move {
-                let server = session.discover(&address).await.unwrap();
+                let server = signed_out.discover(&address).await.unwrap();
                 server.password_sign_in().unwrap().sign_in("alice", "pw").await.unwrap();
             })
         });
+        let mut signed_in = None;
         eventually(cx, |cx| {
-            matches!(
-                cx.read(|cx| model.read(cx).state().clone()),
-                SessionState::SignedIn { user: _, device: _ }
-            )
+            if let SessionState::SignedIn(account) = cx.read(|cx| model.read(cx).state().clone()) {
+                signed_in = Some(account);
+            }
+            signed_in.is_some()
         });
+        let account = signed_in.unwrap();
 
-        let session = Arc::clone(bridge.core().session());
-        let _signing_out = cx.update(|cx| cx.background_executor().spawn(async move { session.sign_out().await }));
+        let _signing_out = cx.update(|cx| cx.background_executor().spawn(async move { account.sign_out().await }));
         eventually(cx, |cx| {
-            cx.read(|cx| model.read(cx).state().clone()) == SessionState::SignedOut
+            matches!(cx.read(|cx| model.read(cx).state().clone()), SessionState::SignedOut(_))
         });
     }
 }

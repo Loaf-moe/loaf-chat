@@ -8,12 +8,9 @@ mod server_entry;
 mod view;
 
 use alloc::rc::Rc;
-use alloc::sync::Arc;
 
 use gpui::{Context, Task, Window};
-use loaf_core::session::{DiscoverError, Server};
-
-use crate::bridge::Bridge;
+use loaf_core::session::{DiscoverError, Server, SignedOut};
 
 /// The server the screen discovers on open.
 pub const LOAF_MOE: &str = "loaf.moe";
@@ -24,6 +21,8 @@ pub struct SignInScreen {
     screen: Screen,
     /// The server it discovers on open and goes back to.
     home: String,
+    /// Discovers servers; signing in starts from what it finds.
+    signed_out: SignedOut,
 }
 
 /// What the sign-in screen shows.
@@ -74,10 +73,14 @@ pub enum Screen {
 }
 
 impl SignInScreen {
-    /// A screen discovering `home`.
-    pub fn new(home: String, _window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let screen = Self::discover(home.clone(), None, cx);
-        Self { screen, home }
+    /// A screen discovering `home` through `signed_out`.
+    pub fn new(home: String, signed_out: SignedOut, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let screen = Self::discover(&signed_out, home.clone(), None, cx);
+        Self {
+            screen,
+            home,
+            signed_out,
+        }
     }
 
     /// What the screen shows now.
@@ -115,25 +118,26 @@ impl SignInScreen {
 
     /// Discovers the default server again.
     pub fn back_to_home(&mut self, cx: &mut Context<Self>) {
-        self.screen = Self::discover(self.home.clone(), None, cx);
+        self.screen = Self::discover(&self.signed_out, self.home.clone(), None, cx);
         cx.notify();
     }
 
     /// Looks up `name` again after it couldn't be reached.
     pub fn retry(&mut self, cx: &mut Context<Self>) {
         if let Screen::Unreachable { name, detail: _ } = &self.screen {
-            self.screen = Self::discover(name.clone(), None, cx);
+            self.screen = Self::discover(&self.signed_out, name.clone(), None, cx);
             cx.notify();
         }
     }
 
-    /// Starts discovering `name`; the result replaces the screen.
-    fn discover(name: String, prefill: Option<String>, cx: &mut Context<Self>) -> Screen {
-        let session = Arc::clone(cx.global::<Bridge>().core().session());
+    /// Starts discovering `name` through `signed_out`; the result replaces
+    /// the screen.
+    fn discover(signed_out: &SignedOut, name: String, prefill: Option<String>, cx: &mut Context<Self>) -> Screen {
+        let signed_out = signed_out.clone();
         let input = name.clone();
         let lookup = cx
             .background_executor()
-            .spawn(async move { session.discover(&input).await });
+            .spawn(async move { signed_out.discover(&input).await });
         let looked_up = name.clone();
         let task = cx.spawn(async move |this, cx| {
             let result = lookup.await;

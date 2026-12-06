@@ -1,30 +1,27 @@
 //! The signed-in placeholder: who you are, and signing out. The room list
 //! replaces it in phase 2.
 
-use alloc::sync::Arc;
-
 use gpui::{Context, IntoElement, ParentElement as _, Render, Styled as _, Task, Window, div, px};
-use loaf_core::session::UserId;
+use loaf_core::session::Account;
 
-use crate::bridge::Bridge;
 use crate::ui::button::Button;
 use crate::ui::fonts;
 use crate::ui::theme::Theme;
 
 /// Shows the signed-in account.
 pub struct SignedIn {
-    /// Who is signed in.
-    user: UserId,
+    /// Who is signed in; signs out.
+    account: Account,
     /// The sign-out in flight; it can't be stopped, so the button stays
     /// disabled until the core reports signed out.
     signing_out: Option<Task<()>>,
 }
 
 impl SignedIn {
-    /// The placeholder for `user`.
-    pub const fn new(user: UserId) -> Self {
+    /// The placeholder for `account`.
+    pub const fn new(account: Account) -> Self {
         Self {
-            user,
+            account,
             signing_out: None,
         }
     }
@@ -34,9 +31,9 @@ impl SignedIn {
         if self.signing_out.is_some() {
             return;
         }
-        let session = Arc::clone(cx.global::<Bridge>().core().session());
+        let account = self.account.clone();
         // The core finishes a sign-out even if this task is dropped with the page.
-        self.signing_out = Some(cx.background_executor().spawn(async move { session.sign_out().await }));
+        self.signing_out = Some(cx.background_executor().spawn(async move { account.sign_out().await }));
         cx.notify();
     }
 }
@@ -44,8 +41,9 @@ impl SignedIn {
 impl Render for SignedIn {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.global::<Theme>();
-        let server = self.user.server_name();
-        let local = self.user.as_str().strip_suffix(server).unwrap_or(self.user.as_str());
+        let user = self.account.user();
+        let server = user.server_name();
+        let local = user.as_str().strip_suffix(server).unwrap_or(user.as_str());
         let label = if self.signing_out.is_some() {
             "signing out…"
         } else {
