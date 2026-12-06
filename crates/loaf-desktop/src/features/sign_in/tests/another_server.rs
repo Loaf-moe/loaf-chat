@@ -39,10 +39,17 @@ fn server_field<'cx>(
     (screen, field, cx)
 }
 
+/// Select all, then delete, as gpui-component binds it on each OS.
+#[cfg(target_os = "macos")]
+const CLEAR_FIELD: &str = "cmd-a backspace";
+/// Select all, then delete, as gpui-component binds it on each OS.
+#[cfg(target_os = "linux")]
+const CLEAR_FIELD: &str = "ctrl-a backspace";
+
 /// Replaces the field's text the way a person does: select all, type.
 fn type_in(cx: &mut VisualTestContext, field: &Entity<InputState>, text: &str) {
     field.update_in(cx, |field, window, cx| field.focus(window, cx));
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_keystrokes(CLEAR_FIELD);
     cx.simulate_input(text);
 }
 
