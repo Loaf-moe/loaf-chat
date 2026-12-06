@@ -296,11 +296,12 @@ italic accent word). Feature code uses only these.
 
 `mise run desktop` runs the app (`cargo run -p loaf-desktop`).
 
-`loaf-desktop` is built for macOS only for now. Its dependencies sit under
-`[target.'cfg(target_os = "macos")'.dependencies]` and `main.rs` gates its
-modules on `target_os = "macos"`, so on Linux the crate builds as an empty
-binary and CI (`ci.yml` and the mise tasks) needs no change. Locally,
-`mise run check` covers all of it. The Linux work removes the gates.
+`loaf-desktop` is built for macOS and Linux. Shared dependencies sit under
+`[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]`,
+each OS's own under its target table, and `main.rs` gates its modules the
+same way, so on Windows the crate builds as an empty binary. CI's Linux job
+runs `mise run linux-deps` (GPUI's system libraries) before building.
+Locally, `mise run check` covers all of it.
 
 ## Tests
 

@@ -17,6 +17,10 @@ run = "git config core.hooksPath .hooks"
 description = "Fetch every crate in the workspace"
 run = "cargo fetch --locked"
 
+[tasks.linux-deps]
+description = "Install the system libraries GPUI links on Linux (Ubuntu, as CI runs)"
+run = "sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libfreetype-dev"
+
 [tasks.build]
 description = "Build every crate"
 run = "cargo build --workspace --all-targets --locked"
