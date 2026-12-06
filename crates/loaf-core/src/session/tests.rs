@@ -10,6 +10,7 @@ use std::path::PathBuf;
 #[cfg(target_os = "macos")]
 use std::process::{self, Command};
 use std::sync::Mutex;
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 use std::time::SystemTime;
 
@@ -17,12 +18,13 @@ use matrix_sdk::ruma::api::error::RetryAfter;
 use matrix_sdk::test_utils::mocks::MatrixMockServer;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use tokio::task::spawn_blocking;
 use tokio::time::{sleep, timeout};
 use tracing::Level;
 use tracing::subscriber::set_global_default;
 use url::Url;
 use wiremock::matchers::{body_partial_json, header, method, path, path_regex};
-use wiremock::{Mock, ResponseTemplate};
+use wiremock::{Mock, Request, Respond, ResponseTemplate};
 
 use super::sdk::{registered_redirect, retry_after};
 use super::stored::{PASSPHRASE_KEY, SESSION_KEY, StoredAuth, StoredSession};
@@ -382,6 +384,68 @@ fn callback_from(page: &Url, query: &[(&str, &str)]) -> Url {
         }
     }
     callback
+}
+
+/// A login answer the test holds back: [`HeldLogin::arrived`] resolves once
+/// `POST /login` reaches the server, and the server answers `login_ok` only
+/// after [`HeldLogin::release`]. A test acts in that window knowing the
+/// login is in flight, rather than guessing it from a sleep.
+struct HeldLogin {
+    /// Signalled by the server when the login arrives.
+    arrived: Arc<Mutex<Receiver<()>>>,
+    /// Lets the server answer.
+    release: Sender<()>,
+}
+
+impl HeldLogin {
+    /// Mounts the held login on `homeserver`.
+    async fn mount(homeserver: &MockHomeserver) -> Self {
+        let (arrived_sender, arrived) = channel();
+        let (release, release_receiver) = channel();
+        Mock::given(method("POST"))
+            .and(path("/_matrix/client/v3/login"))
+            .respond_with(HoldsLogin {
+                arrived: Mutex::new(arrived_sender),
+                release: Mutex::new(release_receiver),
+            })
+            .mount(&homeserver.mock)
+            .await;
+        Self {
+            arrived: Arc::new(Mutex::new(arrived)),
+            release,
+        }
+    }
+
+    /// Waits until the login has reached the server.
+    async fn arrived(&self) {
+        let arrived = Arc::clone(&self.arrived);
+        spawn_blocking(move || arrived.lock().unwrap().recv().unwrap())
+            .await
+            .unwrap();
+    }
+
+    /// Lets the server answer the login.
+    fn release(&self) {
+        self.release.send(()).unwrap();
+    }
+}
+
+/// The server side of [`HeldLogin`]. wiremock runs its server on a thread of
+/// its own, so blocking here holds only the mock server, never the test.
+struct HoldsLogin {
+    /// Tells the test the login arrived.
+    arrived: Mutex<Sender<()>>,
+    /// Waits for the test to let it answer.
+    release: Mutex<Receiver<()>>,
+}
+
+impl Respond for HoldsLogin {
+    fn respond(&self, _request: &Request) -> ResponseTemplate {
+        // A test that already failed has dropped its ends; answer anyway.
+        self.arrived.lock().unwrap().send(()).unwrap_or_default();
+        self.release.lock().unwrap().recv().unwrap_or_default();
+        login_ok()
+    }
 }
 
 fn empty_ok() -> ResponseTemplate {
@@ -1254,11 +1318,7 @@ async fn failed_secret_write_fails_sign_in_logs_out_and_wipes() {
 async fn a_login_the_client_wont_take_logs_its_token_out() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
-    Mock::given(method("POST"))
-        .and(path("/_matrix/client/v3/login"))
-        .respond_with(login_ok().set_delay(Duration::from_millis(400)))
-        .mount(&homeserver.mock)
-        .await;
+    let login = HeldLogin::mount(&homeserver).await;
     Mock::given(method("POST"))
         .and(path("/_matrix/client/v3/logout"))
         .and(header("authorization", format!("Bearer {ACCESS}").as_str()))
@@ -1269,11 +1329,12 @@ async fn a_login_the_client_wont_take_logs_its_token_out() {
     let (core, password) = launch_and_discover_password(&homeserver, &device).await;
 
     let (signed_in, ()) = tokio::join!(password.sign_in("alice", PASSWORD), async {
-        sleep(Duration::from_millis(200)).await;
+        login.arrived().await;
         // The store breaks while the server is still answering.
         for entry in read_dir(device.store_dir()).unwrap() {
             write(entry.unwrap().path(), "not a database").unwrap();
         }
+        login.release();
     });
     let error = signed_in.unwrap_err();
     assert!(
