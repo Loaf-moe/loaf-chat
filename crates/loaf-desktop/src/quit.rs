@@ -1,5 +1,5 @@
-//! Quitting: closing the app's one window quits, and so does ⌘Q from the
-//! app menu.
+//! Quitting: closing the app's one window quits, and so does the quit
+//! shortcut (⌘Q on macOS, Ctrl+Q elsewhere) or the app menu.
 
 use alloc::rc::Rc;
 
@@ -7,7 +7,15 @@ use gpui::{App, KeyBinding, Menu, MenuItem, actions};
 
 actions!(loaf, [Quit]);
 
-/// Quits through `quit` when the last window closes or on ⌘Q, and gives the
+/// The quit shortcut. (GPUI's `secondary-` modifier needs the host OS passed
+/// in, which `KeyBinding::new` doesn't do, so each OS names its own.)
+#[cfg(target_os = "macos")]
+pub const QUIT_KEYSTROKE: &str = "cmd-q";
+/// The quit shortcut.
+#[cfg(target_os = "linux")]
+pub const QUIT_KEYSTROKE: &str = "ctrl-q";
+
+/// Quits through `quit` when the last window closes or on ⌘Q / Ctrl+Q, and gives the
 /// app its menu. The app passes `App::quit`; tests pass a recorder.
 pub fn install(cx: &mut App, quit: impl Fn(&mut App) + 'static) {
     let quit = Rc::new(quit);
@@ -19,7 +27,7 @@ pub fn install(cx: &mut App, quit: impl Fn(&mut App) + 'static) {
     })
     .detach();
     cx.on_action(move |_: &Quit, cx| quit(cx));
-    cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+    cx.bind_keys([KeyBinding::new(QUIT_KEYSTROKE, Quit, None)]);
     cx.set_menus([Menu::new("Loaf Chat").items([MenuItem::action("Quit Loaf Chat", Quit)])]);
 }
 
@@ -30,7 +38,7 @@ mod tests {
 
     use gpui::{TestAppContext, WindowAppearance};
 
-    use super::install;
+    use super::{QUIT_KEYSTROKE, install};
     use crate::test_support::themed_window;
 
     struct Empty;
@@ -53,12 +61,12 @@ mod tests {
     }
 
     #[gpui::test]
-    fn command_q_quits(cx: &mut TestAppContext) {
+    fn the_quit_shortcut_quits(cx: &mut TestAppContext) {
         let quit = Rc::new(Cell::new(false));
         let flag = Rc::clone(&quit);
         cx.update(|cx| install(cx, move |_| flag.set(true)));
         let (_, cx) = themed_window(cx, WindowAppearance::Light, |_, _| Empty);
-        cx.simulate_keystrokes("cmd-q");
+        cx.simulate_keystrokes(QUIT_KEYSTROKE);
         assert!(quit.get());
     }
 }

@@ -601,12 +601,12 @@ And in `quit.rs`, the shortcut test becomes platform-neutral (GPUI's
         let flag = Rc::clone(&quit);
         cx.update(|cx| install(cx, move |_| flag.set(true)));
         let (_, cx) = themed_window(cx, WindowAppearance::Light, |_, _| Empty);
-        cx.simulate_keystrokes("secondary-q");
+        cx.simulate_keystrokes(QUIT_KEYSTROKE);
         assert!(quit.get());
     }
 ```
 
-(replacing `command_q_quits`).
+(replacing `command_q_quits`; import `QUIT_KEYSTROKE` from `super`).
 
 - [ ] **Step 2: Run them to verify they fail**
 
@@ -661,13 +661,21 @@ with imports `#[cfg(target_os = "linux")] use std::env::var_os;` and
         device_name: DEVICE_NAME.to_owned(),
 ```
 
-In `quit.rs`, bind `secondary-q` and update the module doc:
+In `quit.rs`, bind a per-OS keystroke and update the module doc. (GPUI's
+`secondary-` modifier is rejected by `KeyBinding::new`, which parses
+without the host OS: `InvalidKeystrokeError { keystroke: "secondary-q" }`.
+The test simulates `QUIT_KEYSTROKE` instead of `"secondary-q"`.)
 
 ```rust
 //! Quitting: closing the app's one window quits, and so does the quit
-//! shortcut (⌘Q on macOS, Ctrl+Q elsewhere) and the app menu.
+//! shortcut (⌘Q on macOS, Ctrl+Q elsewhere) or the app menu.
 ...
-    cx.bind_keys([KeyBinding::new("secondary-q", Quit, None)]);
+#[cfg(target_os = "macos")]
+pub const QUIT_KEYSTROKE: &str = "cmd-q";
+#[cfg(target_os = "linux")]
+pub const QUIT_KEYSTROKE: &str = "ctrl-q";
+...
+    cx.bind_keys([KeyBinding::new(QUIT_KEYSTROKE, Quit, None)]);
 ```
 
 - [ ] **Step 4: Run them to verify they pass**
