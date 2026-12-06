@@ -33,15 +33,11 @@ impl Server {
                 session: Arc::clone(session),
                 homeserver: discovered.homeserver.clone(),
                 name: match &method {
-                    BrowserMethod::Sso {
-                        name: Some(provider_name),
-                        provider: _,
+                    BrowserMethod::SsoProvider {
+                        name: provider_name,
+                        id: _,
                     } => provider_name.clone(),
-                    BrowserMethod::OAuth
-                    | BrowserMethod::Sso {
-                        name: None,
-                        provider: _,
-                    } => name.clone(),
+                    BrowserMethod::OAuth | BrowserMethod::Sso => name.clone(),
                 },
                 method,
             })
@@ -168,8 +164,9 @@ impl BrowserSignIn {
                         &homeserver,
                         async |client, device_name| match &method {
                             BrowserMethod::OAuth => sdk::oauth_sign_in(client, browser.as_ref()).await,
-                            BrowserMethod::Sso { provider, name: _ } => {
-                                sdk::sso_sign_in(client, browser.as_ref(), provider.as_deref(), device_name).await
+                            BrowserMethod::Sso => sdk::sso_sign_in(client, browser.as_ref(), None, device_name).await,
+                            BrowserMethod::SsoProvider { id, name: _ } => {
+                                sdk::sso_sign_in(client, browser.as_ref(), Some(id), device_name).await
                             }
                         },
                         BrowserAnswer::finish,

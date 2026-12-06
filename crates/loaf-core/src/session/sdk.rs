@@ -36,7 +36,7 @@ use tokio::time::timeout;
 use url::{Host, Url};
 
 use super::UserId;
-use super::error::{AccountError, BrowserError, FinishError, PasswordError, ProfileError, Unreachable};
+use super::error::{AccountError, BrowserError, FinishError, PasswordError, ProfileError, Refusal, Unreachable};
 use super::server::{IdentityProvider, ServerOffer};
 use super::stored::{CorruptSession, StoredAuth, StoredSession};
 use crate::ports::auth_browser::AuthBrowser;
@@ -135,7 +135,11 @@ impl MatrixClient {
     }
 
     /// Closes every store the client holds, waiting for operations in
-    /// flight, so nothing it holds writes into a store about to be wiped.
+    /// flight, so nothing it holds writes into a store about to be wiped
+    /// and no file stays locked. matrix-sdk hands each SQLite connection to
+    /// a blocking thread to close, so the last one closes a moment after
+    /// this returns. SQLite may leave a database's `-wal` and `-shm` files
+    /// behind, with nothing holding them.
     pub(crate) async fn close_stores(&self) {
         if let Err(error) = self.0.pause().await {
             tracing::warn!(%error, "couldn't close the Matrix store");
@@ -186,9 +190,48 @@ impl MatrixClient {
         }
     }
 
-    /// This device's ed25519 key: the session key other clients show for it.
+    /// The ed25519 key the client's store holds for this device, which
+    /// other clients show for it; `None` when the store holds none.
     pub(crate) async fn device_key(&self) -> Option<String> {
         self.0.encryption().ed25519_key().await
+    }
+
+    /// The session the client holds now, in the form the secret store
+    /// keeps, with the key its store holds for the device.
+    pub(crate) async fn stored_session(&self) -> Result<StoredSession, NoSession> {
+        let client = &self.0;
+        let device_key = self.device_key().await.ok_or(NoSession)?;
+        let (meta, auth) = match client.session().ok_or(NoSession)? {
+            AuthSession::Matrix(MatrixSession { meta, tokens }) => (
+                meta,
+                StoredAuth::Matrix {
+                    access_token: tokens.access_token,
+                    refresh_token: tokens.refresh_token,
+                },
+            ),
+            AuthSession::OAuth(session) => {
+                let OAuthSession {
+                    client_id,
+                    user: UserSession { meta, tokens },
+                } = *session;
+                (
+                    meta,
+                    StoredAuth::OAuth {
+                        client_id: client_id.as_str().to_owned(),
+                        access_token: tokens.access_token,
+                        refresh_token: tokens.refresh_token,
+                    },
+                )
+            }
+            _ => return Err(NoSession),
+        };
+        Ok(StoredSession {
+            homeserver: client.homeserver(),
+            user: UserId::from(&*meta.user_id),
+            device: meta.device_id.to_string().into(),
+            device_key,
+            auth,
+        })
     }
 
     /// The account's display name, as the server has it.
@@ -641,10 +684,7 @@ impl PasswordError {
             Some(ErrorKind::LimitExceeded(limit)) => Self::RateLimited {
                 retry_after: retry_after(limit.retry_after.as_ref(), now),
             },
-            _ => {
-                let (code, message) = code_and_message(api_error);
-                Self::Refused { code, message }
-            }
+            _ => Self::Refused(Refusal::from(api_error)),
         }
     }
 }
@@ -655,10 +695,7 @@ impl From<&matrix_sdk::Error> for ProfileError {
             return unreachable.into();
         }
         match error.as_client_api_error() {
-            Some(api_error) => {
-                let (code, message) = code_and_message(api_error);
-                Self::Refused { code, message }
-            }
+            Some(api_error) => Self::Refused(Refusal::from(api_error)),
             None if matches!(error, matrix_sdk::Error::AuthenticationRequired) => Self::SignedOut,
             None => Self::Sdk {
                 message: error.to_string(),
@@ -667,17 +704,22 @@ impl From<&matrix_sdk::Error> for ProfileError {
     }
 }
 
-/// A server error kept whole: its `errcode` and text, or the HTTP status
-/// and its reason for a body that isn't a Matrix error.
-fn code_and_message(api_error: &ApiError) -> (String, String) {
-    if let ErrorBody::Standard(body) = &api_error.body {
-        (body.kind.errcode().as_str().to_owned(), body.message.clone())
-    } else {
-        let status = api_error.status_code;
-        (
-            status.as_str().to_owned(),
-            status.canonical_reason().unwrap_or_default().to_owned(),
-        )
+impl From<&ApiError> for Refusal {
+    /// A server error kept whole: its `errcode` and text, or the HTTP
+    /// status and its reason for a body that isn't a Matrix error.
+    fn from(api_error: &ApiError) -> Self {
+        if let ErrorBody::Standard(body) = &api_error.body {
+            Self {
+                code: body.kind.errcode().as_str().to_owned(),
+                message: body.message.clone(),
+            }
+        } else {
+            let status = api_error.status_code;
+            Self {
+                code: status.as_str().to_owned(),
+                message: status.canonical_reason().unwrap_or_default().to_owned(),
+            }
+        }
     }
 }
 
@@ -741,7 +783,8 @@ pub(crate) fn retry_after(retry_after: Option<&RetryAfter>, now: SystemTime) -> 
     Duration::from_secs(seconds.max(1))
 }
 
-/// A signed-in client turned out to hold no session.
+/// A signed-in client turned out to hold no session, or no key for its
+/// device.
 #[derive(Debug, thiserror::Error)]
 #[error("signed-in client holds no session")]
 pub(crate) struct NoSession;
@@ -751,44 +794,6 @@ impl From<NoSession> for FinishError {
         Self::Sdk {
             message: error.to_string(),
         }
-    }
-}
-
-impl TryFrom<&MatrixClient> for StoredSession {
-    type Error = NoSession;
-
-    /// The session `client` holds, in the form the secret store keeps.
-    fn try_from(MatrixClient(client): &MatrixClient) -> Result<Self, NoSession> {
-        let (meta, auth) = match client.session().ok_or(NoSession)? {
-            AuthSession::Matrix(MatrixSession { meta, tokens }) => (
-                meta,
-                StoredAuth::Matrix {
-                    access_token: tokens.access_token,
-                    refresh_token: tokens.refresh_token,
-                },
-            ),
-            AuthSession::OAuth(session) => {
-                let OAuthSession {
-                    client_id,
-                    user: UserSession { meta, tokens },
-                } = *session;
-                (
-                    meta,
-                    StoredAuth::OAuth {
-                        client_id: client_id.as_str().to_owned(),
-                        access_token: tokens.access_token,
-                        refresh_token: tokens.refresh_token,
-                    },
-                )
-            }
-            _ => return Err(NoSession),
-        };
-        Ok(Self {
-            homeserver: client.homeserver(),
-            user: UserId::from(&*meta.user_id),
-            device: meta.device_id.to_string().into(),
-            auth,
-        })
     }
 }
 

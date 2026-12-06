@@ -84,7 +84,7 @@ signed_out.discover(input).await     // Result<Server, DiscoverError>
 account.user()               // &UserId
 account.device()             // &DeviceId
 account.sign_out().await             // never fails visibly
-account.device_key().await           // Option<String>: this device's ed25519 key
+account.device_key()         // &str: this device's ed25519 key
 account.display_name().await         // Result<Option<String>, ProfileError>
 
 server.name()                // the host as typed, never the delegated base URL
@@ -117,8 +117,9 @@ enum SessionState {
 to reach a call is to be handed the state it is valid in. A handle can
 outlive its state: the UI may keep an `Account` after the server ended the
 session, or a `SignedOut` after signing in. Its calls then say so
-(`ProfileError::SignedOut`, `DiscoverError::NotSignedOut`, `None` for the
-device key), and `sign_out` does nothing. An `Account` is one sign-in, told
+(`ProfileError::SignedOut`, `DiscoverError::NotSignedOut`), and `sign_out`
+does nothing. What an `Account` carries itself (`user`, `device`,
+`device_key`) is what it was signed in with, and never fails. An `Account` is one sign-in, told
 apart by its device id: after signing out and in again, the old `Account`
 is still signed out, and its `sign_out` leaves the new one alone.
 
@@ -138,7 +139,7 @@ enum PasswordError {
     InvalidUsername,                       // M_INVALID_USERNAME
     Account(AccountError),
     RateLimited { retry_after: Duration }, // M_LIMIT_EXCEEDED
-    Refused { code: String, message: String },
+    Refused(Refusal),
     CouldntReach(Unreachable), CouldntFinish(FinishError),
 }
 
@@ -169,9 +170,12 @@ enum FinishError {
 enum ProfileError {
     SignedOut,                             // the account's handle outlived it
     CouldntReach(Unreachable),
-    Refused { code: String, message: String },
+    Refused(Refusal),
     Sdk { message: String },
 }
+
+/// A server's refusal that has no variant of its own, kept whole.
+struct Refusal { pub code: String, pub message: String }
 
 enum StartError { Runtime(io::Error), DataDir(io::Error) }
 
@@ -197,7 +201,7 @@ shell reports it on quit.
 owns (architecture spec, "Runtime"). Every public `async fn` spawns its work
 there and awaits the task, so its future runs on any executor, GPUI's and
 Swift's included, and none needs tokio. Dropping that future aborts the task
-(`discover`, `device_key`, `display_name`, and a sign-in the server hasn't
+(`discover`, `display_name`, and a sign-in the server hasn't
 answered yet); `Core::start`, `sign_out`, `set_app_state` and a sign-in the
 server has answered go to the end even if the caller stops waiting. Background tasks (the token watcher) spawn on it too. Dropping the
 last `Arc<Session>` drops the signed-in client inside the runtime's context,
@@ -207,7 +211,8 @@ on any thread.
 
 `device_key` and `display_name` are what a settings screen shows for the
 account: the session key other clients list for this device, and the
-account's name. `display_name` is an authenticated request, so it is also
+account's name. The key is read from the store once, at sign-in, and kept
+with the session. `display_name` is an authenticated request, so it is also
 how the token refresh below is reached until sync exists.
 
 **Handles are shared.** Every handle's calls take `&self`, so a sign-in that
@@ -248,7 +253,8 @@ a Matrix error, `NotMatrix` when what answered isn't a homeserver. A server that
   `m.login.sso` providers are not offered.
 - Otherwise **SSO**, one `BrowserSignIn` per `identity_providers` entry, in
   the server's order, named by `name` or else `id`. `m.login.sso` listing no
-  providers is one method, named after the server, with no provider id.
+  providers is one method, named after the server, with no provider id
+  (`BrowserMethod::Sso`; a listed provider is `SsoProvider { id, name }`).
 - **Password** wherever `/login` offers `m.login.password`.
 
 **One sign-in at a time.** A `sign_in` that starts while another is running
@@ -268,7 +274,7 @@ is `Empty` naming which, without a network call.
   the response; matrix-sdk's login builder retries on its own, which would
   hide the limit from the UI. Sign-in clients keep retrying off until the
   next launch.
-- Other server errors → `Refused { code, message }`: the `errcode` (custom
+- Other server errors → `Refused(Refusal { code, message })`: the `errcode` (custom
   codes included) and the server's own text, or the HTTP status and its
   reason for a 4xx body that isn't a Matrix error. A 5xx body that isn't a
   Matrix error (a proxy's error page) or a network failure →
@@ -331,18 +337,24 @@ Any other failure wipes the store before returning.
 
 **Every wipe closes the client's stores first** (`Client::pause`, which waits
 for operations in flight), so nothing the old client still holds writes a
-file back into the wiped directory.
+file back into the wiped directory. The last SQLite connection closes a
+moment after `pause` returns; on Windows a delete in that moment fails, and
+the next sign-in or start wipes what is left.
 
-What `SecretStore` holds: `session` (homeserver URL, user id, device id, and
-either the access and refresh tokens or, for OAuth, the client id and its
-tokens) as JSON, and `store-passphrase`.
+What `SecretStore` holds: `session` (homeserver URL, user id, device id,
+the device's ed25519 key, and either the access and refresh tokens or, for
+OAuth, the client id and its tokens) as JSON, and `store-passphrase`. A
+session that won't serialise fails the write like any other
+`SecretStoreError`; nothing empty is stored.
 
 **Restoring at start.** If `session` is present, build the client on the
 store and restore it: `SignedIn` with no network. A missing or corrupt
-`session` or passphrase, a missing store, or a store that won't restore,
-wipes what's there and starts `SignedOut`. Secrets with no store are what a
-wipe that couldn't delete them leaves behind; restoring them would open a
-new, empty store and make new keys under the old device id. A `SecretStore` that errors (any `SecretStoreError`:
+`session` or passphrase, a store that won't restore, or a store whose
+device key isn't the one in `session`, wipes what's there and starts
+`SignedOut`. A store that is missing, or missing its key database, is what a
+wipe that couldn't delete the secrets, or a half-finished delete, leaves
+behind; matrix-sdk restores onto it as a new, empty store and makes new keys
+under the old device id, which the key check catches. A `SecretStore` that errors (any `SecretStoreError`:
 a keychain not yet unlocked, access denied) starts `SignedOut` *without*
 wiping, so the next launch can still restore.
 
@@ -439,8 +451,11 @@ dev: `matrix-sdk`'s `testing` feature, `wiremock`, `tempfile`,
 ## Tests
 
 Against `MatrixMockServer` with real clients on temp dirs, plus in-memory
-doubles for `SecretStore` and `AuthBrowser` (`#[cfg(test)]`). Tests use only
-the public surface, and the doubles expose only their port: what a test
+doubles for `SecretStore` and `AuthBrowser` (`#[cfg(test)]`). Tests drive
+the core through its public surface. Two things are read from inside the
+crate: the `session` secret, parsed as `StoredSession` to check what was
+stored, and the pure helpers `retry_after` and `registered_redirect`, which
+are tested directly. The doubles expose only their port: what a test
 reads from the secret store it reads through `get`, and what it checks of
 a page the browser opens it checks in that page's scripted step. Each test
 checks one behaviour, and each rule gets at least one test.
@@ -486,19 +501,21 @@ server answers stops it; one dropped after the answer is kept.
 
 **App state:** `Background` closes the signed-in store; `Foreground` after
 it opens the store again and `display_name` answers; a sign-in that finishes
-in the background closes its store. A store is open while SQLite keeps a
-`-shm` file beside a database, so tests read that from the device's data
-directory.
+in the background closes its store. A store is open while the process
+holds a file in the store's directory open, which tests read from
+`/proc/self/fd`. The files themselves don't tell: SQLite can leave a `-shm`
+file behind after the last connection has closed. matrix-sdk hands each
+connection to another thread to close, so the last file closes a moment
+after `Client::pause` returns, and the tests wait for it.
 
 **Keeping the session:** nothing stored starts signed out; a stored session
 restores signed in with the server unreachable and keeps the device key
-made at sign-in; an `Account` that was signed out has no device key, its
-`display_name` is `SignedOut`, and its `sign_out` leaves a later sign-in
-alone; a failed `SecretStore` write is
+made at sign-in; an `Account` that was signed out answers `display_name`
+with `SignedOut`, and its `sign_out` leaves a later sign-in alone; a failed `SecretStore` write is
 `CouldntFinish(Secrets(..))`, logs out and wipes; a `/login` the client
 won't take (its store broken while the server answers) logs that token out
 and is `CouldntFinish(Sdk)`; a `SecretStore` error at start signs out without wiping; a corrupt
-session, secrets with no store, or a store that won't restore wipes; refreshed tokens reach
+session, secrets with no store, a store that lost its key database, or a store that won't restore wipes; refreshed tokens reach
 `SecretStore` (reached through `display_name`); a refused write of them is
 tried again, and going to the background writes them; a refresh the server
 couldn't answer keeps the session; an unrefreshable token signs out and wipes; signing out wipes
@@ -506,5 +523,6 @@ even when server logout fails; a second sign-out in flight does nothing;
 signing in again after signing out works; a signed-in core, fresh or
 restored, can be dropped on a thread with no runtime.
 
-**Logs:** the `tracing` output of a full sign-in, refresh and sign-out
-contains no token, password or passphrase.
+**Logs:** the `tracing` output of a password sign-in, refresh and sign-out,
+an SSO sign-in and an OAuth sign-in contains no token, password, login
+token, authorization code or passphrase.

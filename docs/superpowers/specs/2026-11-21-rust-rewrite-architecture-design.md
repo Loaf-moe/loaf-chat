@@ -288,7 +288,7 @@ shell.
   `core.push().token_changed(token)`. Adapters never call into the core.
 - **Differences are values:** Linux has no notification permission, so
   `permission()` is `NotApplicable` and settings hide that line.
-  Core logic has no `#[cfg]`.
+  Core logic has no `#[cfg]` for a platform.
 - **Failures are typed, never fatal.** A failed `show` is logged. A failed
   `SecretStore::set` fails sign-in rather than leave a session that cannot be
   restored.

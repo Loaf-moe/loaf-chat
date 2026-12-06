@@ -10,10 +10,13 @@ use crate::ports::secret_store::SecretStoreError;
 /// Why `discover` found no server.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DiscoverError {
+    /// The input holds no plausible host; nothing was sent.
     #[error("that isn't a server name")]
     NotAServer,
+    /// The server gave no Matrix answer.
     #[error(transparent)]
     CouldntReach(#[from] Unreachable),
+    /// An account has signed in since the `SignedOut` handle was handed out.
     #[error("an account is already signed in")]
     NotSignedOut,
 }
@@ -21,8 +24,10 @@ pub enum DiscoverError {
 /// Why a password sign-in didn't sign in.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PasswordError {
+    /// Another sign-in was under way; this one didn't start.
     #[error("another sign-in is running")]
     Busy,
+    /// An account is signed in; this sign-in didn't start.
     #[error("an account is already signed in")]
     NotSignedOut,
     /// A field was empty, so nothing was sent.
@@ -40,10 +45,10 @@ pub enum PasswordError {
     /// `M_LIMIT_EXCEEDED`: try again after `retry_after`, whole seconds and at least one.
     #[error("too many attempts; try again in {} s", retry_after.as_secs())]
     RateLimited { retry_after: Duration },
-    /// Any other answer, kept whole: the `errcode` (or the HTTP status for a
-    /// body that isn't a Matrix error) and the server's own text.
-    #[error("sign-in refused: {message} ({code})")]
-    Refused { code: String, message: String },
+    /// Any other answer, kept whole.
+    #[error("sign-in refused: {0}")]
+    Refused(Refusal),
+    /// The server gave no Matrix answer.
     #[error(transparent)]
     CouldntReach(#[from] Unreachable),
     /// The server may have accepted, but nothing was kept and any token was logged out.
@@ -54,13 +59,16 @@ pub enum PasswordError {
 /// Why a browser sign-in didn't sign in.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum BrowserError {
+    /// Another sign-in was under way; this one didn't start.
     #[error("another sign-in is running")]
     Busy,
+    /// An account is signed in; this sign-in didn't start.
     #[error("an account is already signed in")]
     NotSignedOut,
     /// The person closed the browser.
     #[error("the browser was closed")]
     Cancelled,
+    /// The platform couldn't open a browser for the page.
     #[error("the browser couldn't be opened")]
     BrowserDidntOpen,
     /// The person declined on the provider's page (OAuth `access_denied`).
@@ -77,6 +85,7 @@ pub enum BrowserError {
     /// authorization code, or a callback that doesn't match the request.
     #[error("the provider didn't finish signing in")]
     ProviderDidntFinish,
+    /// The server gave no Matrix answer.
     #[error(transparent)]
     CouldntReach(#[from] Unreachable),
     /// The server may have accepted, but nothing was kept and any token was logged out.
@@ -99,22 +108,36 @@ pub enum ProfileError {
     /// The account has been signed out since its handle was handed out.
     #[error("this account has been signed out")]
     SignedOut,
+    /// The server gave no Matrix answer.
     #[error(transparent)]
     CouldntReach(#[from] Unreachable),
-    /// The server's answer, kept whole: the `errcode` (or the HTTP status for
-    /// a body that isn't a Matrix error) and the server's own text.
-    #[error("profile refused: {message} ({code})")]
-    Refused { code: String, message: String },
+    /// The server's answer, kept whole.
+    #[error("profile refused: {0}")]
+    Refused(Refusal),
     /// matrix-sdk failed on this device; `message` is its own text.
     #[error("couldn't load the profile: {message}")]
     Sdk { message: String },
 }
 
+/// A server's refusal that has no variant of its own, kept whole.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{message} ({code})")]
+pub struct Refusal {
+    /// The Matrix `errcode`, custom codes included, or the HTTP status for
+    /// a body that isn't a Matrix error.
+    pub code: String,
+    /// The server's own text, or the status's reason.
+    pub message: String,
+}
+
 /// Which fields of a password sign-in were empty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmptyFields {
+    /// Only the username, once trimmed.
     Username,
+    /// Only the password.
     Password,
+    /// The username and the password.
     Both,
 }
 
@@ -143,6 +166,7 @@ pub enum InvalidUserId {
     /// No colon, or nothing after it.
     #[error("a user id ends with a colon and the server's name")]
     MissingServer,
+    /// Whitespace somewhere inside it.
     #[error("a user id has no spaces")]
     HasSpaces,
 }

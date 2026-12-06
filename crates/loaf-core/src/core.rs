@@ -1,12 +1,13 @@
 //! The handle a shell holds for the whole app, and the runtime the core runs on.
 
 use alloc::sync::Arc;
+use core::future::pending;
 use std::io;
 use std::panic::resume_unwind;
 use std::path::PathBuf;
 
 use tokio::fs::create_dir_all;
-use tokio::runtime::{Builder, EnterGuard, Runtime};
+use tokio::runtime::{Builder, EnterGuard, Handle, Runtime};
 use tokio::task::{JoinError, JoinHandle};
 
 use crate::ports::auth_browser::AuthBrowser;
@@ -95,7 +96,12 @@ impl Core {
 
 /// The tokio runtime the core's work runs on, so a shell's executor never
 /// needs one.
-pub(crate) struct CoreRuntime(Option<Runtime>);
+pub(crate) struct CoreRuntime {
+    /// Spawns onto the runtime and enters it.
+    handle: Handle,
+    /// The runtime itself, taken only by `drop`, which stops it.
+    runtime: Option<Runtime>,
+}
 
 impl CoreRuntime {
     /// A multi-threaded runtime with its I/O and timers on.
@@ -104,7 +110,10 @@ impl CoreRuntime {
             .thread_name("loaf-core")
             .enable_all()
             .build()?;
-        Ok(Self(Some(runtime)))
+        Ok(Self {
+            handle: runtime.handle().clone(),
+            runtime: Some(runtime),
+        })
     }
 
     /// Runs `work` as a task of its own, so it goes to the end even if the
@@ -113,10 +122,7 @@ impl CoreRuntime {
     where
         T: Send + 'static,
     {
-        // Only `drop` empties it.
-        self.0
-            .as_ref()
-            .map_or_else(|| no_runtime(), |runtime| runtime.spawn(work))
+        self.handle.spawn(work)
     }
 
     /// Runs `work` on the runtime and waits for it from any executor.
@@ -127,7 +133,7 @@ impl CoreRuntime {
         T: Send + 'static,
     {
         let mut task = AbortOnDrop(self.spawn(work));
-        joined((&mut task.0).await)
+        joined(&mut task.0).await
     }
 
     /// Runs `work` on the runtime and waits for it from any executor; `work`
@@ -137,13 +143,13 @@ impl CoreRuntime {
     where
         T: Send + 'static,
     {
-        joined(self.spawn(work).await)
+        joined(self.spawn(work)).await
     }
 
     /// Makes this runtime current on the calling thread until the guard is
     /// dropped, for code that needs a tokio context outside a task.
-    pub(crate) fn enter(&self) -> Option<EnterGuard<'_>> {
-        self.0.as_ref().map(Runtime::enter)
+    pub(crate) fn enter(&self) -> EnterGuard<'_> {
+        self.handle.enter()
     }
 }
 
@@ -156,32 +162,25 @@ impl<T> Drop for AbortOnDrop<T> {
     }
 }
 
-/// The value a finished task returned, or its panic carried on.
-fn joined<T>(result: Result<T, JoinError>) -> T {
-    match result {
+/// Waits for `task` and returns its value, or carries its panic on. A task
+/// is cancelled only when the runtime stops, which is when the last holder
+/// of the core lets go of it; there is then no value to return, so a caller
+/// still waiting keeps waiting.
+async fn joined<T>(task: impl Future<Output = Result<T, JoinError>>) -> T {
+    match task.await {
         Ok(value) => value,
         Err(error) => match error.try_into_panic() {
             Ok(payload) => resume_unwind(payload),
-            Err(_cancelled) => no_runtime(),
+            Err(_cancelled) => pending().await,
         },
     }
-}
-
-/// The runtime is only gone, or its tasks cancelled, once the `CoreRuntime`
-/// is dropped, and every caller of `run` holds it.
-#[expect(
-    clippy::unreachable,
-    reason = "the runtime outlives every borrow of the CoreRuntime that owns it"
-)]
-fn no_runtime() -> ! {
-    unreachable!("the core's runtime stopped while it was in use")
 }
 
 impl Drop for CoreRuntime {
     /// Stops the runtime without waiting for its tasks, so the core can be
     /// dropped on any thread, its own and async ones included.
     fn drop(&mut self) {
-        if let Some(runtime) = self.0.take() {
+        if let Some(runtime) = self.runtime.take() {
             runtime.shutdown_background();
         }
     }

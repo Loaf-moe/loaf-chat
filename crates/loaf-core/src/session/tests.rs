@@ -3,7 +3,7 @@
 
 use alloc::sync::Arc;
 use core::time::Duration;
-use std::fs::{File, read_dir, read_to_string, remove_dir_all, write};
+use std::fs::{File, read_dir, read_link, read_to_string, remove_dir_all, remove_file, write};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::thread;
@@ -206,13 +206,15 @@ impl TestDevice {
             .map(|secret| StoredSession::try_from(secret.as_str()).unwrap())
     }
 
-    /// Some connection to the Matrix store is open: SQLite keeps a `-shm`
-    /// file beside each database exactly while one is.
+    /// Some connection to the Matrix store is open: this process holds a
+    /// file in the store's directory open. The files alone don't tell: SQLite
+    /// can leave a `-shm` file behind after its last connection has closed.
+    /// A store that was just closed can still be open for a moment:
+    /// matrix-sdk hands each connection to another thread to close.
     fn has_open_store(&self) -> bool {
-        read_dir(self.store_dir()).is_ok_and(|entries| {
-            entries
-                .filter_map(Result::ok)
-                .any(|entry| entry.file_name().to_string_lossy().ends_with("-shm"))
+        let store_dir = self.store_dir();
+        read_dir("/proc/self/fd").unwrap().any(|descriptor| {
+            read_link(descriptor.unwrap().path()).is_ok_and(|open_file| open_file.starts_with(&store_dir))
         })
     }
 
@@ -753,25 +755,25 @@ async fn other_server_errors_keep_the_code_and_the_servers_text() {
     let response = matrix_error(400, "M_UNKNOWN", "Something went wrong");
     assert_eq!(
         password_error_for(response).await,
-        PasswordError::Refused {
+        PasswordError::Refused(Refusal {
             code: "M_UNKNOWN".into(),
             message: "Something went wrong".into(),
-        }
+        })
     );
     let custom = matrix_error(403, "ORG_EXAMPLE_TERMS", "Accept the terms first");
     assert_eq!(
         password_error_for(custom).await,
-        PasswordError::Refused {
+        PasswordError::Refused(Refusal {
             code: "ORG_EXAMPLE_TERMS".into(),
             message: "Accept the terms first".into(),
-        }
+        })
     );
     assert_eq!(
         password_error_for(ResponseTemplate::new(418)).await,
-        PasswordError::Refused {
+        PasswordError::Refused(Refusal {
             code: "418".into(),
             message: "I'm a teapot".into(),
-        }
+        })
     );
 }
 
@@ -1086,7 +1088,7 @@ async fn background_closes_the_signed_in_store() {
     assert!(device.has_open_store());
 
     core.set_app_state(AppState::Background).await;
-    assert!(!device.has_open_store());
+    eventually(async || !device.has_open_store()).await;
 }
 
 #[tokio::test]
@@ -1119,7 +1121,7 @@ async fn a_sign_in_that_finishes_in_the_background_closes_its_store() {
     });
     signed_in.unwrap();
     assert!(is_alice(&core));
-    assert!(!device.has_open_store());
+    eventually(async || !device.has_open_store()).await;
 }
 
 // ---- Keeping the session across launches ----
@@ -1136,7 +1138,7 @@ async fn stored_session_restores_offline_with_the_keys_made_at_sign_in() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
     let first_core = launch_signed_in(&homeserver, &device).await;
-    let key = account(&first_core).unwrap().device_key().await.unwrap();
+    let key = account(&first_core).unwrap().device_key().to_owned();
     quit(first_core).await;
 
     // Point the stored session at a port nothing listens on.
@@ -1147,7 +1149,7 @@ async fn stored_session_restores_offline_with_the_keys_made_at_sign_in() {
 
     let core = device.launch().await;
     assert!(is_alice(&core));
-    assert_eq!(account(&core).unwrap().device_key().await, Some(key));
+    assert_eq!(account(&core).unwrap().device_key(), key);
 }
 
 #[tokio::test]
@@ -1159,7 +1161,6 @@ async fn an_account_that_was_signed_out_says_so() {
     let alice = account(&core).unwrap();
     alice.sign_out().await;
 
-    assert_eq!(alice.device_key().await, None);
     assert_eq!(alice.display_name().await, Err(ProfileError::SignedOut));
 }
 
@@ -1492,10 +1493,28 @@ async fn a_signed_in_core_can_be_dropped_on_a_plain_thread() {
     thread::spawn(move || drop(restored)).join().unwrap();
 }
 
+#[tokio::test]
+async fn a_store_that_lost_its_keys_is_wiped_at_start() {
+    let homeserver = MockHomeserver::new().await;
+    let device = TestDevice::new();
+    quit(launch_signed_in(&homeserver, &device).await).await;
+    // What a half-finished delete leaves: the store without its key database.
+    for entry in read_dir(device.store_dir()).unwrap() {
+        let file = entry.unwrap();
+        if file.file_name().to_string_lossy().contains("crypto") {
+            remove_file(file.path()).unwrap();
+        }
+    }
+
+    let core = device.launch().await;
+    assert!(is_signed_out(&core));
+    assert!(device.is_wiped().await);
+}
+
 // ---- Logs ----
 
 #[tokio::test]
-async fn logs_of_sign_in_refresh_and_sign_out_carry_no_secrets() {
+async fn logs_of_every_sign_in_refresh_and_sign_out_carry_no_secrets() {
     let logs_dir = TempDir::new().unwrap();
     let log_path = logs_dir.path().join("trace.log");
     let subscriber = tracing_subscriber::fmt()
@@ -1521,6 +1540,51 @@ async fn logs_of_sign_in_refresh_and_sign_out_carry_no_secrets() {
     homeserver.answers_logout(empty_ok(), 1).await;
     account(&core).unwrap().sign_out().await;
 
+    // The same through SSO, whose login token is a secret too.
+    let sso_homeserver = MockHomeserver::new().await;
+    let sso_device = TestDevice::new();
+    Mock::given(method("POST"))
+        .and(path("/_matrix/client/v3/login"))
+        .respond_with(login_ok())
+        .mount(&sso_homeserver.mock)
+        .await;
+    let (sso_core, sso) = launch_and_discover_sso(&sso_homeserver, &sso_device).await;
+    sso_device
+        .browser
+        .then(|page| Ok(callback_from(page, &[("loginToken", "login_token_secret")])));
+    sso.sign_in().await.unwrap();
+    assert!(is_alice(&sso_core));
+
+    // And through OAuth: the authorization code and the tokens it buys.
+    let oauth_homeserver = MockHomeserver::new().await;
+    let oauth_device = TestDevice::new();
+    Mock::given(method("POST"))
+        .and(path("/oauth2/registration"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "client_id": "loaf-client" })))
+        .mount(&oauth_homeserver.mock)
+        .await;
+    oauth_homeserver
+        .mock
+        .oauth()
+        .mock_token()
+        .ok_with_tokens("oat_access_secret", "ort_refresh_secret")
+        .mount()
+        .await;
+    oauth_homeserver
+        .mock
+        .mock_who_am_i()
+        .expect_access_token("oat_access_secret")
+        .ok()
+        .mount()
+        .await;
+    let (oauth_core, oauth) = launch_and_discover_oauth(&oauth_homeserver, &oauth_device).await;
+    oauth_device
+        .browser
+        .then(|page| Ok(callback_from(page, &[("code", "authorization_code_secret")])));
+    oauth.sign_in().await.unwrap();
+    assert!(is_signed_in(&oauth_core));
+    let oauth_passphrase = oauth_device.secret(PASSPHRASE_KEY).await.unwrap();
+
     let logs = read_to_string(&log_path).unwrap();
     // The capture works: the SDK's per-request line is there.
     assert!(logs.contains("Sending request"));
@@ -1531,6 +1595,11 @@ async fn logs_of_sign_in_refresh_and_sign_out_carry_no_secrets() {
         "syt_refreshed_secret",
         "syr_refreshed_secret",
         &passphrase,
+        "login_token_secret",
+        "authorization_code_secret",
+        "oat_access_secret",
+        "ort_refresh_secret",
+        &oauth_passphrase,
     ] {
         assert!(!logs.contains(secret), "logs contain {secret:?}");
     }

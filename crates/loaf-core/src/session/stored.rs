@@ -1,3 +1,5 @@
+//! The session as the secret store keeps it, and the keys it is kept under.
+
 use core::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -19,6 +21,9 @@ pub(crate) struct StoredSession {
     pub user: UserId,
     /// This device's login on the server.
     pub device: DeviceId,
+    /// The ed25519 key the store made for this device at sign-in. A store
+    /// that holds another key, or none, isn't this session's.
+    pub device_key: String,
     /// The tokens, by the kind of login.
     pub auth: StoredAuth,
 }
@@ -76,6 +81,7 @@ impl fmt::Debug for StoredSession {
             .field("homeserver", &self.homeserver.as_str())
             .field("user", &self.user)
             .field("device", &self.device)
+            .field("device_key", &self.device_key)
             .field("auth", &self.auth)
             .finish()
     }
@@ -116,6 +122,7 @@ mod tests {
             homeserver: Url::parse("https://matrix.example.org").unwrap(),
             user: UserId::try_from("@alice:example.org").unwrap(),
             device: DeviceId::from("DEVICE1".to_owned()),
+            device_key: "ed25519-key".to_owned(),
             auth,
         }
     }

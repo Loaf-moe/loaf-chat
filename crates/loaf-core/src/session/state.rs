@@ -10,6 +10,7 @@ use eyeball::Subscriber;
 use super::error::{DiscoverError, ProfileError};
 use super::lifecycle::Session;
 use super::sign_in::Server;
+use super::stored::StoredSession;
 use super::{DeviceId, UserId};
 
 /// Who is signed in on this device. A device id belongs to one sign-in, so
@@ -20,12 +21,30 @@ pub(crate) struct Login {
     user: UserId,
     /// The device this sign-in made.
     device: DeviceId,
+    /// The device's ed25519 key.
+    device_key: String,
 }
 
 impl Login {
-    /// `user` signed in as `device`.
-    pub(crate) const fn new(user: UserId, device: DeviceId) -> Self {
-        Self { user, device }
+    /// `user` signed in as `device`, whose ed25519 key is `device_key`.
+    pub(crate) const fn new(user: UserId, device: DeviceId, device_key: String) -> Self {
+        Self {
+            user,
+            device,
+            device_key,
+        }
+    }
+
+    /// The device this sign-in made.
+    pub(crate) const fn device(&self) -> &DeviceId {
+        &self.device
+    }
+}
+
+impl From<StoredSession> for Login {
+    /// Who `session` signs in, without its tokens.
+    fn from(session: StoredSession) -> Self {
+        Self::new(session.user, session.device, session.device_key)
     }
 }
 
@@ -126,10 +145,10 @@ impl Account {
     }
 
     /// This device's ed25519 key, which other clients show for it in their
-    /// device lists; `None` once the account has been signed out.
-    pub async fn device_key(&self) -> Option<String> {
-        let client = self.session.client_of(&self.login.device)?;
-        self.session.run(async move { client.device_key().await }).await
+    /// device lists.
+    #[must_use]
+    pub fn device_key(&self) -> &str {
+        &self.login.device_key
     }
 
     /// The account's display name, as the server has it; `None` when the

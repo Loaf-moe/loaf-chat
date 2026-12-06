@@ -1,10 +1,16 @@
+//! Where the platform keeps secrets, and why it couldn't.
+
 use async_trait::async_trait;
 
 /// Where the platform keeps secrets: the keychain on each OS.
 #[async_trait]
 pub trait SecretStore: Send + Sync {
+    /// Returns what is stored under `key`; `None` when nothing is.
     async fn get(&self, key: &str) -> Result<Option<String>, SecretStoreError>;
+    /// Stores `value` under `key`, replacing what was there. The value is
+    /// kept once this returns `Ok`.
     async fn set(&self, key: &str, value: &str) -> Result<(), SecretStoreError>;
+    /// Deletes what is stored under `key`; deleting nothing is `Ok`.
     async fn delete(&self, key: &str) -> Result<(), SecretStoreError>;
 }
 

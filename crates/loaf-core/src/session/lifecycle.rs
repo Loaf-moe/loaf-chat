@@ -10,7 +10,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use eyeball::SharedObservable;
 use rand::distr::{Alphanumeric, SampleString as _};
-use tokio::fs::{remove_dir_all, try_exists};
+use tokio::fs::remove_dir_all;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
@@ -21,7 +21,7 @@ use super::sdk::{MatrixClient, TokenChange, TokenChanges};
 use super::sign_in::Server;
 use super::state::{Login, SessionStates};
 use super::stored::{PASSPHRASE_KEY, SESSION_KEY, StoredSession};
-use super::{DeviceId, UserId, sdk, server};
+use super::{DeviceId, sdk, server};
 use crate::core::{AppState, CoreRuntime, Platform};
 use crate::ports::auth_browser::AuthBrowser;
 use crate::ports::secret_store::{SecretStore, SecretStoreError};
@@ -304,7 +304,7 @@ impl Session {
             self.wipe_store().await;
             return Err(SignInError::SignIn(error));
         }
-        let written = match StoredSession::try_from(&client) {
+        let written = match client.stored_session().await {
             Ok(session) => self
                 .write_session_and_passphrase(&session, passphrase)
                 .await
@@ -314,7 +314,7 @@ impl Session {
         };
         match written {
             Ok(session) => {
-                self.set_signed_in(client, session.user, session.device).await;
+                self.set_signed_in(client, Login::from(session)).await;
                 Ok(())
             }
             Err(error) => {
@@ -347,8 +347,8 @@ impl Session {
     }
 
     /// Signs in from the stored session with no network. A missing or
-    /// unreadable session, a missing store, or a store that won't restore,
-    /// wipes local data; a secret store that errors leaves it alone so the
+    /// unreadable session, a store that won't restore, or one that doesn't
+    /// hold the session's device key, wipes local data; a secret store that errors leaves it alone so the
     /// next launch can retry.
     pub(crate) async fn restore_stored_session(self: &Arc<Self>) {
         let secret = match self.secrets.get(SESSION_KEY).await {
@@ -368,25 +368,27 @@ impl Session {
             }
             Err(error) => return tracing::warn!(%error, "secret store unavailable at start; staying signed out"),
         };
-        // Secrets without their store are what a wipe that couldn't delete
-        // them leaves behind. Restoring would open a new, empty store and
-        // make new keys under the old device id.
-        if matches!(try_exists(&self.store_dir).await, Ok(false)) {
-            tracing::warn!("stored session has no Matrix store; wiping local data");
-            return self.wipe_store_and_secrets().await;
-        }
-        match sdk::restore_client(&session, &self.store_dir, &passphrase).await {
-            Ok(client) => self.set_signed_in(client, session.user, session.device).await,
+        let client = match sdk::restore_client(&session, &self.store_dir, &passphrase).await {
+            Ok(client) => client,
             Err(error) => {
                 tracing::warn!(%error, "wiping local data");
-                self.wipe_store_and_secrets().await;
+                return self.wipe_store_and_secrets().await;
             }
+        };
+        // A store that is missing, or missing its keys, restores as a new,
+        // empty one with new keys under the old device id: what a wipe that
+        // couldn't delete the secrets, or a half-deleted store, leaves.
+        if client.device_key().await.as_deref() != Some(session.device_key.as_str()) {
+            tracing::warn!("the Matrix store doesn't hold the stored session's keys; wiping local data");
+            client.close_stores().await;
+            return self.wipe_store_and_secrets().await;
         }
+        self.set_signed_in(client, Login::from(session)).await;
     }
 
-    /// Holds `client` as the signed-in one, starts writing its refreshed
-    /// tokens, and publishes `SignedIn`.
-    async fn set_signed_in(self: &Arc<Self>, client: MatrixClient, user: UserId, device: DeviceId) {
+    /// Holds `client` as the one signed in as `login`, starts writing its
+    /// refreshed tokens, and publishes `SignedIn`.
+    async fn set_signed_in(self: &Arc<Self>, client: MatrixClient, login: Login) {
         // Held until the client is in place, so a state reported meanwhile
         // waits and then reaches it.
         let app_state = self.app_state.lock().await;
@@ -398,23 +400,22 @@ impl Session {
         let change_watcher = self.runtime.spawn(watch_token_changes(Arc::downgrade(self), changes));
         *self.lock_signed_in() = Some(SignedInClient {
             client,
-            device: device.clone(),
+            device: login.device().clone(),
             change_watcher,
         });
         self.tokens_unsaved.store(false, Ordering::SeqCst);
-        self.state.set(Some(Login::new(user, device)));
+        self.state.set(Some(login));
     }
 
     /// Writes the session as the client now holds it, after a token refresh.
     /// `false` when the secret store wouldn't take it: the stored tokens are
     /// then stale, and the write has to be tried again.
     async fn write_refreshed_session(&self) -> bool {
-        let current = self
-            .lock_signed_in()
-            .as_ref()
-            .and_then(|signed_in| StoredSession::try_from(&signed_in.client).ok());
         // Signed out meanwhile: nothing is left to write.
-        let Some(session) = current else { return true };
+        let Some(client) = self.client() else { return true };
+        let Ok(session) = client.stored_session().await else {
+            return true;
+        };
         let written = self.write_session(&session).await;
         if let Err(error) = &written {
             tracing::warn!(%error, "couldn't store refreshed tokens; will try again");
@@ -497,6 +498,10 @@ impl Session {
 
     /// Deletes matrix-sdk's store; one that isn't there is already deleted.
     async fn wipe_store(&self) {
+        // ponytail: one try. A store closed just before can hold a file
+        // open for a moment more, which fails the delete on Windows; the
+        // next start or sign-in wipes what is left. Retry here if Windows
+        // shows it.
         match remove_dir_all(&self.store_dir).await {
             Err(error) if error.kind() != ErrorKind::NotFound => {
                 tracing::warn!(%error, "couldn't delete the Matrix store");

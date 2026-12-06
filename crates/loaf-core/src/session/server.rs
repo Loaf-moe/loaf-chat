@@ -1,3 +1,5 @@
+//! Server input and the sign-in methods a server offers: pure rules, no I/O.
+
 use url::Url;
 
 use super::UserId;
@@ -37,12 +39,15 @@ pub(crate) struct AuthMethods {
 pub(crate) enum BrowserMethod {
     /// OAuth 2.0 with the server's own authorization server.
     OAuth,
-    /// Single sign-on through one provider, or the server's only page.
-    Sso {
-        /// The id sent to the server; `None` when the server lists no providers.
-        provider: Option<String>,
-        /// What the person sees; `None` when the server lists no providers.
-        name: Option<String>,
+    /// Single sign-on on the server's only page: it lists no providers.
+    Sso,
+    /// Single sign-on through one provider the server lists.
+    SsoProvider {
+        /// Sent to the server to pick this provider.
+        id: String,
+        /// What the person sees: the provider's name, or its id when the
+        /// server sent no name.
+        name: String,
     },
 }
 
@@ -113,15 +118,12 @@ impl From<&ServerOffer> for AuthMethods {
         } else {
             match &offer.sso {
                 None => Vec::new(),
-                Some(providers) if providers.is_empty() => vec![BrowserMethod::Sso {
-                    provider: None,
-                    name: None,
-                }],
+                Some(providers) if providers.is_empty() => vec![BrowserMethod::Sso],
                 Some(providers) => providers
                     .iter()
-                    .map(|provider| BrowserMethod::Sso {
-                        provider: Some(provider.id.clone()),
-                        name: Some(provider.name.clone().unwrap_or_else(|| provider.id.clone())),
+                    .map(|provider| BrowserMethod::SsoProvider {
+                        id: provider.id.clone(),
+                        name: provider.name.clone().unwrap_or_else(|| provider.id.clone()),
                     })
                     .collect(),
             }
@@ -216,13 +218,13 @@ mod tests {
         assert_eq!(
             AuthMethods::from(&offer).browser,
             vec![
-                BrowserMethod::Sso {
-                    provider: Some("gh".into()),
-                    name: Some("GitHub".into())
+                BrowserMethod::SsoProvider {
+                    id: "gh".into(),
+                    name: "GitHub".into()
                 },
-                BrowserMethod::Sso {
-                    provider: Some("kanidm".into()),
-                    name: Some("kanidm".into())
+                BrowserMethod::SsoProvider {
+                    id: "kanidm".into(),
+                    name: "kanidm".into()
                 },
             ]
         );
@@ -235,13 +237,7 @@ mod tests {
             sso: Some(Vec::new()),
             password: false,
         };
-        assert_eq!(
-            AuthMethods::from(&offer).browser,
-            vec![BrowserMethod::Sso {
-                provider: None,
-                name: None
-            }]
-        );
+        assert_eq!(AuthMethods::from(&offer).browser, vec![BrowserMethod::Sso]);
     }
 
     #[test]

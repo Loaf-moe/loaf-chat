@@ -1,3 +1,5 @@
+//! The system browser that browser sign-ins happen in, and why one failed.
+
 use async_trait::async_trait;
 use url::Url;
 
@@ -16,8 +18,10 @@ pub trait AuthBrowser: Send + Sync {
 /// Why a browser sign-in came back without a callback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum AuthBrowserError {
+    /// The person closed the page before the provider sent them back.
     #[error("browser sign-in was cancelled")]
     Cancelled,
+    /// The platform couldn't open a browser for the page.
     #[error("browser couldn't be opened")]
     CouldntOpen,
 }

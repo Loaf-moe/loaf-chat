@@ -50,7 +50,8 @@ impl FakeSecretStore {
         self.set_arrived.notified().await;
     }
 
-    // A poisoned lock only means another test thread panicked; the map is still sound.
+    /// The stored values. A poisoned lock only means another test thread
+    /// panicked; the map is still sound.
     fn values(&self) -> MutexGuard<'_, HashMap<String, String>> {
         self.values.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -89,7 +90,8 @@ impl SecretStore for FakeSecretStore {
     }
 }
 
-// A poisoned lock only means another test thread panicked; the data is still sound.
+/// Locks `mutex`. A poisoned lock only means another test thread panicked;
+/// the data is still sound.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
