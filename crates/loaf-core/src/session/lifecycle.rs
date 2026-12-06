@@ -17,10 +17,10 @@ use tokio::time::timeout;
 use url::Url;
 
 use super::error::{DiscoverError, FinishError, NotStarted};
-use super::sdk::{MatrixClient, TokenChange, TokenChanges};
+use super::sdk::{MatrixClient, RestoreError, TokenChange, TokenChanges};
 use super::sign_in::Server;
 use super::state::{Login, SessionStates};
-use super::stored::{PASSPHRASE_KEY, SESSION_KEY, StoredSession};
+use super::stored::{CorruptSession, PASSPHRASE_KEY, SESSION_KEY, StoredSession};
 use super::{DeviceId, sdk, server};
 use crate::core::{AppState, CoreRuntime, Platform};
 use crate::ports::auth_browser::AuthBrowser;
@@ -317,42 +317,46 @@ impl Session {
 
     /// Signs in from the stored session with no network. A missing or
     /// unreadable session, a store that won't restore, or one that doesn't
-    /// hold the session's device key, wipes local data; a secret store that errors leaves it alone so the
-    /// next launch can retry.
+    /// hold the session's device key, wipes local data; a secret store that
+    /// errors leaves it alone so the next launch can retry.
     pub(crate) async fn restore_stored_session(self: &Arc<Self>) {
-        let secret = match self.secrets.get(SESSION_KEY).await {
-            Ok(Some(secret)) => secret,
-            Ok(None) => return self.wipe_store_and_secrets().await,
-            Err(error) => return tracing::warn!(%error, "secret store unavailable at start; staying signed out"),
-        };
-        let Ok(session) = StoredSession::try_from(secret.as_str()) else {
-            tracing::warn!("stored session is unreadable; wiping local data");
-            return self.wipe_store_and_secrets().await;
-        };
-        let passphrase = match self.secrets.get(PASSPHRASE_KEY).await {
-            Ok(Some(passphrase)) => passphrase,
-            Ok(None) => {
-                tracing::warn!("store passphrase is missing; wiping local data");
-                return self.wipe_store_and_secrets().await;
+        match self.restored_client().await {
+            Ok((client, session)) => self.set_signed_in(client, Login::from(session)).await,
+            Err(RestoreFailure::SecretStore(error)) => {
+                tracing::warn!(%error, "secret store unavailable at start; staying signed out");
             }
-            Err(error) => return tracing::warn!(%error, "secret store unavailable at start; staying signed out"),
-        };
-        let client = match sdk::restore_client(&session, &self.store_dir, &passphrase).await {
-            Ok(client) => client,
-            Err(error) => {
-                tracing::warn!(%error, "wiping local data");
-                return self.wipe_store_and_secrets().await;
+            // The first launch: there is nothing to restore, and nothing to say.
+            Err(RestoreFailure::NoSession) => self.wipe_store_and_secrets().await,
+            Err(failure) => {
+                tracing::warn!(%failure, "wiping local data");
+                self.wipe_store_and_secrets().await;
             }
-        };
+        }
+    }
+
+    /// The client the stored session restores to, with that session.
+    ///
+    /// # Errors
+    ///
+    /// The [`RestoreFailure`] that stopped it; the store is closed again
+    /// when it opened without the session's keys.
+    async fn restored_client(&self) -> Result<(MatrixClient, StoredSession), RestoreFailure> {
+        let secret = self.secrets.get(SESSION_KEY).await?.ok_or(RestoreFailure::NoSession)?;
+        let session = StoredSession::try_from(secret.as_str())?;
+        let passphrase = self
+            .secrets
+            .get(PASSPHRASE_KEY)
+            .await?
+            .ok_or(RestoreFailure::NoPassphrase)?;
+        let client = sdk::restore_client(&session, &self.store_dir, &passphrase).await?;
         // A store that is missing, or missing its keys, restores as a new,
         // empty one with new keys under the old device id: what a wipe that
         // couldn't delete the secrets, or a half-deleted store, leaves.
         if client.device_key().await.as_deref() != Some(session.device_key.as_str()) {
-            tracing::warn!("the Matrix store doesn't hold the stored session's keys; wiping local data");
             client.close_stores().await;
-            return self.wipe_store_and_secrets().await;
+            return Err(RestoreFailure::KeysMissing);
         }
-        self.set_signed_in(client, Login::from(session)).await;
+        Ok((client, session))
     }
 
     /// Holds `client` as the one signed in as `login`, starts writing its
@@ -522,4 +526,28 @@ fn next_write_retry(previous: Option<Duration>) -> Duration {
     previous.map_or(FIRST_WRITE_RETRY, |delay| {
         delay.saturating_mul(2).min(LONGEST_WRITE_RETRY)
     })
+}
+
+/// Why the stored session didn't restore at start. Every case but
+/// [`RestoreFailure::SecretStore`] wipes local data.
+#[derive(Debug, thiserror::Error)]
+enum RestoreFailure {
+    /// The secret store errored; a later launch may read it.
+    #[error(transparent)]
+    SecretStore(#[from] SecretStoreError),
+    /// No session is stored: the first launch, or after a sign-out.
+    #[error("no session is stored")]
+    NoSession,
+    /// The stored session isn't one this version can read.
+    #[error(transparent)]
+    Unreadable(#[from] CorruptSession),
+    /// The session is stored but its store's passphrase isn't.
+    #[error("store passphrase is missing")]
+    NoPassphrase,
+    /// The Matrix store wouldn't open or take the session.
+    #[error(transparent)]
+    WontRestore(#[from] RestoreError),
+    /// The Matrix store opened without the stored session's keys.
+    #[error("the Matrix store doesn't hold the stored session's keys")]
+    KeysMissing,
 }
