@@ -386,37 +386,35 @@ fn callback_from(page: &Url, query: &[(&str, &str)]) -> Url {
     callback
 }
 
-/// A login answer the test holds back: [`HeldLogin::arrived`] resolves once
-/// `POST /login` reaches the server, and the server answers `login_ok` only
-/// after [`HeldLogin::release`]. A test acts in that window knowing the
-/// login is in flight, rather than guessing it from a sleep.
-struct HeldLogin {
-    /// Signalled by the server when the login arrives.
+/// An answer the test holds back: [`HeldResponse::arrived`] resolves once
+/// the request reaches the server, and the server answers only after
+/// [`HeldResponse::release`]. A test acts in that window knowing the
+/// request is in flight, rather than guessing it from a sleep.
+struct HeldResponse {
+    /// Signalled by the server when the request arrives.
     arrived: Arc<Mutex<Receiver<()>>>,
     /// Lets the server answer.
     release: Sender<()>,
 }
 
-impl HeldLogin {
-    /// Mounts the held login on `homeserver`.
-    async fn mount(homeserver: &MockHomeserver) -> Self {
+impl HeldResponse {
+    /// A held `answer`, and the responder to mount it with.
+    fn new(answer: ResponseTemplate) -> (Self, HoldsResponse) {
         let (arrived_sender, arrived) = channel();
         let (release, release_receiver) = channel();
-        Mock::given(method("POST"))
-            .and(path("/_matrix/client/v3/login"))
-            .respond_with(HoldsLogin {
-                arrived: Mutex::new(arrived_sender),
-                release: Mutex::new(release_receiver),
-            })
-            .mount(&homeserver.mock)
-            .await;
-        Self {
+        let held = Self {
             arrived: Arc::new(Mutex::new(arrived)),
             release,
-        }
+        };
+        let responder = HoldsResponse {
+            answer,
+            arrived: Mutex::new(arrived_sender),
+            release: Mutex::new(release_receiver),
+        };
+        (held, responder)
     }
 
-    /// Waits until the login has reached the server.
+    /// Waits until the request has reached the server.
     async fn arrived(&self) {
         let arrived = Arc::clone(&self.arrived);
         spawn_blocking(move || arrived.lock().unwrap().recv().unwrap())
@@ -424,28 +422,41 @@ impl HeldLogin {
             .unwrap();
     }
 
-    /// Lets the server answer the login.
+    /// Lets the server answer.
     fn release(&self) {
         self.release.send(()).unwrap();
     }
 }
 
-/// The server side of [`HeldLogin`]. wiremock runs its server on a thread of
-/// its own, so blocking here holds only the mock server, never the test.
-struct HoldsLogin {
-    /// Tells the test the login arrived.
+/// The server side of [`HeldResponse`]. wiremock runs its server on a
+/// thread of its own, so blocking here holds only the mock server.
+struct HoldsResponse {
+    /// What the server answers once released.
+    answer: ResponseTemplate,
+    /// Tells the test the request arrived.
     arrived: Mutex<Sender<()>>,
     /// Waits for the test to let it answer.
     release: Mutex<Receiver<()>>,
 }
 
-impl Respond for HoldsLogin {
+impl Respond for HoldsResponse {
     fn respond(&self, _request: &Request) -> ResponseTemplate {
         // A test that already failed has dropped its ends; answer anyway.
         self.arrived.lock().unwrap().send(()).unwrap_or_default();
         self.release.lock().unwrap().recv().unwrap_or_default();
-        login_ok()
+        self.answer.clone()
     }
+}
+
+/// Mounts a held `login_ok` for `POST /login`.
+async fn held_login(homeserver: &MockHomeserver) -> HeldResponse {
+    let (held, responder) = HeldResponse::new(login_ok());
+    Mock::given(method("POST"))
+        .and(path("/_matrix/client/v3/login"))
+        .respond_with(responder)
+        .mount(&homeserver.mock)
+        .await;
+    held
 }
 
 fn empty_ok() -> ResponseTemplate {
@@ -1318,7 +1329,7 @@ async fn failed_secret_write_fails_sign_in_logs_out_and_wipes() {
 async fn a_login_the_client_wont_take_logs_its_token_out() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
-    let login = HeldLogin::mount(&homeserver).await;
+    let login = held_login(&homeserver).await;
     Mock::given(method("POST"))
         .and(path("/_matrix/client/v3/logout"))
         .and(header("authorization", format!("Bearer {ACCESS}").as_str()))
