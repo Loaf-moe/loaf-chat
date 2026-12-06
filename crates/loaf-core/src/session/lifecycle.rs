@@ -16,7 +16,7 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use url::Url;
 
-use super::error::{BrowserError, DiscoverError, FinishError, PasswordError};
+use super::error::{DiscoverError, FinishError, NotStarted};
 use super::sdk::{MatrixClient, TokenChange, TokenChanges};
 use super::sign_in::Server;
 use super::state::{Login, SessionStates};
@@ -88,41 +88,6 @@ impl Drop for Session {
     }
 }
 
-/// Why `Session::sign_in_on_fresh_store` didn't sign in.
-#[derive(Debug)]
-pub(crate) enum SignInError<E> {
-    /// Another sign-in holds the guard.
-    Busy,
-    /// An account is signed in.
-    NotSignedOut,
-    /// The server accepted, but the session couldn't be kept.
-    CouldntFinish(FinishError),
-    /// The sign-in itself failed.
-    SignIn(E),
-}
-
-impl From<SignInError<PasswordError>> for PasswordError {
-    fn from(error: SignInError<Self>) -> Self {
-        match error {
-            SignInError::Busy => Self::Busy,
-            SignInError::NotSignedOut => Self::NotSignedOut,
-            SignInError::CouldntFinish(finish) => finish.into(),
-            SignInError::SignIn(sign_in) => sign_in,
-        }
-    }
-}
-
-impl From<SignInError<BrowserError>> for BrowserError {
-    fn from(error: SignInError<Self>) -> Self {
-        match error {
-            SignInError::Busy => Self::Busy,
-            SignInError::NotSignedOut => Self::NotSignedOut,
-            SignInError::CouldntFinish(finish) => finish.into(),
-            SignInError::SignIn(sign_in) => sign_in,
-        }
-    }
-}
-
 impl Session {
     /// A session that starts signed out, before
     /// [`Self::restore_stored_session`] has run.
@@ -164,13 +129,14 @@ impl Session {
         Ok(Server::new(self, host, discovered))
     }
 
-    /// Records `state` and applies it to the signed-in client: the store
-    /// closes in the background and opens again in the foreground. Going to
-    /// the background first writes refreshed tokens the secret store hasn't
-    /// taken yet: the last chance before the app may be suspended or killed.
-    /// A sign-in under way keeps its store open until it finishes, then gets
-    /// the state recorded here.
-    pub(crate) async fn set_app_state(self: &Arc<Self>, state: AppState) {
+    /// The app moved to `state`. Records it and applies it to the signed-in
+    /// client: the store closes in the background and opens again in the
+    /// foreground. Going to the background first writes refreshed tokens
+    /// the secret store hasn't taken yet: the last chance before the app
+    /// may be suspended or killed. A sign-in under way keeps its store open
+    /// until it finishes, then gets the state recorded here. Runs to the
+    /// end even if the caller stops waiting.
+    pub async fn set_app_state(self: &Arc<Self>, state: AppState) {
         let session = Arc::clone(self);
         self.runtime
             .run_to_end(async move {
@@ -245,17 +211,17 @@ impl Session {
         homeserver: &Url,
         ask: impl AsyncFnOnce(&MatrixClient, &str) -> Result<A, E>,
         finish: impl FnOnce(A) -> F + Send + 'static,
-    ) -> Result<(), SignInError<E>>
+    ) -> Result<(), E>
     where
         A: Send + 'static,
-        E: Send + 'static,
+        E: From<NotStarted> + From<FinishError> + Send + 'static,
         F: Future<Output = Result<(), E>> + Send + 'static,
     {
         let Ok(guard) = Arc::clone(&self.signing_in).try_lock_owned() else {
-            return Err(SignInError::Busy);
+            return Err(NotStarted::Busy.into());
         };
         if !self.is_signed_out() {
-            return Err(SignInError::NotSignedOut);
+            return Err(NotStarted::NotSignedOut.into());
         }
         // Signed out, so nothing in the store is worth keeping; a sign-in
         // dropped earlier may have left one behind.
@@ -266,7 +232,7 @@ impl Session {
             Err(error) => {
                 tracing::warn!(%error, "couldn't open a store to sign in on");
                 self.wipe_store().await;
-                return Err(SignInError::CouldntFinish(error));
+                return Err(error.into());
             }
         };
         let answer = match ask(&client, &self.device_name).await {
@@ -274,7 +240,7 @@ impl Session {
             Err(error) => {
                 client.close_stores().await;
                 self.wipe_store().await;
-                return Err(SignInError::SignIn(error));
+                return Err(error);
             }
         };
         // The server has answered. A dropped sign-in is stopped at an
@@ -298,11 +264,14 @@ impl Session {
         client: MatrixClient,
         passphrase: &str,
         finishing: impl Future<Output = Result<(), E>>,
-    ) -> Result<(), SignInError<E>> {
+    ) -> Result<(), E>
+    where
+        E: From<FinishError>,
+    {
         if let Err(error) = finishing.await {
             client.close_stores().await;
             self.wipe_store().await;
-            return Err(SignInError::SignIn(error));
+            return Err(error);
         }
         let written = match client.stored_session().await {
             Ok(session) => self
@@ -322,7 +291,7 @@ impl Session {
                 client.log_out_on_server().await;
                 client.close_stores().await;
                 self.wipe_store_and_secrets().await;
-                Err(SignInError::CouldntFinish(error))
+                Err(error.into())
             }
         }
     }

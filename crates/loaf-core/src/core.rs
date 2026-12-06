@@ -82,15 +82,11 @@ impl Core {
             .await
     }
 
+    /// The session: its state, and telling it when the app leaves and
+    /// returns to the screen.
     #[must_use]
     pub const fn session(&self) -> &Arc<Session> {
         &self.session
-    }
-
-    /// The app moved to `state`: [`AppState::Background`] closes the Matrix
-    /// store and [`AppState::Foreground`] opens it again.
-    pub async fn set_app_state(&self, state: AppState) {
-        self.session.set_app_state(state).await;
     }
 }
 

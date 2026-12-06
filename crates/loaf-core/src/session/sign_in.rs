@@ -86,7 +86,7 @@ impl PasswordSignIn {
     ///
     /// # Errors
     ///
-    /// See [`PasswordError`]; [`PasswordError::NotSignedOut`] once an
+    /// See [`PasswordError`]; [`NotStarted::NotSignedOut`] once an
     /// account is signed in.
     pub async fn sign_in(&self, user: &str, password: &str) -> Result<(), PasswordError> {
         if let Some(fields) = EmptyFields::of(user, password) {
@@ -96,8 +96,7 @@ impl PasswordSignIn {
         let homeserver = self.homeserver.clone();
         let user_text = user.trim().to_owned();
         let password_text = password.to_owned();
-        let signed_in = self
-            .session
+        self.session
             // Boxed: the sign-in's future is too large to move by value.
             .run(Box::pin(async move {
                 session
@@ -110,8 +109,7 @@ impl PasswordSignIn {
                     )
                     .await
             }))
-            .await;
-        signed_in.map_err(Into::into)
+            .await
     }
 }
 
@@ -148,14 +146,13 @@ impl BrowserSignIn {
     ///
     /// # Errors
     ///
-    /// See [`BrowserError`]; [`BrowserError::NotSignedOut`] once an account
+    /// See [`BrowserError`]; [`NotStarted::NotSignedOut`] once an account
     /// is signed in.
     pub async fn sign_in(&self) -> Result<(), BrowserError> {
         let session = Arc::clone(&self.session);
         let homeserver = self.homeserver.clone();
         let method = self.method.clone();
-        let signed_in = self
-            .session
+        self.session
             // Boxed: the sign-in's future is too large to move by value.
             .run(Box::pin(async move {
                 let browser = session.auth_browser();
@@ -173,8 +170,7 @@ impl BrowserSignIn {
                     )
                     .await
             }))
-            .await;
-        signed_in.map_err(Into::into)
+            .await
     }
 }
 

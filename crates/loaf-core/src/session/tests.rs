@@ -277,7 +277,7 @@ async fn launch_signed_in(homeserver: &MockHomeserver, device: &TestDevice) -> A
 
 /// Ends `core` as quitting the app does: in the background, then dropped.
 async fn quit(core: Arc<Core>) {
-    core.set_app_state(AppState::Background).await;
+    core.session().set_app_state(AppState::Background).await;
     drop(core);
 }
 
@@ -1021,7 +1021,7 @@ async fn sign_in_during_another_is_busy() {
         second.sign_in("alice", PASSWORD).await
     });
     first_result.unwrap();
-    assert_eq!(second_result.unwrap_err(), PasswordError::Busy);
+    assert_eq!(second_result.unwrap_err(), PasswordError::NotStarted(NotStarted::Busy));
     assert!(is_alice(&core));
 }
 
@@ -1036,7 +1036,7 @@ async fn sign_in_after_success_with_another_handle_is_not_signed_out() {
     first.sign_in("alice", PASSWORD).await.unwrap();
     assert_eq!(
         second.sign_in("alice", PASSWORD).await.unwrap_err(),
-        PasswordError::NotSignedOut
+        PasswordError::NotStarted(NotStarted::NotSignedOut)
     );
 }
 
@@ -1087,7 +1087,7 @@ async fn background_closes_the_signed_in_store() {
     let core = launch_signed_in(&homeserver, &device).await;
     assert!(device.has_open_store());
 
-    core.set_app_state(AppState::Background).await;
+    core.session().set_app_state(AppState::Background).await;
     eventually(async || !device.has_open_store()).await;
 }
 
@@ -1098,8 +1098,8 @@ async fn foreground_after_background_opens_the_store_again() {
     homeserver.answers_display_name().await;
     let core = launch_signed_in(&homeserver, &device).await;
 
-    core.set_app_state(AppState::Background).await;
-    core.set_app_state(AppState::Foreground).await;
+    core.session().set_app_state(AppState::Background).await;
+    core.session().set_app_state(AppState::Foreground).await;
     assert!(device.has_open_store());
     assert_eq!(account(&core).unwrap().display_name().await, Ok(Some("Alice".into())));
 }
@@ -1117,7 +1117,7 @@ async fn a_sign_in_that_finishes_in_the_background_closes_its_store() {
 
     let (signed_in, ()) = tokio::join!(password.sign_in("alice", PASSWORD), async {
         sleep(Duration::from_millis(100)).await;
-        core.set_app_state(AppState::Background).await;
+        core.session().set_app_state(AppState::Background).await;
     });
     signed_in.unwrap();
     assert!(is_alice(&core));
@@ -1369,7 +1369,7 @@ async fn going_to_the_background_writes_tokens_the_secret_store_refused() {
     sleep(Duration::from_millis(200)).await;
     assert!(!has_stored_refreshed_tokens(&device).await);
 
-    core.set_app_state(AppState::Background).await;
+    core.session().set_app_state(AppState::Background).await;
     assert!(has_stored_refreshed_tokens(&device).await);
 }
 

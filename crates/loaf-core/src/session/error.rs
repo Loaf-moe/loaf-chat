@@ -24,12 +24,9 @@ pub enum DiscoverError {
 /// Why a password sign-in didn't sign in.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PasswordError {
-    /// Another sign-in was under way; this one didn't start.
-    #[error("another sign-in is running")]
-    Busy,
-    /// An account is signed in; this sign-in didn't start.
-    #[error("an account is already signed in")]
-    NotSignedOut,
+    /// The sign-in didn't start.
+    #[error(transparent)]
+    NotStarted(#[from] NotStarted),
     /// A field was empty, so nothing was sent.
     #[error("enter a username and password")]
     Empty(EmptyFields),
@@ -59,12 +56,9 @@ pub enum PasswordError {
 /// Why a browser sign-in didn't sign in.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum BrowserError {
-    /// Another sign-in was under way; this one didn't start.
-    #[error("another sign-in is running")]
-    Busy,
-    /// An account is signed in; this sign-in didn't start.
-    #[error("an account is already signed in")]
-    NotSignedOut,
+    /// The sign-in didn't start.
+    #[error(transparent)]
+    NotStarted(#[from] NotStarted),
     /// The person closed the browser.
     #[error("the browser was closed")]
     Cancelled,
@@ -117,6 +111,17 @@ pub enum ProfileError {
     /// matrix-sdk failed on this device; `message` is its own text.
     #[error("couldn't load the profile: {message}")]
     Sdk { message: String },
+}
+
+/// Why a sign-in didn't start, the same for every way of signing in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum NotStarted {
+    /// Another sign-in was under way.
+    #[error("another sign-in is running")]
+    Busy,
+    /// An account is signed in.
+    #[error("an account is already signed in")]
+    NotSignedOut,
 }
 
 /// A server's refusal that has no variant of its own, kept whole.

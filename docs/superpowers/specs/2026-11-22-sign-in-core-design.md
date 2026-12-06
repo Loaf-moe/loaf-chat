@@ -73,9 +73,10 @@ let core = Core::start(CoreConfig {
     device_name,             // shown to other sessions; the shell builds it
     platform: Platform { secrets, auth_browser },
 }).await?;                   // Result<Arc<Core>, StartError>; restore is done
-core.set_app_state(state).await      // Foreground | Background; Background closes the store
+let session = core.session();
+session.set_app_state(state).await   // Foreground | Background; Background closes the store
 
-let states = core.session().state();  // SessionStates
+let states = session.state();         // SessionStates
 states.get()                 // SessionState, now
 states.next().await          // Option<SessionState>; the first is the current state, then each change
 
@@ -132,8 +133,11 @@ enum DiscoverError { NotAServer, CouldntReach(Unreachable), NotSignedOut }
 
 enum InvalidUserId { MissingAt, EmptyUsername, MissingServer, HasSpaces }
 
+/// Why a sign-in didn't start, the same for every way of signing in.
+enum NotStarted { Busy, NotSignedOut }
+
 enum PasswordError {
-    Busy, NotSignedOut,
+    NotStarted(NotStarted),
     Empty(EmptyFields),                    // Username | Password | Both; nothing sent
     WrongPassword,                         // M_FORBIDDEN
     InvalidUsername,                       // M_INVALID_USERNAME
@@ -144,7 +148,7 @@ enum PasswordError {
 }
 
 enum BrowserError {
-    Busy, NotSignedOut,
+    NotStarted(NotStarted),
     Cancelled, BrowserDidntOpen,
     Declined,                              // OAuth access_denied on the provider's page
     RegistrationRefused,                   // no dynamic registration, or loaf refused
@@ -189,8 +193,8 @@ enum AccountError {
 ```
 
 `Core::start` is async and resolves once restore has finished, so a shell
-opens on the right screen with no flash of sign-in. Besides `session()`,
-`Core` has `set_app_state`: `Background` closes the Matrix store
+opens on the right screen with no flash of sign-in. `Core` has only
+`session()`; the session has `set_app_state`: `Background` closes the Matrix store
 (`Client::pause`) and `Foreground` reopens it. The session keeps the state
 last reported. A sign-in under way keeps its store open, since it needs it;
 one that finishes in the background closes its store as it publishes
@@ -258,8 +262,8 @@ a Matrix error, `NotMatrix` when what answered isn't a homeserver. A server that
 - **Password** wherever `/login` offers `m.login.password`.
 
 **One sign-in at a time.** A `sign_in` that starts while another is running
-fails at once with `Busy`, and one that starts while signed in fails with
-`NotSignedOut`. Nothing waits.
+fails at once with `NotStarted(Busy)`, and one that starts while signed in
+fails with `NotStarted(NotSignedOut)`. Nothing waits.
 
 **Password sign-in** signs in as `m.id.user` with the trimmed username and
 requests a refresh token. An empty trimmed username, empty password or both
