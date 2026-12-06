@@ -1114,17 +1114,15 @@ fn only_loopback_redirects_lose_their_port() {
 async fn sign_in_during_another_is_busy() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
-    Mock::given(method("POST"))
-        .and(path("/_matrix/client/v3/login"))
-        .respond_with(login_ok().set_delay(Duration::from_millis(500)))
-        .mount(&homeserver.mock)
-        .await;
+    let login = held_login(&homeserver).await;
     let (core, first) = launch_and_discover_password(&homeserver, &device).await;
     let second = first.clone();
 
     let (first_result, second_result) = tokio::join!(first.sign_in("alice", PASSWORD), async {
-        sleep(Duration::from_millis(100)).await;
-        second.sign_in("alice", PASSWORD).await
+        login.arrived().await;
+        let second_result = second.sign_in("alice", PASSWORD).await;
+        login.release();
+        second_result
     });
     first_result.unwrap();
     assert_eq!(second_result.unwrap_err(), PasswordError::NotStarted(NotStarted::Busy));
@@ -1214,16 +1212,13 @@ async fn foreground_after_background_opens_the_store_again() {
 async fn a_sign_in_that_finishes_in_the_background_closes_its_store() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
-    Mock::given(method("POST"))
-        .and(path("/_matrix/client/v3/login"))
-        .respond_with(login_ok().set_delay(Duration::from_millis(300)))
-        .mount(&homeserver.mock)
-        .await;
+    let login = held_login(&homeserver).await;
     let (core, password) = launch_and_discover_password(&homeserver, &device).await;
 
     let (signed_in, ()) = tokio::join!(password.sign_in("alice", PASSWORD), async {
-        sleep(Duration::from_millis(100)).await;
+        login.arrived().await;
         core.session().set_app_state(AppState::Background).await;
+        login.release();
     });
     signed_in.unwrap();
     assert!(is_alice(&core));
@@ -1527,13 +1522,21 @@ async fn second_sign_out_in_flight_does_nothing() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
     let core = launch_signed_in(&homeserver, &device).await;
-    homeserver
-        .answers_logout(empty_ok().set_delay(Duration::from_millis(300)), 1)
+    let (logout, responder) = HeldResponse::new(empty_ok());
+    Mock::given(method("POST"))
+        .and(path("/_matrix/client/v3/logout"))
+        .respond_with(responder)
+        .expect(1)
+        .mount(&homeserver.mock)
         .await;
 
     let alice = account(&core).unwrap();
-    tokio::join!(alice.sign_out(), alice.sign_out());
-    eventually(async || is_signed_out(&core)).await;
+    tokio::join!(alice.sign_out(), async {
+        logout.arrived().await;
+        alice.sign_out().await;
+        logout.release();
+    });
+    assert!(is_signed_out(&core));
     assert!(device.is_wiped().await);
 }
 
