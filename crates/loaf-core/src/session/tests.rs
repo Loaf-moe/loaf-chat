@@ -137,6 +137,17 @@ impl MockHomeserver {
     /// so the client refreshes with `refresh`, and with "Alice" for any
     /// other token.
     async fn expires_first_token(&self, refresh: ResponseTemplate) {
+        self.answers_display_name_after_an_expired_token().await;
+        Mock::given(method("POST"))
+            .and(path("/_matrix/client/v3/refresh"))
+            .respond_with(refresh)
+            .mount(&self.mock)
+            .await;
+    }
+
+    /// Rejects alice's display name with the first access token as expired,
+    /// and answers it for any other.
+    async fn answers_display_name_after_an_expired_token(&self) {
         Mock::given(method("GET"))
             .and(path_regex(DISPLAY_NAME_PATH))
             .and(header("authorization", format!("Bearer {ACCESS}").as_str()))
@@ -146,11 +157,6 @@ impl MockHomeserver {
         Mock::given(method("GET"))
             .and(path_regex(DISPLAY_NAME_PATH))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "displayname": "Alice" })))
-            .mount(&self.mock)
-            .await;
-        Mock::given(method("POST"))
-            .and(path("/_matrix/client/v3/refresh"))
-            .respond_with(refresh)
             .mount(&self.mock)
             .await;
     }
@@ -1148,19 +1154,18 @@ async fn sign_in_after_success_with_another_handle_is_not_signed_out() {
 async fn dropping_a_sign_in_before_the_server_answers_stops_it() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
-    Mock::given(method("POST"))
-        .and(path("/_matrix/client/v3/login"))
-        .respond_with(login_ok().set_delay(Duration::from_millis(500)))
-        .mount(&homeserver.mock)
-        .await;
+    let login = held_login(&homeserver).await;
     let (core, password) = launch_and_discover_password(&homeserver, &device).await;
 
-    timeout(Duration::from_millis(100), password.sign_in("alice", PASSWORD))
-        .await
-        .unwrap_err();
-    // Past the server's answer: a sign-in still running would be signed in.
-    sleep(Duration::from_millis(800)).await;
+    let sign_in = tokio::spawn(async move { password.sign_in("alice", PASSWORD).await });
+    login.arrived().await;
+    assert!(device.has_open_store());
+    sign_in.abort();
+    // The aborted task drops its client: the store closes with it.
+    eventually(async || !device.has_open_store()).await;
+    login.release();
     assert!(is_signed_out(&core));
+    assert!(device.stored_session().await.is_none());
 }
 
 #[tokio::test]
@@ -1463,8 +1468,7 @@ async fn going_to_the_background_writes_tokens_the_secret_store_refused() {
     homeserver.expires_first_token(refreshed_tokens()).await;
     device.secrets.fail_next_set_of(SESSION_KEY);
     account(&core).unwrap().display_name().await.unwrap();
-    // Long enough for the write to have failed, well short of its first retry.
-    sleep(Duration::from_millis(200)).await;
+    device.secrets.set_failed().await;
     assert!(!has_stored_refreshed_tokens(&device).await);
 
     core.session().set_app_state(AppState::Background).await;
@@ -1476,17 +1480,28 @@ async fn a_refresh_the_server_couldnt_answer_keeps_the_session() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
     let core = launch_signed_in(&homeserver, &device).await;
-    homeserver
-        .expires_first_token(ResponseTemplate::new(502).set_body_string("Bad Gateway"))
+    // matrix-sdk's own refresh, then the one that asks why it failed: both
+    // reach a gateway error. The third, after the test asks again, works.
+    Mock::given(method("POST"))
+        .and(path("/_matrix/client/v3/refresh"))
+        .respond_with(ResponseTemplate::new(502).set_body_string("Bad Gateway"))
+        .up_to_n_times(2)
+        .mount(&homeserver.mock)
         .await;
+    Mock::given(method("POST"))
+        .and(path("/_matrix/client/v3/refresh"))
+        .respond_with(refreshed_tokens())
+        .mount(&homeserver.mock)
+        .await;
+    homeserver.answers_display_name_after_an_expired_token().await;
 
     account(&core).unwrap().display_name().await.unwrap_err();
-
-    // matrix-sdk's own refresh, then the one that asks why it failed.
     eventually(async || homeserver.refreshes_asked().await >= 2).await;
-    sleep(Duration::from_millis(200)).await;
+    // Asked again, the token is refreshed; the watcher writes it only if it
+    // kept the session through the gateway errors.
+    account(&core).unwrap().display_name().await.unwrap();
+    eventually(async || has_stored_refreshed_tokens(&device).await).await;
     assert!(is_alice(&core));
-    assert!(device.stored_session().await.is_some());
     assert!(device.store_dir().exists());
 }
 

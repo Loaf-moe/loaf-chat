@@ -23,6 +23,8 @@ pub struct FakeSecretStore {
     holding_sets: AsyncMutex<()>,
     /// Signalled each time a `set` arrives.
     set_arrived: Notify,
+    /// Signalled each time a `set` fails.
+    set_failed: Notify,
 }
 
 impl FakeSecretStore {
@@ -48,6 +50,11 @@ impl FakeSecretStore {
     /// Resolves once a `set` has arrived, whether or not it is held.
     pub async fn set_arrived(&self) {
         self.set_arrived.notified().await;
+    }
+
+    /// Resolves once a `set` has failed.
+    pub async fn set_failed(&self) {
+        self.set_failed.notified().await;
     }
 
     /// The stored values. A poisoned lock only means another test thread
@@ -78,6 +85,7 @@ impl SecretStore for FakeSecretStore {
             matches
         };
         if failing_key {
+            self.set_failed.notify_one();
             return Err(SecretStoreError::Unavailable);
         }
         self.values().insert(key.to_owned(), value.to_owned());
