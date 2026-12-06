@@ -42,6 +42,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["wayland", "x11"] }
+rand = "0.10.4"
 secret-service = { version = "5.2", default-features = false }
 tokio = { version = "1.54.1", features = ["io-util", "macros", "net", "process", "time"] }
 zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-async-io-crypto-rust"] }

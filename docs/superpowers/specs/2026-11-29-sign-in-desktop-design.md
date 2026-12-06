@@ -332,15 +332,20 @@ reviewed. Decided already, so the brief can carry it:
   Service running → `Unavailable`, a dismissed prompt → `Denied`).
 - `AuthBrowser`: the system browser plus a loopback listener:
   - `redirect_uri()` binds a tokio `TcpListener` on `127.0.0.1:0`, keeps it,
-    and returns `http://127.0.0.1:<port>/callback`. A second call replaces
-    the listener. A bind failure is `CouldntOpen`.
+    and returns `http://127.0.0.1:<port>/callback/<secret>`, the secret 32
+    random alphanumerics fresh for each call. Any local process or web page
+    can reach the port and an SSO callback has no `state`, so only that
+    path is the callback. A second call replaces the listener. A bind
+    failure is `CouldntOpen`.
   - `authenticate(url)` takes the listener (none bound is `CouldntOpen`),
     opens `url` with `open` (`xdg-open`, which goes through the desktop
-    portal in a Flatpak; `ShellExecute` on Windows; failure is
-    `CouldntOpen`), then accepts connections. A `GET /callback?…` answers
+    portal in a Flatpak; `ShellExecute` on Windows; failing to start, or
+    exiting non-zero, is `CouldntOpen`), then accepts connections. A
+    `GET /callback/<secret>?…` answers
     with a small cream page, "you're signed in. you can close this tab and
     go back to loaf 🍞", and resolves with the full callback URL; any other
-    request gets a 404 and the listener keeps waiting. Requests are read up
+    request, `/callback` without the secret included, gets a 404 and the
+    listener keeps waiting. Requests are read up
     to 8 KiB with a 10 s read timeout per connection.
   - Dropping the future drops the listener, closing the port.
   - The loopback can't see the tab closing, so it never reports
@@ -352,9 +357,10 @@ reviewed. Decided already, so the brief can carry it:
   fontconfig, freetype) and the job calls it before building; its timeout covers a cold build, and cold and cached times are measured
   against the 5-minute budget.
 - Tests: the loopback binds a port `authenticate` answers on; `GET
-  /callback?…` resolves with that URL and gets the page; other paths get
-  404 and it keeps waiting; dropping frees the port; nothing bound is
-  `CouldntOpen`.
+  /callback/<secret>?…` resolves with that URL and gets the page; other
+  paths, and `/callback` without the secret, get 404 and it keeps waiting;
+  dropping frees the port; nothing bound, or an opener that exits
+  non-zero, is `CouldntOpen`.
 
 ## Left to the builder
 
