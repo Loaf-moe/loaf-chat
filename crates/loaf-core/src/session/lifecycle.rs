@@ -333,8 +333,17 @@ impl Session {
         session: &StoredSession,
         passphrase: &str,
     ) -> Result<(), SecretStoreError> {
-        self.secrets.set(SESSION_KEY, &session.to_secret()).await?;
+        self.write_session(session).await?;
         self.secrets.set(PASSPHRASE_KEY, passphrase).await
+    }
+
+    /// Writes `session` to the secret store. A session that won't turn into
+    /// text is reported as the store's own failure, never written empty.
+    async fn write_session(&self, session: &StoredSession) -> Result<(), SecretStoreError> {
+        let secret = String::try_from(session).map_err(|error| SecretStoreError::Other {
+            message: error.to_string(),
+        })?;
+        self.secrets.set(SESSION_KEY, &secret).await
     }
 
     /// Signs in from the stored session with no network. A missing or
@@ -347,7 +356,7 @@ impl Session {
             Ok(None) => return self.wipe_store_and_secrets().await,
             Err(error) => return tracing::warn!(%error, "secret store unavailable at start; staying signed out"),
         };
-        let Ok(session) = StoredSession::from_secret(&secret) else {
+        let Ok(session) = StoredSession::try_from(secret.as_str()) else {
             tracing::warn!("stored session is unreadable; wiping local data");
             return self.wipe_store_and_secrets().await;
         };
@@ -406,7 +415,7 @@ impl Session {
             .and_then(|signed_in| StoredSession::try_from(&signed_in.client).ok());
         // Signed out meanwhile: nothing is left to write.
         let Some(session) = current else { return true };
-        let written = self.secrets.set(SESSION_KEY, &session.to_secret()).await;
+        let written = self.write_session(&session).await;
         if let Err(error) = &written {
             tracing::warn!(%error, "couldn't store refreshed tokens; will try again");
         }

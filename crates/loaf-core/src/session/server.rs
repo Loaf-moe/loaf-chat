@@ -104,30 +104,32 @@ fn typed_port(url_text: &str) -> Option<&str> {
     (!port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit())).then_some(port)
 }
 
-/// OAuth is the one browser method when published; otherwise SSO, one per
-/// provider in the server's order.
-pub(crate) fn auth_methods(offer: &ServerOffer) -> AuthMethods {
-    let browser = if offer.oauth {
-        vec![BrowserMethod::OAuth]
-    } else {
-        match &offer.sso {
-            None => Vec::new(),
-            Some(providers) if providers.is_empty() => vec![BrowserMethod::Sso {
-                provider: None,
-                name: None,
-            }],
-            Some(providers) => providers
-                .iter()
-                .map(|provider| BrowserMethod::Sso {
-                    provider: Some(provider.id.clone()),
-                    name: Some(provider.name.clone().unwrap_or_else(|| provider.id.clone())),
-                })
-                .collect(),
+impl From<&ServerOffer> for AuthMethods {
+    /// OAuth is the one browser method when published; otherwise SSO, one
+    /// per provider in the server's order.
+    fn from(offer: &ServerOffer) -> Self {
+        let browser = if offer.oauth {
+            vec![BrowserMethod::OAuth]
+        } else {
+            match &offer.sso {
+                None => Vec::new(),
+                Some(providers) if providers.is_empty() => vec![BrowserMethod::Sso {
+                    provider: None,
+                    name: None,
+                }],
+                Some(providers) => providers
+                    .iter()
+                    .map(|provider| BrowserMethod::Sso {
+                        provider: Some(provider.id.clone()),
+                        name: Some(provider.name.clone().unwrap_or_else(|| provider.id.clone())),
+                    })
+                    .collect(),
+            }
+        };
+        AuthMethods {
+            browser,
+            password: offer.password,
         }
-    };
-    AuthMethods {
-        browser,
-        password: offer.password,
     }
 }
 
@@ -199,7 +201,7 @@ mod tests {
             sso: Some(vec![provider("a", None), provider("b", None)]),
             password: true,
         };
-        let methods = auth_methods(&offer);
+        let methods = AuthMethods::from(&offer);
         assert_eq!(methods.browser, vec![BrowserMethod::OAuth]);
         assert!(methods.password);
     }
@@ -212,7 +214,7 @@ mod tests {
             password: false,
         };
         assert_eq!(
-            auth_methods(&offer).browser,
+            AuthMethods::from(&offer).browser,
             vec![
                 BrowserMethod::Sso {
                     provider: Some("gh".into()),
@@ -234,7 +236,7 @@ mod tests {
             password: false,
         };
         assert_eq!(
-            auth_methods(&offer).browser,
+            AuthMethods::from(&offer).browser,
             vec![BrowserMethod::Sso {
                 provider: None,
                 name: None
@@ -249,9 +251,9 @@ mod tests {
             sso: None,
             password: true,
         };
-        assert!(auth_methods(&offer).password);
+        assert!(AuthMethods::from(&offer).password);
         offer.password = false;
-        assert!(!auth_methods(&offer).password);
+        assert!(!AuthMethods::from(&offer).password);
     }
 
     #[test]
@@ -262,7 +264,7 @@ mod tests {
             password: false,
         };
         assert_eq!(
-            auth_methods(&offer),
+            AuthMethods::from(&offer),
             AuthMethods {
                 browser: Vec::new(),
                 password: false

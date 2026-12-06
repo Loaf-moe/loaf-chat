@@ -203,7 +203,7 @@ impl TestDevice {
     async fn stored_session(&self) -> Option<StoredSession> {
         self.secret(SESSION_KEY)
             .await
-            .map(|secret| StoredSession::from_secret(&secret).unwrap())
+            .map(|secret| StoredSession::try_from(secret.as_str()).unwrap())
     }
 
     /// Some connection to the Matrix store is open: SQLite keeps a `-shm`
@@ -1142,7 +1142,8 @@ async fn stored_session_restores_offline_with_the_keys_made_at_sign_in() {
     // Point the stored session at a port nothing listens on.
     let mut stored = device.stored_session().await.unwrap();
     stored.homeserver = Url::parse("http://127.0.0.1:1").unwrap();
-    device.secrets.set(SESSION_KEY, &stored.to_secret()).await.unwrap();
+    let secret = String::try_from(&stored).unwrap();
+    device.secrets.set(SESSION_KEY, &secret).await.unwrap();
 
     let core = device.launch().await;
     assert!(is_alice(&core));

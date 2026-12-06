@@ -9,7 +9,7 @@ use url::Url;
 use super::Session;
 use super::error::{BrowserError, EmptyFields, PasswordError};
 use super::sdk::{self, BrowserAnswer, DiscoveredServer, LoginAnswer};
-use super::server::{BrowserMethod, auth_methods};
+use super::server::{AuthMethods, BrowserMethod};
 
 /// A server that answered discovery, and the ways it offers to sign in.
 #[derive(Debug)]
@@ -25,7 +25,7 @@ pub struct Server {
 impl Server {
     /// The sign-ins `discovered` found on the server typed as `name`.
     pub(crate) fn new(session: &Arc<Session>, name: String, discovered: DiscoveredServer) -> Self {
-        let methods = auth_methods(&discovered.offer);
+        let methods = AuthMethods::from(&discovered.offer);
         let browser = methods
             .browser
             .into_iter()

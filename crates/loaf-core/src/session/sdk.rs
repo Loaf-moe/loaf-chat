@@ -341,7 +341,7 @@ impl BrowserAnswer {
             Self::Login(login) => Ok(login.finish().await?),
             Self::OAuth { client, callback } => client.oauth().finish_login(callback.into()).await.map_err(|error| {
                 tracing::debug!(%error, "OAuth authorization didn't finish");
-                BrowserError::from_browser_login(&error)
+                BrowserError::from(&error)
             }),
         }
     }
@@ -413,7 +413,7 @@ pub(crate) async fn sso_sign_in(
         .matrix_auth()
         .get_sso_login_url(redirect.as_str(), provider)
         .await
-        .map_err(|error| BrowserError::from_browser_login(&error))?;
+        .map_err(|error| BrowserError::from(&error))?;
     let page = Url::parse(&page_text).map_err(|error| FinishError::Sdk {
         message: error.to_string(),
     })?;
@@ -427,7 +427,7 @@ pub(crate) async fn sso_sign_in(
         .map(BrowserAnswer::Login)
         .map_err(|error| {
             tracing::debug!(%error, "server refused the login token");
-            BrowserError::from_browser_login(&error)
+            BrowserError::from(&error)
         })
 }
 
@@ -446,7 +446,7 @@ pub(crate) async fn oauth_sign_in(
         .await
         .map_err(|error| {
             tracing::debug!(%error, "couldn't start the OAuth authorization");
-            BrowserError::from_oauth_start(&error)
+            BrowserError::from(&error)
         })?;
     let callback = browser.authenticate(authorization.url).await?;
     Ok(BrowserAnswer::OAuth {
@@ -558,17 +558,28 @@ impl From<&OAuthDiscoveryError> for Unreachable {
     }
 }
 
-impl Unreachable {
-    /// The reason a login request got no Matrix answer; `None` when the
+/// The error isn't a failure to reach the server: the server answered, or
+/// the failure was on this device.
+#[derive(Debug)]
+pub struct Answered;
+
+impl TryFrom<&matrix_sdk::Error> for Unreachable {
+    type Error = Answered;
+
+    /// The reason a request got no Matrix answer; [`Answered`] when the
     /// server answered with an error the caller classifies.
-    fn from_login(error: &matrix_sdk::Error) -> Option<Self> {
+    fn try_from(error: &matrix_sdk::Error) -> Result<Self, Answered> {
         let matrix_sdk::Error::Http(http) = error else {
-            return None;
+            return Err(Answered);
         };
         let answered = http.as_client_api_error().is_some_and(|api_error| {
             matches!(api_error.body, ErrorBody::Standard(_)) || api_error.status_code.is_client_error()
         });
-        (!answered).then(|| Self::from(http.as_ref()))
+        if answered {
+            Err(Answered)
+        } else {
+            Ok(Self::from(http.as_ref()))
+        }
     }
 }
 
@@ -588,19 +599,25 @@ impl From<&matrix_sdk::Error> for FinishError {
     }
 }
 
-impl AccountError {
-    /// What `kind` says about the account, if it is about the account.
-    fn from_kind(kind: &ErrorKind) -> Option<Self> {
+/// The server's error is about something other than the account.
+#[derive(Debug)]
+pub struct NotAboutTheAccount;
+
+impl TryFrom<&ErrorKind> for AccountError {
+    type Error = NotAboutTheAccount;
+
+    /// What `kind` says about the account.
+    fn try_from(kind: &ErrorKind) -> Result<Self, NotAboutTheAccount> {
         if matches!(kind, ErrorKind::UserDeactivated) {
-            Some(Self::Deactivated)
+            Ok(Self::Deactivated)
         } else if matches!(kind, ErrorKind::UserLocked) {
-            Some(Self::Locked)
+            Ok(Self::Locked)
         } else if let ErrorKind::ResourceLimitExceeded(limit) = kind {
-            Some(Self::ServerFull {
+            Ok(Self::ServerFull {
                 admin_contact: limit.admin_contact.clone(),
             })
         } else {
-            None
+            Err(NotAboutTheAccount)
         }
     }
 }
@@ -608,14 +625,14 @@ impl AccountError {
 impl PasswordError {
     /// A failed password login, as of `now` for a rate limit given as a date.
     pub(crate) fn from_login(error: &matrix_sdk::Error, now: SystemTime) -> Self {
-        if let Some(unreachable) = Unreachable::from_login(error) {
+        if let Ok(unreachable) = Unreachable::try_from(error) {
             return unreachable.into();
         }
         let Some(api_error) = error.as_client_api_error() else {
             return FinishError::from(error).into();
         };
         let kind = api_error.error_kind();
-        if let Some(account) = kind.and_then(AccountError::from_kind) {
+        if let Some(account) = kind.and_then(|about| AccountError::try_from(about).ok()) {
             return account.into();
         }
         match kind {
@@ -634,7 +651,7 @@ impl PasswordError {
 
 impl From<&matrix_sdk::Error> for ProfileError {
     fn from(error: &matrix_sdk::Error) -> Self {
-        if let Some(unreachable) = Unreachable::from_login(error) {
+        if let Ok(unreachable) = Unreachable::try_from(error) {
             return unreachable.into();
         }
         match error.as_client_api_error() {
@@ -664,10 +681,10 @@ fn code_and_message(api_error: &ApiError) -> (String, String) {
     }
 }
 
-impl BrowserError {
+impl From<&matrix_sdk::Error> for BrowserError {
     /// A failed request while signing in through the browser: building the
     /// SSO page, the login token, or finishing OAuth.
-    fn from_browser_login(error: &matrix_sdk::Error) -> Self {
+    fn from(error: &matrix_sdk::Error) -> Self {
         if let matrix_sdk::Error::OAuth(oauth) = error {
             return if matches!(
                 oauth.as_ref(),
@@ -678,21 +695,24 @@ impl BrowserError {
                 find_unreachable(oauth.as_ref()).map_or(Self::ProviderDidntFinish, Self::from)
             };
         }
-        if let Some(unreachable) = Unreachable::from_login(error) {
+        if let Ok(unreachable) = Unreachable::try_from(error) {
             return unreachable.into();
         }
         match error.as_client_api_error() {
             // The server answered and refused, with a Matrix error or without.
             Some(api_error) => api_error
                 .error_kind()
-                .and_then(AccountError::from_kind)
+                .and_then(|kind| AccountError::try_from(kind).ok())
                 .map_or(Self::ProviderDidntFinish, Self::from),
             None => FinishError::from(error).into(),
         }
     }
+}
 
-    /// A failure before the authorization page opens: discovery or registration.
-    fn from_oauth_start(error: &OAuthError) -> Self {
+impl From<&OAuthError> for BrowserError {
+    /// A failure before the authorization page opens: discovery or
+    /// registration. One while finishing arrives as a `matrix_sdk::Error`.
+    fn from(error: &OAuthError) -> Self {
         if let Some(unreachable) = find_unreachable(error) {
             return unreachable.into();
         }

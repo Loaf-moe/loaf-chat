@@ -50,20 +50,21 @@ pub(crate) enum StoredAuth {
 #[error("stored session is unreadable")]
 pub(crate) struct CorruptSession;
 
-impl StoredSession {
-    /// The text kept in the secret store.
-    #[must_use]
-    pub fn to_secret(&self) -> String {
-        // Serialising strings and a URL can't fail; an empty secret would
-        // read back as `CorruptSession` rather than as another session.
-        serde_json::to_string(self).unwrap_or_default()
-    }
+impl TryFrom<&StoredSession> for String {
+    type Error = serde_json::Error;
 
-    /// Reads back what [`Self::to_secret`] wrote.
-    ///
-    /// # Errors
-    /// Returns [`CorruptSession`] when `secret` isn't a stored session.
-    pub fn from_secret(secret: &str) -> Result<Self, CorruptSession> {
+    /// The text kept in the secret store: the session as JSON.
+    fn try_from(session: &StoredSession) -> Result<Self, serde_json::Error> {
+        serde_json::to_string(session)
+    }
+}
+
+impl TryFrom<&str> for StoredSession {
+    type Error = CorruptSession;
+
+    /// Reads back the text a session was stored as; [`CorruptSession`] when
+    /// `secret` isn't one.
+    fn try_from(secret: &str) -> Result<Self, CorruptSession> {
         serde_json::from_str(secret).map_err(|_error| CorruptSession)
     }
 }
@@ -138,15 +139,16 @@ mod tests {
     fn round_trips_matrix_and_oauth() {
         for auth in [matrix(), oauth()] {
             let original = session(auth);
-            let restored = StoredSession::from_secret(&original.to_secret()).unwrap();
+            let secret = String::try_from(&original).unwrap();
+            let restored = StoredSession::try_from(secret.as_str()).unwrap();
             assert_eq!(restored, original);
         }
     }
 
     #[test]
     fn corrupt_secret_is_an_error() {
-        StoredSession::from_secret("{").unwrap_err();
-        StoredSession::from_secret("{}").unwrap_err();
+        StoredSession::try_from("{").unwrap_err();
+        StoredSession::try_from("{}").unwrap_err();
     }
 
     #[test]
