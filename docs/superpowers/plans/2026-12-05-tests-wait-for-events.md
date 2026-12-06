@@ -612,3 +612,27 @@ git commit -am "test(desktop): hold requests and watch for abandoned ones, not s
 - [ ] **Step 4:** Report: each test's before/after, the suite's wall time
   before and after, and any test where the event couldn't be found (with
   what was tried).
+
+## Deviations found while executing
+
+- **`running_disables_controls`:** no `password_form_held`; `answers_password`
+  and `password_form` take any `impl Respond`, so the held responder goes
+  through the existing helper. The mutation that proves it is the button
+  enabled while running (the `running` check in `submit_password` is a
+  second guard behind the disabled button).
+- **`stale_lookup_is_dropped`:** waiting for `abandoned()` alone passed
+  with the lookup kept alive: the HTTP client's own 30 s timeout closed the
+  connection. The wait has a 5 s failure deadline, so only a dropped lookup
+  (which closes it at once) passes. The real mutation keeps the old task
+  alive in `server_typed`, which replaces `Looking` with `Waiting` before
+  `look_up` runs.
+- **`double_press_starts_one`:** the second click never reached
+  `start_browser`: after the first click the screen has redrawn and the
+  button is gone. The test checks that synchronously, then drains with
+  cancel. The `start_browser` guard can't be reached by clicks; a same-frame
+  second call replaces the first attempt before it starts, which no test
+  can tell from one press.
+- **`second_sign_out_in_flight_does_nothing`:** disabling `signing_out`
+  still passes: the second sign-out finds the client already taken
+  (`take_if`) and does nothing. The flag's other job, keeping the token
+  watcher's local sign-out out of a sign-out under way, has no test.

@@ -1,8 +1,6 @@
 //! The sign-in screen's browser step.
 
 use alloc::sync::Arc;
-use core::time::Duration;
-use std::thread::sleep;
 
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use loaf_core::ports::auth_browser::AuthBrowserError;
@@ -106,10 +104,15 @@ fn double_press_starts_one(cx: &mut TestAppContext) {
     let (_server, _screen, cx) = choices(cx, &ports, vec![Step::Hold, Step::Hold]);
     let bounds = cx.debug_bounds("button continue with GitHub").unwrap();
     cx.simulate_click(bounds.center(), Modifiers::none());
+    // The press gives way to "finish in your browser" at once: a second
+    // press finds no button to press.
+    assert!(cx.debug_bounds("button continue with GitHub").is_none());
     cx.simulate_click(bounds.center(), Modifiers::none());
     eventually(cx, |_| ports.browser.opened() == 1);
-    sleep(Duration::from_millis(200));
-    cx.run_until_parked();
+    // Cancelling drops the one live browser step; a second would show as a
+    // second open or a second drop.
+    click(cx, "button cancel");
+    eventually(cx, |_| ports.browser.drops() == 1);
     assert_eq!(ports.browser.opened(), 1);
 }
 

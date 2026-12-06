@@ -7,13 +7,13 @@ use gpui::{AppContext as _, Entity, Focusable as _, Modifiers, TestAppContext, V
 use gpui_component::input::InputState;
 use loaf_core::session::SessionState;
 use serde_json::json;
-use wiremock::ResponseTemplate;
+use wiremock::Respond;
 
 use super::super::countdown::Countdown;
 use super::super::{Screen, SignInScreen};
 use super::wait_for;
 use crate::bridge::Bridge;
-use crate::test_support::{Homeserver, Ports, eventually, login_ok, matrix_error, sign_in_window};
+use crate::test_support::{HeldResponse, Homeserver, Ports, eventually, login_ok, matrix_error, sign_in_window};
 
 fn click(cx: &mut VisualTestContext, selector: &'static str) {
     let bounds = cx.debug_bounds(selector).unwrap();
@@ -25,7 +25,7 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
 fn password_form<'cx>(
     cx: &'cx mut TestAppContext,
     ports: &Ports,
-    response: ResponseTemplate,
+    response: impl Respond + 'static,
 ) -> (Homeserver, Entity<SignInScreen>, &'cx mut VisualTestContext) {
     let server = ports.block_on(async {
         let server = Homeserver::new().await;
@@ -141,15 +141,17 @@ fn editing_during_countdown_stays_disabled(cx: &mut TestAppContext) {
 #[gpui::test]
 fn running_disables_controls(cx: &mut TestAppContext) {
     let ports = Ports::new();
-    let slow = login_ok().set_delay(Duration::from_millis(500));
-    let (server, screen, cx) = password_form(cx, &ports, slow);
+    let (login, held) = HeldResponse::new(login_ok());
+    let (server, screen, cx) = password_form(cx, &ports, held);
     let (username, password) = fields(cx, &screen);
     type_in(cx, &username, "alice");
     type_in(cx, &password, "pw");
     click(cx, "button sign in");
+    ports.block_on(login.arrived());
     cx.run_until_parked();
     assert!(cx.debug_bounds("button signing in…").is_some());
     click(cx, "button signing in…");
+    login.release();
     let session = cx.read(|cx| Arc::clone(cx.global::<Bridge>().core().session()));
     eventually(cx, |_| matches!(session.state().get(), SessionState::SignedIn { .. }));
     assert_eq!(ports.block_on(server.logins()), 1);

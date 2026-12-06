@@ -5,10 +5,12 @@
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
 use core::future::{Future, pending};
+use core::net::{Ipv4Addr, SocketAddr};
 use core::sync::atomic::{AtomicUsize, Ordering};
 use core::time::Duration;
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::sleep;
 use std::time::Instant;
 
@@ -21,10 +23,14 @@ use loaf_core::session::{SessionState, SignedOut};
 use matrix_sdk::test_utils::mocks::MatrixMockServer;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use tokio::io::AsyncReadExt as _;
+use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
+use tokio::sync::Notify;
+use tokio::task::spawn_blocking;
 use url::Url;
 use wiremock::matchers::{body_partial_json, method, path};
-use wiremock::{Mock, ResponseTemplate};
+use wiremock::{Mock, Request, Respond, ResponseTemplate};
 
 use crate::bridge::Bridge;
 use crate::features::sign_in::SignInScreen;
@@ -162,7 +168,7 @@ impl Homeserver {
     }
 
     /// Answers a password `/login` for `user` and `password` with `response`.
-    pub async fn answers_password(&self, user: &str, password: &str, response: ResponseTemplate) {
+    pub async fn answers_password(&self, user: &str, password: &str, response: impl Respond + 'static) {
         Mock::given(method("POST"))
             .and(path("/_matrix/client/v3/login"))
             .and(body_partial_json(json!({
@@ -203,6 +209,124 @@ impl Homeserver {
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
             .mount(&self.mock)
             .await;
+    }
+}
+
+/// An answer the test holds back: [`HeldResponse::arrived`] resolves once
+/// the request reaches the server, and the server answers only after
+/// [`HeldResponse::release`]. A test acts in that window knowing the
+/// request is in flight, rather than guessing it from a sleep.
+pub struct HeldResponse {
+    /// Signalled by the server when the request arrives.
+    arrived: Arc<Mutex<Receiver<()>>>,
+    /// Lets the server answer.
+    release: Sender<()>,
+}
+
+impl HeldResponse {
+    /// A held `answer`, and the responder to mount it with.
+    pub fn new(answer: ResponseTemplate) -> (Self, HoldsResponse) {
+        let (arrived_sender, arrived) = channel();
+        let (release, release_receiver) = channel();
+        let held = Self {
+            arrived: Arc::new(Mutex::new(arrived)),
+            release,
+        };
+        let responder = HoldsResponse {
+            answer,
+            arrived: Mutex::new(arrived_sender),
+            release: Mutex::new(release_receiver),
+        };
+        (held, responder)
+    }
+
+    /// Waits until the request has reached the server.
+    pub async fn arrived(&self) {
+        let arrived = Arc::clone(&self.arrived);
+        spawn_blocking(move || arrived.lock().unwrap().recv().unwrap())
+            .await
+            .unwrap();
+    }
+
+    /// Lets the server answer.
+    pub fn release(&self) {
+        self.release.send(()).unwrap();
+    }
+}
+
+/// The server side of [`HeldResponse`]. wiremock runs its server on a
+/// thread of its own, so blocking here holds only the mock server.
+pub struct HoldsResponse {
+    /// What the server answers once released.
+    answer: ResponseTemplate,
+    /// Tells the test the request arrived.
+    arrived: Mutex<Sender<()>>,
+    /// Waits for the test to let it answer.
+    release: Mutex<Receiver<()>>,
+}
+
+impl Respond for HoldsResponse {
+    fn respond(&self, _request: &Request) -> ResponseTemplate {
+        // A test that already failed has dropped its ends; answer anyway.
+        self.arrived.lock().unwrap().send(()).unwrap_or_default();
+        self.release.lock().unwrap().recv().unwrap_or_default();
+        self.answer.clone()
+    }
+}
+
+/// A server that never answers. It reports when a request arrives and
+/// when the client gives up on it (closes the connection), so a test can
+/// see a dropped request was really abandoned.
+pub struct HangingServer {
+    /// Where it listens.
+    address: SocketAddr,
+    /// Signalled when a request arrives.
+    arrived: Arc<Notify>,
+    /// Signalled when a client closes its connection.
+    abandoned: Arc<Notify>,
+}
+
+impl HangingServer {
+    /// Listens on a free local port.
+    pub async fn start() -> Self {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let arrived = Arc::new(Notify::new());
+        let abandoned = Arc::new(Notify::new());
+        let (on_arrival, on_abandon) = (Arc::clone(&arrived), Arc::clone(&abandoned));
+        tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                on_arrival.notify_one();
+                let on_abandon = Arc::clone(&on_abandon);
+                tokio::spawn(async move {
+                    let mut buffer = [0_u8; 1024];
+                    // Reads the request, then waits: 0 is the client hanging up.
+                    while stream.read(&mut buffer).await.is_ok_and(|read| read > 0) {}
+                    on_abandon.notify_one();
+                });
+            }
+        });
+        Self {
+            address,
+            arrived,
+            abandoned,
+        }
+    }
+
+    /// Its base URL.
+    pub fn uri(&self) -> String {
+        format!("http://{}", self.address)
+    }
+
+    /// Resolves once a request has arrived.
+    pub async fn arrived(&self) {
+        self.arrived.notified().await;
+    }
+
+    /// Resolves once a client has given up on its request.
+    pub async fn abandoned(&self) {
+        self.abandoned.notified().await;
     }
 }
 

@@ -2,20 +2,17 @@
 
 use alloc::rc::Rc;
 use core::time::Duration;
-use std::thread::sleep;
+
+use tokio::time::timeout;
 
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use gpui_component::input::InputState;
-use matrix_sdk::test_utils::mocks::MatrixMockServer;
-use serde_json::json;
-use wiremock::matchers::{method, path};
-use wiremock::{Mock, ResponseTemplate};
 
 use super::super::server_entry::Lookup;
 use super::super::{Screen, SignInScreen};
 use super::wait_for;
 use crate::bridge::Bridge;
-use crate::test_support::{Homeserver, Ports, eventually, sign_in_window, signed_out};
+use crate::test_support::{HangingServer, Homeserver, Ports, eventually, sign_in_window, signed_out};
 
 fn click(cx: &mut VisualTestContext, selector: &'static str) {
     let bounds = cx.debug_bounds(selector).unwrap();
@@ -167,30 +164,25 @@ fn stale_lookup_is_dropped(cx: &mut TestAppContext) {
     let (home, slow, fast) = ports.block_on(async {
         let home = Homeserver::new().await;
         home.offers_password().await;
-        let slow = MatrixMockServer::new().await;
-        Mock::given(method("GET"))
-            .and(path("/_matrix/client/versions"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(json!({ "versions": ["v1.15"] }))
-                    .set_delay(Duration::from_secs(2)),
-            )
-            .mount(&slow)
-            .await;
         let fast = Homeserver::new().await;
         fast.offers_password().await;
-        (home, slow, fast)
+        (home, HangingServer::start().await, fast)
     });
     let (screen, field, cx) = server_field(cx, &ports, &home);
     type_in(cx, &field, &slow.uri());
     cx.executor().advance_clock(Duration::from_millis(400));
     cx.run_until_parked();
+    ports.block_on(slow.arrived());
     type_in(cx, &field, &fast.address());
     cx.executor().advance_clock(Duration::from_millis(400));
     eventually(cx, |cx| {
         lookup(cx, &screen, |lookup| matches!(lookup, Lookup::Found { .. }))
     });
-    sleep(Duration::from_millis(2500));
+    // Dropped, the stale request closes at once; only a lookup kept alive
+    // would hold it until the HTTP client's own 30 s timeout.
+    ports
+        .block_on(async { timeout(Duration::from_secs(5), slow.abandoned()).await })
+        .unwrap();
     cx.run_until_parked();
     let found = lookup(cx, &screen, |lookup| match lookup {
         Lookup::Found { server, prefill: _ } => server.name().to_owned(),
