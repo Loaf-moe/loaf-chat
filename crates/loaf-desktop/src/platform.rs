@@ -1,6 +1,7 @@
 //! The desktop's implementations of the core's platform ports.
 
 use alloc::sync::Arc;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use loaf_core::core::Platform;
 use loaf_core::ports::secret_store::SecretStoreError;
@@ -24,4 +25,9 @@ pub fn ports() -> Result<Platform, SecretStoreError> {
         #[cfg(target_os = "linux")]
         auth_browser: Arc::new(loopback::Loopback::default()),
     })
+}
+
+/// Locks `mutex`, carrying on past a panic in another holder.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }

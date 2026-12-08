@@ -343,7 +343,9 @@ reviewed. Decided already, so the brief can carry it:
     non-zero, is `CouldntOpen`), then accepts connections. A
     `GET /callback/<secret>?…` answers
     with a small cream page, "you're signed in. you can close this tab and
-    go back to loaf 🍞", and resolves with the full callback URL; any other
+    go back to loaf 🍞", and resolves with the full callback URL (a callback
+    with `error` gets "you can close this tab and go back to loaf 🍞"
+    instead, since the app says what went wrong); any other
     request, `/callback` without the secret included, gets a 404 and the
     listener keeps waiting. Requests are read up
     to 8 KiB with a 10 s read timeout per connection.
@@ -358,7 +360,8 @@ reviewed. Decided already, so the brief can carry it:
   run time, so it needs none) and the job calls it before building; its timeout covers a cold build, and cold and cached times are measured
   against the 5-minute budget.
 - Tests: the loopback binds a port `authenticate` answers on; `GET
-  /callback/<secret>?…` resolves with that URL and gets the page; other
+  /callback/<secret>?…` resolves with that URL and gets the page, and
+  one with `error` gets the page without "signed in"; other
   paths, and `/callback` without the secret, get 404 and it keeps waiting;
   dropping frees the port; nothing bound, or an opener that exits
   non-zero, is `CouldntOpen`.

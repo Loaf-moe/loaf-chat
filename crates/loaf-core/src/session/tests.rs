@@ -22,7 +22,7 @@ use tracing::Level;
 use tracing::subscriber::set_global_default;
 use url::Url;
 use wiremock::matchers::{body_partial_json, header, method, path, path_regex};
-use wiremock::{Mock, ResponseTemplate};
+use wiremock::{Mock, Respond, ResponseTemplate};
 
 use super::sdk::{registered_redirect, retry_after};
 use super::stored::{PASSPHRASE_KEY, SESSION_KEY, StoredAuth, StoredSession};
@@ -114,7 +114,7 @@ impl MockHomeserver {
     }
 
     /// Answers `/logout` with `response`, expecting it `times` times.
-    async fn answers_logout(&self, response: ResponseTemplate, times: u64) {
+    async fn answers_logout(&self, response: impl Respond + 'static, times: u64) {
         Mock::given(method("POST"))
             .and(path("/_matrix/client/v3/logout"))
             .respond_with(response)
@@ -930,9 +930,16 @@ async fn a_browser_that_wont_open_is_browser_didnt_open() {
     let device = TestDevice::new();
     let (_core, browser) = launch_and_discover_sso(&homeserver, &device).await;
 
-    device.browser.then(|_page| Err(AuthBrowserError::CouldntOpen));
+    device
+        .browser
+        .then(|_page| Err(AuthBrowserError::couldnt_open("no browser")));
     let didnt_open = browser.sign_in().await.unwrap_err();
-    assert_eq!(didnt_open, BrowserError::BrowserDidntOpen);
+    assert_eq!(
+        didnt_open,
+        BrowserError::BrowserDidntOpen {
+            message: "no browser".to_owned()
+        }
+    );
 }
 
 #[tokio::test]
@@ -1474,12 +1481,7 @@ async fn second_sign_out_in_flight_does_nothing() {
     let device = TestDevice::new();
     let core = launch_signed_in(&homeserver, &device).await;
     let (logout, responder) = HeldResponse::new(empty_ok());
-    Mock::given(method("POST"))
-        .and(path("/_matrix/client/v3/logout"))
-        .respond_with(responder)
-        .expect(1)
-        .mount(&homeserver.mock)
-        .await;
+    homeserver.answers_logout(responder, 1).await;
 
     let alice = account(&core).unwrap();
     tokio::join!(alice.sign_out(), async {

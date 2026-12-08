@@ -62,9 +62,9 @@ pub enum BrowserError {
     /// The person closed the browser.
     #[error("the browser was closed")]
     Cancelled,
-    /// The platform couldn't open a browser for the page.
-    #[error("the browser couldn't be opened")]
-    BrowserDidntOpen,
+    /// The platform couldn't open a browser for the page; `message` says why.
+    #[error("the browser couldn't be opened: {message}")]
+    BrowserDidntOpen { message: String },
     /// The person declined on the provider's page (OAuth `access_denied`).
     #[error("sign-in was declined")]
     Declined,
@@ -91,7 +91,7 @@ impl From<AuthBrowserError> for BrowserError {
     fn from(error: AuthBrowserError) -> Self {
         match error {
             AuthBrowserError::Cancelled => Self::Cancelled,
-            AuthBrowserError::CouldntOpen => Self::BrowserDidntOpen,
+            AuthBrowserError::CouldntOpen { message } => Self::BrowserDidntOpen { message },
         }
     }
 }

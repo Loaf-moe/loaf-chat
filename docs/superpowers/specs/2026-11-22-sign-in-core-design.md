@@ -149,7 +149,8 @@ enum PasswordError {
 
 enum BrowserError {
     NotStarted(NotStarted),
-    Cancelled, BrowserDidntOpen,
+    Cancelled,
+    BrowserDidntOpen { message: String },  // the platform's reason, kept whole
     Declined,                              // OAuth access_denied on the provider's page
     RegistrationRefused,                   // no dynamic registration, or loaf refused
     Account(AccountError),
@@ -416,7 +417,8 @@ trait AuthBrowser {
     async fn authenticate(&self, url: Url) -> Result<Url, AuthBrowserError>;
 }
 
-enum AuthBrowserError { Cancelled, CouldntOpen }
+/// `message` says why, from the platform's own error.
+enum AuthBrowserError { Cancelled, CouldntOpen { message: String } }
 ```
 
 ## Inside

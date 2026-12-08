@@ -539,13 +539,13 @@ enum RestoreFailure {
     #[error("no session is stored")]
     NoSession,
     /// The stored session isn't one this version can read.
-    #[error(transparent)]
+    #[error("the stored session is unreadable: {0}")]
     Unreadable(#[from] CorruptSession),
     /// The session is stored but its store's passphrase isn't.
     #[error("store passphrase is missing")]
     NoPassphrase,
     /// The Matrix store wouldn't open or take the session.
-    #[error(transparent)]
+    #[error("the Matrix store wouldn't restore: {0}")]
     WontRestore(#[from] RestoreError),
     /// The Matrix store opened without the stored session's keys.
     #[error("the Matrix store doesn't hold the stored session's keys")]

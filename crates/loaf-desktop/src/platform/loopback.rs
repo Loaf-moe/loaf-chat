@@ -13,7 +13,7 @@ use core::net::Ipv4Addr;
 use core::time::Duration;
 use std::io;
 use std::process::Stdio;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::Mutex;
 
 use async_trait::async_trait;
 use loaf_core::ports::auth_browser::{AuthBrowser, AuthBrowserError};
@@ -25,6 +25,8 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 use url::Url;
 
+use super::lock;
+
 /// Where the callback path starts; the redirect's secret follows it.
 const CALLBACK_PATH: &str = "/callback/";
 /// How many characters of secret a redirect carries (about 190 bits).
@@ -33,11 +35,10 @@ const SECRET_LENGTH: usize = 32;
 const MAX_REQUEST: u64 = 8 * 1024;
 /// How long one connection gets to send its request.
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
-/// What the browser shows once it's back.
-const SIGNED_IN_PAGE: &str = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Loaf Chat</title></head>\
-<body style=\"margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;\
-background:#FFF7ED;color:#003049;font:18px system-ui,sans-serif\">\
-<p>you're signed in. you can close this tab and go back to loaf 🍞</p></body></html>";
+/// What the browser shows once it's back from signing in.
+const SIGNED_IN: &str = "you're signed in. you can close this tab and go back to loaf 🍞";
+/// What it shows when the provider sent back an error; the app says what.
+const NOT_SIGNED_IN: &str = "you can close this tab and go back to loaf 🍞";
 /// The answer to anything but the callback.
 const NOT_FOUND: &str = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 
@@ -114,7 +115,9 @@ impl AuthBrowser for Loopback {
         let Bound {
             listener,
             callback_path,
-        } = lock(&self.bound).take().ok_or(AuthBrowserError::CouldntOpen)?;
+        } = lock(&self.bound)
+            .take()
+            .ok_or_else(|| couldnt_open("no redirect was bound"))?;
         let port = listener.local_addr().map_err(couldnt_open)?.port();
         let opener = (self.open)(&url).map_err(couldnt_open)?;
         let browser_failed = failure(opener);
@@ -154,19 +157,29 @@ async fn failure(mut opener: Child) -> AuthBrowserError {
 async fn answer(mut stream: TcpStream, port: u16, callback_path: String) -> Option<Url> {
     let request_line = timeout(READ_TIMEOUT, read_request(&mut stream)).await.ok()?.ok()?;
     let callback = callback_url(&request_line, port, &callback_path);
-    let response = if callback.is_some() {
-        format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{SIGNED_IN_PAGE}",
-            SIGNED_IN_PAGE.len()
-        )
-    } else {
-        NOT_FOUND.to_owned()
+    let response = match &callback {
+        Some(url) if url.query_pairs().any(|(key, _)| key == "error") => page(NOT_SIGNED_IN),
+        Some(_) => page(SIGNED_IN),
+        None => NOT_FOUND.to_owned(),
     };
     if let Err(error) = stream.write_all(response.as_bytes()).await {
         // The browser may already be gone; the callback still counts.
         tracing::debug!(%error, "couldn't answer the browser");
     }
     callback
+}
+
+/// A 200 response with a page that shows `message`.
+fn page(message: &str) -> String {
+    let body = format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Loaf Chat</title></head>\
+<body style=\"margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;\
+background:#FFF7ED;color:#003049;font:18px system-ui,sans-serif\"><p>{message}</p></body></html>"
+    );
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
 }
 
 /// Reads a request's head, up to [`MAX_REQUEST`], and returns its first line.
@@ -200,12 +213,7 @@ fn callback_url(request_line: &str, port: u16, callback_path: &str) -> Option<Ur
 /// Logs why the browser step couldn't start, as the port's error.
 fn couldnt_open(error: impl Display) -> AuthBrowserError {
     tracing::warn!(%error, "the browser step couldn't start");
-    AuthBrowserError::CouldntOpen
-}
-
-/// Locks `mutex`, carrying on past a panic in another holder.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+    AuthBrowserError::couldnt_open(error)
 }
 
 #[cfg(test)]
@@ -283,6 +291,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_error_callback_resolves_but_doesnt_say_signed_in() {
+        let (redirect, task) = waiting().await;
+        let (port, target) = callback(&redirect, "error=access_denied&state=xyz");
+        let response = get(port, &target).await;
+        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+        assert!(!response.contains("signed in"), "{response}");
+        assert!(
+            response.contains("you can close this tab and go back to loaf 🍞"),
+            "{response}"
+        );
+        let resolved = task.await.unwrap().unwrap();
+        assert_eq!(resolved.query(), Some("error=access_denied&state=xyz"));
+    }
+
+    #[tokio::test]
     async fn other_paths_get_404_and_it_keeps_waiting() {
         let (redirect, task) = waiting().await;
         let (port, target) = callback(&redirect, "code=abc");
@@ -348,7 +371,10 @@ mod tests {
     #[tokio::test]
     async fn nothing_bound_couldnt_open() {
         let page = Url::parse("https://auth.example/authorize").unwrap();
-        assert_eq!(quiet().authenticate(page).await, Err(AuthBrowserError::CouldntOpen));
+        assert_eq!(
+            quiet().authenticate(page).await,
+            Err(AuthBrowserError::couldnt_open("no redirect was bound"))
+        );
     }
 
     #[tokio::test]
@@ -356,7 +382,10 @@ mod tests {
         let loopback = Loopback::new(|_| Err(io::Error::other("no browser")));
         loopback.redirect_uri().await.unwrap();
         let page = Url::parse("https://auth.example/authorize").unwrap();
-        assert_eq!(loopback.authenticate(page).await, Err(AuthBrowserError::CouldntOpen));
+        assert_eq!(
+            loopback.authenticate(page).await,
+            Err(AuthBrowserError::couldnt_open("no browser"))
+        );
     }
 
     #[tokio::test]
@@ -365,6 +394,9 @@ mod tests {
         let loopback = Loopback::new(|_| Command::new("false").spawn());
         loopback.redirect_uri().await.unwrap();
         let page = Url::parse("https://auth.example/authorize").unwrap();
-        assert_eq!(loopback.authenticate(page).await, Err(AuthBrowserError::CouldntOpen));
+        assert_eq!(
+            loopback.authenticate(page).await,
+            Err(AuthBrowserError::couldnt_open("exit status: 1"))
+        );
     }
 }

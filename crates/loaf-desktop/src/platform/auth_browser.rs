@@ -7,7 +7,7 @@
 
 use alloc::sync::Arc;
 use core::mem;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::Mutex;
 
 use async_trait::async_trait;
 use block2::RcBlock;
@@ -25,6 +25,8 @@ use objc2_foundation::{NSError, NSString, NSURL};
 use tokio::sync::oneshot;
 use url::Url;
 
+use super::lock;
+
 /// The URL scheme the sheet watches for; the app's reverse domain.
 const SCHEME: &str = "moe.loaf.chat";
 /// Where the provider sends the browser back to.
@@ -40,7 +42,12 @@ pub fn callback_result(url: Option<Url>, error_code: Option<isize>) -> Result<Ur
         (None, Some(code)) if code == ASWebAuthenticationSessionErrorCode::CanceledLogin.0 => {
             Err(AuthBrowserError::Cancelled)
         }
-        (Some(_) | None, Some(_)) | (None, None) => Err(AuthBrowserError::CouldntOpen),
+        (Some(_) | None, Some(code)) => Err(AuthBrowserError::couldnt_open(format_args!(
+            "the sheet failed with code {code}"
+        ))),
+        (None, None) => Err(AuthBrowserError::couldnt_open(
+            "the sheet finished with neither a URL nor an error",
+        )),
     }
 }
 
@@ -49,7 +56,7 @@ impl AuthBrowser for WebAuthSheet {
     async fn redirect_uri(&self) -> Result<Url, AuthBrowserError> {
         Url::parse(REDIRECT).map_err(|error| {
             tracing::error!(%error, "the redirect isn't a URL");
-            AuthBrowserError::CouldntOpen
+            AuthBrowserError::couldnt_open(error)
         })
     }
 
@@ -66,11 +73,13 @@ impl AuthBrowser for WebAuthSheet {
             if matches!(*state, Sheet::Waiting) {
                 match open(&url, &sender, mtm) {
                     Some(open) => *state = Sheet::Open(MainThreadBound::new(open, mtm)),
-                    None => send(&sender, Err(AuthBrowserError::CouldntOpen)),
+                    None => send(&sender, Err(AuthBrowserError::couldnt_open("the sheet wouldn't start"))),
                 }
             }
         });
-        receiver.await.unwrap_or(Err(AuthBrowserError::CouldntOpen))
+        receiver
+            .await
+            .unwrap_or_else(|_| Err(AuthBrowserError::couldnt_open("the sheet went away without an answer")))
     }
 }
 
@@ -173,11 +182,6 @@ fn send(sender: &Sender, result: Result<Url, AuthBrowserError>) {
     }
 }
 
-/// Locks `mutex`, carrying on past a panic in another holder.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 define_class!(
     /// Tells the sheet which window to present over: the key window, else the
     /// app's first window.
@@ -235,7 +239,15 @@ mod tests {
 
     #[test]
     fn anything_else_couldnt_open() {
-        assert_eq!(callback_result(None, Some(2)), Err(AuthBrowserError::CouldntOpen));
-        assert_eq!(callback_result(None, None), Err(AuthBrowserError::CouldntOpen));
+        assert_eq!(
+            callback_result(None, Some(2)),
+            Err(AuthBrowserError::couldnt_open("the sheet failed with code 2"))
+        );
+        assert_eq!(
+            callback_result(None, None),
+            Err(AuthBrowserError::couldnt_open(
+                "the sheet finished with neither a URL nor an error"
+            ))
+        );
     }
 }
