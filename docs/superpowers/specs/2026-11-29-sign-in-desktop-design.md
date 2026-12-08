@@ -127,8 +127,9 @@ folder couldn't be created (naming the path), the keychain couldn't be
 opened, or the core's runtime couldn't start. On quit, the app reports
 `AppState::Background` so the core closes its store.
 
-The binary is unbundled. Its data and keychain entries are its own, so it
-never touches the installed Dart Loaf Chat's data.
+The app runs as a bundle, `moe.loaf.chat`
+(`2026-12-08-desktop-polish-design.md`). Its data and keychain entries are
+its own, so it never touches the installed Dart Loaf Chat's data.
 
 **Window.** Default 960 × 620, minimum 760 × 520, titled "Loaf Chat".
 The theme follows the system appearance (light and dark), switching live;
