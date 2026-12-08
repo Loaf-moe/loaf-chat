@@ -118,7 +118,11 @@ fn start_logging() -> Option<WorkerGuard> {
 /// Starts the core, then runs the app until its window closes.
 pub fn run() {
     let _logs = start_logging();
-    gpui_platform::application().run(move |cx: &mut App| {
+    let application = gpui_platform::application();
+    // macOS hands a second launch to the running app.
+    #[cfg(target_os = "macos")]
+    application.on_reopen(refocus);
+    application.run(move |cx: &mut App| {
         gpui_component::init(cx);
         quit::install(cx, |cx| cx.quit());
         if let Err(error) = fonts::register(cx) {
@@ -133,6 +137,37 @@ pub fn run() {
     });
 }
 
+/// Brings the app and its window to the front, a minimised window included.
+#[cfg(target_os = "macos")]
+fn refocus(cx: &mut App) {
+    cx.activate(true);
+    if let Some(window) = cx.windows().first()
+        && let Err(error) = window.update(cx, |_, window, _| window.activate_window())
+    {
+        tracing::error!(%error, "couldn't bring the window forward");
+    }
+}
+
+/// The title bar: the window's name, nothing drawn, and the traffic lights
+/// over the page.
+#[cfg(target_os = "macos")]
+fn titlebar() -> TitlebarOptions {
+    TitlebarOptions {
+        title: Some("Loaf Chat".into()),
+        appears_transparent: true,
+        traffic_light_position: Some(gpui::point(px(16.0), px(16.0))),
+    }
+}
+
+/// The title bar: the window's name.
+#[cfg(target_os = "linux")]
+fn titlebar() -> TitlebarOptions {
+    TitlebarOptions {
+        title: Some("Loaf Chat".into()),
+        ..TitlebarOptions::default()
+    }
+}
+
 /// Opens the app's one window, on how startup went.
 fn open_window(started: Result<Bridge, Failure>, cx: &mut App) {
     let options = WindowOptions {
@@ -142,10 +177,7 @@ fn open_window(started: Result<Bridge, Failure>, cx: &mut App) {
             cx,
         ))),
         window_min_size: Some(size(px(760.0), px(520.0))),
-        titlebar: Some(TitlebarOptions {
-            title: Some("Loaf Chat".into()),
-            ..TitlebarOptions::default()
-        }),
+        titlebar: Some(titlebar()),
         ..WindowOptions::default()
     };
     let opened = cx.open_window(options, |window, cx| {
@@ -177,6 +209,19 @@ mod tests {
     use tempfile::TempDir;
 
     use super::log_writer;
+    #[cfg(target_os = "macos")]
+    use crate::test_support::themed_window;
+
+    /// A view that draws nothing.
+    #[cfg(target_os = "macos")]
+    struct Empty;
+
+    #[cfg(target_os = "macos")]
+    impl gpui::Render for Empty {
+        fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+            gpui::div()
+        }
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
@@ -197,6 +242,17 @@ mod tests {
     fn without_xdg_data_home_the_data_is_in_local_share() {
         let dir = super::linux_data_dir(None, Some("/home/me".into()));
         assert_eq!(dir, PathBuf::from("/home/me/.local/share/moe.loaf.chat"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn reopening_brings_the_window_forward(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = themed_window(cx, gpui::WindowAppearance::Light, |_, _| Empty);
+        cx.deactivate_window();
+        // Outside the window's own update, as the platform calls it.
+        cx.update(|_, cx| cx.defer(super::refocus));
+        cx.run_until_parked();
+        assert!(cx.update(|window, _| window.is_window_active()));
     }
 
     #[test]

@@ -3,6 +3,8 @@
 
 pub mod brand_panel;
 pub mod button;
+#[cfg(target_os = "macos")]
+pub mod drag_band;
 pub mod error_note;
 pub mod fonts;
 pub mod heading;
