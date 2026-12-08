@@ -10,7 +10,6 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use core::time::Duration;
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::sleep;
 use std::time::Instant;
 
@@ -20,6 +19,7 @@ use loaf_core::core::{CoreConfig, Platform};
 use loaf_core::ports::auth_browser::{AuthBrowser, AuthBrowserError};
 use loaf_core::ports::secret_store::{SecretStore, SecretStoreError};
 use loaf_core::session::{SessionState, SignedOut};
+pub use loaf_core::test_support::HeldResponse;
 use matrix_sdk::test_utils::mocks::MatrixMockServer;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -27,10 +27,9 @@ use tokio::io::AsyncReadExt as _;
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use tokio::sync::Notify;
-use tokio::task::spawn_blocking;
 use url::Url;
 use wiremock::matchers::{body_partial_json, method, path};
-use wiremock::{Mock, Request, Respond, ResponseTemplate};
+use wiremock::{Mock, Respond, ResponseTemplate};
 
 use crate::bridge::Bridge;
 use crate::features::sign_in::SignInScreen;
@@ -209,68 +208,6 @@ impl Homeserver {
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
             .mount(&self.mock)
             .await;
-    }
-}
-
-/// An answer the test holds back: [`HeldResponse::arrived`] resolves once
-/// the request reaches the server, and the server answers only after
-/// [`HeldResponse::release`]. A test acts in that window knowing the
-/// request is in flight, rather than guessing it from a sleep.
-pub struct HeldResponse {
-    /// Signalled by the server when the request arrives.
-    arrived: Arc<Mutex<Receiver<()>>>,
-    /// Lets the server answer.
-    release: Sender<()>,
-}
-
-impl HeldResponse {
-    /// A held `answer`, and the responder to mount it with.
-    pub fn new(answer: ResponseTemplate) -> (Self, HoldsResponse) {
-        let (arrived_sender, arrived) = channel();
-        let (release, release_receiver) = channel();
-        let held = Self {
-            arrived: Arc::new(Mutex::new(arrived)),
-            release,
-        };
-        let responder = HoldsResponse {
-            answer,
-            arrived: Mutex::new(arrived_sender),
-            release: Mutex::new(release_receiver),
-        };
-        (held, responder)
-    }
-
-    /// Waits until the request has reached the server.
-    pub async fn arrived(&self) {
-        let arrived = Arc::clone(&self.arrived);
-        spawn_blocking(move || arrived.lock().unwrap().recv().unwrap())
-            .await
-            .unwrap();
-    }
-
-    /// Lets the server answer.
-    pub fn release(&self) {
-        self.release.send(()).unwrap();
-    }
-}
-
-/// The server side of [`HeldResponse`]. wiremock runs its server on a
-/// thread of its own, so blocking here holds only the mock server.
-pub struct HoldsResponse {
-    /// What the server answers once released.
-    answer: ResponseTemplate,
-    /// Tells the test the request arrived.
-    arrived: Mutex<Sender<()>>,
-    /// Waits for the test to let it answer.
-    release: Mutex<Receiver<()>>,
-}
-
-impl Respond for HoldsResponse {
-    fn respond(&self, _request: &Request) -> ResponseTemplate {
-        // A test that already failed has dropped its ends; answer anyway.
-        self.arrived.lock().unwrap().send(()).unwrap_or_default();
-        self.release.lock().unwrap().recv().unwrap_or_default();
-        self.answer.clone()
     }
 }
 

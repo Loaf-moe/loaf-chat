@@ -10,7 +10,6 @@ use std::path::PathBuf;
 #[cfg(target_os = "macos")]
 use std::process::{self, Command};
 use std::sync::Mutex;
-use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 use std::time::SystemTime;
 
@@ -18,13 +17,12 @@ use matrix_sdk::ruma::api::error::RetryAfter;
 use matrix_sdk::test_utils::mocks::MatrixMockServer;
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::task::spawn_blocking;
 use tokio::time::{sleep, timeout};
 use tracing::Level;
 use tracing::subscriber::set_global_default;
 use url::Url;
 use wiremock::matchers::{body_partial_json, header, method, path, path_regex};
-use wiremock::{Mock, Request, Respond, ResponseTemplate};
+use wiremock::{Mock, ResponseTemplate};
 
 use super::sdk::{registered_redirect, retry_after};
 use super::stored::{PASSPHRASE_KEY, SESSION_KEY, StoredAuth, StoredSession};
@@ -33,6 +31,7 @@ use crate::core::{AppState, Core, CoreConfig, Platform};
 use crate::fakes::{FakeSecretStore, ScriptedAuthBrowser};
 use crate::ports::auth_browser::AuthBrowserError;
 use crate::ports::secret_store::{SecretStore as _, SecretStoreError};
+use crate::test_support::HeldResponse;
 
 const ACCESS: &str = "syt_access_secret";
 const REFRESH: &str = "syr_refresh_secret";
@@ -392,69 +391,6 @@ fn callback_from(page: &Url, query: &[(&str, &str)]) -> Url {
     callback
 }
 
-/// An answer the test holds back: [`HeldResponse::arrived`] resolves once
-/// the request reaches the server, and the server answers only after
-/// [`HeldResponse::release`]. A test acts in that window knowing the
-/// request is in flight, rather than guessing it from a sleep.
-struct HeldResponse {
-    /// Signalled by the server when the request arrives.
-    arrived: Arc<Mutex<Receiver<()>>>,
-    /// Lets the server answer.
-    release: Sender<()>,
-}
-
-impl HeldResponse {
-    /// A held `answer`, and the responder to mount it with.
-    fn new(answer: ResponseTemplate) -> (Self, HoldsResponse) {
-        let (arrived_sender, arrived) = channel();
-        let (release, release_receiver) = channel();
-        let held = Self {
-            arrived: Arc::new(Mutex::new(arrived)),
-            release,
-        };
-        let responder = HoldsResponse {
-            answer,
-            arrived: Mutex::new(arrived_sender),
-            release: Mutex::new(release_receiver),
-        };
-        (held, responder)
-    }
-
-    /// Waits until the request has reached the server.
-    async fn arrived(&self) {
-        let arrived = Arc::clone(&self.arrived);
-        spawn_blocking(move || arrived.lock().unwrap().recv().unwrap())
-            .await
-            .unwrap();
-    }
-
-    /// Lets the server answer.
-    fn release(&self) {
-        self.release.send(()).unwrap();
-    }
-}
-
-/// The server side of [`HeldResponse`]. wiremock runs its server on a
-/// thread of its own, so blocking here holds only the mock server.
-struct HoldsResponse {
-    /// What the server answers once released.
-    answer: ResponseTemplate,
-    /// Tells the test the request arrived.
-    arrived: Mutex<Sender<()>>,
-    /// Waits for the test to let it answer.
-    release: Mutex<Receiver<()>>,
-}
-
-impl Respond for HoldsResponse {
-    fn respond(&self, _request: &Request) -> ResponseTemplate {
-        // A test that already failed has dropped its ends; answer anyway.
-        self.arrived.lock().unwrap().send(()).unwrap_or_default();
-        self.release.lock().unwrap().recv().unwrap_or_default();
-        self.answer.clone()
-    }
-}
-
-/// Mounts a held `login_ok` for `POST /login`.
 async fn held_login(homeserver: &MockHomeserver) -> HeldResponse {
     let (held, responder) = HeldResponse::new(login_ok());
     Mock::given(method("POST"))

@@ -338,9 +338,9 @@ reviewed. Decided already, so the brief can carry it:
     path is the callback. A second call replaces the listener. A bind
     failure is `CouldntOpen`.
   - `authenticate(url)` takes the listener (none bound is `CouldntOpen`),
-    opens `url` with `open` (`xdg-open`, which goes through the desktop
-    portal in a Flatpak; `ShellExecute` on Windows; failing to start, or
-    exiting non-zero, is `CouldntOpen`), then accepts connections. A
+    starts `xdg-open` on `url` (it goes through the desktop portal in a
+    Flatpak; `ShellExecute` on Windows; failing to start, or exiting
+    non-zero, is `CouldntOpen`), then accepts connections. A
     `GET /callback/<secret>?…` answers
     with a small cream page, "you're signed in. you can close this tab and
     go back to loaf 🍞", and resolves with the full callback URL; any other
@@ -353,8 +353,9 @@ reviewed. Decided already, so the brief can carry it:
 - `data_dir` and `device_name` per OS (`$XDG_DATA_HOME`, `%APPDATA%`;
   `Loaf Chat on Linux` / `on Windows`).
 - CI: the `target_os = "macos"` gates come off; a `mise run linux-deps`
-  task apt-installs GPUI's packages (xkbcommon, wayland, xcb, vulkan,
-  fontconfig, freetype) and the job calls it before building; its timeout covers a cold build, and cold and cached times are measured
+  task apt-installs GPUI's build packages (xkbcommon and its X11 part,
+  which brings in xcb; wayland; fontconfig; freetype; Vulkan is loaded at
+  run time, so it needs none) and the job calls it before building; its timeout covers a cold build, and cold and cached times are measured
   against the 5-minute budget.
 - Tests: the loopback binds a port `authenticate` answers on; `GET
   /callback/<secret>?…` resolves with that URL and gets the page; other
