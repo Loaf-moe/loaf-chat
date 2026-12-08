@@ -3,8 +3,12 @@
 
 use alloc::sync::Arc;
 use core::time::Duration;
-use std::fs::{File, read_dir, read_link, read_to_string, remove_dir_all, remove_file, write};
+#[cfg(target_os = "linux")]
+use std::fs::read_link;
+use std::fs::{File, read_dir, read_to_string, remove_dir_all, remove_file, write};
 use std::path::PathBuf;
+#[cfg(target_os = "macos")]
+use std::process::{self, Command};
 use std::sync::Mutex;
 use std::thread;
 use std::time::SystemTime;
@@ -211,11 +215,12 @@ impl TestDevice {
     /// can leave a `-shm` file behind after its last connection has closed.
     /// A store that was just closed can still be open for a moment:
     /// matrix-sdk hands each connection to another thread to close.
+    /// Open files are named by their real path, so the store's directory
+    /// is compared through the temp folder's real path (on macOS `/var` is a
+    /// link to `/private/var`).
     fn has_open_store(&self) -> bool {
-        let store_dir = self.store_dir();
-        read_dir("/proc/self/fd").unwrap().any(|descriptor| {
-            read_link(descriptor.unwrap().path()).is_ok_and(|open_file| open_file.starts_with(&store_dir))
-        })
+        let store_dir = self.data_dir.path().canonicalize().unwrap().join("matrix");
+        open_files().iter().any(|open_file| open_file.starts_with(&store_dir))
     }
 
     /// Nothing of a session is left on this device.
@@ -327,6 +332,32 @@ fn is_signed_in(core: &Core) -> bool {
 
 fn is_signed_out(core: &Core) -> bool {
     signed_out(core).is_some()
+}
+
+/// The real paths of the files this process holds open, from `/proc`.
+#[cfg(target_os = "linux")]
+fn open_files() -> Vec<PathBuf> {
+    read_dir("/proc/self/fd")
+        .unwrap()
+        .filter_map(|descriptor| read_link(descriptor.unwrap().path()).ok())
+        .collect()
+}
+
+/// The real paths of the files this process holds open. macOS has no
+/// `/proc`, and its `/dev/fd` entries don't link to their files; `lsof`
+/// ships with the system and names them.
+#[cfg(target_os = "macos")]
+fn open_files() -> Vec<PathBuf> {
+    let listing = Command::new("lsof")
+        .args(["-a", "-n", "-p", &process::id().to_string(), "-F", "n"])
+        .output()
+        .unwrap();
+    String::from_utf8(listing.stdout)
+        .unwrap()
+        .lines()
+        .filter_map(|line| line.strip_prefix('n'))
+        .map(PathBuf::from)
+        .collect()
 }
 
 /// Waits until `condition` holds, failing the test after five seconds.

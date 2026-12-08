@@ -507,7 +507,8 @@ server answers stops it; one dropped after the answer is kept.
 it opens the store again and `display_name` answers; a sign-in that finishes
 in the background closes its store. A store is open while the process
 holds a file in the store's directory open, which tests read from
-`/proc/self/fd`. The files themselves don't tell: SQLite can leave a `-shm`
+`/proc/self/fd` on Linux and from `lsof` on macOS (its `/dev/fd` entries
+don't link to their files). The files themselves don't tell: SQLite can leave a `-shm`
 file behind after the last connection has closed. matrix-sdk hands each
 connection to another thread to close, so the last file closes a moment
 after `Client::pause` returns, and the tests wait for it.
