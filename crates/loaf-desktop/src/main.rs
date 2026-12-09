@@ -14,6 +14,8 @@ mod features;
 mod platform;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod quit;
+#[cfg(target_os = "linux")]
+mod single_instance;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod startup;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]

@@ -35,6 +35,8 @@ use crate::bridge::Bridge;
 use crate::features::sign_in::SignInScreen;
 use crate::ui::fonts;
 use crate::ui::theme::Theme;
+#[cfg(target_os = "linux")]
+use crate::ui::window_chrome::Desktop;
 
 /// Where the scripted browser says the provider sends it back to.
 pub const REDIRECT: &str = "http://127.0.0.1:4567/callback";
@@ -372,7 +374,11 @@ where
     cx.update(|cx| {
         gpui_component::init(cx);
         fonts::register(cx).unwrap();
-        cx.set_global(Theme::for_appearance(appearance));
+        Theme::register(cx);
+        Theme::apply(appearance, cx);
+        // Whatever desktop runs the tests, they see one that stacks.
+        #[cfg(target_os = "linux")]
+        cx.set_global(Desktop::Stacking);
     });
     cx.add_window_view(build)
 }
