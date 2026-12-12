@@ -4,6 +4,7 @@
 #![expect(clippy::float_arithmetic, reason = "curves and transitions are float maths")]
 
 mod reduced;
+pub mod rise;
 
 use core::time::Duration;
 use std::time::Instant;
