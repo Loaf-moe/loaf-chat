@@ -9,9 +9,11 @@ rust-version = "1.100"
 license = "AGPL-3.0-only"
 publish = false
 
-# A crate that needs unsafe opts out in its own [lints] table.
+# Platform APIs are reached through crates that wrap them.
 [workspace.lints.rust]
 unsafe_code = "forbid"
+# ld notes that GPUI's debug binary has too large an __eh_frame for compact unwind; it is not a defect in our code.
+linker_messages = "allow"
 
 # pedantic and restriction on whole. restriction contradicts itself in places
 # (mod_module_files vs self_named_module_files); one side of each is allowed
@@ -65,6 +67,17 @@ pattern_type_mismatch = "allow"
 unneeded_field_pattern = "allow"
 # `?` is how Rust propagates None and Err; the alternative is a match per call.
 question_mark_used = "allow"
+# GPUI hands every closure its own context, named `cx` by convention, over the outer one.
+shadow_reuse = "allow"
+shadow_unrelated = "allow"
+# One side of a contradicting pair; `7_u8` is the form default_numeric_fallback suggests, so unseparated_literal_suffix stays on.
+separated_literal_suffix = "allow"
+# GPUI's builders take `impl Into<SharedString>` and the like; that is the idiom the views follow.
+impl_trait_in_params = "allow"
+# Copy is written as people read it: emoji and typographic characters included.
+non_ascii_literal = "allow"
+# A screen's transitions are split by state across files (password.rs, browser.rs…), each its own impl block.
+multiple_inherent_impl = "allow"
 
 # Dependencies build optimized in dev and test: the store's PBKDF2 key
 # (200,000 rounds), Olm key generation and SQLite take seconds per sign-in

@@ -49,3 +49,7 @@ run = [
 [tasks.check]
 description = "The commit gate: formatting, lints, build and tests"
 depends = ["lint", "build", "test"]
+
+[tasks.desktop]
+description = "Run the desktop app"
+run = "cargo run -p loaf-desktop"
