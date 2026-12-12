@@ -46,12 +46,10 @@ feature is built inside the shell this step sets up.
 
 ## Constraints
 
-- Rust only. macOS's `ASWebAuthenticationSession` is reached through objc2,
-  so `platform/auth_browser.rs` needs `unsafe`. The workspace's
-  `unsafe_code` moves from `forbid` to `deny` (forbid can't be lifted per
-  module, and a crate can't mix the workspace lints with its own); that one
-  module carries `#[expect(unsafe_code, reason)]`, each block with its
-  safety comment.
+- Rust only, and no `unsafe`: the workspace forbids `unsafe_code`. A
+  platform API is reached through a crate that wraps it, searched for and
+  vetted before any binding is written by hand. macOS's
+  `ASWebAuthenticationSession` comes from `frust-auth-session`.
 - The workspace lint policy (pedantic and restriction, no unwrap or panic
   outside tests), `mise run check` green, every runnable step a mise task.
 - Core is used as it is on PR #28; no `loaf-core` changes.
@@ -107,8 +105,7 @@ crates/loaf-desktop/
 **Dependencies:** `gpui-component` 0.11 and the `gpui-pre` 0.3.14 snapshot
 it pins (the fork, vendored later, is replayed onto this snapshot);
 `loaf-core`; `tokio`; `keyring-core` 1.1 and `apple-native-keyring-store` 1.0 (the crates `keyring` 4 is built from), and `security-framework` for the OSStatus;
-`objc2`, `objc2-foundation`, `objc2-app-kit`,
-`objc2-authentication-services`, `block2`, `dispatch2`;
+`frust-auth-session`, pinned to an exact version;
 `tracing`, `tracing-subscriber`, `tracing-appender`; `url`.
 GPUI's platform crate is `gpui-pre-platform` with `runtime_shaders` (the
 build-time Metal compile isn't available here) and `font-kit` (without
@@ -268,16 +265,14 @@ on `spawn_blocking`.
 
 - `redirect_uri()` is `moe.loaf.chat:/callback`, the Apple redirect Core
   already registers.
-- `authenticate(url)` creates the session on the main thread (through
-  `dispatch2`'s main queue) with callback scheme `moe.loaf.chat`, the
-  app's key window (else its first window) as presentation anchor, read
-  from `NSApplication` when the sheet starts, and
-  `prefersEphemeralWebBrowserSession = false`, so a Kanidm sign-in already
-  in Safari carries over. The completion handler sends the result into a
-  oneshot channel: the callback URL, or
-  `ASWebAuthenticationSessionErrorCodeCanceledLogin` → `Cancelled`, any
-  other error or `start()` returning false → `CouldntOpen`.
-- A drop guard on the future calls `cancel()` on the main thread.
+- `authenticate(url)` starts a `frust-auth-session` session with callback
+  scheme `moe.loaf.chat`. The crate presents the sheet over the app's key
+  window (else its first window), not ephemeral, so a Kanidm sign-in
+  already in Safari carries over. Its callback URL is the result, its
+  `Cancelled` is `Cancelled`, and every error is `CouldntOpen`.
+- The sign-in page must be `https`; the crate refuses any other scheme,
+  which arrives as `CouldntOpen`.
+- A drop guard on the future cancels the session, which closes the sheet.
 - Builder's first task: confirm the sheet works from the unbundled binary
   `mise run desktop` starts. If it needs a bundle, stop and bring it to
   Chris: a bundle id is a release and data decision.

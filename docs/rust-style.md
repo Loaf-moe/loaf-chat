@@ -54,6 +54,13 @@ Text shown in one place stays inline, beside the view that shows it.
 Constants sit at the top of their file or module, after the `use` lines and
 before any other item.
 
+## No `unsafe`
+
+The workspace forbids `unsafe_code`. A platform API (AppKit, Win32, D-Bus)
+is reached through a crate that wraps it. Before any binding is written by
+hand, crates.io is searched and the candidates are vetted: age, use, licence
+and a read of the source. A young crate is pinned to an exact version.
+
 ## Screens are built from components
 
 Everything a screen shows is a component in `ui/`: `Surface`, `Heading`,

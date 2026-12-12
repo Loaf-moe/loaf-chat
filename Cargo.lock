@@ -1831,7 +1831,6 @@ checksum = "1e0e367e4e7da84520dedcac1901e4da967309406d1e51017ae1abfb97adbd38"
 dependencies = [
  "bitflags 2.13.2",
  "block2 0.6.2",
- "libc",
  "objc2 0.6.5",
 ]
 
@@ -2343,6 +2342,52 @@ dependencies = [
  "cc",
  "libc",
  "pkg-config",
+]
+
+[[package]]
+name = "frust-auth-session"
+version = "0.6.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b288e2009b6edd3322a4449db8a088d770e8fc8f8910890ed8fd70b2ad53bfcd"
+dependencies = [
+ "block2 0.6.2",
+ "dispatch2",
+ "frust-plugin",
+ "frust-url-launcher",
+ "jni",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-authentication-services",
+ "objc2-foundation 0.3.2",
+ "objc2-ui-kit",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "frust-plugin"
+version = "0.6.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "24cb22312fed88c736a2d3a269599adac3d8cea2d12688865a47c8284dceac64"
+dependencies = [
+ "jni",
+ "ndk-context",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "frust-url-launcher"
+version = "0.6.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "361ea4edf4b937a89b175214e09448f2bac7ff28c7403ddf7c26ca723761c75c"
+dependencies = [
+ "dispatch2",
+ "frust-plugin",
+ "jni",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+ "objc2-ui-kit",
+ "thiserror 2.0.21",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4406,18 +4451,13 @@ version = "0.1.0"
 dependencies = [
  "apple-native-keyring-store",
  "async-trait",
- "block2 0.6.2",
- "dispatch2",
+ "frust-auth-session",
  "gpui-component",
  "gpui-pre",
  "gpui-pre-platform",
  "keyring-core",
  "loaf-core",
  "matrix-sdk",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-authentication-services",
- "objc2-foundation 0.3.2",
  "security-framework",
  "serde_json",
  "tempfile",
@@ -5211,6 +5251,12 @@ dependencies = [
  "rustc-hash 1.1.0",
  "thiserror 2.0.21",
 ]
+
+[[package]]
+name = "ndk-context"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "27b02d87554356db9e9a873add8782d4ea6e3e58ea071a9adb9a2e8ddb884a8b"
 
 [[package]]
 name = "ndk-sys"

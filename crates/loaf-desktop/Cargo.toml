@@ -23,20 +23,9 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 thiserror = "2.0.20"
 url = "2.5.8"
 apple-native-keyring-store = { version = "1.0.3", features = ["keychain"] }
-block2 = "0.6.2"
 keyring-core = "1.1"
 security-framework = "3.7"
-dispatch2 = { version = "0.3.1", features = ["objc2"] }
-objc2 = "0.6"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSWindow"] }
-objc2-authentication-services = { version = "0.3.2", default-features = false, features = [
-  "std",
-  "block2",
-  "ASFoundation",
-  "ASWebAuthenticationSession",
-  "ASWebAuthenticationSessionCallback",
-] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSError", "NSString", "NSURL"] }
+frust-auth-session = "=0.6.8"
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 loaf-core = { path = "../loaf-core", features = ["test-support"] }

@@ -1,28 +1,10 @@
 //! The browser step on macOS: `ASWebAuthenticationSession`, the system sheet
-//! that shares Safari's sign-ins and returns to the app by itself.
-#![expect(
-    unsafe_code,
-    reason = "ASWebAuthenticationSession is reached through objc2's unsafe bindings"
-)]
-
-use alloc::sync::Arc;
-use core::mem;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+//! that shares Safari's sign-ins and returns to the app by itself, reached
+//! through `frust-auth-session`.
 
 use async_trait::async_trait;
-use block2::RcBlock;
-use dispatch2::{DispatchQueue, MainThreadBound};
+use frust_auth_session::{AuthSession, AuthSessionCancel, AuthSessionError, AuthSessionOutcome, AuthSessionRequest};
 use loaf_core::ports::auth_browser::{AuthBrowser, AuthBrowserError};
-use objc2::rc::Retained;
-use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
-use objc2::{AllocAnyThread as _, MainThreadMarker, MainThreadOnly, define_class, msg_send};
-use objc2_app_kit::NSApplication;
-use objc2_authentication_services::{
-    ASPresentationAnchor, ASWebAuthenticationPresentationContextProviding, ASWebAuthenticationSession,
-    ASWebAuthenticationSessionCallback, ASWebAuthenticationSessionErrorCode,
-};
-use objc2_foundation::{NSError, NSString, NSURL};
-use tokio::sync::oneshot;
 use url::Url;
 
 use crate::identity::BUNDLE_ID;
@@ -33,14 +15,21 @@ const SCHEME: &str = BUNDLE_ID;
 /// Signs in through the system's web authentication sheet.
 pub struct WebAuthSheet;
 
-/// What the sheet's completion handler reports, as the port's result.
-pub fn callback_result(url: Option<Url>, error_code: Option<isize>) -> Result<Url, AuthBrowserError> {
-    match (url, error_code) {
-        (Some(url), None) => Ok(url),
-        (None, Some(code)) if code == ASWebAuthenticationSessionErrorCode::CanceledLogin.0 => {
-            Err(AuthBrowserError::Cancelled)
+/// What the sheet reports, as the port's result. A callback that isn't a
+/// URL, and every failure to present the sheet, is `CouldntOpen`.
+pub fn browser_result(outcome: Result<AuthSessionOutcome, AuthSessionError>) -> Result<Url, AuthBrowserError> {
+    match outcome {
+        Ok(AuthSessionOutcome::Callback(callback)) => Url::parse(&callback).map_err(|error| {
+            tracing::error!(%error, "the sheet's callback isn't a URL");
+            AuthBrowserError::CouldntOpen
+        }),
+        Ok(AuthSessionOutcome::Cancelled) => Err(AuthBrowserError::Cancelled),
+        // `AuthSessionOutcome` is non-exhaustive; a new outcome is no callback.
+        Ok(_) => Err(AuthBrowserError::CouldntOpen),
+        Err(error) => {
+            tracing::warn!(%error, "web authentication sheet failed");
+            Err(AuthBrowserError::CouldntOpen)
         }
-        (Some(_) | None, Some(_)) | (None, None) => Err(AuthBrowserError::CouldntOpen),
     }
 }
 
@@ -55,167 +44,30 @@ impl AuthBrowser for WebAuthSheet {
     }
 
     async fn authenticate(&self, url: Url) -> Result<Url, AuthBrowserError> {
-        let (sender, receiver) = oneshot::channel();
-        let sender = Arc::new(Mutex::new(Some(sender)));
-        let sheet = Arc::new(Mutex::new(Sheet::Waiting));
-        let _cancel = CancelOnDrop(Arc::clone(&sheet));
-        DispatchQueue::main().exec_async(move || {
-            let Some(mtm) = MainThreadMarker::new() else {
-                return;
-            };
-            let mut state = lock(&sheet);
-            if matches!(*state, Sheet::Waiting) {
-                match open(&url, &sender, mtm) {
-                    Some(open) => *state = Sheet::Open(MainThreadBound::new(open, mtm)),
-                    None => send(&sender, Err(AuthBrowserError::CouldntOpen)),
-                }
-            }
-        });
-        receiver.await.unwrap_or(Err(AuthBrowserError::CouldntOpen))
+        let request = AuthSessionRequest::custom_scheme(url.as_str(), SCHEME);
+        let (session, cancel) = AuthSession::start_with_cancel(request);
+        let _closing = CloseOnDrop(cancel);
+        browser_result(session.await)
     }
 }
 
-/// The result channel, shared by the completion handler and `open`.
-type Sender = Arc<Mutex<Option<oneshot::Sender<Result<Url, AuthBrowserError>>>>>;
+/// Closes the sheet when the `authenticate` future is dropped; closing a
+/// finished session does nothing.
+struct CloseOnDrop(AuthSessionCancel);
 
-/// Where one `authenticate` call's sheet is.
-enum Sheet {
-    /// Queued for the main thread, not opened yet.
-    Waiting,
-    /// On screen (or finished); kept so it can be cancelled.
-    Open(MainThreadBound<OpenSheet>),
-    /// The caller stopped waiting.
-    Dropped,
-}
-
-/// A started session and the anchor it presents over, kept alive together:
-/// the session holds its context provider weakly.
-struct OpenSheet {
-    /// The running session.
-    session: Retained<ASWebAuthenticationSession>,
-    /// Its presentation context provider.
-    _anchor: Retained<Anchor>,
-}
-
-/// Cancels the sheet when the `authenticate` future is dropped.
-struct CancelOnDrop(Arc<Mutex<Sheet>>);
-
-impl Drop for CancelOnDrop {
+impl Drop for CloseOnDrop {
     fn drop(&mut self) {
-        let previous = mem::replace(&mut *lock(&self.0), Sheet::Dropped);
-        if let Sheet::Open(open) = previous {
-            DispatchQueue::main().exec_async(move || {
-                if let Some(mtm) = MainThreadMarker::new() {
-                    let open = open.into_inner(mtm);
-                    // SAFETY: `cancel` is called on the main thread on a session this
-                    // code started; cancelling a finished session does nothing.
-                    unsafe {
-                        open.session.cancel();
-                    }
-                }
-            });
-        }
-    }
-}
-
-/// Starts a session for `url`, or `None` if it couldn't be started.
-fn open(url: &Url, sender: &Sender, mtm: MainThreadMarker) -> Option<OpenSheet> {
-    let page = NSURL::URLWithString(&NSString::from_str(url.as_str()))?;
-    // SAFETY: a plain class constructor taking a valid NSString.
-    let callback = unsafe { ASWebAuthenticationSessionCallback::callbackWithCustomScheme(&NSString::from_str(SCHEME)) };
-    let handler_sender = Arc::clone(sender);
-    let handler = RcBlock::new(move |callback_url: *mut NSURL, error: *mut NSError| {
-        // SAFETY: the session passes null or a valid object for each argument,
-        // alive for the duration of this call.
-        let callback_url = unsafe { callback_url.as_ref() }
-            .and_then(NSURL::absoluteString)
-            .and_then(|text| Url::parse(&text.to_string()).ok());
-        // SAFETY: as above.
-        let code = unsafe { error.as_ref() }.map(NSError::code);
-        send(&handler_sender, callback_result(callback_url, code));
-    });
-    // SAFETY: `page` and `callback` are valid; the session copies the block.
-    let session = unsafe {
-        ASWebAuthenticationSession::initWithURL_callback_completionHandler(
-            ASWebAuthenticationSession::alloc(),
-            &page,
-            &callback,
-            RcBlock::as_ptr(&handler),
-        )
-    };
-    let anchor = Anchor::new(mtm);
-    // SAFETY: called on the main thread before `start`, with a provider kept
-    // alive in `OpenSheet` for as long as the session.
-    unsafe {
-        session.setPresentationContextProvider(Some(ProtocolObject::from_ref(&*anchor)));
-    }
-    // SAFETY: a plain property setter, before `start`.
-    unsafe {
-        session.setPrefersEphemeralWebBrowserSession(false);
-    }
-    // SAFETY: on the main thread, with the provider set.
-    let started = unsafe { session.start() };
-    if started {
-        tracing::info!("web authentication sheet opened");
-    } else {
-        tracing::warn!("web authentication sheet refused to start");
-    }
-    started.then_some(OpenSheet {
-        session,
-        _anchor: anchor,
-    })
-}
-
-/// Sends the result once; later calls do nothing.
-fn send(sender: &Sender, result: Result<Url, AuthBrowserError>) {
-    if let Some(sender) = lock(sender).take() {
-        // The receiver is gone when the caller stopped waiting; nothing to do then.
-        drop(sender.send(result));
-    }
-}
-
-/// Locks `mutex`, carrying on past a panic in another holder.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-define_class!(
-    /// Tells the sheet which window to present over: the key window, else the
-    /// app's first window.
-    #[unsafe(super(NSObject))]
-    #[thread_kind = MainThreadOnly]
-    #[name = "LoafWebAuthAnchor"]
-    struct Anchor;
-
-    unsafe impl NSObjectProtocol for Anchor {}
-
-    unsafe impl ASWebAuthenticationPresentationContextProviding for Anchor {
-        #[unsafe(method_id(presentationAnchorForWebAuthenticationSession:))]
-        fn presentation_anchor(&self, _session: &ASWebAuthenticationSession) -> Retained<ASPresentationAnchor> {
-            let app = NSApplication::sharedApplication(self.mtm());
-            let window = app.keyWindow().or_else(|| app.windows().firstObject());
-            window.map_or_else(NSObject::new, |window| {
-                Retained::into_super(Retained::into_super(window))
-            })
-        }
-    }
-);
-
-impl Anchor {
-    /// A new anchor, made on the main thread.
-    fn new(mtm: MainThreadMarker) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(());
-        // SAFETY: NSObject's `init` on a freshly allocated object.
-        unsafe { msg_send![super(this), init] }
+        self.0.cancel();
     }
 }
 
 #[cfg(test)]
 mod unit_tests {
+    use frust_auth_session::{AuthSessionError, AuthSessionOutcome};
     use loaf_core::ports::auth_browser::{AuthBrowser as _, AuthBrowserError};
     use url::Url;
 
-    use super::{WebAuthSheet, callback_result};
+    use super::{WebAuthSheet, browser_result};
 
     #[tokio::test]
     async fn redirect_is_apple_callback() {
@@ -225,18 +77,28 @@ mod unit_tests {
 
     #[test]
     fn callback_url_is_the_result() {
-        let url = Url::parse("moe.loaf.chat:/callback?loginToken=x").unwrap();
-        assert_eq!(callback_result(Some(url.clone()), None), Ok(url));
+        let url = "moe.loaf.chat:/callback?loginToken=x";
+        let outcome = Ok(AuthSessionOutcome::Callback(url.to_owned()));
+        assert_eq!(browser_result(outcome), Ok(Url::parse(url).unwrap()));
     }
 
     #[test]
-    fn cancelled_login_is_cancelled() {
-        assert_eq!(callback_result(None, Some(1)), Err(AuthBrowserError::Cancelled));
+    fn a_closed_sheet_is_cancelled() {
+        assert_eq!(
+            browser_result(Ok(AuthSessionOutcome::Cancelled)),
+            Err(AuthBrowserError::Cancelled)
+        );
     }
 
     #[test]
     fn anything_else_couldnt_open() {
-        assert_eq!(callback_result(None, Some(2)), Err(AuthBrowserError::CouldntOpen));
-        assert_eq!(callback_result(None, None), Err(AuthBrowserError::CouldntOpen));
+        assert_eq!(
+            browser_result(Err(AuthSessionError::Busy)),
+            Err(AuthBrowserError::CouldntOpen)
+        );
+        assert_eq!(
+            browser_result(Ok(AuthSessionOutcome::Callback("not a url".to_owned()))),
+            Err(AuthBrowserError::CouldntOpen)
+        );
     }
 }
