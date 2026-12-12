@@ -26,6 +26,7 @@ use crate::features::sign_in::LOAF_MOE;
 use crate::identity::{APP_NAME, BUNDLE_ID};
 #[cfg(target_os = "linux")]
 use crate::single_instance::{self, Claim};
+use crate::ui::assets::Assets;
 use crate::ui::theme::Theme;
 use crate::ui::{fonts, motion};
 use crate::{platform, quit};
@@ -160,7 +161,7 @@ pub fn run() {
     #[cfg(target_os = "macos")]
     application.on_reopen(refocus);
     // gpui-component's icons: the spinner's, and the window controls' on Linux.
-    let application = application.with_assets(gpui_kit_assets::Assets);
+    let application = application.with_assets(Assets);
     application.run(move |cx: &mut App| {
         init(cx);
         #[cfg(target_os = "linux")]

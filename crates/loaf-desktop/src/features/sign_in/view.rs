@@ -16,6 +16,7 @@ use crate::ui::input::Input;
 use crate::ui::spinner::Spinner;
 use crate::ui::subtitle::Subtitle;
 use crate::ui::surface::Surface;
+use crate::ui::text::TextStyle;
 
 impl Render for SignInScreen {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -42,7 +43,9 @@ impl Render for SignInScreen {
                     .justify_center()
                     .child(Spinner)
                     .into_any_element(),
-                Heading::new("Finish in your", "browser").into_any_element(),
+                Heading::new(TextStyle::DisplayMd, "Finish in your")
+                    .emphasis("browser")
+                    .into_any_element(),
                 Subtitle::new(format!("sign in on {name}, then come back here")).into_any_element(),
                 Button::new("cancel", "cancel")
                     .variant(Variant::Outline)
@@ -53,7 +56,9 @@ impl Render for SignInScreen {
             Screen::Password(form) => password(form, cx),
             Screen::ServerEntry(entry) => server_entry(entry, &self.home, cx),
             Screen::Unreachable { name: _, detail } => vec![
-                Heading::new("Hmm,", "no answer").into_any_element(),
+                Heading::new(TextStyle::DisplayMd, "Hmm,")
+                    .emphasis("no answer")
+                    .into_any_element(),
                 Subtitle::new(detail.clone()).into_any_element(),
                 Button::new("retry", TRY_AGAIN)
                     .full_width()
@@ -183,7 +188,9 @@ fn server_entry(entry: &ServerEntry, home: &str, cx: &Context<SignInScreen>) -> 
     };
     let found = matches!(entry.lookup, Lookup::Found { server: _, prefill: _ });
     vec![
-        Heading::new("Which", "server?").into_any_element(),
+        Heading::new(TextStyle::DisplayMd, "Which")
+            .emphasis("server?")
+            .into_any_element(),
         Subtitle::new("a name, a link, or your full @id").into_any_element(),
         Input::new("server", &entry.field).into_any_element(),
         FieldNote::new("lookup", line).into_any_element(),
@@ -201,7 +208,9 @@ fn server_entry(entry: &ServerEntry, home: &str, cx: &Context<SignInScreen>) -> 
 
 /// "Sign *in*".
 fn sign_in_heading() -> AnyElement {
-    Heading::new("Sign", "in").into_any_element()
+    Heading::new(TextStyle::DisplayMd, "Sign")
+        .emphasis("in")
+        .into_any_element()
 }
 
 /// The link to the server field.

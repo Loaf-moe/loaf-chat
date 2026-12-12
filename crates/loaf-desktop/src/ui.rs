@@ -2,6 +2,7 @@
 //! Feature code lays these out and never reads a token, sets a font, colour
 //! or text size, or uses gpui-component directly.
 
+pub mod assets;
 pub mod avatar;
 pub mod badge;
 pub mod banner;
@@ -17,6 +18,7 @@ pub mod fonts;
 pub mod heading;
 pub mod icon_button;
 pub mod input;
+pub mod logo;
 pub mod motion;
 pub mod spinner;
 pub mod subtitle;
@@ -52,6 +54,7 @@ mod unit_tests {
     use super::spinner::Spinner;
     use super::subtitle::Subtitle;
     use super::surface::Surface;
+    use super::text::TextStyle;
     use super::user_id_title::UserIdTitle;
     use crate::test_support::themed_window;
 
@@ -80,7 +83,7 @@ mod unit_tests {
                         .w_64()
                         .child(Eyebrow::new("SIGNED IN"))
                         .child(UserIdTitle::new("@alice", ":loaf.moe"))
-                        .child(Heading::new("Sign", "in"))
+                        .child(Heading::new(TextStyle::DisplayMd, "Sign").emphasis("in"))
                         .child(Subtitle::new("to loaf.moe"))
                         .child(FieldNote::new("lookup", "found loaf.moe"))
                         .child(ErrorNote::new("that username and password don't match"))

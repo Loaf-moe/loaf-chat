@@ -17,6 +17,7 @@ use crate::ui::button::{Button, TRY_AGAIN};
 use crate::ui::heading::Heading;
 use crate::ui::subtitle::Subtitle;
 use crate::ui::surface::Surface;
+use crate::ui::text::TextStyle;
 use crate::ui::window_chrome::WindowChrome;
 
 /// The server the sign-in screen discovers on open and goes back to.
@@ -74,7 +75,7 @@ impl Render for Root {
                     .gap_4()
                     .items_center()
                     .justify_center()
-                    .child(Heading::new(failure.heading.clone(), ""))
+                    .child(Heading::new(TextStyle::TitleLg, failure.heading.clone()))
                     .child(Subtitle::new(failure.detail.clone()))
                     .child(
                         div().w_48().child(
