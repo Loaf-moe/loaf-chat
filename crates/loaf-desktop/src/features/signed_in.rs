@@ -5,8 +5,10 @@ use gpui::{Context, IntoElement, ParentElement as _, Render, Styled as _, Task, 
 use loaf_core::session::Account;
 
 use crate::ui::button::Button;
-use crate::ui::fonts;
-use crate::ui::theme::Theme;
+use crate::ui::eyebrow::Eyebrow;
+use crate::ui::subtitle::Subtitle;
+use crate::ui::surface::Surface;
+use crate::ui::user_id_title::UserIdTitle;
 
 /// Shows the signed-in account.
 pub struct SignedIn {
@@ -40,7 +42,6 @@ impl SignedIn {
 
 impl Render for SignedIn {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = *cx.global::<Theme>();
         let user = self.account.user();
         let server = user.server_name();
         let local = user.as_str().strip_suffix(server).unwrap_or(user.as_str());
@@ -49,43 +50,24 @@ impl Render for SignedIn {
         } else {
             "sign out"
         };
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(8.0))
-            .bg(theme.surface)
-            .text_color(theme.text)
-            .font_family(fonts::BODY)
-            .child(
-                div()
-                    .font_family(fonts::MONO)
-                    .text_xs()
-                    .text_color(theme.text_muted)
-                    .child("SIGNED IN"),
-            )
-            .child(
-                div()
-                    .flex()
-                    .font_family(fonts::DISPLAY)
-                    .text_size(px(30.0))
-                    .child(local.to_owned())
-                    .child(div().text_color(theme.accent).child(server.to_owned())),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(theme.text_muted)
-                    .child("the rest of your loaf is still rising 🍞"),
-            )
-            .child(
-                div().pt(px(8.0)).w(px(160.0)).child(
-                    Button::secondary("sign-out", label)
-                        .disabled(self.signing_out.is_some())
-                        .on_click(cx.listener(|this, _, _, cx| this.sign_out(cx))),
+        Surface::new(
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(8.0))
+                .child(Eyebrow::new("SIGNED IN"))
+                .child(UserIdTitle::new(local.to_owned(), server.to_owned()))
+                .child(Subtitle::new("the rest of your loaf is still rising 🍞"))
+                .child(
+                    div().pt(px(8.0)).w(px(160.0)).child(
+                        Button::secondary("sign-out", label)
+                            .disabled(self.signing_out.is_some())
+                            .on_click(cx.listener(|this, _, _, cx| this.sign_out(cx))),
+                    ),
                 ),
-            )
+        )
     }
 }

@@ -1,14 +1,20 @@
 //! Loaf's design system for the desktop: tokens, fonts and components.
-//! Feature code uses these, never gpui-component directly.
+//! Feature code lays these out and never reads a token, sets a font, colour
+//! or text size, or uses gpui-component directly.
 
 pub mod brand_panel;
 pub mod button;
 pub mod error_note;
+pub mod eyebrow;
+pub mod field_note;
 pub mod fonts;
 pub mod heading;
 pub mod spinner;
+pub mod subtitle;
+pub mod surface;
 pub mod text_field;
 pub mod theme;
+pub mod user_id_title;
 
 /// The UI kit renders in both appearances, and buttons honour `disabled`.
 #[cfg(test)]
@@ -27,9 +33,14 @@ mod unit_tests {
     use super::brand_panel::BrandPanel;
     use super::button::Button;
     use super::error_note::ErrorNote;
+    use super::eyebrow::Eyebrow;
+    use super::field_note::FieldNote;
     use super::heading::Heading;
     use super::spinner::Spinner;
+    use super::subtitle::Subtitle;
+    use super::surface::Surface;
     use super::text_field::TextField;
+    use super::user_id_title::UserIdTitle;
     use crate::test_support::themed_window;
 
     /// Every component, with a counter behind two buttons.
@@ -49,22 +60,30 @@ mod unit_tests {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             let live = Rc::clone(&self.clicks);
             let dead = Rc::clone(&self.clicks);
-            div().size_full().flex().child(BrandPanel).child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .w_64()
-                    .child(Heading::new("Sign", "in"))
-                    .child(ErrorNote::new("that username and password don't match"))
-                    .child(Spinner)
-                    .child(TextField::new("note", &self.field).disabled(false))
-                    .child(Button::primary("go", "go").on_click(move |_, _, _| live.set(live.get().saturating_add(1))))
-                    .child(
-                        Button::secondary("stop", "stop")
-                            .disabled(true)
-                            .on_click(move |_, _, _| dead.set(dead.get().saturating_add(1))),
-                    )
-                    .child(Button::link("back", "back")),
+            Surface::new(
+                div().size_full().flex().child(BrandPanel).child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .w_64()
+                        .child(Eyebrow::new("SIGNED IN"))
+                        .child(UserIdTitle::new("@alice", ":loaf.moe"))
+                        .child(Heading::new("Sign", "in"))
+                        .child(Subtitle::new("to loaf.moe"))
+                        .child(FieldNote::new("lookup", "found loaf.moe"))
+                        .child(ErrorNote::new("that username and password don't match"))
+                        .child(Spinner)
+                        .child(TextField::new("note", &self.field).disabled(false))
+                        .child(
+                            Button::primary("go", "go").on_click(move |_, _, _| live.set(live.get().saturating_add(1))),
+                        )
+                        .child(
+                            Button::secondary("stop", "stop")
+                                .disabled(true)
+                                .on_click(move |_, _, _| dead.set(dead.get().saturating_add(1))),
+                        )
+                        .child(Button::link("back", "back")),
+                ),
             )
         }
     }

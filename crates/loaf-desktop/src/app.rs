@@ -14,9 +14,9 @@ use crate::features::sign_in::SignInScreen;
 use crate::features::signed_in::SignedIn;
 use crate::startup::{self, Failure};
 use crate::ui::button::{Button, TRY_AGAIN};
-use crate::ui::fonts;
 use crate::ui::heading::Heading;
-use crate::ui::theme::Theme;
+use crate::ui::subtitle::Subtitle;
+use crate::ui::surface::Surface;
 
 /// The server the sign-in screen discovers on open and goes back to.
 pub struct Home(pub String);
@@ -53,7 +53,6 @@ pub enum Page {
 
 impl Render for Root {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = *cx.global::<Theme>();
         let content: AnyElement = match self {
             Self::Started {
                 page: Page::SignIn(screen),
@@ -65,26 +64,25 @@ impl Render for Root {
                 session: _,
                 _observing: _,
             } => screen.clone().into_any_element(),
-            Self::Starting { _task: _ } => div().size_full().bg(theme.surface).into_any_element(),
-            Self::Failed(failure) => div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .gap_4()
-                .items_center()
-                .justify_center()
-                .bg(theme.surface)
-                .text_color(theme.text)
-                .font_family(fonts::BODY)
-                .child(Heading::new(failure.heading.clone(), ""))
-                .child(div().text_color(theme.text_muted).child(failure.detail.clone()))
-                .child(
-                    div().w_48().child(
-                        Button::primary("try-again", TRY_AGAIN)
-                            .on_click(cx.listener(|this, _, window, cx| this.retry(window, cx))),
+            Self::Starting { _task: _ } => Surface::new(div()).into_any_element(),
+            Self::Failed(failure) => Surface::new(
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .items_center()
+                    .justify_center()
+                    .child(Heading::new(failure.heading.clone(), ""))
+                    .child(Subtitle::new(failure.detail.clone()))
+                    .child(
+                        div().w_48().child(
+                            Button::primary("try-again", TRY_AGAIN)
+                                .on_click(cx.listener(|this, _, window, cx| this.retry(window, cx))),
+                        ),
                     ),
-                )
-                .into_any_element(),
+            )
+            .into_any_element(),
         };
         div().size_full().child(content)
     }

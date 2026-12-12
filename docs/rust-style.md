@@ -54,6 +54,16 @@ Text shown in one place stays inline, beside the view that shows it.
 Constants sit at the top of their file or module, after the `use` lines and
 before any other item.
 
+## Screens are built from components
+
+Everything a screen shows is a component in `ui/`: `Surface`, `Heading`,
+`Subtitle`, `Button`, `TextField`. A component owns its colours, fonts, text
+sizes and debug label, and reads them from the theme.
+
+Feature code and `app.rs` lay components out (flex, gaps, padding, widths)
+and wire their events. They never read a theme token or set a colour, font
+or text size. A look with no component yet gets one, even with a single use.
+
 ## A function's name says what it does
 
 A function is named for its effect, starting with the verb:
