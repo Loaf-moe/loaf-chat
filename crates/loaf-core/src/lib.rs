@@ -6,5 +6,5 @@ pub mod core;
 pub mod ports;
 pub mod session;
 
-#[cfg(test)]
-mod fakes;
+#[cfg(any(test, feature = "test-support"))]
+pub mod fakes;

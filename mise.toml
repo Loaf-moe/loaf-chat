@@ -25,6 +25,14 @@ run = "cargo build --workspace --all-targets --locked"
 description = "Run every test"
 run = "cargo nextest run --workspace --locked"
 
+[tasks."test:unit"]
+description = "Run the unit tests: each module's own, inside the crate"
+run = "cargo nextest run --workspace --locked --lib --bins"
+
+[tasks."test:integration"]
+description = "Run the integration tests: each crate's tests/integration, through its public API"
+run = "cargo nextest run --workspace --locked --test integration"
+
 [tasks.fmt]
 description = "Format the workspace and the hooks"
 run = ["cargo fmt --all", "shfmt -w .hooks"]

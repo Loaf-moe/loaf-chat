@@ -454,12 +454,14 @@ dev: `matrix-sdk`'s `testing` feature, `wiremock`, `tempfile`,
 
 ## Tests
 
-Against `MatrixMockServer` with real clients on temp dirs, plus in-memory
-doubles for `SecretStore` and `AuthBrowser` (`#[cfg(test)]`). Tests drive
-the core through its public surface. Two things are read from inside the
-crate: the `session` secret, parsed as `StoredSession` to check what was
-stored, and the pure helpers `retry_after` and `registered_redirect`, which
-are tested directly. The doubles expose only their port: what a test
+Integration tests in `crates/loaf-core/tests/integration/`, one file per
+flow, run against `MatrixMockServer` with real clients on temp dirs, plus
+in-memory doubles for `SecretStore` and `AuthBrowser` (`loaf_core::fakes`,
+behind the `test-support` feature). They drive the core through its public
+surface only. The `session` secret is read as the JSON it is saved as, so the
+tests pin the saved format that later versions must still read. The pure
+helpers `retry_after` and `registered_redirect`, `UserId` and `EmptyFields`
+are unit tests in their own modules. The doubles expose only their port: what a test
 reads from the secret store it reads through `get`, and what it checks of
 a page the browser opens it checks in that page's scripted step. Each test
 checks one behaviour, and each rule gets at least one test.

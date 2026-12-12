@@ -1,0 +1,394 @@
+//! What every integration test starts from: a homeserver on a local port,
+//! a device with in-memory platform ports, and the waits and checks they share.
+
+use alloc::sync::Arc;
+use core::time::Duration;
+#[cfg(target_os = "linux")]
+use std::fs::{read_dir, read_link};
+use std::path::PathBuf;
+#[cfg(target_os = "macos")]
+use std::process::{self, Command};
+
+use loaf_core::core::{AppState, Core, CoreConfig, Platform};
+use loaf_core::fakes::{FakeSecretStore, ScriptedAuthBrowser};
+use loaf_core::ports::secret_store::SecretStore as _;
+use loaf_core::session::{Account, BrowserSignIn, PasswordSignIn, SessionState, SignedOut};
+use matrix_sdk::test_utils::mocks::MatrixMockServer;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::time::{sleep, timeout};
+use url::Url;
+use wiremock::matchers::{body_partial_json, header, method, path, path_regex};
+use wiremock::{Mock, ResponseTemplate};
+
+pub const ACCESS: &str = "syt_access_secret";
+pub const REFRESH: &str = "syr_refresh_secret";
+pub const PASSWORD: &str = "hunter2-password-secret";
+pub const REDIRECT: &str = "http://127.0.0.1:4567/callback";
+/// The secret-store entry a session is saved under. Saved sessions must stay
+/// readable across versions, so tests read the entry by its literal name.
+pub const SESSION_KEY: &str = "session";
+/// The secret-store entry holding the passphrase that encrypts the Matrix store.
+pub const PASSPHRASE_KEY: &str = "store-passphrase";
+/// A rate limit that doesn't fall on a whole second.
+pub const RETRY_AFTER_MS: u32 = 1500;
+/// Where a client reads its account's display name.
+pub const DISPLAY_NAME_PATH: &str = "^/_matrix/client/v3/profile/[^/]+/displayname$";
+
+/// A homeserver on a local port that answers only what a test mounts on it.
+/// Discovery needs `/versions`, so that is always mounted.
+pub struct MockHomeserver {
+    /// The wiremock server, for mounting answers a test writes itself.
+    pub mock: MatrixMockServer,
+}
+
+impl MockHomeserver {
+    pub async fn new() -> Self {
+        let mock = MatrixMockServer::new().await;
+        mock.mock_versions().ok().mount().await;
+        Self { mock }
+    }
+
+    /// What the person types to reach this server.
+    pub fn address(&self) -> String {
+        self.mock.uri()
+    }
+
+    /// The host `discover` keeps from [`Self::address`].
+    pub fn host(&self) -> String {
+        self.mock.uri().trim_start_matches("http://").to_owned()
+    }
+
+    /// Answers `GET /login` with these `flows`.
+    pub async fn offers_logins(&self, flows: Value) {
+        Mock::given(method("GET"))
+            .and(path("/_matrix/client/v3/login"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "flows": flows })))
+            .mount(&self.mock)
+            .await;
+    }
+
+    /// Answers the OAuth metadata with `M_UNRECOGNIZED`.
+    pub async fn offers_no_oauth(&self) {
+        self.mock
+            .oauth()
+            .mock_server_metadata()
+            .error_unrecognized()
+            .mount()
+            .await;
+    }
+
+    /// Publishes OAuth metadata with dynamic registration.
+    pub async fn offers_oauth(&self) {
+        self.mock.oauth().mock_server_metadata().ok().mount().await;
+    }
+
+    /// Accepts `alice` with [`PASSWORD`], handing out [`ACCESS`] and [`REFRESH`].
+    pub async fn accepts_password(&self) {
+        Mock::given(method("POST"))
+            .and(path("/_matrix/client/v3/login"))
+            .and(body_partial_json(json!({
+                "type": "m.login.password",
+                "identifier": { "type": "m.id.user", "user": "alice" },
+                "password": PASSWORD,
+                "refresh_token": true,
+                "initial_device_display_name": "Loaf test",
+            })))
+            .respond_with(login_ok())
+            .mount(&self.mock)
+            .await;
+    }
+
+    /// Answers the token exchange and whoami an OAuth sign-in makes after
+    /// the authorization page.
+    pub async fn accepts_oauth_code(&self) {
+        self.mock.oauth().mock_token().ok().mount().await;
+        self.mock.mock_who_am_i().ok().mount().await;
+    }
+
+    /// Answers `/logout` with `response`, expecting it `times` times.
+    pub async fn answers_logout(&self, response: ResponseTemplate, times: u64) {
+        Mock::given(method("POST"))
+            .and(path("/_matrix/client/v3/logout"))
+            .respond_with(response)
+            .expect(times)
+            .mount(&self.mock)
+            .await;
+    }
+
+    /// Answers alice's display name with "Alice".
+    pub async fn answers_display_name(&self) {
+        Mock::given(method("GET"))
+            .and(path_regex(DISPLAY_NAME_PATH))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "displayname": "Alice" })))
+            .mount(&self.mock)
+            .await;
+    }
+
+    /// Answers alice's display name with an unknown token for [`ACCESS`],
+    /// so the client refreshes with `refresh`, and with "Alice" for any
+    /// other token.
+    pub async fn expires_first_token(&self, refresh: ResponseTemplate) {
+        Mock::given(method("GET"))
+            .and(path_regex(DISPLAY_NAME_PATH))
+            .and(header("authorization", format!("Bearer {ACCESS}").as_str()))
+            .respond_with(matrix_error(401, "M_UNKNOWN_TOKEN", "Token expired"))
+            .mount(&self.mock)
+            .await;
+        Mock::given(method("GET"))
+            .and(path_regex(DISPLAY_NAME_PATH))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "displayname": "Alice" })))
+            .mount(&self.mock)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/_matrix/client/v3/refresh"))
+            .respond_with(refresh)
+            .mount(&self.mock)
+            .await;
+    }
+
+    /// How many times the server was asked to refresh a token.
+    pub async fn refreshes_asked(&self) -> usize {
+        let requests = self.mock.server().received_requests().await.unwrap();
+        requests
+            .iter()
+            .filter(|request| request.url.path() == "/_matrix/client/v3/refresh")
+            .count()
+    }
+}
+
+/// The device the app runs on: its data dir, keychain and system browser.
+/// Launching it twice is quitting the app and opening it again.
+pub struct TestDevice {
+    pub data_dir: TempDir,
+    pub secrets: Arc<FakeSecretStore>,
+    pub browser: Arc<ScriptedAuthBrowser>,
+}
+
+impl TestDevice {
+    pub fn new() -> Self {
+        Self {
+            data_dir: TempDir::new().unwrap(),
+            secrets: Arc::new(FakeSecretStore::new()),
+            browser: ScriptedAuthBrowser::new(Url::parse(REDIRECT).unwrap()),
+        }
+    }
+
+    /// Starts Core on this device; any stored session is restored.
+    pub async fn launch(&self) -> Arc<Core> {
+        Core::start(CoreConfig {
+            data_dir: self.data_dir.path().to_owned(),
+            device_name: "Loaf test".into(),
+            platform: Platform {
+                secrets: Arc::<FakeSecretStore>::clone(&self.secrets),
+                auth_browser: Arc::<ScriptedAuthBrowser>::clone(&self.browser),
+            },
+        })
+        .await
+        .unwrap()
+    }
+
+    pub fn store_dir(&self) -> PathBuf {
+        self.data_dir.path().join("matrix")
+    }
+
+    /// What the keychain holds under `key`.
+    pub async fn secret(&self, key: &str) -> Option<String> {
+        self.secrets.get(key).await.unwrap()
+    }
+
+    /// The saved session in the keychain, as the JSON it is saved as.
+    pub async fn stored_session(&self) -> Option<Value> {
+        self.secret(SESSION_KEY)
+            .await
+            .map(|secret| serde_json::from_str(&secret).unwrap())
+    }
+
+    /// Some connection to the Matrix store is open: this process holds a
+    /// file in the store's directory open. The files alone don't tell: SQLite
+    /// can leave a `-shm` file behind after its last connection has closed.
+    /// A store that was just closed can still be open for a moment:
+    /// matrix-sdk hands each connection to another thread to close.
+    /// Open files are named by their real path, so the store's directory
+    /// is compared through the temp folder's real path (on macOS `/var` is a
+    /// link to `/private/var`).
+    pub fn has_open_store(&self) -> bool {
+        let store_dir = self.data_dir.path().canonicalize().unwrap().join("matrix");
+        open_files().iter().any(|open_file| open_file.starts_with(&store_dir))
+    }
+
+    /// Nothing of a session is left on this device.
+    pub async fn is_wiped(&self) -> bool {
+        !self.store_dir().exists()
+            && self.secret(SESSION_KEY).await.is_none()
+            && self.secret(PASSPHRASE_KEY).await.is_none()
+    }
+}
+
+/// `homeserver` offers only a password; `device` launches and discovers it.
+pub async fn launch_and_discover_password(
+    homeserver: &MockHomeserver,
+    device: &TestDevice,
+) -> (Arc<Core>, PasswordSignIn) {
+    homeserver.offers_logins(json!([{ "type": "m.login.password" }])).await;
+    homeserver.offers_no_oauth().await;
+    let core = device.launch().await;
+    let server = signed_out(&core)
+        .unwrap()
+        .discover(&homeserver.address())
+        .await
+        .unwrap();
+    (core, server.password_sign_in().unwrap())
+}
+
+/// `homeserver` offers SSO through GitHub; `device` launches and discovers it.
+pub async fn launch_and_discover_sso(homeserver: &MockHomeserver, device: &TestDevice) -> (Arc<Core>, BrowserSignIn) {
+    homeserver
+        .offers_logins(json!([{ "type": "m.login.sso", "identity_providers": [{ "id": "gh", "name": "GitHub" }] }]))
+        .await;
+    homeserver.offers_no_oauth().await;
+    let core = device.launch().await;
+    let server = signed_out(&core)
+        .unwrap()
+        .discover(&homeserver.address())
+        .await
+        .unwrap();
+    (core, server.browser_sign_ins().remove(0))
+}
+
+/// `homeserver` offers OAuth; `device` launches and discovers it.
+pub async fn launch_and_discover_oauth(homeserver: &MockHomeserver, device: &TestDevice) -> (Arc<Core>, BrowserSignIn) {
+    homeserver.offers_logins(json!([{ "type": "m.login.sso" }])).await;
+    homeserver.offers_oauth().await;
+    let core = device.launch().await;
+    let server = signed_out(&core)
+        .unwrap()
+        .discover(&homeserver.address())
+        .await
+        .unwrap();
+    (core, server.browser_sign_ins().remove(0))
+}
+
+/// `device` launched and signed in as alice by password on `homeserver`.
+pub async fn launch_signed_in(homeserver: &MockHomeserver, device: &TestDevice) -> Arc<Core> {
+    homeserver.accepts_password().await;
+    let (core, password) = launch_and_discover_password(homeserver, device).await;
+    password.sign_in("alice", PASSWORD).await.unwrap();
+    core
+}
+
+/// Ends `core` as quitting the app does: in the background, then dropped.
+pub async fn quit(core: Arc<Core>) {
+    core.session().set_app_state(AppState::Background).await;
+    drop(core);
+}
+
+pub fn login_ok() -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({
+        "access_token": ACCESS,
+        "refresh_token": REFRESH,
+        "device_id": "DEVICE1",
+        "user_id": "@alice:example.org",
+    }))
+}
+
+pub fn matrix_error(status: u16, errcode: &str, message: &str) -> ResponseTemplate {
+    ResponseTemplate::new(status).set_body_json(json!({ "errcode": errcode, "error": message }))
+}
+
+/// The current state of `core`'s session.
+pub fn state(core: &Core) -> SessionState {
+    core.session().state().get()
+}
+
+/// Where signing in starts; `None` when `core` is signed in.
+pub fn signed_out(core: &Core) -> Option<SignedOut> {
+    match state(core) {
+        SessionState::SignedOut(handle) => Some(handle),
+        SessionState::SignedIn(_) => None,
+    }
+}
+
+/// The signed-in account; `None` when `core` is signed out.
+pub fn account(core: &Core) -> Option<Account> {
+    match state(core) {
+        SessionState::SignedOut(_) => None,
+        SessionState::SignedIn(signed_in) => Some(signed_in),
+    }
+}
+
+/// `core` is signed in as alice on the device [`login_ok`] names.
+pub fn is_alice(core: &Core) -> bool {
+    account(core)
+        .is_some_and(|alice| alice.user().as_str() == "@alice:example.org" && alice.device().as_str() == "DEVICE1")
+}
+
+pub fn is_signed_in(core: &Core) -> bool {
+    account(core).is_some()
+}
+
+pub fn is_signed_out(core: &Core) -> bool {
+    signed_out(core).is_some()
+}
+
+/// The real paths of the files this process holds open, from `/proc`.
+#[cfg(target_os = "linux")]
+fn open_files() -> Vec<PathBuf> {
+    read_dir("/proc/self/fd")
+        .unwrap()
+        .filter_map(|descriptor| read_link(descriptor.unwrap().path()).ok())
+        .collect()
+}
+
+/// The real paths of the files this process holds open. macOS has no
+/// `/proc`, and its `/dev/fd` entries don't link to their files; `lsof`
+/// ships with the system and names them.
+#[cfg(target_os = "macos")]
+fn open_files() -> Vec<PathBuf> {
+    let listing = Command::new("lsof")
+        .args(["-a", "-n", "-p", &process::id().to_string(), "-F", "n"])
+        .output()
+        .unwrap();
+    String::from_utf8(listing.stdout)
+        .unwrap()
+        .lines()
+        .filter_map(|line| line.strip_prefix('n'))
+        .map(PathBuf::from)
+        .collect()
+}
+
+/// Waits until `condition` holds, failing the test after five seconds.
+pub async fn eventually(mut condition: impl AsyncFnMut() -> bool) {
+    timeout(Duration::from_secs(5), async {
+        while !condition().await {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+/// The callback a provider sends back to `page`'s redirect with `query` and its `state`.
+pub fn callback_from(page: &Url, query: &[(&str, &str)]) -> Url {
+    let mut callback = Url::parse(REDIRECT).unwrap();
+    {
+        let mut pairs = callback.query_pairs_mut();
+        pairs.extend_pairs(query);
+        if let Some((_, state)) = page.query_pairs().find(|(key, _)| key == "state") {
+            pairs.append_pair("state", &state);
+        }
+    }
+    callback
+}
+
+/// The tokens a refresh hands out.
+pub fn refreshed_tokens() -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({
+        "access_token": "syt_refreshed_secret",
+        "refresh_token": "syr_refreshed_secret",
+    }))
+}
+
+pub fn empty_ok() -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({}))
+}

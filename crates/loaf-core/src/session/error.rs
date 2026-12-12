@@ -221,3 +221,16 @@ pub enum FinishError {
     #[error("couldn't store the session: {0}")]
     Secrets(#[from] SecretStoreError),
 }
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn empty_fields_name_what_was_empty() {
+        assert_eq!(EmptyFields::of(" ", "pw"), Some(EmptyFields::Username));
+        assert_eq!(EmptyFields::of("alice", ""), Some(EmptyFields::Password));
+        assert_eq!(EmptyFields::of("", ""), Some(EmptyFields::Both));
+        assert_eq!(EmptyFields::of("alice", "pw"), None);
+    }
+}
