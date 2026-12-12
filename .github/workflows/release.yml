@@ -113,7 +113,9 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - uses: jdx/mise-action@v2
+      # v5 unpacks mise with PowerShell; v2 needs unzip, which the Windows
+      # runner image no longer has.
+      - uses: jdx/mise-action@v5
         with:
           install_args: rust
       - id: flutter
