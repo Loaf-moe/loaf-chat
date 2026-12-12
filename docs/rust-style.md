@@ -49,6 +49,10 @@ code (a URL scheme, a Keychain service, a font family, the default server),
 or when it is written more than once. A repeated sentence with a blank in it
 is a function in the feature's `copy.rs`: `looking_for(name)`.
 
+A platform's codes (a Keychain `OSStatus`, an errno, an HTTP status) are
+written by the name the platform gives them, taken from the crate that
+binds it: `objc2_security::errSecAuthFailed`, never `-25293`.
+
 Text shown in one place stays inline, beside the view that shows it.
 
 Constants sit at the top of their file or module, after the `use` lines and

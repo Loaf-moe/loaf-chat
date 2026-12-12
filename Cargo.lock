@@ -4458,6 +4458,7 @@ dependencies = [
  "keyring-core",
  "loaf-core",
  "matrix-sdk",
+ "objc2-security",
  "security-framework",
  "serde_json",
  "tempfile",

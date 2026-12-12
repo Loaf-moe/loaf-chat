@@ -104,7 +104,7 @@ crates/loaf-desktop/
 
 **Dependencies:** `gpui-component` 0.11 and the `gpui-pre` 0.3.14 snapshot
 it pins (the fork, vendored later, is replayed onto this snapshot);
-`loaf-core`; `tokio`; `keyring-core` 1.1 and `apple-native-keyring-store` 1.0 (the crates `keyring` 4 is built from), and `security-framework` for the OSStatus;
+`loaf-core`; `tokio`; `keyring-core` 1.1 and `apple-native-keyring-store` 1.0 (the crates `keyring` 4 is built from), `security-framework` for the OSStatus and `objc2-security` for the names of its codes;
 `frust-auth-session`, pinned to an exact version;
 `tracing`, `tracing-subscriber`, `tracing-appender`; `url`.
 GPUI's platform crate is `gpui-pre-platform` with `runtime_shaders` (the

@@ -25,6 +25,7 @@ url = "2.5.8"
 apple-native-keyring-store = { version = "1.0.3", features = ["keychain"] }
 keyring-core = "1.1"
 security-framework = "3.7"
+objc2-security = { version = "0.3.2", default-features = false, features = ["SecBase"] }
 frust-auth-session = "=0.6.8"
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
