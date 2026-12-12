@@ -4,6 +4,8 @@
 
 pub mod brand_panel;
 pub mod button;
+#[cfg(target_os = "macos")]
+pub mod drag_band;
 pub mod error_note;
 pub mod eyebrow;
 pub mod field_note;

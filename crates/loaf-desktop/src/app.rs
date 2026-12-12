@@ -14,6 +14,8 @@ use crate::features::sign_in::SignInScreen;
 use crate::features::signed_in::SignedIn;
 use crate::startup::{self, Failure};
 use crate::ui::button::{Button, TRY_AGAIN};
+#[cfg(target_os = "macos")]
+use crate::ui::drag_band::DragBand;
 use crate::ui::heading::Heading;
 use crate::ui::subtitle::Subtitle;
 use crate::ui::surface::Surface;
@@ -84,7 +86,11 @@ impl Render for Root {
             )
             .into_any_element(),
         };
-        div().size_full().child(content)
+        let root = div().relative().size_full().child(content);
+        // macOS draws no title bar over the window; the band moves it.
+        #[cfg(target_os = "macos")]
+        let root = root.child(DragBand);
+        root
     }
 }
 

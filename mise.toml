@@ -54,6 +54,26 @@ run = [
 description = "The commit gate: formatting, lints, build and tests"
 depends = ["lint", "build", "test"]
 
+[tasks.bundle]
+description = "Build the desktop app as target/debug/Loaf Chat.app (macOS)"
+run = """
+set -eu
+cargo build -p loaf-desktop --locked
+app="target/debug/Loaf Chat.app/Contents"
+mkdir -p "$app/MacOS" "$app/Resources"
+cp crates/loaf-desktop/macos/Info.plist "$app/Info.plist"
+cp crates/loaf-desktop/macos/AppIcon.icns "$app/Resources/AppIcon.icns"
+cp target/debug/loaf-desktop "$app/MacOS/loaf-desktop"
+# An ad hoc signature seals the plist and icon to the binary.
+codesign --force --sign - "target/debug/Loaf Chat.app"
+"""
+
 [tasks.desktop]
-description = "Run the desktop app"
-run = "cargo run -p loaf-desktop"
+description = "Run the desktop app: the bundle on macOS, the binary on Linux"
+run = """
+if [ "$(uname)" = Darwin ]; then
+  mise run bundle && open "target/debug/Loaf Chat.app"
+else
+  cargo run -p loaf-desktop
+fi
+"""
