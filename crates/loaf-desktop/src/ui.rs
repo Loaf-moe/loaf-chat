@@ -2,6 +2,8 @@
 //! Feature code lays these out and never reads a token, sets a font, colour
 //! or text size, or uses gpui-component directly.
 
+pub mod avatar;
+pub mod badge;
 pub mod banner;
 pub mod brand_panel;
 pub mod button;
