@@ -10,8 +10,10 @@ use loaf_core::ports::secret_store::{SecretStore, SecretStoreError};
 use security_framework::base::Error as Status;
 use tokio::task::spawn_blocking;
 
+use crate::identity::BUNDLE_ID;
+
 /// The Keychain service every Loaf entry is filed under.
-const SERVICE: &str = "moe.loaf.chat";
+const SERVICE: &str = BUNDLE_ID;
 
 /// Generic passwords in the login keychain, one per key, under one service.
 pub struct Keychain {

@@ -12,6 +12,7 @@ use tracing_subscriber::EnvFilter;
 
 use crate::app::Root;
 use crate::bridge::{Bridge, BridgeError};
+use crate::identity::{APP_NAME, BUNDLE_ID};
 use crate::ui::fonts;
 use crate::ui::theme::Theme;
 use crate::{platform, quit};
@@ -20,7 +21,8 @@ use crate::{platform, quit};
 fn data_dir() -> PathBuf {
     home_dir()
         .unwrap_or_default()
-        .join("Library/Application Support/moe.loaf.chat")
+        .join("Library/Application Support")
+        .join(BUNDLE_ID)
 }
 
 /// Opens the platform ports and starts the core on them.
@@ -31,7 +33,7 @@ fn data_dir() -> PathBuf {
 pub async fn start() -> Result<Bridge, Failure> {
     let config = CoreConfig {
         data_dir: data_dir(),
-        device_name: "Loaf Chat on macOS".to_owned(),
+        device_name: format!("{APP_NAME} on macOS"),
         platform: platform::ports().map_err(BridgeError::from)?,
     };
     Ok(Bridge::start(config).await?)
@@ -113,7 +115,7 @@ fn open_window(started: Result<Bridge, Failure>, cx: &mut App) {
         ))),
         window_min_size: Some(size(px(760.0), px(520.0))),
         titlebar: Some(TitlebarOptions {
-            title: Some("Loaf Chat".into()),
+            title: Some(APP_NAME.into()),
             ..TitlebarOptions::default()
         }),
         ..WindowOptions::default()

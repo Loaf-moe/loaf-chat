@@ -11,6 +11,8 @@ mod bridge;
 #[cfg(target_os = "macos")]
 mod features;
 #[cfg(target_os = "macos")]
+mod identity;
+#[cfg(target_os = "macos")]
 mod platform;
 #[cfg(target_os = "macos")]
 mod quit;

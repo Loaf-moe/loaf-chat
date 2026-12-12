@@ -40,3 +40,16 @@ convert where that's useful: `From<AuthBrowserError> for BrowserError`,
 
 A move that does I/O or waits is a method, since conversion traits can't be
 async: `discover`, `sign_in`, `sign_out`.
+
+## Constants
+
+A value is a named constant when it is the app's identity (its name and
+reverse domain, in `identity.rs`), when it must match something outside the
+code (a URL scheme, a Keychain service, a font family, the default server),
+or when it is written more than once. A repeated sentence with a blank in it
+is a function in the feature's `copy.rs`: `looking_for(name)`.
+
+Text shown in one place stays inline, beside the view that shows it.
+
+Constants sit at the top of their file or module, after the `use` lines and
+before any other item.

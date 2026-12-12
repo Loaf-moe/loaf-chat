@@ -11,6 +11,27 @@ const BUSY: &str = "already signing in";
 /// Signed in already.
 const ALREADY_SIGNED_IN: &str = "you're already signed in";
 
+/// The link to the server field.
+pub const ANOTHER_SERVER: &str = "use another server";
+
+/// The line while `name` is being looked up.
+#[must_use]
+pub fn looking_for(name: &str) -> String {
+    format!("looking for {name}…")
+}
+
+/// The line naming the server being signed in to.
+#[must_use]
+pub fn to_server(name: &str) -> String {
+    format!("to {name}")
+}
+
+/// The button that signs in through `provider`'s browser sign-in.
+#[must_use]
+pub fn continue_with(provider: &str) -> String {
+    format!("continue with {provider}")
+}
+
 /// Why a server gave no answer, as the end of a sentence.
 #[must_use]
 pub fn unreachable_cause(cause: Unreachable) -> String {

@@ -5,6 +5,8 @@ use alloc::rc::Rc;
 
 use gpui::{App, KeyBinding, Menu, MenuItem, actions};
 
+use crate::identity::APP_NAME;
+
 actions!(loaf, [Quit]);
 
 /// Quits through `quit` when the last window closes or on ⌘Q, and gives the
@@ -20,7 +22,7 @@ pub fn install(cx: &mut App, quit: impl Fn(&mut App) + 'static) {
     .detach();
     cx.on_action(move |_: &Quit, cx| quit(cx));
     cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
-    cx.set_menus([Menu::new("Loaf Chat").items([MenuItem::action("Quit Loaf Chat", Quit)])]);
+    cx.set_menus([Menu::new(APP_NAME).items([MenuItem::action(format!("Quit {APP_NAME}"), Quit)])]);
 }
 
 #[cfg(test)]
