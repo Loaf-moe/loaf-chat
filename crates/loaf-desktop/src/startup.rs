@@ -22,30 +22,27 @@ use tracing_subscriber::EnvFilter;
 
 use crate::app::Root;
 use crate::bridge::{Bridge, BridgeError};
+use crate::identity::{APP_NAME, BUNDLE_ID};
 #[cfg(target_os = "linux")]
 use crate::single_instance::{self, Claim};
 use crate::ui::fonts;
 use crate::ui::theme::Theme;
 use crate::{platform, quit};
 
-/// The window's Wayland app id and X11 class, which the desktop entry
-/// `moe.loaf.chat.desktop` is named after.
-#[cfg(target_os = "linux")]
-const APP_ID: &str = "moe.loaf.chat";
-
-/// The name the session's device gets on the homeserver.
+/// The OS in the name the session's device gets on the homeserver.
 #[cfg(target_os = "macos")]
-const DEVICE_NAME: &str = "Loaf Chat on macOS";
-/// The name the session's device gets on the homeserver.
+const OS_NAME: &str = "macOS";
+/// The OS in the name the session's device gets on the homeserver.
 #[cfg(target_os = "linux")]
-const DEVICE_NAME: &str = "Loaf Chat on Linux";
+const OS_NAME: &str = "Linux";
 
 /// Where the app keeps the Matrix store and its logs.
 #[cfg(target_os = "macos")]
 fn data_dir() -> PathBuf {
     home_dir()
         .unwrap_or_default()
-        .join("Library/Application Support/moe.loaf.chat")
+        .join("Library/Application Support")
+        .join(BUNDLE_ID)
 }
 
 /// Where the app keeps the Matrix store and its logs.
@@ -63,7 +60,7 @@ fn linux_data_dir(xdg_data_home: Option<OsString>, home: Option<PathBuf>) -> Pat
         .filter(|dir| dir.is_absolute())
         .or_else(|| home.map(|home| home.join(".local/share")))
         .unwrap_or_default()
-        .join("moe.loaf.chat")
+        .join(BUNDLE_ID)
 }
 
 /// Where the running copy listens for later launches: `$XDG_RUNTIME_DIR`,
@@ -75,7 +72,7 @@ fn socket_path(runtime_dir: Option<OsString>, data_dir: &Path) -> PathBuf {
         .filter(|dir| dir.is_absolute())
         .map_or_else(
             || data_dir.join("instance.sock"),
-            |dir| dir.join(format!("{APP_ID}.sock")),
+            |dir| dir.join(format!("{BUNDLE_ID}.sock")),
         )
 }
 
@@ -87,7 +84,7 @@ fn socket_path(runtime_dir: Option<OsString>, data_dir: &Path) -> PathBuf {
 pub async fn start() -> Result<Bridge, Failure> {
     let config = CoreConfig {
         data_dir: data_dir(),
-        device_name: DEVICE_NAME.to_owned(),
+        device_name: format!("{APP_NAME} on {OS_NAME}"),
         platform: platform::ports().map_err(BridgeError::from)?,
     };
     Ok(Bridge::start(config).await?)
@@ -227,7 +224,7 @@ fn refocus(cx: &mut App) {
 #[cfg(target_os = "macos")]
 fn titlebar() -> TitlebarOptions {
     TitlebarOptions {
-        title: Some("Loaf Chat".into()),
+        title: Some(APP_NAME.into()),
         appears_transparent: true,
         traffic_light_position: Some(gpui::point(px(16.0), px(16.0))),
     }
@@ -237,7 +234,7 @@ fn titlebar() -> TitlebarOptions {
 #[cfg(target_os = "linux")]
 fn titlebar() -> TitlebarOptions {
     TitlebarOptions {
-        title: Some("Loaf Chat".into()),
+        title: Some(APP_NAME.into()),
         ..TitlebarOptions::default()
     }
 }
@@ -252,8 +249,10 @@ fn open_window(started: Result<Bridge, Failure>, cx: &mut App) {
         ))),
         window_min_size: Some(size(px(760.0), px(520.0))),
         titlebar: Some(titlebar()),
+        // The Wayland app id and X11 class, which the desktop entry
+        // `moe.loaf.chat.desktop` is named after.
         #[cfg(target_os = "linux")]
-        app_id: Some(APP_ID.to_owned()),
+        app_id: Some(BUNDLE_ID.to_owned()),
         // What the compositor grants decides the chrome (`ui::window_chrome::WindowChrome`).
         #[cfg(target_os = "linux")]
         window_decorations: Some(WindowDecorations::Client),

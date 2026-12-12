@@ -6,6 +6,32 @@ use loaf_core::session::{
     Unreachable, UserId,
 };
 
+/// A sign-in already running.
+const BUSY: &str = "already signing in";
+/// Signed in already.
+const ALREADY_SIGNED_IN: &str = "you're already signed in";
+
+/// The link to the server field.
+pub const ANOTHER_SERVER: &str = "use another server";
+
+/// The line while `name` is being looked up.
+#[must_use]
+pub fn looking_for(name: &str) -> String {
+    format!("looking for {name}…")
+}
+
+/// The line naming the server being signed in to.
+#[must_use]
+pub fn to_server(name: &str) -> String {
+    format!("to {name}")
+}
+
+/// The button that signs in through `provider`'s browser sign-in.
+#[must_use]
+pub fn continue_with(provider: &str) -> String {
+    format!("continue with {provider}")
+}
+
 /// Why a server gave no answer, as the end of a sentence.
 #[must_use]
 pub fn unreachable_cause(cause: Unreachable) -> String {
@@ -74,11 +100,6 @@ pub fn lookup_host(text: &str) -> String {
 pub fn username_prefill(text: &str) -> Option<String> {
     UserId::try_from(text).ok().map(|user| user.as_str().to_owned())
 }
-
-/// A sign-in already running.
-const BUSY: &str = "already signing in";
-/// Signed in already.
-const ALREADY_SIGNED_IN: &str = "you're already signed in";
 
 /// Why a sign-in didn't start.
 fn not_started(why: NotStarted) -> String {

@@ -8,7 +8,7 @@ use gpui::{AppContext as _, Context, Entity, Focusable as _, Subscription, Task,
 use gpui_component::input::{InputEvent, InputState};
 use loaf_core::session::{DiscoverError, Server};
 
-use super::{Screen, SignInScreen, copy};
+use super::{LOAF_MOE, Screen, SignInScreen, copy};
 
 /// How long typing must pause before the server is looked up.
 const DEBOUNCE: Duration = Duration::from_millis(400);
@@ -53,7 +53,8 @@ pub enum Lookup {
 impl SignInScreen {
     /// Shows the server field.
     pub fn use_another_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let field = cx.new(|cx| InputState::new(window, cx).placeholder("loaf.moe, https://… or @you:server"));
+        let field =
+            cx.new(|cx| InputState::new(window, cx).placeholder(format!("{LOAF_MOE}, https://… or @you:server")));
         let subscription = cx.subscribe_in(&field, window, |this, field, event: &InputEvent, _, cx| match event {
             InputEvent::Change => {
                 let text = field.read(cx).value().to_string();
