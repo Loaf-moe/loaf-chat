@@ -98,7 +98,7 @@ crates/loaf-desktop/
 ├─ src/ui/               theme tokens, fonts, components
 ├─ src/features/sign_in/ the sign-in screen state and its views
 ├─ src/features/signed_in.rs  the placeholder
-├─ src/platform/         secret_store.rs, auth_browser.rs (macOS)
+├─ src/platform/         secret_store.rs, auth_browser.rs (macOS), loopback.rs (Linux)
 └─ assets/fonts/         Lora, Outfit, IBM Plex Mono and their OFL texts
 ```
 
@@ -291,11 +291,13 @@ italic accent word). Feature code uses only these.
 
 `mise run desktop` runs the app (`cargo run -p loaf-desktop`).
 
-`loaf-desktop` is built for macOS only for now. Its dependencies sit under
-`[target.'cfg(target_os = "macos")'.dependencies]` and `lib.rs` gates its
-modules on `target_os = "macos"` (`main.rs` only calls `loaf_desktop::run`),
-so on Linux the crate builds as an empty library and binary and CI (`ci.yml` and the mise tasks) needs no change. Locally,
-`mise run check` covers all of it. The Linux work removes the gates.
+`loaf-desktop` is built for macOS and Linux. Shared dependencies sit under
+`[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]`,
+each OS's own under its target table, and `lib.rs` gates its modules the
+same way (`main.rs` only calls `loaf_desktop::run`), so on Windows the crate
+builds as an empty library and binary. CI's Linux job runs
+`mise run linux-deps` (GPUI's system libraries) before building. Locally,
+`mise run check` covers all of it.
 
 ## Tests
 
@@ -333,31 +335,40 @@ reviewed. Decided already, so the brief can carry it:
 - `SecretStore`: `keyring-core` with the zbus Secret Service store (Linux)
   and the Windows Credential Manager store, with the same error mapping (no Secret
   Service running → `Unavailable`, a dismissed prompt → `Denied`).
-- `AuthBrowser`: the system browser plus a loopback listener:
-  - `redirect_uri()` binds a tokio `TcpListener` on `127.0.0.1:0`, keeps it,
-    and returns `http://127.0.0.1:<port>/callback`. A second call replaces
-    the listener. A bind failure is `CouldntOpen`.
-  - `authenticate(url)` takes the listener (none bound is `CouldntOpen`),
-    opens `url` with `open` (`xdg-open`, which goes through the desktop
-    portal in a Flatpak; `ShellExecute` on Windows; failure is
-    `CouldntOpen`), then accepts connections. A `GET /callback?…` answers
-    with a small cream page, "you're signed in. you can close this tab and
-    go back to loaf 🍞", and resolves with the full callback URL; any other
-    request gets a 404 and the listener keeps waiting. Requests are read up
-    to 8 KiB with a 10 s read timeout per connection.
-  - Dropping the future drops the listener, closing the port.
+- `AuthBrowser`: the system browser plus a loopback listener, both from
+  `frust-auth-session`'s `LoopbackSession`:
+  - `redirect_uri()` binds a session on `127.0.0.1:0`, keeps it, and
+    returns `http://127.0.0.1:<port>/callback/<secret>`, the secret 32
+    random alphanumerics fresh for each call. Any local process or web page
+    can reach the port and an SSO callback has no `state`, so only that
+    path is the callback. A second call closes the first listener and
+    binds another. A bind failure is `CouldntOpen`.
+  - `authenticate(url)` takes the session (none bound is `CouldntOpen`)
+    and starts it: the crate opens `url` with `xdg-open` and serves the
+    listener. A `GET /callback/<secret>?…` whose `Host` is the listener's
+    own address, and which a browser marks as a page navigation, answers
+    with the crate's plain page, "Sign-in complete. You can close this tab
+    and return to the app.", and resolves with the full callback URL. Any
+    other request gets a 404 or 400 and the listener keeps waiting.
+    Connections are served one at a time, each with 2 s to send its
+    request.
+  - The sign-in page must be `https`. The listener waits one hour, the
+    longest the crate allows, then fails with `CouldntOpen`.
+  - Dropping the future closes the port.
   - The loopback can't see the tab closing, so it never reports
     `Cancelled`: the person cancels in the app.
 - `data_dir` and `device_name` per OS (`$XDG_DATA_HOME`, `%APPDATA%`;
   `Loaf Chat on Linux` / `on Windows`).
 - CI: the `target_os = "macos"` gates come off; a `mise run linux-deps`
-  task apt-installs GPUI's packages (xkbcommon, wayland, xcb, vulkan,
-  fontconfig, freetype) and the job calls it before building; its timeout covers a cold build, and cold and cached times are measured
+  task apt-installs GPUI's build packages (xkbcommon and its X11 part,
+  which brings in xcb; wayland; fontconfig; freetype; Vulkan is loaded at
+  run time, so it needs none) and the job calls it before building; its timeout covers a cold build, and cold and cached times are measured
   against the 5-minute budget.
-- Tests: the loopback binds a port `authenticate` answers on; `GET
-  /callback?…` resolves with that URL and gets the page; other paths get
-  404 and it keeps waiting; dropping frees the port; nothing bound is
-  `CouldntOpen`.
+- Tests: the redirect is a loopback URL with a 32-character secret; a
+  second redirect has its own secret and port and closes the first;
+  nothing bound, or a page that isn't `https`, is `CouldntOpen`. The
+  listener's own behaviour is the crate's to test: starting a session
+  opens the real browser, which a test must not do.
 
 ## Left to the builder
 

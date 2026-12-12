@@ -1,8 +1,5 @@
 //! Signing in through the system browser.
 
-use core::time::Duration;
-use std::thread::sleep;
-
 use gpui::{TestAppContext, VisualTestContext};
 use loaf_core::fakes::ScriptedAuthBrowser;
 use loaf_core::ports::auth_browser::AuthBrowserError;
@@ -80,10 +77,15 @@ fn a_double_press_opens_one_browser(cx: &mut TestAppContext) {
     });
     let bounds = cx.debug_bounds("button continue with GitHub").unwrap();
     cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+    // The press gives way to "finish in your browser" at once: a second
+    // press finds no button to press.
+    assert!(!is_shown(cx, "button continue with GitHub"));
     cx.simulate_click(bounds.center(), gpui::Modifiers::none());
     wait_until(cx, |_| ports.browser.pages_opened() == 1);
-    sleep(Duration::from_millis(200));
-    cx.run_until_parked();
+    // Cancelling drops the one live browser step; a second would show as a
+    // second open or a second drop.
+    click(cx, "button cancel");
+    wait_until(cx, |_| ports.browser.pages_dropped() == 1);
     assert_eq!(ports.browser.pages_opened(), 1);
 }
 

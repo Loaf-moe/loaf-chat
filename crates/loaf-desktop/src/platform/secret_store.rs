@@ -1,30 +1,38 @@
-//! The session's secrets in the macOS Keychain.
+//! The session's secrets in the OS keychain: the macOS Keychain, or the
+//! Secret Service (GNOME Keyring, `KWallet`) on Linux.
 
 use alloc::sync::Arc;
 use core::error::Error as StdError;
 
+#[cfg(target_os = "macos")]
 use apple_native_keyring_store::keychain::Store;
 use async_trait::async_trait;
 use keyring_core::{CredentialStore, Entry, Error};
 use loaf_core::ports::secret_store::{SecretStore, SecretStoreError};
+#[cfg(target_os = "linux")]
+use secret_service::Error as Service;
+#[cfg(target_os = "macos")]
 use security_framework::base::Error as Status;
 use tokio::task::spawn_blocking;
+#[cfg(target_os = "linux")]
+use zbus_secret_service_keyring_store::Store;
 
 use crate::identity::BUNDLE_ID;
 
 /// The Keychain service every Loaf entry is filed under.
 const SERVICE: &str = BUNDLE_ID;
 
-/// Generic passwords in the login keychain, one per key, under one service.
+/// Generic passwords in the login keychain (or the default Secret Service
+/// collection), one per key, under one service.
 pub struct Keychain {
-    /// The login keychain.
+    /// The OS keychain.
     store: Arc<CredentialStore>,
     /// The service the entries are filed under.
     service: &'static str,
 }
 
 impl Keychain {
-    /// The app's entries in the login keychain.
+    /// The app's entries in the OS keychain.
     ///
     /// # Errors
     ///
@@ -39,7 +47,7 @@ impl Keychain {
         Ok(Self { store, service })
     }
 
-    /// Runs `call` on the entry for `key` on a blocking thread: Keychain calls block.
+    /// Runs `call` on the entry for `key` on a blocking thread: keychain calls block.
     async fn with_entry<T, F>(&self, key: &str, call: F) -> Result<T, SecretStoreError>
     where
         T: Send + 'static,
@@ -82,7 +90,7 @@ impl SecretStore for Keychain {
     }
 }
 
-/// The port's error for a store error, by the Keychain's status code where it
+/// The port's error for a store error, by the platform's own error where it
 /// carries one. (Both types are foreign here, so this can't be a `From`.)
 #[must_use]
 #[expect(
@@ -91,16 +99,10 @@ impl SecretStore for Keychain {
 )]
 pub fn store_error(error: Error) -> SecretStoreError {
     match error {
-        Error::NoStorageAccess(platform) => status_of(&*platform)
-            .map_or(SecretStoreError::Unavailable, |(code, message)| {
-                status_error(code, message)
-            }),
-        Error::PlatformFailure(platform) => status_of(&*platform).map_or_else(
-            || SecretStoreError::Other {
-                message: platform.to_string(),
-            },
-            |(code, message)| status_error(code, message),
-        ),
+        Error::NoStorageAccess(platform) => platform_error(&*platform).unwrap_or(SecretStoreError::Unavailable),
+        Error::PlatformFailure(platform) => platform_error(&*platform).unwrap_or_else(|| SecretStoreError::Other {
+            message: platform.to_string(),
+        }),
         other => SecretStoreError::Other {
             message: other.to_string(),
         },
@@ -108,6 +110,7 @@ pub fn store_error(error: Error) -> SecretStoreError {
 }
 
 /// The port's error for a Keychain `OSStatus`.
+#[cfg(target_os = "macos")]
 #[must_use]
 pub fn status_error(code: i32, message: String) -> SecretStoreError {
     match code {
@@ -125,11 +128,36 @@ pub fn status_error(code: i32, message: String) -> SecretStoreError {
     }
 }
 
-/// The `OSStatus` and its text inside a store's platform error, if it has one.
-fn status_of(error: &(dyn StdError + Send + Sync + 'static)) -> Option<(i32, String)> {
+/// The port's error for the `OSStatus` inside a store's platform error, if it has one.
+#[cfg(target_os = "macos")]
+fn platform_error(error: &(dyn StdError + Send + Sync + 'static)) -> Option<SecretStoreError> {
     error
         .downcast_ref::<Status>()
-        .map(|status| (status.code(), status.to_string()))
+        .map(|status| status_error(status.code(), status.to_string()))
+}
+
+/// The port's error for a Secret Service error, where it names a case the
+/// port has: no service running or a locked collection is `Unavailable`, a
+/// dismissed unlock prompt is `Denied`.
+#[cfg(target_os = "linux")]
+#[must_use]
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "secret-service's Error is non_exhaustive; every other case keeps its words as Other"
+)]
+pub const fn service_error(error: &Service) -> Option<SecretStoreError> {
+    match *error {
+        Service::Prompt => Some(SecretStoreError::Denied),
+        Service::Locked | Service::Unavailable | Service::PromptDisconnected => Some(SecretStoreError::Unavailable),
+        _ => None,
+    }
+}
+
+/// The port's error for the Secret Service error inside a store's platform
+/// error, if it has one the port names.
+#[cfg(target_os = "linux")]
+fn platform_error(error: &(dyn StdError + Send + Sync + 'static)) -> Option<SecretStoreError> {
+    error.downcast_ref::<Service>().and_then(service_error)
 }
 
 #[cfg(test)]
@@ -139,13 +167,17 @@ mod unit_tests {
     use keyring_core::Error;
     use loaf_core::ports::secret_store::{SecretStore as _, SecretStoreError};
 
+    #[cfg(target_os = "macos")]
     use objc2_security::{
         errSecAuthFailed, errSecInteractionNotAllowed, errSecInvalidKeychain, errSecInvalidOwnerEdit,
         errSecMissingEntitlement, errSecNoSuchKeychain, errSecNotAvailable, errSecUserCanceled, errSecWrPerm,
     };
 
-    use super::{Keychain, status_error, store_error};
+    #[cfg(target_os = "macos")]
+    use super::status_error;
+    use super::{Keychain, store_error};
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn refusals_are_denied() {
         let codes = [
@@ -159,6 +191,7 @@ mod unit_tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn locked_or_missing_keychains_are_unavailable() {
         let codes = [
@@ -176,6 +209,7 @@ mod unit_tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn other_statuses_keep_their_words() {
         assert_eq!(
@@ -200,9 +234,40 @@ mod unit_tests {
         ));
     }
 
-    /// Touches the login keychain, so it runs only on request.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn dismissed_prompt_is_denied() {
+        let error = Error::NoStorageAccess(Box::new(secret_service::Error::Prompt));
+        assert_eq!(store_error(error), SecretStoreError::Denied);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn no_service_or_locked_is_unavailable() {
+        for error in [
+            secret_service::Error::Unavailable,
+            secret_service::Error::Locked,
+            secret_service::Error::PromptDisconnected,
+        ] {
+            let text = error.to_string();
+            assert_eq!(
+                store_error(Error::PlatformFailure(Box::new(error))),
+                SecretStoreError::Unavailable,
+                "{text}"
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn other_service_errors_keep_their_words() {
+        let error = Error::PlatformFailure(Box::new(secret_service::Error::Crypto("bad padding")));
+        assert!(matches!(store_error(error), SecretStoreError::Other { message: _ }));
+    }
+
+    /// Touches the OS keychain, so it runs only on request.
     #[tokio::test]
-    #[ignore = "uses the real login keychain"]
+    #[ignore = "uses the real OS keychain"]
     async fn round_trip_in_login_keychain() {
         let keychain = Keychain::with_service("moe.loaf.chat.test").unwrap();
         keychain.set("probe", "value").await.unwrap();

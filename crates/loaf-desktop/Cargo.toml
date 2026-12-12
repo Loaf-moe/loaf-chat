@@ -9,30 +9,38 @@ publish.workspace = true
 [lints]
 workspace = true
 
-# macOS only for now; on other platforms the crate builds as an empty binary.
-[target.'cfg(target_os = "macos")'.dependencies]
+# macOS and Linux for now; on Windows the crate builds as an empty binary.
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.14" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["runtime_shaders", "font-kit"] }
 gpui-component = "=0.11.0"
 loaf-core = { path = "../loaf-core" }
 async-trait = "0.1.92"
 tokio = { version = "1.54.1", features = ["rt", "sync"] }
+frust-auth-session = "=0.6.8"
+keyring-core = "1.1"
 tracing = "0.1.44"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "env-filter"] }
 thiserror = "2.0.20"
 url = "2.5.8"
+
+[target.'cfg(target_os = "macos")'.dependencies]
 apple-native-keyring-store = { version = "1.0.3", features = ["keychain"] }
-keyring-core = "1.1"
 security-framework = "3.7"
 objc2-security = { version = "0.3.2", default-features = false, features = ["SecBase"] }
-frust-auth-session = "=0.6.8"
 
-[target.'cfg(target_os = "macos")'.dev-dependencies]
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["wayland", "x11"] }
+rand = "0.10.4"
+secret-service = { version = "5.2", default-features = false }
+zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-async-io-crypto-rust"] }
+
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dev-dependencies]
 loaf-core = { path = "../loaf-core", features = ["test-support"] }
 gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
 matrix-sdk = { version = "=0.19.1", default-features = false, features = ["testing"] }
 serde_json = "1.0.151"
 tempfile = "3.27.0"
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros"] }
+tokio = { version = "1.54.1", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
 wiremock = "0.6.5"

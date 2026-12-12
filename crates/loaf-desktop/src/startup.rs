@@ -1,6 +1,10 @@
 //! Startup: logging, the core, the window.
 
 use std::env::home_dir;
+#[cfg(target_os = "linux")]
+use std::env::var_os;
+#[cfg(target_os = "linux")]
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use gpui::{App, AppContext as _, Bounds, TitlebarOptions, Window, WindowBounds, WindowOptions, px, size};
@@ -18,11 +22,37 @@ use crate::ui::fonts;
 use crate::ui::theme::Theme;
 use crate::{platform, quit};
 
+/// The OS in the name the session's device gets on the homeserver.
+#[cfg(target_os = "macos")]
+const OS_NAME: &str = "macOS";
+/// The OS in the name the session's device gets on the homeserver.
+#[cfg(target_os = "linux")]
+const OS_NAME: &str = "Linux";
+
 /// Where the app keeps the Matrix store and its logs.
+#[cfg(target_os = "macos")]
 fn data_dir() -> PathBuf {
     home_dir()
         .unwrap_or_default()
         .join("Library/Application Support")
+        .join(BUNDLE_ID)
+}
+
+/// Where the app keeps the Matrix store and its logs.
+#[cfg(target_os = "linux")]
+fn data_dir() -> PathBuf {
+    linux_data_dir(var_os("XDG_DATA_HOME"), home_dir())
+}
+
+/// `$XDG_DATA_HOME/moe.loaf.chat`, or `~/.local/share/moe.loaf.chat` when
+/// it's unset or relative (the XDG spec says to ignore a relative one).
+#[cfg(target_os = "linux")]
+fn linux_data_dir(xdg_data_home: Option<OsString>, home: Option<PathBuf>) -> PathBuf {
+    xdg_data_home
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .or_else(|| home.map(|home| home.join(".local/share")))
+        .unwrap_or_default()
         .join(BUNDLE_ID)
 }
 
@@ -34,7 +64,7 @@ fn data_dir() -> PathBuf {
 pub async fn start() -> Result<Bridge, Failure> {
     let config = CoreConfig {
         data_dir: data_dir(),
-        device_name: format!("{APP_NAME} on macOS"),
+        device_name: format!("{APP_NAME} on {OS_NAME}"),
         platform: platform::ports().map_err(BridgeError::from)?,
     };
     Ok(Bridge::start(config).await?)
@@ -152,10 +182,33 @@ fn apply_appearance(window: &mut Window, cx: &mut App) {
 #[cfg(test)]
 mod unit_tests {
     use std::fs::write;
+    #[cfg(target_os = "linux")]
+    use std::path::PathBuf;
 
     use tempfile::TempDir;
 
     use super::log_writer;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn xdg_data_home_holds_the_data() {
+        let dir = super::linux_data_dir(Some("/data".into()), Some("/home/me".into()));
+        assert_eq!(dir, PathBuf::from("/data/moe.loaf.chat"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_relative_xdg_data_home_is_ignored() {
+        let dir = super::linux_data_dir(Some("data".into()), Some("/home/me".into()));
+        assert_eq!(dir, PathBuf::from("/home/me/.local/share/moe.loaf.chat"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn without_xdg_data_home_the_data_is_in_local_share() {
+        let dir = super::linux_data_dir(None, Some("/home/me".into()));
+        assert_eq!(dir, PathBuf::from("/home/me/.local/share/moe.loaf.chat"));
+    }
 
     #[test]
     fn unwritable_log_folder_gives_no_writer() {

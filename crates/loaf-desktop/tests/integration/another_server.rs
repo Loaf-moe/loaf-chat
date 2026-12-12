@@ -1,15 +1,12 @@
 //! Finding another server from the server field.
 
 use core::time::Duration;
-use std::thread::sleep;
 
 use gpui::{TestAppContext, VisualTestContext};
-use matrix_sdk::test_utils::mocks::MatrixMockServer;
-use serde_json::json;
-use wiremock::matchers::{method, path};
-use wiremock::{Mock, ResponseTemplate};
 
-use crate::support::{Homeserver, Ports, click, is_shown, open_app, type_into, wait_for, wait_until};
+use tokio::time::timeout;
+
+use crate::support::{HangingServer, Homeserver, Ports, click, is_shown, open_app, type_into, wait_for};
 
 /// A password-only server to start from.
 fn start_password_server(ports: &Ports) -> Homeserver {
@@ -78,28 +75,24 @@ fn a_slow_lookup_doesnt_replace_a_later_one(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let home = start_password_server(&ports);
     let (slow, fast) = ports.block_on(async {
-        let slow = MatrixMockServer::new().await;
-        Mock::given(method("GET"))
-            .and(path("/_matrix/client/versions"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(json!({ "versions": ["v1.15"] }))
-                    .set_delay(Duration::from_secs(2)),
-            )
-            .mount(&slow)
-            .await;
         let fast = Homeserver::new().await;
         fast.mount_password_flow().await;
-        (slow, fast)
+        (HangingServer::start().await, fast)
     });
     let cx = open_server_field(cx, &ports, &home);
-    type_into(cx, "server", &slow.uri());
+    type_into(cx, "server", slow.uri());
     cx.executor().advance_clock(Duration::from_millis(400));
     cx.run_until_parked();
+    ports.block_on(slow.wait_for_request());
     type_into(cx, "server", &fast.address());
     cx.executor().advance_clock(Duration::from_millis(400));
     let found = format!("lookup found {}", fast.name());
     wait_for(cx, &found);
-    sleep(Duration::from_millis(2500));
-    wait_until(cx, |cx| is_shown(cx, &found));
+    // Dropped, the stale request closes at once; only a lookup kept alive
+    // would hold it until the HTTP client's own 30 s timeout.
+    ports
+        .block_on(async { timeout(Duration::from_secs(5), slow.wait_for_abandoned_request()).await })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(is_shown(cx, &found));
 }

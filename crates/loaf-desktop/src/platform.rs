@@ -2,20 +2,99 @@
 
 use alloc::sync::Arc;
 
+use frust_auth_session::{AuthSessionError, AuthSessionOutcome};
 use loaf_core::core::Platform;
+use loaf_core::ports::auth_browser::AuthBrowserError;
 use loaf_core::ports::secret_store::SecretStoreError;
+use url::Url;
 
+#[cfg(target_os = "macos")]
 pub mod auth_browser;
+#[cfg(target_os = "linux")]
+pub mod loopback;
 pub mod secret_store;
 
 /// The ports for this platform.
 ///
 /// # Errors
 ///
-/// The Keychain couldn't be opened.
+/// The keychain couldn't be opened.
 pub fn ports() -> Result<Platform, SecretStoreError> {
     Ok(Platform {
         secrets: Arc::new(secret_store::Keychain::new()?),
+        #[cfg(target_os = "macos")]
         auth_browser: Arc::new(auth_browser::WebAuthSheet),
+        #[cfg(target_os = "linux")]
+        auth_browser: Arc::new(loopback::Loopback::default()),
     })
+}
+
+/// What a `frust-auth-session` session reports, as the port's result: its
+/// callback URL, `Cancelled`, or `CouldntOpen` with the session's reason.
+///
+/// # Errors
+///
+/// The session was cancelled, failed, or called back with something that
+/// isn't a URL.
+pub fn browser_result(outcome: Result<AuthSessionOutcome, AuthSessionError>) -> Result<Url, AuthBrowserError> {
+    match outcome {
+        // The parse error names what is wrong with the URL, never the URL.
+        Ok(AuthSessionOutcome::Callback(callback)) => Url::parse(&callback).map_err(|error| {
+            tracing::error!(%error, "the browser's callback isn't a URL");
+            AuthBrowserError::couldnt_open(format_args!("the callback isn't a URL: {error}"))
+        }),
+        Ok(AuthSessionOutcome::Cancelled) => Err(AuthBrowserError::Cancelled),
+        // `AuthSessionOutcome` is non-exhaustive; a new outcome is no callback.
+        Ok(_) => Err(AuthBrowserError::couldnt_open(
+            "the browser step ended without a callback",
+        )),
+        Err(error) => {
+            tracing::warn!(%error, "the browser step failed");
+            Err(AuthBrowserError::couldnt_open(error))
+        }
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use frust_auth_session::{AuthSessionError, AuthSessionOutcome};
+    use loaf_core::ports::auth_browser::AuthBrowserError;
+    use url::Url;
+
+    use super::browser_result;
+
+    #[test]
+    fn callback_url_is_the_result() {
+        let url = "moe.loaf.chat:/callback?loginToken=x";
+        let outcome = Ok(AuthSessionOutcome::Callback(url.to_owned()));
+        assert_eq!(browser_result(outcome), Ok(Url::parse(url).unwrap()));
+    }
+
+    #[test]
+    fn a_cancelled_session_is_cancelled() {
+        assert_eq!(
+            browser_result(Ok(AuthSessionOutcome::Cancelled)),
+            Err(AuthBrowserError::Cancelled)
+        );
+    }
+
+    #[test]
+    fn a_failed_session_couldnt_open_and_says_why() {
+        assert_eq!(
+            browser_result(Err(AuthSessionError::TimedOut)),
+            Err(AuthBrowserError::couldnt_open(
+                "auth session: timed out waiting for the authorization redirect"
+            ))
+        );
+    }
+
+    #[test]
+    fn a_callback_that_isnt_a_url_couldnt_open() {
+        assert_eq!(
+            browser_result(Ok(AuthSessionOutcome::Callback("not a url".to_owned()))),
+            Err(AuthBrowserError::couldnt_open(
+                "the callback isn't a URL: relative URL without a base"
+            ))
+        );
+    }
 }

@@ -1,6 +1,5 @@
 //! Keeping the session across launches: restore, refresh, wipe and sign-out.
 
-use core::time::Duration;
 use std::fs::{read_dir, remove_dir_all, remove_file, write};
 use std::io::ErrorKind;
 use std::thread;
@@ -9,14 +8,14 @@ use loaf_core::core::AppState;
 use loaf_core::ports::secret_store::SecretStore as _;
 use loaf_core::ports::secret_store::SecretStoreError;
 use loaf_core::session::{FinishError, PasswordError, ProfileError, SessionState};
+use loaf_core::test_support::HeldResponse;
 use serde_json::json;
-use tokio::time::sleep;
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, ResponseTemplate};
 
 use crate::support::{
-    ACCESS, MockHomeserver, PASSPHRASE_KEY, PASSWORD, REFRESH, SESSION_KEY, TestDevice, account, empty_ok, is_alice,
-    is_signed_in, is_signed_out, launch_and_discover_password, launch_and_discover_sso, launch_signed_in, login_ok,
+    ACCESS, MockHomeserver, PASSPHRASE_KEY, PASSWORD, REFRESH, SESSION_KEY, TestDevice, account, empty_ok, hold_login,
+    is_alice, is_signed_in, is_signed_out, launch_and_discover_password, launch_and_discover_sso, launch_signed_in,
     matrix_error, quit, refreshed_tokens, signed_out_state, wait_until,
 };
 
@@ -116,11 +115,7 @@ async fn failed_secret_write_fails_sign_in_logs_out_and_wipes() {
 async fn a_login_the_client_wont_take_logs_its_token_out() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
-    Mock::given(method("POST"))
-        .and(path("/_matrix/client/v3/login"))
-        .respond_with(login_ok().set_delay(Duration::from_millis(400)))
-        .mount(&homeserver.mock)
-        .await;
+    let login = hold_login(&homeserver).await;
     Mock::given(method("POST"))
         .and(path("/_matrix/client/v3/logout"))
         .and(header("authorization", format!("Bearer {ACCESS}").as_str()))
@@ -131,7 +126,7 @@ async fn a_login_the_client_wont_take_logs_its_token_out() {
     let (core, password) = launch_and_discover_password(&homeserver, &device).await;
 
     let (signed_in, ()) = tokio::join!(password.sign_in("alice", PASSWORD), async {
-        sleep(Duration::from_millis(200)).await;
+        login.wait_for_request().await;
         // The store breaks while the server is still answering.
         for entry in read_dir(device.store_dir()).unwrap() {
             let path = entry.unwrap().path();
@@ -141,6 +136,7 @@ async fn a_login_the_client_wont_take_logs_its_token_out() {
                 write(path, "not a database").unwrap();
             }
         }
+        login.release();
     });
     let error = signed_in.unwrap_err();
     assert!(
@@ -258,8 +254,7 @@ async fn going_to_the_background_writes_tokens_the_secret_store_refused() {
     homeserver.mount_expired_first_token(refreshed_tokens()).await;
     device.secrets.fail_next_set_of(SESSION_KEY);
     account(&core).unwrap().display_name().await.unwrap();
-    // Long enough for the write to have failed, well short of its first retry.
-    sleep(Duration::from_millis(200)).await;
+    device.secrets.wait_for_failed_set().await;
     assert!(!has_stored_refreshed_tokens(&device).await);
 
     core.session().set_app_state(AppState::Background).await;
@@ -271,17 +266,28 @@ async fn a_refresh_the_server_couldnt_answer_keeps_the_session() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
     let core = launch_signed_in(&homeserver, &device).await;
-    homeserver
-        .mount_expired_first_token(ResponseTemplate::new(502).set_body_string("Bad Gateway"))
+    // matrix-sdk's own refresh, then the one that asks why it failed: both
+    // reach a gateway error. The third, after the test asks again, works.
+    Mock::given(method("POST"))
+        .and(path("/_matrix/client/v3/refresh"))
+        .respond_with(ResponseTemplate::new(502).set_body_string("Bad Gateway"))
+        .up_to_n_times(2)
+        .mount(&homeserver.mock)
         .await;
+    Mock::given(method("POST"))
+        .and(path("/_matrix/client/v3/refresh"))
+        .respond_with(refreshed_tokens())
+        .mount(&homeserver.mock)
+        .await;
+    homeserver.mount_display_name_after_expired_token().await;
 
     account(&core).unwrap().display_name().await.unwrap_err();
-
-    // matrix-sdk's own refresh, then the one that asks why it failed.
     wait_until(async || homeserver.refresh_count().await >= 2).await;
-    sleep(Duration::from_millis(200)).await;
+    // Asked again, the token is refreshed; the watcher writes it only if it
+    // kept the session through the gateway errors.
+    account(&core).unwrap().display_name().await.unwrap();
+    wait_until(async || has_stored_refreshed_tokens(&device).await).await;
     assert!(is_alice(&core));
-    assert!(device.stored_session().await.is_some());
     assert!(device.store_dir().exists());
 }
 
@@ -317,13 +323,16 @@ async fn second_sign_out_in_flight_does_nothing() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
     let core = launch_signed_in(&homeserver, &device).await;
-    homeserver
-        .mount_logout(empty_ok().set_delay(Duration::from_millis(300)), 1)
-        .await;
+    let (logout, responder) = HeldResponse::new(empty_ok());
+    homeserver.mount_logout(responder, 1).await;
 
     let alice = account(&core).unwrap();
-    tokio::join!(alice.sign_out(), alice.sign_out());
-    wait_until(async || is_signed_out(&core)).await;
+    tokio::join!(alice.sign_out(), async {
+        logout.wait_for_request().await;
+        alice.sign_out().await;
+        logout.release();
+    });
+    assert!(is_signed_out(&core));
     assert!(device.is_wiped().await);
 }
 
