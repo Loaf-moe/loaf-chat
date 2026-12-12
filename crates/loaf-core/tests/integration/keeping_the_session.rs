@@ -133,7 +133,12 @@ async fn a_login_the_client_wont_take_logs_its_token_out() {
         sleep(Duration::from_millis(200)).await;
         // The store breaks while the server is still answering.
         for entry in read_dir(device.store_dir()).unwrap() {
-            write(entry.unwrap().path(), "not a database").unwrap();
+            let path = entry.unwrap().path();
+            // SQLite maps each `-shm` file into memory, and shrinking a
+            // mapped file kills the process with SIGBUS.
+            if !path.to_string_lossy().ends_with("-shm") {
+                write(path, "not a database").unwrap();
+            }
         }
     });
     let error = signed_in.unwrap_err();
