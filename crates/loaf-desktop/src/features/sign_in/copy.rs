@@ -1,4 +1,5 @@
-//! What the sign-in screens say for each answer from the core.
+//! What the sign-in screens say for each answer from the core. Labels and
+//! headers are lowercase; sentences are capitalised and punctuated.
 
 use loaf_core::ports::secret_store::SecretStoreError;
 use loaf_core::session::{
@@ -7,23 +8,41 @@ use loaf_core::session::{
 };
 
 /// A sign-in already running.
-const BUSY: &str = "already signing in";
+const BUSY: &str = "Already signing in.";
 /// Signed in already.
-const ALREADY_SIGNED_IN: &str = "you're already signed in";
+const ALREADY_SIGNED_IN: &str = "You're already signed in.";
 
-/// The link to the server field.
+/// The way to the server field.
 pub const ANOTHER_SERVER: &str = "use another server";
+/// The way to the password form.
+pub const USE_A_PASSWORD: &str = "use a password";
+/// The title of a failed browser sign-in's banner.
+pub const COULDNT_SIGN_IN: &str = "couldn't sign in";
+/// Why a server that answers can't be used.
+pub const NO_WAY_IN: &str = "It offers no way in that loaf supports.";
+
+/// The heading naming the server being signed in to.
+#[must_use]
+pub fn sign_in_to(name: &str) -> String {
+    format!("sign in to {name}")
+}
 
 /// The line while `name` is being looked up.
 #[must_use]
 pub fn looking_for(name: &str) -> String {
-    format!("looking for {name}…")
+    format!("looking for {name}")
 }
 
-/// The line naming the server being signed in to.
+/// The hint once `name` is found.
 #[must_use]
-pub fn to_server(name: &str) -> String {
-    format!("to {name}")
+pub fn found(name: &str) -> String {
+    format!("Found {name}.")
+}
+
+/// The line while the browser step runs at `provider`.
+#[must_use]
+pub fn finish_on(provider: &str) -> String {
+    format!("Sign in on {provider}, then come back here.")
 }
 
 /// The button that signs in through `provider`'s browser sign-in.
@@ -32,40 +51,57 @@ pub fn continue_with(provider: &str) -> String {
     format!("continue with {provider}")
 }
 
-/// Why a server gave no answer, as the end of a sentence.
+/// The banner title for a server with no way in.
+#[must_use]
+pub fn cant_sign_in_to(name: &str) -> String {
+    format!("can't sign in to {name}")
+}
+
+/// Why a server gave no answer, as a sentence.
 #[must_use]
 pub fn unreachable_cause(cause: Unreachable) -> String {
     match cause {
-        Unreachable::Connect => "check your connection?".to_owned(),
-        Unreachable::Timeout => "it took too long to answer.".to_owned(),
-        Unreachable::NotMatrix => "it isn't answering as a Matrix server.".to_owned(),
-        Unreachable::Status { code } => format!("it answered with error {code}."),
+        Unreachable::Connect | Unreachable::Timeout => "Check your connection, then try again.".to_owned(),
+        Unreachable::NotMatrix => "It isn't answering as a Matrix server.".to_owned(),
+        Unreachable::Status { code } => format!("It answered with error {code}."),
     }
 }
 
-/// What to say when `name` couldn't be found or used.
+/// What to say, in one sentence, when `name` couldn't be found or used.
 #[must_use]
 pub fn discover_error(name: &str, error: &DiscoverError) -> String {
     match error {
-        DiscoverError::NotAServer => "that doesn't look like a server".to_owned(),
+        DiscoverError::NotAServer => "That doesn't look like a server.".to_owned(),
         DiscoverError::CouldntReach(cause) => couldnt_reach(name, *cause),
         DiscoverError::NotSignedOut => ALREADY_SIGNED_IN.to_owned(),
     }
 }
 
-/// What to say when a password sign-in to `name` failed.
+/// The banner's title and body when `name` couldn't be found or used.
 #[must_use]
-pub fn password_error(name: &str, error: &PasswordError) -> String {
+pub fn discover_banner(name: &str, error: &DiscoverError) -> (String, String) {
+    match error {
+        DiscoverError::CouldntReach(cause) => (format!("can't reach {name}"), unreachable_cause(*cause)),
+        DiscoverError::NotAServer => (format!("can't use {name}"), discover_error(name, error)),
+        DiscoverError::NotSignedOut => (cant_sign_in_to(name), ALREADY_SIGNED_IN.to_owned()),
+    }
+}
+
+/// What to say when a password sign-in to `name` as `username` failed.
+#[must_use]
+pub fn password_error(name: &str, username: &str, error: &PasswordError) -> String {
     match error {
         PasswordError::NotStarted(why) => not_started(*why),
-        PasswordError::Empty(EmptyFields::Username) => "enter your username".to_owned(),
-        PasswordError::Empty(EmptyFields::Password) => "enter your password".to_owned(),
-        PasswordError::Empty(EmptyFields::Both) => "enter your username and password".to_owned(),
-        PasswordError::WrongPassword => "that username and password don't match".to_owned(),
-        PasswordError::InvalidUsername => format!("that username isn't valid on {name}"),
+        PasswordError::Empty(EmptyFields::Username) => "Enter your username.".to_owned(),
+        PasswordError::Empty(EmptyFields::Password) => "Enter your password.".to_owned(),
+        PasswordError::Empty(EmptyFields::Both) => "Enter your username and password.".to_owned(),
+        PasswordError::WrongPassword => format!("That password is wrong for {}.", user_id(name, username)),
+        PasswordError::InvalidUsername => format!("That username isn't valid on {name}."),
         PasswordError::Account(account) => account_error(name, account),
-        PasswordError::RateLimited { retry_after: _ } => "too many tries, so take a breather".to_owned(),
-        PasswordError::Refused(Refusal { code, message }) => format!("{name} said no: {message} ({code})"),
+        PasswordError::RateLimited { retry_after: _ } => "Too many tries. Wait a moment, then try again.".to_owned(),
+        PasswordError::Refused(Refusal { code, message }) => {
+            format!("{name} refused the sign-in: {message} ({code}).")
+        }
         PasswordError::CouldntReach(cause) => couldnt_reach(name, *cause),
         PasswordError::CouldntFinish(finish) => finish_error(finish),
     }
@@ -78,11 +114,11 @@ pub fn browser_error(name: &str, provider: &str, error: &BrowserError) -> Option
     let copy = match error {
         BrowserError::Cancelled => return None,
         BrowserError::NotStarted(why) => not_started(*why),
-        BrowserError::BrowserDidntOpen { message: _ } => "couldn't open your browser".to_owned(),
-        BrowserError::Declined => format!("sign-in was declined on {provider}"),
-        BrowserError::RegistrationRefused => format!("{name} doesn't let loaf sign in through the browser"),
+        BrowserError::BrowserDidntOpen { message: _ } => "Couldn't open your browser.".to_owned(),
+        BrowserError::Declined => format!("Sign-in was declined on {provider}."),
+        BrowserError::RegistrationRefused => format!("{name} doesn't let loaf sign in through the browser."),
         BrowserError::Account(account) => account_error(name, account),
-        BrowserError::ProviderDidntFinish => format!("{provider} didn't finish signing you in. try again?"),
+        BrowserError::ProviderDidntFinish => format!("{provider} didn't finish signing you in."),
         BrowserError::CouldntReach(cause) => couldnt_reach(name, *cause),
         BrowserError::CouldntFinish(finish) => finish_error(finish),
     };
@@ -101,6 +137,11 @@ pub fn username_prefill(text: &str) -> Option<String> {
     UserId::try_from(text).ok().map(|user| user.as_str().to_owned())
 }
 
+/// The full id for `username` on `name`: a typed full id as typed.
+fn user_id(name: &str, username: &str) -> String {
+    username_prefill(username).unwrap_or_else(|| format!("@{}:{name}", username.trim()))
+}
+
 /// Why a sign-in didn't start.
 fn not_started(why: NotStarted) -> String {
     match why {
@@ -109,31 +150,31 @@ fn not_started(why: NotStarted) -> String {
     }
 }
 
-/// "couldn't reach <name>. <cause>".
+/// "Can't reach <name>. <cause>".
 fn couldnt_reach(name: &str, cause: Unreachable) -> String {
-    format!("couldn't reach {name}. {}", unreachable_cause(cause))
+    format!("Can't reach {name}. {}", unreachable_cause(cause))
 }
 
 /// What the server said about the account.
 fn account_error(name: &str, error: &AccountError) -> String {
     match error {
-        AccountError::Deactivated => "this account has been deactivated".to_owned(),
-        AccountError::Locked => format!("this account is locked. ask {name}'s admin"),
-        AccountError::ServerFull { admin_contact } => format!("{name} is full right now. contact {admin_contact}"),
+        AccountError::Deactivated => "This account has been deactivated.".to_owned(),
+        AccountError::Locked => format!("This account is locked. Ask {name}'s admin to unlock it."),
+        AccountError::ServerFull { admin_contact } => format!("{name} is full right now. Contact {admin_contact}."),
     }
 }
 
 /// Why an accepted sign-in couldn't be kept on this device.
 fn finish_error(error: &FinishError) -> String {
     match error {
-        FinishError::Sdk { message } => format!("couldn't set up this device: {message}"),
+        FinishError::Sdk { message } => format!("Couldn't set up this device: {message}."),
         FinishError::Secrets(SecretStoreError::Unavailable) => {
-            "couldn't save your sign-in: your keychain is locked".to_owned()
+            "Couldn't save your sign-in: your keychain is locked.".to_owned()
         }
         FinishError::Secrets(SecretStoreError::Denied) => {
-            "couldn't save your sign-in: keychain access was denied".to_owned()
+            "Couldn't save your sign-in: keychain access was denied.".to_owned()
         }
-        FinishError::Secrets(SecretStoreError::Other { message }) => format!("couldn't save your sign-in: {message}"),
+        FinishError::Secrets(SecretStoreError::Other { message }) => format!("Couldn't save your sign-in: {message}."),
     }
 }
 
@@ -153,15 +194,16 @@ mod unit_tests {
 
     #[test]
     fn unreachable_causes() {
-        assert_eq!(unreachable_cause(Unreachable::Connect), "check your connection?");
-        assert_eq!(unreachable_cause(Unreachable::Timeout), "it took too long to answer.");
+        let connection = "Check your connection, then try again.";
+        assert_eq!(unreachable_cause(Unreachable::Connect), connection);
+        assert_eq!(unreachable_cause(Unreachable::Timeout), connection);
         assert_eq!(
             unreachable_cause(Unreachable::NotMatrix),
-            "it isn't answering as a Matrix server."
+            "It isn't answering as a Matrix server."
         );
         assert_eq!(
             unreachable_cause(Unreachable::Status { code: 502 }),
-            "it answered with error 502."
+            "It answered with error 502."
         );
     }
 
@@ -169,126 +211,162 @@ mod unit_tests {
     fn discover_errors() {
         assert_eq!(
             discover_error(NAME, &DiscoverError::NotAServer),
-            "that doesn't look like a server"
+            "That doesn't look like a server."
         );
         assert_eq!(
             discover_error(NAME, &DiscoverError::CouldntReach(Unreachable::Connect)),
-            "couldn't reach loaf.moe. check your connection?"
+            "Can't reach loaf.moe. Check your connection, then try again."
         );
         assert_eq!(
             discover_error(NAME, &DiscoverError::NotSignedOut),
-            "you're already signed in"
+            "You're already signed in."
+        );
+    }
+
+    #[test]
+    fn discover_banners() {
+        assert_eq!(
+            discover_banner(NAME, &DiscoverError::CouldntReach(Unreachable::NotMatrix)),
+            (
+                "can't reach loaf.moe".to_owned(),
+                "It isn't answering as a Matrix server.".to_owned()
+            )
+        );
+        assert_eq!(
+            discover_banner(NAME, &DiscoverError::NotAServer),
+            (
+                "can't use loaf.moe".to_owned(),
+                "That doesn't look like a server.".to_owned()
+            )
+        );
+        assert_eq!(
+            discover_banner(NAME, &DiscoverError::NotSignedOut),
+            (
+                "can't sign in to loaf.moe".to_owned(),
+                "You're already signed in.".to_owned()
+            )
         );
     }
 
     #[test]
     fn password_errors() {
         let cases = [
-            (PasswordError::NotStarted(NotStarted::Busy), "already signing in"),
+            (PasswordError::NotStarted(NotStarted::Busy), "Already signing in."),
             (
                 PasswordError::NotStarted(NotStarted::NotSignedOut),
-                "you're already signed in",
+                "You're already signed in.",
             ),
-            (PasswordError::Empty(EmptyFields::Username), "enter your username"),
-            (PasswordError::Empty(EmptyFields::Password), "enter your password"),
+            (PasswordError::Empty(EmptyFields::Username), "Enter your username."),
+            (PasswordError::Empty(EmptyFields::Password), "Enter your password."),
             (
                 PasswordError::Empty(EmptyFields::Both),
-                "enter your username and password",
+                "Enter your username and password.",
             ),
-            (PasswordError::WrongPassword, "that username and password don't match"),
-            (PasswordError::InvalidUsername, "that username isn't valid on loaf.moe"),
+            (
+                PasswordError::WrongPassword,
+                "That password is wrong for @chris:loaf.moe.",
+            ),
+            (PasswordError::InvalidUsername, "That username isn't valid on loaf.moe."),
             (
                 PasswordError::Account(AccountError::Deactivated),
-                "this account has been deactivated",
+                "This account has been deactivated.",
             ),
             (
                 PasswordError::Account(AccountError::Locked),
-                "this account is locked. ask loaf.moe's admin",
+                "This account is locked. Ask loaf.moe's admin to unlock it.",
             ),
             (
                 PasswordError::Account(AccountError::ServerFull {
                     admin_contact: "mailto:a@b".to_owned(),
                 }),
-                "loaf.moe is full right now. contact mailto:a@b",
+                "loaf.moe is full right now. Contact mailto:a@b.",
             ),
             (
                 PasswordError::RateLimited {
                     retry_after: Duration::from_secs(3),
                 },
-                "too many tries, so take a breather",
+                "Too many tries. Wait a moment, then try again.",
             ),
             (
                 PasswordError::Refused(Refusal {
                     code: "M_UNKNOWN".to_owned(),
                     message: "nope".to_owned(),
                 }),
-                "loaf.moe said no: nope (M_UNKNOWN)",
+                "loaf.moe refused the sign-in: nope (M_UNKNOWN).",
             ),
             (
                 PasswordError::CouldntReach(Unreachable::Timeout),
-                "couldn't reach loaf.moe. it took too long to answer.",
+                "Can't reach loaf.moe. Check your connection, then try again.",
             ),
             (
                 PasswordError::CouldntFinish(FinishError::Sdk {
                     message: "disk full".to_owned(),
                 }),
-                "couldn't set up this device: disk full",
+                "Couldn't set up this device: disk full.",
             ),
             (
                 PasswordError::CouldntFinish(FinishError::Secrets(SecretStoreError::Unavailable)),
-                "couldn't save your sign-in: your keychain is locked",
+                "Couldn't save your sign-in: your keychain is locked.",
             ),
             (
                 PasswordError::CouldntFinish(FinishError::Secrets(SecretStoreError::Denied)),
-                "couldn't save your sign-in: keychain access was denied",
+                "Couldn't save your sign-in: keychain access was denied.",
             ),
             (
                 PasswordError::CouldntFinish(FinishError::Secrets(SecretStoreError::Other {
                     message: "odd".to_owned(),
                 })),
-                "couldn't save your sign-in: odd",
+                "Couldn't save your sign-in: odd.",
             ),
         ];
         for (error, copy) in cases {
-            assert_eq!(password_error(NAME, &error), copy, "{error:?}");
+            assert_eq!(password_error(NAME, "chris", &error), copy, "{error:?}");
         }
+    }
+
+    #[test]
+    fn a_wrong_password_names_a_typed_user_id_as_typed() {
+        assert_eq!(
+            password_error(NAME, " @sam:matrix.org ", &PasswordError::WrongPassword),
+            "That password is wrong for @sam:matrix.org."
+        );
     }
 
     #[test]
     fn browser_errors() {
         let cases = [
-            (BrowserError::NotStarted(NotStarted::Busy), Some("already signing in")),
+            (BrowserError::NotStarted(NotStarted::Busy), Some("Already signing in.")),
             (
                 BrowserError::NotStarted(NotStarted::NotSignedOut),
-                Some("you're already signed in"),
+                Some("You're already signed in."),
             ),
             (BrowserError::Cancelled, None),
             (
                 BrowserError::BrowserDidntOpen {
                     message: "no browser".to_owned(),
                 },
-                Some("couldn't open your browser"),
+                Some("Couldn't open your browser."),
             ),
-            (BrowserError::Declined, Some("sign-in was declined on GitHub")),
+            (BrowserError::Declined, Some("Sign-in was declined on GitHub.")),
             (
                 BrowserError::RegistrationRefused,
-                Some("loaf.moe doesn't let loaf sign in through the browser"),
+                Some("loaf.moe doesn't let loaf sign in through the browser."),
             ),
             (
                 BrowserError::Account(AccountError::Deactivated),
-                Some("this account has been deactivated"),
+                Some("This account has been deactivated."),
             ),
             (
                 BrowserError::ProviderDidntFinish,
-                Some("GitHub didn't finish signing you in. try again?"),
+                Some("GitHub didn't finish signing you in."),
             ),
             (
                 BrowserError::CouldntReach(Unreachable::Status { code: 503 }),
-                Some("couldn't reach loaf.moe. it answered with error 503."),
+                Some("Can't reach loaf.moe. It answered with error 503."),
             ),
             (
                 BrowserError::CouldntFinish(FinishError::Secrets(SecretStoreError::Unavailable)),
-                Some("couldn't save your sign-in: your keychain is locked"),
+                Some("Couldn't save your sign-in: your keychain is locked."),
             ),
         ];
         for (error, copy) in cases {

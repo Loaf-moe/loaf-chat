@@ -1,30 +1,39 @@
-//! How each sign-in state looks: layout B, the brand panel beside the form.
+//! How each sign-in state looks: the brand panel beside a 340px form column.
 
-use gpui::{AnyElement, Context, IntoElement, ParentElement as _, Render, Styled as _, Window, div, px};
+use gpui::{
+    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
+    Window, div, px,
+};
 use loaf_core::session::Server;
 
-use super::copy::{ANOTHER_SERVER, continue_with, looking_for, to_server};
-use super::password::PasswordForm;
+use super::copy::{
+    ANOTHER_SERVER, COULDNT_SIGN_IN, NO_WAY_IN, USE_A_PASSWORD, cant_sign_in_to, continue_with, finish_on, found,
+    looking_for, sign_in_to,
+};
+use super::password::{PasswordField, PasswordForm};
 use super::server_entry::{Lookup, ServerEntry};
-use super::{LOAF_MOE, Screen, SignInScreen};
+use super::{Screen, SignInScreen};
+use crate::ui::banner::{Banner, BannerTone};
 use crate::ui::brand_panel::BrandPanel;
 use crate::ui::button::{Button, TRY_AGAIN, Variant};
-use crate::ui::error_note::ErrorNote;
-use crate::ui::field_note::FieldNote;
-use crate::ui::heading::Heading;
 use crate::ui::input::Input;
-use crate::ui::spinner::Spinner;
-use crate::ui::subtitle::Subtitle;
+use crate::ui::motion::arrive::PageFade;
 use crate::ui::surface::Surface;
-use crate::ui::text::TextStyle;
+use crate::ui::text::{Text, TextStyle, Tone};
+use crate::ui::theme::{SPACE_2, SPACE_3, SPACE_8};
+
+/// The form column's widest.
+const COLUMN: f32 = 340.0;
 
 impl Render for SignInScreen {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let page = self.screen.page();
         let form = match &self.screen {
             Screen::Discovering { name, _task: _ } => vec![
-                sign_in_heading(),
-                Subtitle::new(looking_for(name)).into_any_element(),
-                div().pt(px(8.0)).child(Spinner).into_any_element(),
+                title(sign_in_to(name)),
+                Text::new(TextStyle::Body, looking_for(name))
+                    .tone(Tone::Muted)
+                    .into_any_element(),
             ],
             Screen::Choose {
                 server,
@@ -37,16 +46,10 @@ impl Render for SignInScreen {
                 prefill: _,
                 _task: _,
             } => vec![
-                div()
-                    .pb(px(8.0))
-                    .flex()
-                    .justify_center()
-                    .child(Spinner)
+                title("finish in your browser"),
+                Text::new(TextStyle::Body, finish_on(name))
+                    .tone(Tone::Body)
                     .into_any_element(),
-                Heading::new(TextStyle::DisplayMd, "Finish in your")
-                    .emphasis("browser")
-                    .into_any_element(),
-                Subtitle::new(format!("sign in on {name}, then come back here")).into_any_element(),
                 Button::new("cancel", "cancel")
                     .variant(Variant::Outline)
                     .full_width()
@@ -55,145 +58,133 @@ impl Render for SignInScreen {
             ],
             Screen::Password(form) => password(form, cx),
             Screen::ServerEntry(entry) => server_entry(entry, &self.home, cx),
-            Screen::Unreachable { name: _, detail } => vec![
-                Heading::new(TextStyle::DisplayMd, "Hmm,")
-                    .emphasis("no answer")
+            Screen::Unreachable {
+                name,
+                title: banner,
+                detail,
+            } => vec![
+                title(sign_in_to(name)),
+                Banner::new(BannerTone::Danger, banner.clone())
+                    .body(detail.clone())
                     .into_any_element(),
-                Subtitle::new(detail.clone()).into_any_element(),
                 Button::new("retry", TRY_AGAIN)
                     .full_width()
                     .on_click(cx.listener(|this, _, _, cx| this.retry(cx)))
                     .into_any_element(),
-                another_server(ANOTHER_SERVER.to_owned(), cx),
+                another_server(Variant::Ghost, cx),
             ],
             Screen::NoWayIn { server } => vec![
-                sign_in_heading(),
-                Subtitle::new(format!(
-                    "can't sign in to {} from loaf: it offers no way in loaf supports",
-                    server.name()
-                ))
-                .into_any_element(),
-                another_server(ANOTHER_SERVER.to_owned(), cx),
+                title(sign_in_to(server.name())),
+                Banner::new(BannerTone::Danger, cant_sign_in_to(server.name()))
+                    .body(NO_WAY_IN)
+                    .into_any_element(),
+                another_server(Variant::Primary, cx),
             ],
         };
         Surface::new(
             div().size_full().flex().child(BrandPanel).child(
                 div()
                     .flex_1()
+                    .min_w_0()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .px(px(32.0))
+                    .px(SPACE_8)
                     .child(
                         div()
+                            .debug_selector(|| "sign-in column".into())
                             .w_full()
-                            .max_w(px(340.0))
-                            .flex()
-                            .flex_col()
-                            .gap(px(10.0))
-                            .children(form),
+                            .max_w(px(COLUMN))
+                            .child(PageFade::new(page, div().flex().flex_col().gap(SPACE_3).children(form))),
                     ),
             ),
         )
     }
 }
 
-/// A server's ways in: one button per browser method, the password link,
-/// and the way to another server.
+/// A server's ways in: a button per browser method, the password form, and
+/// the way to another server; a failed browser try's banner above them.
 fn choices(server: &Server, error: Option<&str>, cx: &Context<SignInScreen>) -> Vec<AnyElement> {
-    let mut form = vec![
-        sign_in_heading(),
-        Subtitle::new(to_server(server.name())).into_any_element(),
-    ];
+    let mut form = vec![title(sign_in_to(server.name()))];
     if let Some(error) = error {
-        form.push(ErrorNote::new(error.to_owned()).into_any_element());
+        form.push(
+            Banner::new(BannerTone::Danger, COULDNT_SIGN_IN)
+                .body(error.to_owned())
+                .into_any_element(),
+        );
     }
     for (index, browser) in server.browser_sign_ins().into_iter().enumerate() {
-        let label = continue_with(browser.name());
-        let button = if index == 0 {
-            Button::new(("browser", index), label).full_width()
+        let variant = if index == 0 {
+            Variant::Primary
         } else {
-            Button::new(("browser", index), label)
-                .variant(Variant::Outline)
-                .full_width()
+            Variant::Secondary
         };
         form.push(
-            button
+            Button::new(("browser", index), continue_with(browser.name()))
+                .variant(variant)
+                .full_width()
                 .on_click(cx.listener(move |this, _, window, cx| this.start_browser(index, window, cx)))
                 .into_any_element(),
         );
     }
     if server.password_sign_in().is_some() {
         form.push(
-            Button::new("password", "use a username and password")
-                .variant(Variant::Ghost)
+            Button::new("password", USE_A_PASSWORD)
+                .variant(Variant::Outline)
+                .full_width()
                 .on_click(cx.listener(|this, _, window, cx| this.use_password(window, cx)))
                 .into_any_element(),
         );
     }
-    let another = if server.name() == LOAF_MOE {
-        format!("not on {LOAF_MOE}? {ANOTHER_SERVER}")
-    } else {
-        ANOTHER_SERVER.to_owned()
-    };
-    form.push(another_server(another, cx));
+    form.push(another_server(Variant::Ghost, cx));
     form
 }
 
-/// The username and password form.
+/// The username and password form, each error under its field.
 fn password(form: &PasswordForm, cx: &Context<SignInScreen>) -> Vec<AnyElement> {
     let (label, enabled) = form.button_label(cx);
     let running = form.running.is_some();
-    let mut elements = vec![
-        sign_in_heading(),
-        Subtitle::new(to_server(form.server.name())).into_any_element(),
-    ];
-    if let Some(error) = &form.error {
-        elements.push(ErrorNote::new(error.clone()).into_any_element());
-    }
-    elements.push(
+    let field_error = |field| form.error_for(field).map(SharedString::from);
+    vec![
+        title(sign_in_to(form.server.name())),
         Input::new("username", &form.username)
+            .error(field_error(PasswordField::Username))
             .disabled(running)
             .into_any_element(),
-    );
-    elements.push(
         Input::new("password", &form.password)
+            .error(field_error(PasswordField::Password))
             .disabled(running)
             .into_any_element(),
-    );
-    elements.push(
         Button::new("sign-in", label)
             .full_width()
             .disabled(!enabled)
             .on_click(cx.listener(|this, _, window, cx| this.submit_password(window, cx)))
             .into_any_element(),
-    );
-    elements.push(match form.server.browser_sign_ins().first() {
-        Some(browser) => Button::new("back", format!("back to {}", continue_with(browser.name())))
-            .variant(Variant::Ghost)
-            .on_click(cx.listener(|this, _, _, cx| this.back_to_choices(cx)))
-            .into_any_element(),
-        None => another_server(ANOTHER_SERVER.to_owned(), cx),
-    });
-    elements
+        if form.server.browser_sign_ins().is_empty() {
+            another_server(Variant::Ghost, cx)
+        } else {
+            Button::new("back", "back")
+                .variant(Variant::Ghost)
+                .full_width()
+                .on_click(cx.listener(|this, _, _, cx| this.back_to_choices(cx)))
+                .into_any_element()
+        },
+    ]
 }
 
-/// The server field, the line saying where its lookup is, and "continue".
+/// The server field with its lookup as the hint, and "continue".
 fn server_entry(entry: &ServerEntry, home: &str, cx: &Context<SignInScreen>) -> Vec<AnyElement> {
-    let line = match &entry.lookup {
-        Lookup::Idle | Lookup::Waiting { _timer: _ } => String::new(),
-        Lookup::Looking { host, _task: _ } => looking_for(host),
-        Lookup::Found { server, prefill: _ } => format!("found {}", server.name()),
-        Lookup::Failed(message) => message.clone(),
+    let field = Input::new("server", &entry.field);
+    let field = match &entry.lookup {
+        Lookup::Idle | Lookup::Waiting { _timer: _ } => field,
+        Lookup::Looking { host, _task: _ } => field.hint(looking_for(host)),
+        Lookup::Found { server, prefill: _ } => field.hint(found(server.name())),
+        Lookup::Failed(message) => field.error(Some(message.clone().into())),
     };
     let found = matches!(entry.lookup, Lookup::Found { server: _, prefill: _ });
     vec![
-        Heading::new(TextStyle::DisplayMd, "Which")
-            .emphasis("server?")
-            .into_any_element(),
-        Subtitle::new("a name, a link, or your full @id").into_any_element(),
-        Input::new("server", &entry.field).into_any_element(),
-        FieldNote::new("lookup", line).into_any_element(),
+        title("which server?"),
+        field.into_any_element(),
         Button::new("continue", "continue")
             .full_width()
             .disabled(!found)
@@ -201,22 +192,25 @@ fn server_entry(entry: &ServerEntry, home: &str, cx: &Context<SignInScreen>) -> 
             .into_any_element(),
         Button::new("home", format!("back to {home}"))
             .variant(Variant::Ghost)
+            .full_width()
             .on_click(cx.listener(|this, _, _, cx| this.back_to_home(cx)))
             .into_any_element(),
     ]
 }
 
-/// "Sign *in*".
-fn sign_in_heading() -> AnyElement {
-    Heading::new(TextStyle::DisplayMd, "Sign")
-        .emphasis("in")
+/// The screen's title, with `space-2` under it.
+fn title(text: impl Into<SharedString>) -> AnyElement {
+    div()
+        .pb(SPACE_2)
+        .child(Text::new(TextStyle::TitleLg, text))
         .into_any_element()
 }
 
-/// The link to the server field.
-fn another_server(label: String, cx: &Context<SignInScreen>) -> AnyElement {
-    Button::new("another", label)
-        .variant(Variant::Ghost)
+/// The way to the server field.
+fn another_server(variant: Variant, cx: &Context<SignInScreen>) -> AnyElement {
+    Button::new("another", ANOTHER_SERVER)
+        .variant(variant)
+        .full_width()
         .on_click(cx.listener(|this, _, window, cx| this.use_another_server(window, cx)))
         .into_any_element()
 }

@@ -15,9 +15,8 @@ use crate::features::signed_in::SignedIn;
 use crate::startup::{self, Failure};
 use crate::ui::button::{Button, TRY_AGAIN};
 use crate::ui::heading::Heading;
-use crate::ui::subtitle::Subtitle;
 use crate::ui::surface::Surface;
-use crate::ui::text::TextStyle;
+use crate::ui::text::{Text, TextStyle, Tone};
 use crate::ui::window_chrome::WindowChrome;
 
 /// The server the sign-in screen discovers on open and goes back to.
@@ -76,7 +75,7 @@ impl Render for Root {
                     .items_center()
                     .justify_center()
                     .child(Heading::new(TextStyle::TitleLg, failure.heading.clone()))
-                    .child(Subtitle::new(failure.detail.clone()))
+                    .child(Text::new(TextStyle::Body, failure.detail.clone()).tone(Tone::Muted))
                     .child(
                         div().w_48().child(
                             Button::new("try-again", TRY_AGAIN)

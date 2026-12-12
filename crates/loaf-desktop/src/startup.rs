@@ -160,7 +160,7 @@ pub fn run() {
     // macOS hands a second launch to the running app.
     #[cfg(target_os = "macos")]
     application.on_reopen(refocus);
-    // gpui-component's icons: the spinner's, and the window controls' on Linux.
+    // The logo's cat, and gpui-component's icons: the kit's, and the window controls' on Linux.
     let application = application.with_assets(Assets);
     application.run(move |cx: &mut App| {
         init(cx);

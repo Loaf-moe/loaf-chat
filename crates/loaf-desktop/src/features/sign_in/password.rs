@@ -17,8 +17,8 @@ pub struct PasswordForm {
     pub username: Entity<InputState>,
     /// The password field, masked.
     pub password: Entity<InputState>,
-    /// Why the last try failed.
-    pub error: Option<String>,
+    /// Why the last try failed, under the field it's about.
+    pub error: Option<FieldError>,
     /// The sign-in in flight; the controls are disabled while it runs.
     pub running: Option<Task<()>>,
     /// The rate-limit countdown, while the server asks to wait.
@@ -27,13 +27,38 @@ pub struct PasswordForm {
     pub subscriptions: Vec<Subscription>,
 }
 
+/// The form's two fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasswordField {
+    /// The username.
+    Username,
+    /// The password.
+    Password,
+}
+
+/// Why a try failed, shown under `field`.
+pub struct FieldError {
+    /// The field the error is about.
+    pub field: PasswordField,
+    /// What went wrong, as a sentence.
+    pub text: String,
+}
+
 impl PasswordForm {
-    /// "sign in", "signing in…", or the countdown, for the button.
+    /// The error to show under `field`, if it has one.
+    pub fn error_for(&self, field: PasswordField) -> Option<String> {
+        self.error
+            .as_ref()
+            .filter(|error| error.field == field)
+            .map(|error| error.text.clone())
+    }
+
+    /// "sign in", "signing in", or the countdown, for the button.
     pub fn button_label(&self, cx: &gpui::App) -> (String, bool) {
         if let Some(label) = self.retry.as_ref().and_then(|retry| retry.read(cx).label()) {
             (label, false)
         } else if self.running.is_some() {
-            ("signing in…".to_owned(), false)
+            ("signing in".to_owned(), false)
         } else {
             ("sign in".to_owned(), true)
         }
@@ -51,13 +76,13 @@ impl SignInScreen {
         cx: &mut Context<Self>,
     ) {
         let username = cx.new(|cx| {
-            let mut field = InputState::new(window, cx).placeholder("username");
+            let mut field = InputState::new(window, cx);
             if let Some(prefill) = prefill {
                 field.set_value(prefill, window, cx);
             }
             field
         });
-        let password = cx.new(|cx| InputState::new(window, cx).placeholder("password").masked(true));
+        let password = cx.new(|cx| InputState::new(window, cx).masked(true));
         let submit_on_enter = |this: &mut Self,
                                _: &Entity<InputState>,
                                event: &InputEvent,
@@ -126,7 +151,8 @@ impl SignInScreen {
         let Err(error) = outcome else {
             return;
         };
-        form.error = Some(copy::password_error(form.server.name(), &error));
+        let username = form.username.read(cx).value().to_string();
+        let text = copy::password_error(form.server.name(), &username, &error);
         if let PasswordError::RateLimited { retry_after } = &error {
             let seconds = retry_after.as_secs().max(1);
             let countdown = cx.new(|cx| Countdown::start(seconds, cx));
@@ -135,7 +161,7 @@ impl SignInScreen {
         }
         let field = match error {
             PasswordError::Empty(EmptyFields::Username | EmptyFields::Both) | PasswordError::InvalidUsername => {
-                &form.username
+                PasswordField::Username
             }
             PasswordError::Empty(EmptyFields::Password)
             | PasswordError::NotStarted(_)
@@ -144,9 +170,14 @@ impl SignInScreen {
             | PasswordError::RateLimited { retry_after: _ }
             | PasswordError::Refused(_)
             | PasswordError::CouldntReach(_)
-            | PasswordError::CouldntFinish(_) => &form.password,
+            | PasswordError::CouldntFinish(_) => PasswordField::Password,
         };
-        field.read(cx).focus_handle(cx).focus(window, cx);
+        form.error = Some(FieldError { field, text });
+        let input = match field {
+            PasswordField::Username => &form.username,
+            PasswordField::Password => &form.password,
+        };
+        input.read(cx).focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 }

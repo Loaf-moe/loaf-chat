@@ -301,6 +301,7 @@ impl RenderOnce for Button {
                 div()
                     .relative()
                     .flex()
+                    .min_w_0()
                     .items_center()
                     .gap(SPACE_2)
                     .when_some(self.icon, |content, icon| {
@@ -308,12 +309,17 @@ impl RenderOnce for Button {
                         content.child(
                             div()
                                 .debug_selector(move || selector)
+                                .flex_none()
                                 .child(Icon::new(icon).size(ICON_SM).text_color(paint.text)),
                         )
                     })
                     .child({
                         let selector = format!("button {} label", self.label);
-                        div().debug_selector(move || selector).child(self.label)
+                        div()
+                            .debug_selector(move || selector)
+                            .min_w_0()
+                            .truncate()
+                            .child(self.label)
                     }),
             )
     }

@@ -10,9 +10,6 @@ pub mod brand_panel;
 pub mod button;
 pub mod card;
 pub mod checkbox;
-pub mod error_note;
-pub mod eyebrow;
-pub mod field_note;
 pub mod focus_ring;
 pub mod fonts;
 pub mod heading;
@@ -20,14 +17,11 @@ pub mod icon_button;
 pub mod input;
 pub mod logo;
 pub mod motion;
-pub mod spinner;
-pub mod subtitle;
 pub mod surface;
 pub mod switch;
 pub mod tabs;
 pub mod text;
 pub mod theme;
-pub mod user_id_title;
 pub mod window_chrome;
 
 /// The UI kit renders in both appearances, and buttons honour `disabled`.
@@ -46,16 +40,10 @@ mod unit_tests {
 
     use super::brand_panel::BrandPanel;
     use super::button::{Button, Variant};
-    use super::error_note::ErrorNote;
-    use super::eyebrow::Eyebrow;
-    use super::field_note::FieldNote;
     use super::heading::Heading;
     use super::input::Input;
-    use super::spinner::Spinner;
-    use super::subtitle::Subtitle;
     use super::surface::Surface;
     use super::text::TextStyle;
-    use super::user_id_title::UserIdTitle;
     use crate::test_support::themed_window;
 
     /// Every component, with a counter behind two buttons.
@@ -81,13 +69,7 @@ mod unit_tests {
                         .flex()
                         .flex_col()
                         .w_64()
-                        .child(Eyebrow::new("SIGNED IN"))
-                        .child(UserIdTitle::new("@alice", ":loaf.moe"))
                         .child(Heading::new(TextStyle::DisplayMd, "Sign").emphasis("in"))
-                        .child(Subtitle::new("to loaf.moe"))
-                        .child(FieldNote::new("lookup", "found loaf.moe"))
-                        .child(ErrorNote::new("that username and password don't match"))
-                        .child(Spinner)
                         .child(Input::new("note", &self.field).disabled(false))
                         .child(
                             Button::new("go", "go")

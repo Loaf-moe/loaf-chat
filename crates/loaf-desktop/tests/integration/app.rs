@@ -42,7 +42,7 @@ fn sign_out_returns_to_sign_in(cx: &mut TestAppContext) {
     let cx = open_app(cx, &ports, server.address());
     wait_for(cx, "button sign out");
     click(cx, "button sign out");
-    wait_for(cx, "button use a username and password");
+    wait_for(cx, "button use a password");
 }
 
 #[gpui::test]
@@ -50,7 +50,7 @@ fn the_window_follows_a_session_changed_outside_it(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let server = start_server(&ports);
     let cx = open_app(cx, &ports, server.address());
-    wait_for(cx, "button use a username and password");
+    wait_for(cx, "button use a password");
 
     let session = cx.read(|cx| Arc::clone(cx.global::<Bridge>().core().session()));
     let SessionState::SignedOut(signed_out) = session.state().get() else {
@@ -67,7 +67,7 @@ fn the_window_follows_a_session_changed_outside_it(cx: &mut TestAppContext) {
         panic!("not signed in");
     };
     ports.block_on(account.sign_out());
-    wait_for(cx, "button use a username and password");
+    wait_for(cx, "button use a password");
 }
 
 #[cfg(target_os = "macos")]
@@ -76,7 +76,7 @@ fn the_sign_in_page_has_the_window_chrome(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let server = start_server(&ports);
     let cx = open_app(cx, &ports, server.address());
-    wait_for(cx, "button use a username and password");
+    wait_for(cx, "button use a password");
     assert!(is_shown(cx, "window chrome"));
 }
 

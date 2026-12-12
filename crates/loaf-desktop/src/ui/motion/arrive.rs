@@ -7,7 +7,7 @@ use gpui::{
     AnyElement, App, ElementId, IntoElement, ParentElement as _, Pixels, RenderOnce, Styled as _, Window, div, px,
 };
 
-use super::{Curve, DURATION_BASE, DURATION_RISE, Timing, Transition};
+use super::{Curve, DURATION_BASE, DURATION_QUICK, DURATION_RISE, Timing, Transition};
 use crate::ui::theme::SPACE_2;
 
 /// How far along its arrival something is drawn.
@@ -73,6 +73,43 @@ impl RenderOnce for Arrive {
             .top(arrival.drop)
             .opacity(arrival.opacity)
             .child(self.child)
+    }
+}
+
+/// A page fading in over `duration-quick` each time its id changes.
+#[derive(IntoElement)]
+pub struct PageFade {
+    /// Names the page: a new id fades in afresh.
+    id: ElementId,
+    /// The page.
+    child: AnyElement,
+}
+
+impl PageFade {
+    /// `child`, the page named `id`.
+    pub fn new(id: impl Into<ElementId>, child: impl IntoElement) -> Self {
+        Self {
+            id: id.into(),
+            child: child.into_any_element(),
+        }
+    }
+}
+
+impl RenderOnce for PageFade {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let quick = Timing::new(DURATION_QUICK, Curve::Out);
+        let state = window.use_keyed_state(self.id, cx, |_, _| {
+            let mut fading = Transition::at(0.0);
+            fading.set_target(1.0, quick, quick, Instant::now());
+            fading
+        });
+        let now = Instant::now();
+        let reduce = cx.reduce_motion();
+        let fading = *state.read(cx);
+        if fading.running(now, reduce) {
+            window.request_animation_frame();
+        }
+        div().size_full().opacity(fading.value(now, reduce)).child(self.child)
     }
 }
 

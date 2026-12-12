@@ -5,10 +5,8 @@ use gpui::{Context, IntoElement, ParentElement as _, Render, Styled as _, Task, 
 use loaf_core::session::Account;
 
 use crate::ui::button::{Button, Variant};
-use crate::ui::eyebrow::Eyebrow;
-use crate::ui::subtitle::Subtitle;
 use crate::ui::surface::Surface;
-use crate::ui::user_id_title::UserIdTitle;
+use crate::ui::text::{Text, TextStyle, Tone};
 
 /// Shows the signed-in account.
 pub struct SignedIn {
@@ -58,9 +56,9 @@ impl Render for SignedIn {
                 .items_center()
                 .justify_center()
                 .gap(px(8.0))
-                .child(Eyebrow::new("SIGNED IN"))
-                .child(UserIdTitle::new(local.to_owned(), server.to_owned()))
-                .child(Subtitle::new("the rest of your loaf is still rising 🍞"))
+                .child(Text::new(TextStyle::Eyebrow, "signed in").tone(Tone::Muted))
+                .child(Text::new(TextStyle::TitleLg, format!("{local}{server}")))
+                .child(Text::new(TextStyle::Body, "the rest of your loaf is still rising").tone(Tone::Muted))
                 .child(
                     div().pt(px(8.0)).w(px(160.0)).child(
                         Button::new("sign-out", label)

@@ -137,6 +137,7 @@ impl RenderOnce for Banner {
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .when_some(error_name, |content, name| content.debug_selector(move || name))
