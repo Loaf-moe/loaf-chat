@@ -5,10 +5,16 @@ use std::env::home_dir;
 use std::env::var_os;
 #[cfg(target_os = "linux")]
 use std::ffi::OsString;
+#[cfg(target_os = "linux")]
+use std::io;
 use std::path::{Path, PathBuf};
 
+#[cfg(target_os = "linux")]
+use gpui::WindowDecorations;
 use gpui::{App, AppContext as _, Bounds, TitlebarOptions, Window, WindowBounds, WindowOptions, px, size};
 use loaf_core::core::{CoreConfig, StartError};
+#[cfg(target_os = "linux")]
+use tokio::sync::mpsc::UnboundedReceiver;
 use tracing_appender::non_blocking::NonBlocking;
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
@@ -18,6 +24,8 @@ use crate::app::{Home, Root};
 use crate::bridge::{Bridge, BridgeError};
 use crate::features::sign_in::LOAF_MOE;
 use crate::identity::{APP_NAME, BUNDLE_ID};
+#[cfg(target_os = "linux")]
+use crate::single_instance::{self, Claim};
 use crate::ui::fonts;
 use crate::ui::theme::Theme;
 use crate::{platform, quit};
@@ -54,6 +62,19 @@ fn linux_data_dir(xdg_data_home: Option<OsString>, home: Option<PathBuf>) -> Pat
         .or_else(|| home.map(|home| home.join(".local/share")))
         .unwrap_or_default()
         .join(BUNDLE_ID)
+}
+
+/// Where the running copy listens for later launches: `$XDG_RUNTIME_DIR`,
+/// or the data folder when that's unset or relative.
+#[cfg(target_os = "linux")]
+fn socket_path(runtime_dir: Option<OsString>, data_dir: &Path) -> PathBuf {
+    runtime_dir
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .map_or_else(
+            || data_dir.join("instance.sock"),
+            |dir| dir.join(format!("{BUNDLE_ID}.sock")),
+        )
 }
 
 /// Opens the platform ports and starts the core on them.
@@ -121,12 +142,31 @@ fn start_logging() -> Option<WorkerGuard> {
 /// Starts the core, then runs the app until its window closes.
 pub fn run() {
     let _logs = start_logging();
+    // Before gpui connects to the display, so a second copy opens nothing.
+    #[cfg(target_os = "linux")]
+    let launches = match claim_instance() {
+        Ok(Claim::Running) => {
+            tracing::info!("loaf is already running; told it about this launch");
+            return;
+        }
+        Ok(Claim::First(instance)) => Some(instance.listen_for_launches()),
+        Err(error) => {
+            tracing::error!(%error, "couldn't claim the app's socket; running without single instance");
+            None
+        }
+    };
     let application = gpui_platform::application();
     // macOS hands a second launch to the running app.
     #[cfg(target_os = "macos")]
     application.on_reopen(refocus);
+    // gpui-component's icons: the spinner's, and the window controls' on Linux.
+    let application = application.with_assets(gpui_kit_assets::Assets);
     application.run(move |cx: &mut App| {
         init(cx);
+        #[cfg(target_os = "linux")]
+        if let Some(launches) = launches {
+            refocus_on_launch(launches, cx);
+        }
         quit::install(cx, |cx| cx.quit());
         // Restore is offline and quick; the window opens on the right screen.
         cx.spawn(async move |cx| {
@@ -137,9 +177,37 @@ pub fn run() {
     });
 }
 
+/// Claims the app's socket, or tells the running copy about this launch.
+///
+/// # Errors
+///
+/// No copy answered and the socket couldn't be bound.
+#[cfg(target_os = "linux")]
+fn claim_instance() -> io::Result<Claim> {
+    single_instance::claim(&socket_path(var_os("XDG_RUNTIME_DIR"), &data_dir()))
+}
+
+/// Brings the window forward at each later launch.
+#[cfg(target_os = "linux")]
+fn refocus_on_launch(mut launches: UnboundedReceiver<()>, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        while launches.recv().await.is_some() {
+            cx.update(refocus);
+        }
+    })
+    .detach();
+}
+
 /// Brings the app and its window to the front, a minimised window included.
-#[cfg(target_os = "macos")]
+///
+/// ponytail: on Wayland the compositor wants a token from a recent input to
+/// raise a window, and gpui can't take the one the second launch was given,
+/// so KDE's and GNOME's compositors mark the window as wanting attention
+/// instead. Raising it needs gpui to accept an `XDG_ACTIVATION_TOKEN` from
+/// outside.
 pub fn refocus(cx: &mut App) {
+    // Linux has no app to activate, only its window.
+    #[cfg(target_os = "macos")]
     cx.activate(true);
     if let Some(window) = cx.windows().first()
         && let Err(error) = window.update(cx, |_, window, _| window.activate_window())
@@ -168,10 +236,11 @@ fn titlebar() -> TitlebarOptions {
     }
 }
 
-/// Readies gpui-component and loaf's fonts; the app does this before its
-/// window opens.
+/// Readies gpui-component, Loaf's theme in it, and Loaf's fonts; the app
+/// does this before its window opens.
 pub fn init(cx: &mut App) {
     gpui_component::init(cx);
+    Theme::register(cx);
     if let Err(error) = fonts::register(cx) {
         tracing::error!(%error, "fonts");
     }
@@ -189,6 +258,13 @@ pub fn open_window(started: Result<Bridge, Failure>, home: String, cx: &mut App)
         ))),
         window_min_size: Some(size(px(760.0), px(520.0))),
         titlebar: Some(titlebar()),
+        // The Wayland app id and X11 class, which the desktop entry
+        // `moe.loaf.chat.desktop` is named after.
+        #[cfg(target_os = "linux")]
+        app_id: Some(BUNDLE_ID.to_owned()),
+        // What the compositor grants decides the chrome (`ui::window_chrome::WindowChrome`).
+        #[cfg(target_os = "linux")]
+        window_decorations: Some(WindowDecorations::Client),
         ..WindowOptions::default()
     };
     let opened = cx.open_window(options, |window, cx| {
@@ -203,19 +279,17 @@ pub fn open_window(started: Result<Bridge, Failure>, home: String, cx: &mut App)
     }
 }
 
-/// Sets loaf's tokens and gpui-component's own theme for the window's
-/// appearance, so both follow the system's light and dark.
+/// Sets Loaf's tokens, and Loaf's theme registered with gpui-component, for
+/// the window's appearance, so both follow the system's light and dark.
 fn apply_appearance(window: &mut Window, cx: &mut App) {
-    cx.set_global(Theme::for_appearance(window.appearance()));
-    gpui_component::Theme::sync_system_appearance(Some(window), cx);
-    window.refresh();
+    Theme::apply(window.appearance(), cx);
 }
 
 #[cfg(test)]
 mod unit_tests {
     use std::fs::write;
     #[cfg(target_os = "linux")]
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use tempfile::TempDir;
 
@@ -240,6 +314,22 @@ mod unit_tests {
     fn without_xdg_data_home_the_data_is_in_local_share() {
         let dir = super::linux_data_dir(None, Some("/home/me".into()));
         assert_eq!(dir, PathBuf::from("/home/me/.local/share/moe.loaf.chat"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_socket_is_in_the_runtime_dir() {
+        let path = super::socket_path(Some("/run/user/1000".into()), Path::new("/data"));
+        assert_eq!(path, PathBuf::from("/run/user/1000/moe.loaf.chat.sock"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn without_an_absolute_runtime_dir_the_socket_is_in_the_data_folder() {
+        for runtime_dir in [None, Some("run".into())] {
+            let path = super::socket_path(runtime_dir, Path::new("/data"));
+            assert_eq!(path, PathBuf::from("/data/instance.sock"));
+        }
     }
 
     #[test]

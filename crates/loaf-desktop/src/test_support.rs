@@ -5,6 +5,8 @@ use gpui::TestAppContext;
 
 use crate::ui::fonts;
 use crate::ui::theme::Theme;
+#[cfg(target_os = "linux")]
+use crate::ui::window_chrome::Desktop;
 
 /// Opens a test window on the root `build` makes, with the theme for
 /// `appearance`, the fonts and gpui-component ready.
@@ -19,7 +21,11 @@ where
     cx.update(|cx| {
         gpui_component::init(cx);
         fonts::register(cx).unwrap();
-        cx.set_global(Theme::for_appearance(appearance));
+        Theme::register(cx);
+        Theme::apply(appearance, cx);
+        // Whatever desktop runs the tests, they see one that stacks.
+        #[cfg(target_os = "linux")]
+        cx.set_global(Desktop::Stacking);
     });
     cx.add_window_view(build)
 }

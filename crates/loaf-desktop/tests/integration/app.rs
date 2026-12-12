@@ -6,8 +6,9 @@ use alloc::sync::Arc;
 use gpui::TestAppContext;
 use loaf_core::session::SessionState;
 use loaf_desktop::Bridge;
+use loaf_desktop::refocus;
 #[cfg(target_os = "macos")]
-use loaf_desktop::{Failure, init, open_window, refocus};
+use loaf_desktop::{Failure, init, open_window};
 
 #[cfg(target_os = "macos")]
 use crate::support::is_shown;
@@ -71,17 +72,17 @@ fn the_window_follows_a_session_changed_outside_it(cx: &mut TestAppContext) {
 
 #[cfg(target_os = "macos")]
 #[gpui::test]
-fn the_sign_in_page_has_the_drag_band(cx: &mut TestAppContext) {
+fn the_sign_in_page_has_the_window_chrome(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let server = start_server(&ports);
     let cx = open_app(cx, &ports, server.address());
     wait_for(cx, "button use a username and password");
-    assert!(is_shown(cx, "drag band"));
+    assert!(is_shown(cx, "window chrome"));
 }
 
 #[cfg(target_os = "macos")]
 #[gpui::test]
-fn the_failure_face_has_the_drag_band(cx: &mut TestAppContext) {
+fn the_failure_face_has_the_window_chrome(cx: &mut TestAppContext) {
     let failure = Failure {
         heading: "loaf couldn't start".to_owned(),
         detail: "why".to_owned(),
@@ -93,12 +94,11 @@ fn the_failure_face_has_the_drag_band(cx: &mut TestAppContext) {
     let window = cx.update(|cx| cx.windows().first().copied()).unwrap();
     let cx = gpui::VisualTestContext::from_window(window, cx).into_mut();
     wait_for(cx, "button try again");
-    assert!(is_shown(cx, "drag band"));
+    assert!(is_shown(cx, "window chrome"));
 }
 
-#[cfg(target_os = "macos")]
 #[gpui::test]
-fn reopening_brings_the_window_forward(cx: &mut TestAppContext) {
+fn refocus_brings_the_window_forward(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let server = start_server(&ports);
     let cx = open_app(cx, &ports, server.address());

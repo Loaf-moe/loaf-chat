@@ -68,12 +68,30 @@ cp target/debug/loaf-desktop "$app/MacOS/loaf-desktop"
 codesign --force --sign - "target/debug/Loaf Chat.app"
 """
 
-[tasks.desktop]
-description = "Run the desktop app: the bundle on macOS, the binary on Linux"
+[tasks.install-desktop-entry]
+description = "Build the desktop app and install its desktop entry and icon into ~/.local/share (Linux)"
+shell = "bash -c"
 run = """
+set -eu
+cargo build -p loaf-desktop --locked
+data="${XDG_DATA_HOME:-$HOME/.local/share}"
+# The compositor finds the icon through the entry named after the app id.
+install -Dm644 crates/loaf-desktop/linux/moe.loaf.chat.png "$data/icons/hicolor/512x512/apps/moe.loaf.chat.png"
+entry=$(<crates/loaf-desktop/linux/moe.loaf.chat.desktop)
+# Quoted, so a path with spaces stays one argument.
+# ponytail: a `"`, `$`, backtick, backslash, `&` or `%` in the path would need escaping.
+exec_path='"'"$PWD/target/debug/loaf-desktop"'"'
+mkdir -p "$data/applications"
+printf '%s\n' "${entry//@EXEC@/$exec_path}" >"$data/applications/moe.loaf.chat.desktop"
+"""
+
+[tasks.desktop]
+description = "Run the desktop app: the bundle on macOS; on Linux, the binary after installing its desktop entry and icon"
+run = """
+set -eu
 if [ "$(uname)" = Darwin ]; then
   mise run bundle && open "target/debug/Loaf Chat.app"
 else
-  cargo run -p loaf-desktop
+  mise run install-desktop-entry && target/debug/loaf-desktop
 fi
 """
