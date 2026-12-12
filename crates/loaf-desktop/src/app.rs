@@ -78,7 +78,8 @@ impl Render for Root {
                     .child(Subtitle::new(failure.detail.clone()))
                     .child(
                         div().w_48().child(
-                            Button::primary("try-again", TRY_AGAIN)
+                            Button::new("try-again", TRY_AGAIN)
+                                .full_width()
                                 .on_click(cx.listener(|this, _, window, cx| this.retry(window, cx))),
                         ),
                     ),

@@ -4,7 +4,7 @@
 use gpui::{Context, IntoElement, ParentElement as _, Render, Styled as _, Task, Window, div, px};
 use loaf_core::session::Account;
 
-use crate::ui::button::Button;
+use crate::ui::button::{Button, Variant};
 use crate::ui::eyebrow::Eyebrow;
 use crate::ui::subtitle::Subtitle;
 use crate::ui::surface::Surface;
@@ -63,7 +63,9 @@ impl Render for SignedIn {
                 .child(Subtitle::new("the rest of your loaf is still rising 🍞"))
                 .child(
                     div().pt(px(8.0)).w(px(160.0)).child(
-                        Button::secondary("sign-out", label)
+                        Button::new("sign-out", label)
+                            .variant(Variant::Outline)
+                            .full_width()
                             .disabled(self.signing_out.is_some())
                             .on_click(cx.listener(|this, _, _, cx| this.sign_out(cx))),
                     ),

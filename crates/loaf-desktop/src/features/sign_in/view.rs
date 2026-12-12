@@ -8,7 +8,7 @@ use super::password::PasswordForm;
 use super::server_entry::{Lookup, ServerEntry};
 use super::{LOAF_MOE, Screen, SignInScreen};
 use crate::ui::brand_panel::BrandPanel;
-use crate::ui::button::{Button, TRY_AGAIN};
+use crate::ui::button::{Button, TRY_AGAIN, Variant};
 use crate::ui::error_note::ErrorNote;
 use crate::ui::field_note::FieldNote;
 use crate::ui::heading::Heading;
@@ -44,7 +44,9 @@ impl Render for SignInScreen {
                     .into_any_element(),
                 Heading::new("Finish in your", "browser").into_any_element(),
                 Subtitle::new(format!("sign in on {name}, then come back here")).into_any_element(),
-                Button::secondary("cancel", "cancel")
+                Button::new("cancel", "cancel")
+                    .variant(Variant::Outline)
+                    .full_width()
                     .on_click(cx.listener(|this, _, _, cx| this.cancel_browser(cx)))
                     .into_any_element(),
             ],
@@ -53,7 +55,8 @@ impl Render for SignInScreen {
             Screen::Unreachable { name: _, detail } => vec![
                 Heading::new("Hmm,", "no answer").into_any_element(),
                 Subtitle::new(detail.clone()).into_any_element(),
-                Button::primary("retry", TRY_AGAIN)
+                Button::new("retry", TRY_AGAIN)
+                    .full_width()
                     .on_click(cx.listener(|this, _, _, cx| this.retry(cx)))
                     .into_any_element(),
                 another_server(ANOTHER_SERVER.to_owned(), cx),
@@ -103,9 +106,11 @@ fn choices(server: &Server, error: Option<&str>, cx: &Context<SignInScreen>) -> 
     for (index, browser) in server.browser_sign_ins().into_iter().enumerate() {
         let label = continue_with(browser.name());
         let button = if index == 0 {
-            Button::primary(("browser", index), label)
+            Button::new(("browser", index), label).full_width()
         } else {
-            Button::secondary(("browser", index), label)
+            Button::new(("browser", index), label)
+                .variant(Variant::Outline)
+                .full_width()
         };
         form.push(
             button
@@ -115,7 +120,8 @@ fn choices(server: &Server, error: Option<&str>, cx: &Context<SignInScreen>) -> 
     }
     if server.password_sign_in().is_some() {
         form.push(
-            Button::link("password", "use a username and password")
+            Button::new("password", "use a username and password")
+                .variant(Variant::Ghost)
                 .on_click(cx.listener(|this, _, window, cx| this.use_password(window, cx)))
                 .into_any_element(),
         );
@@ -151,13 +157,15 @@ fn password(form: &PasswordForm, cx: &Context<SignInScreen>) -> Vec<AnyElement> 
             .into_any_element(),
     );
     elements.push(
-        Button::primary("sign-in", label)
+        Button::new("sign-in", label)
+            .full_width()
             .disabled(!enabled)
             .on_click(cx.listener(|this, _, window, cx| this.submit_password(window, cx)))
             .into_any_element(),
     );
     elements.push(match form.server.browser_sign_ins().first() {
-        Some(browser) => Button::link("back", format!("back to {}", continue_with(browser.name())))
+        Some(browser) => Button::new("back", format!("back to {}", continue_with(browser.name())))
+            .variant(Variant::Ghost)
             .on_click(cx.listener(|this, _, _, cx| this.back_to_choices(cx)))
             .into_any_element(),
         None => another_server(ANOTHER_SERVER.to_owned(), cx),
@@ -179,11 +187,13 @@ fn server_entry(entry: &ServerEntry, home: &str, cx: &Context<SignInScreen>) -> 
         Subtitle::new("a name, a link, or your full @id").into_any_element(),
         TextField::new("server", &entry.field).into_any_element(),
         FieldNote::new("lookup", line).into_any_element(),
-        Button::primary("continue", "continue")
+        Button::new("continue", "continue")
+            .full_width()
             .disabled(!found)
             .on_click(cx.listener(|this, _, _, cx| this.continue_to_server(cx)))
             .into_any_element(),
-        Button::link("home", format!("back to {home}"))
+        Button::new("home", format!("back to {home}"))
+            .variant(Variant::Ghost)
             .on_click(cx.listener(|this, _, _, cx| this.back_to_home(cx)))
             .into_any_element(),
     ]
@@ -196,7 +206,8 @@ fn sign_in_heading() -> AnyElement {
 
 /// The link to the server field.
 fn another_server(label: String, cx: &Context<SignInScreen>) -> AnyElement {
-    Button::link("another", label)
+    Button::new("another", label)
+        .variant(Variant::Ghost)
         .on_click(cx.listener(|this, _, window, cx| this.use_another_server(window, cx)))
         .into_any_element()
 }

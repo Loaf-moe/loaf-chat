@@ -7,6 +7,7 @@ pub mod button;
 pub mod error_note;
 pub mod eyebrow;
 pub mod field_note;
+pub mod focus_ring;
 pub mod fonts;
 pub mod heading;
 pub mod motion;
@@ -34,7 +35,7 @@ mod unit_tests {
     use gpui_component::input::InputState;
 
     use super::brand_panel::BrandPanel;
-    use super::button::Button;
+    use super::button::{Button, Variant};
     use super::error_note::ErrorNote;
     use super::eyebrow::Eyebrow;
     use super::field_note::FieldNote;
@@ -78,14 +79,18 @@ mod unit_tests {
                         .child(Spinner)
                         .child(TextField::new("note", &self.field).disabled(false))
                         .child(
-                            Button::primary("go", "go").on_click(move |_, _, _| live.set(live.get().saturating_add(1))),
+                            Button::new("go", "go")
+                                .full_width()
+                                .on_click(move |_, _, _| live.set(live.get().saturating_add(1))),
                         )
                         .child(
-                            Button::secondary("stop", "stop")
+                            Button::new("stop", "stop")
+                                .variant(Variant::Outline)
+                                .full_width()
                                 .disabled(true)
                                 .on_click(move |_, _, _| dead.set(dead.get().saturating_add(1))),
                         )
-                        .child(Button::link("back", "back")),
+                        .child(Button::new("back", "back").variant(Variant::Ghost)),
                 ),
             )
         }
