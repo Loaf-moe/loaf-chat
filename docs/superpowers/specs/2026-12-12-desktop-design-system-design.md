@@ -77,11 +77,22 @@ renderers. Chris chose a cross-fade over a rectangular reveal or a GPUI fork.
 
 ### Tokens
 
-The tokens go into the existing theme system, `ui/theme.rs`. The `Theme`
-global's fields become the design system's colour tokens (`bg`, `surface`,
-`surface_sunken`, `surface_ink`, `ink`, `ink_body`, `accent`, `selection`, …)
-and its per-theme shadows, with `Theme::light()` and `Theme::dark()` in
-Matcha. Tokens that are the same in both themes (spacing, radii, sizes,
+The tokens go into the existing theme system, `ui/theme.rs`, reshaped around
+Chris's definition: **every theme is a set of colour schemes, a light and a
+dark variant.**
+
+- `Scheme`: one variant. Its fields are the design system's colour tokens
+  (`bg`, `surface`, `surface_sunken`, `surface_ink`, `ink`, `ink_body`,
+  `accent`, `selection`, …) and its shadows. Components read the current
+  `Scheme`.
+- `Theme`: a name and its `light` and `dark` schemes. Matcha is the first and
+  the default, `Theme::MATCHA`, its schemes from `tokens.json`'s `light` and
+  `dark` values.
+- The chosen theme is a global; applying an appearance sets the current
+  `Scheme` to that theme's light or dark variant. Only Matcha exists, and
+  there is no picker until a settings screen is wired (my call).
+
+Tokens that are the same in every theme and variant (spacing, radii, sizes,
 opacity, durations, curves) are constants in the same module (`SPACE_4`,
 `RADIUS_LG`, `CONTROL_MD`, `DURATION_RISE`, …). Names follow the design
 system's, with `-` becoming `_`. The illustration ramps (`forest-*`,
@@ -90,17 +101,18 @@ marketing.
 
 `crates/loaf-desktop/design/tokens.json` is a copy of the design system's
 file. A unit test parses it (serde_json as a dev-dependency) and asserts every
-token the Rust side has (both `Theme` instances and the constants) equals its
+token the Rust side has (Matcha's two schemes and the constants) equals its
 JSON value, and that the Rust side has
 every JSON token outside the illustration ramps. Updating the design system
 means dropping in the new file and fixing what the test names.
 
 The app follows the system's light or dark appearance, as it does today:
-`startup.rs` applies the theme for the window's appearance on open and again
-whenever the system switches.
+`startup.rs` applies the chosen theme's variant for the window's appearance on
+open and again whenever the system switches.
 
-`Theme::register` keeps its job: Loaf's palettes become gpui-component's
-light and dark `ThemeConfig`s, so the Input's text editing, the title bar and
+`Theme::register` keeps its job: the chosen theme's two schemes become
+gpui-component's light and dark `ThemeConfig`s, named for the theme ("Loaf
+Matcha light", "Loaf Matcha dark"), so the Input's text editing, the title bar and
 scrollbars wear them. `selection`, `on-selection` and an `accent` caret go in
 there too.
 
@@ -167,7 +179,7 @@ provides what its page's last line lists, and nothing else.
 | Checkbox | label, checked, disabled; whole row is the target | Accent rises in |
 | Switch | label, on, disabled | Knob springs, track rises |
 | Tabs | 2 to 5 labels, selected, optional Count | Selected pill rises in |
-| Logo | lockup, mark, wordmark, app icon, single ink; second word; size | Cat SVG from the Dart app's artwork |
+| Logo | lockup, mark, wordmark, app icon, single ink; second word; size | Cat SVG from the design system's Logo (the Dart app's artwork) |
 | Heading | display style with one emphasised italic accent word | `accent-on-ink` on ink panels |
 
 Focus everywhere is a 2px `focus` ring at a 2px offset, drawn as an outer
