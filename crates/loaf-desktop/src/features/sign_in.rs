@@ -131,12 +131,12 @@ impl SignInScreen {
         let lookup = cx
             .background_executor()
             .spawn(async move { signed_out.discover(&input).await });
-        let looked_up = name.clone();
+        let server_name = name.clone();
         let task = cx.spawn(async move |this, cx| {
             let result = lookup.await;
             // The screen is gone when the person signed in or closed it.
             drop(this.update(cx, |this, cx| {
-                this.show_discovery_outcome(looked_up, result, prefill, cx)
+                this.show_discovery_outcome(server_name, result, prefill, cx);
             }));
         });
         Screen::Discovering { name, _task: task }
