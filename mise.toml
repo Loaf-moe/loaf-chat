@@ -21,10 +21,17 @@ run = "cargo fetch --locked"
 description = "Build every crate"
 run = "cargo build --workspace --all-targets --locked"
 
-# --no-tests=warn only while the workspace has no tests.
 [tasks.test]
 description = "Run every test"
-run = "cargo nextest run --workspace --locked --no-tests=warn"
+run = "cargo nextest run --workspace --locked"
+
+[tasks."test:unit"]
+description = "Run the unit tests: each module's own, inside the crate"
+run = "cargo nextest run --workspace --locked --lib --bins"
+
+[tasks."test:integration"]
+description = "Run the integration tests: each crate's tests/integration, through its public API"
+run = "cargo nextest run --workspace --locked --test integration"
 
 [tasks.fmt]
 description = "Format the workspace and the hooks"
