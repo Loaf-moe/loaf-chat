@@ -3,6 +3,7 @@
 
 #![expect(clippy::float_arithmetic, reason = "curves and transitions are float maths")]
 
+pub mod arrive;
 pub mod feel;
 mod reduced;
 pub mod rise;
