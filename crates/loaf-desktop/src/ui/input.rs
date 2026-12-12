@@ -4,17 +4,25 @@
 use std::time::Instant;
 
 use gpui::{
-    App, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
-    Styled as _, Window, div, prelude::FluentBuilder as _,
+    App, Div, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce,
+    SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{Input as Editor, InputState};
-use gpui_component::{Colorize as _, Icon, IconName};
+use gpui_component::{Colorize as _, Icon, IconName, Sizable as _, Size as EditorSize};
 
 pub use crate::ui::button::Size;
 use crate::ui::focus_ring::focus_ring;
 use crate::ui::motion::{Curve, DURATION_QUICK, Timing, Transition, mix};
 use crate::ui::text::{Text, TextStyle, Tone};
 use crate::ui::theme::{ICON_SM, LINE_CONTROL, OPACITY_DISABLED, RADIUS_LG, SPACE_1, SPACE_2, SPACE_3, Scheme};
+
+/// gpui-component's own padding each side of a single-line input at
+/// [`EDITOR_SIZE`]; the editor is pulled out by it so typed text starts
+/// `space-3` inside the edge, where the field box puts it.
+const EDITOR_PAD: Pixels = px(8.0);
+/// The editor's size: gpui-component sets its text at 0.875 of it, which
+/// makes `body`'s 15px.
+const EDITOR_SIZE: f32 = 17.142_857;
 
 /// A labelled field over an input state the view owns.
 #[derive(IntoElement)]
@@ -114,6 +122,7 @@ impl RenderOnce for Input {
 
         let label = self.label.clone();
         let value = self.state.read(cx).value();
+        let text_name = format!("field {} text", self.label);
         let (field_name, value_name, edge_name) = (
             format!("field {label}"),
             format!("field {label}: {value}"),
@@ -180,14 +189,26 @@ impl RenderOnce for Input {
                     .when_some(self.icon, |field, icon| {
                         field.child(Icon::new(icon).size(ICON_SM).text_color(scheme.ink_muted))
                     })
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(Editor::new(&self.state).appearance(false).disabled(self.disabled)),
-                    ),
+                    .child(editor(&self.state, self.disabled, text_name)),
             )
             .children(below)
     }
+}
+
+/// gpui-component's editor at `body` size, pulled out by its own padding;
+/// `text_name` marks where its text starts.
+fn editor(state: &Entity<InputState>, disabled: bool, text_name: String) -> Div {
+    div()
+        .relative()
+        .flex_1()
+        .mx(-EDITOR_PAD)
+        .child(
+            Editor::new(state)
+                .appearance(false)
+                .with_size(EditorSize::Size(px(EDITOR_SIZE)))
+                .disabled(disabled),
+        )
+        .child(div().debug_selector(move || text_name).absolute().left(EDITOR_PAD))
 }
 
 #[cfg(test)]
@@ -252,6 +273,15 @@ mod unit_tests {
         let label = cx.debug_bounds("field plain label").unwrap();
         let field = cx.debug_bounds("field plain").unwrap();
         assert!(label.bottom() <= field.top(), "{label:?} {field:?}");
+    }
+
+    #[gpui::test]
+    #[expect(clippy::arithmetic_side_effects, reason = "pixel positions are small")]
+    fn typed_text_starts_space_3_inside_the_edge(cx: &mut TestAppContext) {
+        let (_, cx) = open(cx);
+        let field = cx.debug_bounds("field plain").unwrap();
+        let text = cx.debug_bounds("field plain text").unwrap();
+        assert_eq!(text.left(), field.left() + LINE_CONTROL + SPACE_3, "{field:?} {text:?}");
     }
 
     #[gpui::test]
