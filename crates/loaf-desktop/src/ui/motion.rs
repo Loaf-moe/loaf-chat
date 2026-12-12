@@ -11,7 +11,7 @@ pub mod rise;
 use core::time::Duration;
 use std::time::Instant;
 
-use gpui::{Hsla, Rgba};
+use gpui::{App, ElementId, Hsla, Pixels, Rgba, Window, px};
 
 pub use reduced::follow_reduced_motion;
 
@@ -216,6 +216,37 @@ pub fn mix(from: Hsla, to: Hsla, amount: f32) -> Hsla {
         a: blend(start.a, end.a),
     }
     .into()
+}
+
+/// The length `amount` (0 to 1, or past it for a spring) of the way from
+/// `from` to `to`.
+#[must_use]
+pub fn along(from: Pixels, to: Pixels, amount: f32) -> Pixels {
+    let (start, end) = (f32::from(from), f32::from(to));
+    px(start + (end - start) * amount)
+}
+
+/// A value following `on`, remembered across frames under `id`: 1 when on,
+/// 0 when off, moving with `rising` toward on and `sinking` toward off. It
+/// starts where `on` puts it, so nothing moves the first frame.
+pub fn use_toggle(
+    id: impl Into<ElementId>,
+    on: bool,
+    rising: Timing,
+    sinking: Timing,
+    window: &mut Window,
+    cx: &mut App,
+) -> f32 {
+    let target = if on { 1.0 } else { 0.0 };
+    let state = window.use_keyed_state(id, cx, |_, _| Transition::at(target));
+    let now = Instant::now();
+    let reduce = cx.reduce_motion();
+    state.update(cx, |toggle, _| toggle.set_target(target, rising, sinking, now));
+    let toggle = *state.read(cx);
+    if toggle.running(now, reduce) {
+        window.request_animation_frame();
+    }
+    toggle.value(now, reduce)
 }
 
 #[cfg(test)]

@@ -108,6 +108,23 @@ impl Frame {
         1.0 - self.spring_inset()
     }
 
+    /// How far a hovered card lifts: 2px at full hover.
+    #[must_use]
+    pub fn lift(self) -> Pixels {
+        px(-2.0 * self.hover)
+    }
+
+    /// A hovered card's shadow, deepening from `resting` to `lifted`.
+    #[must_use]
+    pub fn lifted_shadow(self, resting: Shadow, lifted: Shadow) -> Shadow {
+        Shadow {
+            color: super::mix(resting.color, lifted.color, self.hover),
+            y: super::along(resting.y, lifted.y, self.hover),
+            blur: super::along(resting.blur, lifted.blur, self.hover),
+            inset: resting.inset,
+        }
+    }
+
     /// `shadow` dropping away as the press goes in.
     #[must_use]
     pub fn pressed_shadow(self, mut shadow: Shadow) -> Shadow {
