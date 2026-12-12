@@ -220,6 +220,7 @@ mod unit_tests {
     use tempfile::TempDir;
 
     use super::log_writer;
+
     #[cfg(target_os = "linux")]
     #[test]
     fn xdg_data_home_holds_the_data() {
