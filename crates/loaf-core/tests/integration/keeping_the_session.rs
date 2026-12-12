@@ -1,6 +1,7 @@
 //! Keeping the session across launches: restore, refresh, wipe and sign-out.
 
 use std::fs::{read_dir, remove_dir_all, remove_file, write};
+use std::io::ErrorKind;
 use std::thread;
 
 use loaf_core::core::AppState;
@@ -128,7 +129,12 @@ async fn a_login_the_client_wont_take_logs_its_token_out() {
         login.arrived().await;
         // The store breaks while the server is still answering.
         for entry in read_dir(device.store_dir()).unwrap() {
-            write(entry.unwrap().path(), "not a database").unwrap();
+            let path = entry.unwrap().path();
+            // SQLite maps each `-shm` file into memory, and shrinking a
+            // mapped file kills the process with SIGBUS.
+            if !path.to_string_lossy().ends_with("-shm") {
+                write(path, "not a database").unwrap();
+            }
         }
         login.release();
     });
@@ -398,7 +404,12 @@ async fn a_store_that_lost_its_keys_is_wiped_at_start() {
     for entry in read_dir(device.store_dir()).unwrap() {
         let file = entry.unwrap();
         if file.file_name().to_string_lossy().contains("crypto") {
-            remove_file(file.path()).unwrap();
+            // SQLite deletes its own `-wal` and `-shm` files as the store
+            // finishes closing, so one listed a moment ago may be gone.
+            match remove_file(file.path()) {
+                Err(error) if error.kind() != ErrorKind::NotFound => panic!("{error}"),
+                Ok(()) | Err(_) => {}
+            }
         }
     }
 
