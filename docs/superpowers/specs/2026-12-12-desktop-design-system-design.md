@@ -137,7 +137,9 @@ rise geometry are float maths.
 - **The rise.** A control's fill is drawn by us with `canvas` and
   `paint_path`: the circle centred on the bottom-right corner, intersected
   with the control's rounded outline (both convex polygons, clipped each
-  frame). Rising takes `duration-rise` on `ease-rise`; sinking
+  frame). GPUI clips only to rectangles; when the GPUI patch lets it clip
+  to a rounded rectangle, GPUI draws the rise instead (Basecamp card
+  "Rust rewrite: rise transition drawn by GPUI"). Rising takes `duration-rise` on `ease-rise`; sinking
   `duration-base` on `ease-in`. Text and icon colour change in place over the
   same time; edges over `duration-quick`. It applies where the design system
   says: button and icon-button hover, checkbox and switch track on, the
