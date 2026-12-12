@@ -6,6 +6,8 @@ use gpui::{
     StyledImage as _, Window, div, img, prelude::FluentBuilder as _, px,
 };
 
+use unicode_segmentation::UnicodeSegmentation as _;
+
 use crate::ui::fonts;
 use crate::ui::theme::{LINE_FOCUS, RADIUS_FULL, Scheme};
 
@@ -120,18 +122,30 @@ impl Pair {
     }
 }
 
-/// The two letters shown for `name`, or for the local part of `id` when the
-/// name has no letters: the first letter of the first two words, or the
-/// first two letters of a single word. Empty when neither has a letter.
+/// What an avatar without a photo shows for `name`, falling back to the
+/// local part of `id`, then its server:
+///
+/// - with letters: the first letter of the first two words, or the first
+///   two letters of a single word, uppercased;
+/// - without letters: its first emoji (or other symbol), whole.
+///
+/// Empty only when all three are empty.
 #[must_use]
 pub fn initials(name: &str, id: &str) -> SharedString {
+    let unsigiled = id.trim_start_matches(['@', '!', '#']);
+    let (local, server) = unsigiled.split_once(':').unwrap_or((unsigiled, ""));
+    [name, local, server]
+        .into_iter()
+        .find(|source| !source.trim().is_empty())
+        .map_or_else(String::new, |source| {
+            letters(source).unwrap_or_else(|| first_symbol(source))
+        })
+        .into()
+}
+
+/// The initials' letters in `source`, if it has any.
+fn letters(source: &str) -> Option<String> {
     let lettered = |text: &str| text.chars().any(char::is_alphanumeric);
-    let source = if lettered(name) {
-        name
-    } else {
-        let local = id.trim_start_matches(['@', '!', '#']);
-        local.split(':').next().unwrap_or_default()
-    };
     let words: Vec<&str> = source.split_whitespace().filter(|word| lettered(word)).collect();
     let letters: String = match words.as_slice() {
         [first, second, ..] => [first, second]
@@ -139,9 +153,19 @@ pub fn initials(name: &str, id: &str) -> SharedString {
             .filter_map(|word| word.chars().find(|letter| letter.is_alphanumeric()))
             .collect(),
         [only] => only.chars().filter(|letter| letter.is_alphanumeric()).take(2).collect(),
-        [] => String::new(),
+        [] => return None,
     };
-    letters.to_uppercase().into()
+    Some(letters.to_uppercase())
+}
+
+/// The first symbol in `source` that isn't a space, kept whole however many
+/// code points it takes (a family, a flag).
+fn first_symbol(source: &str) -> String {
+    source
+        .graphemes(true)
+        .find(|grapheme| !grapheme.trim().is_empty())
+        .unwrap_or_default()
+        .to_owned()
 }
 
 /// A person or a room, as a photo or as initials.
@@ -275,8 +299,21 @@ mod unit_tests {
     #[test]
     fn initials_survive_odd_ids() {
         assert_eq!(initials("", "@a:x").as_ref(), "A");
-        assert_eq!(initials("", "@:x").as_ref(), "");
-        assert_eq!(initials("🍞", "@🍞:x").as_ref(), "");
+        assert_eq!(initials("", "@:x").as_ref(), "X");
+    }
+
+    #[test]
+    fn a_name_without_letters_shows_its_first_emoji() {
+        assert_eq!(initials("🍞", "@bread:x").as_ref(), "🍞");
+        assert_eq!(initials("🍞🥐", "@bread:x").as_ref(), "🍞");
+        assert_eq!(initials("", "@🍞:x").as_ref(), "🍞");
+    }
+
+    #[test]
+    fn an_emoji_is_kept_whole() {
+        let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+        assert_eq!(initials(family, "@f:x").as_ref(), family);
+        assert_eq!(initials("\u{1f1ef}\u{1f1f5}", "@f:x").as_ref(), "\u{1f1ef}\u{1f1f5}");
     }
 
     #[test]

@@ -177,7 +177,7 @@ provides what its page's last line lists, and nothing else.
 | Input | label, value, placeholder, hint, error with alert icon, leading icon; sm, md, lg; disabled | Our frame and states around gpui-component's text editing |
 | Banner | info, success, warning, danger; title, body, icon, dismiss when safe | Arrives and leaves |
 | Badge | neutral, accent, ink, success, warning, danger; md, sm; person-status dot; Count with 99+ | |
-| Avatar | person (round) or room (28% radius); 24 to 72; image or initials from the id's colour pair; presence dot | Image through GPUI's `img` |
+| Avatar | person (round) or room (28% radius); 24 to 72; image or initials from the id's colour pair (a name without letters shows its first emoji, whole); presence dot | Image through GPUI's `img` |
 | Card | small, default, large padding; elevated; interactive; accent bar | Lift and press |
 | Checkbox | label, checked, disabled; whole row is the target | Accent rises in |
 | Switch | label, on, disabled | Knob springs, track rises |
