@@ -176,7 +176,7 @@ impl Chrome {
 }
 
 #[cfg(test)]
-mod tests {
+mod unit_tests {
     use std::ffi::OsStr;
 
     use gpui::{
@@ -234,6 +234,26 @@ mod tests {
         let (_, cx) = cx.add_window_view(|_, _| Chromed);
         cx.run_until_parked();
         assert!(cx.update(|_, cx| cx.has_global::<Desktop>()));
+    }
+
+    /// gpui's test window reports server decorations, as a compositor that
+    /// draws its own title bar does.
+    #[gpui::test]
+    fn server_decorations_draw_no_chrome(cx: &mut TestAppContext) {
+        let (_, cx) = themed_window(cx, WindowAppearance::Light, |_, _| Chromed);
+        assert!(cx.debug_bounds(SELECTOR).is_none());
+    }
+
+    #[gpui::test]
+    fn client_decorations_draw_the_chrome(cx: &mut TestAppContext) {
+        let (_, cx) = themed_window(cx, WindowAppearance::Light, |_, _| Chromed);
+        let window = cx.update(|window, _| window.window_handle());
+        let decorations = Decorations::Client {
+            tiling: Tiling::default(),
+        };
+        cx.simulate_window_decorations_change(window, decorations);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds(SELECTOR).is_some());
     }
 
     #[test]

@@ -53,3 +53,34 @@ Text shown in one place stays inline, beside the view that shows it.
 
 Constants sit at the top of their file or module, after the `use` lines and
 before any other item.
+||||||| ca9fd1f
+
+
+## Tests
+
+Two kinds, and where a test lives says which it is.
+
+A **unit test** checks one module's code on its own: no homeserver, no core,
+no window. It sits at the bottom of that module, in
+`#[cfg(test)] mod unit_tests`, and may use the module's private items.
+
+An **integration test** starts the real core (and, in a shell, its window) on
+test ports against a mock homeserver. It lives in the crate's
+`tests/integration/` folder and sees only the crate's public API, as the
+shells do. A check that needs a private item is a unit test of that item, or
+the item is something the API should show.
+
+Each crate has one integration test binary: `tests/integration/main.rs`
+declares a module per flow (`password.rs`, `browser.rs`), and what they share
+is in `support.rs`. Every other file directly in `tests/` would be another
+binary to link. Fakes of the platform ports are public behind the crate's
+`test-support` feature, which its own dev-dependency on itself turns on.
+
+A shell's integration tests open the app's real window and read it as a
+person does: they find buttons, fields and errors by their debug labels
+(`button sign in`, `field username: alice`, `error: …`), never a view's
+fields.
+
+A test's name says the behaviour it checks: `wrong_password_says_so`.
+`mise run test:unit` and `mise run test:integration` run each kind;
+`mise run test` runs both.

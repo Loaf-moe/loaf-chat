@@ -1,0 +1,341 @@
+//! What every integration test starts from: a homeserver on a local port,
+//! the core's fake ports, and the app's window opened on them.
+
+use alloc::sync::Arc;
+use core::future::Future;
+use core::net::Ipv4Addr;
+use core::time::Duration;
+use std::thread::sleep;
+use std::time::Instant;
+
+use gpui::{Modifiers, TestAppContext, VisualTestContext};
+use loaf_core::core::{CoreConfig, Platform};
+use loaf_core::fakes::{FakeSecretStore, ScriptedAuthBrowser};
+use loaf_core::session::SessionState;
+use loaf_desktop::{Bridge, init, open_window};
+use matrix_sdk::test_utils::mocks::MatrixMockServer;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::io::AsyncReadExt as _;
+use tokio::net::TcpListener;
+use tokio::runtime::Runtime;
+use tokio::sync::Notify;
+use url::Url;
+use wiremock::matchers::{body_partial_json, method, path};
+use wiremock::{Mock, Respond, ResponseTemplate};
+
+/// A server that accepts requests and never answers them, and reports when
+/// a request arrives (its connection is accepted) and when a client gives
+/// up on one (any of its connections closes).
+pub struct HangingServer {
+    /// Its base URL.
+    uri: String,
+    /// Signalled when a connection is accepted.
+    arrived: Arc<Notify>,
+    /// Signalled when a client closes its connection.
+    abandoned: Arc<Notify>,
+}
+
+impl HangingServer {
+    /// Listens on a free local port.
+    pub async fn start() -> Self {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let uri = format!("http://{}", listener.local_addr().unwrap());
+        let arrived = Arc::new(Notify::new());
+        let abandoned = Arc::new(Notify::new());
+        let (on_arrival, on_abandon) = (Arc::clone(&arrived), Arc::clone(&abandoned));
+        tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                on_arrival.notify_one();
+                let on_abandon = Arc::clone(&on_abandon);
+                tokio::spawn(async move {
+                    let mut buffer = [0_u8; 1024];
+                    // Reads the request, then waits: 0 is the client hanging up.
+                    while stream.read(&mut buffer).await.is_ok_and(|read| read > 0) {}
+                    on_abandon.notify_one();
+                });
+            }
+        });
+        Self {
+            uri,
+            arrived,
+            abandoned,
+        }
+    }
+
+    /// Its base URL.
+    pub fn uri(&self) -> &str {
+        &self.uri
+    }
+
+    /// Resolves once a request has arrived.
+    pub async fn arrived(&self) {
+        self.arrived.notified().await;
+    }
+
+    /// Resolves once a client has given up on its request.
+    pub async fn abandoned(&self) {
+        self.abandoned.notified().await;
+    }
+}
+
+/// Where the scripted browser says the provider sends it back to.
+pub const REDIRECT: &str = "http://127.0.0.1:4567/callback";
+
+/// A homeserver on a local port answering only what a test mounts.
+pub struct Homeserver {
+    /// The wiremock server, for mounting answers a test writes itself.
+    pub mock: MatrixMockServer,
+}
+
+impl Homeserver {
+    /// Answers `/versions`, which discovery needs.
+    pub async fn new() -> Self {
+        let mock = MatrixMockServer::new().await;
+        mock.mock_versions().ok().mount().await;
+        Self { mock }
+    }
+
+    /// What the person types to reach it.
+    pub fn address(&self) -> String {
+        self.mock.uri()
+    }
+
+    /// The name the app shows for it: the address without its scheme.
+    pub fn name(&self) -> String {
+        self.address().trim_start_matches("http://").to_owned()
+    }
+
+    /// Answers `GET /login` with these `flows`.
+    pub async fn offers_logins(&self, flows: Value) {
+        Mock::given(method("GET"))
+            .and(path("/_matrix/client/v3/login"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "flows": flows })))
+            .mount(&self.mock)
+            .await;
+    }
+
+    /// Answers the OAuth metadata with `M_UNRECOGNIZED`.
+    pub async fn offers_no_oauth(&self) {
+        self.mock
+            .oauth()
+            .mock_server_metadata()
+            .error_unrecognized()
+            .mount()
+            .await;
+    }
+
+    /// Password and no OAuth: the common case.
+    pub async fn offers_password(&self) {
+        self.offers_no_oauth().await;
+        self.offers_logins(json!([{ "type": "m.login.password" }])).await;
+    }
+
+    /// Two SSO providers and password, no OAuth.
+    pub async fn offers_sso_and_password(&self) {
+        self.offers_no_oauth().await;
+        self.offers_logins(json!([
+            { "type": "m.login.sso", "identity_providers": [
+                { "id": "github", "name": "GitHub" },
+                { "id": "kanidm", "name": "Kanidm" },
+            ] },
+            { "type": "m.login.password" },
+        ]))
+        .await;
+    }
+
+    /// Accepts `user` with `password` as `@alice:example.org`.
+    pub async fn accepts_password(&self, user: &str, password: &str) {
+        self.answers_password(user, password, login_ok()).await;
+    }
+
+    /// Answers a password `/login` for `user` and `password` with `response`.
+    pub async fn answers_password(&self, user: &str, password: &str, response: impl Respond + 'static) {
+        Mock::given(method("POST"))
+            .and(path("/_matrix/client/v3/login"))
+            .and(body_partial_json(json!({
+                "type": "m.login.password",
+                "identifier": { "type": "m.id.user", "user": user },
+                "password": password,
+            })))
+            .respond_with(response)
+            .mount(&self.mock)
+            .await;
+    }
+
+    /// Accepts a `/login` with any login token as `@alice:example.org`.
+    pub async fn accepts_login_token(&self) {
+        Mock::given(method("POST"))
+            .and(path("/_matrix/client/v3/login"))
+            .and(body_partial_json(json!({ "type": "m.login.token" })))
+            .respond_with(login_ok())
+            .mount(&self.mock)
+            .await;
+    }
+
+    /// Accepts `/logout`.
+    pub async fn accepts_logout(&self) {
+        Mock::given(method("POST"))
+            .and(path("/_matrix/client/v3/logout"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .mount(&self.mock)
+            .await;
+    }
+
+    /// How many requests the server received.
+    pub async fn requests(&self) -> usize {
+        self.mock.server().received_requests().await.unwrap_or_default().len()
+    }
+
+    /// How many password or token `/login`s the server received.
+    pub async fn logins(&self) -> usize {
+        self.mock
+            .server()
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .iter()
+            .filter(|request| request.method.as_str() == "POST" && request.url.path() == "/_matrix/client/v3/login")
+            .count()
+    }
+}
+
+/// A successful `/login`.
+pub fn login_ok() -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({
+        "access_token": "syt_access",
+        "refresh_token": "syr_refresh",
+        "device_id": "DEVICE1",
+        "user_id": "@alice:example.org",
+    }))
+}
+
+/// A Matrix error answer, with `extra` fields in its body.
+pub fn matrix_error(status: u16, errcode: &str, extra: Value) -> ResponseTemplate {
+    let mut body = json!({ "errcode": errcode, "error": "no" });
+    if let (Some(body), Value::Object(extra)) = (body.as_object_mut(), extra) {
+        body.extend(extra);
+    }
+    ResponseTemplate::new(status).set_body_json(body)
+}
+
+/// The ports a test controls, and the tokio runtime its homeservers run on.
+pub struct Ports {
+    /// The keychain.
+    pub secrets: Arc<FakeSecretStore>,
+    /// The system browser.
+    pub browser: Arc<ScriptedAuthBrowser>,
+    /// The app's data folder.
+    pub data_dir: TempDir,
+    /// Runs the mock homeservers, which need tokio.
+    pub runtime: Runtime,
+}
+
+impl Ports {
+    pub fn new() -> Self {
+        Self {
+            secrets: Arc::new(FakeSecretStore::new()),
+            browser: ScriptedAuthBrowser::new(Url::parse(REDIRECT).unwrap()),
+            data_dir: TempDir::new().unwrap(),
+            runtime: Runtime::new().unwrap(),
+        }
+    }
+
+    /// Runs `future` (a homeserver's set-up) on the test's tokio runtime.
+    pub fn block_on<T>(&self, future: impl Future<Output = T>) -> T {
+        self.runtime.block_on(future)
+    }
+
+    /// A bridge to a core on these ports.
+    pub fn bridge(&self) -> Bridge {
+        self.block_on(Bridge::start(CoreConfig {
+            data_dir: self.data_dir.path().to_owned(),
+            device_name: "Loaf test".to_owned(),
+            platform: Platform {
+                secrets: Arc::<FakeSecretStore>::clone(&self.secrets),
+                auth_browser: Arc::<ScriptedAuthBrowser>::clone(&self.browser),
+            },
+        }))
+        .unwrap()
+    }
+
+    /// Signs alice in on `server` and quits, leaving her session stored for
+    /// the next launch.
+    pub fn store_session(&self, server: &Homeserver) {
+        let bridge = self.bridge();
+        let address = server.address();
+        self.block_on(async move {
+            let state = bridge.core().session().state().get();
+            let SessionState::SignedOut(signed_out) = state else {
+                panic!("already signed in");
+            };
+            let server = signed_out.discover(&address).await.unwrap();
+            server.password_sign_in().unwrap().sign_in("alice", "pw").await.unwrap();
+        });
+    }
+}
+
+/// Launches the app on `ports` as `run` does, signing in from `home`, and
+/// returns its window.
+pub fn open_app(cx: &mut TestAppContext, ports: &Ports, home: String) -> &'static mut VisualTestContext {
+    cx.executor().allow_parking();
+    let bridge = ports.bridge();
+    cx.update(|cx| {
+        init(cx);
+        open_window(Ok(bridge), home, cx);
+    });
+    let window = cx.update(|cx| cx.windows().first().copied()).unwrap();
+    let window = VisualTestContext::from_window(window, cx).into_mut();
+    window.run_until_parked();
+    window
+}
+
+/// Whether the window shows the element labelled `label`.
+pub fn shows(cx: &mut VisualTestContext, label: &str) -> bool {
+    // `debug_bounds` takes a `&'static str`; a test leaks a few labels.
+    cx.debug_bounds(Box::leak(label.to_owned().into_boxed_str())).is_some()
+}
+
+/// Runs the app until `done` holds, waiting in real time for the core's work
+/// on tokio threads the test executor can't see. Fails after 30 s: a debug
+/// build of the core takes seconds to sign in when the suite runs in parallel.
+pub fn eventually(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
+    let start = Instant::now();
+    loop {
+        cx.run_until_parked();
+        if done(cx) {
+            return;
+        }
+        assert!(start.elapsed() < Duration::from_secs(30), "timed out waiting");
+        sleep(Duration::from_millis(20));
+    }
+}
+
+/// Runs the app until it shows `label`.
+pub fn wait_for(cx: &mut VisualTestContext, label: &str) {
+    eventually(cx, |cx| shows(cx, label));
+}
+
+/// Clicks the middle of the element labelled `label`.
+pub fn click(cx: &mut VisualTestContext, label: &str) {
+    let bounds = cx
+        .debug_bounds(Box::leak(label.to_owned().into_boxed_str()))
+        .unwrap_or_else(|| panic!("nothing labelled {label:?}"));
+    cx.simulate_click(bounds.center(), Modifiers::none());
+}
+
+/// Select all, then delete, as gpui-component binds it on each OS.
+#[cfg(target_os = "macos")]
+const CLEAR_FIELD: &str = "cmd-a backspace";
+/// Select all, then delete, as gpui-component binds it on each OS.
+#[cfg(target_os = "linux")]
+const CLEAR_FIELD: &str = "ctrl-a backspace";
+
+/// Replaces the text of the field named `field` the way a person does:
+/// click it, select all, type.
+pub fn type_into(cx: &mut VisualTestContext, field: &str, text: &str) {
+    click(cx, &format!("field {field}"));
+    cx.simulate_keystrokes(CLEAR_FIELD);
+    cx.simulate_input(text);
+}

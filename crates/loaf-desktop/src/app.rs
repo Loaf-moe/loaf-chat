@@ -2,15 +2,15 @@
 
 use alloc::sync::Arc;
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Subscription,
-    Task, Window, div,
+    AnyElement, AppContext as _, Context, Entity, Global, IntoElement, ParentElement as _, Render, Styled as _,
+    Subscription, Task, Window, div,
 };
 
 use loaf_core::core::AppState;
 use loaf_core::session::SessionState;
 
 use crate::bridge::{Bridge, SessionModel};
-use crate::features::sign_in::{LOAF_MOE, SignInScreen};
+use crate::features::sign_in::SignInScreen;
 use crate::features::signed_in::SignedIn;
 use crate::startup::{self, Failure};
 use crate::ui::button::{Button, TRY_AGAIN};
@@ -18,6 +18,11 @@ use crate::ui::fonts;
 use crate::ui::heading::Heading;
 use crate::ui::theme::Theme;
 use crate::ui::window_chrome::WindowChrome;
+
+/// The server the sign-in screen discovers on open and goes back to.
+pub struct Home(pub String);
+
+impl Global for Home {}
 
 /// What the window shows.
 pub enum Root {
@@ -95,20 +100,6 @@ impl Root {
         }
     }
 
-    /// The page showing, once started.
-    #[cfg(test)]
-    #[must_use]
-    pub const fn page(&self) -> Option<&Page> {
-        match self {
-            Self::Started {
-                page,
-                session: _,
-                _observing: _,
-            } => Some(page),
-            Self::Failed(_) | Self::Starting { _task: _ } => None,
-        }
-    }
-
     /// Keeps the bridge for the app and follows its session.
     fn started(bridge: Bridge, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let session = bridge.session_model(cx);
@@ -133,7 +124,8 @@ impl Root {
     fn page_for(state: SessionState, window: &mut Window, cx: &mut Context<Self>) -> Page {
         match state {
             SessionState::SignedOut(signed_out) => {
-                Page::SignIn(cx.new(|cx| SignInScreen::new(LOAF_MOE.to_owned(), signed_out, window, cx)))
+                let home = cx.global::<Home>().0.clone();
+                Page::SignIn(cx.new(|cx| SignInScreen::new(home, signed_out, window, cx)))
             }
             SessionState::SignedIn(account) => Page::SignedIn(cx.new(|_| SignedIn::new(account))),
         }
@@ -174,125 +166,5 @@ impl Root {
         });
         *self = Self::Starting { _task: starting };
         cx.notify();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    #[cfg(target_os = "linux")]
-    use gpui::{Decorations, Tiling};
-    use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, WindowAppearance};
-
-    use super::{Page, Root};
-    #[cfg(target_os = "macos")]
-    use crate::startup::Failure;
-    use crate::test_support::{Homeserver, Ports, eventually, signed_out, themed_window};
-    use crate::ui::window_chrome::SELECTOR;
-
-    /// A root on a bridge over `ports`.
-    fn root<'cx>(cx: &'cx mut TestAppContext, ports: &Ports) -> (Entity<Root>, &'cx mut VisualTestContext) {
-        cx.executor().allow_parking();
-        let bridge = ports.bridge();
-        themed_window(cx, WindowAppearance::Light, move |window, cx| {
-            Root::new(Ok(bridge), window, cx)
-        })
-    }
-
-    fn signed_in(cx: &mut VisualTestContext, root: &Entity<Root>) -> bool {
-        cx.read(|cx| matches!(root.read(cx).page(), Some(Page::SignedIn(_))))
-    }
-
-    fn signing_in(cx: &mut VisualTestContext, root: &Entity<Root>) -> bool {
-        cx.read(|cx| matches!(root.read(cx).page(), Some(Page::SignIn(_))))
-    }
-
-    /// Signs in once on `ports`, so their secrets hold a session.
-    fn stored_session(ports: &Ports, server: &Homeserver) {
-        let bridge = ports.bridge();
-        let signed_out = signed_out(&bridge);
-        let address = server.address();
-        ports.block_on(async move {
-            let server = signed_out.discover(&address).await.unwrap();
-            server.password_sign_in().unwrap().sign_in("alice", "pw").await.unwrap();
-        });
-    }
-
-    fn server(ports: &Ports) -> Homeserver {
-        ports.block_on(async {
-            let server = Homeserver::new().await;
-            server.offers_password().await;
-            server.accepts_password("alice", "pw").await;
-            server.accepts_logout().await;
-            server
-        })
-    }
-
-    #[cfg(target_os = "macos")]
-    #[gpui::test]
-    fn the_sign_in_page_has_the_window_chrome(cx: &mut TestAppContext) {
-        let ports = Ports::new();
-        let (_, cx) = root(cx, &ports);
-        assert!(cx.debug_bounds(SELECTOR).is_some());
-    }
-
-    /// gpui's test window reports server decorations, as a compositor that
-    /// draws its own title bar does.
-    #[cfg(target_os = "linux")]
-    #[gpui::test]
-    fn server_decorations_get_no_chrome(cx: &mut TestAppContext) {
-        let ports = Ports::new();
-        let (_, cx) = root(cx, &ports);
-        assert!(cx.debug_bounds(SELECTOR).is_none());
-    }
-
-    #[cfg(target_os = "linux")]
-    #[gpui::test]
-    fn client_decorations_get_the_chrome(cx: &mut TestAppContext) {
-        let ports = Ports::new();
-        let (_, cx) = root(cx, &ports);
-        let decorations = Decorations::Client {
-            tiling: Tiling::default(),
-        };
-        let window = cx.update(|window, _| window.window_handle());
-        cx.simulate_window_decorations_change(window, decorations);
-        cx.run_until_parked();
-        assert!(cx.debug_bounds(SELECTOR).is_some());
-    }
-
-    #[cfg(target_os = "macos")]
-    #[gpui::test]
-    fn the_failure_face_has_the_window_chrome(cx: &mut TestAppContext) {
-        let failure = Failure {
-            heading: "loaf couldn't start".to_owned(),
-            detail: "why".to_owned(),
-        };
-        let (_, cx) = themed_window(cx, WindowAppearance::Light, move |window, cx| {
-            Root::new(Err(failure), window, cx)
-        });
-        assert!(cx.debug_bounds(SELECTOR).is_some());
-    }
-
-    #[gpui::test]
-    fn restored_session_opens_signed_in(cx: &mut TestAppContext) {
-        let ports = Ports::new();
-        let server = server(&ports);
-        stored_session(&ports, &server);
-        let (root, cx) = root(cx, &ports);
-        assert!(signed_in(cx, &root));
-        assert!(cx.debug_bounds("button sign out").is_some());
-    }
-
-    #[gpui::test]
-    fn sign_out_returns_to_sign_in(cx: &mut TestAppContext) {
-        let ports = Ports::new();
-        let server = server(&ports);
-        stored_session(&ports, &server);
-        let (root, cx) = root(cx, &ports);
-        cx.run_until_parked();
-        let bounds = cx.debug_bounds("button sign out").unwrap();
-        cx.simulate_click(bounds.center(), Modifiers::none());
-        cx.run_until_parked();
-        assert!(signing_in(cx, &root) || cx.debug_bounds("button signing out…").is_some());
-        eventually(cx, |cx| signing_in(cx, &root));
     }
 }

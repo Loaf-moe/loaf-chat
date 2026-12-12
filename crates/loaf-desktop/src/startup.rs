@@ -20,8 +20,9 @@ use tracing_appender::non_blocking::WorkerGuard;
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::EnvFilter;
 
-use crate::app::Root;
+use crate::app::{Home, Root};
 use crate::bridge::{Bridge, BridgeError};
+use crate::features::sign_in::LOAF_MOE;
 use crate::identity::{APP_NAME, BUNDLE_ID};
 #[cfg(target_os = "linux")]
 use crate::single_instance::{self, Claim};
@@ -161,20 +162,16 @@ pub fn run() {
     // gpui-component's icons: the spinner's, and the window controls' on Linux.
     let application = application.with_assets(gpui_kit_assets::Assets);
     application.run(move |cx: &mut App| {
-        gpui_component::init(cx);
-        Theme::register(cx);
+        init(cx);
         #[cfg(target_os = "linux")]
         if let Some(launches) = launches {
             refocus_on_launch(launches, cx);
         }
         quit::install(cx, |cx| cx.quit());
-        if let Err(error) = fonts::register(cx) {
-            tracing::error!(%error, "fonts");
-        }
         // Restore is offline and quick; the window opens on the right screen.
         cx.spawn(async move |cx| {
             let started = start().await;
-            cx.update(|cx| open_window(started, cx));
+            cx.update(|cx| open_window(started, LOAF_MOE.to_owned(), cx));
         })
         .detach();
     });
@@ -208,7 +205,7 @@ fn refocus_on_launch(mut launches: UnboundedReceiver<()>, cx: &mut App) {
 /// so KDE's and GNOME's compositors mark the window as wanting attention
 /// instead. Raising it needs gpui to accept an `XDG_ACTIVATION_TOKEN` from
 /// outside.
-fn refocus(cx: &mut App) {
+pub fn refocus(cx: &mut App) {
     // Linux has no app to activate, only its window.
     #[cfg(target_os = "macos")]
     cx.activate(true);
@@ -239,8 +236,20 @@ fn titlebar() -> TitlebarOptions {
     }
 }
 
-/// Opens the app's one window, on how startup went.
-fn open_window(started: Result<Bridge, Failure>, cx: &mut App) {
+/// Readies gpui-component, Loaf's theme in it, and Loaf's fonts; the app
+/// does this before its window opens.
+pub fn init(cx: &mut App) {
+    gpui_component::init(cx);
+    Theme::register(cx);
+    if let Err(error) = fonts::register(cx) {
+        tracing::error!(%error, "fonts");
+    }
+}
+
+/// Opens the app's one window, on how startup went. Signing in starts by
+/// discovering `home`.
+pub fn open_window(started: Result<Bridge, Failure>, home: String, cx: &mut App) {
+    cx.set_global(Home(home));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
@@ -277,7 +286,7 @@ fn apply_appearance(window: &mut Window, cx: &mut App) {
 }
 
 #[cfg(test)]
-mod tests {
+mod unit_tests {
     use std::fs::write;
     #[cfg(target_os = "linux")]
     use std::path::{Path, PathBuf};
@@ -285,17 +294,6 @@ mod tests {
     use tempfile::TempDir;
 
     use super::log_writer;
-    use crate::test_support::themed_window;
-
-    /// A view that draws nothing.
-    struct Empty;
-
-    impl gpui::Render for Empty {
-        fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
-            gpui::div()
-        }
-    }
-
     #[cfg(target_os = "linux")]
     #[test]
     fn xdg_data_home_holds_the_data() {
@@ -331,16 +329,6 @@ mod tests {
             let path = super::socket_path(runtime_dir, Path::new("/data"));
             assert_eq!(path, PathBuf::from("/data/instance.sock"));
         }
-    }
-
-    #[gpui::test]
-    fn refocus_brings_the_window_forward(cx: &mut gpui::TestAppContext) {
-        let (_, cx) = themed_window(cx, gpui::WindowAppearance::Light, |_, _| Empty);
-        cx.deactivate_window();
-        // Outside the window's own update, as the platform calls it.
-        cx.update(|_, cx| cx.defer(super::refocus));
-        cx.run_until_parked();
-        assert!(cx.update(|window, _| window.is_window_active()));
     }
 
     #[test]

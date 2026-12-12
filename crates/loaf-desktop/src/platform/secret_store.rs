@@ -157,7 +157,7 @@ fn platform_error(error: &(dyn StdError + Send + Sync + 'static)) -> Option<Secr
 }
 
 #[cfg(test)]
-mod tests {
+mod unit_tests {
     use std::io;
 
     use keyring_core::Error;

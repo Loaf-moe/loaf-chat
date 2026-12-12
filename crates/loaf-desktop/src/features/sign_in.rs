@@ -83,13 +83,6 @@ impl SignInScreen {
         }
     }
 
-    /// What the screen shows now.
-    #[cfg(test)]
-    #[must_use]
-    pub const fn screen(&self) -> &Screen {
-        &self.screen
-    }
-
     /// Opens the password form from the choices.
     pub fn use_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Screen::Choose {
@@ -174,6 +167,3 @@ impl SignInScreen {
         cx.notify();
     }
 }
-
-#[cfg(test)]
-mod tests;

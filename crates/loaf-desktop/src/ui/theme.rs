@@ -188,7 +188,7 @@ impl Theme {
 }
 
 #[cfg(test)]
-mod tests {
+mod unit_tests {
     use gpui::{Hsla, Rgba, TestAppContext, WindowAppearance, rgb};
     use gpui_component::Colorize as _;
 

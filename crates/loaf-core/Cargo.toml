@@ -29,10 +29,12 @@ url = { version = "2.5.8", features = ["serde"] }
 wiremock = { version = "0.6.5", optional = true }
 
 [features]
-# Helpers the apps' tests share with the core's.
+# The in-memory fakes of the platform ports and the held response, for this
+# crate's integration tests and the shells' own.
 test-support = ["dep:wiremock"]
 
 [dev-dependencies]
+loaf-core = { path = ".", features = ["test-support"] }
 matrix-sdk = { version = "=0.19.1", default-features = false, features = ["testing"] }
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["macros", "rt", "test-util"] }

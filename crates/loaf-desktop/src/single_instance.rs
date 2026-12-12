@@ -77,7 +77,7 @@ impl Instance {
 }
 
 #[cfg(test)]
-mod tests {
+mod unit_tests {
     use core::time::Duration;
     use std::fs::{Permissions, set_permissions};
     use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};

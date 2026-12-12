@@ -214,7 +214,7 @@ impl Anchor {
 }
 
 #[cfg(test)]
-mod tests {
+mod unit_tests {
     use loaf_core::ports::auth_browser::{AuthBrowser as _, AuthBrowserError};
     use url::Url;
 
