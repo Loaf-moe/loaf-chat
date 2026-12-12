@@ -844,3 +844,52 @@ impl From<&SdkUserId> for UserId {
         }
     }
 }
+
+#[cfg(test)]
+mod unit_tests {
+    use std::time::SystemTime;
+
+    use matrix_sdk::ruma::api::error::RetryAfter;
+    use url::Url;
+
+    use super::*;
+
+    #[test]
+    fn retry_after_defaults_to_thirty_seconds() {
+        assert_eq!(retry_after(None, SystemTime::now()), Duration::from_secs(30));
+    }
+
+    #[test]
+    fn retry_after_rounds_up_to_whole_seconds() {
+        let now = SystemTime::now();
+        let delay = |millis| retry_after(Some(&RetryAfter::Delay(Duration::from_millis(millis))), now);
+        assert_eq!(delay(2000), Duration::from_secs(2));
+        assert_eq!(delay(2001), Duration::from_secs(3));
+        let at = retry_after(Some(&RetryAfter::DateTime(now + Duration::from_millis(2200))), now);
+        assert_eq!(at, Duration::from_secs(3));
+    }
+
+    #[test]
+    fn retry_after_is_at_least_a_second() {
+        let now = SystemTime::now();
+        assert_eq!(
+            retry_after(Some(&RetryAfter::Delay(Duration::ZERO)), now),
+            Duration::from_secs(1)
+        );
+        let past = retry_after(Some(&RetryAfter::DateTime(now - Duration::from_secs(10))), now);
+        assert_eq!(past, Duration::from_secs(1));
+    }
+
+    #[test]
+    fn only_loopback_redirects_lose_their_port() {
+        for (redirect, registered) in [
+            ("http://127.0.0.1:4567/callback", "http://127.0.0.1/callback"),
+            ("http://[::1]:4567/callback", "http://[::1]/callback"),
+            ("http://localhost:4567/callback", "http://localhost/callback"),
+            ("https://loaf.moe:8443/callback", "https://loaf.moe:8443/callback"),
+            ("moe.loaf.chat:/callback", "moe.loaf.chat:/callback"),
+        ] {
+            assert_eq!(registered_redirect(&Url::parse(redirect).unwrap()).as_str(), registered);
+        }
+    }
+}

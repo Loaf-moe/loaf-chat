@@ -2,7 +2,9 @@
 
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
+use core::future::pending;
 use core::mem::take;
+use core::sync::atomic::{AtomicUsize, Ordering};
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -16,8 +18,11 @@ use crate::ports::secret_store::{SecretStore, SecretStoreError};
 /// A `SecretStore` in memory that fails when a test says so.
 #[derive(Default)]
 pub struct FakeSecretStore {
+    /// What is stored, by key.
     values: Mutex<HashMap<String, String>>,
+    /// The key whose next `set` fails.
     fail_next_set_of: Mutex<Option<String>>,
+    /// Whether the next `get` fails.
     fail_next_get: Mutex<bool>,
     /// Locked by a test to make every `set` wait.
     holding_sets: AsyncMutex<()>,
@@ -28,6 +33,8 @@ pub struct FakeSecretStore {
 }
 
 impl FakeSecretStore {
+    /// An empty store that fails nothing.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -104,27 +111,75 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// What a page comes back as, made from the page.
+type Answer = Box<dyn FnOnce(&Url) -> Result<Url, AuthBrowserError> + Send>;
+
 /// What the browser does with one page it is asked to open.
-type Step = Box<dyn FnOnce(&Url) -> Result<Url, AuthBrowserError> + Send>;
+enum Step {
+    /// Comes back at once with what the closure makes of the page.
+    Answer(Answer),
+    /// Never comes back, as a page the person leaves open.
+    Hold,
+}
+
+/// Counts a drop of the held page it lives in.
+struct CountDrop(Arc<AtomicUsize>);
+
+impl Drop for CountDrop {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
 
 /// An `AuthBrowser` that answers each `authenticate` with the next step a
 /// test scripted.
 pub struct ScriptedAuthBrowser {
+    /// What `redirect_uri` answers.
     redirect: Url,
+    /// The scripted answers, in order.
     steps: Mutex<VecDeque<Step>>,
+    /// How many pages were opened.
+    opened: AtomicUsize,
+    /// How many held pages were given up on.
+    dropped: Arc<AtomicUsize>,
 }
 
 impl ScriptedAuthBrowser {
-    pub fn new(redirect: &str) -> Arc<Self> {
+    /// A browser with nothing scripted, sending the person back to `redirect`.
+    #[must_use]
+    pub fn new(redirect: Url) -> Arc<Self> {
         Arc::new(Self {
-            redirect: Url::parse(redirect).unwrap(),
+            redirect,
             steps: Mutex::new(VecDeque::new()),
+            opened: AtomicUsize::new(0),
+            dropped: Arc::new(AtomicUsize::new(0)),
         })
     }
 
     /// The next `authenticate` resolves with what `step` makes of the page.
-    pub fn then(&self, step: impl FnOnce(&Url) -> Result<Url, AuthBrowserError> + Send + 'static) {
-        lock(&self.steps).push_back(Box::new(step));
+    pub fn then<F>(&self, step: F)
+    where
+        F: FnOnce(&Url) -> Result<Url, AuthBrowserError> + Send + 'static,
+    {
+        lock(&self.steps).push_back(Step::Answer(Box::new(step)));
+    }
+
+    /// The next `authenticate` never resolves; giving up on it counts in
+    /// [`Self::dropped`].
+    pub fn hold(&self) {
+        lock(&self.steps).push_back(Step::Hold);
+    }
+
+    /// How many pages were opened.
+    #[must_use]
+    pub fn opened(&self) -> usize {
+        self.opened.load(Ordering::SeqCst)
+    }
+
+    /// How many held pages the caller stopped waiting for.
+    #[must_use]
+    pub fn dropped(&self) -> usize {
+        self.dropped.load(Ordering::SeqCst)
     }
 }
 
@@ -135,8 +190,16 @@ impl AuthBrowser for ScriptedAuthBrowser {
     }
 
     async fn authenticate(&self, url: Url) -> Result<Url, AuthBrowserError> {
+        self.opened.fetch_add(1, Ordering::SeqCst);
         let step = lock(&self.steps).pop_front();
-        // An unscripted page is a browser the person closed.
-        step.map_or(Err(AuthBrowserError::Cancelled), |run| run(&url))
+        match step {
+            Some(Step::Answer(run)) => run(&url),
+            Some(Step::Hold) => {
+                let _count = CountDrop(Arc::clone(&self.dropped));
+                pending().await
+            }
+            // An unscripted page is a browser the person closed.
+            None => Err(AuthBrowserError::Cancelled),
+        }
     }
 }

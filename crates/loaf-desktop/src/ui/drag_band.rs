@@ -9,10 +9,6 @@ use gpui::{
 /// How tall the band is.
 const HEIGHT: f32 = 44.0;
 
-/// What tests find the band by.
-#[cfg(test)]
-pub const SELECTOR: &str = "drag band";
-
 /// An unpainted band over the top of the window. A press that then moves
 /// hands the window to the system's own drag; a double-click does what System
 /// Settings says a title bar's does.

@@ -103,7 +103,7 @@ impl Theme {
 }
 
 #[cfg(test)]
-mod tests {
+mod unit_tests {
     use gpui::{Hsla, WindowAppearance, rgb};
 
     use super::Theme;

@@ -114,7 +114,7 @@ impl fmt::Debug for StoredAuth {
 }
 
 #[cfg(test)]
-mod tests {
+mod unit_tests {
     use super::*;
 
     fn session(auth: StoredAuth) -> StoredSession {

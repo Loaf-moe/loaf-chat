@@ -1,6 +1,8 @@
 //! How each sign-in state looks: layout B, the brand panel beside the form.
 
-use gpui::{AnyElement, Context, IntoElement, ParentElement as _, Render, Styled as _, Window, div, px};
+use gpui::{
+    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Window, div, px,
+};
 use loaf_core::session::Server;
 
 use super::copy::{ANOTHER_SERVER, continue_with, looking_for, to_server};
@@ -141,8 +143,16 @@ fn password(theme: &Theme, form: &PasswordForm, cx: &Context<SignInScreen>) -> V
     if let Some(error) = &form.error {
         elements.push(ErrorNote::new(error.clone()).into_any_element());
     }
-    elements.push(TextField::new(&form.username).disabled(running).into_any_element());
-    elements.push(TextField::new(&form.password).disabled(running).into_any_element());
+    elements.push(
+        TextField::new("username", &form.username)
+            .disabled(running)
+            .into_any_element(),
+    );
+    elements.push(
+        TextField::new("password", &form.password)
+            .disabled(running)
+            .into_any_element(),
+    );
     elements.push(
         Button::primary("sign-in", label)
             .disabled(!enabled)
@@ -170,12 +180,13 @@ fn server_entry(theme: &Theme, entry: &ServerEntry, home: &str, cx: &Context<Sig
     vec![
         Heading::new("Which", "server?").into_any_element(),
         subtitle(theme, "a name, a link, or your full @id".to_owned()),
-        TextField::new(&entry.field).into_any_element(),
+        TextField::new("server", &entry.field).into_any_element(),
         div()
             .h(px(18.0))
             .px(px(4.0))
             .text_xs()
             .text_color(theme.text_muted)
+            .debug_selector(|| format!("lookup {line}"))
             .child(line)
             .into_any_element(),
         Button::primary("continue", "continue")
@@ -206,6 +217,7 @@ fn subtitle(theme: &Theme, text: String) -> AnyElement {
         .pb(px(8.0))
         .text_sm()
         .text_color(theme.text_muted)
+        .debug_selector(|| format!("subtitle {text}"))
         .child(text)
         .into_any_element()
 }

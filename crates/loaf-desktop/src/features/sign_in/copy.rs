@@ -138,7 +138,7 @@ fn finish_error(error: &FinishError) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+mod unit_tests {
     use core::time::Duration;
 
     use loaf_core::ports::secret_store::SecretStoreError;

@@ -15,8 +15,6 @@ mod sign_in;
 mod state;
 /// The session as the secret store keeps it.
 mod stored;
-#[cfg(test)]
-mod tests;
 
 pub use error::{
     AccountError, BrowserError, DiscoverError, EmptyFields, FinishError, InvalidUserId, NotStarted, PasswordError,
@@ -105,5 +103,36 @@ impl DeviceId {
 impl From<String> for DeviceId {
     fn from(id: String) -> Self {
         Self(id)
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn a_user_id_names_its_server() {
+        let user = UserId::try_from(" @alice:loaf.moe:8448 ").unwrap();
+        assert_eq!(user.as_str(), "@alice:loaf.moe:8448");
+        assert_eq!(user.server_name(), "loaf.moe:8448");
+    }
+
+    #[test]
+    fn text_that_isnt_a_user_id_says_why() {
+        for (text, why) in [
+            ("alice", InvalidUserId::MissingAt),
+            ("@alice", InvalidUserId::MissingServer),
+            ("@alice:", InvalidUserId::MissingServer),
+            ("@:loaf.moe", InvalidUserId::EmptyUsername),
+            ("@al ice:loaf.moe", InvalidUserId::HasSpaces),
+        ] {
+            assert_eq!(UserId::try_from(text), Err(why), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_stored_user_id_that_isnt_one_is_corrupt() {
+        let stored: Result<UserId, _> = serde_json::from_str("\"alice\"");
+        stored.unwrap_err();
     }
 }

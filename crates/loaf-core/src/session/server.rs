@@ -136,7 +136,7 @@ impl From<&ServerOffer> for AuthMethods {
 }
 
 #[cfg(test)]
-mod tests {
+mod unit_tests {
     use super::*;
 
     #[test]
