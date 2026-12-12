@@ -11,9 +11,9 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
 
 use crate::support::{
-    ACCESS, MockHomeserver, PASSPHRASE_KEY, PASSWORD, REFRESH, TestDevice, account, callback_from, empty_ok,
-    eventually, is_alice, is_signed_in, launch_and_discover_oauth, launch_and_discover_sso, launch_signed_in, login_ok,
-    refreshed_tokens,
+    ACCESS, MockHomeserver, PASSPHRASE_KEY, PASSWORD, REFRESH, TestDevice, account, callback_from, empty_ok, is_alice,
+    is_signed_in, launch_and_discover_oauth, launch_and_discover_sso, launch_signed_in, login_ok, refreshed_tokens,
+    wait_until,
 };
 
 #[tokio::test]
@@ -32,16 +32,16 @@ async fn logs_of_every_sign_in_refresh_and_sign_out_carry_no_secrets() {
     let device = TestDevice::new();
     let core = launch_signed_in(&homeserver, &device).await;
     let passphrase = device.secret(PASSPHRASE_KEY).await.unwrap();
-    homeserver.expires_first_token(refreshed_tokens()).await;
+    homeserver.mount_expired_first_token(refreshed_tokens()).await;
     account(&core).unwrap().display_name().await.unwrap();
-    eventually(async || {
+    wait_until(async || {
         device
             .stored_session()
             .await
             .is_some_and(|stored| stored["auth"]["access_token"] == "syt_refreshed_secret")
     })
     .await;
-    homeserver.answers_logout(empty_ok(), 1).await;
+    homeserver.mount_logout(empty_ok(), 1).await;
     account(&core).unwrap().sign_out().await;
 
     // The same through SSO, whose login token is a secret too.

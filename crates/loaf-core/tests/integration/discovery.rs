@@ -4,17 +4,19 @@ use loaf_core::session::{DiscoverError, Unreachable};
 use matrix_sdk::test_utils::mocks::MatrixMockServer;
 use serde_json::json;
 
-use crate::support::{MockHomeserver, PASSWORD, TestDevice, launch_and_discover_password, signed_out};
+use crate::support::{MockHomeserver, PASSWORD, TestDevice, launch_and_discover_password, signed_out_state};
 
 #[tokio::test]
 async fn found_server_reports_oauth_and_password() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
-    homeserver.offers_logins(json!([{ "type": "m.login.password" }])).await;
-    homeserver.offers_oauth().await;
+    homeserver
+        .mount_login_flows(json!([{ "type": "m.login.password" }]))
+        .await;
+    homeserver.mount_oauth().await;
     let core = device.launch().await;
 
-    let server = signed_out(&core)
+    let server = signed_out_state(&core)
         .unwrap()
         .discover(&homeserver.address())
         .await
@@ -31,14 +33,14 @@ async fn oauth_hides_sso() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
     homeserver
-        .offers_logins(json!([
+        .mount_login_flows(json!([
             { "type": "m.login.sso", "identity_providers": [{ "id": "gh", "name": "GitHub" }] },
         ]))
         .await;
-    homeserver.offers_oauth().await;
+    homeserver.mount_oauth().await;
     let core = device.launch().await;
 
-    let server = signed_out(&core)
+    let server = signed_out_state(&core)
         .unwrap()
         .discover(&homeserver.address())
         .await
@@ -56,15 +58,15 @@ async fn sso_keeps_order_and_falls_back_to_the_id() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
     homeserver
-        .offers_logins(json!([{ "type": "m.login.sso", "identity_providers": [
+        .mount_login_flows(json!([{ "type": "m.login.sso", "identity_providers": [
         { "id": "gh", "name": "GitHub" },
         { "id": "kanidm", "name": "" },
     ] }]))
         .await;
-    homeserver.offers_no_oauth().await;
+    homeserver.mount_no_oauth().await;
     let core = device.launch().await;
 
-    let server = signed_out(&core)
+    let server = signed_out_state(&core)
         .unwrap()
         .discover(&homeserver.address())
         .await
@@ -82,11 +84,11 @@ async fn sso_keeps_order_and_falls_back_to_the_id() {
 async fn sso_with_no_providers_is_one_method_named_after_the_server() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
-    homeserver.offers_logins(json!([{ "type": "m.login.sso" }])).await;
+    homeserver.mount_login_flows(json!([{ "type": "m.login.sso" }])).await;
     let core = device.launch().await;
 
     // Wiremock's bare 404 for the OAuth metadata, as a proxy would send.
-    let server = signed_out(&core)
+    let server = signed_out_state(&core)
         .unwrap()
         .discover(&homeserver.address())
         .await
@@ -100,11 +102,11 @@ async fn sso_with_no_providers_is_one_method_named_after_the_server() {
 async fn nothing_usable_is_a_server_with_no_methods() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
-    homeserver.offers_logins(json!([{ "type": "m.login.token" }])).await;
-    homeserver.offers_no_oauth().await;
+    homeserver.mount_login_flows(json!([{ "type": "m.login.token" }])).await;
+    homeserver.mount_no_oauth().await;
     let core = device.launch().await;
 
-    let server = signed_out(&core)
+    let server = signed_out_state(&core)
         .unwrap()
         .discover(&homeserver.address())
         .await
@@ -118,7 +120,11 @@ async fn implausible_input_is_not_a_server() {
     let device = TestDevice::new();
     let core = device.launch().await;
     assert_eq!(
-        signed_out(&core).unwrap().discover("not a server").await.unwrap_err(),
+        signed_out_state(&core)
+            .unwrap()
+            .discover("not a server")
+            .await
+            .unwrap_err(),
         DiscoverError::NotAServer
     );
 }
@@ -128,7 +134,7 @@ async fn a_server_that_doesnt_answer_is_couldnt_reach() {
     let device = TestDevice::new();
     let core = device.launch().await;
     assert_eq!(
-        signed_out(&core)
+        signed_out_state(&core)
             .unwrap()
             .discover("http://127.0.0.1:1")
             .await
@@ -144,7 +150,7 @@ async fn a_web_server_that_isnt_matrix_is_not_matrix() {
     let device = TestDevice::new();
     let core = device.launch().await;
     assert_eq!(
-        signed_out(&core)
+        signed_out_state(&core)
             .unwrap()
             .discover(&web_server.uri())
             .await
@@ -157,9 +163,9 @@ async fn a_web_server_that_isnt_matrix_is_not_matrix() {
 async fn discover_while_signed_in_is_not_signed_out() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
-    homeserver.accepts_password().await;
+    homeserver.mount_password_login().await;
     let (core, password) = launch_and_discover_password(&homeserver, &device).await;
-    let from_before = signed_out(&core).unwrap();
+    let from_before = signed_out_state(&core).unwrap();
     password.sign_in("alice", PASSWORD).await.unwrap();
     assert_eq!(
         from_before.discover(&homeserver.address()).await.unwrap_err(),

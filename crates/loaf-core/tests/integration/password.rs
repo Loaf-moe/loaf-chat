@@ -41,7 +41,7 @@ async fn right_credentials_sign_in_and_keep_the_session() {
 async fn username_is_trimmed() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
-    homeserver.accepts_password().await;
+    homeserver.mount_password_login().await;
     let (core, password) = launch_and_discover_password(&homeserver, &device).await;
     password.sign_in("  alice ", PASSWORD).await.unwrap();
     assert!(is_alice(&core));
@@ -77,7 +77,7 @@ async fn a_handle_signs_in_after_a_wrong_password() {
         .respond_with(matrix_error(403, "M_FORBIDDEN", "Invalid password"))
         .mount(&homeserver.mock)
         .await;
-    homeserver.accepts_password().await;
+    homeserver.mount_password_login().await;
     let (core, password) = launch_and_discover_password(&homeserver, &device).await;
 
     let failed = password.sign_in("alice", "wrong").await.unwrap_err();

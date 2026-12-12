@@ -15,9 +15,9 @@ use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, ResponseTemplate};
 
 use crate::support::{
-    ACCESS, MockHomeserver, PASSPHRASE_KEY, PASSWORD, REFRESH, SESSION_KEY, TestDevice, account, empty_ok, eventually,
-    is_alice, is_signed_in, is_signed_out, launch_and_discover_password, launch_and_discover_sso, launch_signed_in,
-    login_ok, matrix_error, quit, refreshed_tokens, signed_out,
+    ACCESS, MockHomeserver, PASSPHRASE_KEY, PASSWORD, REFRESH, SESSION_KEY, TestDevice, account, empty_ok, is_alice,
+    is_signed_in, is_signed_out, launch_and_discover_password, launch_and_discover_sso, launch_signed_in, login_ok,
+    matrix_error, quit, refreshed_tokens, signed_out_state, wait_until,
 };
 
 #[tokio::test]
@@ -50,7 +50,7 @@ async fn an_account_that_was_signed_out_says_so() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
     let core = launch_signed_in(&homeserver, &device).await;
-    homeserver.answers_logout(empty_ok(), 1).await;
+    homeserver.mount_logout(empty_ok(), 1).await;
     let alice = account(&core).unwrap();
     alice.sign_out().await;
 
@@ -75,7 +75,7 @@ async fn an_account_that_was_signed_out_cant_sign_a_later_one_out() {
             .mount(&homeserver.mock)
             .await;
     }
-    homeserver.answers_logout(empty_ok(), 1).await;
+    homeserver.mount_logout(empty_ok(), 1).await;
     let (core, password) = launch_and_discover_password(&homeserver, &device).await;
     let mut states = core.session().state();
     assert!(matches!(states.next().await, Some(SessionState::SignedOut(_))));
@@ -96,8 +96,8 @@ async fn failed_secret_write_fails_sign_in_logs_out_and_wipes() {
     for failing_key in [SESSION_KEY, PASSPHRASE_KEY] {
         let homeserver = MockHomeserver::new().await;
         let device = TestDevice::new();
-        homeserver.accepts_password().await;
-        homeserver.answers_logout(empty_ok(), 1).await;
+        homeserver.mount_password_login().await;
+        homeserver.mount_logout(empty_ok(), 1).await;
         let (core, password) = launch_and_discover_password(&homeserver, &device).await;
         device.secrets.fail_next_set_of(failing_key);
 
@@ -206,11 +206,11 @@ async fn refreshed_tokens_reach_the_secret_store() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
     let core = launch_signed_in(&homeserver, &device).await;
-    homeserver.expires_first_token(refreshed_tokens()).await;
+    homeserver.mount_expired_first_token(refreshed_tokens()).await;
 
     assert_eq!(account(&core).unwrap().display_name().await, Ok(Some("Alice".into())));
 
-    eventually(async || {
+    wait_until(async || {
         device.stored_session().await.is_some_and(|stored| {
             stored["auth"]
                 == json!({
@@ -241,12 +241,12 @@ async fn refreshed_tokens_the_secret_store_refused_are_written_again() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
     let core = launch_signed_in(&homeserver, &device).await;
-    homeserver.expires_first_token(refreshed_tokens()).await;
+    homeserver.mount_expired_first_token(refreshed_tokens()).await;
     device.secrets.fail_next_set_of(SESSION_KEY);
 
     account(&core).unwrap().display_name().await.unwrap();
 
-    eventually(async || has_stored_refreshed_tokens(&device).await).await;
+    wait_until(async || has_stored_refreshed_tokens(&device).await).await;
     assert!(is_alice(&core));
 }
 
@@ -255,7 +255,7 @@ async fn going_to_the_background_writes_tokens_the_secret_store_refused() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
     let core = launch_signed_in(&homeserver, &device).await;
-    homeserver.expires_first_token(refreshed_tokens()).await;
+    homeserver.mount_expired_first_token(refreshed_tokens()).await;
     device.secrets.fail_next_set_of(SESSION_KEY);
     account(&core).unwrap().display_name().await.unwrap();
     // Long enough for the write to have failed, well short of its first retry.
@@ -272,13 +272,13 @@ async fn a_refresh_the_server_couldnt_answer_keeps_the_session() {
     let device = TestDevice::new();
     let core = launch_signed_in(&homeserver, &device).await;
     homeserver
-        .expires_first_token(ResponseTemplate::new(502).set_body_string("Bad Gateway"))
+        .mount_expired_first_token(ResponseTemplate::new(502).set_body_string("Bad Gateway"))
         .await;
 
     account(&core).unwrap().display_name().await.unwrap_err();
 
     // matrix-sdk's own refresh, then the one that asks why it failed.
-    eventually(async || homeserver.refreshes_asked().await >= 2).await;
+    wait_until(async || homeserver.refresh_count().await >= 2).await;
     sleep(Duration::from_millis(200)).await;
     assert!(is_alice(&core));
     assert!(device.stored_session().await.is_some());
@@ -291,13 +291,13 @@ async fn unrefreshable_token_signs_out_and_wipes() {
     let device = TestDevice::new();
     let core = launch_signed_in(&homeserver, &device).await;
     homeserver
-        .expires_first_token(matrix_error(401, "M_UNKNOWN_TOKEN", "Refresh token revoked"))
+        .mount_expired_first_token(matrix_error(401, "M_UNKNOWN_TOKEN", "Refresh token revoked"))
         .await;
 
     account(&core).unwrap().display_name().await.unwrap_err();
 
-    eventually(async || is_signed_out(&core)).await;
-    eventually(async || device.is_wiped().await).await;
+    wait_until(async || is_signed_out(&core)).await;
+    wait_until(async || device.is_wiped().await).await;
 }
 
 #[tokio::test]
@@ -305,7 +305,7 @@ async fn sign_out_wipes_even_when_server_logout_fails() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
     let core = launch_signed_in(&homeserver, &device).await;
-    homeserver.answers_logout(ResponseTemplate::new(500), 1).await;
+    homeserver.mount_logout(ResponseTemplate::new(500), 1).await;
 
     account(&core).unwrap().sign_out().await;
     assert!(is_signed_out(&core));
@@ -318,12 +318,12 @@ async fn second_sign_out_in_flight_does_nothing() {
     let device = TestDevice::new();
     let core = launch_signed_in(&homeserver, &device).await;
     homeserver
-        .answers_logout(empty_ok().set_delay(Duration::from_millis(300)), 1)
+        .mount_logout(empty_ok().set_delay(Duration::from_millis(300)), 1)
         .await;
 
     let alice = account(&core).unwrap();
     tokio::join!(alice.sign_out(), alice.sign_out());
-    eventually(async || is_signed_out(&core)).await;
+    wait_until(async || is_signed_out(&core)).await;
     assert!(device.is_wiped().await);
 }
 
@@ -332,10 +332,10 @@ async fn signing_in_again_after_signing_out_works() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
     let core = launch_signed_in(&homeserver, &device).await;
-    homeserver.answers_logout(empty_ok(), 1).await;
+    homeserver.mount_logout(empty_ok(), 1).await;
     account(&core).unwrap().sign_out().await;
 
-    let server = signed_out(&core)
+    let server = signed_out_state(&core)
         .unwrap()
         .discover(&homeserver.address())
         .await
@@ -361,7 +361,7 @@ async fn sign_in_futures_are_send() {
     let (core, password) = launch_and_discover_password(&homeserver, &device).await;
     let other_homeserver = MockHomeserver::new().await;
     let browser = launch_and_discover_sso(&other_homeserver, &TestDevice::new()).await.1;
-    let signed_out_handle = signed_out(&core).unwrap();
+    let signed_out_handle = signed_out_state(&core).unwrap();
     assert_send(&signed_out_handle.discover("loaf.moe"));
     assert_send(&password.sign_in("alice", PASSWORD));
     assert_send(&browser.sign_in());
