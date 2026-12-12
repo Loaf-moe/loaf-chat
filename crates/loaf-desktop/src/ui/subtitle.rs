@@ -5,7 +5,7 @@ use gpui::{
     px,
 };
 
-use crate::ui::theme::Theme;
+use crate::ui::theme::Scheme;
 
 /// One muted line, with the space that sets it off from what follows.
 /// Tests find it as `subtitle <text>`.
@@ -24,12 +24,12 @@ impl Subtitle {
 
 impl RenderOnce for Subtitle {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = *cx.global::<Theme>();
+        let theme = *cx.global::<Scheme>();
         let label = format!("subtitle {}", self.text);
         div()
             .pb(px(8.0))
             .text_sm()
-            .text_color(theme.text_muted)
+            .text_color(theme.ink_muted)
             .debug_selector(move || label)
             .child(self.text)
     }

@@ -3,7 +3,7 @@
 use gpui::{App, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div, px};
 
 use crate::ui::fonts;
-use crate::ui::theme::Theme;
+use crate::ui::theme::Scheme;
 
 /// "@alice*:loaf.moe*": the id in the display face, its server in the accent.
 #[derive(IntoElement)]
@@ -26,7 +26,7 @@ impl UserIdTitle {
 
 impl RenderOnce for UserIdTitle {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = *cx.global::<Theme>();
+        let theme = *cx.global::<Scheme>();
         div()
             .flex()
             .font_family(fonts::DISPLAY)

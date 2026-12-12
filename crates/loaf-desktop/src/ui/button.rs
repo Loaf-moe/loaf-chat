@@ -5,7 +5,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, point, prelude::FluentBuilder as _, px,
 };
 
-use crate::ui::theme::Theme;
+use crate::ui::theme::Scheme;
 
 /// The label of a button that runs what failed again.
 pub const TRY_AGAIN: &str = "try again";
@@ -83,7 +83,7 @@ impl Button {
 
 impl RenderOnce for Button {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = *cx.global::<Theme>();
+        let theme = *cx.global::<Scheme>();
         let base = div()
             .id(self.id)
             .debug_selector(|| format!("button {}", self.label))
@@ -103,27 +103,27 @@ impl RenderOnce for Button {
                         .text_color(theme.on_accent)
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .shadow(vec![BoxShadow {
-                            color: theme.accent_glow,
+                            color: theme.shadow_accent.color,
                             offset: point(px(0.0), px(4.0)),
                             blur_radius: px(16.0),
                             spread_radius: px(0.0),
                             inset: false,
                         }]),
                     (Kind::Secondary, false) => pill
-                        .bg(theme.field)
-                        .text_color(theme.text)
+                        .bg(theme.surface)
+                        .text_color(theme.ink)
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .border_1()
                         .border_color(theme.border_strong),
                     (Kind::Primary | Kind::Secondary | Kind::Link, true) | (Kind::Link, false) => pill
                         .bg(theme.border_strong)
-                        .text_color(theme.text_body)
+                        .text_color(theme.ink_body)
                         .font_weight(gpui::FontWeight::SEMIBOLD),
                 }
             }
             Kind::Link => base
                 .py(px(4.0))
-                .text_color(theme.text_body)
+                .text_color(theme.ink_body)
                 .underline()
                 .when(self.disabled, |link| link.opacity(0.5)),
         };

@@ -5,7 +5,7 @@ use gpui::{
 };
 
 use crate::ui::fonts;
-use crate::ui::theme::Theme;
+use crate::ui::theme::{RADIUS_XL, Scheme};
 
 /// The brand panel: the "l." tile, "your crew is *waiting*", and the line under it.
 #[derive(IntoElement, Default)]
@@ -13,7 +13,7 @@ pub struct BrandPanel;
 
 impl RenderOnce for BrandPanel {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = *cx.global::<Theme>();
+        let theme = *cx.global::<Scheme>();
         // A soft red glow at the bottom left: a small circle with a wide blur.
         let glow = div()
             .absolute()
@@ -22,7 +22,7 @@ impl RenderOnce for BrandPanel {
             .size(px(40.0))
             .rounded_full()
             .shadow(vec![BoxShadow {
-                color: theme.panel_glow,
+                color: theme.shadow_accent.color,
                 offset: point(px(0.0), px(0.0)),
                 blur_radius: px(180.0),
                 spread_radius: px(90.0),
@@ -30,14 +30,14 @@ impl RenderOnce for BrandPanel {
             }]);
         let tile = div()
             .size(px(44.0))
-            .rounded(theme.radius_tile)
-            .bg(theme.panel_text)
+            .rounded(RADIUS_XL)
+            .bg(theme.on_ink)
             .flex()
             .items_center()
             .justify_center()
             .font_family(fonts::DISPLAY)
             .text_size(px(28.0))
-            .text_color(theme.panel)
+            .text_color(theme.surface_ink)
             .child("l")
             .child(div().text_color(theme.accent).child("."));
         div()
@@ -46,8 +46,8 @@ impl RenderOnce for BrandPanel {
             .h_full()
             .w(relative(0.38))
             .flex_none()
-            .bg(theme.panel)
-            .text_color(theme.panel_text)
+            .bg(theme.surface_ink)
+            .text_color(theme.on_ink)
             .flex()
             .flex_col()
             .justify_end()

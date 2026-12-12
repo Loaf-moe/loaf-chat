@@ -5,7 +5,7 @@ use gpui::{
     px,
 };
 
-use crate::ui::theme::Theme;
+use crate::ui::theme::Scheme;
 
 /// One small muted line that keeps its height when empty, so the form
 /// under it stays put. Tests find it as `<name> <text>`.
@@ -29,13 +29,13 @@ impl FieldNote {
 
 impl RenderOnce for FieldNote {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = *cx.global::<Theme>();
+        let theme = *cx.global::<Scheme>();
         let label = format!("{} {}", self.name, self.text);
         div()
             .h(px(18.0))
             .px(px(4.0))
             .text_xs()
-            .text_color(theme.text_muted)
+            .text_color(theme.ink_muted)
             .debug_selector(move || label)
             .child(self.text)
     }
