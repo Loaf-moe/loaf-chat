@@ -2,8 +2,9 @@
 //! press.
 
 use gpui::{
-    App, ClickEvent, ElementId, Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels,
-    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px,
+    App, ClickEvent, Div, ElementId, Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::{Colorize as _, Icon, IconName};
 
@@ -297,32 +298,31 @@ impl RenderOnce for Button {
                     .inset(frame.press_inset()),
                 ),
             )
-            .child(
-                div()
-                    .relative()
-                    .flex()
-                    .min_w_0()
-                    .items_center()
-                    .gap(SPACE_2)
-                    .when_some(self.icon, |content, icon| {
-                        let selector = format!("button {} icon", self.label);
-                        content.child(
-                            div()
-                                .debug_selector(move || selector)
-                                .flex_none()
-                                .child(Icon::new(icon).size(ICON_SM).text_color(paint.text)),
-                        )
-                    })
-                    .child({
-                        let selector = format!("button {} label", self.label);
-                        div()
-                            .debug_selector(move || selector)
-                            .min_w_0()
-                            .truncate()
-                            .child(self.label)
-                    }),
-            )
+            .child(content(self.icon, self.label, paint.text))
     }
+}
+
+/// The button's icon and label, the label truncating when it runs out of room.
+fn content(icon: Option<IconName>, label: SharedString, text: Hsla) -> Div {
+    div()
+        .relative()
+        .flex()
+        .min_w_0()
+        .items_center()
+        .gap(SPACE_2)
+        .when_some(icon, |content, icon| {
+            let selector = format!("button {label} icon");
+            content.child(
+                div()
+                    .debug_selector(move || selector)
+                    .flex_none()
+                    .child(Icon::new(icon).size(ICON_SM).text_color(text)),
+            )
+        })
+        .child({
+            let selector = format!("button {label} label");
+            div().debug_selector(move || selector).min_w_0().truncate().child(label)
+        })
 }
 
 #[cfg(test)]

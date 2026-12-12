@@ -5,6 +5,8 @@ use serde_json::json;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
 
+use core::time::Duration;
+
 use gpui::{VisualTestContext, px};
 
 use crate::support::{Homeserver, Ports, click, is_shown, open_app, type_into, wait_for, wait_until};
@@ -92,7 +94,7 @@ fn a_long_server_name_fits_the_column(cx: &mut gpui::TestAppContext) {
     let typed = format!("http://127.0.0.1:1/{}", "b".repeat(60));
     type_into(cx, "server", &typed);
     // The lookup waits for typing to pause, on the test clock.
-    cx.executor().advance_clock(core::time::Duration::from_millis(400));
+    cx.executor().advance_clock(Duration::from_millis(400));
     // The lookup line is a hint while it looks and an error once it fails.
     let lines = [
         format!("field server hint: looking for {typed}"),
