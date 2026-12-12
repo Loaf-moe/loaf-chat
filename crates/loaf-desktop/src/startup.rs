@@ -121,7 +121,11 @@ fn start_logging() -> Option<WorkerGuard> {
 /// Starts the core, then runs the app until its window closes.
 pub fn run() {
     let _logs = start_logging();
-    gpui_platform::application().run(move |cx: &mut App| {
+    let application = gpui_platform::application();
+    // macOS hands a second launch to the running app.
+    #[cfg(target_os = "macos")]
+    application.on_reopen(refocus);
+    application.run(move |cx: &mut App| {
         init(cx);
         quit::install(cx, |cx| cx.quit());
         // Restore is offline and quick; the window opens on the right screen.
@@ -131,6 +135,37 @@ pub fn run() {
         })
         .detach();
     });
+}
+
+/// Brings the app and its window to the front, a minimised window included.
+#[cfg(target_os = "macos")]
+pub fn refocus(cx: &mut App) {
+    cx.activate(true);
+    if let Some(window) = cx.windows().first()
+        && let Err(error) = window.update(cx, |_, window, _| window.activate_window())
+    {
+        tracing::error!(%error, "couldn't bring the window forward");
+    }
+}
+
+/// The title bar: the window's name, nothing drawn, and the traffic lights
+/// over the page.
+#[cfg(target_os = "macos")]
+fn titlebar() -> TitlebarOptions {
+    TitlebarOptions {
+        title: Some(APP_NAME.into()),
+        appears_transparent: true,
+        traffic_light_position: Some(gpui::point(px(16.0), px(16.0))),
+    }
+}
+
+/// The title bar: the window's name.
+#[cfg(target_os = "linux")]
+fn titlebar() -> TitlebarOptions {
+    TitlebarOptions {
+        title: Some(APP_NAME.into()),
+        ..TitlebarOptions::default()
+    }
 }
 
 /// Readies gpui-component and loaf's fonts; the app does this before its
@@ -153,10 +188,7 @@ pub fn open_window(started: Result<Bridge, Failure>, home: String, cx: &mut App)
             cx,
         ))),
         window_min_size: Some(size(px(760.0), px(520.0))),
-        titlebar: Some(TitlebarOptions {
-            title: Some(APP_NAME.into()),
-            ..TitlebarOptions::default()
-        }),
+        titlebar: Some(titlebar()),
         ..WindowOptions::default()
     };
     let opened = cx.open_window(options, |window, cx| {
