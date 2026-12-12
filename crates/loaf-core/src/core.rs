@@ -129,7 +129,7 @@ impl CoreRuntime {
         T: Send + 'static,
     {
         let mut task = AbortOnDrop(self.spawn(work));
-        joined(&mut task.0).await
+        wait_for_task(&mut task.0).await
     }
 
     /// Runs `work` on the runtime and waits for it from any executor; `work`
@@ -139,7 +139,7 @@ impl CoreRuntime {
     where
         T: Send + 'static,
     {
-        joined(self.spawn(work)).await
+        wait_for_task(self.spawn(work)).await
     }
 
     /// Makes this runtime current on the calling thread until the guard is
@@ -162,7 +162,7 @@ impl<T> Drop for AbortOnDrop<T> {
 /// is cancelled only when the runtime stops, which is when the last holder
 /// of the core lets go of it; there is then no value to return, so a caller
 /// still waiting keeps waiting.
-async fn joined<T>(task: impl Future<Output = Result<T, JoinError>>) -> T {
+async fn wait_for_task<T>(task: impl Future<Output = Result<T, JoinError>>) -> T {
     match task.await {
         Ok(value) => value,
         Err(error) => match error.try_into_panic() {

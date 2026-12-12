@@ -9,9 +9,9 @@ rust-version = "1.100"
 license = "AGPL-3.0-only"
 publish = false
 
-# Code that needs unsafe carries #[expect(unsafe_code, reason)] on its module, each block with a SAFETY comment.
+# Platform APIs are reached through crates that wrap them.
 [workspace.lints.rust]
-unsafe_code = "deny"
+unsafe_code = "forbid"
 # ld notes that GPUI's debug binary has too large an __eh_frame for compact unwind; it is not a defect in our code.
 linker_messages = "allow"
 

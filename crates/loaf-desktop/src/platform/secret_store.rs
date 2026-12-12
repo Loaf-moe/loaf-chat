@@ -114,12 +114,16 @@ pub fn store_error(error: Error) -> SecretStoreError {
 #[must_use]
 pub fn status_error(code: i32, message: String) -> SecretStoreError {
     match code {
-        // userCanceled, errSecAuthFailed, wrPermErr and errSecInvalidOwnerEdit:
-        // the person or the system refused this app.
-        -128 | -25293 | -61 | -25244 => SecretStoreError::Denied,
-        // errSecInteractionNotAllowed (locked), errSecNotAvailable,
-        // errSecNoSuchKeychain, errSecInvalidKeychain: a later try may work.
-        -25308 | -25291 | -25294 | -25295 => SecretStoreError::Unavailable,
+        // The person or the system refused this app.
+        objc2_security::errSecUserCanceled
+        | objc2_security::errSecAuthFailed
+        | objc2_security::errSecWrPerm
+        | objc2_security::errSecInvalidOwnerEdit => SecretStoreError::Denied,
+        // The keychain is locked or missing; a later try may work.
+        objc2_security::errSecInteractionNotAllowed
+        | objc2_security::errSecNotAvailable
+        | objc2_security::errSecNoSuchKeychain
+        | objc2_security::errSecInvalidKeychain => SecretStoreError::Unavailable,
         _ => SecretStoreError::Other { message },
     }
 }
@@ -164,13 +168,24 @@ mod unit_tests {
     use loaf_core::ports::secret_store::{SecretStore as _, SecretStoreError};
 
     #[cfg(target_os = "macos")]
+    use objc2_security::{
+        errSecAuthFailed, errSecInteractionNotAllowed, errSecInvalidKeychain, errSecInvalidOwnerEdit,
+        errSecMissingEntitlement, errSecNoSuchKeychain, errSecNotAvailable, errSecUserCanceled, errSecWrPerm,
+    };
+
+    #[cfg(target_os = "macos")]
     use super::status_error;
     use super::{Keychain, store_error};
 
     #[cfg(target_os = "macos")]
     #[test]
     fn refusals_are_denied() {
-        let codes: [i32; 4] = [-128, -25293, -61, -25244];
+        let codes = [
+            errSecUserCanceled,
+            errSecAuthFailed,
+            errSecWrPerm,
+            errSecInvalidOwnerEdit,
+        ];
         for code in codes {
             assert_eq!(status_error(code, "no".to_owned()), SecretStoreError::Denied, "{code}");
         }
@@ -179,7 +194,12 @@ mod unit_tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn locked_or_missing_keychains_are_unavailable() {
-        let codes: [i32; 4] = [-25308, -25291, -25294, -25295];
+        let codes = [
+            errSecInteractionNotAllowed,
+            errSecNotAvailable,
+            errSecNoSuchKeychain,
+            errSecInvalidKeychain,
+        ];
         for code in codes {
             assert_eq!(
                 status_error(code, "no".to_owned()),
@@ -193,7 +213,7 @@ mod unit_tests {
     #[test]
     fn other_statuses_keep_their_words() {
         assert_eq!(
-            status_error(-34018, "missing entitlement".to_owned()),
+            status_error(errSecMissingEntitlement, "missing entitlement".to_owned()),
             SecretStoreError::Other {
                 message: "missing entitlement".to_owned()
             }

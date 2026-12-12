@@ -11,16 +11,16 @@ use loaf_desktop::refocus;
 use loaf_desktop::{Failure, init, open_window};
 
 #[cfg(target_os = "macos")]
-use crate::support::shows;
+use crate::support::is_shown;
 use crate::support::{Homeserver, Ports, click, open_app, wait_for};
 
 /// A password server that takes alice and lets her sign out.
-fn server(ports: &Ports) -> Homeserver {
+fn start_server(ports: &Ports) -> Homeserver {
     ports.block_on(async {
         let server = Homeserver::new().await;
-        server.offers_password().await;
-        server.accepts_password("alice", "pw").await;
-        server.accepts_logout().await;
+        server.mount_password_flow().await;
+        server.mount_password_login("alice", "pw").await;
+        server.mount_logout().await;
         server
     })
 }
@@ -28,7 +28,7 @@ fn server(ports: &Ports) -> Homeserver {
 #[gpui::test]
 fn a_stored_session_opens_signed_in(cx: &mut TestAppContext) {
     let ports = Ports::new();
-    let server = server(&ports);
+    let server = start_server(&ports);
     ports.store_session(&server);
     let cx = open_app(cx, &ports, server.address());
     wait_for(cx, "button sign out");
@@ -37,7 +37,7 @@ fn a_stored_session_opens_signed_in(cx: &mut TestAppContext) {
 #[gpui::test]
 fn sign_out_returns_to_sign_in(cx: &mut TestAppContext) {
     let ports = Ports::new();
-    let server = server(&ports);
+    let server = start_server(&ports);
     ports.store_session(&server);
     let cx = open_app(cx, &ports, server.address());
     wait_for(cx, "button sign out");
@@ -48,7 +48,7 @@ fn sign_out_returns_to_sign_in(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_window_follows_a_session_changed_outside_it(cx: &mut TestAppContext) {
     let ports = Ports::new();
-    let server = server(&ports);
+    let server = start_server(&ports);
     let cx = open_app(cx, &ports, server.address());
     wait_for(cx, "button use a username and password");
 
@@ -74,10 +74,10 @@ fn the_window_follows_a_session_changed_outside_it(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_sign_in_page_has_the_window_chrome(cx: &mut TestAppContext) {
     let ports = Ports::new();
-    let server = server(&ports);
+    let server = start_server(&ports);
     let cx = open_app(cx, &ports, server.address());
     wait_for(cx, "button use a username and password");
-    assert!(shows(cx, "window chrome"));
+    assert!(is_shown(cx, "window chrome"));
 }
 
 #[cfg(target_os = "macos")]
@@ -94,13 +94,13 @@ fn the_failure_face_has_the_window_chrome(cx: &mut TestAppContext) {
     let window = cx.update(|cx| cx.windows().first().copied()).unwrap();
     let cx = gpui::VisualTestContext::from_window(window, cx).into_mut();
     wait_for(cx, "button try again");
-    assert!(shows(cx, "window chrome"));
+    assert!(is_shown(cx, "window chrome"));
 }
 
 #[gpui::test]
 fn refocus_brings_the_window_forward(cx: &mut TestAppContext) {
     let ports = Ports::new();
-    let server = server(&ports);
+    let server = start_server(&ports);
     let cx = open_app(cx, &ports, server.address());
     cx.deactivate_window();
     // Outside the window's own update, as the platform calls it.

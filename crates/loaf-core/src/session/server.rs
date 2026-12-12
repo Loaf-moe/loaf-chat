@@ -65,7 +65,7 @@ pub(crate) fn parse_server_name(input: &str) -> Option<String> {
 /// Whether to reach the server over plain http: only in debug builds, and
 /// only when the input starts with `http://`, as a homeserver on the local
 /// network or a test's mock server does. Release builds always use https.
-pub(crate) fn typed_http(input: &str) -> bool {
+pub(crate) fn is_plain_http(input: &str) -> bool {
     cfg!(debug_assertions)
         && input
             .trim()
@@ -183,9 +183,9 @@ mod unit_tests {
 
     #[test]
     fn only_a_typed_http_scheme_in_a_debug_build_is_http() {
-        assert_eq!(typed_http(" HTTP://localhost:8008"), cfg!(debug_assertions));
+        assert_eq!(is_plain_http(" HTTP://localhost:8008"), cfg!(debug_assertions));
         for input in ["https://loaf.moe", "loaf.moe", "http:/x", ""] {
-            assert!(!typed_http(input), "{input:?}");
+            assert!(!is_plain_http(input), "{input:?}");
         }
     }
 

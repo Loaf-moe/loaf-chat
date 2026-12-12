@@ -58,7 +58,7 @@ impl SignInScreen {
         let subscription = cx.subscribe_in(&field, window, |this, field, event: &InputEvent, _, cx| match event {
             InputEvent::Change => {
                 let text = field.read(cx).value().to_string();
-                this.server_typed(text, cx);
+                this.restart_lookup_pause(text, cx);
             }
             InputEvent::PressEnter { secondary: _, shift: _ } => this.continue_to_server(cx),
             InputEvent::Focus | InputEvent::Blur => {}
@@ -73,7 +73,7 @@ impl SignInScreen {
     }
 
     /// Restarts the pause before a lookup of `text`.
-    fn server_typed(&mut self, text: String, cx: &mut Context<Self>) {
+    fn restart_lookup_pause(&mut self, text: String, cx: &mut Context<Self>) {
         let Screen::ServerEntry(entry) = &mut self.screen else {
             return;
         };
@@ -105,14 +105,14 @@ impl SignInScreen {
         let named = host.clone();
         let task = cx.spawn(async move |this, cx| {
             let result = discovery.await;
-            drop(this.update(cx, |this, cx| this.looked_up(&named, result, prefill, cx)));
+            drop(this.update(cx, |this, cx| this.show_lookup_outcome(&named, result, prefill, cx)));
         });
         entry.lookup = Lookup::Looking { host, _task: task };
         cx.notify();
     }
 
     /// Shows what the lookup of `host` found.
-    fn looked_up(
+    fn show_lookup_outcome(
         &mut self,
         host: &str,
         result: Result<Server, DiscoverError>,
@@ -120,7 +120,7 @@ impl SignInScreen {
         cx: &mut Context<Self>,
     ) {
         match result {
-            Ok(server) => self.lookup_found(Rc::new(server), prefill, cx),
+            Ok(server) => self.mark_server_found(Rc::new(server), prefill, cx),
             Err(error) => {
                 if let Screen::ServerEntry(entry) = &mut self.screen {
                     entry.lookup = Lookup::Failed(copy::discover_error(host, &error));
@@ -131,7 +131,7 @@ impl SignInScreen {
     }
 
     /// Marks `server` found; "continue" goes on to it.
-    pub fn lookup_found(&mut self, server: Rc<Server>, prefill: Option<String>, cx: &mut Context<Self>) {
+    pub fn mark_server_found(&mut self, server: Rc<Server>, prefill: Option<String>, cx: &mut Context<Self>) {
         if let Screen::ServerEntry(entry) = &mut self.screen {
             entry.lookup = Lookup::Found { server, prefill };
             cx.notify();

@@ -46,12 +46,10 @@ feature is built inside the shell this step sets up.
 
 ## Constraints
 
-- Rust only. macOS's `ASWebAuthenticationSession` is reached through objc2,
-  so `platform/auth_browser.rs` needs `unsafe`. The workspace's
-  `unsafe_code` moves from `forbid` to `deny` (forbid can't be lifted per
-  module, and a crate can't mix the workspace lints with its own); that one
-  module carries `#[expect(unsafe_code, reason)]`, each block with its
-  safety comment.
+- Rust only, and no `unsafe`: the workspace forbids `unsafe_code`. A
+  platform API is reached through a crate that wraps it, searched for and
+  vetted before any binding is written by hand. macOS's
+  `ASWebAuthenticationSession` comes from `frust-auth-session`.
 - The workspace lint policy (pedantic and restriction, no unwrap or panic
   outside tests), `mise run check` green, every runnable step a mise task.
 - Core is used as it is on PR #28; no `loaf-core` changes.
@@ -100,15 +98,14 @@ crates/loaf-desktop/
 ├─ src/ui/               theme tokens, fonts, components
 ├─ src/features/sign_in/ the sign-in screen state and its views
 ├─ src/features/signed_in.rs  the placeholder
-├─ src/platform/         secret_store.rs, auth_browser.rs (macOS)
+├─ src/platform/         secret_store.rs, auth_browser.rs (macOS), loopback.rs (Linux)
 └─ assets/fonts/         Lora, Outfit, IBM Plex Mono and their OFL texts
 ```
 
 **Dependencies:** `gpui-component` 0.11 and the `gpui-pre` 0.3.14 snapshot
 it pins (the fork, vendored later, is replayed onto this snapshot);
-`loaf-core`; `tokio`; `keyring-core` 1.1 and `apple-native-keyring-store` 1.0 (the crates `keyring` 4 is built from), and `security-framework` for the OSStatus;
-`objc2`, `objc2-foundation`, `objc2-app-kit`,
-`objc2-authentication-services`, `block2`, `dispatch2`;
+`loaf-core`; `tokio`; `keyring-core` 1.1 and `apple-native-keyring-store` 1.0 (the crates `keyring` 4 is built from), `security-framework` for the OSStatus and `objc2-security` for the names of its codes;
+`frust-auth-session`, pinned to an exact version;
 `tracing`, `tracing-subscriber`, `tracing-appender`; `url`.
 GPUI's platform crate is `gpui-pre-platform` with `runtime_shaders` (the
 build-time Metal compile isn't available here) and `font-kit` (without
@@ -269,16 +266,14 @@ on `spawn_blocking`.
 
 - `redirect_uri()` is `moe.loaf.chat:/callback`, the Apple redirect Core
   already registers.
-- `authenticate(url)` creates the session on the main thread (through
-  `dispatch2`'s main queue) with callback scheme `moe.loaf.chat`, the
-  app's key window (else its first window) as presentation anchor, read
-  from `NSApplication` when the sheet starts, and
-  `prefersEphemeralWebBrowserSession = false`, so a Kanidm sign-in already
-  in Safari carries over. The completion handler sends the result into a
-  oneshot channel: the callback URL, or
-  `ASWebAuthenticationSessionErrorCodeCanceledLogin` → `Cancelled`, any
-  other error or `start()` returning false → `CouldntOpen`.
-- A drop guard on the future calls `cancel()` on the main thread.
+- `authenticate(url)` starts a `frust-auth-session` session with callback
+  scheme `moe.loaf.chat`. The crate presents the sheet over the app's key
+  window (else its first window), not ephemeral, so a Kanidm sign-in
+  already in Safari carries over. Its callback URL is the result, its
+  `Cancelled` is `Cancelled`, and every error is `CouldntOpen`.
+- The sign-in page must be `https`; the crate refuses any other scheme,
+  which arrives as `CouldntOpen`.
+- A drop guard on the future cancels the session, which closes the sheet.
 - Builder's first task: confirm the sheet works from the unbundled binary
   `mise run desktop` starts. If it needs a bundle, stop and bring it to
   Chris: a bundle id is a release and data decision.
@@ -341,26 +336,26 @@ reviewed. Decided already, so the brief can carry it:
 - `SecretStore`: `keyring-core` with the zbus Secret Service store (Linux)
   and the Windows Credential Manager store, with the same error mapping (no Secret
   Service running → `Unavailable`, a dismissed prompt → `Denied`).
-- `AuthBrowser`: the system browser plus a loopback listener:
-  - `redirect_uri()` binds a tokio `TcpListener` on `127.0.0.1:0`, keeps it,
-    and returns `http://127.0.0.1:<port>/callback/<secret>`, the secret 32
+- `AuthBrowser`: the system browser plus a loopback listener, both from
+  `frust-auth-session`'s `LoopbackSession`:
+  - `redirect_uri()` binds a session on `127.0.0.1:0`, keeps it, and
+    returns `http://127.0.0.1:<port>/callback/<secret>`, the secret 32
     random alphanumerics fresh for each call. Any local process or web page
     can reach the port and an SSO callback has no `state`, so only that
-    path is the callback. A second call replaces the listener. A bind
-    failure is `CouldntOpen`.
-  - `authenticate(url)` takes the listener (none bound is `CouldntOpen`),
-    starts `xdg-open` on `url` (it goes through the desktop portal in a
-    Flatpak; `ShellExecute` on Windows; failing to start, or exiting
-    non-zero, is `CouldntOpen`), then accepts connections. A
-    `GET /callback/<secret>?…` answers
-    with a small cream page, "you're signed in. you can close this tab and
-    go back to loaf 🍞", and resolves with the full callback URL (a callback
-    with `error` gets "you can close this tab and go back to loaf 🍞"
-    instead, since the app says what went wrong); any other
-    request, `/callback` without the secret included, gets a 404 and the
-    listener keeps waiting. Requests are read up
-    to 8 KiB with a 10 s read timeout per connection.
-  - Dropping the future drops the listener, closing the port.
+    path is the callback. A second call closes the first listener and
+    binds another. A bind failure is `CouldntOpen`.
+  - `authenticate(url)` takes the session (none bound is `CouldntOpen`)
+    and starts it: the crate opens `url` with `xdg-open` and serves the
+    listener. A `GET /callback/<secret>?…` whose `Host` is the listener's
+    own address, and which a browser marks as a page navigation, answers
+    with the crate's plain page, "Sign-in complete. You can close this tab
+    and return to the app.", and resolves with the full callback URL. Any
+    other request gets a 404 or 400 and the listener keeps waiting.
+    Connections are served one at a time, each with 2 s to send its
+    request.
+  - The sign-in page must be `https`. The listener waits one hour, the
+    longest the crate allows, then fails with `CouldntOpen`.
+  - Dropping the future closes the port.
   - The loopback can't see the tab closing, so it never reports
     `Cancelled`: the person cancels in the app.
 - `data_dir` and `device_name` per OS (`$XDG_DATA_HOME`, `%APPDATA%`;
@@ -370,12 +365,11 @@ reviewed. Decided already, so the brief can carry it:
   which brings in xcb; wayland; fontconfig; freetype; Vulkan is loaded at
   run time, so it needs none) and the job calls it before building; its timeout covers a cold build, and cold and cached times are measured
   against the 5-minute budget.
-- Tests: the loopback binds a port `authenticate` answers on; `GET
-  /callback/<secret>?…` resolves with that URL and gets the page, and
-  one with `error` gets the page without "signed in"; other
-  paths, and `/callback` without the secret, get 404 and it keeps waiting;
-  dropping frees the port; nothing bound, or an opener that exits
-  non-zero, is `CouldntOpen`.
+- Tests: the redirect is a loopback URL with a 32-character secret; a
+  second redirect has its own secret and port and closes the first;
+  nothing bound, or a page that isn't `https`, is `CouldntOpen`. The
+  listener's own behaviour is the crate's to test: starting a session
+  opens the real browser, which a test must not do.
 
 ## Left to the builder
 
