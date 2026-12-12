@@ -21,6 +21,7 @@ pub struct TextField {
 
 impl TextField {
     /// The `name` field over `state`.
+    #[must_use]
     pub fn new(name: &'static str, state: &Entity<InputState>) -> Self {
         Self {
             name,

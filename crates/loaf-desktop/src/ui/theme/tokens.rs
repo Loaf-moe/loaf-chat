@@ -1,9 +1,4 @@
-//! The tokens every theme shares. The set mirrors the design system whole, so
-//! some go unused by the app.
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the set mirrors the design system; the app uses part of it")
-)]
+//! The tokens every theme shares, the design system's whole set.
 
 use gpui::{Pixels, px};
 

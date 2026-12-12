@@ -26,7 +26,7 @@ mod startup;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod test_support;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-mod ui;
+pub mod ui;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use bridge::{Bridge, BridgeError};

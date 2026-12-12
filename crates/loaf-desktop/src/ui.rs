@@ -12,6 +12,7 @@ pub mod heading;
 pub mod spinner;
 pub mod subtitle;
 pub mod surface;
+pub mod text;
 pub mod text_field;
 pub mod theme;
 pub mod user_id_title;
