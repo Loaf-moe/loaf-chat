@@ -2,6 +2,7 @@
 
 use core::time::Duration;
 use std::fs::{read_dir, remove_dir_all, remove_file, write};
+use std::io::ErrorKind;
 use std::thread;
 
 use loaf_core::core::AppState;
@@ -394,7 +395,12 @@ async fn a_store_that_lost_its_keys_is_wiped_at_start() {
     for entry in read_dir(device.store_dir()).unwrap() {
         let file = entry.unwrap();
         if file.file_name().to_string_lossy().contains("crypto") {
-            remove_file(file.path()).unwrap();
+            // SQLite deletes its own `-wal` and `-shm` files as the store
+            // finishes closing, so one listed a moment ago may be gone.
+            match remove_file(file.path()) {
+                Err(error) if error.kind() != ErrorKind::NotFound => panic!("{error}"),
+                Ok(()) | Err(_) => {}
+            }
         }
     }
 
