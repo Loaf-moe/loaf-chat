@@ -94,13 +94,13 @@ impl Root {
     /// The root for how startup went.
     pub fn new(started: Result<Bridge, Failure>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         match started {
-            Ok(bridge) => Self::started(bridge, window, cx),
+            Ok(bridge) => Self::from_bridge(bridge, window, cx),
             Err(failure) => Self::Failed(failure),
         }
     }
 
     /// Keeps the bridge for the app and follows its session.
-    fn started(bridge: Bridge, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn from_bridge(bridge: Bridge, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let session = bridge.session_model(cx);
         cx.set_global(bridge);
         let page = Self::page_for(session.read(cx).state().clone(), window, cx);
