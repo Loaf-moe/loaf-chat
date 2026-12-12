@@ -13,7 +13,7 @@ use crate::bridge::{Bridge, SessionModel};
 use crate::features::sign_in::{LOAF_MOE, SignInScreen};
 use crate::features::signed_in::SignedIn;
 use crate::startup::{self, Failure};
-use crate::ui::button::Button;
+use crate::ui::button::{Button, TRY_AGAIN};
 #[cfg(target_os = "macos")]
 use crate::ui::drag_band::DragBand;
 use crate::ui::fonts;
@@ -77,7 +77,7 @@ impl Render for Root {
                 .child(div().text_color(theme.text_muted).child(failure.detail.clone()))
                 .child(
                     div().w_48().child(
-                        Button::primary("try-again", "try again")
+                        Button::primary("try-again", TRY_AGAIN)
                             .on_click(cx.listener(|this, _, window, cx| this.retry(window, cx))),
                     ),
                 )

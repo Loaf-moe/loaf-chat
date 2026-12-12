@@ -26,11 +26,10 @@ use tokio::sync::oneshot;
 use url::Url;
 
 use super::lock;
+use crate::identity::BUNDLE_ID;
 
 /// The URL scheme the sheet watches for; the app's reverse domain.
-const SCHEME: &str = "moe.loaf.chat";
-/// Where the provider sends the browser back to.
-const REDIRECT: &str = "moe.loaf.chat:/callback";
+const SCHEME: &str = BUNDLE_ID;
 
 /// Signs in through the system's web authentication sheet.
 pub struct WebAuthSheet;
@@ -53,8 +52,9 @@ pub fn callback_result(url: Option<Url>, error_code: Option<isize>) -> Result<Ur
 
 #[async_trait]
 impl AuthBrowser for WebAuthSheet {
+    /// Where the provider sends the browser back to.
     async fn redirect_uri(&self) -> Result<Url, AuthBrowserError> {
-        Url::parse(REDIRECT).map_err(|error| {
+        Url::parse(&format!("{SCHEME}:/callback")).map_err(|error| {
             tracing::error!(%error, "the redirect isn't a URL");
             AuthBrowserError::couldnt_open(error)
         })

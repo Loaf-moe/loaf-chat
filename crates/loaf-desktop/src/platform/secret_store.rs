@@ -17,8 +17,10 @@ use tokio::task::spawn_blocking;
 #[cfg(target_os = "linux")]
 use zbus_secret_service_keyring_store::Store;
 
+use crate::identity::BUNDLE_ID;
+
 /// The Keychain service every Loaf entry is filed under.
-const SERVICE: &str = "moe.loaf.chat";
+const SERVICE: &str = BUNDLE_ID;
 
 /// Generic passwords in the login keychain (or the default Secret Service
 /// collection), one per key, under one service.

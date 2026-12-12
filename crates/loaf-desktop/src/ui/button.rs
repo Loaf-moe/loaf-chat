@@ -7,6 +7,9 @@ use gpui::{
 
 use crate::ui::theme::Theme;
 
+/// The label of a button that runs what failed again.
+pub const TRY_AGAIN: &str = "try again";
+
 /// What a click runs.
 type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
