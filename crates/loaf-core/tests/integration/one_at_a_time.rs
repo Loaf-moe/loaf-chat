@@ -9,8 +9,8 @@ use wiremock::Mock;
 use wiremock::matchers::{method, path};
 
 use crate::support::{
-    MockHomeserver, PASSWORD, TestDevice, account, eventually, is_alice, is_signed_out, launch_and_discover_password,
-    launch_signed_in, login_ok,
+    MockHomeserver, PASSWORD, TestDevice, account, is_alice, is_signed_out, launch_and_discover_password,
+    launch_signed_in, login_ok, wait_until,
 };
 
 #[tokio::test]
@@ -38,7 +38,7 @@ async fn sign_in_during_another_is_busy() {
 async fn sign_in_after_success_with_another_handle_is_not_signed_out() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
-    homeserver.accepts_password().await;
+    homeserver.mount_password_login().await;
     let (_core, first) = launch_and_discover_password(&homeserver, &device).await;
     let second = first.clone();
 
@@ -72,7 +72,7 @@ async fn dropping_a_sign_in_before_the_server_answers_stops_it() {
 async fn a_sign_in_dropped_after_the_server_answered_is_kept() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
-    homeserver.accepts_password().await;
+    homeserver.mount_password_login().await;
     let (core, password) = launch_and_discover_password(&homeserver, &device).await;
     let held = device.secrets.hold_sets().await;
 
@@ -85,7 +85,7 @@ async fn a_sign_in_dropped_after_the_server_answered_is_kept() {
     drop(sign_in);
     drop(held);
 
-    eventually(async || is_alice(&core)).await;
+    wait_until(async || is_alice(&core)).await;
     assert!(device.stored_session().await.is_some());
 }
 
@@ -97,14 +97,14 @@ async fn background_closes_the_signed_in_store() {
     assert!(device.has_open_store());
 
     core.session().set_app_state(AppState::Background).await;
-    eventually(async || !device.has_open_store()).await;
+    wait_until(async || !device.has_open_store()).await;
 }
 
 #[tokio::test]
 async fn foreground_after_background_opens_the_store_again() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
-    homeserver.answers_display_name().await;
+    homeserver.mount_display_name().await;
     let core = launch_signed_in(&homeserver, &device).await;
 
     core.session().set_app_state(AppState::Background).await;
@@ -130,5 +130,5 @@ async fn a_sign_in_that_finishes_in_the_background_closes_its_store() {
     });
     signed_in.unwrap();
     assert!(is_alice(&core));
-    eventually(async || !device.has_open_store()).await;
+    wait_until(async || !device.has_open_store()).await;
 }
