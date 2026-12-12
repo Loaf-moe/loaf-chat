@@ -19,6 +19,8 @@ mod identity;
 mod platform;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod quit;
+#[cfg(target_os = "linux")]
+mod single_instance;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod startup;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
@@ -30,7 +32,5 @@ mod ui;
 pub use bridge::{Bridge, BridgeError};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use features::sign_in::LOAF_MOE;
-#[cfg(target_os = "macos")]
-pub use startup::refocus;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-pub use startup::{Failure, init, open_window, run};
+pub use startup::{Failure, init, open_window, refocus, run};

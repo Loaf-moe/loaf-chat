@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Loaf Chat
+Comment=Chat on Matrix
+Exec=@EXEC@
+Icon=moe.loaf.chat
+StartupWMClass=moe.loaf.chat
+Categories=Network;InstantMessaging;Chat;
+Terminal=false

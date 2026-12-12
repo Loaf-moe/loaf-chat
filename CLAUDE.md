@@ -1,5 +1,7 @@
 # Loaf Chat
 
+Before UI work or a review loop, read `docs/agent-lessons.md`.
+
 ## Design rules
 
 ### Types

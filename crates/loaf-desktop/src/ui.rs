@@ -4,8 +4,6 @@
 
 pub mod brand_panel;
 pub mod button;
-#[cfg(target_os = "macos")]
-pub mod drag_band;
 pub mod error_note;
 pub mod eyebrow;
 pub mod field_note;
@@ -17,6 +15,7 @@ pub mod surface;
 pub mod text_field;
 pub mod theme;
 pub mod user_id_title;
+pub mod window_chrome;
 
 /// The UI kit renders in both appearances, and buttons honour `disabled`.
 #[cfg(test)]

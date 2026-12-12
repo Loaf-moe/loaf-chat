@@ -96,7 +96,7 @@ centred, so nothing moves.
 
 Fullscreen and inactive windows are left to macOS.
 
-On Linux the window keeps its server title bar and `Root` adds no band.
+Linux: `2026-12-08-desktop-polish-linux-design.md`.
 
 ## Tests
 

@@ -1,19 +1,11 @@
-//! The band across the top of the window that moves it, where the title bar
-//! was.
+//! macOS: an unpainted band that moves the window under the traffic lights.
 
 use gpui::{
     App, InteractiveElement as _, IntoElement, MouseButton, MouseMoveEvent, RenderOnce,
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
-/// How tall the band is.
-const HEIGHT: f32 = 44.0;
-
-/// An unpainted band over the top of the window. A press that then moves
-/// hands the window to the system's own drag; a double-click does what System
-/// Settings says a title bar's does.
-#[derive(IntoElement, Default)]
-pub struct DragBand;
+use super::{HEIGHT, SELECTOR, WindowChrome};
 
 /// Whether a press in the band is waiting to become a move.
 struct Press {
@@ -21,12 +13,12 @@ struct Press {
     armed: bool,
 }
 
-impl RenderOnce for DragBand {
+impl RenderOnce for WindowChrome {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let press = window.use_state(cx, |_, _| Press { armed: false });
         div()
-            .id("drag-band")
-            .debug_selector(|| "drag band".to_owned())
+            .id("window-chrome")
+            .debug_selector(|| SELECTOR.to_owned())
             .absolute()
             .top_0()
             .left_0()

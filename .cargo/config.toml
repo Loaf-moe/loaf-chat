@@ -1,0 +1,4 @@
+[env]
+# Build aws-lc-sys's own AWS-LC. Some distros (Arch, CachyOS) ship one under
+# /usr whose symbols the crate's bindings don't match, which fails the link.
+AWS_LC_SYS_USE_SYSTEM = "0"
