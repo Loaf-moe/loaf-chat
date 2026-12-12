@@ -60,6 +60,18 @@ void main() {
     expect(decor(loafNihonTheme()), LoafDecor.sakura);
   });
 
+  test('light and dark are the Matcha palette', () {
+    final light = loafLightTheme().extension<LoafTokens>()!;
+    final dark = loafDarkTheme().extension<LoafTokens>()!;
+    expect(light.page, const Color(0xFFF7F5EA));
+    expect(light.textStrong, const Color(0xFF1F3A2D));
+    expect(light.accent, const Color(0xFFBE4628));
+    expect(dark.page, const Color(0xFF0F1F18));
+    expect(dark.accent, const Color(0xFFF0876B));
+    // The dark terracotta is light, so what sits on it is dark.
+    expect(dark.textOnAccent, const Color(0xFF260C04));
+  });
+
   test('日本 is the artifact plum, dark', () {
     final t = loafNihonTheme();
     final tokens = t.extension<LoafTokens>()!;

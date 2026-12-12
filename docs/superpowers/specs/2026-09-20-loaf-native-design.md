@@ -230,7 +230,7 @@ one action and a tap does it.
 deduplication. Matrix permits it; pretending otherwise creates bugs.
 
 **Desktop, alongside.** The loaf.moe design system's `ui_kits/app/` already
-specifies the desktop form of this IA: a 76px navy-900 spaces rail, a 268px
+specifies the desktop form of this IA: a 76px forest spaces rail, a 268px
 cream sidebar, and a module view. Mobile collapses those columns into drawers,
 so desktop is an expansion of the same structure rather than a second design.
 
@@ -341,21 +341,23 @@ Every face renders from a plain state value, so tests pin each one directly.
 
 ## Visual language
 
-The loaf.moe design system is the source of truth. Its tokens port once into a
-Flutter `ThemeData` plus a `LoafTokens` theme extension:
+The Loaf design system in Claude Design is the source of truth. Its
+`tokens.json` ports once into a Flutter `ThemeData` plus a `LoafTokens` theme
+extension:
 
-- **Colour** — deep navy `#003049` ink, warm red `#d62828` used sparingly (send
-  button, unread badges, active channel), toasty cream `#FFF7ED` surfaces.
+- **Colour** — the Matcha palette: forest green `#1f3a2d` ink, terracotta
+  `#be4628` used sparingly (send button, unread badges, active channel), pale
+  tea cream `#f7f5ea` grounds.
 - **Type** — Lora for display, Outfit for UI, IBM Plex Mono for code. Fonts are
   bundled rather than fetched, so the app renders correctly offline.
-- **Form** — generous corner radii, soft navy-tinted shadows, springy press
+- **Form** — generous corner radii, soft forest-tinted shadows, springy press
   states (`scale .985`).
 
-**Dark theme ships as the default.** The design system defines no dark palette,
-but the brand already has a dark surface language: the spaces rail is navy-900.
-The dark palette is derived from the navy scale and treated as an extension of
-the design system, not a departure from it. The cream palette remains available
-and is designed alongside it, so neither is retrofitted.
+**Dark theme ships as the default.** Every semantic token has a light and a
+dark value. Dark is forest green, not black: the page is the deepest forest
+`#0f1f18` and surfaces get lighter as they rise, with a lighter terracotta
+`#f0876b` that carries dark text. The spaces rail is the design system's
+`surface-ink` in both themes.
 
 **Name colour means power level, everywhere.** Wherever a person's name is
 drawn — timeline author, reply quote, member list — its colour says what they

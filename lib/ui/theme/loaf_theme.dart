@@ -1,9 +1,8 @@
-/// The loaf.moe design system, ported to Flutter.
+/// The Loaf design system, ported to Flutter.
 ///
-/// Source of truth is the design system's `tokens/*.css`. Colours, type and
-/// form all come from there; the dark palette is derived from the navy scale,
-/// since the brand defines no dark tokens of its own but already uses
-/// navy-900 for the spaces rail.
+/// Source of truth is the design system's `tokens.json`. Colours, shadows and
+/// form come from there, with a light and a dark value for every semantic
+/// token.
 library;
 
 import 'package:flutter/material.dart';
@@ -11,40 +10,19 @@ import 'package:flutter/material.dart';
 import 'appearance.dart';
 
 // ── Brand constants ────────────────────────────────────────────────────────
-// Straight from tokens/colors.css. Do not use these directly in widgets —
-// read them off [LoafTokens] so light and dark both work.
+// Straight from tokens.json, named as they are there. Do not use these
+// directly in widgets — read them off [LoafTokens] so every theme works.
 
-const _primary900 = Color(0xFF000016);
-const _primary700 = Color(0xFF003049);
-const _primary500 = Color(0xFF33596D);
-const _primary300 = Color(0xFF8098A4);
-const _primary100 = Color(0xFFD9E0E4);
-
-const _accent900 = Color(0xFFA30000);
-const _accent700 = Color(0xFFD62828);
-const _accent500 = Color(0xFFDE5353);
-const _accent300 = Color(0xFFEB9494);
-const _accent100 = Color(0xFFF9DFDF);
-
-const _cream = Color(0xFFFFF7ED);
+const _forest900 = Color(0xFF0F1F18);
+const _forest700 = Color(0xFF1F3A2D);
+const _terracotta500 = Color(0xFFD2715A);
+const _terracotta300 = Color(0xFFE5A595);
+const _cream100 = Color(0xFFF7F5EA);
+const _cream200 = Color(0xFFECEAD9);
 const _white = Color(0xFFFFFFFF);
-const _subtle = Color(0xFFF9FAFB);
-const _muted = Color(0xFF6B7280);
-const _border = Color(0xFFE5E7EB);
 
-const _success = Color(0xFF4E9E76);
-const _warning = Color(0xFFD97B2A);
-const _destructive = Color(0xFFEF4444);
-
-// Dark palette, derived from the navy scale. The rail keeps navy-900 in both
-// themes, so the brand's darkest surface is the anchor and everything else
-// steps up from it. Surfaces get *darker* as they get more peripheral, the
-// way the cream sidebar sits behind the white page in the light theme.
-const _darkRail = _primary900;
-const _darkSidebar = Color(0xFF001322);
-const _darkPage = Color(0xFF001E2F);
-const _darkCard = Color(0xFF01283C);
-const _darkBorder = Color(0xFF093147);
+// 日本 keeps the amber it was drawn with.
+const _nihonIdle = Color(0xFFD97B2A);
 
 // ── Form ───────────────────────────────────────────────────────────────────
 // Radius and spacing do not vary by theme, so they are plain constants.
@@ -155,7 +133,7 @@ enum LoafDecor { none, sakura }
 // ── Theme extension ────────────────────────────────────────────────────────
 
 /// The brand colours Material's [ColorScheme] has no slot for: the rail, the
-/// sidebar, the three text weights, and the navy-tinted shadows.
+/// sidebar, the three text weights, and the forest-tinted shadows.
 @immutable
 class LoafTokens extends ThemeExtension<LoafTokens> {
   const LoafTokens({
@@ -177,6 +155,7 @@ class LoafTokens extends ThemeExtension<LoafTokens> {
     required this.nameModerator,
     required this.online,
     required this.idle,
+    required this.danger,
     required this.shadowSm,
     required this.shadowMd,
     required this.shadowLg,
@@ -184,16 +163,15 @@ class LoafTokens extends ThemeExtension<LoafTokens> {
     this.decor = LoafDecor.none,
   });
 
-  /// Spaces rail. Navy-900 in both themes — the brand's anchor surface.
+  /// Spaces rail. The design system's surface-ink: a bold forest panel in
+  /// both themes.
   final Color rail;
 
   /// Foreground for anything sitting on the rail. Cream in both themes,
-  /// because the rail itself is navy in both: deriving this from [sidebar]
-  /// makes the loaf mark near-black on near-black in the dark palette.
+  /// because the rail itself is forest in both.
   final Color onRail;
 
-  /// Channel list. Cream in the light theme, the darkest step above the rail
-  /// in the dark one.
+  /// Channel list. A step deeper than [page] in both themes.
   final Color sidebar;
 
   /// The channel you are reading.
@@ -213,8 +191,8 @@ class LoafTokens extends ThemeExtension<LoafTokens> {
   final Color textMuted;
   final Color textOnAccent;
 
-  /// Warm red. Reserved and precious: send button, unread badges, the active
-  /// channel accent, the logo dot. One red moment per zone.
+  /// Terracotta. Reserved and precious: send button, unread badges, the
+  /// active channel accent, the logo dot. One terracotta moment per zone.
   final Color accent;
   final Color accentHover;
   final Color accentSoft;
@@ -226,8 +204,11 @@ class LoafTokens extends ThemeExtension<LoafTokens> {
 
   final Color online;
 
-  /// Presence: away. The design system's warning amber.
+  /// Presence: away. The design system's warning.
   final Color idle;
+
+  /// Errors and destructive actions. A true red, cooler than [accent].
+  final Color danger;
 
   final List<BoxShadow> shadowSm;
   final List<BoxShadow> shadowMd;
@@ -260,6 +241,7 @@ class LoafTokens extends ThemeExtension<LoafTokens> {
     Color? nameModerator,
     Color? online,
     Color? idle,
+    Color? danger,
     List<BoxShadow>? shadowSm,
     List<BoxShadow>? shadowMd,
     List<BoxShadow>? shadowLg,
@@ -284,6 +266,7 @@ class LoafTokens extends ThemeExtension<LoafTokens> {
     nameModerator: nameModerator ?? this.nameModerator,
     online: online ?? this.online,
     idle: idle ?? this.idle,
+    danger: danger ?? this.danger,
     shadowSm: shadowSm ?? this.shadowSm,
     shadowMd: shadowMd ?? this.shadowMd,
     shadowLg: shadowLg ?? this.shadowLg,
@@ -316,6 +299,7 @@ class LoafTokens extends ThemeExtension<LoafTokens> {
       nameModerator: c(nameModerator, other.nameModerator),
       online: c(online, other.online),
       idle: c(idle, other.idle),
+      danger: c(danger, other.danger),
       shadowSm: s(shadowSm, other.shadowSm),
       shadowMd: s(shadowMd, other.shadowMd),
       shadowLg: s(shadowLg, other.shadowLg),
@@ -330,76 +314,79 @@ class LoafTokens extends ThemeExtension<LoafTokens> {
 // ── Themes ─────────────────────────────────────────────────────────────────
 
 const _lightTokens = LoafTokens(
-  rail: _primary900,
-  onRail: _cream,
-  sidebar: _cream,
-  page: _white,
-  sunken: _subtle,
+  rail: _forest700,
+  onRail: _cream100,
+  sidebar: _cream200,
+  page: _cream100,
+  sunken: _cream200,
   card: _white,
-  border: _border,
-  borderStrong: _primary100,
-  textStrong: _primary700,
-  textBody: _primary500,
-  textMuted: _muted,
+  border: Color(0xFFE2E0CF),
+  borderStrong: Color(0xFF738679),
+  textStrong: _forest700,
+  textBody: Color(0xFF44594D),
+  textMuted: Color(0xFF586B61),
   textOnAccent: _white,
-  accent: _accent700,
-  accentHover: _accent900,
-  accentSoft: _accent100,
-  nameModerator: _accent500,
-  online: _success,
-  idle: _warning,
+  accent: Color(0xFFBE4628),
+  accentHover: Color(0xFF9D3A21),
+  accentSoft: Color(0xFFF9E0D8),
+  nameModerator: _terracotta500,
+  online: Color(0xFF176B61),
+  idle: Color(0xFF96500F),
+  danger: Color(0xFFB81F1F),
   shadowSm: [
-    BoxShadow(color: Color(0x14003049), blurRadius: 3, offset: Offset(0, 1)),
+    BoxShadow(color: Color(0x141F3A2D), blurRadius: 3, offset: Offset(0, 1)),
   ],
   shadowMd: [
-    BoxShadow(color: Color(0x1A003049), blurRadius: 12, offset: Offset(0, 4)),
+    BoxShadow(color: Color(0x1A1F3A2D), blurRadius: 12, offset: Offset(0, 4)),
   ],
   shadowLg: [
-    BoxShadow(color: Color(0x1F003049), blurRadius: 24, offset: Offset(0, 8)),
+    BoxShadow(color: Color(0x1F1F3A2D), blurRadius: 24, offset: Offset(0, 8)),
   ],
   shadowAccent: [
-    BoxShadow(color: Color(0x59D62828), blurRadius: 16, offset: Offset(0, 4)),
+    BoxShadow(color: Color(0x59C2492B), blurRadius: 16, offset: Offset(0, 4)),
   ],
 );
 
-// Shadows barely read on dark surfaces, so the dark theme leans on the
-// surface ramp for depth and keeps only a soft black lift.
+// Dark is forest green, not black: the page is the deepest forest and
+// surfaces get lighter as they rise. Shadows barely read on dark surfaces,
+// so they are a soft black lift.
 const _darkTokens = LoafTokens(
-  rail: _darkRail,
-  onRail: _cream,
-  sidebar: _darkSidebar,
-  page: _darkPage,
-  sunken: Color(0xFF00121F),
-  card: _darkCard,
-  border: _darkBorder,
-  borderStrong: Color(0xFF0E4058),
-  textStrong: _cream,
-  textBody: _primary100,
-  textMuted: _primary300,
-  textOnAccent: _white,
-  accent: _accent500,
-  accentHover: _accent700,
-  accentSoft: Color(0xFF3A1414),
-  nameModerator: _accent300,
-  online: _success,
-  idle: _warning,
+  rail: Color(0xFF234235),
+  onRail: _cream100,
+  sidebar: Color(0xFF0A1611),
+  page: _forest900,
+  sunken: Color(0xFF0A1611),
+  card: Color(0xFF183026),
+  border: Color(0xFF234235),
+  borderStrong: Color(0xFF6F8A7C),
+  textStrong: _cream100,
+  textBody: Color(0xFFD3D8CC),
+  textMuted: Color(0xFF9DB0A4),
+  textOnAccent: Color(0xFF260C04),
+  accent: Color(0xFFF0876B),
+  accentHover: Color(0xFFF4A38C),
+  accentSoft: Color(0xFF4A2014),
+  nameModerator: _terracotta300,
+  online: Color(0xFF5CC4B3),
+  idle: Color(0xFFE8A55A),
+  danger: Color(0xFFF58079),
   shadowSm: [
-    BoxShadow(color: Color(0x40000000), blurRadius: 3, offset: Offset(0, 1)),
+    BoxShadow(color: Color(0x66000000), blurRadius: 3, offset: Offset(0, 1)),
   ],
   shadowMd: [
-    BoxShadow(color: Color(0x4D000000), blurRadius: 12, offset: Offset(0, 4)),
+    BoxShadow(color: Color(0x73000000), blurRadius: 12, offset: Offset(0, 4)),
   ],
   shadowLg: [
-    BoxShadow(color: Color(0x59000000), blurRadius: 24, offset: Offset(0, 8)),
+    BoxShadow(color: Color(0x80000000), blurRadius: 24, offset: Offset(0, 8)),
   ],
   shadowAccent: [
-    BoxShadow(color: Color(0x59D62828), blurRadius: 16, offset: Offset(0, 4)),
+    BoxShadow(color: Color(0x40F0876B), blurRadius: 16, offset: Offset(0, 4)),
   ],
 );
 
 // 日本: the dark plum of the "日本 Again" trip checklist. Pink leads where
 // Loaf leads with red, and dark ink sits on it because white on pink is too
-// faint to read. Surfaces darken towards the edges, as in the navy theme.
+// faint to read. Surfaces darken towards the edges.
 const _nihonTokens = LoafTokens(
   rail: Color(0xFF140F12),
   onRail: Color(0xFFF6E9EC),
@@ -418,7 +405,8 @@ const _nihonTokens = LoafTokens(
   accentSoft: Color(0xFF3A2A31),
   nameModerator: Color(0xFFFF6B73),
   online: Color(0xFFA9C88A),
-  idle: _warning,
+  idle: _nihonIdle,
+  danger: Color(0xFFEF4444),
   shadowSm: [
     BoxShadow(color: Color(0x40000000), blurRadius: 3, offset: Offset(0, 1)),
   ],
@@ -462,8 +450,8 @@ TextTheme _textTheme(LoafTokens t) => TextTheme(
 ThemeData _theme(
   LoafTokens t,
   Brightness brightness, {
-  Color secondary = _primary700,
-  Color onSecondary = _cream,
+  Color? secondary,
+  Color? onSecondary,
 }) {
   final text = _textTheme(t);
   return ThemeData(
@@ -478,17 +466,17 @@ ThemeData _theme(
       brightness: brightness,
       primary: t.accent,
       onPrimary: t.textOnAccent,
-      secondary: secondary,
-      onSecondary: onSecondary,
-      error: _destructive,
-      onError: _white,
+      secondary: secondary ?? t.rail,
+      onSecondary: onSecondary ?? t.onRail,
+      error: t.danger,
+      onError: t.textOnAccent,
       surface: t.page,
       onSurface: t.textStrong,
       surfaceContainerLow: t.sidebar,
       surfaceContainerHighest: t.card,
       outline: t.border,
-      tertiary: _warning,
-      onTertiary: _white,
+      tertiary: t.idle,
+      onTertiary: t.textOnAccent,
     ),
     iconTheme: IconThemeData(color: t.textBody, size: 20),
     dividerTheme: DividerThemeData(color: t.border, thickness: 1, space: 1),
@@ -499,8 +487,7 @@ ThemeData _theme(
 ThemeData loafLightTheme() => _theme(_lightTokens, Brightness.light);
 ThemeData loafDarkTheme() => _theme(_darkTokens, Brightness.dark);
 
-// Navy has no place in the plum palette, so 日本 takes its secondary from
-// its own surfaces.
+// 日本 takes its secondary from its own surfaces.
 ThemeData loafNihonTheme() => _theme(
   _nihonTokens,
   Brightness.dark,
