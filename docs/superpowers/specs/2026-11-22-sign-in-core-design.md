@@ -149,7 +149,8 @@ enum PasswordError {
 
 enum BrowserError {
     NotStarted(NotStarted),
-    Cancelled, BrowserDidntOpen,
+    Cancelled,
+    BrowserDidntOpen { message: String },  // the platform's reason, kept whole
     Declined,                              // OAuth access_denied on the provider's page
     RegistrationRefused,                   // no dynamic registration, or loaf refused
     Account(AccountError),
@@ -309,7 +310,7 @@ Chat"`, `client_uri: https://loaf.moe`, the authorization-code grant with the
 redirect URI. A loopback redirect (`127.0.0.1`, `[::1]`, `localhost`) is
 registered without its port, as the Matrix spec requires of native clients;
 the authorization request uses the port. The shells' redirects: desktop
-`http://127.0.0.1:<port>/callback`; Apple `moe.loaf.chat:/callback`.
+`http://127.0.0.1:<port>/callback/<secret>`; Apple `moe.loaf.chat:/callback`.
 
 ## Keeping the session
 
@@ -416,7 +417,8 @@ trait AuthBrowser {
     async fn authenticate(&self, url: Url) -> Result<Url, AuthBrowserError>;
 }
 
-enum AuthBrowserError { Cancelled, CouldntOpen }
+/// `message` says why, from the platform's own error.
+enum AuthBrowserError { Cancelled, CouldntOpen { message: String } }
 ```
 
 ## Inside

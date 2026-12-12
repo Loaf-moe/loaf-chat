@@ -114,9 +114,16 @@ async fn a_browser_that_wont_open_is_browser_didnt_open() {
     let device = TestDevice::new();
     let (_core, browser) = launch_and_discover_sso(&homeserver, &device).await;
 
-    device.browser.answer_next(|_page| Err(AuthBrowserError::CouldntOpen));
+    device
+        .browser
+        .answer_next(|_page| Err(AuthBrowserError::couldnt_open("no browser")));
     let didnt_open = browser.sign_in().await.unwrap_err();
-    assert_eq!(didnt_open, BrowserError::BrowserDidntOpen);
+    assert_eq!(
+        didnt_open,
+        BrowserError::BrowserDidntOpen {
+            message: "no browser".to_owned()
+        }
+    );
 }
 
 #[tokio::test]

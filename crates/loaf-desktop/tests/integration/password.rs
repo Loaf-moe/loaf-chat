@@ -1,10 +1,9 @@
 //! Signing in with a username and password.
 
-use core::time::Duration;
-
 use gpui::{TestAppContext, VisualTestContext};
+use loaf_core::test_support::HeldResponse;
 use serde_json::json;
-use wiremock::ResponseTemplate;
+use wiremock::Respond;
 
 use crate::support::{Homeserver, Ports, click, is_shown, login_ok, matrix_error, open_app, type_into, wait_for};
 
@@ -13,7 +12,7 @@ use crate::support::{Homeserver, Ports, click, is_shown, login_ok, matrix_error,
 fn open_password_form(
     cx: &mut TestAppContext,
     ports: &Ports,
-    response: ResponseTemplate,
+    response: impl Respond + 'static,
 ) -> (Homeserver, &'static mut VisualTestContext) {
     let server = ports.block_on(async {
         let server = Homeserver::new().await;
@@ -85,14 +84,16 @@ fn editing_during_the_countdown_doesnt_send_another_try(cx: &mut TestAppContext)
 #[gpui::test]
 fn signing_in_disables_the_button_until_it_finishes(cx: &mut TestAppContext) {
     let ports = Ports::new();
-    let slow = login_ok().set_delay(Duration::from_millis(500));
-    let (server, cx) = open_password_form(cx, &ports, slow);
+    let (login, held) = HeldResponse::new(login_ok());
+    let (server, cx) = open_password_form(cx, &ports, held);
     type_into(cx, "username", "alice");
     type_into(cx, "password", "pw");
     click(cx, "button sign in");
+    ports.block_on(login.wait_for_request());
     cx.run_until_parked();
     assert!(is_shown(cx, "button signing in…"));
     click(cx, "button signing in…");
+    login.release();
     wait_for(cx, "button sign out");
     assert_eq!(ports.block_on(server.login_count()), 1);
 }

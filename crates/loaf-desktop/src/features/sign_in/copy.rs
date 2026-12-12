@@ -78,7 +78,7 @@ pub fn browser_error(name: &str, provider: &str, error: &BrowserError) -> Option
     let copy = match error {
         BrowserError::Cancelled => return None,
         BrowserError::NotStarted(why) => not_started(*why),
-        BrowserError::BrowserDidntOpen => "couldn't open your browser".to_owned(),
+        BrowserError::BrowserDidntOpen { message: _ } => "couldn't open your browser".to_owned(),
         BrowserError::Declined => format!("sign-in was declined on {provider}"),
         BrowserError::RegistrationRefused => format!("{name} doesn't let loaf sign in through the browser"),
         BrowserError::Account(account) => account_error(name, account),
@@ -263,7 +263,12 @@ mod unit_tests {
                 Some("you're already signed in"),
             ),
             (BrowserError::Cancelled, None),
-            (BrowserError::BrowserDidntOpen, Some("couldn't open your browser")),
+            (
+                BrowserError::BrowserDidntOpen {
+                    message: "no browser".to_owned(),
+                },
+                Some("couldn't open your browser"),
+            ),
             (BrowserError::Declined, Some("sign-in was declined on GitHub")),
             (
                 BrowserError::RegistrationRefused,

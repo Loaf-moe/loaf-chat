@@ -3,6 +3,7 @@
 
 use alloc::sync::Arc;
 use core::future::Future;
+use core::net::Ipv4Addr;
 use core::time::Duration;
 use std::thread::sleep;
 use std::time::Instant;
@@ -15,10 +16,69 @@ use loaf_desktop::{Bridge, init, open_window};
 use matrix_sdk::test_utils::mocks::MatrixMockServer;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use tokio::io::AsyncReadExt as _;
+use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
+use tokio::sync::Notify;
 use url::Url;
 use wiremock::matchers::{body_partial_json, method, path};
-use wiremock::{Mock, ResponseTemplate};
+use wiremock::{Mock, Respond, ResponseTemplate};
+
+/// A server that accepts requests and never answers them, and reports when
+/// a request arrives (its connection is accepted) and when a client gives
+/// up on one (any of its connections closes).
+pub struct HangingServer {
+    /// Its base URL.
+    uri: String,
+    /// Signalled when a connection is accepted.
+    arrived: Arc<Notify>,
+    /// Signalled when a client closes its connection.
+    abandoned: Arc<Notify>,
+}
+
+impl HangingServer {
+    /// Listens on a free local port.
+    pub async fn start() -> Self {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let uri = format!("http://{}", listener.local_addr().unwrap());
+        let arrived = Arc::new(Notify::new());
+        let abandoned = Arc::new(Notify::new());
+        let (on_arrival, on_abandon) = (Arc::clone(&arrived), Arc::clone(&abandoned));
+        tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                on_arrival.notify_one();
+                let on_abandon = Arc::clone(&on_abandon);
+                tokio::spawn(async move {
+                    let mut buffer = [0_u8; 1024];
+                    // Reads the request, then waits: 0 is the client hanging up.
+                    while stream.read(&mut buffer).await.is_ok_and(|read| read > 0) {}
+                    on_abandon.notify_one();
+                });
+            }
+        });
+        Self {
+            uri,
+            arrived,
+            abandoned,
+        }
+    }
+
+    /// Its base URL.
+    pub fn uri(&self) -> &str {
+        &self.uri
+    }
+
+    /// Resolves once a request has arrived.
+    pub async fn wait_for_request(&self) {
+        self.arrived.notified().await;
+    }
+
+    /// Resolves once a client has given up on its request.
+    pub async fn wait_for_abandoned_request(&self) {
+        self.abandoned.notified().await;
+    }
+}
 
 /// Where the scripted browser says the provider sends it back to.
 pub const REDIRECT: &str = "http://127.0.0.1:4567/callback";
@@ -91,7 +151,7 @@ impl Homeserver {
     }
 
     /// Answers a password `/login` for `user` and `password` with `response`.
-    pub async fn mount_password_answer(&self, user: &str, password: &str, response: ResponseTemplate) {
+    pub async fn mount_password_answer(&self, user: &str, password: &str, response: impl Respond + 'static) {
         Mock::given(method("POST"))
             .and(path("/_matrix/client/v3/login"))
             .and(body_partial_json(json!({
@@ -265,10 +325,17 @@ pub fn click(cx: &mut VisualTestContext, label: &str) {
     cx.simulate_click(bounds.center(), Modifiers::none());
 }
 
+/// Select all, then delete, as gpui-component binds it on each OS.
+#[cfg(target_os = "macos")]
+const CLEAR_FIELD: &str = "cmd-a backspace";
+/// Select all, then delete, as gpui-component binds it on each OS.
+#[cfg(target_os = "linux")]
+const CLEAR_FIELD: &str = "ctrl-a backspace";
+
 /// Replaces the text of the field named `field` the way a person does:
 /// click it, select all, type.
 pub fn type_into(cx: &mut VisualTestContext, field: &str, text: &str) {
     click(cx, &format!("field {field}"));
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_keystrokes(CLEAR_FIELD);
     cx.simulate_input(text);
 }

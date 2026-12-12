@@ -1,9 +1,9 @@
 //! Loaf Chat's entry point; the app is the `loaf_desktop` library.
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn main() {
     loaf_desktop::run();
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn main() {}

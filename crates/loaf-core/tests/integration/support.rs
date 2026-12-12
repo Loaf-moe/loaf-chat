@@ -13,13 +13,14 @@ use loaf_core::core::{AppState, Core, CoreConfig, Platform};
 use loaf_core::fakes::{FakeSecretStore, ScriptedAuthBrowser};
 use loaf_core::ports::secret_store::SecretStore as _;
 use loaf_core::session::{Account, BrowserSignIn, PasswordSignIn, SessionState, SignedOut};
+use loaf_core::test_support::HeldResponse;
 use matrix_sdk::test_utils::mocks::MatrixMockServer;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::time::{sleep, timeout};
 use url::Url;
 use wiremock::matchers::{body_partial_json, header, method, path, path_regex};
-use wiremock::{Mock, ResponseTemplate};
+use wiremock::{Mock, Respond, ResponseTemplate};
 
 pub const ACCESS: &str = "syt_access_secret";
 pub const REFRESH: &str = "syr_refresh_secret";
@@ -107,7 +108,7 @@ impl MockHomeserver {
     }
 
     /// Answers `/logout` with `response`, expecting it `times` times.
-    pub async fn mount_logout(&self, response: ResponseTemplate, times: u64) {
+    pub async fn mount_logout(&self, response: impl Respond + 'static, times: u64) {
         Mock::given(method("POST"))
             .and(path("/_matrix/client/v3/logout"))
             .respond_with(response)
@@ -129,6 +130,17 @@ impl MockHomeserver {
     /// so the client refreshes with `refresh`, and with "Alice" for any
     /// other token.
     pub async fn mount_expired_first_token(&self, refresh: ResponseTemplate) {
+        self.mount_display_name_after_expired_token().await;
+        Mock::given(method("POST"))
+            .and(path("/_matrix/client/v3/refresh"))
+            .respond_with(refresh)
+            .mount(&self.mock)
+            .await;
+    }
+
+    /// Rejects alice's display name with the first access token as expired,
+    /// and answers it for any other.
+    pub async fn mount_display_name_after_expired_token(&self) {
         Mock::given(method("GET"))
             .and(path_regex(DISPLAY_NAME_PATH))
             .and(header("authorization", format!("Bearer {ACCESS}").as_str()))
@@ -138,11 +150,6 @@ impl MockHomeserver {
         Mock::given(method("GET"))
             .and(path_regex(DISPLAY_NAME_PATH))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "displayname": "Alice" })))
-            .mount(&self.mock)
-            .await;
-        Mock::given(method("POST"))
-            .and(path("/_matrix/client/v3/refresh"))
-            .respond_with(refresh)
             .mount(&self.mock)
             .await;
     }
@@ -389,6 +396,17 @@ pub fn refreshed_tokens() -> ResponseTemplate {
         "access_token": "syt_refreshed_secret",
         "refresh_token": "syr_refreshed_secret",
     }))
+}
+
+/// Holds `/login`'s answer until the test releases it.
+pub async fn hold_login(homeserver: &MockHomeserver) -> HeldResponse {
+    let (held, responder) = HeldResponse::new(login_ok());
+    Mock::given(method("POST"))
+        .and(path("/_matrix/client/v3/login"))
+        .respond_with(responder)
+        .mount(&homeserver.mock)
+        .await;
+    held
 }
 
 pub fn empty_ok() -> ResponseTemplate {

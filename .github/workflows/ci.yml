@@ -21,11 +21,13 @@ env:
 jobs:
   linux:
     runs-on: ubuntu-latest
-    # A build with no cache takes about ten minutes; a cached one, two.
-    timeout-minutes: 15
+    # A build with no cache took about ten minutes before GPUI joined on
+    # Linux; it is re-measured on this PR. A cached one, two.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v2
+      - run: mise run linux-deps
       - uses: Swatinem/rust-cache@v2
       - run: mise run dependencies
       - run: mise run lint
