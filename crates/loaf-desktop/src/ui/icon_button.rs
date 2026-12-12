@@ -185,7 +185,7 @@ impl RenderOnce for IconButton {
         let shadows: Vec<_> = paint.shadow.map(Into::into).into_iter().collect();
         let mut focused = focus_ring(&scheme);
         focused.extend(shadows.iter().cloned());
-        let (hover_feel, down_feel, up_feel) = (feel.clone(), feel.clone(), feel);
+        let (hover_feel, down_feel, up_feel, out_feel) = (feel.clone(), feel.clone(), feel.clone(), feel);
         let scale = frame.spring_scale();
 
         div()
@@ -222,6 +222,13 @@ impl RenderOnce for IconButton {
                     })
                     .on_mouse_up(MouseButton::Left, move |_, _, cx| {
                         up_feel.update(cx, |feel, cx| {
+                            feel.spring(false);
+                            cx.notify();
+                        });
+                    })
+                    // A press dragged off and let go elsewhere lets go too.
+                    .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+                        out_feel.update(cx, |feel, cx| {
                             feel.spring(false);
                             cx.notify();
                         });

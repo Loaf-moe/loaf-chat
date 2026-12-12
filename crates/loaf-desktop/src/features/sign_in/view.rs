@@ -145,8 +145,15 @@ fn password(form: &PasswordForm, cx: &Context<SignInScreen>) -> Vec<AnyElement> 
     let (label, enabled) = form.button_label(cx);
     let running = form.running.is_some();
     let field_error = |field| form.error_for(field).map(SharedString::from);
-    vec![
-        title(sign_in_to(form.server.name())),
+    let mut elements = vec![title(sign_in_to(form.server.name()))];
+    if let Some(error) = form.form_error() {
+        elements.push(
+            Banner::new(BannerTone::Danger, COULDNT_SIGN_IN)
+                .body(error)
+                .into_any_element(),
+        );
+    }
+    elements.extend([
         Input::new("username", &form.username)
             .error(field_error(PasswordField::Username))
             .disabled(running)
@@ -169,7 +176,8 @@ fn password(form: &PasswordForm, cx: &Context<SignInScreen>) -> Vec<AnyElement> 
                 .on_click(cx.listener(|this, _, _, cx| this.back_to_choices(cx)))
                 .into_any_element()
         },
-    ]
+    ]);
+    elements
 }
 
 /// The server field with its lookup as the hint, and "continue".

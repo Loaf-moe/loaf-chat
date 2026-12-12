@@ -238,7 +238,7 @@ impl RenderOnce for Button {
             .collect();
         let mut focused = focus_ring(&scheme);
         focused.extend(shadows.iter().cloned());
-        let (hover_feel, down_feel, up_feel) = (feel.clone(), feel.clone(), feel);
+        let (hover_feel, down_feel, up_feel, out_feel) = (feel.clone(), feel.clone(), feel.clone(), feel);
 
         TextStyle::Label
             .apply(div())
@@ -279,6 +279,13 @@ impl RenderOnce for Button {
                     })
                     .on_mouse_up(MouseButton::Left, move |_, _, cx| {
                         up_feel.update(cx, |feel, cx| {
+                            feel.press(false);
+                            cx.notify();
+                        });
+                    })
+                    // A press dragged off and let go elsewhere lets go too.
+                    .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+                        out_feel.update(cx, |feel, cx| {
                             feel.press(false);
                             cx.notify();
                         });
@@ -327,7 +334,10 @@ fn content(icon: Option<IconName>, label: SharedString, text: Hsla) -> Div {
 
 #[cfg(test)]
 mod unit_tests {
-    use gpui::{Context, IntoElement, Render, TestAppContext, VisualTestContext, Window, WindowAppearance, div};
+    use gpui::{
+        Context, IntoElement, Modifiers, Render, TestAppContext, VisualTestContext, Window, WindowAppearance, div,
+        point,
+    };
 
     use super::*;
     use crate::test_support::themed_window;
@@ -413,6 +423,22 @@ mod unit_tests {
         let label = cx.debug_bounds("button invite people label").unwrap();
         assert_eq!(icon.size.width, ICON_SM);
         assert_eq!(icon.right() + SPACE_2, label.left());
+    }
+
+    #[gpui::test]
+    fn a_press_released_outside_lets_go(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let cx = open(cx, WindowAppearance::Light);
+        let resting = cx.debug_bounds("button primary").unwrap();
+        cx.simulate_mouse_down(resting.center(), MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        let pressed = cx.debug_bounds("button primary").unwrap();
+        let outside = point(px(900.0), px(600.0));
+        assert_ne!(pressed.top(), resting.top(), "the press doesn't show");
+        cx.simulate_mouse_move(outside, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(outside, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("button primary").unwrap().top(), resting.top());
     }
 
     #[gpui::test]

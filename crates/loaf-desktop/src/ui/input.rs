@@ -99,9 +99,7 @@ impl RenderOnce for Input {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = *cx.global::<Scheme>();
         let focused = self.state.read(cx).focus_handle(cx).is_focused(window);
-        let focus = window.use_keyed_state(SharedString::from(format!("field {} focus", self.label)), cx, |_, _| {
-            Transition::at(0.0)
-        });
+        let focus = window.use_keyed_state(("field focus", self.state.entity_id()), cx, |_, _| Transition::at(0.0));
         let target = if focused { 1.0 } else { 0.0 };
         let now = Instant::now();
         let reduce = cx.reduce_motion();

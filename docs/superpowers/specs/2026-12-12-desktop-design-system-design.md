@@ -205,7 +205,7 @@ with `space-3` gaps, the title `title-lg` with `space-2` under it.
 | Choose, after a failed browser try | Server didn't answer (pattern) | Danger banner with the error above the buttons |
 | Browser | Finish in your browser | "finish in your browser", "Sign in on {provider}, then come back here.", outline "cancel" |
 | Password | Username and password | Labelled username and password inputs, primary "sign in", ghost "back" |
-| Password, failed | Wrong password | The error under the field it belongs to; a rate limit's countdown is the button's busy label |
+| Password, failed | Wrong password | The error under the field it belongs to; an error about neither field (a rate limit, an unreachable server, a locked keychain) is a danger banner "couldn't sign in" above the fields; a rate limit's countdown is the button's busy label |
 | Server entry | Another server, found / looking | "which server?", input "server" with the lookup as its hint, primary "continue" disabled until found, ghost "back to {home}" |
 | Unreachable | Server didn't answer | Danger banner "can't reach {server}" with the cause, primary "try again", ghost "use another server" |
 | No way in | No way in | Danger banner, primary "use another server" |

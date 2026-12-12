@@ -9,7 +9,7 @@ use gpui_component::{Icon, IconName};
 
 use crate::ui::focus_ring::focus_ring;
 use crate::ui::motion::rise::{RiseFill, rise_timings};
-use crate::ui::motion::use_toggle;
+use crate::ui::motion::{part_key, use_toggle};
 use crate::ui::text::TextStyle;
 use crate::ui::theme::{ICON_SM, LINE_CONTROL, OPACITY_DISABLED, RADIUS_SM, Scheme};
 
@@ -65,14 +65,7 @@ impl RenderOnce for Checkbox {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = *cx.global::<Scheme>();
         let (rising, sinking) = rise_timings();
-        let checked = use_toggle(
-            SharedString::from(format!("checkbox {} checked", self.label)),
-            self.checked,
-            rising,
-            sinking,
-            window,
-            cx,
-        );
+        let checked = use_toggle(part_key(&self.id, "checked"), self.checked, rising, sinking, window, cx);
         let live = !self.disabled;
         let next = !self.checked;
         let label_name = format!("checkbox {} label", self.label);

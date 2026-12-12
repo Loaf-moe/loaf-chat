@@ -65,7 +65,10 @@ fn a_rate_limit_counts_down(cx: &mut TestAppContext) {
     type_into(cx, "password", "pw");
     click(cx, "button sign in");
     wait_for(cx, "button try again in 3s");
-    assert!(is_shown(cx, "error: Too many tries. Wait a moment, then try again."));
+    assert!(is_shown(
+        cx,
+        "error: couldn't sign in Too many tries. Wait a moment, then try again."
+    ));
 }
 
 #[gpui::test]

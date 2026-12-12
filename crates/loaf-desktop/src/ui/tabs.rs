@@ -2,6 +2,7 @@
 //! views of the same place. The selected tab's pill rises in.
 
 use alloc::rc::Rc;
+use alloc::sync::Arc;
 
 use gpui::{
     AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
@@ -89,7 +90,7 @@ impl RenderOnce for Tabs {
             .enumerate()
             .map(|(index, tab)| {
                 let selected = index == self.selected;
-                let key = SharedString::from(format!("tab {}", tab.label));
+                let key = ElementId::NamedChild(Arc::new(self.id.clone()), SharedString::from(format!("tab {index}")));
                 let coverage = use_toggle(key.clone(), selected, rising, sinking, window, cx);
                 let name = format!("tab {}", tab.label);
                 let focused = focus_ring(&scheme);

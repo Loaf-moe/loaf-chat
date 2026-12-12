@@ -9,7 +9,7 @@ use gpui::{
 
 use crate::ui::focus_ring::focus_ring;
 use crate::ui::motion::rise::{RiseFill, rise_timings};
-use crate::ui::motion::{Curve, DURATION_BASE, Timing, along, mix, use_toggle};
+use crate::ui::motion::{Curve, DURATION_BASE, Timing, along, mix, part_key, use_toggle};
 use crate::ui::text::TextStyle;
 use crate::ui::theme::{OPACITY_DISABLED, RADIUS_FULL, SPACE_3, Scheme};
 
@@ -74,29 +74,12 @@ impl RenderOnce for Switch {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = *cx.global::<Scheme>();
         let (rising, sinking) = rise_timings();
-        let fill = use_toggle(
-            SharedString::from(format!("switch {} fill", self.label)),
-            self.on,
-            rising,
-            sinking,
-            window,
-            cx,
-        );
+        let fill = use_toggle(part_key(&self.id, "fill"), self.on, rising, sinking, window, cx);
         let spring = Timing::new(DURATION_BASE, Curve::Spring);
-        let knob = use_toggle(
-            SharedString::from(format!("switch {} knob", self.label)),
-            self.on,
-            spring,
-            spring,
-            window,
-            cx,
-        );
+        let knob = use_toggle(part_key(&self.id, "knob"), self.on, spring, spring, window, cx);
         let live = !self.disabled;
         let next = !self.on;
-        let (track_name, knob_name) = (
-            format!("switch {} track", self.label),
-            format!("switch {} knob", self.label),
-        );
+        let (track_name, knob_name) = (format!("switch {} track", self.id), format!("switch {} knob", self.id));
         let focused = focus_ring(&scheme);
         div()
             .id(self.id)
@@ -139,6 +122,9 @@ impl RenderOnce for Switch {
 mod unit_tests {
     use gpui::{Context, IntoElement, Render, TestAppContext, Window, WindowAppearance, div, px};
 
+    use core::time::Duration;
+    use std::thread;
+
     use super::*;
     use crate::test_support::themed_window;
 
@@ -151,6 +137,32 @@ mod unit_tests {
                 .child(Switch::new("sounds", "sounds", true))
                 .child(Switch::new("previews", "previews", false))
         }
+    }
+
+    /// Two switches for settings of the same name in different places, the
+    /// one that's off drawn first.
+    struct TwoSections;
+
+    impl Render for TwoSections {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .child(Switch::new("work-sounds", "sounds", false))
+                .child(Switch::new("home-sounds", "sounds", true))
+        }
+    }
+
+    #[gpui::test]
+    #[expect(clippy::arithmetic_side_effects, reason = "pixel positions are small")]
+    fn same_named_switches_keep_their_own_state(cx: &mut TestAppContext) {
+        let (_, cx) = themed_window(cx, WindowAppearance::Light, |_, _| TwoSections);
+        cx.run_until_parked();
+        // Long enough for a knob's spring to settle.
+        thread::sleep(Duration::from_millis(400));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let track = cx.debug_bounds("switch work-sounds track").unwrap();
+        let knob = cx.debug_bounds("switch work-sounds knob").unwrap();
+        assert_eq!(track.left() + px(3.0), knob.left(), "{track:?} {knob:?}");
     }
 
     #[gpui::test]

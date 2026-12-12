@@ -11,7 +11,9 @@ pub mod rise;
 use core::time::Duration;
 use std::time::Instant;
 
-use gpui::{App, ElementId, Hsla, Pixels, Rgba, Window, px};
+use alloc::sync::Arc;
+
+use gpui::{App, ElementId, Hsla, Pixels, Rgba, SharedString, Window, px};
 
 pub use reduced::follow_reduced_motion;
 
@@ -224,6 +226,13 @@ pub fn mix(from: Hsla, to: Hsla, amount: f32) -> Hsla {
 pub fn along(from: Pixels, to: Pixels, amount: f32) -> Pixels {
     let (start, end) = (f32::from(from), f32::from(to));
     px(start + (end - start) * amount)
+}
+
+/// The key for the `part` of the component `id`'s state: unique per
+/// component, so two components with the same label keep their own.
+#[must_use]
+pub fn part_key(id: &ElementId, part: &'static str) -> ElementId {
+    ElementId::NamedChild(Arc::new(id.clone()), SharedString::new_static(part))
 }
 
 /// A value following `on`, remembered across frames under `id`: 1 when on,
