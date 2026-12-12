@@ -241,7 +241,7 @@ class LoafApp extends StatelessWidget {
       builder: (context, _) {
         final mode = themeMode.value;
         // 日本 has one palette, so it fills both slots and Ctrl+T leaves it be.
-        final nihon = appearance.effective == LoafThemeId.nihon;
+        final nihon = appearance.chosen == LoafThemeId.nihon;
         return MaterialApp(
           title: 'Loaf Chat',
           debugShowCheckedModeBanner: false,

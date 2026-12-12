@@ -1,8 +1,5 @@
-/// Appearance — which theme loaf chat wears, whether the seasons may dress
-/// it up anyway, and how much it moves.
-///
-/// While a season is overriding the pick, the section says so: otherwise
-/// tapping a theme and seeing nothing change would look broken.
+/// Appearance — which theme loaf chat wears, how much it moves, and whether
+/// it shows media from other sites.
 library;
 
 import 'package:flutter/material.dart';
@@ -21,8 +18,6 @@ class AppearanceSection extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: controller,
     builder: (context, _) {
-      final tokens = LoafTokens.of(context);
-      final muted = loafBody(13, 400).copyWith(color: tokens.textMuted);
       return ListView(
         padding: const EdgeInsets.all(LoafSpace.x6),
         children: [
@@ -35,21 +30,6 @@ class AppearanceSection extends StatelessWidget {
             ),
             const SizedBox(height: LoafSpace.x2),
           ],
-          if (controller.seasonOverrides) ...[
-            const SizedBox(height: LoafSpace.x1),
-            Text(
-              'an easter egg is dressing things up right now. '
-              'turn off easter eggs to use your pick.',
-              style: muted,
-            ),
-          ],
-          const SizedBox(height: LoafSpace.x6),
-          SettingsCheck(
-            title: 'easter eggs',
-            detail: 'the occasional surprise.',
-            value: controller.easterEggs,
-            onChanged: controller.setEasterEggs,
-          ),
           const SizedBox(height: LoafSpace.x4),
           SettingsLabel(label: 'motion'),
           SettingsCheck(
