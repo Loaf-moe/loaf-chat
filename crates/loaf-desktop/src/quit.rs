@@ -5,6 +5,8 @@ use alloc::rc::Rc;
 
 use gpui::{App, KeyBinding, Menu, MenuItem, actions};
 
+use crate::identity::APP_NAME;
+
 actions!(loaf, [Quit]);
 
 /// The quit shortcut. (GPUI's `secondary-` modifier needs the host OS passed
@@ -28,7 +30,7 @@ pub fn install(cx: &mut App, quit: impl Fn(&mut App) + 'static) {
     .detach();
     cx.on_action(move |_: &Quit, cx| quit(cx));
     cx.bind_keys([KeyBinding::new(QUIT_KEYSTROKE, Quit, None)]);
-    cx.set_menus([Menu::new("Loaf Chat").items([MenuItem::action("Quit Loaf Chat", Quit)])]);
+    cx.set_menus([Menu::new(APP_NAME).items([MenuItem::action(format!("Quit {APP_NAME}"), Quit)])]);
 }
 
 #[cfg(test)]

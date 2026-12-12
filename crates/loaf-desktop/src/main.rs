@@ -11,6 +11,8 @@ mod bridge;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod features;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+mod identity;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod platform;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod quit;

@@ -3,11 +3,12 @@
 use gpui::{AnyElement, Context, IntoElement, ParentElement as _, Render, Styled as _, Window, div, px};
 use loaf_core::session::Server;
 
+use super::copy::{ANOTHER_SERVER, continue_with, looking_for, to_server};
 use super::password::PasswordForm;
 use super::server_entry::{Lookup, ServerEntry};
 use super::{LOAF_MOE, Screen, SignInScreen};
 use crate::ui::brand_panel::BrandPanel;
-use crate::ui::button::Button;
+use crate::ui::button::{Button, TRY_AGAIN};
 use crate::ui::error_note::ErrorNote;
 use crate::ui::fonts;
 use crate::ui::heading::Heading;
@@ -21,7 +22,7 @@ impl Render for SignInScreen {
         let form = match &self.screen {
             Screen::Discovering { name, _task: _ } => vec![
                 sign_in_heading(),
-                subtitle(&theme, format!("looking for {name}…")),
+                subtitle(&theme, looking_for(name)),
                 div().pt(px(8.0)).child(Spinner).into_any_element(),
             ],
             Screen::Choose {
@@ -52,10 +53,10 @@ impl Render for SignInScreen {
             Screen::Unreachable { name: _, detail } => vec![
                 Heading::new("Hmm,", "no answer").into_any_element(),
                 subtitle(&theme, detail.clone()),
-                Button::primary("retry", "try again")
+                Button::primary("retry", TRY_AGAIN)
                     .on_click(cx.listener(|this, _, _, cx| this.retry(cx)))
                     .into_any_element(),
-                another_server("use another server", cx),
+                another_server(ANOTHER_SERVER.to_owned(), cx),
             ],
             Screen::NoWayIn { server } => vec![
                 sign_in_heading(),
@@ -66,7 +67,7 @@ impl Render for SignInScreen {
                         server.name()
                     ),
                 ),
-                another_server("use another server", cx),
+                another_server(ANOTHER_SERVER.to_owned(), cx),
             ],
         };
         div()
@@ -99,12 +100,12 @@ impl Render for SignInScreen {
 /// A server's ways in: one button per browser method, the password link,
 /// and the way to another server.
 fn choices(theme: &Theme, server: &Server, error: Option<&str>, cx: &Context<SignInScreen>) -> Vec<AnyElement> {
-    let mut form = vec![sign_in_heading(), subtitle(theme, format!("to {}", server.name()))];
+    let mut form = vec![sign_in_heading(), subtitle(theme, to_server(server.name()))];
     if let Some(error) = error {
         form.push(ErrorNote::new(error.to_owned()).into_any_element());
     }
     for (index, browser) in server.browser_sign_ins().into_iter().enumerate() {
-        let label = format!("continue with {}", browser.name());
+        let label = continue_with(browser.name());
         let button = if index == 0 {
             Button::primary(("browser", index), label)
         } else {
@@ -124,9 +125,9 @@ fn choices(theme: &Theme, server: &Server, error: Option<&str>, cx: &Context<Sig
         );
     }
     let another = if server.name() == LOAF_MOE {
-        "not on loaf.moe? use another server"
+        format!("not on {LOAF_MOE}? {ANOTHER_SERVER}")
     } else {
-        "use another server"
+        ANOTHER_SERVER.to_owned()
     };
     form.push(another_server(another, cx));
     form
@@ -136,7 +137,7 @@ fn choices(theme: &Theme, server: &Server, error: Option<&str>, cx: &Context<Sig
 fn password(theme: &Theme, form: &PasswordForm, cx: &Context<SignInScreen>) -> Vec<AnyElement> {
     let (label, enabled) = form.button_label(cx);
     let running = form.running.is_some();
-    let mut elements = vec![sign_in_heading(), subtitle(theme, format!("to {}", form.server.name()))];
+    let mut elements = vec![sign_in_heading(), subtitle(theme, to_server(form.server.name()))];
     if let Some(error) = &form.error {
         elements.push(ErrorNote::new(error.clone()).into_any_element());
     }
@@ -149,10 +150,10 @@ fn password(theme: &Theme, form: &PasswordForm, cx: &Context<SignInScreen>) -> V
             .into_any_element(),
     );
     elements.push(match form.server.browser_sign_ins().first() {
-        Some(browser) => Button::link("back", format!("back to continue with {}", browser.name()))
+        Some(browser) => Button::link("back", format!("back to {}", continue_with(browser.name())))
             .on_click(cx.listener(|this, _, _, cx| this.back_to_choices(cx)))
             .into_any_element(),
-        None => another_server("use another server", cx),
+        None => another_server(ANOTHER_SERVER.to_owned(), cx),
     });
     elements
 }
@@ -161,7 +162,7 @@ fn password(theme: &Theme, form: &PasswordForm, cx: &Context<SignInScreen>) -> V
 fn server_entry(theme: &Theme, entry: &ServerEntry, home: &str, cx: &Context<SignInScreen>) -> Vec<AnyElement> {
     let line = match &entry.lookup {
         Lookup::Idle | Lookup::Waiting { _timer: _ } => String::new(),
-        Lookup::Looking { host, _task: _ } => format!("looking for {host}…"),
+        Lookup::Looking { host, _task: _ } => looking_for(host),
         Lookup::Found { server, prefill: _ } => format!("found {}", server.name()),
         Lookup::Failed(message) => message.clone(),
     };
@@ -193,7 +194,7 @@ fn sign_in_heading() -> AnyElement {
 }
 
 /// The link to the server field.
-fn another_server(label: &'static str, cx: &Context<SignInScreen>) -> AnyElement {
+fn another_server(label: String, cx: &Context<SignInScreen>) -> AnyElement {
     Button::link("another", label)
         .on_click(cx.listener(|this, _, window, cx| this.use_another_server(window, cx)))
         .into_any_element()

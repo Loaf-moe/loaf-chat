@@ -16,23 +16,25 @@ use tracing_subscriber::EnvFilter;
 
 use crate::app::Root;
 use crate::bridge::{Bridge, BridgeError};
+use crate::identity::{APP_NAME, BUNDLE_ID};
 use crate::ui::fonts;
 use crate::ui::theme::Theme;
 use crate::{platform, quit};
 
-/// The name the session's device gets on the homeserver.
+/// The OS in the name the session's device gets on the homeserver.
 #[cfg(target_os = "macos")]
-const DEVICE_NAME: &str = "Loaf Chat on macOS";
-/// The name the session's device gets on the homeserver.
+const OS_NAME: &str = "macOS";
+/// The OS in the name the session's device gets on the homeserver.
 #[cfg(target_os = "linux")]
-const DEVICE_NAME: &str = "Loaf Chat on Linux";
+const OS_NAME: &str = "Linux";
 
 /// Where the app keeps the Matrix store and its logs.
 #[cfg(target_os = "macos")]
 fn data_dir() -> PathBuf {
     home_dir()
         .unwrap_or_default()
-        .join("Library/Application Support/moe.loaf.chat")
+        .join("Library/Application Support")
+        .join(BUNDLE_ID)
 }
 
 /// Where the app keeps the Matrix store and its logs.
@@ -50,7 +52,7 @@ fn linux_data_dir(xdg_data_home: Option<OsString>, home: Option<PathBuf>) -> Pat
         .filter(|dir| dir.is_absolute())
         .or_else(|| home.map(|home| home.join(".local/share")))
         .unwrap_or_default()
-        .join("moe.loaf.chat")
+        .join(BUNDLE_ID)
 }
 
 /// Opens the platform ports and starts the core on them.
@@ -61,7 +63,7 @@ fn linux_data_dir(xdg_data_home: Option<OsString>, home: Option<PathBuf>) -> Pat
 pub async fn start() -> Result<Bridge, Failure> {
     let config = CoreConfig {
         data_dir: data_dir(),
-        device_name: DEVICE_NAME.to_owned(),
+        device_name: format!("{APP_NAME} on {OS_NAME}"),
         platform: platform::ports().map_err(BridgeError::from)?,
     };
     Ok(Bridge::start(config).await?)
@@ -143,7 +145,7 @@ fn open_window(started: Result<Bridge, Failure>, cx: &mut App) {
         ))),
         window_min_size: Some(size(px(760.0), px(520.0))),
         titlebar: Some(TitlebarOptions {
-            title: Some("Loaf Chat".into()),
+            title: Some(APP_NAME.into()),
             ..TitlebarOptions::default()
         }),
         ..WindowOptions::default()
