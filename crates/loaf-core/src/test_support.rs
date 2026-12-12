@@ -34,7 +34,7 @@ impl HeldResponse {
     }
 
     /// Waits until the request has reached the server.
-    pub async fn arrived(&self) {
+    pub async fn wait_for_request(&self) {
         self.arrived.notified().await;
     }
 

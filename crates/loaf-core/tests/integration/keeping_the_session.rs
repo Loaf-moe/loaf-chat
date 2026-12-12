@@ -1,6 +1,7 @@
 //! Keeping the session across launches: restore, refresh, wipe and sign-out.
 
 use std::fs::{read_dir, remove_dir_all, remove_file, write};
+use std::io::ErrorKind;
 use std::thread;
 
 use loaf_core::core::AppState;
@@ -13,9 +14,9 @@ use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, ResponseTemplate};
 
 use crate::support::{
-    ACCESS, MockHomeserver, PASSPHRASE_KEY, PASSWORD, REFRESH, SESSION_KEY, TestDevice, account, empty_ok, eventually,
-    held_login, is_alice, is_signed_in, is_signed_out, launch_and_discover_password, launch_and_discover_sso,
-    launch_signed_in, matrix_error, quit, refreshed_tokens, signed_out,
+    ACCESS, MockHomeserver, PASSPHRASE_KEY, PASSWORD, REFRESH, SESSION_KEY, TestDevice, account, empty_ok, hold_login,
+    is_alice, is_signed_in, is_signed_out, launch_and_discover_password, launch_and_discover_sso, launch_signed_in,
+    matrix_error, quit, refreshed_tokens, signed_out_state, wait_until,
 };
 
 #[tokio::test]
@@ -48,7 +49,7 @@ async fn an_account_that_was_signed_out_says_so() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
     let core = launch_signed_in(&homeserver, &device).await;
-    homeserver.answers_logout(empty_ok(), 1).await;
+    homeserver.mount_logout(empty_ok(), 1).await;
     let alice = account(&core).unwrap();
     alice.sign_out().await;
 
@@ -73,7 +74,7 @@ async fn an_account_that_was_signed_out_cant_sign_a_later_one_out() {
             .mount(&homeserver.mock)
             .await;
     }
-    homeserver.answers_logout(empty_ok(), 1).await;
+    homeserver.mount_logout(empty_ok(), 1).await;
     let (core, password) = launch_and_discover_password(&homeserver, &device).await;
     let mut states = core.session().state();
     assert!(matches!(states.next().await, Some(SessionState::SignedOut(_))));
@@ -94,8 +95,8 @@ async fn failed_secret_write_fails_sign_in_logs_out_and_wipes() {
     for failing_key in [SESSION_KEY, PASSPHRASE_KEY] {
         let homeserver = MockHomeserver::new().await;
         let device = TestDevice::new();
-        homeserver.accepts_password().await;
-        homeserver.answers_logout(empty_ok(), 1).await;
+        homeserver.mount_password_login().await;
+        homeserver.mount_logout(empty_ok(), 1).await;
         let (core, password) = launch_and_discover_password(&homeserver, &device).await;
         device.secrets.fail_next_set_of(failing_key);
 
@@ -114,7 +115,7 @@ async fn failed_secret_write_fails_sign_in_logs_out_and_wipes() {
 async fn a_login_the_client_wont_take_logs_its_token_out() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
-    let login = held_login(&homeserver).await;
+    let login = hold_login(&homeserver).await;
     Mock::given(method("POST"))
         .and(path("/_matrix/client/v3/logout"))
         .and(header("authorization", format!("Bearer {ACCESS}").as_str()))
@@ -125,10 +126,15 @@ async fn a_login_the_client_wont_take_logs_its_token_out() {
     let (core, password) = launch_and_discover_password(&homeserver, &device).await;
 
     let (signed_in, ()) = tokio::join!(password.sign_in("alice", PASSWORD), async {
-        login.arrived().await;
+        login.wait_for_request().await;
         // The store breaks while the server is still answering.
         for entry in read_dir(device.store_dir()).unwrap() {
-            write(entry.unwrap().path(), "not a database").unwrap();
+            let path = entry.unwrap().path();
+            // SQLite maps each `-shm` file into memory, and shrinking a
+            // mapped file kills the process with SIGBUS.
+            if !path.to_string_lossy().ends_with("-shm") {
+                write(path, "not a database").unwrap();
+            }
         }
         login.release();
     });
@@ -196,11 +202,11 @@ async fn refreshed_tokens_reach_the_secret_store() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
     let core = launch_signed_in(&homeserver, &device).await;
-    homeserver.expires_first_token(refreshed_tokens()).await;
+    homeserver.mount_expired_first_token(refreshed_tokens()).await;
 
     assert_eq!(account(&core).unwrap().display_name().await, Ok(Some("Alice".into())));
 
-    eventually(async || {
+    wait_until(async || {
         device.stored_session().await.is_some_and(|stored| {
             stored["auth"]
                 == json!({
@@ -231,12 +237,12 @@ async fn refreshed_tokens_the_secret_store_refused_are_written_again() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
     let core = launch_signed_in(&homeserver, &device).await;
-    homeserver.expires_first_token(refreshed_tokens()).await;
+    homeserver.mount_expired_first_token(refreshed_tokens()).await;
     device.secrets.fail_next_set_of(SESSION_KEY);
 
     account(&core).unwrap().display_name().await.unwrap();
 
-    eventually(async || has_stored_refreshed_tokens(&device).await).await;
+    wait_until(async || has_stored_refreshed_tokens(&device).await).await;
     assert!(is_alice(&core));
 }
 
@@ -245,10 +251,10 @@ async fn going_to_the_background_writes_tokens_the_secret_store_refused() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
     let core = launch_signed_in(&homeserver, &device).await;
-    homeserver.expires_first_token(refreshed_tokens()).await;
+    homeserver.mount_expired_first_token(refreshed_tokens()).await;
     device.secrets.fail_next_set_of(SESSION_KEY);
     account(&core).unwrap().display_name().await.unwrap();
-    device.secrets.set_failed().await;
+    device.secrets.wait_for_failed_set().await;
     assert!(!has_stored_refreshed_tokens(&device).await);
 
     core.session().set_app_state(AppState::Background).await;
@@ -273,14 +279,14 @@ async fn a_refresh_the_server_couldnt_answer_keeps_the_session() {
         .respond_with(refreshed_tokens())
         .mount(&homeserver.mock)
         .await;
-    homeserver.answers_display_name_after_an_expired_token().await;
+    homeserver.mount_display_name_after_expired_token().await;
 
     account(&core).unwrap().display_name().await.unwrap_err();
-    eventually(async || homeserver.refreshes_asked().await >= 2).await;
+    wait_until(async || homeserver.refresh_count().await >= 2).await;
     // Asked again, the token is refreshed; the watcher writes it only if it
     // kept the session through the gateway errors.
     account(&core).unwrap().display_name().await.unwrap();
-    eventually(async || has_stored_refreshed_tokens(&device).await).await;
+    wait_until(async || has_stored_refreshed_tokens(&device).await).await;
     assert!(is_alice(&core));
     assert!(device.store_dir().exists());
 }
@@ -291,13 +297,13 @@ async fn unrefreshable_token_signs_out_and_wipes() {
     let device = TestDevice::new();
     let core = launch_signed_in(&homeserver, &device).await;
     homeserver
-        .expires_first_token(matrix_error(401, "M_UNKNOWN_TOKEN", "Refresh token revoked"))
+        .mount_expired_first_token(matrix_error(401, "M_UNKNOWN_TOKEN", "Refresh token revoked"))
         .await;
 
     account(&core).unwrap().display_name().await.unwrap_err();
 
-    eventually(async || is_signed_out(&core)).await;
-    eventually(async || device.is_wiped().await).await;
+    wait_until(async || is_signed_out(&core)).await;
+    wait_until(async || device.is_wiped().await).await;
 }
 
 #[tokio::test]
@@ -305,7 +311,7 @@ async fn sign_out_wipes_even_when_server_logout_fails() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
     let core = launch_signed_in(&homeserver, &device).await;
-    homeserver.answers_logout(ResponseTemplate::new(500), 1).await;
+    homeserver.mount_logout(ResponseTemplate::new(500), 1).await;
 
     account(&core).unwrap().sign_out().await;
     assert!(is_signed_out(&core));
@@ -318,11 +324,11 @@ async fn second_sign_out_in_flight_does_nothing() {
     let device = TestDevice::new();
     let core = launch_signed_in(&homeserver, &device).await;
     let (logout, responder) = HeldResponse::new(empty_ok());
-    homeserver.answers_logout(responder, 1).await;
+    homeserver.mount_logout(responder, 1).await;
 
     let alice = account(&core).unwrap();
     tokio::join!(alice.sign_out(), async {
-        logout.arrived().await;
+        logout.wait_for_request().await;
         alice.sign_out().await;
         logout.release();
     });
@@ -335,10 +341,10 @@ async fn signing_in_again_after_signing_out_works() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
     let core = launch_signed_in(&homeserver, &device).await;
-    homeserver.answers_logout(empty_ok(), 1).await;
+    homeserver.mount_logout(empty_ok(), 1).await;
     account(&core).unwrap().sign_out().await;
 
-    let server = signed_out(&core)
+    let server = signed_out_state(&core)
         .unwrap()
         .discover(&homeserver.address())
         .await
@@ -364,7 +370,7 @@ async fn sign_in_futures_are_send() {
     let (core, password) = launch_and_discover_password(&homeserver, &device).await;
     let other_homeserver = MockHomeserver::new().await;
     let browser = launch_and_discover_sso(&other_homeserver, &TestDevice::new()).await.1;
-    let signed_out_handle = signed_out(&core).unwrap();
+    let signed_out_handle = signed_out_state(&core).unwrap();
     assert_send(&signed_out_handle.discover("loaf.moe"));
     assert_send(&password.sign_in("alice", PASSWORD));
     assert_send(&browser.sign_in());
@@ -398,7 +404,12 @@ async fn a_store_that_lost_its_keys_is_wiped_at_start() {
     for entry in read_dir(device.store_dir()).unwrap() {
         let file = entry.unwrap();
         if file.file_name().to_string_lossy().contains("crypto") {
-            remove_file(file.path()).unwrap();
+            // SQLite deletes its own `-wal` and `-shm` files as the store
+            // finishes closing, so one listed a moment ago may be gone.
+            match remove_file(file.path()) {
+                Err(error) if error.kind() != ErrorKind::NotFound => panic!("{error}"),
+                Ok(()) | Err(_) => {}
+            }
         }
     }
 

@@ -168,7 +168,7 @@ impl MatrixClient {
     /// reached the server, so the refresh is tried again to tell the two
     /// apart. A refresh that works this time arrives as
     /// [`TokenChange::Refreshed`].
-    pub(crate) async fn refresh_is_refused(&self) -> bool {
+    pub(crate) async fn is_refresh_refused(&self) -> bool {
         let Err(error) = self.0.refresh_access_token().await else {
             return false;
         };
@@ -249,7 +249,7 @@ pub(crate) enum TokenChange {
     Refreshed,
     /// The server rejected the access token and the client's own refresh
     /// didn't replace it. That refresh may have failed only because the
-    /// server couldn't be reached; [`MatrixClient::refresh_is_refused`] tells.
+    /// server couldn't be reached; [`MatrixClient::is_refresh_refused`] tells.
     Rejected,
 }
 

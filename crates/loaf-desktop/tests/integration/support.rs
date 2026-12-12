@@ -70,12 +70,12 @@ impl HangingServer {
     }
 
     /// Resolves once a request has arrived.
-    pub async fn arrived(&self) {
+    pub async fn wait_for_request(&self) {
         self.arrived.notified().await;
     }
 
     /// Resolves once a client has given up on its request.
-    pub async fn abandoned(&self) {
+    pub async fn wait_for_abandoned_request(&self) {
         self.abandoned.notified().await;
     }
 }
@@ -108,7 +108,7 @@ impl Homeserver {
     }
 
     /// Answers `GET /login` with these `flows`.
-    pub async fn offers_logins(&self, flows: Value) {
+    pub async fn mount_login_flows(&self, flows: Value) {
         Mock::given(method("GET"))
             .and(path("/_matrix/client/v3/login"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "flows": flows })))
@@ -117,7 +117,7 @@ impl Homeserver {
     }
 
     /// Answers the OAuth metadata with `M_UNRECOGNIZED`.
-    pub async fn offers_no_oauth(&self) {
+    pub async fn mount_no_oauth(&self) {
         self.mock
             .oauth()
             .mock_server_metadata()
@@ -127,15 +127,15 @@ impl Homeserver {
     }
 
     /// Password and no OAuth: the common case.
-    pub async fn offers_password(&self) {
-        self.offers_no_oauth().await;
-        self.offers_logins(json!([{ "type": "m.login.password" }])).await;
+    pub async fn mount_password_flow(&self) {
+        self.mount_no_oauth().await;
+        self.mount_login_flows(json!([{ "type": "m.login.password" }])).await;
     }
 
     /// Two SSO providers and password, no OAuth.
-    pub async fn offers_sso_and_password(&self) {
-        self.offers_no_oauth().await;
-        self.offers_logins(json!([
+    pub async fn mount_sso_and_password_flows(&self) {
+        self.mount_no_oauth().await;
+        self.mount_login_flows(json!([
             { "type": "m.login.sso", "identity_providers": [
                 { "id": "github", "name": "GitHub" },
                 { "id": "kanidm", "name": "Kanidm" },
@@ -146,12 +146,12 @@ impl Homeserver {
     }
 
     /// Accepts `user` with `password` as `@alice:example.org`.
-    pub async fn accepts_password(&self, user: &str, password: &str) {
-        self.answers_password(user, password, login_ok()).await;
+    pub async fn mount_password_login(&self, user: &str, password: &str) {
+        self.mount_password_answer(user, password, login_ok()).await;
     }
 
     /// Answers a password `/login` for `user` and `password` with `response`.
-    pub async fn answers_password(&self, user: &str, password: &str, response: impl Respond + 'static) {
+    pub async fn mount_password_answer(&self, user: &str, password: &str, response: impl Respond + 'static) {
         Mock::given(method("POST"))
             .and(path("/_matrix/client/v3/login"))
             .and(body_partial_json(json!({
@@ -165,7 +165,7 @@ impl Homeserver {
     }
 
     /// Accepts a `/login` with any login token as `@alice:example.org`.
-    pub async fn accepts_login_token(&self) {
+    pub async fn mount_login_token_login(&self) {
         Mock::given(method("POST"))
             .and(path("/_matrix/client/v3/login"))
             .and(body_partial_json(json!({ "type": "m.login.token" })))
@@ -175,7 +175,7 @@ impl Homeserver {
     }
 
     /// Accepts `/logout`.
-    pub async fn accepts_logout(&self) {
+    pub async fn mount_logout(&self) {
         Mock::given(method("POST"))
             .and(path("/_matrix/client/v3/logout"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
@@ -184,12 +184,12 @@ impl Homeserver {
     }
 
     /// How many requests the server received.
-    pub async fn requests(&self) -> usize {
+    pub async fn request_count(&self) -> usize {
         self.mock.server().received_requests().await.unwrap_or_default().len()
     }
 
     /// How many password or token `/login`s the server received.
-    pub async fn logins(&self) -> usize {
+    pub async fn login_count(&self) -> usize {
         self.mock
             .server()
             .received_requests()
@@ -292,7 +292,7 @@ pub fn open_app(cx: &mut TestAppContext, ports: &Ports, home: String) -> &'stati
 }
 
 /// Whether the window shows the element labelled `label`.
-pub fn shows(cx: &mut VisualTestContext, label: &str) -> bool {
+pub fn is_shown(cx: &mut VisualTestContext, label: &str) -> bool {
     // `debug_bounds` takes a `&'static str`; a test leaks a few labels.
     cx.debug_bounds(Box::leak(label.to_owned().into_boxed_str())).is_some()
 }
@@ -300,7 +300,7 @@ pub fn shows(cx: &mut VisualTestContext, label: &str) -> bool {
 /// Runs the app until `done` holds, waiting in real time for the core's work
 /// on tokio threads the test executor can't see. Fails after 30 s: a debug
 /// build of the core takes seconds to sign in when the suite runs in parallel.
-pub fn eventually(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
+pub fn wait_until(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
     let start = Instant::now();
     loop {
         cx.run_until_parked();
@@ -314,7 +314,7 @@ pub fn eventually(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTe
 
 /// Runs the app until it shows `label`.
 pub fn wait_for(cx: &mut VisualTestContext, label: &str) {
-    eventually(cx, |cx| shows(cx, label));
+    wait_until(cx, |cx| is_shown(cx, label));
 }
 
 /// Clicks the middle of the element labelled `label`.
