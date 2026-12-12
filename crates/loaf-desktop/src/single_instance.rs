@@ -50,7 +50,7 @@ pub fn claim(path: &Path) -> io::Result<Claim> {
 impl Instance {
     /// Each later launch of the app, heard on a thread of its own.
     #[must_use]
-    pub fn launches(self) -> UnboundedReceiver<()> {
+    pub fn listen_for_launches(self) -> UnboundedReceiver<()> {
         let (notify, launches) = unbounded_channel();
         thread::spawn(move || {
             for connection in self.listener.incoming() {
@@ -140,7 +140,7 @@ mod unit_tests {
         let Claim::First(instance) = claim(&path).unwrap() else {
             panic!("nothing should be running");
         };
-        let mut launches = instance.launches();
+        let mut launches = instance.listen_for_launches();
         UnixStream::connect(&path).unwrap();
         timeout(Duration::from_secs(5), launches.recv()).await.unwrap().unwrap();
     }

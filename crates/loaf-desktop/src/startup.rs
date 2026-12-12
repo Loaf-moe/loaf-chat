@@ -149,7 +149,7 @@ pub fn run() {
             tracing::info!("loaf is already running; told it about this launch");
             return;
         }
-        Ok(Claim::First(instance)) => Some(instance.launches()),
+        Ok(Claim::First(instance)) => Some(instance.listen_for_launches()),
         Err(error) => {
             tracing::error!(%error, "couldn't claim the app's socket; running without single instance");
             None

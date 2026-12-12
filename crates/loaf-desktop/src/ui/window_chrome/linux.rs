@@ -109,14 +109,14 @@ impl Desktop {
     fn from_environment() -> Self {
         let tiles = ["XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION"]
             .into_iter()
-            .any(|variable| names_a_tiler(var_os(variable).as_deref()));
+            .any(|variable| has_tiler_name(var_os(variable).as_deref()));
         if tiles { Self::Tiling } else { Self::Stacking }
     }
 }
 
 /// Whether a desktop variable's value, a colon-separated list of names,
 /// names a tiling window manager. A name may be a session file's path.
-fn names_a_tiler(value: Option<&OsStr>) -> bool {
+fn has_tiler_name(value: Option<&OsStr>) -> bool {
     let names = value.and_then(OsStr::to_str).unwrap_or_default();
     names
         .split(':')
@@ -184,7 +184,7 @@ mod unit_tests {
         div, px,
     };
 
-    use super::{Chrome, Desktop, SELECTOR, WindowChrome, WindowState, names_a_tiler, title_bar};
+    use super::{Chrome, Desktop, SELECTOR, WindowChrome, WindowState, has_tiler_name, title_bar};
     use crate::test_support::themed_window;
 
     /// A window with `decorations`, neither maximised nor fullscreen.
@@ -315,23 +315,23 @@ mod unit_tests {
 
     #[test]
     fn a_session_file_path_names_its_tiler() {
-        assert!(names_a_tiler(Some(OsStr::new("/usr/share/xsessions/bspwm"))));
+        assert!(has_tiler_name(Some(OsStr::new("/usr/share/xsessions/bspwm"))));
     }
 
     #[test]
     fn a_tiler_is_named_in_any_case() {
-        assert!(names_a_tiler(Some(OsStr::new("HYPRLAND"))));
+        assert!(has_tiler_name(Some(OsStr::new("HYPRLAND"))));
     }
 
     #[test]
     fn any_name_in_the_list_counts() {
-        assert!(names_a_tiler(Some(OsStr::new("sway:wlroots"))));
+        assert!(has_tiler_name(Some(OsStr::new("sway:wlroots"))));
     }
 
     #[test]
     fn kde_gnome_and_an_unset_desktop_name_no_tiler() {
         for value in [Some(OsStr::new("KDE")), Some(OsStr::new("ubuntu:GNOME")), None] {
-            assert!(!names_a_tiler(value), "{value:?}");
+            assert!(!has_tiler_name(value), "{value:?}");
         }
     }
 }
