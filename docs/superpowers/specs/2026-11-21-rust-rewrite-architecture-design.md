@@ -55,7 +55,7 @@ renders BT.709 video with BT.601 colours.
 | Core | Rust, tokio |
 | Matrix | matrix-rust-sdk and matrix-sdk-ui (`SyncService`, `RoomListService`, `Timeline`, `NotificationClient`) |
 | Calls | livekit (Rust SDK) on every platform |
-| Desktop | GPUI and gpui-component ("GPUIKit", gpui-kit.com), on the `gpui-pre` snapshot gpui-component pins; GPUI forked in-repo |
+| Desktop | GPUI and gpui-component ("GPUIKit", gpui-kit.com), on the `gpui-pre` snapshot gpui-component pins (0.11 and 0.3.14 since desktop sign-in); GPUI forked in-repo |
 | iOS | SwiftUI over UniFFI bindings |
 | iOS project | XcodeGen (`ios/project.yml`); the `.pbxproj` is generated, not committed |
 | Tooling | `mise.toml` pins toolchains and defines every task (build, test, lint, generate); CI only calls `mise run` |
@@ -317,7 +317,9 @@ module they check, and integration tests in each crate's
    mock homeserver.
 2. Behaviour tests: each feature's spec states its rules, and its plan
    covers every rule with tests written for the new code.
-3. Desktop view tests on GPUI's `TestAppContext`.
+3. Desktop unit tests on GPUI's `TestAppContext`; desktop integration
+   tests open the app's real window on a real core and read the screen by
+   its debug labels.
 4. iOS: XCTest over stores and bindings; the extension tested with a peak
    memory assertion.
 

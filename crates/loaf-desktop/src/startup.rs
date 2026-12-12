@@ -1,0 +1,173 @@
+//! Startup: logging, the core, the window.
+
+use std::env::home_dir;
+use std::path::{Path, PathBuf};
+
+use gpui::{App, AppContext as _, Bounds, TitlebarOptions, Window, WindowBounds, WindowOptions, px, size};
+use loaf_core::core::{CoreConfig, StartError};
+use tracing_appender::non_blocking::NonBlocking;
+use tracing_appender::non_blocking::WorkerGuard;
+use tracing_appender::rolling::{RollingFileAppender, Rotation};
+use tracing_subscriber::EnvFilter;
+
+use crate::app::{Home, Root};
+use crate::bridge::{Bridge, BridgeError};
+use crate::features::sign_in::LOAF_MOE;
+use crate::identity::{APP_NAME, BUNDLE_ID};
+use crate::ui::fonts;
+use crate::ui::theme::Theme;
+use crate::{platform, quit};
+
+/// Where the app keeps the Matrix store and its logs.
+fn data_dir() -> PathBuf {
+    home_dir()
+        .unwrap_or_default()
+        .join("Library/Application Support")
+        .join(BUNDLE_ID)
+}
+
+/// Opens the platform ports and starts the core on them.
+///
+/// # Errors
+///
+/// What stopped it, worded for the window.
+pub async fn start() -> Result<Bridge, Failure> {
+    let config = CoreConfig {
+        data_dir: data_dir(),
+        device_name: format!("{APP_NAME} on macOS"),
+        platform: platform::ports().map_err(BridgeError::from)?,
+    };
+    Ok(Bridge::start(config).await?)
+}
+
+/// Why the app couldn't start, as the window says it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    /// What failed, naming the folder when it was the data folder.
+    pub heading: String,
+    /// The platform's reason.
+    pub detail: String,
+}
+
+impl From<BridgeError> for Failure {
+    fn from(error: BridgeError) -> Self {
+        tracing::error!(%error, "the app couldn't start");
+        let heading = match &error {
+            BridgeError::Core(StartError::DataDir(_)) => {
+                format!("couldn't create the data folder at {}", data_dir().display())
+            }
+            BridgeError::Keychain(_) => "couldn't open your keychain".to_owned(),
+            BridgeError::Core(StartError::Runtime(_)) => "loaf couldn't start".to_owned(),
+        };
+        Self {
+            heading,
+            detail: error.to_string(),
+        }
+    }
+}
+
+/// A writer to `dir`, a file a day, or `None` if the folder can't be made:
+/// the start-failure face reports that, so logging stays quiet.
+fn log_writer(dir: &Path) -> Option<(NonBlocking, WorkerGuard)> {
+    RollingFileAppender::builder()
+        .rotation(Rotation::DAILY)
+        .filename_prefix("loaf.log")
+        .build(dir)
+        .ok()
+        .map(tracing_appender::non_blocking)
+}
+
+/// Logs to `data_dir/logs` when it can. The guard flushes on drop.
+fn start_logging() -> Option<WorkerGuard> {
+    let (writer, guard) = log_writer(&data_dir().join("logs"))?;
+    tracing_subscriber::fmt()
+        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
+        .with_writer(writer)
+        .with_ansi(false)
+        .init();
+    Some(guard)
+}
+
+/// Starts the core, then runs the app until its window closes.
+pub fn run() {
+    let _logs = start_logging();
+    gpui_platform::application().run(move |cx: &mut App| {
+        init(cx);
+        quit::install(cx, |cx| cx.quit());
+        // Restore is offline and quick; the window opens on the right screen.
+        cx.spawn(async move |cx| {
+            let started = start().await;
+            cx.update(|cx| open_window(started, LOAF_MOE.to_owned(), cx));
+        })
+        .detach();
+    });
+}
+
+/// Readies gpui-component and loaf's fonts; the app does this before its
+/// window opens.
+pub fn init(cx: &mut App) {
+    gpui_component::init(cx);
+    if let Err(error) = fonts::register(cx) {
+        tracing::error!(%error, "fonts");
+    }
+}
+
+/// Opens the app's one window, on how startup went. Signing in starts by
+/// discovering `home`.
+pub fn open_window(started: Result<Bridge, Failure>, home: String, cx: &mut App) {
+    cx.set_global(Home(home));
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(px(960.0), px(620.0)),
+            cx,
+        ))),
+        window_min_size: Some(size(px(760.0), px(520.0))),
+        titlebar: Some(TitlebarOptions {
+            title: Some(APP_NAME.into()),
+            ..TitlebarOptions::default()
+        }),
+        ..WindowOptions::default()
+    };
+    let opened = cx.open_window(options, |window, cx| {
+        apply_appearance(window, cx);
+        // The window lives as long as the app, and the observer with it.
+        window.observe_window_appearance(apply_appearance).detach();
+        let view = cx.new(|cx| Root::new(started, window, cx));
+        cx.new(|cx| gpui_component::Root::new(view, window, cx))
+    });
+    if let Err(error) = opened {
+        tracing::error!(%error, "couldn't open the window");
+    }
+}
+
+/// Sets loaf's tokens and gpui-component's own theme for the window's
+/// appearance, so both follow the system's light and dark.
+fn apply_appearance(window: &mut Window, cx: &mut App) {
+    cx.set_global(Theme::for_appearance(window.appearance()));
+    gpui_component::Theme::sync_system_appearance(Some(window), cx);
+    window.refresh();
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use std::fs::write;
+
+    use tempfile::TempDir;
+
+    use super::log_writer;
+
+    #[test]
+    fn unwritable_log_folder_gives_no_writer() {
+        let dir = TempDir::new().unwrap();
+        let file = dir.path().join("not-a-folder");
+        write(&file, "x").unwrap();
+        assert!(log_writer(&file.join("logs")).is_none());
+    }
+
+    #[test]
+    fn writable_log_folder_gives_a_writer() {
+        let dir = TempDir::new().unwrap();
+        assert!(log_writer(&dir.path().join("logs")).is_some());
+    }
+}

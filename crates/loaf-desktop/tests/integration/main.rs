@@ -1,0 +1,20 @@
+//! loaf-desktop's integration tests: the app's real window on a real core,
+//! its platform ports faked in memory, against a mock homeserver. They see
+//! only the library's public API and find what is on screen by its debug
+//! labels: `button <label>`, `field <name>: <text>`, `error: <words>`.
+#![cfg(target_os = "macos")]
+
+extern crate alloc;
+
+#[cfg(test)]
+mod another_server;
+#[cfg(test)]
+mod app;
+#[cfg(test)]
+mod browser;
+#[cfg(test)]
+mod password;
+#[cfg(test)]
+mod sign_in;
+#[cfg(test)]
+mod support;
