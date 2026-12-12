@@ -89,7 +89,7 @@ fn signing_in_disables_the_button_until_it_finishes(cx: &mut TestAppContext) {
     type_into(cx, "username", "alice");
     type_into(cx, "password", "pw");
     click(cx, "button sign in");
-    ports.block_on(login.arrived());
+    ports.block_on(login.wait_for_request());
     cx.run_until_parked();
     assert!(shows(cx, "button signing in…"));
     click(cx, "button signing in…");

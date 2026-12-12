@@ -120,7 +120,7 @@ impl Session {
             return Err(DiscoverError::NotSignedOut);
         }
         let host = server::parse_server_name(input).ok_or(DiscoverError::NotAServer)?;
-        let address = if server::typed_http(input) {
+        let address = if server::is_plain_http(input) {
             format!("http://{host}")
         } else {
             host.clone()
@@ -320,7 +320,7 @@ impl Session {
     /// hold the session's device key, wipes local data; a secret store that
     /// errors leaves it alone so the next launch can retry.
     pub(crate) async fn restore_stored_session(self: &Arc<Self>) {
-        match self.restored_client().await {
+        match self.restore_stored_client().await {
             Ok((client, session)) => self.set_signed_in(client, Login::from(session)).await,
             Err(RestoreFailure::SecretStore(error)) => {
                 tracing::warn!(%error, "secret store unavailable at start; staying signed out");
@@ -340,7 +340,7 @@ impl Session {
     ///
     /// The [`RestoreFailure`] that stopped it; the store is closed again
     /// when it opened without the session's keys.
-    async fn restored_client(&self) -> Result<(MatrixClient, StoredSession), RestoreFailure> {
+    async fn restore_stored_client(&self) -> Result<(MatrixClient, StoredSession), RestoreFailure> {
         let secret = self.secrets.get(SESSION_KEY).await?.ok_or(RestoreFailure::NoSession)?;
         let session = StoredSession::try_from(secret.as_str())?;
         let passphrase = self
@@ -399,9 +399,9 @@ impl Session {
 
     /// Whether the server refused to refresh the signed-in client's token;
     /// `false` when it couldn't be reached, which loses nothing.
-    async fn token_is_lost(&self) -> bool {
+    async fn is_token_lost(&self) -> bool {
         let Some(client) = self.client() else { return false };
-        client.refresh_is_refused().await
+        client.is_refresh_refused().await
     }
 
     /// The server refused to refresh the token: wipes local data and
@@ -510,7 +510,7 @@ async fn watch_token_changes(weak: Weak<Session>, mut changes: TokenChanges) {
                 };
             }
             Some(TokenChange::Rejected) => {
-                if session.token_is_lost().await {
+                if session.is_token_lost().await {
                     return session.sign_out_locally().await;
                 }
             }

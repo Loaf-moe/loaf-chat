@@ -15,7 +15,7 @@ use wiremock::{Mock, ResponseTemplate};
 
 use crate::support::{
     ACCESS, MockHomeserver, PASSPHRASE_KEY, PASSWORD, REFRESH, SESSION_KEY, TestDevice, account, empty_ok, eventually,
-    held_login, is_alice, is_signed_in, is_signed_out, launch_and_discover_password, launch_and_discover_sso,
+    hold_login, is_alice, is_signed_in, is_signed_out, launch_and_discover_password, launch_and_discover_sso,
     launch_signed_in, matrix_error, quit, refreshed_tokens, signed_out,
 };
 
@@ -115,7 +115,7 @@ async fn failed_secret_write_fails_sign_in_logs_out_and_wipes() {
 async fn a_login_the_client_wont_take_logs_its_token_out() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
-    let login = held_login(&homeserver).await;
+    let login = hold_login(&homeserver).await;
     Mock::given(method("POST"))
         .and(path("/_matrix/client/v3/logout"))
         .and(header("authorization", format!("Bearer {ACCESS}").as_str()))
@@ -126,7 +126,7 @@ async fn a_login_the_client_wont_take_logs_its_token_out() {
     let (core, password) = launch_and_discover_password(&homeserver, &device).await;
 
     let (signed_in, ()) = tokio::join!(password.sign_in("alice", PASSWORD), async {
-        login.arrived().await;
+        login.wait_for_request().await;
         // The store breaks while the server is still answering.
         for entry in read_dir(device.store_dir()).unwrap() {
             let path = entry.unwrap().path();
@@ -254,7 +254,7 @@ async fn going_to_the_background_writes_tokens_the_secret_store_refused() {
     homeserver.expires_first_token(refreshed_tokens()).await;
     device.secrets.fail_next_set_of(SESSION_KEY);
     account(&core).unwrap().display_name().await.unwrap();
-    device.secrets.set_failed().await;
+    device.secrets.wait_for_failed_set().await;
     assert!(!has_stored_refreshed_tokens(&device).await);
 
     core.session().set_app_state(AppState::Background).await;
@@ -328,7 +328,7 @@ async fn second_sign_out_in_flight_does_nothing() {
 
     let alice = account(&core).unwrap();
     tokio::join!(alice.sign_out(), async {
-        logout.arrived().await;
+        logout.wait_for_request().await;
         alice.sign_out().await;
         logout.release();
     });

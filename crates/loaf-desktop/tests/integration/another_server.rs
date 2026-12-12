@@ -83,7 +83,7 @@ fn a_slow_lookup_doesnt_replace_a_later_one(cx: &mut TestAppContext) {
     type_into(cx, "server", slow.uri());
     cx.executor().advance_clock(Duration::from_millis(400));
     cx.run_until_parked();
-    ports.block_on(slow.arrived());
+    ports.block_on(slow.wait_for_request());
     type_into(cx, "server", &fast.address());
     cx.executor().advance_clock(Duration::from_millis(400));
     let found = format!("lookup found {}", fast.name());
@@ -91,7 +91,7 @@ fn a_slow_lookup_doesnt_replace_a_later_one(cx: &mut TestAppContext) {
     // Dropped, the stale request closes at once; only a lookup kept alive
     // would hold it until the HTTP client's own 30 s timeout.
     ports
-        .block_on(async { timeout(Duration::from_secs(5), slow.abandoned()).await })
+        .block_on(async { timeout(Duration::from_secs(5), slow.wait_for_abandoned_request()).await })
         .unwrap();
     cx.run_until_parked();
     assert!(shows(cx, &found));

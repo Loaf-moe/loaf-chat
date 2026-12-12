@@ -397,7 +397,7 @@ pub fn refreshed_tokens() -> ResponseTemplate {
 }
 
 /// Holds `/login`'s answer until the test releases it.
-pub async fn held_login(homeserver: &MockHomeserver) -> HeldResponse {
+pub async fn hold_login(homeserver: &MockHomeserver) -> HeldResponse {
     let (held, responder) = HeldResponse::new(login_ok());
     Mock::given(method("POST"))
         .and(path("/_matrix/client/v3/login"))

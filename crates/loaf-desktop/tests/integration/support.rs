@@ -70,12 +70,12 @@ impl HangingServer {
     }
 
     /// Resolves once a request has arrived.
-    pub async fn arrived(&self) {
+    pub async fn wait_for_request(&self) {
         self.arrived.notified().await;
     }
 
     /// Resolves once a client has given up on its request.
-    pub async fn abandoned(&self) {
+    pub async fn wait_for_abandoned_request(&self) {
         self.abandoned.notified().await;
     }
 }

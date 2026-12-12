@@ -38,20 +38,22 @@ fn cancel_closes_the_browser_and_goes_back(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let (_server, cx) = choices(cx, &ports, ScriptedAuthBrowser::hold);
     click(cx, "button continue with GitHub");
-    eventually(cx, |_| ports.browser.opened() == 1);
+    eventually(cx, |_| ports.browser.pages_opened() == 1);
     click(cx, "button cancel");
     wait_for(cx, "button continue with GitHub");
     assert!(!shows(cx, "error"));
-    eventually(cx, |_| ports.browser.dropped() == 1);
+    eventually(cx, |_| ports.browser.pages_dropped() == 1);
 }
 
 #[gpui::test]
 fn a_browser_the_person_closed_goes_back_quietly(cx: &mut TestAppContext) {
     let ports = Ports::new();
-    let (_server, cx) = choices(cx, &ports, |browser| browser.then(|_| Err(AuthBrowserError::Cancelled)));
+    let (_server, cx) = choices(cx, &ports, |browser| {
+        browser.answer_next(|_| Err(AuthBrowserError::Cancelled));
+    });
     click(cx, "button continue with GitHub");
     eventually(cx, |cx| {
-        ports.browser.opened() == 1 && shows(cx, "button continue with GitHub")
+        ports.browser.pages_opened() == 1 && shows(cx, "button continue with GitHub")
     });
     assert!(!shows(cx, "error"));
 }
@@ -60,7 +62,7 @@ fn a_browser_the_person_closed_goes_back_quietly(cx: &mut TestAppContext) {
 fn a_provider_that_didnt_finish_says_so(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let (_server, cx) = choices(cx, &ports, |browser| {
-        browser.then(|_| Ok(Url::parse(REDIRECT).unwrap()));
+        browser.answer_next(|_| Ok(Url::parse(REDIRECT).unwrap()));
     });
     click(cx, "button continue with GitHub");
     wait_for(cx, "error: GitHub didn't finish signing you in. try again?");
@@ -79,19 +81,19 @@ fn a_double_press_opens_one_browser(cx: &mut TestAppContext) {
     // press finds no button to press.
     assert!(!shows(cx, "button continue with GitHub"));
     cx.simulate_click(bounds.center(), gpui::Modifiers::none());
-    eventually(cx, |_| ports.browser.opened() == 1);
+    eventually(cx, |_| ports.browser.pages_opened() == 1);
     // Cancelling drops the one live browser step; a second would show as a
     // second open or a second drop.
     click(cx, "button cancel");
-    eventually(cx, |_| ports.browser.dropped() == 1);
-    assert_eq!(ports.browser.opened(), 1);
+    eventually(cx, |_| ports.browser.pages_dropped() == 1);
+    assert_eq!(ports.browser.pages_opened(), 1);
 }
 
 #[gpui::test]
 fn sso_signs_in(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let (_server, cx) = choices(cx, &ports, |browser| {
-        browser.then(|_| Ok(Url::parse(&format!("{REDIRECT}?loginToken=token")).unwrap()));
+        browser.answer_next(|_| Ok(Url::parse(&format!("{REDIRECT}?loginToken=token")).unwrap()));
     });
     click(cx, "button continue with GitHub");
     wait_for(cx, "button sign out");
