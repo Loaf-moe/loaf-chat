@@ -55,7 +55,7 @@ async fn logs_of_every_sign_in_refresh_and_sign_out_carry_no_secrets() {
     let (sso_core, sso) = launch_and_discover_sso(&sso_homeserver, &sso_device).await;
     sso_device
         .browser
-        .then(|page| Ok(callback_from(page, &[("loginToken", "login_token_secret")])));
+        .answer_next(|page| Ok(callback_from(page, &[("loginToken", "login_token_secret")])));
     sso.sign_in().await.unwrap();
     assert!(is_alice(&sso_core));
 
@@ -84,7 +84,7 @@ async fn logs_of_every_sign_in_refresh_and_sign_out_carry_no_secrets() {
     let (oauth_core, oauth) = launch_and_discover_oauth(&oauth_homeserver, &oauth_device).await;
     oauth_device
         .browser
-        .then(|page| Ok(callback_from(page, &[("code", "authorization_code_secret")])));
+        .answer_next(|page| Ok(callback_from(page, &[("code", "authorization_code_secret")])));
     oauth.sign_in().await.unwrap();
     assert!(is_signed_in(&oauth_core));
     let oauth_passphrase = oauth_device.secret(PASSPHRASE_KEY).await.unwrap();

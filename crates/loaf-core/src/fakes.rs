@@ -149,7 +149,7 @@ impl ScriptedAuthBrowser {
     }
 
     /// The next `authenticate` resolves with what `step` makes of the page.
-    pub fn then<F>(&self, step: F)
+    pub fn answer_next<F>(&self, step: F)
     where
         F: FnOnce(&Url) -> Result<Url, AuthBrowserError> + Send + 'static,
     {
@@ -157,20 +157,20 @@ impl ScriptedAuthBrowser {
     }
 
     /// The next `authenticate` never resolves; giving up on it counts in
-    /// [`Self::dropped`].
+    /// [`Self::pages_dropped`].
     pub fn hold(&self) {
         lock(&self.steps).push_back(Step::Hold);
     }
 
     /// How many pages were opened.
     #[must_use]
-    pub fn opened(&self) -> usize {
+    pub fn pages_opened(&self) -> usize {
         self.opened.load(Ordering::SeqCst)
     }
 
     /// How many held pages the caller stopped waiting for.
     #[must_use]
-    pub fn dropped(&self) -> usize {
+    pub fn pages_dropped(&self) -> usize {
         self.dropped.load(Ordering::SeqCst)
     }
 }
