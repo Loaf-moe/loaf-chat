@@ -297,12 +297,14 @@ italic accent word). Feature code uses only these.
 `mise run desktop` runs the app (`cargo run -p loaf-desktop`).
 
 `loaf-desktop` is built for macOS only for now. Its dependencies sit under
-`[target.'cfg(target_os = "macos")'.dependencies]` and `main.rs` gates its
-modules on `target_os = "macos"`, so on Linux the crate builds as an empty
-binary and CI (`ci.yml` and the mise tasks) needs no change. Locally,
+`[target.'cfg(target_os = "macos")'.dependencies]` and `lib.rs` gates its
+modules on `target_os = "macos"` (`main.rs` only calls `loaf_desktop::run`),
+so on Linux the crate builds as an empty library and binary and CI (`ci.yml` and the mise tasks) needs no change. Locally,
 `mise run check` covers all of it. The Linux work removes the gates.
 
 ## Tests
+
+Unit tests, at the bottom of their modules:
 
 - **Copy:** every error variant above maps to its line; `Unreachable`
   causes; the lookup line for names, URLs and user ids.
@@ -311,15 +313,22 @@ binary and CI (`ci.yml` and the mise tasks) needs no change. Locally,
 - **Countdown:** reads "try again in <n>s", ticks down each second on
   GPUI's test clock, returns to "sign in" at zero, stops when dropped.
 - **SecretStore:** the `keyring::Error` mapping, each case.
-- **Screens** on GPUI's `TestAppContext`, with a real `Core` over a
-  wiremock homeserver, the in-memory secret store and a scripted
-  `AuthBrowser` (test doubles in the desktop crate): open discovers and
-  shows `Choose`; an unreachable server shows `Unreachable` and "try
-  again" rediscovers; a server with no methods shows `NoWayIn`; typing a
-  user id discovers once after the debounce; wrong password keeps the
-  fields and shows the error; `RateLimited` shows the countdown; a browser
-  sign-in shows `Browser`, and cancel returns to `Choose`; success shows
-  the placeholder; sign-out returns to sign-in.
+- **UI kit:** renders light and dark; a disabled button ignores clicks.
+
+Integration tests in `crates/loaf-desktop/tests/integration/`, through the
+library's public API only: a `Bridge` on loaf-core's fakes (its
+`test-support` feature) and a wiremock homeserver, opened with `init` and
+`open_window` as `run` does. They read the screen by its debug labels
+(`button <label>`, `field <name>: <text>`, `error: <words>`,
+`subtitle <text>`, `lookup <line>`), never the views' state: open shows the
+server's ways in; an unreachable server offers "try again", which
+rediscovers; a server with no methods says so; typing a server looks it up
+once typing pauses; a wrong password keeps the fields, focuses the
+password and shows the error; a rate limit shows the countdown; a browser
+sign-in shows "cancel", which goes back and closes the sheet; success
+shows the placeholder; sign-out returns to sign-in. A found user id
+filling the username is covered by the prefill unit test only: a user id
+is looked up over https, which the mock homeserver doesn't serve.
 
 ## Linux and Windows, next
 

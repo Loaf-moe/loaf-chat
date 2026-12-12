@@ -26,7 +26,7 @@ pub fn install(cx: &mut App, quit: impl Fn(&mut App) + 'static) {
 }
 
 #[cfg(test)]
-mod tests {
+mod unit_tests {
     use alloc::rc::Rc;
     use core::cell::Cell;
 

@@ -129,7 +129,7 @@ fn status_of(error: &(dyn StdError + Send + Sync + 'static)) -> Option<(i32, Str
 }
 
 #[cfg(test)]
-mod tests {
+mod unit_tests {
     use std::io;
 
     use keyring_core::Error;

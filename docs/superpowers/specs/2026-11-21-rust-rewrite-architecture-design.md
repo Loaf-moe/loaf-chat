@@ -317,7 +317,9 @@ module they check, and integration tests in each crate's
    mock homeserver.
 2. Behaviour tests: each feature's spec states its rules, and its plan
    covers every rule with tests written for the new code.
-3. Desktop view tests on GPUI's `TestAppContext`.
+3. Desktop unit tests on GPUI's `TestAppContext`; desktop integration
+   tests open the app's real window on a real core and read the screen by
+   its debug labels.
 4. iOS: XCTest over stores and bindings; the extension tested with a peak
    memory assertion.
 

@@ -1,0 +1,108 @@
+//! Signing in with a username and password.
+
+use core::time::Duration;
+
+use gpui::{TestAppContext, VisualTestContext};
+use serde_json::json;
+use wiremock::ResponseTemplate;
+
+use crate::support::{Homeserver, Ports, click, login_ok, matrix_error, open_app, shows, type_into, wait_for};
+
+/// Opens the password form on a password-only server answering `alice` and
+/// `pw` with `response`.
+fn password_form(
+    cx: &mut TestAppContext,
+    ports: &Ports,
+    response: ResponseTemplate,
+) -> (Homeserver, &'static mut VisualTestContext) {
+    let server = ports.block_on(async {
+        let server = Homeserver::new().await;
+        server.offers_password().await;
+        server.answers_password("alice", "pw", response).await;
+        server
+    });
+    let cx = open_app(cx, ports, server.address());
+    wait_for(cx, "button use a username and password");
+    click(cx, "button use a username and password");
+    wait_for(cx, "button sign in");
+    (server, cx)
+}
+
+#[gpui::test]
+fn a_wrong_password_keeps_the_fields_and_focuses_the_password(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (_server, cx) = password_form(cx, &ports, matrix_error(403, "M_FORBIDDEN", json!({})));
+    type_into(cx, "username", "alice");
+    type_into(cx, "password", "pw");
+    click(cx, "button sign in");
+    wait_for(cx, "error: that username and password don't match");
+    assert!(shows(cx, "field username: alice"));
+    assert!(shows(cx, "field password: pw"));
+    // Typing lands in the password field.
+    cx.simulate_input("x");
+    assert!(shows(cx, "field password: pwx"));
+}
+
+#[gpui::test]
+fn an_empty_username_says_so_and_focuses_it(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (_server, cx) = password_form(cx, &ports, login_ok());
+    type_into(cx, "password", "pw");
+    click(cx, "button sign in");
+    wait_for(cx, "error: enter your username");
+    cx.simulate_input("a");
+    assert!(shows(cx, "field username: a"));
+}
+
+#[gpui::test]
+fn a_rate_limit_counts_down(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let limited = matrix_error(429, "M_LIMIT_EXCEEDED", json!({ "retry_after_ms": 3000_u32 }));
+    let (_server, cx) = password_form(cx, &ports, limited);
+    type_into(cx, "username", "alice");
+    type_into(cx, "password", "pw");
+    click(cx, "button sign in");
+    wait_for(cx, "button try again in 3s");
+    assert!(shows(cx, "error: too many tries, so take a breather"));
+}
+
+#[gpui::test]
+fn editing_during_the_countdown_doesnt_send_another_try(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let limited = matrix_error(429, "M_LIMIT_EXCEEDED", json!({ "retry_after_ms": 3000_u32 }));
+    let (server, cx) = password_form(cx, &ports, limited);
+    type_into(cx, "username", "alice");
+    type_into(cx, "password", "pw");
+    click(cx, "button sign in");
+    wait_for(cx, "button try again in 3s");
+    type_into(cx, "password", "pw2");
+    click(cx, "button try again in 3s");
+    cx.run_until_parked();
+    assert!(shows(cx, "button try again in 3s"));
+    assert_eq!(ports.block_on(server.logins()), 1);
+}
+
+#[gpui::test]
+fn signing_in_disables_the_button_until_it_finishes(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let slow = login_ok().set_delay(Duration::from_millis(500));
+    let (server, cx) = password_form(cx, &ports, slow);
+    type_into(cx, "username", "alice");
+    type_into(cx, "password", "pw");
+    click(cx, "button sign in");
+    cx.run_until_parked();
+    assert!(shows(cx, "button signing in…"));
+    click(cx, "button signing in…");
+    wait_for(cx, "button sign out");
+    assert_eq!(ports.block_on(server.logins()), 1);
+}
+
+#[gpui::test]
+fn the_right_password_signs_in(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (_server, cx) = password_form(cx, &ports, login_ok());
+    type_into(cx, "username", "alice");
+    type_into(cx, "password", "pw");
+    click(cx, "button sign in");
+    wait_for(cx, "button sign out");
+}
