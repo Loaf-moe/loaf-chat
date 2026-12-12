@@ -40,3 +40,27 @@ convert where that's useful: `From<AuthBrowserError> for BrowserError`,
 
 A move that does I/O or waits is a method, since conversion traits can't be
 async: `discover`, `sign_in`, `sign_out`.
+
+## Tests
+
+Two kinds, and where a test lives says which it is.
+
+A **unit test** checks one module's code on its own: no homeserver, no core,
+no window. It sits at the bottom of that module, in
+`#[cfg(test)] mod unit_tests`, and may use the module's private items.
+
+An **integration test** starts the real core (and, in a shell, its window) on
+test ports against a mock homeserver. It lives in the crate's
+`tests/integration/` folder and sees only the crate's public API, as the
+shells do. A check that needs a private item is a unit test of that item, or
+the item is something the API should show.
+
+Each crate has one integration test binary: `tests/integration/main.rs`
+declares a module per flow (`password.rs`, `browser.rs`), and what they share
+is in `support.rs`. Every other file directly in `tests/` would be another
+binary to link. Fakes of the platform ports are public behind the crate's
+`test-support` feature, which its own dev-dependency on itself turns on.
+
+A test's name says the behaviour it checks: `wrong_password_says_so`.
+`mise run test:unit` and `mise run test:integration` run each kind;
+`mise run test` runs both.

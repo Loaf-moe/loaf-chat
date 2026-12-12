@@ -16,8 +16,11 @@ use crate::ports::secret_store::{SecretStore, SecretStoreError};
 /// A `SecretStore` in memory that fails when a test says so.
 #[derive(Default)]
 pub struct FakeSecretStore {
+    /// What is stored, by key.
     values: Mutex<HashMap<String, String>>,
+    /// The key whose next `set` fails.
     fail_next_set_of: Mutex<Option<String>>,
+    /// Whether the next `get` fails.
     fail_next_get: Mutex<bool>,
     /// Locked by a test to make every `set` wait.
     holding_sets: AsyncMutex<()>,
@@ -26,6 +29,8 @@ pub struct FakeSecretStore {
 }
 
 impl FakeSecretStore {
+    /// An empty store that fails nothing.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -102,20 +107,27 @@ type Step = Box<dyn FnOnce(&Url) -> Result<Url, AuthBrowserError> + Send>;
 /// An `AuthBrowser` that answers each `authenticate` with the next step a
 /// test scripted.
 pub struct ScriptedAuthBrowser {
+    /// What `redirect_uri` answers.
     redirect: Url,
+    /// The scripted answers, in order.
     steps: Mutex<VecDeque<Step>>,
 }
 
 impl ScriptedAuthBrowser {
-    pub fn new(redirect: &str) -> Arc<Self> {
+    /// A browser with nothing scripted, sending the person back to `redirect`.
+    #[must_use]
+    pub fn new(redirect: Url) -> Arc<Self> {
         Arc::new(Self {
-            redirect: Url::parse(redirect).unwrap(),
+            redirect,
             steps: Mutex::new(VecDeque::new()),
         })
     }
 
     /// The next `authenticate` resolves with what `step` makes of the page.
-    pub fn then(&self, step: impl FnOnce(&Url) -> Result<Url, AuthBrowserError> + Send + 'static) {
+    pub fn then<F>(&self, step: F)
+    where
+        F: FnOnce(&Url) -> Result<Url, AuthBrowserError> + Send + 'static,
+    {
         lock(&self.steps).push_back(Box::new(step));
     }
 }

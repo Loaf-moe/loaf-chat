@@ -307,9 +307,14 @@ error rather than a Swift crash. Logging is `tracing`, a span per area, to
 rotating files in the data directory. Message bodies, tokens and keys are never
 logged, and a test checks it.
 
-**Tests.**
+**Tests.** Two kinds, kept apart by where they live
+([rust-style.md](../../rust-style.md#tests)): unit tests at the bottom of the
+module they check, and integration tests in each crate's
+`tests/integration/`, which see only the crate's public API.
 
-1. Core unit tests: pure logic against port fakes, controllable time.
+1. Core unit tests: pure logic, controllable time. Core integration tests:
+   the real core against the port fakes (the `test-support` feature) and a
+   mock homeserver.
 2. Behaviour tests: each feature's spec states its rules, and its plan
    covers every rule with tests written for the new code.
 3. Desktop view tests on GPUI's `TestAppContext`.
