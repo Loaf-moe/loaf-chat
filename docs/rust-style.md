@@ -41,6 +41,18 @@ convert where that's useful: `From<AuthBrowserError> for BrowserError`,
 A move that does I/O or waits is a method, since conversion traits can't be
 async: `discover`, `sign_in`, `sign_out`.
 
+## A function's name says what it does
+
+A function is named for its effect, starting with the verb:
+`show_password_outcome`, `start_countdown`, `wipe`. The reader learns what
+calling it changes without opening the body.
+
+It isn't named for the event that calls it. `password_answered` says when
+it runs; `show_password_outcome` says what it does.
+
+A getter is the noun it returns (`state`, `server`); a question starts with
+`is_` or `has_`.
+
 ## Tests
 
 Two kinds, and where a test lives says which it is.
