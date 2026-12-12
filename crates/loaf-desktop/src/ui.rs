@@ -9,6 +9,7 @@ pub mod eyebrow;
 pub mod field_note;
 pub mod fonts;
 pub mod heading;
+pub mod motion;
 pub mod spinner;
 pub mod subtitle;
 pub mod surface;

@@ -26,8 +26,8 @@ use crate::features::sign_in::LOAF_MOE;
 use crate::identity::{APP_NAME, BUNDLE_ID};
 #[cfg(target_os = "linux")]
 use crate::single_instance::{self, Claim};
-use crate::ui::fonts;
 use crate::ui::theme::Theme;
+use crate::ui::{fonts, motion};
 use crate::{platform, quit};
 
 /// The OS in the name the session's device gets on the homeserver.
@@ -271,7 +271,10 @@ pub fn open_window(started: Result<Bridge, Failure>, home: String, cx: &mut App)
         apply_appearance(window, cx);
         // The window lives as long as the app, and the observer with it.
         window.observe_window_appearance(apply_appearance).detach();
-        let view = cx.new(|cx| Root::new(started, window, cx));
+        let view = cx.new(|cx| {
+            motion::follow_reduced_motion(window, cx);
+            Root::new(started, window, cx)
+        });
         cx.new(|cx| gpui_component::Root::new(view, window, cx))
     });
     if let Err(error) = opened {

@@ -4646,6 +4646,7 @@ name = "loaf-desktop"
 version = "0.1.0"
 dependencies = [
  "apple-native-keyring-store",
+ "ashpd",
  "async-trait",
  "frust-auth-session",
  "gpui-component",
@@ -4655,6 +4656,7 @@ dependencies = [
  "keyring-core",
  "loaf-core",
  "matrix-sdk",
+ "objc2-app-kit 0.3.2",
  "objc2-security",
  "rand 0.10.4",
  "secret-service",
