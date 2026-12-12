@@ -1,0 +1,34 @@
+//! Loaf Chat for Linux, macOS and Windows. macOS and Linux are built so far;
+//! on Windows the library is empty.
+//!
+//! `main.rs` calls [`run`]. Integration tests start a [`Bridge`] on their own
+//! ports and open the app's window with [`init`] and [`open_window`].
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+extern crate alloc;
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod app;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod bridge;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod features;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod identity;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod platform;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod quit;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod startup;
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod test_support;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod ui;
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub use bridge::{Bridge, BridgeError};
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub use features::sign_in::LOAF_MOE;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub use startup::{Failure, init, open_window, run};

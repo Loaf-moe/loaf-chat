@@ -14,8 +14,9 @@ use tracing_appender::non_blocking::WorkerGuard;
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::EnvFilter;
 
-use crate::app::Root;
+use crate::app::{Home, Root};
 use crate::bridge::{Bridge, BridgeError};
+use crate::features::sign_in::LOAF_MOE;
 use crate::identity::{APP_NAME, BUNDLE_ID};
 use crate::ui::fonts;
 use crate::ui::theme::Theme;
@@ -121,22 +122,30 @@ fn start_logging() -> Option<WorkerGuard> {
 pub fn run() {
     let _logs = start_logging();
     gpui_platform::application().run(move |cx: &mut App| {
-        gpui_component::init(cx);
+        init(cx);
         quit::install(cx, |cx| cx.quit());
-        if let Err(error) = fonts::register(cx) {
-            tracing::error!(%error, "fonts");
-        }
         // Restore is offline and quick; the window opens on the right screen.
         cx.spawn(async move |cx| {
             let started = start().await;
-            cx.update(|cx| open_window(started, cx));
+            cx.update(|cx| open_window(started, LOAF_MOE.to_owned(), cx));
         })
         .detach();
     });
 }
 
-/// Opens the app's one window, on how startup went.
-fn open_window(started: Result<Bridge, Failure>, cx: &mut App) {
+/// Readies gpui-component and loaf's fonts; the app does this before its
+/// window opens.
+pub fn init(cx: &mut App) {
+    gpui_component::init(cx);
+    if let Err(error) = fonts::register(cx) {
+        tracing::error!(%error, "fonts");
+    }
+}
+
+/// Opens the app's one window, on how startup went. Signing in starts by
+/// discovering `home`.
+pub fn open_window(started: Result<Bridge, Failure>, home: String, cx: &mut App) {
+    cx.set_global(Home(home));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
@@ -171,7 +180,7 @@ fn apply_appearance(window: &mut Window, cx: &mut App) {
 }
 
 #[cfg(test)]
-mod tests {
+mod unit_tests {
     use std::fs::write;
     #[cfg(target_os = "linux")]
     use std::path::PathBuf;

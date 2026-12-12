@@ -41,3 +41,25 @@ impl Countdown {
         (self.left > 0).then(|| format!("try again in {}s", self.left))
     }
 }
+
+#[cfg(test)]
+mod unit_tests {
+    use core::time::Duration;
+
+    use gpui::{AppContext as _, TestAppContext};
+
+    use super::Countdown;
+
+    #[gpui::test]
+    fn countdown_ticks(cx: &mut TestAppContext) {
+        let countdown = cx.new(|cx| Countdown::start(3, cx));
+        let label = |cx: &mut TestAppContext| cx.read(|cx| countdown.read(cx).label());
+        assert_eq!(label(cx).as_deref(), Some("try again in 3s"));
+        cx.executor().advance_clock(Duration::from_secs(1));
+        assert_eq!(label(cx).as_deref(), Some("try again in 2s"));
+        cx.executor().advance_clock(Duration::from_secs(1));
+        assert_eq!(label(cx).as_deref(), Some("try again in 1s"));
+        cx.executor().advance_clock(Duration::from_secs(1));
+        assert_eq!(label(cx), None);
+    }
+}
