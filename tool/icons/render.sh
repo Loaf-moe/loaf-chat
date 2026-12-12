@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Renders the app icons for every platform from the SVGs beside this script.
-# The mark is the legacy app's loaf.svg (tile.svg here), so the two apps show
-# the same icon. Each platform gets the framing its own launcher expects:
+# The mark is the design system's Logo app icon (tile.svg here). Each platform
+# gets the framing its own launcher expects:
 #   ios.svg    full-bleed square; iOS rounds the corners itself
 #   macos.svg  the tile on Apple's 824-in-1024 grid, with its shadow
 #   tile.svg   the rounded tile as is, for Linux and pre-8.0 Android

@@ -1,47 +1,39 @@
 # 日本 theme — design
 
-A seasonal easter egg: a sakura theme lifted from the "日本 Again" trip
-checklist artifact, with drifting petals and a little Shinkansen. It turns on
-for everyone from Oct 16 to Nov 6, and settings gains an appearance section
-to pick a theme by hand.
+A sakura theme lifted from the "日本 Again" trip checklist artifact, with
+drifting petals and a little Shinkansen. Settings has an appearance section
+to pick it by hand.
+
+**The seasonal easter egg is off (2026-12-12).** 日本 no longer turns on by
+itself from Oct 16 to Nov 6; the theme the app wears is always the one picked.
+The season window, the easter eggs checkbox, the override note and the
+midnight timer are gone from the code. The sections below are updated to
+match.
 
 ## Decisions
 
-- **Two themes.** `Loaf Dark` (today's navy palette) and `日本` (the
+- **Two themes.** `Loaf Dark` (the Matcha dark palette) and `日本` (the
   artifact's dark plum palette). The light palette stays a design-time
   Ctrl+T flip and is not offered in settings.
-- **The window wins.** From Oct 16 00:00 through Nov 6 23:59, local time,
-  every year, 日本 is the effective theme regardless of the pick — unless
-  **easter eggs** is turned off, in which case the pick always applies.
-  Easter eggs is on by default.
+- **The pick wins.** The app wears the theme chosen in settings, all year.
 - **Fonts unchanged.** Outfit and Lora; no Japanese display face is bundled.
 - **Same on every platform.** Desktop and phone both get the decor.
 
 ## Model — `lib/ui/theme/appearance.dart`
 
 - `enum LoafThemeId { loafDark('Loaf Dark'), nihon('日本') }` with a `label`.
-- `bool inNihonSeason(DateTime local)` — month/day between 10-16 and 11-06
-  inclusive. Pure, so the edges are unit-tested.
 - `abstract interface class AppearanceStore { Future<AppearanceSettings?>
   load(); Future<void> save(AppearanceSettings); }`, with
   - `FileAppearanceStore` — `appearance.json` in
     `getApplicationSupportDirectory()` (already a dependency). A missing or
     unreadable file loads as null; unknown theme names fall back to Loaf Dark.
   - `MemoryAppearanceStore` — for tests and the mock backend.
-- `AppearanceSettings { LoafThemeId theme; bool easterEggs; }`, JSON
-  `{"theme": "loafDark", "easterEggs": true}`.
+- `AppearanceSettings { LoafThemeId theme; }`, JSON `{"theme": "loafDark"}`.
+  An `easterEggs` key left in an old file is ignored.
 - `class AppearanceController extends ChangeNotifier`
-  - constructed with a store and a `DateTime Function() clock`
-    (defaults to `DateTime.now`).
-  - `chosen`, `easterEggs`, `choose(id)`, `setEasterEggs(bool)` — each
-    change notifies and saves.
-  - `effective` → `nihon` when `easterEggs && inNihonSeason(clock())`, else
-    `chosen`. `seasonOverrides` → true when the window is changing the
-    result (`effective != chosen`).
-  - A one-shot `Timer` to the next local midnight re-notifies (and re-arms),
-    so an app left open crosses the window's edges on its own. Cancelled in
-    `dispose`.
-  - `static Future<AppearanceController> load(store, {clock})` restores
+  - constructed with a store.
+  - `chosen`, `choose(id)` — a change notifies and saves.
+  - `static Future<AppearanceController> load(store)` restores
     before the first frame, like the session does.
 - `class AppearanceScope extends InheritedNotifier<AppearanceController>`
   with `maybeOf(context)`. It wraps `MaterialApp`, so the settings dialog
@@ -125,24 +117,17 @@ both sit in `IgnorePointer` and `ExcludeSemantics`.
 - **Theme** — two selectable rows, styled like the rest of settings: a
   swatch (page + accent of that theme), the label, and a check on the
   `chosen` one. Tapping calls `choose`.
-- **Override note** — while `seasonOverrides`: "日本 is on until Nov 6 for
-  the season. Turn off easter eggs to use your pick."
-- **Easter eggs** — a checkbox row: "Easter eggs" / "Seasonal surprises,
-  like 日本 from Oct 16 to Nov 6."
 - The existing "lists only sections that do something" test drops
   `appearance` from its gone-list; it is present with a scope and absent
   without one.
 
 ## Testing
 
-- `test/appearance_test.dart` — `inNihonSeason` at Oct 15 23:59 (false),
-  Oct 16 00:00 (true), Nov 6 23:59 (true), Nov 7 00:00 (false), another year
-  (true); `effective` with easter eggs on/off in and out of season;
-  `choose`/`setEasterEggs` notify and save; file store round-trip, missing
-  file, garbage file, unknown theme.
+- `test/appearance_test.dart` — `choose` notifies and saves; a file that
+  still carries `easterEggs` loads with its pick; file store round-trip,
+  missing file, garbage file, unknown theme.
 - `test/sakura_test.dart` — decor absent under Loaf Dark; present under
   日本; with `disableAnimations` there are no petals and the train is
   static (pumping time moves nothing, no pending ticker).
-- `test/appearance_section_test.dart` — rows and checkbox drive the
-  controller; override note shows only in season with easter eggs on.
+- `test/appearance_section_test.dart` — rows drive the controller.
 - `test/loaf_theme_test.dart` — the font-axis check covers the 日本 theme.

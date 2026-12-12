@@ -10,6 +10,7 @@ import '../platform.dart';
 import '../theme/loaf_theme.dart';
 import '../widgets/count_label.dart';
 import '../widgets/loaf_avatar.dart';
+import '../widgets/loaf_logo.dart';
 import '../window/window_chrome.dart';
 import 'app_notice.dart';
 import 'user_bar.dart';
@@ -154,29 +155,7 @@ class _LoafMark extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final mark = Container(
-      width: 44,
-      height: 44,
-      alignment: Alignment.center,
-      decoration: BoxDecoration(
-        color: tokens.onRail,
-        borderRadius: BorderRadius.circular(14),
-      ),
-      child: Text.rich(
-        TextSpan(
-          children: [
-            TextSpan(
-              text: 'l',
-              style: loafDisplay(26, 600).copyWith(color: tokens.rail),
-            ),
-            TextSpan(
-              text: '.',
-              style: loafDisplay(26, 600).copyWith(color: tokens.accent),
-            ),
-          ],
-        ),
-      ),
-    );
+    final mark = LoafIconTile(size: 44, colors: tokens.logoOnRail);
     return Tooltip(
       message: 'Home',
       child: GestureDetector(
@@ -404,7 +383,7 @@ class _CountBadge extends StatelessWidget {
       ),
       child: Text(
         countLabel(count),
-        style: loafBody(11, 700).copyWith(color: Colors.white),
+        style: loafBody(11, 700).copyWith(color: tokens.textOnAccent),
       ),
     );
   }

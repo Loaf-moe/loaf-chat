@@ -39,9 +39,8 @@ import 'ui/window/window_chrome.dart';
 import 'update/pick_updater.dart';
 import 'util/json_store.dart';
 
-/// Dark is the default. The brand defines no dark palette, but a community
-/// chat client is read in the evening, so the derived navy palette leads and
-/// cream is the alternative.
+/// Dark is the default: a community chat client is read in the evening, so
+/// the forest palette leads and cream is the alternative.
 final themeMode = ValueNotifier<ThemeMode>(ThemeMode.dark);
 
 /// Which theme the app wears. Lives as long as the app, like [themeMode].
@@ -242,7 +241,7 @@ class LoafApp extends StatelessWidget {
       builder: (context, _) {
         final mode = themeMode.value;
         // 日本 has one palette, so it fills both slots and Ctrl+T leaves it be.
-        final nihon = appearance.effective == LoafThemeId.nihon;
+        final nihon = appearance.chosen == LoafThemeId.nihon;
         return MaterialApp(
           title: 'Loaf Chat',
           debugShowCheckedModeBanner: false,

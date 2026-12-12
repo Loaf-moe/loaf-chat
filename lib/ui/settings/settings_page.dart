@@ -67,7 +67,7 @@ Future<void> showSettings(
   Updater updater = const NoUpdater(),
 }) => showDialog<void>(
   context: context,
-  barrierColor: const Color(0x99000016),
+  barrierColor: const Color(0x990F1F18),
   // The dialog is a root-navigator route, above the shell's media scope.
   builder: (_) => MediaSourceScope.carry(
     context,

@@ -1164,7 +1164,7 @@ class _CountBadge extends StatelessWidget {
       ),
       child: Text(
         countLabel(count),
-        style: loafBody(11, 700).copyWith(color: Colors.white),
+        style: loafBody(11, 700).copyWith(color: tokens.textOnAccent),
       ),
     );
   }

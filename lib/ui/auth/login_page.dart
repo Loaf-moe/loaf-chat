@@ -19,6 +19,7 @@ import '../widgets/error_note.dart';
 import '../widgets/loaf_avatar.dart';
 import '../widgets/loaf_button.dart';
 import '../widgets/loaf_field.dart';
+import '../widgets/loaf_logo.dart';
 import '../widgets/loaf_progress.dart';
 import '../window/window_chrome.dart';
 import 'browser_wait.dart';
@@ -416,30 +417,10 @@ class _Wordmark extends StatelessWidget {
   Widget build(BuildContext context) {
     final tokens = LoafTokens.of(context);
     return Center(
-      child: Container(
-        width: 64,
-        height: 64,
-        decoration: BoxDecoration(
-          color: tokens.onRail,
-          borderRadius: BorderRadius.circular(LoafRadius.xl),
-          boxShadow: tokens.shadowMd,
-        ),
-        child: Center(
-          child: Text.rich(
-            TextSpan(
-              children: [
-                TextSpan(
-                  text: 'l',
-                  style: loafDisplay(38, 600).copyWith(color: tokens.rail),
-                ),
-                TextSpan(
-                  text: '.',
-                  style: loafDisplay(38, 600).copyWith(color: tokens.accent),
-                ),
-              ],
-            ),
-          ),
-        ),
+      child: LoafIconTile(
+        size: 64,
+        colors: tokens.logo,
+        shadow: tokens.shadowMd,
       ),
     );
   }
