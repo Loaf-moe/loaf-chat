@@ -10,6 +10,8 @@ pub mod rise;
 use core::time::Duration;
 use std::time::Instant;
 
+use gpui::{Hsla, Rgba};
+
 pub use reduced::follow_reduced_motion;
 
 /// `duration-quick`: presses, edge colour changes, cross-fades.
@@ -194,6 +196,27 @@ impl Transition {
     }
 }
 
+/// The colour `amount` (0 to 1) of the way from `from` to `to`; each end
+/// exactly at 0 and 1.
+#[must_use]
+pub fn mix(from: Hsla, to: Hsla, amount: f32) -> Hsla {
+    if amount <= 0.0 {
+        return from;
+    }
+    if amount >= 1.0 {
+        return to;
+    }
+    let (start, end) = (Rgba::from(from), Rgba::from(to));
+    let blend = |first: f32, second: f32| first + (second - first) * amount;
+    Rgba {
+        r: blend(start.r, end.r),
+        g: blend(start.g, end.g),
+        b: blend(start.b, end.b),
+        a: blend(start.a, end.a),
+    }
+    .into()
+}
+
 #[cfg(test)]
 mod unit_tests {
     use core::time::Duration;
@@ -268,6 +291,13 @@ mod unit_tests {
         let later = hover.value(after(midway, 100), false);
         assert!(later < reached, "{later} >= {reached}");
         assert!(hover.value(after(midway, 200), false).abs() < 1e-4);
+    }
+
+    #[test]
+    fn mixing_lands_on_its_ends() {
+        let (from, to) = (gpui::red(), gpui::blue());
+        assert_eq!(mix(from, to, 0.0), from);
+        assert_eq!(mix(from, to, 1.0), to);
     }
 
     #[test]

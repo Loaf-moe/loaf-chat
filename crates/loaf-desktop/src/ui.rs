@@ -11,12 +11,12 @@ pub mod focus_ring;
 pub mod fonts;
 pub mod heading;
 pub mod icon_button;
+pub mod input;
 pub mod motion;
 pub mod spinner;
 pub mod subtitle;
 pub mod surface;
 pub mod text;
-pub mod text_field;
 pub mod theme;
 pub mod user_id_title;
 pub mod window_chrome;
@@ -41,10 +41,10 @@ mod unit_tests {
     use super::eyebrow::Eyebrow;
     use super::field_note::FieldNote;
     use super::heading::Heading;
+    use super::input::Input;
     use super::spinner::Spinner;
     use super::subtitle::Subtitle;
     use super::surface::Surface;
-    use super::text_field::TextField;
     use super::user_id_title::UserIdTitle;
     use crate::test_support::themed_window;
 
@@ -78,7 +78,7 @@ mod unit_tests {
                         .child(FieldNote::new("lookup", "found loaf.moe"))
                         .child(ErrorNote::new("that username and password don't match"))
                         .child(Spinner)
-                        .child(TextField::new("note", &self.field).disabled(false))
+                        .child(Input::new("note", &self.field).disabled(false))
                         .child(
                             Button::new("go", "go")
                                 .full_width()

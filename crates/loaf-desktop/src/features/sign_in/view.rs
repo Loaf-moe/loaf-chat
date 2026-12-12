@@ -12,10 +12,10 @@ use crate::ui::button::{Button, TRY_AGAIN, Variant};
 use crate::ui::error_note::ErrorNote;
 use crate::ui::field_note::FieldNote;
 use crate::ui::heading::Heading;
+use crate::ui::input::Input;
 use crate::ui::spinner::Spinner;
 use crate::ui::subtitle::Subtitle;
 use crate::ui::surface::Surface;
-use crate::ui::text_field::TextField;
 
 impl Render for SignInScreen {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -147,12 +147,12 @@ fn password(form: &PasswordForm, cx: &Context<SignInScreen>) -> Vec<AnyElement> 
         elements.push(ErrorNote::new(error.clone()).into_any_element());
     }
     elements.push(
-        TextField::new("username", &form.username)
+        Input::new("username", &form.username)
             .disabled(running)
             .into_any_element(),
     );
     elements.push(
-        TextField::new("password", &form.password)
+        Input::new("password", &form.password)
             .disabled(running)
             .into_any_element(),
     );
@@ -185,7 +185,7 @@ fn server_entry(entry: &ServerEntry, home: &str, cx: &Context<SignInScreen>) -> 
     vec![
         Heading::new("Which", "server?").into_any_element(),
         Subtitle::new("a name, a link, or your full @id").into_any_element(),
-        TextField::new("server", &entry.field).into_any_element(),
+        Input::new("server", &entry.field).into_any_element(),
         FieldNote::new("lookup", line).into_any_element(),
         Button::new("continue", "continue")
             .full_width()

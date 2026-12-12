@@ -1,0 +1,286 @@
+//! The design system's Input: a labelled single-line field, with a hint or
+//! an error below. Text editing is gpui-component's.
+
+use std::time::Instant;
+
+use gpui::{
+    App, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
+    Styled as _, Window, div, prelude::FluentBuilder as _,
+};
+use gpui_component::input::{Input as Editor, InputState};
+use gpui_component::{Colorize as _, Icon, IconName};
+
+pub use crate::ui::button::Size;
+use crate::ui::focus_ring::focus_ring;
+use crate::ui::motion::{Curve, DURATION_QUICK, Timing, Transition, mix};
+use crate::ui::text::{Text, TextStyle, Tone};
+use crate::ui::theme::{ICON_SM, LINE_CONTROL, OPACITY_DISABLED, RADIUS_LG, SPACE_1, SPACE_2, SPACE_3, Scheme};
+
+/// A labelled field over an input state the view owns.
+#[derive(IntoElement)]
+pub struct Input {
+    /// The label above it, always shown; tests find the field by it.
+    label: SharedString,
+    /// The text, cursor and focus.
+    state: Entity<InputState>,
+    /// The quiet line below, if any.
+    hint: Option<SharedString>,
+    /// What went wrong, if anything; it replaces the hint.
+    error: Option<SharedString>,
+    /// The icon at the start of the field, if any.
+    icon: Option<IconName>,
+    /// How tall it is.
+    size: Size,
+    /// Faded, and ignoring typing.
+    disabled: bool,
+}
+
+impl Input {
+    /// The field labelled `label` over `state`.
+    #[must_use]
+    pub fn new(label: impl Into<SharedString>, state: &Entity<InputState>) -> Self {
+        Self {
+            label: label.into(),
+            state: state.clone(),
+            hint: None,
+            error: None,
+            icon: None,
+            size: Size::Md,
+            disabled: false,
+        }
+    }
+
+    /// Shows `hint` below the field, unless there is an error.
+    #[must_use]
+    pub fn hint(mut self, hint: impl Into<SharedString>) -> Self {
+        self.hint = Some(hint.into());
+        self
+    }
+
+    /// Shows `error` below the field, in place of the hint, and edges the
+    /// field in `danger`.
+    #[must_use]
+    pub fn error(mut self, error: Option<SharedString>) -> Self {
+        self.error = error;
+        self
+    }
+
+    /// Puts `icon` at the start of the field.
+    #[must_use]
+    pub const fn icon(mut self, icon: IconName) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// Sets how tall it is.
+    #[must_use]
+    pub const fn size(mut self, size: Size) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// Fades it, and ignores typing while true.
+    #[must_use]
+    pub const fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+}
+
+impl RenderOnce for Input {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let scheme = *cx.global::<Scheme>();
+        let focused = self.state.read(cx).focus_handle(cx).is_focused(window);
+        let focus = window.use_keyed_state(SharedString::from(format!("field {} focus", self.label)), cx, |_, _| {
+            Transition::at(0.0)
+        });
+        let target = if focused { 1.0 } else { 0.0 };
+        let now = Instant::now();
+        let reduce = cx.reduce_motion();
+        focus.update(cx, |focus, _| {
+            let quick = Timing::new(DURATION_QUICK, Curve::Out);
+            focus.set_target(target, quick, quick, now);
+        });
+        let focus = *focus.read(cx);
+        if focus.running(now, reduce) {
+            window.request_animation_frame();
+        }
+        let edge = match self.error {
+            Some(_) => scheme.danger,
+            None => mix(scheme.border_strong, scheme.focus, focus.value(now, reduce)),
+        };
+        let mut shadows = if focused { focus_ring(&scheme) } else { Vec::new() };
+        shadows.push(scheme.shadow_inset.into());
+
+        let label = self.label.clone();
+        let value = self.state.read(cx).value();
+        let (field_name, value_name, edge_name) = (
+            format!("field {label}"),
+            format!("field {label}: {value}"),
+            format!("field {label} edge {}", edge.to_hex()),
+        );
+        let label_name = format!("field {label} label");
+        let below = match (self.error, self.hint) {
+            (Some(error), _) => {
+                let name = format!("error: {error}");
+                Some(
+                    div()
+                        .debug_selector(move || name)
+                        .flex()
+                        .gap(SPACE_1)
+                        .items_center()
+                        .child(Icon::new(IconName::CircleAlert).size(ICON_SM).text_color(scheme.danger))
+                        .child(Text::new(TextStyle::BodySm, error).tone(Tone::Danger)),
+                )
+            }
+            (None, Some(hint)) => {
+                let name = format!("field {label} hint: {hint}");
+                Some(
+                    div()
+                        .debug_selector(move || name)
+                        .child(Text::new(TextStyle::BodySm, hint).tone(Tone::Muted)),
+                )
+            }
+            (None, None) => None,
+        };
+
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(SPACE_2)
+            .child(
+                div()
+                    .debug_selector(move || label_name)
+                    .child(Text::new(TextStyle::Label, self.label)),
+            )
+            .child(
+                TextStyle::Body
+                    .apply(div())
+                    .debug_selector(move || field_name)
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap(SPACE_2)
+                    .h(self.size.height())
+                    .px(SPACE_3)
+                    .rounded(RADIUS_LG)
+                    .bg(if self.disabled {
+                        scheme.surface_sunken
+                    } else {
+                        scheme.surface
+                    })
+                    .border(LINE_CONTROL)
+                    .border_color(edge)
+                    .shadow(shadows)
+                    .text_color(scheme.ink)
+                    .when(self.disabled, |field| field.opacity(OPACITY_DISABLED))
+                    .child(div().debug_selector(move || value_name).absolute().inset_0())
+                    .child(div().debug_selector(move || edge_name).absolute().inset_0())
+                    .when_some(self.icon, |field, icon| {
+                        field.child(Icon::new(icon).size(ICON_SM).text_color(scheme.ink_muted))
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(Editor::new(&self.state).appearance(false).disabled(self.disabled)),
+                    ),
+            )
+            .children(below)
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use gpui::{
+        AppContext as _, Context, Entity, IntoElement, Render, TestAppContext, VisualTestContext, Window,
+        WindowAppearance, div,
+    };
+    use gpui_component::input::InputState;
+
+    use super::*;
+    use crate::test_support::themed_window;
+    use crate::ui::theme::Theme;
+
+    /// Three fields: plain, hinted, and hinted with an error.
+    struct Fields {
+        plain: Entity<InputState>,
+        hinted: Entity<InputState>,
+        failed: Entity<InputState>,
+    }
+
+    impl Fields {
+        fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+            Self {
+                plain: cx.new(|cx| InputState::new(window, cx)),
+                hinted: cx.new(|cx| InputState::new(window, cx)),
+                failed: cx.new(|cx| InputState::new(window, cx)),
+            }
+        }
+    }
+
+    impl Render for Fields {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w_80()
+                .child(Input::new("plain", &self.plain))
+                .child(Input::new("server", &self.hinted).hint("Looking for loaf.example."))
+                .child(
+                    Input::new("password", &self.failed)
+                        .hint("At least 8 characters.")
+                        .error(Some("That password is wrong.".into())),
+                )
+        }
+    }
+
+    /// Opens the fields in light, with reduced motion so edges land at once.
+    fn open(cx: &mut TestAppContext) -> (Entity<Fields>, &mut VisualTestContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (fields, cx) = themed_window(cx, WindowAppearance::Light, Fields::new);
+        cx.run_until_parked();
+        (fields, cx)
+    }
+
+    /// Whether an element carries `selector`.
+    fn shown(cx: &mut VisualTestContext, selector: String) -> bool {
+        cx.debug_bounds(Box::leak(selector.into_boxed_str())).is_some()
+    }
+
+    #[gpui::test]
+    fn the_label_sits_above_the_field(cx: &mut TestAppContext) {
+        let (_, cx) = open(cx);
+        let label = cx.debug_bounds("field plain label").unwrap();
+        let field = cx.debug_bounds("field plain").unwrap();
+        assert!(label.bottom() <= field.top(), "{label:?} {field:?}");
+    }
+
+    #[gpui::test]
+    fn a_hint_shows_below(cx: &mut TestAppContext) {
+        let (_, cx) = open(cx);
+        assert!(shown(cx, "field server hint: Looking for loaf.example.".into()));
+    }
+
+    #[gpui::test]
+    fn an_error_replaces_the_hint(cx: &mut TestAppContext) {
+        let (_, cx) = open(cx);
+        assert!(shown(cx, "error: That password is wrong.".into()));
+        assert!(!shown(cx, "field password hint: At least 8 characters.".into()));
+        let danger = Theme::matcha().light.danger.to_hex();
+        assert!(shown(cx, format!("field password edge {danger}")));
+    }
+
+    #[gpui::test]
+    fn focus_turns_the_edge_focus(cx: &mut TestAppContext) {
+        let (fields, cx) = open(cx);
+        let scheme = Theme::matcha().light;
+        assert!(shown(cx, format!("field plain edge {}", scheme.border_strong.to_hex())));
+        cx.update(|window, cx| {
+            let handle = fields.read(cx).plain.focus_handle(cx);
+            window.focus(&handle, cx);
+        });
+        cx.run_until_parked();
+        let focused = cx.update(|window, cx| fields.read(cx).plain.focus_handle(cx).is_focused(window));
+        assert!(focused, "focus didn't land");
+        assert!(shown(cx, format!("field plain edge {}", scheme.focus.to_hex())));
+    }
+}
