@@ -61,7 +61,7 @@ impl MockHomeserver {
     }
 
     /// Answers `GET /login` with these `flows`.
-    pub async fn offers_logins(&self, flows: Value) {
+    pub async fn mount_login_flows(&self, flows: Value) {
         Mock::given(method("GET"))
             .and(path("/_matrix/client/v3/login"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "flows": flows })))
@@ -70,7 +70,7 @@ impl MockHomeserver {
     }
 
     /// Answers the OAuth metadata with `M_UNRECOGNIZED`.
-    pub async fn offers_no_oauth(&self) {
+    pub async fn mount_no_oauth(&self) {
         self.mock
             .oauth()
             .mock_server_metadata()
@@ -80,12 +80,12 @@ impl MockHomeserver {
     }
 
     /// Publishes OAuth metadata with dynamic registration.
-    pub async fn offers_oauth(&self) {
+    pub async fn mount_oauth(&self) {
         self.mock.oauth().mock_server_metadata().ok().mount().await;
     }
 
     /// Accepts `alice` with [`PASSWORD`], handing out [`ACCESS`] and [`REFRESH`].
-    pub async fn accepts_password(&self) {
+    pub async fn mount_password_login(&self) {
         Mock::given(method("POST"))
             .and(path("/_matrix/client/v3/login"))
             .and(body_partial_json(json!({
@@ -102,13 +102,13 @@ impl MockHomeserver {
 
     /// Answers the token exchange and whoami an OAuth sign-in makes after
     /// the authorization page.
-    pub async fn accepts_oauth_code(&self) {
+    pub async fn mount_oauth_code_exchange(&self) {
         self.mock.oauth().mock_token().ok().mount().await;
         self.mock.mock_who_am_i().ok().mount().await;
     }
 
     /// Answers `/logout` with `response`, expecting it `times` times.
-    pub async fn answers_logout(&self, response: impl Respond + 'static, times: u64) {
+    pub async fn mount_logout(&self, response: impl Respond + 'static, times: u64) {
         Mock::given(method("POST"))
             .and(path("/_matrix/client/v3/logout"))
             .respond_with(response)
@@ -118,7 +118,7 @@ impl MockHomeserver {
     }
 
     /// Answers alice's display name with "Alice".
-    pub async fn answers_display_name(&self) {
+    pub async fn mount_display_name(&self) {
         Mock::given(method("GET"))
             .and(path_regex(DISPLAY_NAME_PATH))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "displayname": "Alice" })))
@@ -129,8 +129,8 @@ impl MockHomeserver {
     /// Answers alice's display name with an unknown token for [`ACCESS`],
     /// so the client refreshes with `refresh`, and with "Alice" for any
     /// other token.
-    pub async fn expires_first_token(&self, refresh: ResponseTemplate) {
-        self.answers_display_name_after_an_expired_token().await;
+    pub async fn mount_expired_first_token(&self, refresh: ResponseTemplate) {
+        self.mount_display_name_after_expired_token().await;
         Mock::given(method("POST"))
             .and(path("/_matrix/client/v3/refresh"))
             .respond_with(refresh)
@@ -140,7 +140,7 @@ impl MockHomeserver {
 
     /// Rejects alice's display name with the first access token as expired,
     /// and answers it for any other.
-    pub async fn answers_display_name_after_an_expired_token(&self) {
+    pub async fn mount_display_name_after_expired_token(&self) {
         Mock::given(method("GET"))
             .and(path_regex(DISPLAY_NAME_PATH))
             .and(header("authorization", format!("Bearer {ACCESS}").as_str()))
@@ -155,7 +155,7 @@ impl MockHomeserver {
     }
 
     /// How many times the server was asked to refresh a token.
-    pub async fn refreshes_asked(&self) -> usize {
+    pub async fn refresh_count(&self) -> usize {
         let requests = self.mock.server().received_requests().await.unwrap();
         requests
             .iter()
@@ -237,10 +237,12 @@ pub async fn launch_and_discover_password(
     homeserver: &MockHomeserver,
     device: &TestDevice,
 ) -> (Arc<Core>, PasswordSignIn) {
-    homeserver.offers_logins(json!([{ "type": "m.login.password" }])).await;
-    homeserver.offers_no_oauth().await;
+    homeserver
+        .mount_login_flows(json!([{ "type": "m.login.password" }]))
+        .await;
+    homeserver.mount_no_oauth().await;
     let core = device.launch().await;
-    let server = signed_out(&core)
+    let server = signed_out_state(&core)
         .unwrap()
         .discover(&homeserver.address())
         .await
@@ -251,11 +253,11 @@ pub async fn launch_and_discover_password(
 /// `homeserver` offers SSO through GitHub; `device` launches and discovers it.
 pub async fn launch_and_discover_sso(homeserver: &MockHomeserver, device: &TestDevice) -> (Arc<Core>, BrowserSignIn) {
     homeserver
-        .offers_logins(json!([{ "type": "m.login.sso", "identity_providers": [{ "id": "gh", "name": "GitHub" }] }]))
+        .mount_login_flows(json!([{ "type": "m.login.sso", "identity_providers": [{ "id": "gh", "name": "GitHub" }] }]))
         .await;
-    homeserver.offers_no_oauth().await;
+    homeserver.mount_no_oauth().await;
     let core = device.launch().await;
-    let server = signed_out(&core)
+    let server = signed_out_state(&core)
         .unwrap()
         .discover(&homeserver.address())
         .await
@@ -265,10 +267,10 @@ pub async fn launch_and_discover_sso(homeserver: &MockHomeserver, device: &TestD
 
 /// `homeserver` offers OAuth; `device` launches and discovers it.
 pub async fn launch_and_discover_oauth(homeserver: &MockHomeserver, device: &TestDevice) -> (Arc<Core>, BrowserSignIn) {
-    homeserver.offers_logins(json!([{ "type": "m.login.sso" }])).await;
-    homeserver.offers_oauth().await;
+    homeserver.mount_login_flows(json!([{ "type": "m.login.sso" }])).await;
+    homeserver.mount_oauth().await;
     let core = device.launch().await;
-    let server = signed_out(&core)
+    let server = signed_out_state(&core)
         .unwrap()
         .discover(&homeserver.address())
         .await
@@ -278,7 +280,7 @@ pub async fn launch_and_discover_oauth(homeserver: &MockHomeserver, device: &Tes
 
 /// `device` launched and signed in as alice by password on `homeserver`.
 pub async fn launch_signed_in(homeserver: &MockHomeserver, device: &TestDevice) -> Arc<Core> {
-    homeserver.accepts_password().await;
+    homeserver.mount_password_login().await;
     let (core, password) = launch_and_discover_password(homeserver, device).await;
     password.sign_in("alice", PASSWORD).await.unwrap();
     core
@@ -309,7 +311,7 @@ pub fn state(core: &Core) -> SessionState {
 }
 
 /// Where signing in starts; `None` when `core` is signed in.
-pub fn signed_out(core: &Core) -> Option<SignedOut> {
+pub fn signed_out_state(core: &Core) -> Option<SignedOut> {
     match state(core) {
         SessionState::SignedOut(handle) => Some(handle),
         SessionState::SignedIn(_) => None,
@@ -335,7 +337,7 @@ pub fn is_signed_in(core: &Core) -> bool {
 }
 
 pub fn is_signed_out(core: &Core) -> bool {
-    signed_out(core).is_some()
+    signed_out_state(core).is_some()
 }
 
 /// The real paths of the files this process holds open, from `/proc`.
@@ -365,7 +367,7 @@ fn open_files() -> Vec<PathBuf> {
 }
 
 /// Waits until `condition` holds, failing the test after five seconds.
-pub async fn eventually(mut condition: impl AsyncFnMut() -> bool) {
+pub async fn wait_until(mut condition: impl AsyncFnMut() -> bool) {
     timeout(Duration::from_secs(5), async {
         while !condition().await {
             sleep(Duration::from_millis(10)).await;

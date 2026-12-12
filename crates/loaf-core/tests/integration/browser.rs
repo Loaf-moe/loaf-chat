@@ -8,7 +8,7 @@ use wiremock::{Mock, ResponseTemplate};
 
 use crate::support::{
     MockHomeserver, REDIRECT, TestDevice, callback_from, is_alice, is_signed_in, is_signed_out,
-    launch_and_discover_oauth, launch_and_discover_sso, login_ok, matrix_error, signed_out,
+    launch_and_discover_oauth, launch_and_discover_sso, login_ok, matrix_error, signed_out_state,
 };
 
 #[tokio::test]
@@ -143,7 +143,7 @@ async fn oauth_registers_without_the_loopback_port_and_signs_in() {
         .expect(1)
         .mount(&homeserver.mock)
         .await;
-    homeserver.accepts_oauth_code().await;
+    homeserver.mount_oauth_code_exchange().await;
     let (core, browser) = launch_and_discover_oauth(&homeserver, &device).await;
     device.browser.answer_next(|page| {
         assert!(
@@ -180,7 +180,7 @@ async fn oauth_declined_on_the_providers_page_is_declined() {
 async fn a_server_without_dynamic_registration_refuses_registration() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
-    homeserver.offers_logins(json!([{ "type": "m.login.sso" }])).await;
+    homeserver.mount_login_flows(json!([{ "type": "m.login.sso" }])).await;
     homeserver
         .mock
         .oauth()
@@ -189,7 +189,7 @@ async fn a_server_without_dynamic_registration_refuses_registration() {
         .mount()
         .await;
     let core = device.launch().await;
-    let browser = signed_out(&core)
+    let browser = signed_out_state(&core)
         .unwrap()
         .discover(&homeserver.address())
         .await
@@ -206,7 +206,7 @@ async fn oauth_retried_after_a_cancel_signs_in() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
     homeserver.mock.oauth().mock_registration().ok().mount().await;
-    homeserver.accepts_oauth_code().await;
+    homeserver.mount_oauth_code_exchange().await;
     let (core, browser) = launch_and_discover_oauth(&homeserver, &device).await;
 
     let failed = browser.sign_in().await.unwrap_err();
