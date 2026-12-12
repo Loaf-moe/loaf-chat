@@ -101,7 +101,7 @@ impl Root {
     fn from_bridge(bridge: Bridge, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let session = bridge.session_model(cx);
         cx.set_global(bridge);
-        let page = Self::page_for(session.read(cx).state().clone(), window, cx);
+        let page = Self::build_page(session.read(cx).state().clone(), window, cx);
         let observing = cx.observe_in(&session, window, |this, _, window, cx| this.follow_session(window, cx));
         // The core closes its store when told the app is going away.
         cx.on_app_quit(|_, cx| {
@@ -118,7 +118,7 @@ impl Root {
     }
 
     /// The page for `state`.
-    fn page_for(state: SessionState, window: &mut Window, cx: &mut Context<Self>) -> Page {
+    fn build_page(state: SessionState, window: &mut Window, cx: &mut Context<Self>) -> Page {
         match state {
             SessionState::SignedOut(signed_out) => {
                 let home = cx.global::<Home>().0.clone();
@@ -143,7 +143,7 @@ impl Root {
                 (SessionState::SignedOut(_), Page::SignIn(_)) | (SessionState::SignedIn(_), Page::SignedIn(_))
             );
             if !showing {
-                *page = Self::page_for(state, window, cx);
+                *page = Self::build_page(state, window, cx);
                 cx.notify();
             }
         }
