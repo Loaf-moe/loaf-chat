@@ -119,8 +119,11 @@ there too.
 ### Type
 
 A `TextStyle` enum with the design system's thirteen styles (`DisplayXl`
-… `Eyebrow`). Each sets family, size, weight, line height and letter spacing
-in one call. A `Text` component takes a style, a tone (`ink`, `ink-body`,
+… `Eyebrow`). Each sets family, size, weight and line height in one call.
+Letter spacing (display and title -0.02em, eyebrow +0.08em) is not drawn:
+GPUI text has no letter-spacing setting. It comes with a patch to GPUI's
+text style, made alongside the GPUI patch voice chat needs (Basecamp card
+"Rust rewrite: letter spacing in GPUI text"). A `Text` component takes a style, a tone (`ink`, `ink-body`,
 `ink-muted`, `on-ink`, `danger` …) and the words. Lora, Outfit and IBM Plex
 Mono are already embedded.
 
