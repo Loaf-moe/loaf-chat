@@ -53,8 +53,18 @@ Text shown in one place stays inline, beside the view that shows it.
 
 Constants sit at the top of their file or module, after the `use` lines and
 before any other item.
-||||||| ca9fd1f
 
+## A function's name says what it does
+
+A function is named for its effect, starting with the verb:
+`show_password_outcome`, `start_countdown`, `wipe`. The reader learns what
+calling it changes without opening the body.
+
+It isn't named for the event that calls it. `password_answered` says when
+it runs; `show_password_outcome` says what it does.
+
+A getter is the noun it returns (`state`, `server`); a question starts with
+`is_` or `has_`.
 
 ## Tests
 
