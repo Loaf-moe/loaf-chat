@@ -106,14 +106,19 @@ impl SignInScreen {
         form.error = None;
         form.running = Some(cx.spawn_in(window, async move |this, cx| {
             let outcome = attempt.await;
-            drop(this.update_in(cx, |this, window, cx| this.password_answered(outcome, window, cx)));
+            drop(this.update_in(cx, |this, window, cx| this.show_password_outcome(outcome, window, cx)));
         }));
         cx.notify();
     }
 
     /// Shows how a password try went; success needs nothing, as the root
     /// switches to the signed-in screen.
-    fn password_answered(&mut self, outcome: Result<(), PasswordError>, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_password_outcome(
+        &mut self,
+        outcome: Result<(), PasswordError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Screen::Password(form) = &mut self.screen else {
             return;
         };

@@ -135,13 +135,15 @@ impl SignInScreen {
         let task = cx.spawn(async move |this, cx| {
             let result = lookup.await;
             // The screen is gone when the person signed in or closed it.
-            drop(this.update(cx, |this, cx| this.discovered(looked_up, result, prefill, cx)));
+            drop(this.update(cx, |this, cx| {
+                this.show_discovery_outcome(looked_up, result, prefill, cx)
+            }));
         });
         Screen::Discovering { name, _task: task }
     }
 
     /// Shows what discovering `name` found.
-    fn discovered(
+    fn show_discovery_outcome(
         &mut self,
         name: String,
         result: Result<Server, DiscoverError>,
