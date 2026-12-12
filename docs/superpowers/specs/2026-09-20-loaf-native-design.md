@@ -350,6 +350,10 @@ extension:
   tea cream `#f7f5ea` grounds.
 - **Type** — Lora for display, Outfit for UI, IBM Plex Mono for code. Fonts are
   bundled rather than fetched, so the app renders correctly offline.
+- **Logo** — the cat-loaf mark and its round dot, drawn by `LoafMark` from the
+  design system's outline. The app icon is the mark on a rounded tile
+  (`LoafIconTile`): forest tile on light grounds, cream tile on dark ones and
+  on the spaces rail. `tool/icons/` renders the same icon for every platform.
 - **Form** — generous corner radii, soft forest-tinted shadows, springy press
   states (`scale .985`).
 

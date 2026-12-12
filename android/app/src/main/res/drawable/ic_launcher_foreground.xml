@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The "l." of tool/icons/tile.svg. Its 100-unit tile maps onto the 72dp a
-     launcher shows of the 108dp layer, so the mark keeps its size in the tile
-     whatever shape the launcher masks it to. -->
+<!-- The cat-loaf mark of tool/icons/tile.svg. Its 1024-unit tile maps onto
+     the 72dp a launcher shows of the 108dp layer, so the mark keeps its size
+     in the tile whatever shape the launcher masks it to. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
@@ -10,20 +10,23 @@
     <group
         android:translateX="18"
         android:translateY="18"
-        android:scaleX="0.72"
-        android:scaleY="0.72">
+        android:scaleX="0.0703125"
+        android:scaleY="0.0703125">
         <group
-            android:translateX="34.513"
-            android:translateY="72.2"
-            android:scaleX="0.06186"
-            android:scaleY="-0.06186">
-            <path
-                android:fillColor="#FFF7ED"
-                android:pathData="M28 53Q57 53 69.5 65.5Q82 78 84.5 101.0Q87 124 87 153V585Q87 602 88.0 622.5Q89 643 91 665Q74 664 54.0 663.0Q34 662 20 661V726Q66 726 95.5 730.5Q125 735 141.5 742.0Q158 749 165 755H210L211 143Q211 127 210.0 104.5Q209 82 206 61Q223 63 241.0 63.5Q259 64 271 64V0H28Z" />
-            <group android:translateX="279">
+            android:translateX="174.08"
+            android:translateY="245.67"
+            android:scaleX="11.4549"
+            android:scaleY="11.4549">
+            <group
+                android:translateX="-1.5"
+                android:translateY="-11">
                 <path
-                    android:fillColor="#D62828"
-                    android:pathData="M119 -16Q90 -16 70.5 5.5Q51 27 51 57Q51 88 71.5 109.5Q92 131 119 131Q148 131 167.0 109.5Q186 88 186 57Q186 27 167.0 5.5Q148 -16 119 -16Z" />
+                    android:fillColor="#F7F5EA"
+                    android:fillType="evenOdd"
+                    android:pathData="m 9.62,11.05 a 1.5,1.5 0 0 0 -1.1,1.25 l -1.94,14.53 C 3.51,29.64 1.5,33.87 1.5,39 v 13 c 0,3.02 2.48,5.5 5.5,5.5 h 34 c 3.02,0 5.5,-2.48 5.5,-5.5 V 39 c 0,-5.13 -2.01,-9.36 -5.08,-12.17 l -1.94,-14.53 A 1.5,1.5 0 0 0 36.81,11.59 L 29.26,21.5 H 18.74 L 11.19,11.59 A 1.5,1.5 0 0 0 9.62,11.05 Z M 12.12,39.12 a 1.25,1.25 0 0 0 0,1.77 C 13.43,42.2 14.92,43 16.5,43 c 1.58,0 3.07,-0.8 4.38,-2.12 a 1.25,1.25 0 0 0 0,-1.77 1.25,1.25 0 0 0 -1.77,0 C 18.1,40.13 17.25,40.5 16.5,40.5 c -0.75,0 -1.6,-0.37 -2.62,-1.38 a 1.25,1.25 0 0 0 -1.77,0 z m 15,0 a 1.25,1.25 0 0 0 0,1.77 C 28.43,42.2 29.92,43 31.5,43 c 1.58,0 3.07,-0.8 4.38,-2.12 a 1.25,1.25 0 0 0 0,-1.77 1.25,1.25 0 0 0 -1.77,0 C 33.1,40.13 32.25,40.5 31.5,40.5 c -0.75,0 -1.6,-0.37 -2.62,-1.38 a 1.25,1.25 0 0 0 -1.77,0 z" />
+                <path
+                    android:fillColor="#E0694A"
+                    android:pathData="M 50,52.25 a 5.25,5.25 0 1 0 10.5,0 a 5.25,5.25 0 1 0 -10.5,0 Z" />
             </group>
         </group>
     </group>

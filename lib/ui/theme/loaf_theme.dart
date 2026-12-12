@@ -130,6 +130,45 @@ TextStyle loafMono(double size, {FontWeight weight = FontWeight.w400}) =>
 /// [LoafTokens], so they follow the theme without knowing why it is on.
 enum LoafDecor { none, sakura }
 
+/// The app icon's three colours: the tile, the cat on it, and the dot.
+@immutable
+class LoafLogoColors {
+  const LoafLogoColors({
+    required this.tile,
+    required this.glyph,
+    required this.dot,
+  });
+
+  final Color tile;
+  final Color glyph;
+  final Color dot;
+
+  static LoafLogoColors lerp(LoafLogoColors a, LoafLogoColors b, double t) =>
+      LoafLogoColors(
+        tile: Color.lerp(a.tile, b.tile, t)!,
+        glyph: Color.lerp(a.glyph, b.glyph, t)!,
+        dot: Color.lerp(a.dot, b.dot, t)!,
+      );
+}
+
+// The design system's logo-tile, logo-glyph and logo-dot: a forest tile on
+// light grounds, a cream tile on dark ones.
+const _logoOnLight = LoafLogoColors(
+  tile: _forest700,
+  glyph: _cream100,
+  dot: Color(0xFFE0694A),
+);
+const _logoOnDark = LoafLogoColors(
+  tile: _cream100,
+  glyph: _forest700,
+  dot: Color(0xFFBE4628),
+);
+const _nihonLogo = LoafLogoColors(
+  tile: Color(0xFFF6E9EC),
+  glyph: Color(0xFF140F12),
+  dot: Color(0xFFF29BB5),
+);
+
 // ── Theme extension ────────────────────────────────────────────────────────
 
 /// The brand colours Material's [ColorScheme] has no slot for: the rail, the
@@ -156,6 +195,8 @@ class LoafTokens extends ThemeExtension<LoafTokens> {
     required this.online,
     required this.idle,
     required this.danger,
+    required this.logo,
+    required this.logoOnRail,
     required this.shadowSm,
     required this.shadowMd,
     required this.shadowLg,
@@ -210,6 +251,12 @@ class LoafTokens extends ThemeExtension<LoafTokens> {
   /// Errors and destructive actions. A true red, cooler than [accent].
   final Color danger;
 
+  /// The app icon where it sits on [page].
+  final LoafLogoColors logo;
+
+  /// The app icon where it sits on [rail].
+  final LoafLogoColors logoOnRail;
+
   final List<BoxShadow> shadowSm;
   final List<BoxShadow> shadowMd;
   final List<BoxShadow> shadowLg;
@@ -242,6 +289,8 @@ class LoafTokens extends ThemeExtension<LoafTokens> {
     Color? online,
     Color? idle,
     Color? danger,
+    LoafLogoColors? logo,
+    LoafLogoColors? logoOnRail,
     List<BoxShadow>? shadowSm,
     List<BoxShadow>? shadowMd,
     List<BoxShadow>? shadowLg,
@@ -267,6 +316,8 @@ class LoafTokens extends ThemeExtension<LoafTokens> {
     online: online ?? this.online,
     idle: idle ?? this.idle,
     danger: danger ?? this.danger,
+    logo: logo ?? this.logo,
+    logoOnRail: logoOnRail ?? this.logoOnRail,
     shadowSm: shadowSm ?? this.shadowSm,
     shadowMd: shadowMd ?? this.shadowMd,
     shadowLg: shadowLg ?? this.shadowLg,
@@ -300,6 +351,8 @@ class LoafTokens extends ThemeExtension<LoafTokens> {
       online: c(online, other.online),
       idle: c(idle, other.idle),
       danger: c(danger, other.danger),
+      logo: LoafLogoColors.lerp(logo, other.logo, t),
+      logoOnRail: LoafLogoColors.lerp(logoOnRail, other.logoOnRail, t),
       shadowSm: s(shadowSm, other.shadowSm),
       shadowMd: s(shadowMd, other.shadowMd),
       shadowLg: s(shadowLg, other.shadowLg),
@@ -333,6 +386,8 @@ const _lightTokens = LoafTokens(
   online: Color(0xFF176B61),
   idle: Color(0xFF96500F),
   danger: Color(0xFFB81F1F),
+  logo: _logoOnLight,
+  logoOnRail: _logoOnDark,
   shadowSm: [
     BoxShadow(color: Color(0x141F3A2D), blurRadius: 3, offset: Offset(0, 1)),
   ],
@@ -370,6 +425,8 @@ const _darkTokens = LoafTokens(
   online: Color(0xFF5CC4B3),
   idle: Color(0xFFE8A55A),
   danger: Color(0xFFF58079),
+  logo: _logoOnDark,
+  logoOnRail: _logoOnDark,
   shadowSm: [
     BoxShadow(color: Color(0x66000000), blurRadius: 3, offset: Offset(0, 1)),
   ],
@@ -407,6 +464,8 @@ const _nihonTokens = LoafTokens(
   online: Color(0xFFA9C88A),
   idle: _nihonIdle,
   danger: Color(0xFFEF4444),
+  logo: _nihonLogo,
+  logoOnRail: _nihonLogo,
   shadowSm: [
     BoxShadow(color: Color(0x40000000), blurRadius: 3, offset: Offset(0, 1)),
   ],
