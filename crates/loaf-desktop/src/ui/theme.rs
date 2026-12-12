@@ -114,8 +114,10 @@ pub struct Scheme {
     pub logo_tile: Hsla,
     /// The cat on the app icon tile.
     pub logo_glyph: Hsla,
-    /// The dot on the app icon tile, and on ink panels.
+    /// The dot on the app icon tile.
     pub logo_dot: Hsla,
+    /// Both logo dots when the logo sits on an ink panel.
+    pub logo_dot_on_ink: Hsla,
     /// Resting cards, the selected tab, the switch knob.
     pub shadow_sm: Shadow,
     /// Elevated cards, menus, popovers.
@@ -188,6 +190,7 @@ impl Theme {
                 logo_tile: color(0x001f_3a2d),
                 logo_glyph: color(0x00f7_f5ea),
                 logo_dot: color(0x00e0_694a),
+                logo_dot_on_ink: color(0x00e0_694a),
                 shadow_sm: Shadow::new(0x1f3a_2d14, 1.0, 3.0),
                 shadow_md: Shadow::new(0x1f3a_2d1a, 4.0, 12.0),
                 shadow_lg: Shadow::new(0x1f3a_2d1f, 8.0, 24.0),
@@ -225,6 +228,7 @@ impl Theme {
                 logo_tile: color(0x00f7_f5ea),
                 logo_glyph: color(0x001f_3a2d),
                 logo_dot: color(0x00be_4628),
+                logo_dot_on_ink: color(0x00f0_876b),
                 shadow_sm: Shadow::new(0x0000_0066, 1.0, 3.0),
                 shadow_md: Shadow::new(0x0000_0073, 4.0, 12.0),
                 shadow_lg: Shadow::new(0x0000_0080, 8.0, 24.0),
@@ -401,6 +405,7 @@ mod unit_tests {
             "logo-tile" => scheme.logo_tile,
             "logo-glyph" => scheme.logo_glyph,
             "logo-dot" => scheme.logo_dot,
+            "logo-dot-on-ink" => scheme.logo_dot_on_ink,
             other => panic!("no scheme field for colour token {other}"),
         }
     }

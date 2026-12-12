@@ -51,7 +51,7 @@ enum Variant {
 enum Ground {
     /// The page: `ink` with `accent` dots.
     Page,
-    /// An ink panel: `on-ink`, with the brighter terracotta for the dots.
+    /// An ink panel: `on-ink`, with `logo-dot-on-ink` for the dots.
     Ink,
     /// One colour throughout, for where the accent isn't available.
     SingleInk,
@@ -69,13 +69,6 @@ struct Colors {
     quiet_opacity: f32,
 }
 
-/// The lighter of two colours: on an ink panel the dots take whichever
-/// terracotta reads brighter, `logo-dot` in light and `accent` in dark, as
-/// the wires draw them.
-const fn brighter(first: Hsla, second: Hsla) -> Hsla {
-    if first.l >= second.l { first } else { second }
-}
-
 impl Ground {
     /// Its colours in `scheme`.
     const fn colors(self, scheme: &Scheme) -> Colors {
@@ -88,7 +81,7 @@ impl Ground {
             },
             Self::Ink => Colors {
                 ink: scheme.on_ink,
-                dot: brighter(scheme.accent, scheme.logo_dot),
+                dot: scheme.logo_dot_on_ink,
                 quiet: scheme.on_ink,
                 quiet_opacity: ON_INK_QUIET,
             },
@@ -277,10 +270,10 @@ mod unit_tests {
     }
 
     #[test]
-    fn on_ink_the_dots_take_the_brighter_terracotta() {
+    fn on_ink_the_dots_are_logo_dot_on_ink() {
         let theme = Theme::matcha();
-        assert_eq!(Ground::Ink.colors(&theme.light).dot, theme.light.logo_dot);
-        assert_eq!(Ground::Ink.colors(&theme.dark).dot, theme.dark.accent);
+        assert_eq!(Ground::Ink.colors(&theme.light).dot, theme.light.logo_dot_on_ink);
+        assert_eq!(Ground::Ink.colors(&theme.dark).dot, theme.dark.logo_dot_on_ink);
     }
 
     #[gpui::test]
