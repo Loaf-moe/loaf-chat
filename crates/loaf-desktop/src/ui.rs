@@ -10,6 +10,7 @@ pub mod field_note;
 pub mod focus_ring;
 pub mod fonts;
 pub mod heading;
+pub mod icon_button;
 pub mod motion;
 pub mod spinner;
 pub mod subtitle;

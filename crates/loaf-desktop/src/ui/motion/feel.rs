@@ -6,11 +6,14 @@ use std::time::Instant;
 use gpui::{App, ElementId, Entity, Pixels, Window, px};
 
 use super::rise::rise_timings;
-use super::{Curve, DURATION_QUICK, Timing, Transition};
+use super::{Curve, DURATION_BASE, DURATION_QUICK, Timing, Transition};
 use crate::ui::theme::Shadow;
 
-/// How far a press draws the fill in toward its centre: to 0.985 of its size.
+/// How far a press draws a button's fill in toward its centre: to 0.985 of
+/// its size.
 const PRESS_INSET: f32 = 0.015;
+/// How far a press springs an icon button in: to 0.9 of its size.
+const SPRING_INSET: f32 = 0.1;
 
 /// How far a control's hover fill has risen and its press has gone in.
 pub struct Feel {
@@ -36,11 +39,18 @@ impl Feel {
             .set_target(if hovered { 1.0 } else { 0.0 }, rising, sinking, Instant::now());
     }
 
-    /// Presses in, or lets go.
+    /// Presses in, or lets go, over `duration-quick`.
     pub fn press(&mut self, pressed: bool) {
         let quick = Timing::new(DURATION_QUICK, Curve::Out);
         self.press
             .set_target(if pressed { 1.0 } else { 0.0 }, quick, quick, Instant::now());
+    }
+
+    /// Springs in, or back out, over `duration-base` on `ease-spring`.
+    pub fn spring(&mut self, pressed: bool) {
+        let spring = Timing::new(DURATION_BASE, Curve::Spring);
+        self.press
+            .set_target(if pressed { 1.0 } else { 0.0 }, spring, spring, Instant::now());
     }
 }
 
@@ -84,6 +94,18 @@ impl Frame {
     #[must_use]
     pub fn press_inset(self) -> f32 {
         self.press * PRESS_INSET
+    }
+
+    /// How far in a sprung control is drawn.
+    #[must_use]
+    pub fn spring_inset(self) -> f32 {
+        self.press * SPRING_INSET
+    }
+
+    /// The scale a sprung control's icon is drawn at.
+    #[must_use]
+    pub fn spring_scale(self) -> f32 {
+        1.0 - self.spring_inset()
     }
 
     /// `shadow` dropping away as the press goes in.

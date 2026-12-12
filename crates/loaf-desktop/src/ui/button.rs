@@ -5,14 +5,14 @@ use gpui::{
     App, ClickEvent, ElementId, Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels,
     RenderOnce, SharedString, StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
-use gpui_component::Colorize as _;
+use gpui_component::{Colorize as _, Icon, IconName};
 
 use crate::ui::focus_ring::focus_ring;
 use crate::ui::motion::feel::{Frame, use_feel};
 use crate::ui::motion::rise::RiseFill;
 use crate::ui::text::TextStyle;
 use crate::ui::theme::{
-    CONTROL_LG, CONTROL_MD, CONTROL_SM, LINE_CONTROL, OPACITY_DISABLED, RADIUS_FULL, Scheme, Shadow,
+    CONTROL_LG, CONTROL_MD, CONTROL_SM, ICON_SM, LINE_CONTROL, OPACITY_DISABLED, RADIUS_FULL, SPACE_2, Scheme, Shadow,
 };
 
 /// The label of a button that runs what failed again.
@@ -143,6 +143,8 @@ pub struct Button {
     id: ElementId,
     /// Its words.
     label: SharedString,
+    /// The icon before the words, if any.
+    icon: Option<IconName>,
     /// How it looks.
     variant: Variant,
     /// How big it is.
@@ -165,6 +167,7 @@ impl Button {
             size: Size::Md,
             full_width: false,
             disabled: false,
+            icon: None,
             on_click: None,
         }
     }
@@ -180,6 +183,13 @@ impl Button {
     #[must_use]
     pub const fn size(mut self, size: Size) -> Self {
         self.size = size;
+        self
+    }
+
+    /// Puts `icon` before the label.
+    #[must_use]
+    pub const fn icon(mut self, icon: IconName) -> Self {
+        self.icon = Some(icon);
         self
     }
 
@@ -287,7 +297,25 @@ impl RenderOnce for Button {
                     .inset(frame.press_inset()),
                 ),
             )
-            .child(div().relative().child(self.label))
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap(SPACE_2)
+                    .when_some(self.icon, |content, icon| {
+                        let selector = format!("button {} icon", self.label);
+                        content.child(
+                            div()
+                                .debug_selector(move || selector)
+                                .child(Icon::new(icon).size(ICON_SM).text_color(paint.text)),
+                        )
+                    })
+                    .child({
+                        let selector = format!("button {} label", self.label);
+                        div().debug_selector(move || selector).child(self.label)
+                    }),
+            )
     }
 }
 
@@ -297,7 +325,7 @@ mod unit_tests {
 
     use super::*;
     use crate::test_support::themed_window;
-    use crate::ui::theme::{CONTROL_LG, CONTROL_MD, CONTROL_SM, Scheme, Theme};
+    use crate::ui::theme::{CONTROL_LG, CONTROL_MD, CONTROL_SM, ICON_SM, SPACE_2, Scheme, Theme};
 
     /// One button of each variant and size.
     struct Buttons;
@@ -315,6 +343,7 @@ mod unit_tests {
                 .child(Button::new("danger", "danger").variant(Variant::Danger))
                 .child(Button::new("small", "small").size(Size::Sm))
                 .child(Button::new("large", "large").size(Size::Lg))
+                .child(Button::new("invite", "invite people").icon(IconName::Plus))
         }
     }
 
@@ -368,6 +397,16 @@ mod unit_tests {
             let selector: &'static str = Box::leak(format!("button {label}").into_boxed_str());
             assert_eq!(cx.debug_bounds(selector).unwrap().size.height, height, "{label}");
         }
+    }
+
+    #[gpui::test]
+    #[expect(clippy::arithmetic_side_effects, reason = "pixel positions are small")]
+    fn an_icon_sits_before_the_label(cx: &mut TestAppContext) {
+        let cx = open(cx, WindowAppearance::Light);
+        let icon = cx.debug_bounds("button invite people icon").unwrap();
+        let label = cx.debug_bounds("button invite people label").unwrap();
+        assert_eq!(icon.size.width, ICON_SM);
+        assert_eq!(icon.right() + SPACE_2, label.left());
     }
 
     #[gpui::test]
