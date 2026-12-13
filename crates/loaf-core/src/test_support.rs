@@ -268,6 +268,13 @@ fn state_event(room: &str, kind: &str, state_key: &str, content: &Value) -> Valu
 /// `m.direct` for the direct rooms and each space's `m.space_order`.
 #[must_use]
 pub fn room_list_answer(rooms: &[SyncedRoom], total: u32) -> ResponseTemplate {
+    room_list_answer_counting(rooms, Some(total))
+}
+
+/// The room list's sliding sync answer: `rooms`, with `total` as the
+/// server's count of the account's rooms, or no count and no list at all
+/// when it is `None`, and the account data they carry.
+fn room_list_answer_counting(rooms: &[SyncedRoom], total: Option<u32>) -> ResponseTemplate {
     let mut direct: Map<String, Value> = Map::new();
     for room in rooms {
         for user in &room.direct_with {
@@ -285,9 +292,10 @@ pub fn room_list_answer(rooms: &[SyncedRoom], total: u32) -> ResponseTemplate {
         })
         .collect();
     let synced: Map<String, Value> = rooms.iter().map(|room| (room.id.clone(), room.to_json())).collect();
+    let lists = total.map_or_else(|| json!({}), |total| json!({ "all_rooms": { "count": total } }));
     ResponseTemplate::new(200).set_body_json(json!({
         "pos": "0",
-        "lists": { "all_rooms": { "count": total } },
+        "lists": lists,
         "rooms": synced,
         "extensions": {
             "account_data": {
@@ -314,18 +322,25 @@ fn sliding_sync_on(connection: &str) -> MockBuilder {
 /// What the mock homeserver answers the room list's sync with, which a test
 /// changes while the sync runs.
 #[derive(Clone)]
-pub struct RoomListAnswer(Arc<Mutex<ResponseTemplate>>);
+pub struct RoomListAnswer {
+    /// The answer every request gets now.
+    answer: Arc<Mutex<ResponseTemplate>>,
+    /// Whether the answer counts the account's rooms.
+    counted: bool,
+}
 
 impl RoomListAnswer {
-    /// Answers every later request with `rooms`, counting `total` rooms.
+    /// Answers every later request with `rooms`, counting `total` rooms
+    /// when the answer was mounted with a count.
     pub fn set(&self, rooms: &[SyncedRoom], total: u32) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = room_list_answer(rooms, total);
+        *self.answer.lock().unwrap_or_else(PoisonError::into_inner) =
+            room_list_answer_counting(rooms, self.counted.then_some(total));
     }
 }
 
 impl Respond for RoomListAnswer {
     fn respond(&self, _request: &Request) -> ResponseTemplate {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        self.answer.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 }
 
@@ -339,6 +354,23 @@ impl Respond for RoomListAnswer {
 /// scoped mock's guard removes the wrong one; answers here change through
 /// [`RoomListAnswer`], and no mock is scoped.
 pub async fn mount_sliding_sync(server: &MatrixMockServer, rooms: &[SyncedRoom], total: u32) -> RoomListAnswer {
+    mount_sliding_sync_counting(server, rooms, Some(total)).await
+}
+
+/// Mounts sliding sync as [`mount_sliding_sync`] does, with an answer to
+/// the room list's sync that holds `rooms` and no count of them at all:
+/// no `all_rooms` list, as a server may send.
+pub async fn mount_sliding_sync_without_count(server: &MatrixMockServer, rooms: &[SyncedRoom]) -> RoomListAnswer {
+    mount_sliding_sync_counting(server, rooms, None).await
+}
+
+/// Mounts sliding sync, its room list's answer counting `total` rooms, or
+/// none when it is `None`.
+async fn mount_sliding_sync_counting(
+    server: &MatrixMockServer,
+    rooms: &[SyncedRoom],
+    total: Option<u32>,
+) -> RoomListAnswer {
     server
         .mock_versions()
         .with_simplified_sliding_sync()
@@ -350,7 +382,10 @@ pub async fn mount_sliding_sync(server: &MatrixMockServer, rooms: &[SyncedRoom],
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "pos": "0" })))
         .mount(server.server())
         .await;
-    let answer = RoomListAnswer(Arc::new(Mutex::new(room_list_answer(rooms, total))));
+    let answer = RoomListAnswer {
+        answer: Arc::new(Mutex::new(room_list_answer_counting(rooms, total))),
+        counted: total.is_some(),
+    };
     room_list_sync()
         .respond_with(answer.clone())
         .mount(server.server())
