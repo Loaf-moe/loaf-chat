@@ -265,6 +265,7 @@ impl Theme {
         let mode = gpui_component::Theme::global(cx).mode;
         gpui_component::Theme::change(mode, None, cx);
         Self::wear_selection(cx);
+        Self::wear_list_fills(cx);
     }
 
     /// Wears the chosen theme's variant for `appearance`: the current
@@ -272,6 +273,7 @@ impl Theme {
     pub fn apply(appearance: WindowAppearance, cx: &mut App) {
         gpui_component::Theme::change(appearance, None, cx);
         Self::wear_selection(cx);
+        Self::wear_list_fills(cx);
         let scheme = cx.global::<Self>().scheme(appearance);
         cx.set_global(scheme);
     }
@@ -285,6 +287,21 @@ impl Theme {
         let stock = gpui_component::Theme::global_mut(cx);
         let scheme = if stock.mode.is_dark() { theme.dark } else { theme.light };
         stock.colors.selection = scheme.selection;
+    }
+
+    /// Gives gpui-component's list items the design system's List row
+    /// fills, in the scheme's exact colours: `surface-sunken` on hover and
+    /// `neutral-soft` when selected. With the active highlight off a
+    /// selected item fills with the accent; the active highlight's own fill
+    /// is capped at 20% opacity.
+    fn wear_list_fills(cx: &mut App) {
+        let theme = *cx.global::<Self>();
+        let stock = gpui_component::Theme::global_mut(cx);
+        let scheme = if stock.mode.is_dark() { theme.dark } else { theme.light };
+        stock.list.active_highlight = false;
+        stock.colors.accent = scheme.neutral_soft;
+        stock.colors.list_hover = scheme.surface_sunken;
+        stock.tokens.list_hover = scheme.surface_sunken.into();
     }
 
     /// This theme's variant for `mode` as a gpui-component theme, with
@@ -331,8 +348,9 @@ impl From<&Scheme> for ThemeConfigColors {
         colors.caret = hex(scheme.accent);
         colors.selection = hex(scheme.selection);
         colors.link = hex(scheme.accent);
-        // Hover fills on menu and list items.
+        // Hover fills on menu items; a selected list item's fill.
         colors.accent = hex(scheme.neutral_soft);
+        colors.list_hover = hex(scheme.surface_sunken);
         colors.accent_foreground = hex(scheme.ink);
         colors.primary = hex(scheme.accent);
         colors.primary_foreground = hex(scheme.on_accent);
@@ -564,6 +582,24 @@ mod unit_tests {
             let theme = gpui_component::Theme::global(cx);
             assert_eq!(theme.light_theme.name.as_ref(), "Loaf Matcha light");
             assert_eq!(theme.dark_theme.name.as_ref(), "Loaf Matcha dark");
+        });
+    }
+
+    #[gpui::test]
+    fn list_items_wear_the_list_rows_fills(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            Theme::register(cx);
+            for appearance in [WindowAppearance::Light, WindowAppearance::Dark] {
+                Theme::apply(appearance, cx);
+                let scheme = *cx.global::<Scheme>();
+                let theme = gpui_component::Theme::global(cx);
+                // A selected item fills with the accent when the active
+                // highlight is off.
+                assert!(!theme.list.active_highlight, "{appearance:?}");
+                assert_eq!(theme.colors.accent, scheme.neutral_soft, "{appearance:?}");
+                assert_eq!(theme.tokens.list_hover.color, scheme.surface_sunken, "{appearance:?}");
+            }
         });
     }
 

@@ -94,7 +94,10 @@ gpui-component's `Progress` (so its track is `ink` at 20%). Its `List` is
 not used: it gives every section a header slot of one height and lets
 every row be picked, and the column has channels with no header, headers
 of two spacings, and rows that can't be picked. Its `Sidebar` is not used: it draws its
-own rows, and the design system fixes ours. The plan carries the full
+own rows, and the design system fixes ours. A row is gpui-component's `ListItem`,
+whose hover and selected fills the theme sets to the design system's.
+Its `Separator` is not used for the hairlines: it draws its line
+absolutely in a box that takes no space. The plan carries the full
 table.
 
 ## What the user sees
