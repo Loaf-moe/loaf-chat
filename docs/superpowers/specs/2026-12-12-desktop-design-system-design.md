@@ -232,8 +232,16 @@ The server field's lookup is its hint while it looks and once it finds the
 server; a failed lookup is the field's error. The unreachable screen's banner
 names what failed: "can't reach {server}" with the cause, "can't use
 {server}" for text that isn't a server, "can't sign in to {server}" when
-already signed in. A wrong password names the full id, a typed `@id` as
-typed. Each sign-in state is its own page and cross-fades in.
+already signed in. The core reads the username (`Username`): `sam`, `@sam`,
+`sam:loaf.moe` and `@sam:loaf.moe` all mean sam, and a typed server is kept.
+An id on another server than the one signing in to (known when discovery went
+through its well-known) sends nothing and shows under the username:
+"@sam:matrix.org is a matrix.org account. Sign in to matrix.org to use it."
+A wrong password names the full id as the server reads it. Each sign-in state
+is its own page and cross-fades in.
+
+Buttons sized to their label shrink to their room and end a long label in
+"…"; they never grow past their parent.
 
 ### Copy
 

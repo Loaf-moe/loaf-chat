@@ -10,6 +10,7 @@ use super::Session;
 use super::error::{BrowserError, EmptyFields, PasswordError};
 use super::sdk::{self, BrowserAnswer, DiscoveredServer, LoginAnswer};
 use super::server::{AuthMethods, BrowserMethod};
+use super::username::Username;
 
 /// A server that answered discovery, and the ways it offers to sign in.
 #[derive(Debug)]
@@ -45,6 +46,7 @@ impl Server {
         let password = methods.password.then(|| PasswordSignIn {
             session: Arc::clone(session),
             homeserver: discovered.homeserver,
+            server_name: discovered.server_name,
         });
         Self {
             name,
@@ -79,22 +81,28 @@ pub struct PasswordSignIn {
     session: Arc<Session>,
     /// The base URL discovery resolved.
     homeserver: Url,
+    /// The server's name, when discovery learned it.
+    server_name: Option<String>,
 }
 
 impl PasswordSignIn {
-    /// Signs in as `user` (trimmed) with `password` and keeps the session.
+    /// Signs in as `user`, read as a [`Username`], with `password` and keeps
+    /// the session.
     ///
     /// # Errors
     ///
     /// See [`PasswordError`]; [`NotStarted::NotSignedOut`] once an
-    /// account is signed in.
+    /// account is signed in. [`PasswordError::OtherServer`] and
+    /// [`PasswordError::InvalidUsername`] for a username that can't be
+    /// read send nothing.
     pub async fn sign_in(&self, user: &str, password: &str) -> Result<(), PasswordError> {
         if let Some(fields) = EmptyFields::of(user, password) {
             return Err(PasswordError::Empty(fields));
         }
+        let username = Username::parse(user).ok_or(PasswordError::InvalidUsername)?;
+        let user_text = username.to_send(self.server_name.as_deref())?;
         let session = Arc::clone(&self.session);
         let homeserver = self.homeserver.clone();
-        let user_text = user.trim().to_owned();
         let password_text = password.to_owned();
         self.session
             // Boxed: the sign-in's future is too large to move by value.

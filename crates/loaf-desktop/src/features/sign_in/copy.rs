@@ -4,7 +4,7 @@
 use loaf_core::ports::secret_store::SecretStoreError;
 use loaf_core::session::{
     AccountError, BrowserError, DiscoverError, EmptyFields, FinishError, NotStarted, PasswordError, Refusal,
-    Unreachable, UserId,
+    Unreachable, UserId, Username,
 };
 
 /// A sign-in already running.
@@ -97,6 +97,9 @@ pub fn password_error(name: &str, username: &str, error: &PasswordError) -> Stri
         PasswordError::Empty(EmptyFields::Both) => "Enter your username and password.".to_owned(),
         PasswordError::WrongPassword => format!("That password is wrong for {}.", user_id(name, username)),
         PasswordError::InvalidUsername => format!("That username isn't valid on {name}."),
+        PasswordError::OtherServer { user, server } => {
+            format!("{user} is a {server} account. Sign in to {server} to use it.")
+        }
         PasswordError::Account(account) => account_error(name, account),
         PasswordError::RateLimited { retry_after: _ } => "Too many tries. Wait a moment, then try again.".to_owned(),
         PasswordError::Refused(Refusal { code, message }) => {
@@ -137,9 +140,10 @@ pub fn username_prefill(text: &str) -> Option<String> {
     UserId::try_from(text).ok().map(|user| user.as_str().to_owned())
 }
 
-/// The full id for `username` on `name`: a typed full id as typed.
+/// The full id for `username` on `name`, as the server reads it: the `@` is
+/// optional, and a typed server is kept.
 fn user_id(name: &str, username: &str) -> String {
-    username_prefill(username).unwrap_or_else(|| format!("@{}:{name}", username.trim()))
+    Username::parse(username).map_or_else(|| username.trim().to_owned(), |username| username.full_id(name))
 }
 
 /// Why a sign-in didn't start.
@@ -318,9 +322,32 @@ mod unit_tests {
                 })),
                 "Couldn't save your sign-in: odd.",
             ),
+            (
+                PasswordError::OtherServer {
+                    user: "@chris:matrix.org".to_owned(),
+                    server: "matrix.org".to_owned(),
+                },
+                "@chris:matrix.org is a matrix.org account. Sign in to matrix.org to use it.",
+            ),
         ];
         for (error, copy) in cases {
             assert_eq!(password_error(NAME, "chris", &error), copy, "{error:?}");
+        }
+    }
+
+    #[test]
+    fn a_wrong_password_names_the_id_as_the_server_reads_it() {
+        for (typed, id) in [
+            ("chris", "@chris:loaf.moe"),
+            ("@chris", "@chris:loaf.moe"),
+            ("chris:loaf.moe", "@chris:loaf.moe"),
+            ("@chris:loaf.moe", "@chris:loaf.moe"),
+        ] {
+            assert_eq!(
+                password_error(NAME, typed, &PasswordError::WrongPassword),
+                format!("That password is wrong for {id}."),
+                "{typed}"
+            );
         }
     }
 

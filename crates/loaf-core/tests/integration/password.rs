@@ -214,3 +214,40 @@ async fn other_server_errors_keep_the_code_and_the_servers_text() {
         })
     );
 }
+
+#[tokio::test]
+async fn a_typed_at_is_optional() {
+    let homeserver = MockHomeserver::new().await;
+    let device = TestDevice::new();
+    homeserver.mount_password_login().await;
+    let (core, password) = launch_and_discover_password(&homeserver, &device).await;
+    password.sign_in("@alice", PASSWORD).await.unwrap();
+    assert!(is_alice(&core));
+}
+
+#[tokio::test]
+async fn an_id_on_another_server_sends_no_password() {
+    let homeserver = MockHomeserver::new().await;
+    // The address names a server through its well-known, so its name is known.
+    homeserver
+        .mock
+        .mock_well_known()
+        .ok_with_homeserver_url(&homeserver.address())
+        .mount()
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/_matrix/client/v3/login"))
+        .respond_with(login_ok())
+        .expect(0)
+        .mount(&homeserver.mock)
+        .await;
+    let device = TestDevice::new();
+    let (_core, password) = launch_and_discover_password(&homeserver, &device).await;
+    assert_eq!(
+        password.sign_in("sam:matrix.org", PASSWORD).await.unwrap_err(),
+        PasswordError::OtherServer {
+            user: "@sam:matrix.org".to_owned(),
+            server: "matrix.org".to_owned(),
+        }
+    );
+}

@@ -37,7 +37,7 @@ use url::{Host, Url};
 
 use super::UserId;
 use super::error::{AccountError, BrowserError, FinishError, PasswordError, ProfileError, Refusal, Unreachable};
-use super::server::{IdentityProvider, ServerOffer};
+use super::server::{IdentityProvider, ServerOffer, host_with_port};
 use super::stored::{CorruptSession, StoredAuth, StoredSession};
 use crate::ports::auth_browser::AuthBrowser;
 
@@ -60,6 +60,10 @@ fn no_retry_requests() -> RequestConfig {
 pub(crate) struct DiscoveredServer {
     /// The base URL the server delegates to.
     pub homeserver: Url,
+    /// The server's name, the part after the colon in its users' ids, when
+    /// discovery went through its well-known; `None` for an address that is
+    /// the homeserver itself.
+    pub server_name: Option<String>,
     /// The ways to sign in it offers.
     pub offer: ServerOffer,
 }
@@ -119,6 +123,7 @@ pub(crate) async fn discover_server(address: &str) -> Result<DiscoveredServer, U
     };
     Ok(DiscoveredServer {
         homeserver: client.homeserver(),
+        server_name: client.server().and_then(|server| host_with_port(server.as_str())),
         offer: ServerOffer { oauth, sso, password },
     })
 }

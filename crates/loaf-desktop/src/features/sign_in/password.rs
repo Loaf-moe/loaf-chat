@@ -48,9 +48,9 @@ pub enum ErrorPlace {
 impl From<&PasswordError> for ErrorPlace {
     fn from(error: &PasswordError) -> Self {
         match error {
-            PasswordError::Empty(EmptyFields::Username | EmptyFields::Both) | PasswordError::InvalidUsername => {
-                Self::Field(PasswordField::Username)
-            }
+            PasswordError::Empty(EmptyFields::Username | EmptyFields::Both)
+            | PasswordError::InvalidUsername
+            | PasswordError::OtherServer { user: _, server: _ } => Self::Field(PasswordField::Username),
             PasswordError::Empty(EmptyFields::Password) | PasswordError::WrongPassword => {
                 Self::Field(PasswordField::Password)
             }
@@ -244,6 +244,13 @@ mod unit_tests {
             ),
             (
                 PasswordError::InvalidUsername,
+                ErrorPlace::Field(PasswordField::Username),
+            ),
+            (
+                PasswordError::OtherServer {
+                    user: "@sam:matrix.org".to_owned(),
+                    server: "matrix.org".to_owned(),
+                },
                 ErrorPlace::Field(PasswordField::Username),
             ),
             (
