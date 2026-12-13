@@ -168,6 +168,9 @@ the wires in the "Loaf Chat wires" canvas are drawn with it.
   icon at the right of its row. A category you haven't joined shows as a
   muted label with its channels muted beneath it.
 - A room in two spaces shows in both. Invites don't show.
+- A space or room with no name, or one made only of whitespace and
+  invisible characters, shows its room id, on the rail, in a space and on
+  Home alike.
 
 ### Home's rows
 

@@ -10,12 +10,34 @@ use crate::session::UserId;
 /// What joins a group chat's people into its name.
 const PEOPLE_SEPARATOR: &str = ", ";
 
+/// Unicode's `Default_Ignorable_Code_Point` ranges (`DerivedCoreProperties`,
+/// Unicode 16), first and last of each: characters drawn as nothing.
+const DEFAULT_IGNORABLE: &[(char, char)] = &[
+    ('\u{00AD}', '\u{00AD}'),
+    ('\u{034F}', '\u{034F}'),
+    ('\u{061C}', '\u{061C}'),
+    ('\u{115F}', '\u{1160}'),
+    ('\u{17B4}', '\u{17B5}'),
+    ('\u{180B}', '\u{180F}'),
+    ('\u{200B}', '\u{200F}'),
+    ('\u{202A}', '\u{202E}'),
+    ('\u{2060}', '\u{206F}'),
+    ('\u{3164}', '\u{3164}'),
+    ('\u{FE00}', '\u{FE0F}'),
+    ('\u{FEFF}', '\u{FEFF}'),
+    ('\u{FFA0}', '\u{FFA0}'),
+    ('\u{FFF0}', '\u{FFF8}'),
+    ('\u{1BCA0}', '\u{1BCA3}'),
+    ('\u{1D173}', '\u{1D17A}'),
+    ('\u{E0000}', '\u{E0FFF}'),
+];
+
 /// One entry of an SDK space list, in the SDK's order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Listed {
     /// The room or space.
     pub id: RoomId,
-    /// Its name as the SDK gives it; blank when it has none.
+    /// Its own name (`m.room.name`); blank when it has none.
     pub name: String,
     /// Whether it is a space, which shows as a category.
     pub is_space: bool,
@@ -66,7 +88,7 @@ fn push_rows(rows: &mut Vec<SpaceRow>, tree: &SpaceTree, above: &[&RoomId], path
     for (listed, _) in shown.clone().filter(|(listed, _)| !listed.is_space) {
         rows.push(SpaceRow::Channel(Channel {
             id: listed.id.clone(),
-            name: room_name(&listed.id, &listed.name),
+            name: room_name(&listed.id, Some(&listed.name)),
             joined: listed.membership == Membership::Joined,
         }));
     }
@@ -78,7 +100,7 @@ fn push_rows(rows: &mut Vec<SpaceRow>, tree: &SpaceTree, above: &[&RoomId], path
         let path: Vec<String> = path
             .iter()
             .cloned()
-            .chain([room_name(&listed.id, &listed.name)])
+            .chain([room_name(&listed.id, Some(&listed.name))])
             .collect();
         rows.push(SpaceRow::Category {
             id: listed.id.clone(),
@@ -171,14 +193,26 @@ pub(crate) fn sort_by_name(rooms: &mut [Channel]) {
     rooms.sort_by_cached_key(|room| (room.name.to_lowercase(), room.id.clone()));
 }
 
-/// `name`, or `None` when it is empty or only whitespace.
+/// `name`, or `None` when nothing in it shows: it is empty, or only
+/// whitespace and characters drawn as nothing, such as U+200B.
 pub(crate) fn given_name(name: &str) -> Option<&str> {
-    (!name.trim().is_empty()).then_some(name)
+    name.chars().any(|character| !is_invisible(character)).then_some(name)
 }
 
-/// The name a room in a space shows: its own, or its id when it has none.
-fn room_name(id: &RoomId, name: &str) -> String {
-    given_name(name).unwrap_or(id.as_str()).to_owned()
+/// Whether `character` is drawn as nothing: whitespace, or a Unicode
+/// `Default_Ignorable_Code_Point` (zero-width spaces and joiners, direction
+/// marks, variation selectors, fillers, tags).
+fn is_invisible(character: char) -> bool {
+    character.is_whitespace()
+        || DEFAULT_IGNORABLE
+            .iter()
+            .any(|&(first, last)| (first..=last).contains(&character))
+}
+
+/// The name a room or space shows: its own, or its id when it has none
+/// that shows.
+pub(crate) fn room_name(id: &RoomId, name: Option<&str>) -> String {
+    name.and_then(given_name).unwrap_or(id.as_str()).to_owned()
 }
 
 /// The name `person` shows: their own, or their user id's local part.
@@ -546,6 +580,71 @@ mod unit_tests {
                 SpaceRow::Category {
                     id: id("hollow"),
                     path: vec!["!hollow:x".to_owned()],
+                    joined: true,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn names_that_show_nothing_count_as_none() {
+        for blank in [
+            "",
+            "  ",
+            "\u{200B}",
+            " \u{200B}\u{200D} ",
+            "\u{FEFF}",
+            "\u{2060}\u{3164}",
+            "\u{E0041}",
+        ] {
+            assert_eq!(given_name(blank), None, "{blank:?}");
+            assert_eq!(room_name(&id("room"), Some(blank)), "!room:x", "{blank:?}");
+        }
+        assert_eq!(room_name(&id("room"), None), "!room:x");
+        for shown in ["a", " a ", "\u{200B}a", "🍞", "❤\u{FE0F}"] {
+            assert_eq!(given_name(shown), Some(shown), "{shown:?}");
+            assert_eq!(room_name(&id("room"), Some(shown)), shown, "{shown:?}");
+        }
+    }
+
+    #[test]
+    fn zero_width_names_fall_back_everywhere() {
+        let hidden = person("hidden", Some("\u{200B}"));
+        let direct_rows = group_by_person(&[
+            direct("hidden", None, &[&hidden], &[&hidden]),
+            direct("silent", Some("\u{200B}\u{200C}"), &[], &[]),
+        ]);
+        assert_eq!(
+            direct_rows,
+            [
+                DirectRow::Conversation {
+                    room: id("hidden"),
+                    name: "hidden".to_owned(),
+                    kind: ConversationKind::Person,
+                },
+                DirectRow::Conversation {
+                    room: id("silent"),
+                    name: "!silent:x".to_owned(),
+                    kind: ConversationKind::Group,
+                },
+            ]
+        );
+
+        let mut channel = listed("zw", false);
+        channel.name = "\u{200B}".to_owned();
+        let mut category = listed("zwcat", true);
+        category.name = "\u{FEFF} ".to_owned();
+        assert_eq!(
+            rows(vec![(channel, None), (category, Some(SpaceTree::default()))]),
+            [
+                SpaceRow::Channel(Channel {
+                    id: id("zw"),
+                    name: "!zw:x".to_owned(),
+                    joined: true,
+                }),
+                SpaceRow::Category {
+                    id: id("zwcat"),
+                    path: vec!["!zwcat:x".to_owned()],
                     joined: true,
                 },
             ]

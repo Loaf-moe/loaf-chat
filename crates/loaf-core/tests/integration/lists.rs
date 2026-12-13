@@ -556,3 +556,39 @@ async fn signing_out_ends_every_list() {
     wait_until(async || fixture.device.is_wiped().await).await;
     assert_eq!(rooms.spaces().rows(), []);
 }
+
+#[tokio::test]
+async fn a_space_or_channel_with_no_name_that_shows_is_its_id() {
+    let homeserver = MockHomeserver::new().await;
+    let device = TestDevice::new();
+    let synced = [
+        SyncedRoom::space("!blank:example.org", " \u{200B} ").with_children(&["!quiet:example.org"]),
+        SyncedRoom::room("!quiet:example.org", ""),
+    ];
+    mount_sliding_sync(&homeserver.mock, &synced, 2).await;
+    mount_hierarchy(
+        &homeserver.mock,
+        "!blank:example.org",
+        &[
+            SyncedRoom::room("!quiet:example.org", ""),
+            SyncedRoom::room("!unnamed:example.org", ""),
+        ],
+    )
+    .await;
+    let core = launch_signed_in(&homeserver, &device).await;
+    let rooms = rooms(&core);
+
+    wait_for_rows(&mut rooms.spaces(), &[space("blank", "!blank:example.org")]).await;
+    let named_by_id = |name: &str, joined| {
+        SpaceRow::Channel(Channel {
+            id: id(name),
+            name: id(name).as_str().to_owned(),
+            joined,
+        })
+    };
+    wait_for_rows(
+        &mut rooms.space(&id("blank")),
+        &[named_by_id("quiet", true), named_by_id("unnamed", false)],
+    )
+    .await;
+}

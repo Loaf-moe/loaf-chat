@@ -172,7 +172,7 @@ pub(crate) fn group_by_person(rooms: &[DirectRoom]) -> Vec<DirectRow>;
 Rules (spec, "A space's rows" and "Home's rows"). Order is never ours: both functions keep the order they are given.
 - **`flatten`**: the non-space children first, then each space child as `Category` followed by its non-space children, depth first, a parent before its children; `path` is the names from the first category down. Invited rooms are skipped. `joined` is whether membership is `Joined`. A space already on the current path is skipped.
 - **`group_by_person`**: a room direct with one user, where that user has no other such room, is `Conversation { kind: Person }` named for the person. A user with several is `Person` at the place of their most recent room, then a `Nested` per room. A room direct with several users, or with none, is `Conversation { kind: Group }` named with its people joined by ", ".
-- **Names**: empty or only whitespace counts as no name. A person with no name is their user id's local part; a group with no people is its room id.
+- **Names**: a name made only of whitespace and characters drawn as nothing (Unicode Default_Ignorable_Code_Point: U+200B and the like) counts as no name. One rule in `rows.rs` names spaces, space rows and Home alike, from the room's own `m.room.name`, never the SDK's computed display name (whose English "Empty Room" Loaf never shows): a room or space with no name is its room id, a person with no name is their user id's local part, and a group with no people is its room id.
 
 - [ ] **Step 1: Write the failing tests:**
 
