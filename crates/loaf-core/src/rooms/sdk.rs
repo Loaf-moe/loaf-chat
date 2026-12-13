@@ -31,7 +31,7 @@ use tokio::select;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::sleep;
 
-use super::rows::{DirectRoom, Listed, Membership, Person, SpaceTree, given_name};
+use super::rows::{DirectRoom, Listed, Membership, Person, SpaceTree, given_name, room_name};
 use super::service::{HierarchyFailed, SyncSetupError};
 use super::{Channel, RoomId, Space, SpaceRow};
 use crate::session::{MatrixClient, UserId};
@@ -663,11 +663,13 @@ async fn direct_room(room: &Room, id: RoomId, name: Option<String>, direct_targe
     }
 }
 
-/// A top-level space as the rail shows it.
+/// A top-level space as the rail shows it, named by its own name or, when
+/// it has none that shows, its id.
 fn to_space(space: &SpaceRoom) -> Option<Space> {
+    let id = core_room_id(&space.room_id)?;
     Some(Space {
-        id: core_room_id(&space.room_id)?,
-        name: space.display_name.clone(),
+        name: room_name(&id, space.name.as_deref()),
+        id,
     })
 }
 
@@ -675,7 +677,7 @@ fn to_space(space: &SpaceRoom) -> Option<Space> {
 fn to_listed(room: &SpaceRoom) -> Option<Listed> {
     Some(Listed {
         id: core_room_id(&room.room_id)?,
-        name: room.display_name.clone(),
+        name: room.name.clone().unwrap_or_default(),
         is_space: room.room_type == Some(RoomType::Space),
         membership: match room.state {
             Some(RoomState::Joined) => Membership::Joined,
