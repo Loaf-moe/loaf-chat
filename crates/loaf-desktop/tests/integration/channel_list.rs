@@ -145,6 +145,27 @@ fn sign_out_on_the_first_sync_page_returns_to_sign_in(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn signing_in_again_after_signing_out_on_the_first_sync_page_starts_afresh(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let rooms = three_rooms();
+    let (cx, server, answer) = open_on_synced_server(cx, &ports, &rooms[..1], 3);
+    sign_in(cx, &ports, &server);
+    wait_for(cx, "text 1 of 3 rooms");
+    click(cx, "button sign out");
+    wait_for(cx, "button use a password");
+
+    answer.set(&rooms[..2], 3);
+    sign_in(cx, &ports, &server);
+    wait_for(cx, "text 2 of 3 rooms");
+    assert!(is_shown(cx, RISING));
+    assert!(is_shown(cx, "button sign out"));
+    assert!(!is_shown(cx, "text 1 of 3 rooms"));
+    // The new page's sign-out works: it isn't the old page's, already spent.
+    click(cx, "button sign out");
+    wait_for(cx, "button use a password");
+}
+
+#[gpui::test]
 fn a_stored_session_that_synced_opens_the_shell_at_once(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let server = ports.block_on(async {
