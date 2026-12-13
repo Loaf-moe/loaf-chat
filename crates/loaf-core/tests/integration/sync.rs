@@ -227,3 +227,41 @@ async fn a_store_that_wont_set_sync_up_keeps_the_session() {
     assert!(device.secret(PASSPHRASE_KEY).await.is_some());
     assert!(device.store_dir().exists());
 }
+
+/// The longest a stop may take before it counts as hung: the core's own
+/// bound on waiting for the sync to stop is 5 s.
+const STOP_BOUND: Duration = Duration::from_secs(10);
+
+#[tokio::test]
+async fn going_to_the_background_just_after_sync_starts_returns() {
+    for _ in 0_u32..20 {
+        let homeserver = MockHomeserver::new().await;
+        let device = TestDevice::new();
+        mount_sliding_sync(&homeserver.mock, &three_rooms(), 3).await;
+        let core = launch_signed_in(&homeserver, &device).await;
+        timeout(STOP_BOUND, core.session().set_app_state(AppState::Background))
+            .await
+            .expect("going to the background hung");
+        timeout(STOP_BOUND, core.session().set_app_state(AppState::Foreground))
+            .await
+            .expect("coming back hung");
+        timeout(STOP_BOUND, core.session().set_app_state(AppState::Background))
+            .await
+            .expect("going to the background again hung");
+    }
+}
+
+#[tokio::test]
+async fn signing_out_just_after_sync_starts_returns() {
+    for _ in 0_u32..20 {
+        let homeserver = MockHomeserver::new().await;
+        let device = TestDevice::new();
+        mount_sliding_sync(&homeserver.mock, &three_rooms(), 3).await;
+        homeserver.mount_logout(empty_ok(), 1).await;
+        let core = launch_signed_in(&homeserver, &device).await;
+        timeout(STOP_BOUND, account(&core).unwrap().sign_out())
+            .await
+            .expect("signing out hung");
+        assert!(is_signed_out(&core));
+    }
+}
