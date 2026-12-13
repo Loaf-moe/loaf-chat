@@ -172,6 +172,8 @@ the wires in the "Loaf Chat wires" canvas are drawn with it.
 - Order within a level is the SDK's, which is Matrix's own: the space
   admin's `order` first, then the order rooms were added. Categories
   follow the same rule among themselves, a parent before its children.
+- A category with no channels still shows its label, so the list shows
+  everything the space holds.
 - A channel you haven't joined shows in place, muted, with a disabled join
   icon at the right of its row. A category you haven't joined shows as a
   muted label with its channels muted beneath it.
