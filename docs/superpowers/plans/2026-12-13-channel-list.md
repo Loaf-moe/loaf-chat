@@ -477,6 +477,7 @@ impl RowListState {
     pub fn show(&mut self, entries: Vec<ListEntry>, cx: &mut Context<Self>);   // keeps the selection when its key is still there
     pub fn selected(&self) -> Option<&SharedString>;
     pub fn clear_selection(&mut self, cx: &mut Context<Self>);
+    pub fn set_room_below(&mut self, room: Pixels, cx: &mut Context<Self>);   // room under the last row for what floats over the foot
 }
 pub struct RowList; impl RowList { pub fn new(state: &Entity<RowListState>) -> Self; }   // emits nothing; selection is read from the state
 
@@ -605,7 +606,7 @@ All three follow `SessionModel`: a task awaits `next()`, updates the entity and 
 - Consumes: Tasks 8 and 9; `Rooms`; `ProfileModel`; `Account::user`.
 - Produces: `Shell::new(account: Account, sync: Entity<SyncModel>, window, cx)`.
 - **State the shell owns:** the picked space (`None` is Home) and one `RowListState` for the column, which holds the selected row's key. It opens on Home with nothing selected. Picking a space replaces the open space's `ListModel` with one from `rooms.space(id)` and clears the selection. Whenever a list model changes, the column maps its rows to `ListEntry`s and calls `show`.
-- **Layout, from the wires:** `TitleBarRow`; below it a row: `SpaceRail` from `rooms.spaces()`, then `InsetPanel` holding the 260px channel column, a `Divider::Down`, and the content. The column is a `TitleLg` heading (the space's name, or "home") over a `Divider::Across`, then a `RowList` with `SPACE_2` padding and `SPACE_20` clear under the last row. The content is "Pick a channel." (a space) or "Pick a conversation." (Home), centred, muted.
+- **Layout, from the wires:** `TitleBarRow`; below it a row: `SpaceRail` from `rooms.spaces()`, then `InsetPanel` holding the 260px channel column, a `Divider::Down`, and the content. The column is a `TitleLg` heading (the space's name, or "home") over a `Divider::Across`, then a `RowList` with `SPACE_2` padding. Scrolled to the end, the last row sits `SPACE_2` above the foot (the profile card, and the problem banner when it shows): the shell measures the foot as it draws and hands the room to `RowListState::set_room_below`. The content is "Pick a channel." (a space) or "Pick a conversation." (Home), centred, muted.
 - **Entries:** `SpaceRow::Channel` is a row with the hash; unjoined is `muted` with `RowEnd::DisabledJoin` labelled "Join {name} (not available yet)". `SpaceRow::Category` is a section of its path joined with " / ". Home is the section "Direct messages", the direct rows, the section "Rooms", the home rooms; a section with no rows isn't drawn. `Conversation` leads with `Avatar::person` or `Avatar::room` by its kind; `Person` leads with `Avatar::person` and is not selectable; `Nested` is `.nested()` with the room's name or "direct message".
 - **Profile card and problem banner:** absolutely placed at the bottom left over the rail and column, `SPACE_2` in from the left and bottom, as wide as rail plus column less `SPACE_4`. The card is `Card` small, elevated: `Avatar::person` at `Sm`, the display name in `TitleSm` from `ProfileModel` (the user id's local part while it is `None`), the user id in `Code` muted. It has no click. Above it, with `SPACE_2` between, a warning `Banner` "can't reach {server}" / "Trying again." while the sync state's `reachable` is `CantReach`.
 

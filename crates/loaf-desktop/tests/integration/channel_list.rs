@@ -1,7 +1,7 @@
 //! After sign-in: the first sync, then the rail, the channel column and the
 //! profile card, following what the account's sync brings in.
 
-use gpui::{Bounds, Pixels, TestAppContext, VisualTestContext};
+use gpui::{Bounds, Pixels, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px};
 use loaf_core::test_support::{RoomListAnswer, SyncedRoom, mount_hierarchy};
 use loaf_desktop::Bridge;
 
@@ -232,7 +232,18 @@ struct Shell {
 impl Shell {
     /// Signs in and waits for the shell.
     fn open<'app>(cx: &'app mut TestAppContext, ports: &Ports) -> (&'app mut VisualTestContext, Self) {
-        let synced = synced_rooms();
+        Self::open_with(cx, ports, &[])
+    }
+
+    /// Signs in to an account that also holds `more`, and waits for the
+    /// shell.
+    fn open_with<'app>(
+        cx: &'app mut TestAppContext,
+        ports: &Ports,
+        more: &[SyncedRoom],
+    ) -> (&'app mut VisualTestContext, Self) {
+        let mut synced = synced_rooms();
+        synced.extend_from_slice(more);
         let (server, answer, name) = ports.block_on(async {
             let server = Homeserver::new().await;
             let total = u32::try_from(synced.len()).unwrap();
@@ -278,6 +289,22 @@ fn assert_in_order(cx: &mut VisualTestContext, labels: &[&str]) {
         tops.windows(2).all(|pair| pair.first() < pair.get(1)),
         "{labels:?} at {tops:?}"
     );
+}
+
+/// Scrolls what is labelled `label` as far down as it goes.
+fn scroll_to_end(cx: &mut VisualTestContext, label: &str) {
+    let position = bounds(cx, label).center();
+    cx.simulate_event(ScrollEvent {
+        position,
+        delta: ScrollDelta::Pixels(point(px(0.0), px(-100_000.0))),
+        ..ScrollEvent::default()
+    });
+    cx.run_until_parked();
+}
+
+/// Forty rooms outside every space, `room00` to `room39`.
+fn forty_rooms() -> Vec<SyncedRoom> {
+    (0_u32..40).map(|number| room(&format!("room{number:02}"))).collect()
 }
 
 /// Picks Loaf on the rail and waits for its last channel.
@@ -458,4 +485,35 @@ fn a_room_joined_while_open_appears(cx: &mut TestAppContext) {
     shell.sync_with(&[room("garden")]);
     wait_for(cx, "list-row garden");
     assert_in_order(cx, &["list-row books", "list-row garden", "list-row kitchen"]);
+}
+
+#[gpui::test]
+fn the_columns_last_row_scrolls_clear_of_the_profile_card(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _shell) = Shell::open_with(cx, &ports, &forty_rooms());
+    wait_for(cx, "list-row room00");
+
+    scroll_to_end(cx, "list-row room00");
+    wait_for(cx, "list-row room39");
+    let last = bounds(cx, "list-row room39");
+    let foot = bounds(cx, "shell foot");
+    assert!(last.bottom() <= foot.top(), "{last:?} under {foot:?}");
+    assert!(foot.top() <= bounds(cx, "card profile").top());
+}
+
+#[gpui::test]
+fn the_columns_last_row_scrolls_clear_of_the_problem_banner(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, shell) = Shell::open_with(cx, &ports, &forty_rooms());
+    wait_for(cx, "list-row room00");
+    let banner = format!("banner: can't reach {SERVER} Trying again.");
+    let _outage = ports.block_on(shell.server.take_down());
+    wait_for(cx, &banner);
+
+    scroll_to_end(cx, "list-row room00");
+    wait_for(cx, "list-row room39");
+    let last = bounds(cx, "list-row room39");
+    let foot = bounds(cx, "shell foot");
+    assert!(last.bottom() <= foot.top(), "{last:?} under {foot:?}");
+    assert!(foot.top() <= bounds(cx, &banner).top());
 }
