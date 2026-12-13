@@ -137,7 +137,9 @@ the wires in the "Loaf Chat wires" canvas are drawn with it.
   (the SDK reads it from your account, so it matches your other clients),
   showing its two initials, lowercase. The selected one has an `ink` pill at the rail's left
   edge; Home also takes the icon button's active fill. A focused tile
-  shows the `focus` ring.
+  shows the `focus` ring. Home and the rule stay put; with more spaces
+  than fit, the tiles scroll, and the last one scrolls clear of the
+  profile card.
 - **Channel column.** The space's name (or "home") as a left-aligned
   `title-lg` heading, then the rows, which are the design system's List
   row. Section labels are left-aligned `eyebrow`. Channels lead with the
