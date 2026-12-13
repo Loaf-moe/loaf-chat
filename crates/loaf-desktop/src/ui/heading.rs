@@ -57,11 +57,20 @@ impl RenderOnce for Heading {
         } else {
             (scheme.ink, scheme.accent)
         };
-        let heading = self.style.apply(div()).text_color(ink);
+        let whole = self
+            .emphasis
+            .as_ref()
+            .map_or_else(|| self.text.to_string(), |word| format!("{} {word}", self.text));
+        let whole_name = format!("heading {whole}");
+        let heading = self
+            .style
+            .apply(div())
+            .relative()
+            .text_color(ink)
+            .child(div().debug_selector(move || whole_name).absolute().inset_0());
         let Some(word) = self.emphasis else {
             return heading.child(self.text);
         };
-        let whole = format!("{} {word}", self.text);
         let start = whole.len().saturating_sub(word.len());
         let emphasis = HighlightStyle {
             color: Some(accent),

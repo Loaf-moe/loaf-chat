@@ -4,15 +4,19 @@
 use alloc::sync::Arc;
 use core::future::Future;
 use core::net::Ipv4Addr;
+use core::sync::atomic::{AtomicBool, Ordering};
 use core::time::Duration;
 use std::thread::sleep;
 use std::time::Instant;
 
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
-use loaf_core::core::{CoreConfig, Platform};
+use loaf_core::core::{AppState, CoreConfig, Platform};
 use loaf_core::fakes::{FakeSecretStore, ScriptedAuthBrowser};
+use loaf_core::rooms::SyncState;
 use loaf_core::session::{Account, SessionState};
-use loaf_core::test_support::{RoomListAnswer, SyncedRoom, mount_sliding_sync};
+use loaf_core::test_support::{
+    HeldResponse, RoomListAnswer, SLIDING_SYNC_PATH, SyncedRoom, mount_sliding_sync, room_list_answer, room_list_sync,
+};
 use loaf_desktop::{Bridge, init, open_window};
 use matrix_sdk::test_utils::mocks::MatrixMockServer;
 use serde_json::{Value, json};
@@ -23,7 +27,7 @@ use tokio::runtime::Runtime;
 use tokio::sync::Notify;
 use url::Url;
 use wiremock::matchers::{body_partial_json, method, path};
-use wiremock::{Mock, Respond, ResponseTemplate};
+use wiremock::{Match, Mock, Request, Respond, ResponseTemplate};
 
 /// A server that accepts requests and never answers them, and reports when
 /// a request arrives (its connection is accepted) and when a client gives
@@ -195,6 +199,39 @@ impl Homeserver {
         mount_sliding_sync(&self.mock, rooms, total).await
     }
 
+    /// Holds the room list's next sync answer, holding `rooms` of `total`,
+    /// until the test releases it. Answers once, before any other answer.
+    pub async fn hold_room_list(&self, rooms: &[SyncedRoom], total: u32) -> HeldResponse {
+        let (held, responder) = HeldResponse::new(room_list_answer(rooms, total));
+        room_list_sync()
+            .respond_with(responder)
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&self.mock)
+            .await;
+        held
+    }
+
+    /// Takes the server down until the returned value is dropped: sync and
+    /// `/versions` answer a 404 with no Matrix body, as a proxy in front of
+    /// a stopped homeserver does. matrix-sdk doesn't retry a 404, so the
+    /// outage shows at once.
+    pub async fn take_down(&self) -> ServerDown {
+        let down = Arc::new(AtomicBool::new(true));
+        for requests in [
+            Mock::given(method("POST")).and(path(SLIDING_SYNC_PATH)),
+            Mock::given(method("GET")).and(path("/_matrix/client/versions")),
+        ] {
+            requests
+                .and(WhileDown(Arc::clone(&down)))
+                .respond_with(ResponseTemplate::new(404))
+                .with_priority(1)
+                .mount(&self.mock)
+                .await;
+        }
+        ServerDown(down)
+    }
+
     /// How many requests the server received.
     pub async fn request_count(&self) -> usize {
         self.mock.server().received_requests().await.unwrap_or_default().len()
@@ -210,6 +247,24 @@ impl Homeserver {
             .iter()
             .filter(|request| request.method.as_str() == "POST" && request.url.path() == "/_matrix/client/v3/login")
             .count()
+    }
+}
+
+/// The server is down until this is dropped.
+pub struct ServerDown(Arc<AtomicBool>);
+
+impl Drop for ServerDown {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Matches every request while the server is down.
+struct WhileDown(Arc<AtomicBool>);
+
+impl Match for WhileDown {
+    fn matches(&self, _request: &Request) -> bool {
+        self.0.load(Ordering::SeqCst)
     }
 }
 
@@ -284,6 +339,27 @@ impl Ports {
             };
             let server = signed_out.discover(&address).await.unwrap();
             server.password_sign_in().unwrap().sign_in("alice", "pw").await.unwrap();
+        });
+    }
+
+    /// Signs alice in on `server`, waits for her first sync to finish, and
+    /// quits, leaving a session that has synced for the next launch.
+    pub fn store_synced_session(&self, server: &Homeserver) {
+        let bridge = self.bridge();
+        let session = Arc::clone(bridge.core().session());
+        let address = server.address();
+        self.block_on(async move {
+            let SessionState::SignedOut(signed_out) = session.state().get() else {
+                panic!("already signed in");
+            };
+            let server = signed_out.discover(&address).await.unwrap();
+            server.password_sign_in().unwrap().sign_in("alice", "pw").await.unwrap();
+            let SessionState::SignedIn(account) = session.state().get() else {
+                panic!("not signed in");
+            };
+            let mut states = account.rooms().sync();
+            while !matches!(states.next().await, Some(SyncState::Ready { reachable: _ })) {}
+            session.set_app_state(AppState::Background).await;
         });
     }
 }

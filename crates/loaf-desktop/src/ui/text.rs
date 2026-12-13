@@ -1,7 +1,8 @@
 //! The design system's type styles, and text set in them.
 
 use gpui::{
-    App, FontWeight, Hsla, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString, Styled, Window, div, px,
+    App, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString,
+    Styled, Window, div, px,
 };
 
 use crate::ui::fonts;
@@ -187,8 +188,13 @@ impl Text {
 impl RenderOnce for Text {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = *cx.global::<Scheme>();
+        let name = format!("text {}", self.words);
         let text = self.style.cased(self.words);
-        self.style.apply(div()).text_color(self.tone.color(&scheme)).child(text)
+        self.style
+            .apply(div())
+            .debug_selector(move || name)
+            .text_color(self.tone.color(&scheme))
+            .child(text)
     }
 }
 

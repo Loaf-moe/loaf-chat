@@ -7,11 +7,13 @@ use gpui::{
 };
 
 use loaf_core::core::AppState;
-use loaf_core::session::SessionState;
+use loaf_core::rooms::SyncState;
+use loaf_core::session::{Account, SessionState};
 
-use crate::bridge::{Bridge, SessionModel};
+use crate::bridge::{Bridge, SessionModel, SyncModel};
+use crate::features::first_sync::FirstSync;
+use crate::features::shell::Shell;
 use crate::features::sign_in::SignInScreen;
-use crate::features::signed_in::SignedIn;
 use crate::startup::{self, Failure};
 use crate::ui::button::{Button, TRY_AGAIN};
 use crate::ui::selectable_text::SelectableText;
@@ -45,12 +47,20 @@ pub enum Root {
     },
 }
 
-/// The page for the session's state.
+/// The page for the session's state and, signed in, the sync's.
 pub enum Page {
     /// Signed out: a fresh sign-in screen each time.
     SignIn(Entity<SignInScreen>),
-    /// Signed in.
-    SignedIn(Entity<SignedIn>),
+    /// Signed in, and no sync has finished on this device yet, or the
+    /// server can't sync.
+    FirstSync {
+        /// The page.
+        page: Entity<FirstSync>,
+        /// Swaps in the shell once the sync is ready.
+        _following: Subscription,
+    },
+    /// Signed in, and a sync has finished on this device.
+    Shell(Entity<Shell>),
 }
 
 impl Render for Root {
@@ -62,10 +72,15 @@ impl Render for Root {
                 _observing: _,
             } => screen.clone().into_any_element(),
             Self::Started {
-                page: Page::SignedIn(screen),
+                page: Page::FirstSync { page, _following: _ },
                 session: _,
                 _observing: _,
-            } => screen.clone().into_any_element(),
+            } => page.clone().into_any_element(),
+            Self::Started {
+                page: Page::Shell(shell),
+                session: _,
+                _observing: _,
+            } => shell.clone().into_any_element(),
             Self::Starting { _task: _ } => Surface::new(div()).into_any_element(),
             Self::Failed(failure) => {
                 let name = format!("start failure {}: {}", failure.heading, failure.detail);
@@ -137,7 +152,55 @@ impl Root {
                 let home = cx.global::<Home>().0.clone();
                 Page::SignIn(cx.new(|cx| SignInScreen::new(home, signed_out, window, cx)))
             }
-            SessionState::SignedIn(account) => Page::SignedIn(cx.new(|_| SignedIn::new(account))),
+            SessionState::SignedIn(account) => {
+                let sync = Bridge::sync_model(&account.rooms(), cx);
+                Self::build_signed_in_page(account, sync, window, cx)
+            }
+        }
+    }
+
+    /// The page for `account` by its sync's state: the shell once it is
+    /// ready, the first-sync page until then.
+    fn build_signed_in_page(
+        account: Account,
+        sync: Entity<SyncModel>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Page {
+        if matches!(sync.read(cx).state(), SyncState::Ready { reachable: _ }) {
+            return Page::Shell(cx.new(|cx| Shell::new(account, sync, window, cx)));
+        }
+        let following = cx.observe_in(&sync, window, |this, _, window, cx| this.follow_sync(window, cx));
+        Page::FirstSync {
+            page: cx.new(|cx| FirstSync::new(account, sync, cx)),
+            _following: following,
+        }
+    }
+
+    /// Swaps the first-sync page for the shell once the sync is ready.
+    fn follow_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Self::Started {
+            page,
+            session: _,
+            _observing: _,
+        } = self
+        else {
+            return;
+        };
+        let Page::FirstSync {
+            page: first_sync,
+            _following: _,
+        } = &*page
+        else {
+            return;
+        };
+        let (account, sync) = {
+            let first_sync = first_sync.read(cx);
+            (first_sync.account().clone(), first_sync.sync().clone())
+        };
+        if matches!(sync.read(cx).state(), SyncState::Ready { reachable: _ }) {
+            *page = Self::build_signed_in_page(account, sync, window, cx);
+            cx.notify();
         }
     }
 
@@ -153,7 +216,11 @@ impl Root {
             let state = session.read(cx).state().clone();
             let showing = matches!(
                 (&state, &*page),
-                (SessionState::SignedOut(_), Page::SignIn(_)) | (SessionState::SignedIn(_), Page::SignedIn(_))
+                (SessionState::SignedOut(_), Page::SignIn(_))
+                    | (
+                        SessionState::SignedIn(_),
+                        Page::FirstSync { page: _, _following: _ } | Page::Shell(_)
+                    )
             );
             if !showing {
                 *page = Self::build_page(state, window, cx);
