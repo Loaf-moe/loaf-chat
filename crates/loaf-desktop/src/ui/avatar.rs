@@ -228,6 +228,20 @@ impl Avatar {
         self.presence = Some(presence);
         self
     }
+
+    /// The initials this avatar draws: a room's are lowercase, and a 24px
+    /// avatar draws only the first.
+    fn shown_initials(&self) -> SharedString {
+        let all = initials(&self.name, &self.id);
+        let cut = match self.size {
+            AvatarSize::Xs => all.graphemes(true).next().unwrap_or_default().to_owned(),
+            AvatarSize::Sm | AvatarSize::Md | AvatarSize::Lg | AvatarSize::Xl => all.to_string(),
+        };
+        match self.shape {
+            Shape::Person => cut.into(),
+            Shape::Room => cut.to_lowercase().into(),
+        }
+    }
 }
 
 impl RenderOnce for Avatar {
@@ -239,6 +253,7 @@ impl RenderOnce for Avatar {
             Shape::Room => measure.room_radius,
         };
         let (fill, ink) = Pair::for_id(&self.id).colors(&scheme);
+        let shown = self.shown_initials();
         let face = div()
             .size(measure.side)
             .rounded(radius)
@@ -253,7 +268,7 @@ impl RenderOnce for Avatar {
             .text_size(measure.initials);
         let face = match self.image {
             Some(image) => face.child(img(image).size_full().object_fit(ObjectFit::Cover)),
-            None => face.child(initials(&self.name, &self.id)),
+            None => face.child(shown),
         };
         div()
             .relative()
@@ -314,6 +329,29 @@ mod unit_tests {
         let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
         assert_eq!(initials(family, "@f:x").as_ref(), family);
         assert_eq!(initials("\u{1f1ef}\u{1f1f5}", "@f:x").as_ref(), "\u{1f1ef}\u{1f1f5}");
+    }
+
+    #[test]
+    fn a_rooms_initials_are_lowercase() {
+        assert_eq!(Avatar::room("!f:x", "Family").shown_initials().as_ref(), "fa");
+        assert_eq!(Avatar::person("@chris:x", "chris").shown_initials().as_ref(), "CH");
+    }
+
+    #[test]
+    fn a_24px_avatar_shows_one_initial() {
+        let person = Avatar::person("@a:x", "Adalind").size(AvatarSize::Xs);
+        assert_eq!(person.shown_initials().as_ref(), "A");
+        let room = Avatar::room("!g:x", "Adalind, Myra").size(AvatarSize::Xs);
+        assert_eq!(room.shown_initials().as_ref(), "a");
+    }
+
+    #[test]
+    fn an_emoji_name_stays_whole_at_24px() {
+        let bread = Avatar::room("!b:x", "🍞").size(AvatarSize::Xs);
+        assert_eq!(bread.shown_initials().as_ref(), "🍞");
+        let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+        let person = Avatar::person("@f:x", family).size(AvatarSize::Xs);
+        assert_eq!(person.shown_initials().as_ref(), family);
     }
 
     #[test]
