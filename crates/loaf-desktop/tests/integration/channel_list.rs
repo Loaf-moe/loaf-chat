@@ -534,3 +534,29 @@ fn the_rails_last_space_scrolls_clear_of_the_profile_card(cx: &mut TestAppContex
     assert!(last.bottom() <= foot.top(), "{last:?} under {foot:?}");
     assert_eq!(bounds(cx, "rail-item Home"), home);
 }
+
+#[gpui::test]
+fn leaving_the_open_space_elsewhere_goes_home(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, shell) = Shell::open(cx, &ports);
+    open_loaf(cx);
+
+    let synced: Vec<SyncedRoom> = synced_rooms()
+        .into_iter()
+        .map(|room| {
+            if room.id() == "!loaf:example.org" {
+                room.left()
+            } else {
+                room
+            }
+        })
+        .collect();
+    shell.answer.set(&synced, u32::try_from(synced.len()).unwrap());
+    wait_until(cx, |cx| !is_shown(cx, "rail-item Loaf"));
+    wait_for(cx, "rail-item Home current");
+    assert!(is_shown(cx, "heading home"));
+    assert!(is_shown(cx, "text Pick a conversation."));
+    // The column lists Home's rows, which now hold Loaf's channels too.
+    wait_for(cx, "list-section Rooms");
+    assert!(!is_shown(cx, "list-section Projects"));
+}

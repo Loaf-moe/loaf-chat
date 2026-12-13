@@ -157,6 +157,8 @@ the wires in the "Loaf Chat wires" canvas are drawn with it.
   design system's warning banner. This step has one: "can't reach loaf.moe"
   with "Trying again." beneath. It shows while the server can't be reached and goes when it can.
 - The app opens on Home with nothing selected. Selection is the app's.
+- When the open space leaves the rail (the account left it, here or on
+  another device), the app goes Home.
 
 ### A space's rows
 
