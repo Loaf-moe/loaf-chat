@@ -158,7 +158,9 @@ rise geometry are float maths.
   `shadow-lg` over `duration-base` on hover.
 - **Arriving and leaving.** Banners fade in while rising `space-2` over
   `duration-rise` on `ease-rise`, and fade out over `duration-base` on
-  `ease-in`.
+  `ease-in`. A banner that comes and goes on one page sits in a
+  `BannerSlot`, which remembers the last banner and keeps drawing it while
+  it fades; an empty slot takes no room. With reduced motion it goes at once.
 - **Page to page.** The incoming page fades in over `duration-quick`. GPUI
   can't keep the old page as a picture, so the old page is not drawn under
   it; the fade is from the window background. On sign-in this is each change

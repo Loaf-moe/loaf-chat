@@ -13,7 +13,7 @@ use super::copy::{
 use super::password::{PasswordField, PasswordForm};
 use super::server_entry::{Lookup, ServerEntry};
 use super::{Screen, SignInScreen};
-use crate::ui::banner::{Banner, BannerTone};
+use crate::ui::banner::{Banner, BannerSlot, BannerTone};
 use crate::ui::brand_panel::BrandPanel;
 use crate::ui::button::{Button, TRY_AGAIN, Variant};
 use crate::ui::input::Input;
@@ -105,14 +105,11 @@ impl Render for SignInScreen {
 /// A server's ways in: a button per browser method, the password form, and
 /// the way to another server; a failed browser try's banner above them.
 fn choices(server: &Server, error: Option<&str>, cx: &Context<SignInScreen>) -> Vec<AnyElement> {
-    let mut form = vec![title(sign_in_to(server.name()))];
-    if let Some(error) = error {
-        form.push(
-            Banner::new(BannerTone::Danger, COULDNT_SIGN_IN)
-                .body(error.to_owned())
-                .into_any_element(),
-        );
-    }
+    let banner = error.map(|error| Banner::new(BannerTone::Danger, COULDNT_SIGN_IN).body(error.to_owned()));
+    let mut form = vec![
+        title(sign_in_to(server.name())),
+        BannerSlot::new("choices error", banner).into_any_element(),
+    ];
     for (index, browser) in server.browser_sign_ins().into_iter().enumerate() {
         let variant = if index == 0 {
             Variant::Primary
@@ -145,14 +142,13 @@ fn password(form: &PasswordForm, cx: &Context<SignInScreen>) -> Vec<AnyElement> 
     let (label, enabled) = form.button_label(cx);
     let running = form.running.is_some();
     let field_error = |field| form.error_for(field).map(SharedString::from);
-    let mut elements = vec![title(sign_in_to(form.server.name()))];
-    if let Some(error) = form.form_error() {
-        elements.push(
-            Banner::new(BannerTone::Danger, COULDNT_SIGN_IN)
-                .body(error)
-                .into_any_element(),
-        );
-    }
+    let banner = form
+        .form_error()
+        .map(|error| Banner::new(BannerTone::Danger, COULDNT_SIGN_IN).body(error));
+    let mut elements = vec![
+        title(sign_in_to(form.server.name())),
+        BannerSlot::new("password error", banner).into_any_element(),
+    ];
     elements.extend([
         Input::new("username", &form.username)
             .error(field_error(PasswordField::Username))

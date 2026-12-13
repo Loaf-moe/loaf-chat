@@ -1,15 +1,19 @@
 //! The design system's Banner: an inline message about the state of the
-//! screen it sits on. It arrives by fading in while rising.
+//! screen it sits on. It arrives by fading in while rising, and a
+//! [`BannerSlot`] fades it out when it leaves.
+
+use std::time::Instant;
 
 use gpui::{
-    App, ClickEvent, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
-    Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    App, ClickEvent, ElementId, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
+    SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{Colorize as _, Icon, IconName};
 
 use crate::ui::button::Size;
 use crate::ui::icon_button::IconButton;
 use crate::ui::motion::arrive::Arrive;
+use crate::ui::motion::{Curve, DURATION_BASE, Timing, Transition};
 use crate::ui::selectable_text::SelectableText;
 use crate::ui::text::{TextStyle, Tone};
 use crate::ui::theme::{ICON_MD, RADIUS_LG, SPACE_3, SPACE_4, Scheme};
@@ -102,6 +106,115 @@ impl Banner {
     }
 }
 
+/// What a banner shows, kept so it can be drawn while it leaves.
+#[derive(Clone)]
+struct Look {
+    /// What it says about the screen.
+    tone: BannerTone,
+    /// Its title.
+    title: SharedString,
+    /// The line under the title, if any.
+    body: Option<SharedString>,
+    /// An icon in place of the tone's, if any.
+    icon: Option<IconName>,
+}
+
+impl From<&Banner> for Look {
+    fn from(banner: &Banner) -> Self {
+        Self {
+            tone: banner.tone,
+            title: banner.title.clone(),
+            body: banner.body.clone(),
+            icon: banner.icon.clone(),
+        }
+    }
+}
+
+impl From<Look> for Banner {
+    fn from(look: Look) -> Self {
+        Self {
+            tone: look.tone,
+            title: look.title,
+            body: look.body,
+            icon: look.icon,
+            on_dismiss: None,
+        }
+    }
+}
+
+/// What a slot remembers across frames: the banner it last showed, and its
+/// leave once it's gone.
+#[derive(Default)]
+struct Remembered {
+    /// The banner last shown.
+    shown: Option<Look>,
+    /// Its fade out, once the slot is emptied.
+    leaving: Option<Transition>,
+}
+
+impl Remembered {
+    /// Shows `look`, calling off any leave.
+    fn show(&mut self, look: Look) {
+        self.shown = Some(look);
+        self.leaving = None;
+    }
+
+    /// The banner still leaving and how solid it is, if one is; forgets it
+    /// once its fade is over.
+    fn leave(&mut self, now: Instant, reduce_motion: bool) -> Option<(Look, f32)> {
+        let look = self.shown.clone()?;
+        let leaving = self.leaving.get_or_insert_with(|| {
+            let fading = Timing::new(DURATION_BASE, Curve::In);
+            let mut leaving = Transition::at(1.0);
+            leaving.set_target(0.0, fading, fading, now);
+            leaving
+        });
+        if leaving.running(now, reduce_motion) {
+            Some((look, leaving.value(now, reduce_motion)))
+        } else {
+            *self = Self::default();
+            None
+        }
+    }
+}
+
+/// Where a banner may show: it arrives when given one, and when emptied it
+/// fades the last one out over `duration-base` on `ease-in`. Empty, it
+/// takes no room.
+#[derive(IntoElement)]
+pub struct BannerSlot {
+    /// Keeps the slot's banner across frames.
+    id: ElementId,
+    /// The banner it shows now, if any.
+    banner: Option<Banner>,
+}
+
+impl BannerSlot {
+    /// The slot `id`, showing `banner` if there is one.
+    pub fn new(id: impl Into<ElementId>, banner: Option<Banner>) -> Self {
+        Self { id: id.into(), banner }
+    }
+}
+
+impl RenderOnce for BannerSlot {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let remembered = window.use_keyed_state(self.id, cx, |_, _| Remembered::default());
+        let slot = div().w_full();
+        if let Some(banner) = self.banner {
+            remembered.update(cx, |remembered, _| remembered.show(Look::from(&banner)));
+            return slot.child(banner);
+        }
+        let reduce = cx.reduce_motion();
+        match remembered.update(cx, |remembered, _| remembered.leave(Instant::now(), reduce)) {
+            Some((look, opacity)) => {
+                window.request_animation_frame();
+                slot.opacity(opacity).child(Banner::from(look))
+            }
+            None => slot.hidden(),
+        }
+    }
+}
+
 impl RenderOnce for Banner {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = *cx.global::<Scheme>();
@@ -184,6 +297,11 @@ mod unit_tests {
     };
     use gpui_base::{TextSelection, TextSelectionLayer};
 
+    use core::time::Duration;
+    use std::thread;
+
+    use gpui::Entity;
+
     use super::*;
     use crate::test_support::themed_window;
     use crate::ui::theme::Theme;
@@ -214,6 +332,86 @@ mod unit_tests {
     /// Whether an element carries `selector`.
     fn shown(cx: &mut VisualTestContext, selector: String) -> bool {
         cx.debug_bounds(Box::leak(selector.into_boxed_str())).is_some()
+    }
+
+    /// A slot whose error comes and goes.
+    struct Slot {
+        /// The error it shows, if any.
+        error: Option<&'static str>,
+    }
+
+    impl Render for Slot {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let banner = self
+                .error
+                .map(|error| Banner::new(BannerTone::Danger, "couldn't sign in").body(error));
+            div()
+                .w_80()
+                .flex()
+                .flex_col()
+                .gap(SPACE_3)
+                .child(div().h(px(10.0)).debug_selector(|| "above".into()))
+                .child(BannerSlot::new("errors", banner))
+                .child(div().h(px(10.0)).debug_selector(|| "below".into()))
+        }
+    }
+
+    /// The slot showing an error, opened in light.
+    fn open_slot(cx: &mut TestAppContext) -> (Entity<Slot>, &mut VisualTestContext) {
+        let (slot, cx) = themed_window(cx, WindowAppearance::Light, |_, _| Slot {
+            error: Some("Too many tries."),
+        });
+        cx.run_until_parked();
+        (slot, cx)
+    }
+
+    /// Clears the slot's error and draws the next frame.
+    fn clear(slot: &Entity<Slot>, cx: &mut VisualTestContext) {
+        slot.update(cx, |slot, cx| {
+            slot.error = None;
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+
+    /// Whether the slot's banner is drawn.
+    fn banner_shown(cx: &mut VisualTestContext) -> bool {
+        cx.debug_bounds("error: couldn't sign in Too many tries.").is_some()
+    }
+
+    #[gpui::test]
+    fn a_cleared_banner_fades_before_it_goes(cx: &mut TestAppContext) {
+        let (slot, cx) = open_slot(cx);
+        clear(&slot, cx);
+        assert!(banner_shown(cx), "gone at once");
+        // Past duration-base, the leave is over.
+        thread::sleep(Duration::from_millis(300));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(!banner_shown(cx), "still shown after leaving");
+    }
+
+    #[gpui::test]
+    fn with_reduced_motion_a_cleared_banner_goes_at_once(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (slot, cx) = open_slot(cx);
+        clear(&slot, cx);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(!banner_shown(cx));
+    }
+
+    #[gpui::test]
+    #[expect(clippy::arithmetic_side_effects, reason = "pixel positions are small")]
+    fn an_empty_slot_takes_no_room(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (slot, cx) = open_slot(cx);
+        clear(&slot, cx);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let above = cx.debug_bounds("above").unwrap();
+        let below = cx.debug_bounds("below").unwrap();
+        assert_eq!(below.top(), above.bottom() + SPACE_3);
     }
 
     #[gpui::test]
