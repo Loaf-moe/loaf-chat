@@ -6,6 +6,7 @@ use core::time::Duration;
 
 use crate::ports::auth_browser::AuthBrowserError;
 use crate::ports::secret_store::SecretStoreError;
+use crate::rooms::SyncSetupError;
 
 /// Why `discover` found no server.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -228,6 +229,15 @@ pub enum FinishError {
     /// The platform's secret store wouldn't take the session.
     #[error("couldn't store the session: {0}")]
     Secrets(#[from] SecretStoreError),
+}
+
+impl From<SyncSetupError> for FinishError {
+    /// The sync couldn't be set up in the session's store.
+    fn from(error: SyncSetupError) -> Self {
+        Self::Sdk {
+            message: error.to_string(),
+        }
+    }
 }
 
 #[cfg(test)]

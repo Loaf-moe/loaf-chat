@@ -33,9 +33,10 @@ url = { version = "2.5.8", features = ["serde"] }
 wiremock = { version = "0.6.5", optional = true }
 
 [features]
-# The in-memory fakes of the platform ports and the held response, for this
-# crate's integration tests and the shells' own.
-test-support = ["dep:wiremock"]
+# The in-memory fakes of the platform ports, the held response and the mock
+# homeserver's sync answers, for this crate's integration tests and the
+# shells' own.
+test-support = ["dep:wiremock", "matrix-sdk/testing"]
 
 [dev-dependencies]
 loaf-core = { path = ".", features = ["test-support"] }

@@ -12,6 +12,7 @@ use super::lifecycle::Session;
 use super::sign_in::Server;
 use super::stored::StoredSession;
 use super::{DeviceId, UserId};
+use crate::rooms::Rooms;
 
 /// Who is signed in on this device. A device id belongs to one sign-in, so
 /// it tells that sign-in from any later one.
@@ -163,6 +164,12 @@ impl Account {
             .client_of(&self.login.device)
             .ok_or(ProfileError::SignedOut)?;
         self.session.run(async move { client.display_name().await }).await
+    }
+
+    /// The account's rooms and their sync.
+    #[must_use]
+    pub fn rooms(&self) -> Rooms {
+        Rooms::new(Arc::clone(&self.session), self.login.device.clone())
     }
 
     /// Logs out on the server where it can, then always wipes this device's

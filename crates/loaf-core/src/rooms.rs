@@ -9,16 +9,60 @@ mod live_list;
     expect(dead_code, reason = "used by the lists, which the next change adds")
 )]
 mod rows;
+/// The only place in `rooms` that touches matrix-sdk's types.
+mod sdk;
+/// The signed-in account's sync, started and stopped by the session.
+mod service;
 /// The sync state the apps show and how it is derived.
 mod sync;
 
 pub use live_list::LiveList;
+pub(crate) use service::{RoomsService, SyncSetupError};
 pub use sync::{Progress, Reachability, RequiredFeature, SyncState, SyncStates};
+
+use alloc::sync::Arc;
+use core::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::session::UserId;
+use crate::session::{DeviceId, Session, UserId};
 use live_list::Keyed;
+
+/// The signed-in account's rooms and their sync. Once the account has been
+/// signed out, everything it hands out has ended.
+#[derive(Clone)]
+pub struct Rooms {
+    /// Holds the signed-in account's sync.
+    session: Arc<Session>,
+    /// Which sign-in this is.
+    device: DeviceId,
+}
+
+impl Rooms {
+    /// The rooms of the sign-in that made `device`.
+    pub(crate) const fn new(session: Arc<Session>, device: DeviceId) -> Self {
+        Self { session, device }
+    }
+
+    /// The sync state now and as it changes; its first `next()` yields the
+    /// current state at once. Once the account has been signed out, `next()`
+    /// is `None`.
+    #[must_use]
+    pub fn sync(&self) -> SyncStates {
+        self.session
+            .rooms_of(&self.device)
+            .map_or_else(SyncStates::ended, |rooms| rooms.states())
+    }
+}
+
+// Shows the sign-in the rooms belong to.
+impl fmt::Debug for Rooms {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Rooms")
+            .field("device", &self.device)
+            .finish_non_exhaustive()
+    }
+}
 
 /// A Matrix room id such as `!abc:example.org`: a `!` and the room's
 /// opaque name. Rooms and spaces both have one.

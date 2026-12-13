@@ -2,6 +2,7 @@
 //! a device with in-memory platform ports, and the waits and checks they share.
 
 use alloc::sync::Arc;
+use core::sync::atomic::{AtomicBool, Ordering};
 use core::time::Duration;
 #[cfg(target_os = "linux")]
 use std::fs::{read_dir, read_link};
@@ -13,14 +14,14 @@ use loaf_core::core::{AppState, Core, CoreConfig, Platform};
 use loaf_core::fakes::{FakeSecretStore, ScriptedAuthBrowser};
 use loaf_core::ports::secret_store::SecretStore as _;
 use loaf_core::session::{Account, BrowserSignIn, PasswordSignIn, SessionState, SignedOut};
-use loaf_core::test_support::HeldResponse;
+use loaf_core::test_support::{HeldResponse, SLIDING_SYNC_PATH, SyncedRoom, room_list_answer, room_list_sync};
 use matrix_sdk::test_utils::mocks::MatrixMockServer;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::time::{sleep, timeout};
 use url::Url;
 use wiremock::matchers::{body_partial_json, header, method, path, path_regex};
-use wiremock::{Mock, Respond, ResponseTemplate};
+use wiremock::{Match, Mock, Request, Respond, ResponseTemplate};
 
 pub const ACCESS: &str = "syt_access_secret";
 pub const REFRESH: &str = "syr_refresh_secret";
@@ -411,4 +412,64 @@ pub async fn hold_login(homeserver: &MockHomeserver) -> HeldResponse {
 
 pub fn empty_ok() -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(json!({}))
+}
+
+/// Holds the next answer to the room list's sync, holding `rooms` of
+/// `total`, until the test releases it. Answers once, before any answer
+/// mounted earlier or later without a hold.
+pub async fn hold_room_list(homeserver: &MockHomeserver, rooms: &[SyncedRoom], total: u32) -> HeldResponse {
+    let (held, responder) = HeldResponse::new(room_list_answer(rooms, total));
+    room_list_sync()
+        .respond_with(responder)
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&homeserver.mock)
+        .await;
+    held
+}
+
+/// How many sliding sync requests the server has had, for any connection.
+pub async fn sliding_sync_requests(homeserver: &MockHomeserver) -> usize {
+    let requests = homeserver.mock.server().received_requests().await.unwrap();
+    requests
+        .iter()
+        .filter(|request| request.url.path() == SLIDING_SYNC_PATH)
+        .count()
+}
+
+/// The server answers sync and `/versions` with a 404 that has no Matrix
+/// body, as a proxy in front of a stopped homeserver does, until this is
+/// dropped. matrix-sdk doesn't retry a 404, so the outage shows at once.
+pub struct ServerDown(Arc<AtomicBool>);
+
+impl Drop for ServerDown {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Matches every request while the server is down.
+struct WhileDown(Arc<AtomicBool>);
+
+impl Match for WhileDown {
+    fn matches(&self, _request: &Request) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// Takes `homeserver` down until the returned value is dropped.
+pub async fn take_server_down(homeserver: &MockHomeserver) -> ServerDown {
+    let down = Arc::new(AtomicBool::new(true));
+    for requests in [
+        Mock::given(method("POST")).and(path(SLIDING_SYNC_PATH)),
+        Mock::given(method("GET")).and(path("/_matrix/client/versions")),
+    ] {
+        requests
+            .and(WhileDown(Arc::clone(&down)))
+            .respond_with(ResponseTemplate::new(404))
+            .with_priority(1)
+            .mount(&homeserver.mock)
+            .await;
+    }
+    ServerDown(down)
 }

@@ -84,10 +84,6 @@ impl SyncStates {
 
     /// States whose [`Self::next`] is `None` at once, for a sign-in that
     /// has ended. [`Self::get`] reads a first sync with no count.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by the sync service, which the next change adds")
-    )]
     pub(crate) fn ended() -> Self {
         let state = SharedObservable::new(SyncState::Gathering {
             progress: None,
@@ -128,10 +124,6 @@ impl SyncState {
     /// The state `observed` amounts to, naming `server` when it can't be
     /// reached. `Ready` once a sync has finished before or every counted
     /// room has arrived; `Gathering` until then.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by the sync service, which the next change adds")
-    )]
     pub(crate) fn after(observed: &Observed, server: &str) -> Self {
         let reachable = if observed.running {
             Reachability::Reachable
@@ -156,10 +148,6 @@ impl SyncState {
 
     /// Whether this state, derived from `observed`, is the first time a sync
     /// counts as finished on this device.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by the sync service, which the next change adds")
-    )]
     pub(crate) const fn finishes_first_sync(&self, observed: &Observed) -> bool {
         !observed.finished_before && matches!(self, Self::Ready { reachable: _ })
     }

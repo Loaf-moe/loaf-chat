@@ -23,6 +23,7 @@ pub use error::{
     ProfileError, Refusal, Unreachable,
 };
 pub use lifecycle::Session;
+pub(crate) use sdk::MatrixClient;
 pub use sign_in::{BrowserSignIn, PasswordSignIn, Server};
 pub use state::{Account, SessionState, SessionStates, SignedOut};
 pub use username::Username;
