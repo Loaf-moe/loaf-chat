@@ -9,8 +9,11 @@ mod live_list;
     expect(dead_code, reason = "used by the lists, which the next change adds")
 )]
 mod rows;
+/// The sync state the apps show and how it is derived.
+mod sync;
 
 pub use live_list::LiveList;
+pub use sync::{Progress, Reachability, RequiredFeature, SyncState, SyncStates};
 
 use serde::{Deserialize, Serialize};
 
