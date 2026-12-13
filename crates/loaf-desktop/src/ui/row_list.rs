@@ -112,11 +112,12 @@ impl RowListState {
 
     /// Leaves `room` under the last row once scrolled to the end, for
     /// something that floats over the list's foot; rows still scroll under
-    /// it. `space-2` unless set.
-    #[must_use]
-    pub const fn room_below(mut self, room: Pixels) -> Self {
-        self.room_below = room;
-        self
+    /// it. `space-2` until set. Redraws only when `room` changes.
+    pub fn set_room_below(&mut self, room: Pixels, cx: &mut Context<Self>) {
+        if self.room_below != room {
+            self.room_below = room;
+            cx.notify();
+        }
     }
 
     /// Shows `entries`, keeping the selection when its row is still there
@@ -479,11 +480,7 @@ mod unit_tests {
         let rows = (0_u32..100).map(|number| channel(&format!("row {number}"))).collect();
         let (list, cx) = open(cx, rows);
         list.update(cx, |list, cx| {
-            *list = RowListState::new(cx).room_below(px(80.0));
-        });
-        let rows = (0_u32..100).map(|number| channel(&format!("row {number}"))).collect();
-        list.update(cx, |list, cx| {
-            list.show(rows, cx);
+            list.set_room_below(px(80.0), cx);
             list.scroll.scroll_to_item(99, ScrollStrategy::Top);
         });
         cx.run_until_parked();

@@ -7,8 +7,8 @@ pub mod copy;
 mod profile_card;
 
 use gpui::{
-    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription,
-    Window, div, prelude::FluentBuilder as _, px,
+    AppContext as _, Bounds, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
+    SharedString, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use loaf_core::rooms::{Channel, DirectRow, Reachability, Rooms, Space, SpaceRow, SyncState};
 use loaf_core::session::Account;
@@ -21,7 +21,7 @@ use crate::ui::row_list::RowListState;
 use crate::ui::space_rail::{RailItem, SpaceRail};
 use crate::ui::surface::Surface;
 use crate::ui::text::{Text, TextStyle, Tone};
-use crate::ui::theme::{SPACE_2, SPACE_20};
+use crate::ui::theme::SPACE_2;
 use crate::ui::window_chrome::TitleBarRow;
 use channel_column::{ChannelColumn, home_entries, space_entries};
 use profile_card::ProfileCard;
@@ -29,6 +29,11 @@ use profile_card::ProfileCard;
 /// How wide the profile card and the problem banner are: the rail (64) and
 /// the column (260), less `space-2` on each side.
 const FOOT_WIDTH: f32 = 308.0;
+/// How far the foot (the profile card and the problem banner) sits in from
+/// the window's left and bottom edges.
+const FOOT_INSET: Pixels = SPACE_2;
+/// The air between a list's last row, scrolled to the end, and the foot.
+const FOOT_AIR: Pixels = SPACE_2;
 
 /// The signed-in app. It opens on Home with nothing selected.
 pub struct Shell {
@@ -46,6 +51,9 @@ pub struct Shell {
     open: Open,
     /// The column's rows and the selected one.
     column: Entity<RowListState>,
+    /// The room both lists leave under their last row, so it scrolls clear
+    /// of the foot: the foot's height as last drawn, its inset and air.
+    room_below: Pixels,
     /// Redraws the shell as the sync, the profile and the spaces change.
     _observing: [Subscription; 3],
 }
@@ -101,7 +109,7 @@ impl Shell {
             cx.observe(&profile, |_, _, cx| cx.notify()),
             cx.observe(&spaces, |_, _, cx| cx.notify()),
         ];
-        let column = cx.new(|cx| RowListState::new(cx).room_below(SPACE_20));
+        let column = cx.new(RowListState::new);
         let open = Self::open_home(&rooms, cx);
         let mut shell = Self {
             account,
@@ -111,6 +119,7 @@ impl Shell {
             spaces,
             open,
             column,
+            room_below: px(0.0),
             _observing: observing,
         };
         shell.show_rows(cx);
@@ -183,6 +192,19 @@ impl Shell {
         self.column.update(cx, |column, cx| column.show(entries, cx));
     }
 
+    /// Leaves room under both lists for a foot `height` tall, redrawing
+    /// when it changed.
+    #[expect(clippy::arithmetic_side_effects, reason = "three small pixel lengths")]
+    fn fit_foot(&mut self, height: Pixels, cx: &mut Context<Self>) {
+        let room = height + FOOT_INSET + FOOT_AIR;
+        if room == self.room_below {
+            return;
+        }
+        self.room_below = room;
+        self.column.update(cx, |column, cx| column.set_room_below(room, cx));
+        cx.notify();
+    }
+
     /// The open space's id; `None` is Home.
     fn current(&self) -> Option<SharedString> {
         self.open.space().map(|space| space.id.as_str().to_owned().into())
@@ -228,6 +250,16 @@ impl Shell {
     }
 }
 
+/// How tall a column of `children` is, from the first one's top to the
+/// last one's bottom; nothing is zero.
+#[expect(clippy::arithmetic_side_effects, reason = "two pixel positions in a window")]
+fn height_of(children: &[Bounds<Pixels>]) -> Pixels {
+    match (children.first(), children.last()) {
+        (Some(first), Some(last)) => last.bottom() - first.top(),
+        (None, _) | (_, None) => px(0.0),
+    }
+}
+
 impl Render for Shell {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let spaces: Vec<RailItem> = self
@@ -254,6 +286,7 @@ impl Render for Shell {
             .clone()
             .unwrap_or_else(|| user.local_part().to_owned());
         let shell = cx.entity().downgrade();
+        let measured = shell.clone();
         let rail = SpaceRail::new(spaces)
             .current(self.current())
             .on_pick(move |id, _, cx| {
@@ -287,9 +320,10 @@ impl Render for Shell {
                 )
                 .child(
                     div()
+                        .debug_selector(|| "shell foot".to_owned())
                         .absolute()
-                        .left(SPACE_2)
-                        .bottom(SPACE_2)
+                        .left(FOOT_INSET)
+                        .bottom(FOOT_INSET)
                         .w(px(FOOT_WIDTH))
                         .flex()
                         .flex_col()
@@ -297,7 +331,11 @@ impl Render for Shell {
                         .when_some(self.unreachable_server(cx), |foot, server| {
                             foot.child(Banner::new(BannerTone::Warning, cant_reach(&server)).body(TRYING_AGAIN))
                         })
-                        .child(ProfileCard::new(user.as_str().to_owned(), name)),
+                        .child(ProfileCard::new(user.as_str().to_owned(), name))
+                        .on_children_prepainted(move |children, _, cx| {
+                            // A shell already gone has no lists to fit.
+                            drop(measured.update(cx, |shell, cx| shell.fit_foot(height_of(&children), cx)));
+                        }),
                 ),
         )
     }
