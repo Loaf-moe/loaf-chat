@@ -14,7 +14,13 @@ pub struct LiveList<T> {
     rows: Vec<T>,
     /// The batches still to come.
     diffs: Pin<Box<dyn Stream<Item = Vec<VectorDiff<T>>> + Send>>,
+    /// Turns a batch the apps aren't sent (a reader that fell behind gets a
+    /// `Reset`) into inserts, removes and sets against the rows before it.
+    catch_up: CatchUp<T>,
 }
+
+/// Turns a batch into inserts, removes and sets against the rows before it.
+type CatchUp<T> = fn(&[T], Vec<VectorDiff<T>>) -> Vec<VectorDiff<T>>;
 
 impl<T: Clone + Send + Sync + 'static> LiveList<T> {
     /// The rows after every batch [`Self::next`] has returned.
@@ -24,9 +30,9 @@ impl<T: Clone + Send + Sync + 'static> LiveList<T> {
     }
 
     /// Waits for the next batch, applies it to [`Self::rows`], and returns
-    /// it. `None` once the list has ended.
+    /// it as inserts, removes and sets only. `None` once the list has ended.
     pub async fn next(&mut self) -> Option<Vec<VectorDiff<T>>> {
-        let batch = self.diffs.next().await?;
+        let batch = (self.catch_up)(&self.rows, self.diffs.next().await?);
         for diff in batch.iter().cloned() {
             apply(&mut self.rows, diff);
         }
@@ -42,6 +48,7 @@ impl<T: Clone + Send + Sync + 'static> LiveList<T> {
                 let _held = &guard;
                 batch
             })),
+            catch_up: self.catch_up,
         }
     }
 
@@ -50,11 +57,15 @@ impl<T: Clone + Send + Sync + 'static> LiveList<T> {
         Self {
             rows: Vec::new(),
             diffs: Box::pin(stream::empty()),
+            catch_up: |_, batch| batch,
         }
     }
 }
 
-impl<T: Clone + Send + Sync + 'static> From<&ObservableVector<T>> for LiveList<T> {
+impl<T> From<&ObservableVector<T>> for LiveList<T>
+where
+    T: Keyed + Clone + PartialEq + Send + Sync + 'static,
+{
     /// The rows `list` holds now and each batch of changes made to it after,
     /// ending when `list` is dropped.
     fn from(list: &ObservableVector<T>) -> Self {
@@ -62,8 +73,39 @@ impl<T: Clone + Send + Sync + 'static> From<&ObservableVector<T>> for LiveList<T
         Self {
             rows: rows.into_iter().collect(),
             diffs: Box::pin(diffs),
+            catch_up,
         }
     }
+}
+
+/// `batch` as inserts, removes and sets against `rows`: as it is when it
+/// holds only those, and otherwise the changes [`changes_between`] finds
+/// from `rows` to the rows the batch leads to.
+fn catch_up<T>(rows: &[T], batch: Vec<VectorDiff<T>>) -> Vec<VectorDiff<T>>
+where
+    T: Keyed + Clone + PartialEq,
+{
+    if batch.iter().all(is_insert_remove_or_set) {
+        return batch;
+    }
+    let mut target = rows.to_vec();
+    for diff in batch {
+        apply(&mut target, diff);
+    }
+    changes_between(rows, target)
+        .into_iter()
+        .map(VectorDiff::from)
+        .collect()
+}
+
+/// Whether `diff` is one of the three kinds the apps are sent.
+const fn is_insert_remove_or_set<T>(diff: &VectorDiff<T>) -> bool {
+    matches!(
+        diff,
+        VectorDiff::Insert { index: _, value: _ }
+            | VectorDiff::Remove { index: _ }
+            | VectorDiff::Set { index: _, value: _ }
+    )
 }
 
 /// Applies `diff` to `rows`. An index past the end changes nothing: the
@@ -106,7 +148,7 @@ where
 }
 
 /// What tells one row from another across a change to the list.
-pub(crate) trait Keyed {
+pub trait Keyed {
     /// The part of a row that stays the same while the rest changes.
     type Key: Eq + Hash + Clone;
 
@@ -114,21 +156,58 @@ pub(crate) trait Keyed {
     fn key(&self) -> Self::Key;
 }
 
-/// Changes `list` into `rows` with inserts, removes and sets that leave
-/// kept rows in place, sent as one batch. Every list goes through this, so
-/// the apps only ever see inserts, removes and sets.
-pub(crate) fn reconcile<T>(list: &mut ObservableVector<T>, rows: Vec<T>)
+/// One change to a list, of the three kinds the apps are sent.
+enum Change<T> {
+    /// `value` goes in at `index`.
+    Insert {
+        /// Where it goes.
+        index: usize,
+        /// The row.
+        value: T,
+    },
+    /// The row at `index` goes.
+    Remove {
+        /// Where it was.
+        index: usize,
+    },
+    /// The row at `index` becomes `value`.
+    Set {
+        /// Where it is.
+        index: usize,
+        /// The row now.
+        value: T,
+    },
+}
+
+impl<T: Clone> From<Change<T>> for VectorDiff<T> {
+    fn from(change: Change<T>) -> Self {
+        match change {
+            Change::Insert { index, value } => Self::Insert { index, value },
+            Change::Remove { index } => Self::Remove { index },
+            Change::Set { index, value } => Self::Set { index, value },
+        }
+    }
+}
+
+/// The inserts, removes and sets that change `current` into `rows`,
+/// leaving kept rows in place: rows whose key is gone are removed, a row
+/// whose key stays but whose value changed is set, a row that moved is
+/// removed where it was and inserted where it goes, and rows left over at
+/// the end are removed, last first.
+fn changes_between<T>(current: &[T], rows: Vec<T>) -> Vec<Change<T>>
 where
-    T: Keyed + Clone + PartialEq + Send + Sync + 'static,
+    T: Keyed + Clone + PartialEq,
 {
     let kept: HashSet<T::Key> = rows.iter().map(Keyed::key).collect();
     let length = rows.len();
-    let mut list = list.transaction();
+    let mut list = current.to_vec();
+    let mut changes = Vec::new();
 
     // Rows whose key is gone, last first so each index still holds.
     for index in (0..list.len()).rev() {
         if list.get(index).is_some_and(|row| !kept.contains(&row.key())) {
             list.remove(index);
+            changes.push(Change::Remove { index });
         }
     }
 
@@ -137,7 +216,10 @@ where
         match list.get(index) {
             Some(current) if *current == row => {}
             Some(current) if current.key() == key => {
-                list.set(index, row);
+                if let Some(slot) = list.get_mut(index) {
+                    slot.clone_from(&row);
+                }
+                changes.push(Change::Set { index, value: row });
             }
             _ => {
                 let later = list
@@ -148,13 +230,43 @@ where
                     .map(|(from, _)| from);
                 if let Some(from) = later {
                     list.remove(from);
+                    changes.push(Change::Remove { index: from });
                 }
-                list.insert(index, row);
+                list.insert(index, row.clone());
+                changes.push(Change::Insert { index, value: row });
             }
         }
     }
 
-    list.truncate(length);
+    // Rows that share a key with an earlier one can be left over.
+    while list.len() > length {
+        list.pop();
+        changes.push(Change::Remove { index: list.len() });
+    }
+    changes
+}
+
+/// Changes `list` into `rows` with the inserts, removes and sets
+/// [`changes_between`] finds, sent as one batch. Every list goes through
+/// this, so the apps only ever see inserts, removes and sets.
+pub(crate) fn reconcile<T>(list: &mut ObservableVector<T>, rows: Vec<T>)
+where
+    T: Keyed + Clone + PartialEq + Send + Sync + 'static,
+{
+    let current: Vec<T> = list.iter().cloned().collect();
+    let changes = changes_between(&current, rows);
+    let mut list = list.transaction();
+    for change in changes {
+        match change {
+            Change::Insert { index, value } => list.insert(index, value),
+            Change::Remove { index } => {
+                list.remove(index);
+            }
+            Change::Set { index, value } => {
+                list.set(index, value);
+            }
+        }
+    }
     list.commit();
 }
 
@@ -247,8 +359,31 @@ mod unit_tests {
 
     #[test]
     fn rows_that_share_a_key_end_as_given() {
-        let (_, rows) = reconciled(&["a", "b", "a", "a"], &["b", "a", "a2"]);
+        let (diffs, rows) = reconciled(&["a", "b", "a", "a"], &["b", "a", "a2"]);
         assert_eq!(rows, [Row("b"), Row("a"), Row("a2")]);
+        assert!(diffs.iter().all(is_insert_remove_or_set), "{diffs:?}");
+    }
+
+    #[test]
+    fn a_reader_that_falls_behind_still_gets_inserts_removes_and_sets() {
+        let mut source = ObservableVector::new();
+        source.append([Row("a"), Row("z")].into_iter().collect());
+        let mut list = LiveList::from(&source);
+
+        // More batches than the subscriber's buffer holds, each its own.
+        let letters = [
+            "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u",
+        ];
+        for letter in letters {
+            source.push_back(Row(letter));
+        }
+        source.remove(1);
+        let wanted: Vec<Row> = source.iter().cloned().collect();
+
+        while list.rows() != wanted {
+            let batch = list.next().now_or_never().flatten().unwrap();
+            assert!(batch.iter().all(is_insert_remove_or_set), "{batch:?}");
+        }
     }
 
     #[tokio::test]
