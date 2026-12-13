@@ -1,0 +1,268 @@
+//! The channel column: the open space's name over its rows, or Home's
+//! direct messages and rooms.
+
+use gpui::{App, Entity, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div, px};
+use loaf_core::rooms::{Channel, ConversationKind, DirectRow, SpaceRow};
+
+use super::copy;
+use crate::ui::avatar::Avatar;
+use crate::ui::heading::Heading;
+use crate::ui::inset_panel::Divider;
+use crate::ui::list_row::{IconName, Lead};
+use crate::ui::row_list::{ListEntry, RowEnd, RowList, RowListState, RowSpec};
+use crate::ui::text::TextStyle;
+use crate::ui::theme::{SPACE_3, SPACE_4};
+
+/// How wide the column is.
+pub const WIDTH: f32 = 260.0;
+/// What a category's path is joined with in its label.
+const PATH_SEPARATOR: &str = " / ";
+
+/// The column: `title` over the list `rows` holds.
+#[derive(IntoElement)]
+pub struct ChannelColumn {
+    /// The open space's name, or Home's.
+    title: SharedString,
+    /// The rows and their selection.
+    rows: Entity<RowListState>,
+}
+
+impl ChannelColumn {
+    /// The column titled `title` over `rows`.
+    pub fn new(title: impl Into<SharedString>, rows: &Entity<RowListState>) -> Self {
+        Self {
+            title: title.into(),
+            rows: rows.clone(),
+        }
+    }
+}
+
+impl RenderOnce for ChannelColumn {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(px(WIDTH))
+            .h_full()
+            .min_h_0()
+            .child(
+                div()
+                    .flex_none()
+                    .px(SPACE_4)
+                    .py(SPACE_3)
+                    .min_w_0()
+                    .truncate()
+                    .child(Heading::new(TextStyle::TitleLg, self.title)),
+            )
+            .child(Divider::Across)
+            .child(div().flex_1().min_h_0().child(RowList::new(&self.rows)))
+    }
+}
+
+/// A space's rows as the column lists them: each category a section
+/// labelled with its path, each channel a row with the hash, muted with a
+/// disabled join when the account isn't in it.
+pub fn space_entries(rows: &[SpaceRow]) -> Vec<ListEntry> {
+    let mut category: Option<&str> = None;
+    rows.iter()
+        .map(|row| match row {
+            SpaceRow::Category { id, path, joined: _ } => {
+                category = Some(id.as_str());
+                ListEntry::Section(path.join(PATH_SEPARATOR).into())
+            }
+            SpaceRow::Channel(channel) => ListEntry::Row(channel_row(channel, category)),
+        })
+        .collect()
+}
+
+/// Home's rows as the column lists them: "Direct messages" over the direct
+/// rows, then "Rooms" over the named rooms; a section with no rows isn't
+/// listed.
+pub fn home_entries(direct: &[DirectRow], rooms: &[Channel]) -> Vec<ListEntry> {
+    let mut entries = Vec::new();
+    if !direct.is_empty() {
+        entries.push(ListEntry::Section(copy::DIRECT_MESSAGES.into()));
+        entries.extend(direct.iter().map(|row| ListEntry::Row(direct_row(row))));
+    }
+    if !rooms.is_empty() {
+        entries.push(ListEntry::Section(copy::ROOMS.into()));
+        entries.extend(rooms.iter().map(|room| ListEntry::Row(channel_row(room, None))));
+    }
+    entries
+}
+
+/// `channel` as a row, keyed by its room and the `category` it sits under,
+/// since a room can sit under two.
+fn channel_row(channel: &Channel, category: Option<&str>) -> RowSpec {
+    let key = category.map_or_else(
+        || channel.id.as_str().to_owned(),
+        |category| format!("{category} {}", channel.id.as_str()),
+    );
+    RowSpec {
+        key: key.into(),
+        name: channel.name.clone().into(),
+        lead: Lead::Icon(IconName::Hash),
+        nested: false,
+        muted: !channel.joined,
+        selectable: true,
+        end: (!channel.joined).then(|| RowEnd::DisabledJoin {
+            label: copy::join_unavailable(&channel.name).into(),
+        }),
+    }
+}
+
+/// A direct row: a conversation with its person's or its group's avatar, a
+/// person as a label over their rooms, and those rooms nested under them.
+fn direct_row(row: &DirectRow) -> RowSpec {
+    let (key, name, lead, nested, selectable) = match row {
+        DirectRow::Conversation { room, name, kind } => {
+            let avatar = match kind {
+                ConversationKind::Person => Avatar::person(room.as_str().to_owned(), name.clone()),
+                ConversationKind::Group => Avatar::room(room.as_str().to_owned(), name.clone()),
+            };
+            (room.as_str(), name.as_str(), Lead::Avatar(avatar), false, true)
+        }
+        DirectRow::Person { user, name } => (
+            user.as_str(),
+            name.as_str(),
+            Lead::Avatar(Avatar::person(user.as_str().to_owned(), name.clone())),
+            false,
+            false,
+        ),
+        DirectRow::Nested { room, name } => (
+            room.as_str(),
+            name.as_deref().unwrap_or(copy::DIRECT_MESSAGE),
+            Lead::None,
+            true,
+            true,
+        ),
+    };
+    RowSpec {
+        key: key.to_owned().into(),
+        name: name.to_owned().into(),
+        lead,
+        nested,
+        muted: false,
+        selectable,
+        end: None,
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use loaf_core::rooms::RoomId;
+    use loaf_core::session::UserId;
+
+    use super::*;
+
+    /// The room `!{name}:x`.
+    fn id(name: &str) -> RoomId {
+        RoomId::try_from(format!("!{name}:x")).unwrap()
+    }
+
+    /// A channel named `name`.
+    fn channel(name: &str, joined: bool) -> Channel {
+        Channel {
+            id: id(name),
+            name: name.to_owned(),
+            joined,
+        }
+    }
+
+    /// What each entry is: `# label` for a section, the name for a row.
+    fn shown(entries: &[ListEntry]) -> Vec<String> {
+        entries
+            .iter()
+            .map(|entry| match entry {
+                ListEntry::Section(label) => format!("# {label}"),
+                ListEntry::Row(row) => row.name.to_string(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_category_is_a_section_named_by_its_path() {
+        let entries = space_entries(&[
+            SpaceRow::Channel(channel("general", true)),
+            SpaceRow::Category {
+                id: id("archive"),
+                path: vec!["Projects".to_owned(), "Archive".to_owned()],
+                joined: true,
+            },
+            SpaceRow::Channel(channel("old", true)),
+        ]);
+        assert_eq!(shown(&entries), ["general", "# Projects / Archive", "old"]);
+    }
+
+    #[test]
+    fn an_unjoined_channel_is_muted_with_the_join_plus() {
+        let entries = space_entries(&[SpaceRow::Channel(channel("infra", false))]);
+        let Some(ListEntry::Row(row)) = entries.first() else {
+            panic!("no row");
+        };
+        assert!(row.muted);
+        assert!(matches!(&row.end, Some(RowEnd::DisabledJoin { label }) if label == "Join infra (not available yet)"));
+    }
+
+    #[test]
+    fn a_room_under_two_categories_has_two_keys() {
+        let category = |name: &str| SpaceRow::Category {
+            id: id(name),
+            path: vec![name.to_owned()],
+            joined: true,
+        };
+        let entries = space_entries(&[
+            category("a"),
+            SpaceRow::Channel(channel("shared", true)),
+            category("b"),
+            SpaceRow::Channel(channel("shared", true)),
+        ]);
+        let keys: Vec<String> = entries
+            .iter()
+            .filter_map(|entry| match entry {
+                ListEntry::Row(row) => Some(row.key.to_string()),
+                ListEntry::Section(_) => None,
+            })
+            .collect();
+        assert_eq!(keys, ["!a:x !shared:x", "!b:x !shared:x"]);
+    }
+
+    #[test]
+    fn home_lists_only_the_sections_with_rows() {
+        assert_eq!(
+            shown(&home_entries(&[], &[channel("books", true)])),
+            ["# Rooms", "books"]
+        );
+        assert!(home_entries(&[], &[]).is_empty());
+    }
+
+    #[test]
+    fn a_nameless_nested_room_is_a_direct_message_and_a_person_cant_be_picked() {
+        let user = UserId::try_from("@bob:x").unwrap();
+        let entries = home_entries(
+            &[
+                DirectRow::Person {
+                    user,
+                    name: "Bob".to_owned(),
+                },
+                DirectRow::Nested {
+                    room: id("bob"),
+                    name: None,
+                },
+            ],
+            &[],
+        );
+        assert_eq!(shown(&entries), ["# Direct messages", "Bob", "direct message"]);
+        let rows: Vec<&RowSpec> = entries
+            .iter()
+            .filter_map(|entry| match entry {
+                ListEntry::Row(row) => Some(row),
+                ListEntry::Section(_) => None,
+            })
+            .collect();
+        assert!(
+            matches!(rows.as_slice(), [person, nested] if !person.selectable && nested.nested && nested.selectable)
+        );
+    }
+}

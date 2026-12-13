@@ -1,33 +1,304 @@
 //! The app once a sync has finished: the spaces rail, the channel column
-//! and the content beside it.
+//! and the content beside it, with the profile card and the problem banner
+//! floating at the bottom left.
 
-use gpui::{Context, Entity, IntoElement, Render, Window};
+mod channel_column;
+pub mod copy;
+mod profile_card;
+
+use gpui::{
+    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription,
+    Window, div, prelude::FluentBuilder as _, px,
+};
+use loaf_core::rooms::{Channel, DirectRow, Reachability, Rooms, Space, SpaceRow, SyncState};
 use loaf_core::session::Account;
 
-use crate::bridge::SyncModel;
-use crate::ui::space_rail::SpaceRail;
+use crate::bridge::{Bridge, ListModel, ProfileModel, SyncModel};
+use crate::features::first_sync::copy::{TRYING_AGAIN, cant_reach};
+use crate::ui::banner::{Banner, BannerTone};
+use crate::ui::inset_panel::{Divider, InsetPanel};
+use crate::ui::row_list::RowListState;
+use crate::ui::space_rail::{RailItem, SpaceRail};
 use crate::ui::surface::Surface;
+use crate::ui::text::{Text, TextStyle, Tone};
+use crate::ui::theme::{SPACE_2, SPACE_20};
+use crate::ui::window_chrome::TitleBarRow;
+use channel_column::{ChannelColumn, home_entries, space_entries};
+use profile_card::ProfileCard;
 
-/// The signed-in app.
+/// How wide the profile card and the problem banner are: the rail (64) and
+/// the column (260), less `space-2` on each side.
+const FOOT_WIDTH: f32 = 308.0;
+
+/// The signed-in app. It opens on Home with nothing selected.
 pub struct Shell {
     /// Who is signed in.
-    _account: Account,
-    /// The account's sync state.
-    _sync: Entity<SyncModel>,
+    account: Account,
+    /// The account's spaces, channels and conversations.
+    rooms: Rooms,
+    /// The sync state: the problem banner shows while it can't reach.
+    sync: Entity<SyncModel>,
+    /// The account's profile, for the card.
+    profile: Entity<ProfileModel>,
+    /// The rail's spaces.
+    spaces: Entity<ListModel<Space>>,
+    /// What the column lists.
+    open: Open,
+    /// The column's rows and the selected one.
+    column: Entity<RowListState>,
+    /// Redraws the shell as the sync, the profile and the spaces change.
+    _observing: [Subscription; 3],
+}
+
+/// What the column lists, with the lists that keep it current.
+enum Open {
+    /// Home: direct messages, then rooms outside every space.
+    Home {
+        /// The direct messages.
+        direct: Entity<ListModel<DirectRow>>,
+        /// The rooms outside every space.
+        rooms: Entity<ListModel<Channel>>,
+        /// Shows the column again as either list changes.
+        _observing: [Subscription; 2],
+    },
+    /// A space's channels, by category.
+    Space {
+        /// The space, as it was when picked.
+        space: Space,
+        /// Its rows.
+        rows: Entity<ListModel<SpaceRow>>,
+        /// Shows the column again as the rows change.
+        _observing: Subscription,
+    },
+}
+
+impl Open {
+    /// The open space; `None` is Home.
+    const fn space(&self) -> Option<&Space> {
+        match self {
+            Self::Home {
+                direct: _,
+                rooms: _,
+                _observing: _,
+            } => None,
+            Self::Space {
+                space,
+                rows: _,
+                _observing: _,
+            } => Some(space),
+        }
+    }
 }
 
 impl Shell {
-    /// The app for `account`, whose sync is `sync`.
-    pub const fn new(account: Account, sync: Entity<SyncModel>, _window: &mut Window, _cx: &mut Context<Self>) -> Self {
-        Self {
-            _account: account,
-            _sync: sync,
+    /// The app for `account`, whose sync is `sync`, open on Home.
+    pub fn new(account: Account, sync: Entity<SyncModel>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let rooms = account.rooms();
+        let profile = Bridge::profile_model(&account, cx);
+        let spaces = Bridge::list_model(rooms.spaces(), cx);
+        let observing = [
+            cx.observe(&sync, |_, _, cx| cx.notify()),
+            cx.observe(&profile, |_, _, cx| cx.notify()),
+            cx.observe(&spaces, |_, _, cx| cx.notify()),
+        ];
+        let column = cx.new(|cx| RowListState::new(cx).room_below(SPACE_20));
+        let open = Self::open_home(&rooms, cx);
+        let mut shell = Self {
+            account,
+            rooms,
+            sync,
+            profile,
+            spaces,
+            open,
+            column,
+            _observing: observing,
+        };
+        shell.show_rows(cx);
+        shell
+    }
+
+    /// Home's lists, each showing the column again as it changes.
+    fn open_home(rooms: &Rooms, cx: &mut Context<Self>) -> Open {
+        let direct = Bridge::list_model(rooms.direct_messages(), cx);
+        let home_rooms = Bridge::list_model(rooms.home_rooms(), cx);
+        let observing = [
+            cx.observe(&direct, |this, _, cx| this.show_rows(cx)),
+            cx.observe(&home_rooms, |this, _, cx| this.show_rows(cx)),
+        ];
+        Open::Home {
+            direct,
+            rooms: home_rooms,
+            _observing: observing,
+        }
+    }
+
+    /// `space`'s list, showing the column again as it changes.
+    fn open_space(rooms: &Rooms, space: Space, cx: &mut Context<Self>) -> Open {
+        let rows = Bridge::list_model(rooms.space(&space.id), cx);
+        let observing = cx.observe(&rows, |this, _, cx| this.show_rows(cx));
+        Open::Space {
+            space,
+            rows,
+            _observing: observing,
+        }
+    }
+
+    /// Opens Home, or the space whose id is `id`, with nothing selected.
+    /// Picking what is open already changes nothing.
+    fn pick(&mut self, id: Option<&SharedString>, cx: &mut Context<Self>) {
+        if self.current().as_ref() == id {
+            return;
+        }
+        let picked = id.and_then(|id| {
+            self.spaces
+                .read(cx)
+                .rows()
+                .iter()
+                .find(|space| space.id.as_str() == id.as_ref())
+                .cloned()
+        });
+        self.open = match picked {
+            Some(space) => Self::open_space(&self.rooms, space, cx),
+            None => Self::open_home(&self.rooms, cx),
+        };
+        self.column.update(cx, RowListState::clear_selection);
+        self.show_rows(cx);
+        cx.notify();
+    }
+
+    /// Lists the open lists' rows in the column.
+    fn show_rows(&mut self, cx: &mut Context<Self>) {
+        let entries = match &self.open {
+            Open::Home {
+                direct,
+                rooms,
+                _observing: _,
+            } => home_entries(direct.read(cx).rows(), rooms.read(cx).rows()),
+            Open::Space {
+                space: _,
+                rows,
+                _observing: _,
+            } => space_entries(rows.read(cx).rows()),
+        };
+        self.column.update(cx, |column, cx| column.show(entries, cx));
+    }
+
+    /// The open space's id; `None` is Home.
+    fn current(&self) -> Option<SharedString> {
+        self.open.space().map(|space| space.id.as_str().to_owned().into())
+    }
+
+    /// The column's heading: the open space's name as the rail has it now,
+    /// or Home's.
+    fn title(&self, cx: &Context<Self>) -> String {
+        self.open.space().map_or_else(
+            || copy::HOME.to_owned(),
+            |space| {
+                self.spaces
+                    .read(cx)
+                    .rows()
+                    .iter()
+                    .find(|listed| listed.id == space.id)
+                    .unwrap_or(space)
+                    .name
+                    .clone()
+            },
+        )
+    }
+
+    /// The server named by the problem banner while it can't be reached.
+    fn unreachable_server(&self, cx: &Context<Self>) -> Option<String> {
+        match self.sync.read(cx).state() {
+            SyncState::Ready {
+                reachable: Reachability::CantReach { server },
+            }
+            | SyncState::Gathering {
+                progress: _,
+                reachable: Reachability::CantReach { server },
+            } => Some(server.clone()),
+            SyncState::Ready {
+                reachable: Reachability::Reachable,
+            }
+            | SyncState::Gathering {
+                progress: _,
+                reachable: Reachability::Reachable,
+            }
+            | SyncState::Unsupported { server: _, feature: _ } => None,
         }
     }
 }
 
 impl Render for Shell {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        Surface::new(SpaceRail::new(Vec::new()))
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let spaces: Vec<RailItem> = self
+            .spaces
+            .read(cx)
+            .rows()
+            .iter()
+            .map(|space| RailItem {
+                id: space.id.as_str().to_owned().into(),
+                name: space.name.clone().into(),
+            })
+            .collect();
+        let content = if self.open.space().is_some() {
+            copy::PICK_A_CHANNEL
+        } else {
+            copy::PICK_A_CONVERSATION
+        };
+        let user = self.account.user();
+        let name = self
+            .profile
+            .read(cx)
+            .profile()
+            .display_name
+            .clone()
+            .unwrap_or_else(|| user.local_part().to_owned());
+        let shell = cx.entity().downgrade();
+        let rail = SpaceRail::new(spaces)
+            .current(self.current())
+            .on_pick(move |id, _, cx| {
+                // A shell already gone has nothing to open.
+                drop(shell.update(cx, |shell, cx| shell.pick(id, cx)));
+            });
+        Surface::new(
+            div()
+                .relative()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(TitleBarRow)
+                .child(
+                    div().flex_1().min_h_0().flex().child(rail).child(InsetPanel::new(
+                        div()
+                            .flex()
+                            .size_full()
+                            .child(ChannelColumn::new(self.title(cx), &self.column))
+                            .child(Divider::Down)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(Text::new(TextStyle::Body, content).tone(Tone::Muted)),
+                            ),
+                    )),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(SPACE_2)
+                        .bottom(SPACE_2)
+                        .w(px(FOOT_WIDTH))
+                        .flex()
+                        .flex_col()
+                        .gap(SPACE_2)
+                        .when_some(self.unreachable_server(cx), |foot, server| {
+                            foot.child(Banner::new(BannerTone::Warning, cant_reach(&server)).body(TRYING_AGAIN))
+                        })
+                        .child(ProfileCard::new(user.as_str().to_owned(), name)),
+                ),
+        )
     }
 }
