@@ -6,7 +6,8 @@ use gpui::{
     prelude::FluentBuilder as _, size,
 };
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{Colorize as _, Icon, IconName};
+use gpui_component::{Colorize as _, Icon};
+use gpui_kit_assets::IconName;
 
 pub use crate::ui::button::Size;
 use crate::ui::focus_ring::focus_ring;
@@ -117,10 +118,10 @@ pub struct IconButton {
 
 impl IconButton {
     /// A medium ghost button showing `icon`, labelled `label`.
-    pub fn new(id: impl Into<ElementId>, icon: IconName, label: impl Into<SharedString>) -> Self {
+    pub fn new(id: impl Into<ElementId>, icon: impl Into<IconName>, label: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
-            icon,
+            icon: icon.into(),
             label: label.into(),
             variant: IconVariant::Ghost,
             size: Size::Md,
