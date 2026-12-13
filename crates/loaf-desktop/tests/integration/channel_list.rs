@@ -1,11 +1,11 @@
 //! After sign-in: the first sync, then the rail, the channel column and the
 //! profile card, following what the account's sync brings in.
 
-use gpui::{TestAppContext, VisualTestContext};
-use loaf_core::test_support::{RoomListAnswer, SyncedRoom};
+use gpui::{Bounds, Pixels, TestAppContext, VisualTestContext};
+use loaf_core::test_support::{RoomListAnswer, SyncedRoom, mount_hierarchy};
 use loaf_desktop::Bridge;
 
-use crate::support::{Homeserver, Ports, click, is_shown, open_app, sign_in, wait_for, wait_until};
+use crate::support::{DisplayNameAnswer, Homeserver, Ports, click, is_shown, open_app, sign_in, wait_for, wait_until};
 
 /// A room outside every space, named `name`.
 fn room(name: &str) -> SyncedRoom {
@@ -153,4 +153,309 @@ fn a_stored_session_that_synced_opens_the_shell_at_once(cx: &mut TestAppContext)
     let cx = open_app(cx, &ports, server.address());
     assert!(is_shown(cx, "space-rail"));
     assert!(!is_shown(cx, RISING));
+}
+
+/// Loaf's channels, as its hierarchy lists them: two joined channels and
+/// the Projects category.
+fn loaf_children() -> Vec<SyncedRoom> {
+    vec![
+        SyncedRoom::room("!welcome:example.org", "welcome"),
+        SyncedRoom::room("!general:example.org", "general"),
+        SyncedRoom::space("!projects:example.org", "Projects"),
+    ]
+}
+
+/// Projects' channels: a joined one, one the account isn't in, and the
+/// nested Archive.
+fn projects_children() -> Vec<SyncedRoom> {
+    vec![
+        SyncedRoom::room("!plans:example.org", "plans"),
+        SyncedRoom::room("!infra:example.org", "infra"),
+        SyncedRoom::space("!archive:example.org", "Archive"),
+    ]
+}
+
+/// Everything sliding sync sends for the account: the spaces Family, Games
+/// and Loaf, Loaf's categories and channels, two direct rooms with Bob, one
+/// with Carol, a group chat, and two rooms outside every space. `infra`
+/// isn't joined, so it isn't synced.
+fn synced_rooms() -> Vec<SyncedRoom> {
+    vec![
+        SyncedRoom::space("!family:example.org", "Family"),
+        SyncedRoom::space("!games:example.org", "Games"),
+        SyncedRoom::space("!loaf:example.org", "Loaf").with_children(&[
+            "!welcome:example.org",
+            "!general:example.org",
+            "!projects:example.org",
+        ]),
+        SyncedRoom::space("!projects:example.org", "Projects").with_children(&[
+            "!plans:example.org",
+            "!infra:example.org",
+            "!archive:example.org",
+        ]),
+        SyncedRoom::space("!archive:example.org", "Archive").with_children(&["!old:example.org"]),
+        SyncedRoom::room("!welcome:example.org", "welcome"),
+        SyncedRoom::room("!general:example.org", "general"),
+        SyncedRoom::room("!plans:example.org", "plans"),
+        SyncedRoom::room("!old:example.org", "old"),
+        SyncedRoom::room("!bob-work:example.org", "Bob work")
+            .direct_with(&["@bob:example.org"])
+            .with_heroes(&[("@bob:example.org", "Bob")])
+            .active_at(5),
+        SyncedRoom::room("!carol:example.org", "")
+            .direct_with(&["@carol:example.org"])
+            .with_heroes(&[("@carol:example.org", "Carol")])
+            .active_at(4),
+        SyncedRoom::room("!bob:example.org", "")
+            .direct_with(&["@bob:example.org"])
+            .with_heroes(&[("@bob:example.org", "Bob")])
+            .active_at(3),
+        SyncedRoom::room("!group:example.org", "")
+            .with_heroes(&[("@dave:example.org", "Dave"), ("@erin:example.org", "Erin")])
+            .active_at(2),
+        room("kitchen"),
+        room("books"),
+    ]
+}
+
+/// The app open on the shell, signed in to an account holding
+/// [`synced_rooms`], whose display name is "Alice".
+struct Shell {
+    /// The mock homeserver.
+    server: Homeserver,
+    /// What sliding sync answers.
+    answer: RoomListAnswer,
+    /// What the server answers alice's display name with.
+    name: DisplayNameAnswer,
+}
+
+impl Shell {
+    /// Signs in and waits for the shell.
+    fn open<'app>(cx: &'app mut TestAppContext, ports: &Ports) -> (&'app mut VisualTestContext, Self) {
+        let synced = synced_rooms();
+        let (server, answer, name) = ports.block_on(async {
+            let server = Homeserver::new().await;
+            let total = u32::try_from(synced.len()).unwrap();
+            let answer = server.mount_synced_account(&synced, total).await;
+            mount_hierarchy(&server.mock, "!loaf:example.org", &loaf_children()).await;
+            mount_hierarchy(&server.mock, "!projects:example.org", &projects_children()).await;
+            mount_hierarchy(
+                &server.mock,
+                "!archive:example.org",
+                &[SyncedRoom::room("!old:example.org", "old")],
+            )
+            .await;
+            for space in ["!family:example.org", "!games:example.org"] {
+                mount_hierarchy(&server.mock, space, &[]).await;
+            }
+            let name = server.mount_display_name("Alice").await;
+            (server, answer, name)
+        });
+        let cx = open_app(cx, ports, server.address());
+        sign_in(cx, ports, &server);
+        wait_for(cx, "space-rail");
+        (cx, Self { server, answer, name })
+    }
+
+    /// Sliding sync answers with [`synced_rooms`] and `more`.
+    fn sync_with(&self, more: &[SyncedRoom]) {
+        let mut synced = synced_rooms();
+        synced.extend_from_slice(more);
+        self.answer.set(&synced, u32::try_from(synced.len()).unwrap());
+    }
+}
+
+/// Where the element labelled `label` is drawn.
+fn bounds(cx: &mut VisualTestContext, label: &str) -> Bounds<Pixels> {
+    cx.debug_bounds(Box::leak(label.to_owned().into_boxed_str()))
+        .unwrap_or_else(|| panic!("nothing labelled {label:?}"))
+}
+
+/// Asserts the elements labelled `labels` are drawn top to bottom.
+fn assert_in_order(cx: &mut VisualTestContext, labels: &[&str]) {
+    let tops: Vec<Pixels> = labels.iter().map(|label| bounds(cx, label).top()).collect();
+    assert!(
+        tops.windows(2).all(|pair| pair.first() < pair.get(1)),
+        "{labels:?} at {tops:?}"
+    );
+}
+
+/// Picks Loaf on the rail and waits for its last channel.
+fn open_loaf(cx: &mut VisualTestContext) {
+    click(cx, "rail-item Loaf");
+    wait_for(cx, "list-row old");
+}
+
+#[gpui::test]
+fn the_app_opens_on_home(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _shell) = Shell::open(cx, &ports);
+
+    wait_for(cx, "list-section Rooms");
+    assert!(is_shown(cx, "rail-item Home current"));
+    assert!(is_shown(cx, "heading home"));
+    assert!(is_shown(cx, "list-section Direct messages"));
+    assert!(is_shown(cx, "text Pick a conversation."));
+    for space in ["Family", "Games", "Loaf"] {
+        assert!(is_shown(cx, &format!("rail-item {space}")));
+        assert!(!is_shown(cx, &format!("rail-item {space} current")));
+    }
+    assert!(is_shown(cx, "title-bar-row"));
+    assert!(is_shown(cx, "inset-panel"));
+}
+
+#[gpui::test]
+fn home_lists_people_and_rooms(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _shell) = Shell::open(cx, &ports);
+
+    wait_for(cx, "list-row kitchen");
+    assert_in_order(
+        cx,
+        &[
+            "list-section Direct messages",
+            "list-row Bob",
+            "list-row Bob work",
+            "list-row direct message",
+            "list-row Carol",
+            "list-row Dave, Erin",
+            "list-section Rooms",
+            "list-row books",
+            "list-row kitchen",
+        ],
+    );
+    // Bob's rooms are nested: their names line up under his, past his avatar.
+    let bob = bounds(cx, "list-row Bob text").left();
+    assert_eq!(bounds(cx, "list-row direct message text").left(), bob);
+    assert_eq!(bounds(cx, "list-row Bob work text").left(), bob);
+    assert!(bob > bounds(cx, "list-row Bob").left());
+    // His name is a label, not something to pick.
+    click(cx, "list-row Bob");
+    cx.run_until_parked();
+    assert!(!is_shown(cx, "list-row Bob selected"));
+}
+
+#[gpui::test]
+fn picking_a_space_shows_its_channels(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _shell) = Shell::open(cx, &ports);
+
+    open_loaf(cx);
+    assert!(is_shown(cx, "rail-item Loaf current"));
+    assert!(!is_shown(cx, "rail-item Home current"));
+    assert!(is_shown(cx, "heading Loaf"));
+    assert!(is_shown(cx, "text Pick a channel."));
+    assert!(!is_shown(cx, "list-section Direct messages"));
+    assert_in_order(
+        cx,
+        &[
+            "list-row welcome",
+            "list-row general",
+            "list-section Projects",
+            "list-row plans",
+            "list-row infra",
+            "list-section Projects / Archive",
+            "list-row old",
+        ],
+    );
+}
+
+#[gpui::test]
+fn an_unjoined_channel_is_muted_with_a_disabled_join(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _shell) = Shell::open(cx, &ports);
+    open_loaf(cx);
+
+    assert!(is_shown(cx, "list-row infra muted"));
+    assert!(!is_shown(cx, "list-row plans muted"));
+    click(cx, "icon-button Join infra (not available yet)");
+    click(cx, "list-row infra");
+    cx.run_until_parked();
+    assert!(!is_shown(cx, "list-row infra selected"));
+    assert!(is_shown(cx, "list-row infra muted"));
+    assert!(is_shown(cx, "text Pick a channel."));
+}
+
+#[gpui::test]
+fn selecting_a_row_marks_it_and_nothing_more(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _shell) = Shell::open(cx, &ports);
+    open_loaf(cx);
+
+    click(cx, "list-row general");
+    wait_for(cx, "list-row general selected");
+    assert!(!is_shown(cx, "list-row welcome selected"));
+    assert!(is_shown(cx, "text Pick a channel."));
+    assert!(is_shown(cx, "heading Loaf"));
+}
+
+#[gpui::test]
+fn switching_space_clears_the_selection(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _shell) = Shell::open(cx, &ports);
+    open_loaf(cx);
+    click(cx, "list-row general");
+    wait_for(cx, "list-row general selected");
+
+    click(cx, "rail-item Home");
+    wait_for(cx, "heading home");
+    wait_for(cx, "list-row kitchen");
+    open_loaf(cx);
+    assert!(is_shown(cx, "list-row general"));
+    assert!(!is_shown(cx, "list-row general selected"));
+}
+
+#[gpui::test]
+fn the_profile_card_shows_the_name_and_id(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _shell) = Shell::open(cx, &ports);
+
+    wait_for(cx, "text Alice");
+    assert!(is_shown(cx, "text @alice:example.org"));
+    assert!(is_shown(cx, "card profile"));
+    // It floats over the rail and the column, at the bottom left.
+    let card = bounds(cx, "card profile");
+    let rail = bounds(cx, "space-rail");
+    assert!(card.left() > rail.left() && card.left() < rail.right());
+    assert!(card.right() > rail.right());
+    assert!(card.bottom() < rail.bottom());
+}
+
+#[gpui::test]
+fn a_name_changed_elsewhere_updates_the_card(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, shell) = Shell::open(cx, &ports);
+    wait_for(cx, "text Alice");
+
+    shell.name.set("Alicia");
+    shell.sync_with(&[room("garden").with_own_name("Alicia")]);
+    wait_for(cx, "text Alicia");
+    assert!(!is_shown(cx, "text Alice"));
+}
+
+#[gpui::test]
+fn losing_the_server_shows_the_problem_banner_and_back(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, shell) = Shell::open(cx, &ports);
+    let banner = format!("banner: can't reach {SERVER} Trying again.");
+    assert!(!is_shown(cx, &banner));
+
+    let outage = ports.block_on(shell.server.take_down());
+    wait_for(cx, &banner);
+    // It sits above the profile card.
+    assert!(bounds(cx, &banner).bottom() < bounds(cx, "card profile").top());
+    drop(outage);
+    wait_until(cx, |cx| !is_shown(cx, &banner));
+    assert!(is_shown(cx, "card profile"));
+}
+
+#[gpui::test]
+fn a_room_joined_while_open_appears(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, shell) = Shell::open(cx, &ports);
+    wait_for(cx, "list-row kitchen");
+
+    shell.sync_with(&[room("garden")]);
+    wait_for(cx, "list-row garden");
+    assert_in_order(cx, &["list-row books", "list-row garden", "list-row kitchen"]);
 }

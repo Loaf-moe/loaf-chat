@@ -92,6 +92,9 @@ pub struct RowListState {
     focus: FocusHandle,
     /// How far it is scrolled.
     scroll: VirtualListScrollHandle,
+    /// The room under the last row once scrolled to the end, for what
+    /// floats over the list's foot.
+    room_below: Pixels,
 }
 
 impl RowListState {
@@ -103,7 +106,17 @@ impl RowListState {
             selected: None,
             focus: cx.focus_handle().tab_stop(true),
             scroll: VirtualListScrollHandle::new(),
+            room_below: SPACE_2,
         }
+    }
+
+    /// Leaves `room` under the last row once scrolled to the end, for
+    /// something that floats over the list's foot; rows still scroll under
+    /// it. `space-2` unless set.
+    #[must_use]
+    pub const fn room_below(mut self, room: Pixels) -> Self {
+        self.room_below = room;
+        self
     }
 
     /// Shows `entries`, keeping the selection when its row is still there
@@ -264,7 +277,8 @@ impl Render for RowListState {
                     },
                 )
                 .track_scroll(&self.scroll)
-                .p(SPACE_2),
+                .p(SPACE_2)
+                .pb(self.room_below),
             )
             .child(Scrollbar::vertical(&self.scroll).viewport_from_layout())
     }
@@ -308,7 +322,11 @@ mod unit_tests {
 
     impl Render for Column {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-            div().w(px(240.0)).h(px(400.0)).child(RowList::new(&self.list))
+            div()
+                .debug_selector(|| "column".into())
+                .w(px(240.0))
+                .h(px(400.0))
+                .child(RowList::new(&self.list))
         }
     }
 
@@ -453,6 +471,26 @@ mod unit_tests {
         list.update(cx, |list, cx| list.show(vec![channel("new")], cx));
         cx.run_until_parked();
         assert_eq!(selected(&list, cx), None);
+    }
+
+    #[gpui::test]
+    #[expect(clippy::arithmetic_side_effects, reason = "two pixel positions in a small window")]
+    fn the_last_row_leaves_the_room_asked_for_below_it(cx: &mut TestAppContext) {
+        let rows = (0_u32..100).map(|number| channel(&format!("row {number}"))).collect();
+        let (list, cx) = open(cx, rows);
+        list.update(cx, |list, cx| {
+            *list = RowListState::new(cx).room_below(px(80.0));
+        });
+        let rows = (0_u32..100).map(|number| channel(&format!("row {number}"))).collect();
+        list.update(cx, |list, cx| {
+            list.show(rows, cx);
+            list.scroll.scroll_to_item(99, ScrollStrategy::Top);
+        });
+        cx.run_until_parked();
+        list.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        let room = bounds(cx, "column").bottom() - bounds(cx, "list-row row 99").bottom();
+        assert_eq!(room, px(80.0));
     }
 
     #[gpui::test]

@@ -6,6 +6,7 @@ use core::future::Future;
 use core::net::Ipv4Addr;
 use core::sync::atomic::{AtomicBool, Ordering};
 use core::time::Duration;
+use std::sync::Mutex;
 use std::thread::sleep;
 use std::time::Instant;
 
@@ -26,7 +27,7 @@ use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use tokio::sync::Notify;
 use url::Url;
-use wiremock::matchers::{body_partial_json, method, path};
+use wiremock::matchers::{body_partial_json, method, path, path_regex};
 use wiremock::{Match, Mock, Request, Respond, ResponseTemplate};
 
 /// A server that accepts requests and never answers them, and reports when
@@ -212,6 +213,17 @@ impl Homeserver {
         held
     }
 
+    /// Answers alice's display name with `name` until the test changes it.
+    pub async fn mount_display_name(&self, name: &str) -> DisplayNameAnswer {
+        let answer = DisplayNameAnswer(Arc::new(Mutex::new(display_name_ok(name))));
+        Mock::given(method("GET"))
+            .and(path_regex("^/_matrix/client/v3/profile/[^/]+/displayname$"))
+            .respond_with(answer.clone())
+            .mount(&self.mock)
+            .await;
+        answer
+    }
+
     /// Takes the server down until the returned value is dropped: sync and
     /// `/versions` answer a 404 with no Matrix body, as a proxy in front of
     /// a stopped homeserver does. matrix-sdk doesn't retry a 404, so the
@@ -248,6 +260,29 @@ impl Homeserver {
             .filter(|request| request.method.as_str() == "POST" && request.url.path() == "/_matrix/client/v3/login")
             .count()
     }
+}
+
+/// What the server answers alice's display name with, which a test changes
+/// while the app runs.
+#[derive(Clone)]
+pub struct DisplayNameAnswer(Arc<Mutex<ResponseTemplate>>);
+
+impl DisplayNameAnswer {
+    /// Answers every later ask with `name`.
+    pub fn set(&self, name: &str) {
+        *self.0.lock().unwrap() = display_name_ok(name);
+    }
+}
+
+impl Respond for DisplayNameAnswer {
+    fn respond(&self, _request: &Request) -> ResponseTemplate {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+/// The server's answer to a display-name ask when the name is `name`.
+fn display_name_ok(name: &str) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({ "displayname": name }))
 }
 
 /// The server is down until this is dropped.
