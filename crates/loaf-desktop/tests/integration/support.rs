@@ -378,7 +378,8 @@ impl Ports {
     }
 
     /// Signs alice in on `server`, waits for her first sync to finish, and
-    /// quits, leaving a session that has synced for the next launch.
+    /// quits, leaving a session that has synced for the next launch. Fails
+    /// if the sync ends before it is ready.
     pub fn store_synced_session(&self, server: &Homeserver) {
         let bridge = self.bridge();
         let session = Arc::clone(bridge.core().session());
@@ -393,7 +394,13 @@ impl Ports {
                 panic!("not signed in");
             };
             let mut states = account.rooms().sync();
-            while !matches!(states.next().await, Some(SyncState::Ready { reachable: _ })) {}
+            let mut ready = matches!(states.get(), SyncState::Ready { reachable: _ });
+            while !ready {
+                let Some(state) = states.next().await else {
+                    panic!("the sync ended before it was ready");
+                };
+                ready = matches!(state, SyncState::Ready { reachable: _ });
+            }
             session.set_app_state(AppState::Background).await;
         });
     }
