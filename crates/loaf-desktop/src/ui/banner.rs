@@ -221,10 +221,15 @@ impl RenderOnce for Banner {
         let (fill, ink) = self.tone.colors(&scheme);
         let title = self.title.clone();
         let fill_name = format!("banner {title} fill {}", fill.to_hex());
-        let error_name = (self.tone == BannerTone::Danger).then(|| match &self.body {
-            Some(body) => format!("error: {title} {body}"),
-            None => format!("error: {title}"),
-        });
+        let prefix = if self.tone == BannerTone::Danger {
+            "error"
+        } else {
+            "banner"
+        };
+        let content_name = match &self.body {
+            Some(body) => format!("{prefix}: {title} {body}"),
+            None => format!("{prefix}: {title}"),
+        };
         let banner = div()
             .debug_selector(move || fill_name)
             .w_full()
@@ -254,7 +259,7 @@ impl RenderOnce for Banner {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .when_some(error_name, |content, name| content.debug_selector(move || name))
+                    .debug_selector(move || content_name)
                     .child(SelectableText::new(
                         SharedString::from(format!("banner title {title}")),
                         TextStyle::TitleSm,
