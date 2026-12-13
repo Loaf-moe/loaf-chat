@@ -177,7 +177,8 @@ impl Root {
         }
     }
 
-    /// Swaps the first-sync page for the shell once the sync is ready.
+    /// Swaps the first-sync page for the shell once the sync is ready,
+    /// unless the page is signing out: sign-in replaces it once that ends.
     fn follow_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Self::Started {
             page,
@@ -196,6 +197,9 @@ impl Root {
         };
         let (account, sync) = {
             let first_sync = first_sync.read(cx);
+            if first_sync.is_signing_out() {
+                return;
+            }
             (first_sync.account().clone(), first_sync.sync().clone())
         };
         if matches!(sync.read(cx).state(), SyncState::Ready { reachable: _ }) {
