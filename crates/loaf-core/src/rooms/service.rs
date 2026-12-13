@@ -29,7 +29,7 @@ type SharedList<T> = Arc<Mutex<ObservableVector<T>>>;
 
 /// The sync couldn't be set up on the account's store.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("couldn't set up sync: {message}")]
+#[error("couldn't set up sync on the account's store: {message}")]
 pub(crate) struct SyncSetupError {
     /// What failed, in the SDK's words.
     message: String,
@@ -222,19 +222,23 @@ struct Control {
 
 impl RoomsService {
     /// The sync for `client`, signed in as `user`, not yet started. Reads
-    /// whether a sync has finished on this device before, and starts
-    /// following the sync's changes.
+    /// whether a sync has finished on this device before (a store that
+    /// won't say reads as not), and starts following the sync's changes.
     ///
     /// # Errors
     ///
-    /// The store wouldn't give the sync what it keeps there.
+    /// matrix-sdk-ui's sync service couldn't be built on the store.
     pub(crate) async fn new(
         client: &MatrixClient,
         user: &UserId,
         runtime: &Arc<CoreRuntime>,
     ) -> Result<Arc<Self>, SyncSetupError> {
         let sync = AccountSync::new(client).await?;
-        let finished_before = sync.is_first_sync_finished().await?;
+        // Unread, it costs the first-sync page once more, nothing else.
+        let finished_before = sync.is_first_sync_finished().await.unwrap_or_else(|error| {
+            tracing::warn!(%error, "couldn't read whether a sync has finished here; showing the first sync");
+            false
+        });
         let server = user.server_name().to_owned();
         let space_rows = SpaceRows::load(&sync).await;
         let kept = sync.kept();

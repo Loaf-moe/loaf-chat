@@ -47,6 +47,11 @@ const SPACE_ROWS_PREFIX: &str = "loaf.space_rows.";
 /// The store's custom value that keeps the account's display name.
 const DISPLAY_NAME: &[u8] = b"loaf.display_name";
 
+/// The store's custom value that makes setting the sync up fail, as a store
+/// that won't answer does; only test builds read it.
+#[cfg(any(test, feature = "test-support"))]
+const FAIL_SYNC_SETUP: &[u8] = b"loaf.test.fail_sync_setup";
+
 /// How long a stop waits before it tells the room list's sync to stop
 /// again.
 const STOP_RESEND: Duration = Duration::from_millis(100);
@@ -129,6 +134,10 @@ impl AccountSync {
     /// The store wouldn't give the sync what it keeps there.
     pub(crate) async fn new(client: &MatrixClient) -> Result<Self, SyncSetupError> {
         let client = client.sdk().clone();
+        #[cfg(any(test, feature = "test-support"))]
+        if client.state_store().get_custom_value(FAIL_SYNC_SETUP).await?.is_some() {
+            return Err(SyncSetupError::new(&"the store holds loaf.test.fail_sync_setup"));
+        }
         let service = SyncService::builder(client.clone()).with_offline_mode().build().await?;
         let all_rooms = service.room_list_service().all_rooms().await?;
         let spaces = Arc::new(SpaceService::new(client.clone()).await);
@@ -698,6 +707,22 @@ fn core_room_id(room: &SdkRoomId) -> Option<RoomId> {
 /// The SDK's id for the core's; `None` for one the SDK refuses.
 fn sdk_room_id(room: &RoomId) -> Option<OwnedRoomId> {
     OwnedRoomId::try_from(room.as_str()).ok()
+}
+
+/// Makes setting the sync up fail on every later start of `client`'s
+/// store, for tests of a store that won't answer.
+///
+/// # Errors
+///
+/// The store wouldn't take the value that says so.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) async fn break_sync_setup(client: &MatrixClient) -> Result<(), StoreError> {
+    client
+        .sdk()
+        .state_store()
+        .set_custom_value(FAIL_SYNC_SETUP, vec![1])
+        .await
+        .map(|_previous| ())
 }
 
 /// The values the core keeps with the account's store. Sign-out deletes

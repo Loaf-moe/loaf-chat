@@ -345,12 +345,18 @@ impl Session {
     /// Signs in from the stored session with no network. A missing or
     /// unreadable session, a store that won't restore, or one that doesn't
     /// hold the session's device key, wipes local data; a secret store that
-    /// errors leaves it alone so the next launch can retry.
+    /// errors, or a store the sync can't be set up on, leaves it alone so
+    /// the next launch can retry.
     pub(crate) async fn restore_stored_session(self: &Arc<Self>) {
         match self.restore_stored_client().await {
             Ok((client, rooms, session)) => self.set_signed_in(client, rooms, Login::from(session)).await,
             Err(RestoreFailure::SecretStore(error)) => {
                 tracing::warn!(%error, "secret store unavailable at start; staying signed out");
+            }
+            // The store may be busy, locked by another copy of the app, or
+            // out of space for now; it holds the account's keys, so it stays.
+            Err(RestoreFailure::NoSync(error)) => {
+                tracing::warn!(%error, "couldn't set sync up on the stored session; staying signed out");
             }
             // The first launch: there is nothing to restore, and nothing to say.
             Err(RestoreFailure::NoSession) => self.wipe_store_and_secrets().await,
@@ -565,7 +571,8 @@ async fn watch_token_changes(weak: Weak<Session>, mut changes: TokenChanges) {
 }
 
 /// Why the stored session didn't restore at start. Every case but
-/// [`RestoreFailure::SecretStore`] wipes local data.
+/// [`RestoreFailure::SecretStore`] and [`RestoreFailure::NoSync`] wipes
+/// local data.
 #[derive(Debug, thiserror::Error)]
 enum RestoreFailure {
     /// The secret store errored; a later launch may read it.
@@ -586,7 +593,8 @@ enum RestoreFailure {
     /// The Matrix store opened without the stored session's keys.
     #[error("the Matrix store doesn't hold the stored session's keys")]
     KeysMissing,
-    /// The sync couldn't be set up on the restored store.
+    /// The sync couldn't be set up on the restored store, which may be busy
+    /// or full for now; a later launch may set it up.
     #[error(transparent)]
     NoSync(#[from] SyncSetupError),
 }

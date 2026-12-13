@@ -5,13 +5,13 @@ use core::time::Duration;
 use loaf_core::core::AppState;
 use loaf_core::ports::secret_store::SecretStore as _;
 use loaf_core::rooms::{Progress, Reachability, RequiredFeature, SyncState, SyncStates};
-use loaf_core::test_support::{SyncedRoom, mount_sliding_sync};
+use loaf_core::test_support::{SyncedRoom, break_sync_setup, mount_sliding_sync};
 use serde_json::json;
 use tokio::time::timeout;
 
 use crate::support::{
-    MockHomeserver, SESSION_KEY, TestDevice, account, empty_ok, hold_room_list, is_signed_out, launch_signed_in, quit,
-    sliding_sync_requests, take_server_down, wait_until,
+    MockHomeserver, PASSPHRASE_KEY, SESSION_KEY, TestDevice, account, empty_ok, hold_room_list, is_signed_out,
+    launch_signed_in, quit, sliding_sync_requests, take_server_down, wait_until,
 };
 
 /// The server name of the account [`launch_signed_in`] signs in.
@@ -210,4 +210,20 @@ async fn a_handle_from_an_ended_sign_in_says_so() {
     alice.sign_out().await;
 
     assert_eq!(alice.rooms().sync().next().await, None);
+}
+
+#[tokio::test]
+async fn a_store_that_wont_set_sync_up_keeps_the_session() {
+    let homeserver = MockHomeserver::new().await;
+    let device = TestDevice::new();
+    mount_sliding_sync(&homeserver.mock, &three_rooms(), 3).await;
+    let core = launch_signed_in(&homeserver, &device).await;
+    break_sync_setup(&account(&core).unwrap()).await.unwrap();
+    quit(core).await;
+
+    let core = device.launch().await;
+    assert!(is_signed_out(&core));
+    assert!(device.secret(SESSION_KEY).await.is_some());
+    assert!(device.secret(PASSPHRASE_KEY).await.is_some());
+    assert!(device.store_dir().exists());
 }

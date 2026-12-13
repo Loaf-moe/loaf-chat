@@ -8,7 +8,10 @@ use std::hash::DefaultHasher;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, PoisonError};
 
+use matrix_sdk::StoreError;
 use matrix_sdk::test_utils::mocks::MatrixMockServer;
+
+use crate::session::Account;
 use serde_json::{Map, Value, json};
 use tokio::sync::Notify;
 use wiremock::matchers::{body_partial_json, method, path, path_regex};
@@ -514,4 +517,14 @@ impl Respond for HeldResponder {
             .unwrap_or_default();
         self.answer.clone()
     }
+}
+
+/// Makes setting the sync up fail on every later start of `account`'s
+/// store, as a store that is locked or out of space does.
+///
+/// # Errors
+///
+/// The store wouldn't take the value that says so.
+pub async fn break_sync_setup(account: &Account) -> Result<(), StoreError> {
+    account.break_sync_setup().await
 }
