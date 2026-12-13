@@ -1,0 +1,209 @@
+//! The account's spaces, channels and conversations, as lists that stay
+//! current while sync runs.
+
+/// A list's rows now and each change to them.
+mod live_list;
+
+pub use live_list::LiveList;
+
+use serde::{Deserialize, Serialize};
+
+use crate::session::UserId;
+use live_list::Keyed;
+
+/// A Matrix room id such as `!abc:example.org`: a `!` and the room's
+/// opaque name. Rooms and spaces both have one.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct RoomId(String);
+
+impl RoomId {
+    /// The id as Matrix writes it: `!abc:example.org`.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<&str> for RoomId {
+    type Error = InvalidRoomId;
+
+    /// Reads a room id; whitespace around it is ignored.
+    fn try_from(text: &str) -> Result<Self, InvalidRoomId> {
+        let id = text.trim();
+        let rest = id.strip_prefix('!').ok_or(InvalidRoomId::MissingBang)?;
+        if rest.is_empty() {
+            return Err(InvalidRoomId::Empty);
+        }
+        if rest.chars().any(char::is_whitespace) {
+            return Err(InvalidRoomId::HasSpaces);
+        }
+        Ok(Self(id.to_owned()))
+    }
+}
+
+impl TryFrom<String> for RoomId {
+    type Error = InvalidRoomId;
+
+    /// Reads a room id, as from `&str`.
+    fn try_from(text: String) -> Result<Self, InvalidRoomId> {
+        Self::try_from(text.as_str())
+    }
+}
+
+impl From<RoomId> for String {
+    /// The id as Matrix writes it.
+    fn from(room: RoomId) -> Self {
+        room.0
+    }
+}
+
+/// Why text isn't a room id like `!abc:example.org`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum InvalidRoomId {
+    /// It doesn't start with `!`, as an alias or a name doesn't.
+    #[error("a room id starts with !")]
+    MissingBang,
+    /// Nothing after the `!`.
+    #[error("a room id has a name after the !")]
+    Empty,
+    /// Whitespace somewhere inside it.
+    #[error("a room id has no spaces")]
+    HasSpaces,
+}
+
+/// A top-level space the account has joined.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Space {
+    /// The space's room.
+    pub id: RoomId,
+    /// The space's name, or what stands in for one.
+    pub name: String,
+}
+
+/// A room listed by its name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Channel {
+    /// The room.
+    pub id: RoomId,
+    /// The room's name, or what stands in for one.
+    pub name: String,
+    /// Whether the account is in the room; a space also lists rooms it
+    /// isn't in.
+    pub joined: bool,
+}
+
+/// One row of a space: a category's heading or a channel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SpaceRow {
+    /// A space inside the space, heading the channels that follow it.
+    Category {
+        /// The category's space.
+        id: RoomId,
+        /// The category's name after its parents': `["Projects", "Archive"]`.
+        path: Vec<String>,
+        /// Whether the account is in the category's space.
+        joined: bool,
+    },
+    /// A room in the space or in the category above it.
+    Channel(Channel),
+}
+
+/// One row of Home's direct messages.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DirectRow {
+    /// A person's only direct room, or a group chat.
+    Conversation {
+        /// The room.
+        room: RoomId,
+        /// The person's name, or the group's people.
+        name: String,
+        /// Whether it is with one person or several.
+        kind: ConversationKind,
+    },
+    /// The label over a person's several direct rooms.
+    Person {
+        /// The person.
+        user: UserId,
+        /// Their name, or their user id's local part.
+        name: String,
+    },
+    /// One of those rooms.
+    Nested {
+        /// The room.
+        room: RoomId,
+        /// The room's own name; `None` when it has none.
+        name: Option<String>,
+    },
+}
+
+/// Whether a conversation is with one person or several.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConversationKind {
+    /// A direct room with one person.
+    Person,
+    /// A room with several people, or with none named as direct.
+    Group,
+}
+
+impl Keyed for Space {
+    /// The space's room.
+    type Key = RoomId;
+
+    fn key(&self) -> RoomId {
+        self.id.clone()
+    }
+}
+
+impl Keyed for Channel {
+    /// The room.
+    type Key = RoomId;
+
+    fn key(&self) -> RoomId {
+        self.id.clone()
+    }
+}
+
+impl Keyed for SpaceRow {
+    /// The room, and its path when it is a category.
+    type Key = (RoomId, Option<Vec<String>>);
+
+    fn key(&self) -> Self::Key {
+        match self {
+            Self::Category { id, path, joined: _ } => (id.clone(), Some(path.clone())),
+            Self::Channel(channel) => (channel.id.clone(), None),
+        }
+    }
+}
+
+impl Keyed for DirectRow {
+    /// The room, or the person a label is for.
+    type Key = Result<RoomId, UserId>;
+
+    fn key(&self) -> Self::Key {
+        match self {
+            Self::Conversation { room, name: _, kind: _ } | Self::Nested { room, name: _ } => Ok(room.clone()),
+            Self::Person { user, name: _ } => Err(user.clone()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn a_room_id_needs_its_bang_and_a_name() {
+        assert_eq!(RoomId::try_from(" !a:x ").unwrap().as_str(), "!a:x");
+        // Room version 12 ids carry no server.
+        assert_eq!(RoomId::try_from("!31hneApxJ_1o").unwrap().as_str(), "!31hneApxJ_1o");
+        for (text, why) in [
+            ("a:x", InvalidRoomId::MissingBang),
+            ("", InvalidRoomId::MissingBang),
+            ("!", InvalidRoomId::Empty),
+            ("!a b:x", InvalidRoomId::HasSpaces),
+        ] {
+            assert_eq!(RoomId::try_from(text), Err(why), "{text:?}");
+        }
+    }
+}

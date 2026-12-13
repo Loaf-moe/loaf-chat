@@ -4,6 +4,7 @@ extern crate alloc;
 
 pub mod core;
 pub mod ports;
+pub mod rooms;
 pub mod session;
 
 #[cfg(any(test, feature = "test-support"))]
