@@ -34,6 +34,7 @@ use tokio::time::sleep;
 use super::rows::{DirectRoom, Listed, Membership, Person, SpaceTree, given_name, room_name};
 use super::service::{HierarchyFailed, SyncSetupError};
 use super::{Channel, RoomId, Space, SpaceRow};
+use crate::retry::next_retry;
 use crate::session::{MatrixClient, UserId};
 
 /// The store's custom value that says a sync has finished on this device.
@@ -383,8 +384,17 @@ pub(crate) struct Spaces {
 struct SpaceLists {
     /// Each space's list, by the space's id.
     lists: BTreeMap<OwnedRoomId, SpaceRoomList>,
+    /// The spaces inside whose hierarchy failed, shown without children.
+    failed: BTreeSet<OwnedRoomId>,
     /// Yields each time any of the lists changes.
     changes: SelectAll<Pin<Box<dyn Stream<Item = ()> + Send>>>,
+}
+
+impl SpaceLists {
+    /// Every space in the tree, its hierarchy loaded or failed.
+    fn spaces(&self) -> HashSet<OwnedRoomId> {
+        self.lists.keys().chain(&self.failed).cloned().collect()
+    }
 }
 
 /// The children each joined space lists in its synced state, by space.
@@ -418,11 +428,12 @@ impl Spaces {
     }
 
     /// The children of `space` and of every space inside it, asking the
-    /// server's hierarchy for each.
+    /// server's hierarchy for each; a space inside whose call fails has no
+    /// children.
     ///
     /// # Errors
     ///
-    /// A hierarchy call failed.
+    /// The hierarchy call for `space` itself failed.
     pub(crate) async fn load_tree(&self, space: &RoomId) -> Result<SpaceTree, HierarchyFailed> {
         let root = sdk_room_id(space).ok_or_else(|| HierarchyFailed::new(space.as_str(), &"not a room id"))?;
         let lists = load_space_lists(&self.service, &root).await?;
@@ -432,9 +443,10 @@ impl Spaces {
     /// Calls `publish` with the children of `space` and of every space
     /// inside it, once all have loaded, and again whenever any of them
     /// changes. Loads them again from the server when the children any of
-    /// those spaces lists in sync change. A failed hierarchy call is logged
-    /// and publishes nothing until the next such change. Runs until the
-    /// space service is gone.
+    /// those spaces lists in sync change. A failed hierarchy call for
+    /// `space` itself is logged, publishes nothing, and is tried again
+    /// after a doubling wait from [`next_retry`] (1 s up to 60 s), or
+    /// sooner on such a change. Runs until the space service is gone.
     pub(crate) fn follow_tree<F, Fut>(&self, space: RoomId, mut publish: F) -> impl Future<Output = ()> + Send + 'static
     where
         F: FnMut(SpaceTree) -> Fut + Send + 'static,
@@ -448,13 +460,15 @@ impl Spaces {
             // children do, so they say when to look.
             let (_, mut graph_changes) = spaces.subscribe_to_space_filters().await;
             let mut tree = HashSet::from([root.clone()]);
+            let mut retry = None;
             loop {
                 // Read before loading, so a change made while it loads is
                 // seen after.
                 let before = synced_children(&client).await;
                 match load_space_lists(&spaces, &root).await {
                     Ok(mut loaded) => {
-                        tree = loaded.lists.keys().cloned().collect();
+                        retry = None;
+                        tree = loaded.spaces();
                         publish(space_tree(&root, &loaded.lists).await).await;
                         loop {
                             select! {
@@ -471,13 +485,22 @@ impl Spaces {
                         }
                     }
                     Err(error) => {
-                        tracing::warn!(%error, "keeping the space's rows as they were");
+                        let wait = next_retry(retry);
+                        retry = Some(wait);
+                        tracing::warn!(%error, ?wait, "keeping the space's rows as they were; trying again");
+                        let deadline = sleep(wait);
+                        pin_mut!(deadline);
                         loop {
-                            if graph_changes.next().await.is_none() {
-                                return;
-                            }
-                            if differ_within(&tree, &before, &synced_children(&client).await) {
-                                break;
+                            select! {
+                                () = &mut deadline => break,
+                                change = graph_changes.next() => {
+                                    if change.is_none() {
+                                        return;
+                                    }
+                                    if differ_within(&tree, &before, &synced_children(&client).await) {
+                                        break;
+                                    }
+                                }
                             }
                         }
                     }
@@ -519,28 +542,36 @@ fn differ_within(tree: &HashSet<OwnedRoomId>, before: &SyncedChildren, after: &S
 }
 
 /// Creates the hierarchy list of `root` and of every space inside it,
-/// loading each to its end, the space's own first.
+/// loading each to its end, the space's own first. A space inside whose
+/// hierarchy fails is logged and left without children.
 ///
 /// # Errors
 ///
-/// A hierarchy call failed.
+/// The hierarchy call for `root` itself failed.
 async fn load_space_lists(spaces: &SpaceService, root: &OwnedRoomId) -> Result<SpaceLists, HierarchyFailed> {
     let mut loaded = SpaceLists {
         lists: BTreeMap::new(),
+        failed: BTreeSet::new(),
         changes: SelectAll::new(),
     };
     let mut waiting = VecDeque::from([root.clone()]);
     while let Some(space) = waiting.pop_front() {
-        if loaded.lists.contains_key(&space) {
+        if loaded.lists.contains_key(&space) || loaded.failed.contains(&space) {
             continue;
         }
         let list = spaces.space_room_list(space.clone()).await;
         // Subscribed before it loads, so no change after is missed.
         let (_, changes) = list.subscribe_to_room_updates().await;
         loaded.changes.push(changes.map(|_| ()).boxed());
-        load_to_end(&list)
-            .await
-            .map_err(|error| HierarchyFailed::new(space.as_str(), &error))?;
+        if let Err(error) = load_to_end(&list).await {
+            let failed = HierarchyFailed::new(space.as_str(), &error);
+            if space == *root {
+                return Err(failed);
+            }
+            tracing::warn!(error = %failed, "showing a category without its channels");
+            loaded.failed.insert(space);
+            continue;
+        }
         waiting.extend(
             list.rooms()
                 .await

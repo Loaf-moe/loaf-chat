@@ -244,6 +244,10 @@ core's own immutable values.
   offline); the live rows replace them when the server answers. After the
   first sync the core builds every joined space's rows once so they are
   kept.
+- A category the server won't describe shows with no channels. When the
+  space's own hierarchy fails, what it showed stays and the core asks
+  again, waiting longer each time (1 s up to a minute), so a space opened
+  offline fills in once the server answers.
 - `rooms.space(id)` for a space that isn't joined, or after sign-out,
   yields an empty list that ends.
 
