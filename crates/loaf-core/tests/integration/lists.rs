@@ -29,6 +29,8 @@ struct Fixture {
     synced: Vec<SyncedRoom>,
     /// Loaf's hierarchy.
     loaf: HierarchyAnswer,
+    /// Projects' hierarchy.
+    projects: HierarchyAnswer,
 }
 
 /// Loaf's channels, as its hierarchy lists them: two joined channels and
@@ -103,7 +105,7 @@ async fn synced_account() -> Fixture {
     let total = u32::try_from(synced.len()).unwrap();
     let answer = mount_sliding_sync(&homeserver.mock, &synced, total).await;
     let loaf = mount_hierarchy(&homeserver.mock, "!loaf:example.org", &loaf_children()).await;
-    mount_hierarchy(&homeserver.mock, "!projects:example.org", &projects_children()).await;
+    let projects = mount_hierarchy(&homeserver.mock, "!projects:example.org", &projects_children()).await;
     mount_hierarchy(
         &homeserver.mock,
         "!archive:example.org",
@@ -122,6 +124,7 @@ async fn synced_account() -> Fixture {
         answer,
         synced,
         loaf,
+        projects,
     }
 }
 
@@ -512,6 +515,45 @@ async fn a_failed_hierarchy_keeps_what_was_shown() {
             value: channel_row("news", false),
         }]
     );
+}
+
+#[tokio::test]
+async fn a_category_that_refuses_shows_with_no_channels() {
+    let fixture = synced_account().await;
+    fixture.projects.refuse();
+    let mut loaf = fixture.rooms().space(&id("loaf"));
+
+    wait_for_rows(
+        &mut loaf,
+        &[
+            channel_row("welcome", true),
+            channel_row("general", true),
+            category_row("projects", &["Projects"]),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_space_whose_hierarchy_failed_shows_its_rows_once_it_answers() {
+    let mut fixture = synced_account().await;
+    wait_for_rows(&mut fixture.rooms().space(&id("loaf")), &loaf_rows()).await;
+    quit(fixture.core).await;
+
+    fixture.loaf.refuse();
+    let refused_before = fixture.loaf.answered();
+    fixture.core = fixture.device.launch().await;
+    let mut loaf = fixture.rooms().space(&id("loaf"));
+    wait_until(async || fixture.loaf.answered() > refused_before).await;
+
+    // The server answers again; nothing in sync changed, and the list is
+    // the one opened while it refused.
+    let mut children = loaf_children();
+    children.insert(2, SyncedRoom::room("!news:example.org", "news"));
+    fixture.loaf.set("!loaf:example.org", &children);
+    let mut fresh = loaf_rows();
+    fresh.insert(2, channel_row("news", false));
+    wait_for_rows(&mut loaf, &fresh).await;
 }
 
 #[tokio::test]
