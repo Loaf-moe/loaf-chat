@@ -350,16 +350,11 @@ impl Session {
     pub(crate) async fn restore_stored_session(self: &Arc<Self>) {
         match self.restore_stored_client().await {
             Ok((client, rooms, session)) => self.set_signed_in(client, rooms, Login::from(session)).await,
-            Err(RestoreFailure::SecretStore(error)) => {
-                tracing::warn!(%error, "secret store unavailable at start; staying signed out");
-            }
-            // The store may be busy, locked by another copy of the app, or
-            // out of space for now; it holds the account's keys, so it stays.
-            Err(RestoreFailure::NoSync(error)) => {
-                tracing::warn!(%error, "couldn't set sync up on the stored session; staying signed out");
-            }
             // The first launch: there is nothing to restore, and nothing to say.
             Err(RestoreFailure::NoSession) => self.wipe_store_and_secrets().await,
+            Err(failure) if failure.keeps_local_data() => {
+                tracing::warn!(%failure, "couldn't restore the stored session; staying signed out");
+            }
             Err(failure) => {
                 tracing::warn!(%failure, "wiping local data");
                 self.wipe_store_and_secrets().await;
@@ -597,4 +592,14 @@ enum RestoreFailure {
     /// or full for now; a later launch may set it up.
     #[error(transparent)]
     NoSync(#[from] SyncSetupError),
+}
+
+impl RestoreFailure {
+    /// Whether a later launch may restore the session, so its data stays.
+    /// The secret store may be locked for now; the Matrix store may be
+    /// busy, held by another copy of the app, or out of space, and it holds
+    /// the account's keys.
+    const fn keeps_local_data(&self) -> bool {
+        matches!(self, Self::SecretStore(_) | Self::NoSync(_))
+    }
 }
