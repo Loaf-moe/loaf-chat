@@ -1,0 +1,369 @@
+//! The design system's List row and the section header above a group of
+//! rows: one line in a list you pick from, a channel, a person, a section.
+
+use gpui::{
+    AnyElement, App, BoxShadow, ClickEvent, ElementId, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    point, prelude::FluentBuilder as _, px,
+};
+use gpui_component::Icon;
+pub use gpui_kit_assets::IconName;
+
+use crate::ui::avatar::{Avatar, AvatarSize};
+use crate::ui::text::TextStyle;
+use crate::ui::theme::{CONTROL_SM, ICON_SM, LINE_FOCUS, RADIUS_MD, SPACE_1, SPACE_2, SPACE_4, SPACE_10, Scheme};
+
+/// What a click runs.
+type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// What sits at the start of a row.
+#[derive(Clone)]
+pub enum Lead {
+    /// Nothing: the name starts at the row's padding.
+    None,
+    /// An `icon-sm` icon in `ink-muted`, `ink` when selected.
+    Icon(IconName),
+    /// An avatar, drawn at 24px.
+    Avatar(Avatar),
+}
+
+/// One row in a list: a name, what leads it, and an optional control at its end.
+#[derive(IntoElement)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "selected, nested, muted and focused are the design system's row states, each set on its own"
+)]
+pub struct ListRow {
+    /// Identifies it for clicks and its state.
+    id: ElementId,
+    /// The name, kept as its owner typed it.
+    name: SharedString,
+    /// What sits before the name.
+    lead: Lead,
+    /// The one row the list has picked: `neutral-soft`, `ink` at weight 600.
+    selected: bool,
+    /// Belongs to the row above: `space-10` in from the start.
+    nested: bool,
+    /// Listed, but not openable from here: `ink-muted`, no hover, no press.
+    muted: bool,
+    /// Showing the keyboard's focus ring, inside its edge.
+    focused: bool,
+    /// The control at its end.
+    end: Option<AnyElement>,
+    /// What a click runs.
+    on_click: Option<OnClick>,
+}
+
+impl ListRow {
+    /// A row named `name`, with nothing leading it.
+    pub fn new(id: impl Into<ElementId>, name: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            lead: Lead::None,
+            selected: false,
+            nested: false,
+            muted: false,
+            focused: false,
+            end: None,
+            on_click: None,
+        }
+    }
+
+    /// Sets what leads the name.
+    #[must_use]
+    pub fn lead(mut self, lead: Lead) -> Self {
+        self.lead = lead;
+        self
+    }
+
+    /// Marks it the list's picked row.
+    #[must_use]
+    pub const fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    /// Indents it under the row above.
+    #[must_use]
+    pub const fn nested(mut self) -> Self {
+        self.nested = true;
+        self
+    }
+
+    /// Mutes it: shown, not pressable, no hover.
+    #[must_use]
+    pub const fn muted(mut self) -> Self {
+        self.muted = true;
+        self
+    }
+
+    /// Shows the focus ring inside its edge.
+    #[must_use]
+    pub const fn focused(mut self, focused: bool) -> Self {
+        self.focused = focused;
+        self
+    }
+
+    /// Puts `control` at its end.
+    #[must_use]
+    pub fn end(mut self, control: impl IntoElement) -> Self {
+        self.end = Some(control.into_any_element());
+        self
+    }
+
+    /// Runs `handler` on a click, unless muted.
+    #[must_use]
+    pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Box::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for ListRow {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let scheme = *cx.global::<Scheme>();
+        let (text, icon) = if self.muted {
+            (scheme.ink_muted, scheme.ink_muted)
+        } else if self.selected {
+            (scheme.ink, scheme.ink)
+        } else {
+            (scheme.ink_body, scheme.ink_muted)
+        };
+        let on_click = self.on_click.filter(|_| !self.muted);
+        let pressable = on_click.is_some();
+        let name = self.name.clone();
+        let row_name = format!("list-row {name}");
+        let text_name = format!("list-row {name} text");
+        let state_name = if self.selected {
+            Some(format!("list-row {name} selected"))
+        } else if self.muted {
+            Some(format!("list-row {name} muted"))
+        } else {
+            None
+        };
+        let ring = BoxShadow {
+            color: scheme.focus,
+            offset: point(px(0.0), px(0.0)),
+            blur_radius: px(0.0),
+            spread_radius: LINE_FOCUS,
+            inset: true,
+        };
+        let lead: Option<AnyElement> = match self.lead {
+            Lead::None => None,
+            Lead::Icon(name) => Some(Icon::new(name).size(ICON_SM).text_color(icon).into_any_element()),
+            Lead::Avatar(avatar) => Some(avatar.size(AvatarSize::Xs).into_any_element()),
+        };
+
+        div()
+            .id(self.id)
+            .debug_selector(move || row_name)
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(SPACE_2)
+            .w_full()
+            .min_w_0()
+            .h(CONTROL_SM)
+            .pl(if self.nested { SPACE_10 } else { SPACE_2 })
+            .pr(SPACE_2)
+            .rounded(RADIUS_MD)
+            .when(self.selected, |row| row.bg(scheme.neutral_soft))
+            .when(pressable && !self.selected, |row| {
+                row.hover(move |style| style.bg(scheme.surface_sunken))
+            })
+            .when(self.focused, |row| row.shadow(vec![ring]))
+            .when_some(state_name, |row, state_name| {
+                row.child(div().debug_selector(move || state_name).absolute().inset_0())
+            })
+            .children(lead)
+            .child(
+                TextStyle::Body
+                    .apply(div())
+                    .debug_selector(move || text_name)
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(text)
+                    .when(self.selected, |name| name.font_weight(FontWeight::SEMIBOLD))
+                    .child(self.name),
+            )
+            .children(self.end)
+            .when_some(on_click, |row, handler| row.cursor_pointer().on_click(handler))
+    }
+}
+
+/// The label over a group of rows: `eyebrow` in `ink-muted`.
+#[derive(IntoElement)]
+pub struct ListSection {
+    /// What the group is called.
+    label: SharedString,
+    /// Nothing above it in its list: it sits `space-1` from the top.
+    first: bool,
+}
+
+impl ListSection {
+    /// The label `label`, with `space-4` above it.
+    pub fn new(label: impl Into<SharedString>) -> Self {
+        Self {
+            label: label.into(),
+            first: false,
+        }
+    }
+
+    /// Marks it the first thing in its list: `space-1` above it.
+    #[must_use]
+    pub const fn first(mut self, first: bool) -> Self {
+        self.first = first;
+        self
+    }
+
+    /// How tall a section header is, first in its list or not.
+    #[expect(clippy::arithmetic_side_effects, reason = "three small pixel lengths")]
+    pub(crate) fn height(first: bool) -> Pixels {
+        Self::space_above(first) + TextStyle::Eyebrow.face().line_height + SPACE_1
+    }
+
+    /// The space above the label.
+    const fn space_above(first: bool) -> Pixels {
+        if first { SPACE_1 } else { SPACE_4 }
+    }
+}
+
+impl RenderOnce for ListSection {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let scheme = *cx.global::<Scheme>();
+        let name = format!("list-section {}", self.label);
+        TextStyle::Eyebrow
+            .apply(div())
+            .debug_selector(move || name)
+            .flex_none()
+            .w_full()
+            .min_w_0()
+            .pt(Self::space_above(self.first))
+            .pb(SPACE_1)
+            .px(SPACE_2)
+            .truncate()
+            .text_color(scheme.ink_muted)
+            .child(TextStyle::Eyebrow.cased(self.label))
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use alloc::rc::Rc;
+    use core::cell::Cell;
+
+    use gpui::{Context, Modifiers, Render, TestAppContext, VisualTestContext, WindowAppearance};
+
+    use super::*;
+    use crate::test_support::themed_window;
+
+    /// How wide the test column is.
+    const COLUMN: Pixels = px(240.0);
+
+    /// Rows and sections in a column, with a counter behind two of the rows.
+    struct Rows {
+        clicks: Rc<Cell<u32>>,
+    }
+
+    impl Render for Rows {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let live = Rc::clone(&self.clicks);
+            let dead = Rc::clone(&self.clicks);
+            div()
+                .debug_selector(|| "column".to_owned())
+                .flex()
+                .flex_col()
+                .w(COLUMN)
+                .child(ListSection::new("Channels").first(true))
+                .child(
+                    ListRow::new("general", "general")
+                        .lead(Lead::Icon(IconName::Hash))
+                        .selected(true),
+                )
+                .child(
+                    ListRow::new("random", "random")
+                        .lead(Lead::Icon(IconName::Hash))
+                        .on_click(move |_, _, _| live.set(live.get().saturating_add(1))),
+                )
+                .child(
+                    ListRow::new("infra", "infra")
+                        .muted()
+                        .on_click(move |_, _, _| dead.set(dead.get().saturating_add(1))),
+                )
+                .child(ListSection::new("Projects"))
+                .child(ListRow::new("long", "a".repeat(200)).lead(Lead::Avatar(Avatar::room("!l:x", "long"))))
+        }
+    }
+
+    /// Opens the rows in light; `clicks` counts clicks on the live and muted rows.
+    fn open(cx: &mut TestAppContext, clicks: Rc<Cell<u32>>) -> &mut VisualTestContext {
+        let (_, cx) = themed_window(cx, WindowAppearance::Light, |_, _| Rows { clicks });
+        cx.run_until_parked();
+        cx
+    }
+
+    /// Clicks the middle of what carries `selector`.
+    fn click(cx: &mut VisualTestContext, selector: &'static str) {
+        let bounds = cx.debug_bounds(selector).unwrap();
+        cx.simulate_click(bounds.center(), Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_row_is_32_px_tall_and_shows_its_name(cx: &mut TestAppContext) {
+        let cx = open(cx, Rc::default());
+        let row = cx.debug_bounds("list-row random").unwrap();
+        assert_eq!(row.size.height, CONTROL_SM);
+        let name = cx.debug_bounds("list-row random text").unwrap();
+        assert!(name.size.width > px(0.0), "{name:?}");
+        assert!(row.contains(&name.center()), "{row:?} {name:?}");
+    }
+
+    #[gpui::test]
+    fn a_selected_row_says_so(cx: &mut TestAppContext) {
+        let cx = open(cx, Rc::default());
+        assert!(cx.debug_bounds("list-row general selected").is_some());
+        assert!(cx.debug_bounds("list-row random selected").is_none());
+    }
+
+    #[gpui::test]
+    fn a_muted_row_ignores_a_click(cx: &mut TestAppContext) {
+        let clicks = Rc::new(Cell::new(0));
+        let cx = open(cx, Rc::clone(&clicks));
+        assert!(cx.debug_bounds("list-row infra muted").is_some());
+        click(cx, "list-row infra");
+        assert_eq!(clicks.get(), 0);
+    }
+
+    #[gpui::test]
+    fn a_click_runs_the_handler(cx: &mut TestAppContext) {
+        let clicks = Rc::new(Cell::new(0));
+        let cx = open(cx, Rc::clone(&clicks));
+        click(cx, "list-row random");
+        assert_eq!(clicks.get(), 1);
+    }
+
+    #[gpui::test]
+    fn a_long_name_stays_inside_the_row(cx: &mut TestAppContext) {
+        let cx = open(cx, Rc::default());
+        let selector: &'static str = Box::leak(format!("list-row {}", "a".repeat(200)).into_boxed_str());
+        let row = cx.debug_bounds(selector).unwrap();
+        assert_eq!(row.size.width, COLUMN);
+        let text: &'static str = Box::leak(format!("list-row {} text", "a".repeat(200)).into_boxed_str());
+        let name = cx.debug_bounds(text).unwrap();
+        assert!(name.right() <= row.right(), "{row:?} {name:?}");
+    }
+
+    #[gpui::test]
+    fn the_first_section_sits_closer_to_the_top(cx: &mut TestAppContext) {
+        let cx = open(cx, Rc::default());
+        let first = cx.debug_bounds("list-section Channels").unwrap();
+        let later = cx.debug_bounds("list-section Projects").unwrap();
+        assert_eq!(first.size.height, ListSection::height(true));
+        assert_eq!(later.size.height, ListSection::height(false));
+        assert!(first.size.height < later.size.height, "{first:?} {later:?}");
+    }
+}

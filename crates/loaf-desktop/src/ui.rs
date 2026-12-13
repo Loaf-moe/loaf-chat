@@ -15,9 +15,14 @@ pub mod fonts;
 pub mod heading;
 pub mod icon_button;
 pub mod input;
+pub mod inset_panel;
+pub mod list_row;
 pub mod logo;
 pub mod motion;
+pub mod progress;
+pub mod row_list;
 pub mod selectable_text;
+pub mod space_rail;
 pub mod surface;
 pub mod switch;
 pub mod tabs;
@@ -39,24 +44,77 @@ mod unit_tests {
     use gpui::{AppContext as _, Entity};
     use gpui_component::input::InputState;
 
+    use super::avatar::Avatar;
     use super::brand_panel::BrandPanel;
     use super::button::{Button, Variant};
     use super::heading::Heading;
     use super::input::Input;
+    use super::inset_panel::{Divider, InsetPanel};
+    use super::list_row::{IconName, Lead, ListRow, ListSection};
+    use super::progress::Progress;
+    use super::row_list::{ListEntry, RowEnd, RowList, RowListState, RowSpec};
+    use super::space_rail::{RailItem, SpaceRail};
     use super::surface::Surface;
     use super::text::TextStyle;
+    use super::window_chrome::TitleBarRow;
     use crate::test_support::themed_window;
+
+    /// What the gallery draws that tests find by name.
+    const DRAWN: [&str; 13] = [
+        "title-bar-row",
+        "list-section Channels",
+        "space-rail",
+        "rail-item Home current",
+        "rail-item Loaf",
+        "inset-panel",
+        "divider down",
+        "divider across",
+        "list-section Projects",
+        "list-row general selected",
+        "list-row infra muted",
+        "list-row Myra",
+        "progress 41",
+    ];
 
     /// Every component, with a counter behind two buttons.
     struct Gallery {
         clicks: Rc<Cell<u32>>,
         field: Entity<InputState>,
+        rows: Entity<RowListState>,
     }
 
     impl Gallery {
         fn new(clicks: Rc<Cell<u32>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
             let field = cx.new(|cx| InputState::new(window, cx));
-            Self { clicks, field }
+            let rows = cx.new(|cx| {
+                let mut rows = RowListState::new(cx);
+                rows.show(
+                    vec![
+                        ListEntry::Section("Projects".into()),
+                        ListEntry::Row(RowSpec {
+                            key: "!infra:x".into(),
+                            name: "infra".into(),
+                            lead: Lead::Icon(IconName::Hash),
+                            nested: false,
+                            muted: true,
+                            selectable: true,
+                            end: Some(RowEnd::DisabledJoin { label: "join".into() }),
+                        }),
+                        ListEntry::Row(RowSpec {
+                            key: "!myra:x".into(),
+                            name: "Myra".into(),
+                            lead: Lead::Avatar(Avatar::person("@myra:x", "Myra")),
+                            nested: true,
+                            muted: false,
+                            selectable: true,
+                            end: None,
+                        }),
+                    ],
+                    cx,
+                );
+                rows
+            });
+            Self { clicks, field, rows }
         }
     }
 
@@ -65,28 +123,67 @@ mod unit_tests {
             let live = Rc::clone(&self.clicks);
             let dead = Rc::clone(&self.clicks);
             Surface::new(
-                div().size_full().flex().child(BrandPanel).child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .w_64()
-                        .child(Heading::new(TextStyle::DisplayMd, "Sign").emphasis("in"))
-                        .child(Input::new("note", &self.field).disabled(false))
-                        .child(
-                            Button::new("go", "go")
-                                .full_width()
-                                .on_click(move |_, _, _| live.set(live.get().saturating_add(1))),
-                        )
-                        .child(
-                            Button::new("stop", "stop")
-                                .variant(Variant::Outline)
-                                .full_width()
-                                .disabled(true)
-                                .on_click(move |_, _, _| dead.set(dead.get().saturating_add(1))),
-                        )
-                        .child(Button::new("back", "back").variant(Variant::Ghost)),
-                ),
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(TitleBarRow)
+                    .child(
+                        div()
+                            .flex()
+                            .h_64()
+                            .child(SpaceRail::new(vec![RailItem {
+                                id: "!loaf:x".into(),
+                                name: "Loaf".into(),
+                            }]))
+                            .child(InsetPanel::new(
+                                div()
+                                    .flex()
+                                    .size_full()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .w_64()
+                                            .child(ListSection::new("Channels").first(true))
+                                            .child(ListRow::new("general", "general").selected(true))
+                                            .child(div().h_32().child(RowList::new(&self.rows))),
+                                    )
+                                    .child(Divider::Down)
+                                    .child(div().flex_1().child(Divider::Across).child(Progress::new(130, 310))),
+                            )),
+                    )
+                    .child(
+                        div().size_full().flex().child(BrandPanel).child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .w_64()
+                                .child(Heading::new(TextStyle::DisplayMd, "Sign").emphasis("in"))
+                                .child(Input::new("note", &self.field).disabled(false))
+                                .child(
+                                    Button::new("go", "go")
+                                        .full_width()
+                                        .on_click(move |_, _, _| live.set(live.get().saturating_add(1))),
+                                )
+                                .child(
+                                    Button::new("stop", "stop")
+                                        .variant(Variant::Outline)
+                                        .full_width()
+                                        .disabled(true)
+                                        .on_click(move |_, _, _| dead.set(dead.get().saturating_add(1))),
+                                )
+                                .child(Button::new("back", "back").variant(Variant::Ghost)),
+                        ),
+                    ),
             )
+        }
+    }
+
+    /// Asserts every name in [`DRAWN`] is drawn.
+    fn assert_drawn(cx: &mut gpui::VisualTestContext) {
+        for selector in DRAWN {
+            assert!(cx.debug_bounds(selector).is_some(), "{selector} isn't drawn");
         }
     }
 
@@ -103,6 +200,7 @@ mod unit_tests {
         });
         cx.run_until_parked();
         assert!(cx.debug_bounds("button go").is_some());
+        assert_drawn(cx);
     }
 
     #[gpui::test]
@@ -113,6 +211,7 @@ mod unit_tests {
         });
         cx.run_until_parked();
         assert!(cx.debug_bounds("button back").is_some());
+        assert_drawn(cx);
     }
 
     #[gpui::test]
@@ -137,6 +236,17 @@ mod unit_tests {
         cx.run_until_parked();
         click(cx, "button stop");
         assert_eq!(clicks.get(), 0);
+    }
+
+    #[gpui::test]
+    fn the_title_bar_row_is_as_tall_as_the_chrome(cx: &mut TestAppContext) {
+        let clicks = Rc::new(Cell::new(0));
+        let (_, cx) = themed_window(cx, WindowAppearance::Light, |window, cx| {
+            Gallery::new(clicks, window, cx)
+        });
+        cx.run_until_parked();
+        let row = cx.debug_bounds("title-bar-row").unwrap();
+        assert_eq!(row.size.height, gpui::px(44.0));
     }
 
     #[gpui::test]

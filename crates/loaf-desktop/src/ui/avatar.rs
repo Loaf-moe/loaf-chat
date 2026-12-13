@@ -65,6 +65,11 @@ impl AvatarSize {
             dot: px(dot),
         }
     }
+
+    /// A room's corner at this size.
+    pub(crate) const fn room_radius(self) -> Pixels {
+        self.measure().room_radius
+    }
 }
 
 /// Whether a person is around, as the dot on their avatar.
@@ -169,7 +174,7 @@ fn first_symbol(source: &str) -> String {
 }
 
 /// A person or a room, as a photo or as initials.
-#[derive(IntoElement)]
+#[derive(IntoElement, Clone)]
 pub struct Avatar {
     /// Who it shows: picks the initials' colours.
     id: SharedString,
