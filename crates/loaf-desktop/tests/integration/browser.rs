@@ -65,7 +65,7 @@ fn a_provider_that_didnt_finish_says_so(cx: &mut TestAppContext) {
         browser.answer_next(|_| Ok(Url::parse(REDIRECT).unwrap()));
     });
     click(cx, "button continue with GitHub");
-    wait_for(cx, "error: GitHub didn't finish signing you in. try again?");
+    wait_for(cx, "error: couldn't sign in GitHub didn't finish signing you in.");
 }
 
 #[gpui::test]

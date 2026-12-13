@@ -62,7 +62,9 @@ pub enum Screen {
     Unreachable {
         /// What the person asked for.
         name: String,
-        /// Why, in words.
+        /// The banner's title: what failed.
+        title: String,
+        /// The banner's body: why.
         detail: String,
     },
     /// The server answers but offers no way in loaf supports.
@@ -70,6 +72,34 @@ pub enum Screen {
         /// The server.
         server: Rc<Server>,
     },
+}
+
+impl Screen {
+    /// Names the page, so a new page fades in.
+    const fn page(&self) -> &'static str {
+        match self {
+            Self::Discovering { name: _, _task: _ } => "discovering",
+            Self::Choose {
+                server: _,
+                error: _,
+                prefill: _,
+            } => "choose",
+            Self::Browser {
+                server: _,
+                name: _,
+                prefill: _,
+                _task: _,
+            } => "browser",
+            Self::Password(_) => "password",
+            Self::ServerEntry(_) => "server entry",
+            Self::Unreachable {
+                name: _,
+                title: _,
+                detail: _,
+            } => "unreachable",
+            Self::NoWayIn { server: _ } => "no way in",
+        }
+    }
 }
 
 impl SignInScreen {
@@ -117,7 +147,12 @@ impl SignInScreen {
 
     /// Looks up `name` again after it couldn't be reached.
     pub fn retry(&mut self, cx: &mut Context<Self>) {
-        if let Screen::Unreachable { name, detail: _ } = &self.screen {
+        if let Screen::Unreachable {
+            name,
+            title: _,
+            detail: _,
+        } = &self.screen
+        {
             self.screen = Self::discover(&self.signed_out, name.clone(), None, cx);
             cx.notify();
         }
@@ -162,8 +197,8 @@ impl SignInScreen {
                 prefill,
             },
             Err(error) => {
-                let detail = copy::discover_error(&name, &error);
-                Screen::Unreachable { name, detail }
+                let (title, detail) = copy::discover_banner(&name, &error);
+                Screen::Unreachable { name, title, detail }
             }
         };
         cx.notify();

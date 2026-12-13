@@ -44,9 +44,9 @@ fn the_server_is_looked_up_once_typing_pauses(cx: &mut TestAppContext) {
         assert_eq!(ports.block_on(other.request_count()), 0, "looked up while typing");
     }
     cx.executor().advance_clock(Duration::from_millis(400));
-    wait_for(cx, &format!("lookup found {}", other.name()));
+    wait_for(cx, &format!("field server hint: Found {}.", other.name()));
     click(cx, "button continue");
-    wait_for(cx, "button use a username and password");
+    wait_for(cx, "button use a password");
 }
 
 #[gpui::test]
@@ -57,7 +57,7 @@ fn a_user_id_is_looked_up_on_its_server(cx: &mut TestAppContext) {
     type_into(cx, "server", " @alice:127.0.0.1:1");
     cx.executor().advance_clock(Duration::from_millis(400));
     cx.run_until_parked();
-    assert!(is_shown(cx, "lookup looking for 127.0.0.1:1…"));
+    assert!(is_shown(cx, "field server hint: looking for 127.0.0.1:1"));
 }
 
 #[gpui::test]
@@ -67,7 +67,7 @@ fn text_that_isnt_a_server_says_so(cx: &mut TestAppContext) {
     let cx = open_server_field(cx, &ports, &home);
     type_into(cx, "server", "hello world");
     cx.executor().advance_clock(Duration::from_millis(400));
-    wait_for(cx, "lookup that doesn't look like a server");
+    wait_for(cx, "error: That doesn't look like a server.");
 }
 
 #[gpui::test]
@@ -86,7 +86,7 @@ fn a_slow_lookup_doesnt_replace_a_later_one(cx: &mut TestAppContext) {
     ports.block_on(slow.wait_for_request());
     type_into(cx, "server", &fast.address());
     cx.executor().advance_clock(Duration::from_millis(400));
-    let found = format!("lookup found {}", fast.name());
+    let found = format!("field server hint: Found {}.", fast.name());
     wait_for(cx, &found);
     // Dropped, the stale request closes at once; only a lookup kept alive
     // would hold it until the HTTP client's own 30 s timeout.

@@ -5,7 +5,11 @@ use serde_json::json;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
 
-use crate::support::{Homeserver, Ports, click, is_shown, open_app, wait_for};
+use core::time::Duration;
+
+use gpui::{VisualTestContext, px};
+
+use crate::support::{Homeserver, Ports, click, is_shown, open_app, type_into, wait_for, wait_until};
 
 #[gpui::test]
 fn opens_on_the_servers_ways_in(cx: &mut gpui::TestAppContext) {
@@ -18,7 +22,7 @@ fn opens_on_the_servers_ways_in(cx: &mut gpui::TestAppContext) {
     let cx = open_app(cx, &ports, server.address());
     wait_for(cx, "button continue with GitHub");
     assert!(is_shown(cx, "button continue with Kanidm"));
-    assert!(is_shown(cx, "button use a username and password"));
+    assert!(is_shown(cx, "button use a password"));
     assert!(is_shown(cx, "button use another server"));
 }
 
@@ -35,7 +39,7 @@ fn a_server_with_no_way_in_says_so(cx: &mut gpui::TestAppContext) {
     wait_for(
         cx,
         &format!(
-            "subtitle can't sign in to {} from loaf: it offers no way in loaf supports",
+            "error: can't sign in to {} It offers no way in that loaf supports.",
             server.name()
         ),
     );
@@ -62,5 +66,46 @@ fn try_again_finds_a_server_that_wasnt_answering(cx: &mut gpui::TestAppContext) 
             .await;
     });
     click(cx, "button try again");
-    wait_for(cx, "button use a username and password");
+    wait_for(cx, "button use a password");
+}
+
+#[gpui::test]
+fn a_long_server_name_fits_the_column(cx: &mut gpui::TestAppContext) {
+    let ports = Ports::new();
+    // Nothing listens on port 1, so the long address can't be reached.
+    let home = format!("http://127.0.0.1:1/{}", "a".repeat(60));
+    let cx = open_app(cx, &ports, home.clone());
+    let banner = format!("error: can't reach {home} Check your connection, then try again.");
+    wait_for(cx, &banner);
+    let column = cx.debug_bounds("sign-in column").unwrap();
+    assert!(column.size.width <= px(340.0), "{column:?}");
+    let fits = |cx: &mut VisualTestContext, label: &str| {
+        let bounds = cx.debug_bounds(Box::leak(label.to_owned().into_boxed_str())).unwrap();
+        assert!(
+            bounds.left() >= column.left() && bounds.right() <= column.right(),
+            "{label}: {bounds:?}"
+        );
+    };
+    fits(cx, &banner);
+
+    click(cx, "button use another server");
+    wait_for(cx, "field server");
+    fits(cx, &format!("button back to {home} label"));
+    let typed = format!("http://127.0.0.1:1/{}", "b".repeat(60));
+    type_into(cx, "server", &typed);
+    // The lookup waits for typing to pause, on the test clock.
+    cx.executor().advance_clock(Duration::from_millis(400));
+    // The lookup line is a hint while it looks and an error once it fails.
+    let lines = [
+        format!("field server hint: looking for {typed}"),
+        format!("error: Can't reach {typed}. Check your connection, then try again."),
+    ];
+    let mut shown = None;
+    wait_until(cx, |cx| {
+        shown = lines.iter().find(|line| is_shown(cx, line)).cloned();
+        shown.is_some()
+    });
+    if let Some(line) = shown {
+        fits(cx, &line);
+    }
 }

@@ -3,7 +3,7 @@
 use gpui::{AnyElement, App, IntoElement, ParentElement as _, RenderOnce, Styled as _, Window, div};
 
 use crate::ui::fonts;
-use crate::ui::theme::Theme;
+use crate::ui::theme::Scheme;
 
 /// Fills the window with the surface colour and sets the text colour and
 /// body face for what it holds.
@@ -24,11 +24,11 @@ impl Surface {
 
 impl RenderOnce for Surface {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = *cx.global::<Theme>();
+        let theme = *cx.global::<Scheme>();
         div()
             .size_full()
-            .bg(theme.surface)
-            .text_color(theme.text)
+            .bg(theme.bg)
+            .text_color(theme.ink)
             .font_family(fonts::BODY)
             .child(self.content)
     }

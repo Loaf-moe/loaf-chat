@@ -15,6 +15,8 @@ mod sign_in;
 mod state;
 /// The session as the secret store keeps it.
 mod stored;
+/// A username as typed into a password sign-in.
+mod username;
 
 pub use error::{
     AccountError, BrowserError, DiscoverError, EmptyFields, FinishError, InvalidUserId, NotStarted, PasswordError,
@@ -23,6 +25,7 @@ pub use error::{
 pub use lifecycle::Session;
 pub use sign_in::{BrowserSignIn, PasswordSignIn, Server};
 pub use state::{Account, SessionState, SessionStates, SignedOut};
+pub use username::Username;
 
 use serde::{Deserialize, Serialize};
 

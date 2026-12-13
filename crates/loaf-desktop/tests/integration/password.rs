@@ -21,8 +21,8 @@ fn open_password_form(
         server
     });
     let cx = open_app(cx, ports, server.address());
-    wait_for(cx, "button use a username and password");
-    click(cx, "button use a username and password");
+    wait_for(cx, "button use a password");
+    click(cx, "button use a password");
     wait_for(cx, "button sign in");
     (server, cx)
 }
@@ -30,11 +30,14 @@ fn open_password_form(
 #[gpui::test]
 fn a_wrong_password_keeps_the_fields_and_focuses_the_password(cx: &mut TestAppContext) {
     let ports = Ports::new();
-    let (_server, cx) = open_password_form(cx, &ports, matrix_error(403, "M_FORBIDDEN", json!({})));
+    let (server, cx) = open_password_form(cx, &ports, matrix_error(403, "M_FORBIDDEN", json!({})));
     type_into(cx, "username", "alice");
     type_into(cx, "password", "pw");
     click(cx, "button sign in");
-    wait_for(cx, "error: that username and password don't match");
+    wait_for(
+        cx,
+        &format!("error: That password is wrong for @alice:{}.", server.name()),
+    );
     assert!(is_shown(cx, "field username: alice"));
     assert!(is_shown(cx, "field password: pw"));
     // Typing lands in the password field.
@@ -48,7 +51,7 @@ fn an_empty_username_says_so_and_focuses_it(cx: &mut TestAppContext) {
     let (_server, cx) = open_password_form(cx, &ports, login_ok());
     type_into(cx, "password", "pw");
     click(cx, "button sign in");
-    wait_for(cx, "error: enter your username");
+    wait_for(cx, "error: Enter your username.");
     cx.simulate_input("a");
     assert!(is_shown(cx, "field username: a"));
 }
@@ -62,7 +65,10 @@ fn a_rate_limit_counts_down(cx: &mut TestAppContext) {
     type_into(cx, "password", "pw");
     click(cx, "button sign in");
     wait_for(cx, "button try again in 3s");
-    assert!(is_shown(cx, "error: too many tries, so take a breather"));
+    assert!(is_shown(
+        cx,
+        "error: couldn't sign in Too many tries. Wait a moment, then try again."
+    ));
 }
 
 #[gpui::test]
@@ -91,8 +97,8 @@ fn signing_in_disables_the_button_until_it_finishes(cx: &mut TestAppContext) {
     click(cx, "button sign in");
     ports.block_on(login.wait_for_request());
     cx.run_until_parked();
-    assert!(is_shown(cx, "button signing in…"));
-    click(cx, "button signing in…");
+    assert!(is_shown(cx, "button signing in"));
+    click(cx, "button signing in");
     login.release();
     wait_for(cx, "button sign out");
     assert_eq!(ports.block_on(server.login_count()), 1);

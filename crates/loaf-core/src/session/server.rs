@@ -75,7 +75,7 @@ pub(crate) fn is_plain_http(input: &str) -> bool {
 
 /// Goes through `Url` so half-typed input can't become an error: whatever it
 /// rejects, or that isn't a plausible host yet, is `None`.
-fn host_with_port(text: &str) -> Option<String> {
+pub(crate) fn host_with_port(text: &str) -> Option<String> {
     if text.is_empty() || text.chars().any(char::is_whitespace) {
         return None;
     }

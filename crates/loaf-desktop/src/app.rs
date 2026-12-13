@@ -2,8 +2,8 @@
 
 use alloc::sync::Arc;
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, Global, IntoElement, ParentElement as _, Render, Styled as _,
-    Subscription, Task, Window, div,
+    AnyElement, AppContext as _, Context, Entity, Global, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, Styled as _, Subscription, Task, Window, div, px,
 };
 
 use loaf_core::core::AppState;
@@ -14,9 +14,10 @@ use crate::features::sign_in::SignInScreen;
 use crate::features::signed_in::SignedIn;
 use crate::startup::{self, Failure};
 use crate::ui::button::{Button, TRY_AGAIN};
-use crate::ui::heading::Heading;
-use crate::ui::subtitle::Subtitle;
+use crate::ui::selectable_text::SelectableText;
 use crate::ui::surface::Surface;
+use crate::ui::text::{Text, TextStyle, Tone};
+use crate::ui::theme::{SPACE_2, SPACE_3, SPACE_8};
 use crate::ui::window_chrome::WindowChrome;
 
 /// The server the sign-in screen discovers on open and goes back to.
@@ -66,24 +67,35 @@ impl Render for Root {
                 _observing: _,
             } => screen.clone().into_any_element(),
             Self::Starting { _task: _ } => Surface::new(div()).into_any_element(),
-            Self::Failed(failure) => Surface::new(
-                div()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .gap_4()
-                    .items_center()
-                    .justify_center()
-                    .child(Heading::new(failure.heading.clone(), ""))
-                    .child(Subtitle::new(failure.detail.clone()))
-                    .child(
-                        div().w_48().child(
-                            Button::primary("try-again", TRY_AGAIN)
-                                .on_click(cx.listener(|this, _, window, cx| this.retry(window, cx))),
+            Self::Failed(failure) => {
+                let name = format!("start failure {}: {}", failure.heading, failure.detail);
+                Surface::new(
+                    div()
+                        .debug_selector(move || name)
+                        .size_full()
+                        .flex()
+                        .flex_col()
+                        .gap(SPACE_3)
+                        .px(SPACE_8)
+                        .items_center()
+                        .justify_center()
+                        .child(Text::new(TextStyle::TitleLg, failure.heading.clone()))
+                        .child(
+                            div().max_w(px(420.0)).text_center().child(
+                                SelectableText::new("start failure detail", TextStyle::Body, failure.detail.clone())
+                                    .tone(Tone::Body),
+                            ),
+                        )
+                        .child(
+                            div().mt(SPACE_2).min_w(px(160.0)).child(
+                                Button::new("try-again", TRY_AGAIN)
+                                    .full_width()
+                                    .on_click(cx.listener(|this, _, window, cx| this.retry(window, cx))),
+                            ),
                         ),
-                    ),
-            )
-            .into_any_element(),
+                )
+                .into_any_element()
+            }
         };
         div().relative().size_full().child(content).child(WindowChrome)
     }

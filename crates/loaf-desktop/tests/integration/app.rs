@@ -10,9 +10,7 @@ use loaf_desktop::refocus;
 #[cfg(target_os = "macos")]
 use loaf_desktop::{Failure, init, open_window};
 
-#[cfg(target_os = "macos")]
-use crate::support::is_shown;
-use crate::support::{Homeserver, Ports, click, open_app, wait_for};
+use crate::support::{Homeserver, Ports, click, is_shown, open_app, wait_for};
 
 /// A password server that takes alice and lets her sign out.
 fn start_server(ports: &Ports) -> Homeserver {
@@ -32,6 +30,9 @@ fn a_stored_session_opens_signed_in(cx: &mut TestAppContext) {
     ports.store_session(&server);
     let cx = open_app(cx, &ports, server.address());
     wait_for(cx, "button sign out");
+    assert!(is_shown(cx, "signed in local @alice"));
+    // The mock server signs alice in as @alice:example.org.
+    assert!(is_shown(cx, "signed in server :example.org"));
 }
 
 #[gpui::test]
@@ -42,7 +43,7 @@ fn sign_out_returns_to_sign_in(cx: &mut TestAppContext) {
     let cx = open_app(cx, &ports, server.address());
     wait_for(cx, "button sign out");
     click(cx, "button sign out");
-    wait_for(cx, "button use a username and password");
+    wait_for(cx, "button use a password");
 }
 
 #[gpui::test]
@@ -50,7 +51,7 @@ fn the_window_follows_a_session_changed_outside_it(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let server = start_server(&ports);
     let cx = open_app(cx, &ports, server.address());
-    wait_for(cx, "button use a username and password");
+    wait_for(cx, "button use a password");
 
     let session = cx.read(|cx| Arc::clone(cx.global::<Bridge>().core().session()));
     let SessionState::SignedOut(signed_out) = session.state().get() else {
@@ -67,7 +68,7 @@ fn the_window_follows_a_session_changed_outside_it(cx: &mut TestAppContext) {
         panic!("not signed in");
     };
     ports.block_on(account.sign_out());
-    wait_for(cx, "button use a username and password");
+    wait_for(cx, "button use a password");
 }
 
 #[cfg(target_os = "macos")]
@@ -76,7 +77,7 @@ fn the_sign_in_page_has_the_window_chrome(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let server = start_server(&ports);
     let cx = open_app(cx, &ports, server.address());
-    wait_for(cx, "button use a username and password");
+    wait_for(cx, "button use a password");
     assert!(is_shown(cx, "window chrome"));
 }
 
@@ -95,6 +96,7 @@ fn the_failure_face_has_the_window_chrome(cx: &mut TestAppContext) {
     let cx = gpui::VisualTestContext::from_window(window, cx).into_mut();
     wait_for(cx, "button try again");
     assert!(is_shown(cx, "window chrome"));
+    assert!(is_shown(cx, "start failure loaf couldn't start: why"));
 }
 
 #[gpui::test]

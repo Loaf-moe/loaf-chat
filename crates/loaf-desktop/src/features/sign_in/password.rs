@@ -18,7 +18,7 @@ pub struct PasswordForm {
     /// The password field, masked.
     pub password: Entity<InputState>,
     /// Why the last try failed.
-    pub error: Option<String>,
+    pub error: Option<FormError>,
     /// The sign-in in flight; the controls are disabled while it runs.
     pub running: Option<Task<()>>,
     /// The rate-limit countdown, while the server asks to wait.
@@ -27,13 +27,86 @@ pub struct PasswordForm {
     pub subscriptions: Vec<Subscription>,
 }
 
+/// The form's two fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasswordField {
+    /// The username.
+    Username,
+    /// The password.
+    Password,
+}
+
+/// Where a failed try's error shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorPlace {
+    /// Under the field it's about.
+    Field(PasswordField),
+    /// Above the form, for an error about neither field.
+    Form,
+}
+
+impl From<&PasswordError> for ErrorPlace {
+    fn from(error: &PasswordError) -> Self {
+        match error {
+            PasswordError::Empty(EmptyFields::Username | EmptyFields::Both)
+            | PasswordError::InvalidUsername
+            | PasswordError::OtherServer { user: _, server: _ } => Self::Field(PasswordField::Username),
+            PasswordError::Empty(EmptyFields::Password) | PasswordError::WrongPassword => {
+                Self::Field(PasswordField::Password)
+            }
+            PasswordError::NotStarted(_)
+            | PasswordError::Account(_)
+            | PasswordError::RateLimited { retry_after: _ }
+            | PasswordError::Refused(_)
+            | PasswordError::CouldntReach(_)
+            | PasswordError::CouldntFinish(_) => Self::Form,
+        }
+    }
+}
+
+/// Why a try failed, and where it shows.
+pub struct FormError {
+    /// Where it shows.
+    pub place: ErrorPlace,
+    /// What went wrong, as a sentence.
+    pub text: String,
+}
+
+impl FormError {
+    /// The error for `error` on a try at `server` as `username`.
+    fn new(server: &str, username: &str, error: &PasswordError) -> Self {
+        Self {
+            place: error.into(),
+            text: copy::password_error(server, username, error),
+        }
+    }
+}
+
 impl PasswordForm {
-    /// "sign in", "signing in…", or the countdown, for the button.
+    /// The error to show under `field`, if it has one.
+    pub fn error_for(&self, field: PasswordField) -> Option<String> {
+        self.error_at(ErrorPlace::Field(field))
+    }
+
+    /// The error about neither field, if there is one.
+    pub fn form_error(&self) -> Option<String> {
+        self.error_at(ErrorPlace::Form)
+    }
+
+    /// The error shown at `place`, if any.
+    fn error_at(&self, place: ErrorPlace) -> Option<String> {
+        self.error
+            .as_ref()
+            .filter(|error| error.place == place)
+            .map(|error| error.text.clone())
+    }
+
+    /// "sign in", "signing in", or the countdown, for the button.
     pub fn button_label(&self, cx: &gpui::App) -> (String, bool) {
         if let Some(label) = self.retry.as_ref().and_then(|retry| retry.read(cx).label()) {
             (label, false)
         } else if self.running.is_some() {
-            ("signing in…".to_owned(), false)
+            ("signing in".to_owned(), false)
         } else {
             ("sign in".to_owned(), true)
         }
@@ -51,13 +124,13 @@ impl SignInScreen {
         cx: &mut Context<Self>,
     ) {
         let username = cx.new(|cx| {
-            let mut field = InputState::new(window, cx).placeholder("username");
+            let mut field = InputState::new(window, cx);
             if let Some(prefill) = prefill {
                 field.set_value(prefill, window, cx);
             }
             field
         });
-        let password = cx.new(|cx| InputState::new(window, cx).placeholder("password").masked(true));
+        let password = cx.new(|cx| InputState::new(window, cx).masked(true));
         let submit_on_enter = |this: &mut Self,
                                _: &Entity<InputState>,
                                event: &InputEvent,
@@ -126,27 +199,21 @@ impl SignInScreen {
         let Err(error) = outcome else {
             return;
         };
-        form.error = Some(copy::password_error(form.server.name(), &error));
+        let username = form.username.read(cx).value().to_string();
         if let PasswordError::RateLimited { retry_after } = &error {
             let seconds = retry_after.as_secs().max(1);
             let countdown = cx.new(|cx| Countdown::start(seconds, cx));
             form.subscriptions.push(cx.observe(&countdown, |_, _, cx| cx.notify()));
             form.retry = Some(countdown);
         }
-        let field = match error {
-            PasswordError::Empty(EmptyFields::Username | EmptyFields::Both) | PasswordError::InvalidUsername => {
-                &form.username
-            }
-            PasswordError::Empty(EmptyFields::Password)
-            | PasswordError::NotStarted(_)
-            | PasswordError::WrongPassword
-            | PasswordError::Account(_)
-            | PasswordError::RateLimited { retry_after: _ }
-            | PasswordError::Refused(_)
-            | PasswordError::CouldntReach(_)
-            | PasswordError::CouldntFinish(_) => &form.password,
+        let error = FormError::new(form.server.name(), &username, &error);
+        // An error about neither field leaves the password ready to try again.
+        let input = match error.place {
+            ErrorPlace::Field(PasswordField::Username) => &form.username,
+            ErrorPlace::Field(PasswordField::Password) | ErrorPlace::Form => &form.password,
         };
-        field.read(cx).focus_handle(cx).focus(window, cx);
+        form.error = Some(error);
+        input.read(cx).focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 }
@@ -154,4 +221,53 @@ impl SignInScreen {
 /// One password try, owning its inputs so it can run on the core's runtime.
 async fn sign_in(handle: PasswordSignIn, user: String, password: String) -> Result<(), PasswordError> {
     handle.sign_in(&user, &password).await
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use core::time::Duration;
+
+    use loaf_core::session::{EmptyFields, PasswordError, Unreachable};
+
+    use super::*;
+
+    #[test]
+    fn errors_sit_under_the_field_theyre_about() {
+        let cases = [
+            (
+                PasswordError::Empty(EmptyFields::Username),
+                ErrorPlace::Field(PasswordField::Username),
+            ),
+            (
+                PasswordError::Empty(EmptyFields::Both),
+                ErrorPlace::Field(PasswordField::Username),
+            ),
+            (
+                PasswordError::InvalidUsername,
+                ErrorPlace::Field(PasswordField::Username),
+            ),
+            (
+                PasswordError::OtherServer {
+                    user: "@sam:matrix.org".to_owned(),
+                    server: "matrix.org".to_owned(),
+                },
+                ErrorPlace::Field(PasswordField::Username),
+            ),
+            (
+                PasswordError::Empty(EmptyFields::Password),
+                ErrorPlace::Field(PasswordField::Password),
+            ),
+            (PasswordError::WrongPassword, ErrorPlace::Field(PasswordField::Password)),
+            (PasswordError::CouldntReach(Unreachable::Connect), ErrorPlace::Form),
+            (
+                PasswordError::RateLimited {
+                    retry_after: Duration::from_secs(3),
+                },
+                ErrorPlace::Form,
+            ),
+        ];
+        for (error, place) in cases {
+            assert_eq!(ErrorPlace::from(&error), place, "{error:?}");
+        }
+    }
 }

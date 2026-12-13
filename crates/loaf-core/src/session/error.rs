@@ -36,6 +36,14 @@ pub enum PasswordError {
     /// `M_INVALID_USERNAME`.
     #[error("that isn't a valid username")]
     InvalidUsername,
+    /// The username is a full id on another server, so nothing was sent.
+    #[error("{user} lives on {server}")]
+    OtherServer {
+        /// The full id typed.
+        user: String,
+        /// The server it lives on.
+        server: String,
+    },
     /// The account can't sign in, whatever the password.
     #[error(transparent)]
     Account(#[from] AccountError),
