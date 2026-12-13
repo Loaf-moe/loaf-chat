@@ -12,6 +12,8 @@ use super::lifecycle::Session;
 use super::sign_in::Server;
 use super::stored::StoredSession;
 use super::{DeviceId, UserId};
+#[cfg(any(test, feature = "test-support"))]
+use crate::rooms::break_sync_setup;
 use crate::rooms::{Profiles, Rooms};
 
 /// Who is signed in on this device. A device id belongs to one sign-in, so
@@ -188,6 +190,22 @@ impl Account {
     /// the account has been signed out.
     pub async fn sign_out(&self) {
         self.session.sign_out(&self.login.device).await;
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Account {
+    /// Makes setting the sync up fail on every later start of this
+    /// sign-in's store; does nothing once it has been signed out.
+    ///
+    /// # Errors
+    ///
+    /// The store wouldn't take the value that says so.
+    pub(crate) async fn break_sync_setup(&self) -> Result<(), matrix_sdk::StoreError> {
+        let Some(client) = self.session.client_of(&self.login.device) else {
+            return Ok(());
+        };
+        self.session.run(async move { break_sync_setup(&client).await }).await
     }
 }
 
