@@ -3,6 +3,8 @@
 
 /// A list's rows now and each change to them.
 mod live_list;
+/// The account's own profile, as the profile card shows it.
+mod profile;
 /// Flattening a space, grouping direct rooms, and names that stand in.
 mod rows;
 /// The only place in `rooms` that touches matrix-sdk's types.
@@ -13,6 +15,7 @@ mod service;
 mod sync;
 
 pub use live_list::LiveList;
+pub use profile::{Profile, Profiles};
 pub(crate) use service::{RoomsService, SyncSetupError};
 pub use sync::{Progress, Reachability, RequiredFeature, SyncState, SyncStates};
 

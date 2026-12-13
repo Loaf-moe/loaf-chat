@@ -19,13 +19,16 @@ use matrix_sdk::ruma::api::FeatureFlag;
 use matrix_sdk::ruma::events::SyncStateEvent;
 use matrix_sdk::ruma::events::space::child::SpaceChildEventContent;
 use matrix_sdk::ruma::room::RoomType;
-use matrix_sdk::ruma::{OwnedRoomId, RoomId as SdkRoomId};
+use matrix_sdk::ruma::serde::Raw;
+use matrix_sdk::ruma::{OwnedEventId, OwnedRoomId, RoomId as SdkRoomId};
+use matrix_sdk::sync::{RoomUpdates, State as StateUpdates};
 use matrix_sdk::{Client, HttpError, Room, RoomState, StoreError};
 use matrix_sdk_ui::room_list_service::{self, RoomList, RoomListItem, RoomListLoadingState};
 use matrix_sdk_ui::spaces::room_list::SpaceRoomListPaginationState;
 use matrix_sdk_ui::spaces::{SpaceRoom, SpaceRoomList, SpaceService};
 use matrix_sdk_ui::sync_service::{self, State, SyncService};
 use tokio::select;
+use tokio::sync::broadcast::error::RecvError;
 use tokio::time::sleep;
 
 use super::rows::{DirectRoom, Listed, Membership, Person, SpaceTree, given_name};
@@ -40,6 +43,9 @@ const FIRST_SYNC_FINISHED: &[u8] = b"loaf.first_sync_finished";
 /// The start of the store's custom value that keeps a space's last rows,
 /// followed by the space's id: `loaf.space_rows.!abc:example.org`.
 const SPACE_ROWS_PREFIX: &str = "loaf.space_rows.";
+
+/// The store's custom value that keeps the account's display name.
+const DISPLAY_NAME: &[u8] = b"loaf.display_name";
 
 /// How long a stop waits before it tells the room list's sync to stop
 /// again.
@@ -110,6 +116,9 @@ pub(crate) enum SyncChange {
     Synced,
     /// The server's count of rooms, or the rooms the client holds, changed.
     Counted,
+    /// Sync brought an `m.room.member` event for the account itself that
+    /// it hadn't brought before: the account's profile may have changed.
+    OwnMember,
 }
 
 impl AccountSync {
@@ -192,9 +201,11 @@ impl AccountSync {
         let mut runs = self.service.state();
         let mut room_list_states = self.service.room_list_service().state();
         let mut loading = self.all_rooms.loading_state();
+        let mut room_updates = self.client.subscribe_to_all_room_updates();
         async move {
             let (_rooms, room_changes) = client.rooms_stream();
             pin_mut!(room_changes);
+            let mut own_members = OwnMemberEvents::default();
             loop {
                 let change = select! {
                     Some(state) = runs.next() => SyncChange::Run(state.into()),
@@ -206,6 +217,17 @@ impl AccountSync {
                     }
                     Some(_) = loading.next() => SyncChange::Counted,
                     Some(_) = room_changes.next() => SyncChange::Counted,
+                    update = room_updates.recv() => match update {
+                        Ok(updates) => {
+                            if !own_members.is_any_new(&client, &updates) {
+                                continue;
+                            }
+                            SyncChange::OwnMember
+                        }
+                        // Updates were missed, so one of them may have been it.
+                        Err(RecvError::Lagged(_)) => SyncChange::OwnMember,
+                        Err(RecvError::Closed) => return,
+                    },
                     else => return,
                 };
                 if on_change(change).await.is_break() {
@@ -713,6 +735,78 @@ impl Kept {
             .await
             .map(|_previous| ())
     }
+
+    /// The account's display name as kept; `None` when none is kept or it
+    /// couldn't be read.
+    pub(crate) async fn display_name(&self) -> Option<String> {
+        match self.0.state_store().get_custom_value(DISPLAY_NAME).await {
+            Ok(Some(name)) => String::from_utf8(name).ok(),
+            Ok(None) => None,
+            Err(error) => {
+                tracing::warn!(%error, "couldn't read the kept display name");
+                None
+            }
+        }
+    }
+
+    /// Keeps `name` as the account's display name; `None` keeps that it has
+    /// none.
+    ///
+    /// # Errors
+    ///
+    /// The store wouldn't take it.
+    pub(crate) async fn keep_display_name(&self, name: Option<&str>) -> Result<(), StoreError> {
+        let store = self.0.state_store();
+        match name {
+            Some(name) => store.set_custom_value(DISPLAY_NAME, name.as_bytes().to_vec()).await,
+            None => store.remove_custom_value(DISPLAY_NAME).await,
+        }
+        .map(|_previous| ())
+    }
+}
+
+/// The own member events sync has brought, by room, so the same event
+/// brought again counts once.
+#[derive(Default)]
+struct OwnMemberEvents(HashMap<OwnedRoomId, OwnedEventId>);
+
+impl OwnMemberEvents {
+    /// Whether `updates` bring an `m.room.member` event for the account
+    /// that hasn't been seen in its room before; records each one.
+    fn is_any_new(&mut self, client: &Client, updates: &RoomUpdates) -> bool {
+        let Some(own_user) = client.user_id() else { return false };
+        let mut any_new = false;
+        for (room, update) in &updates.joined {
+            let (StateUpdates::Before(state) | StateUpdates::After(state)) = &update.state;
+            let ids = state
+                .iter()
+                .filter_map(|event| own_member_event_id(event, own_user.as_str()))
+                .chain(
+                    update
+                        .timeline
+                        .events
+                        .iter()
+                        .filter_map(|event| own_member_event_id(event.raw(), own_user.as_str())),
+                );
+            for id in ids {
+                if self.0.get(room) != Some(&id) {
+                    self.0.insert(room.clone(), id);
+                    any_new = true;
+                }
+            }
+        }
+        any_new
+    }
+}
+
+/// The id of `event` when it is an `m.room.member` event about `own_user`.
+fn own_member_event_id<T>(event: &Raw<T>, own_user: &str) -> Option<OwnedEventId> {
+    let field = |name: &str| event.get_field::<String>(name).ok().flatten();
+    let is_own_member =
+        field("type").as_deref() == Some("m.room.member") && field("state_key").as_deref() == Some(own_user);
+    is_own_member
+        .then(|| event.get_field::<OwnedEventId>("event_id").ok().flatten())
+        .flatten()
 }
 
 /// The custom value's key for `space`'s rows.

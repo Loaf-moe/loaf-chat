@@ -18,8 +18,8 @@ use tokio::time::sleep;
 use super::live_list::{LiveList, reconcile};
 use super::rows::{flatten, group_by_person, sort_by_name};
 use super::sdk::{AccountSync, Kept, SlidingSyncCheck, Spaces, SyncChange, SyncRun};
-use super::sync::{Observed, RequiredFeature, SyncState, SyncStates};
-use super::{Channel, DirectRow, RoomId, Space, SpaceRow};
+use super::sync::{Observed, Reachability, RequiredFeature, SyncState, SyncStates};
+use super::{Channel, DirectRow, Profile, Profiles, RoomId, Space, SpaceRow};
 use crate::core::CoreRuntime;
 use crate::retry::next_retry;
 use crate::session::{MatrixClient, UserId};
@@ -94,6 +94,46 @@ pub(crate) struct RoomsService {
     space_rows: SpaceRows,
     /// The tasks keeping the lists current, stopped with the service.
     tasks: Mutex<Vec<AbortHandle>>,
+    /// The account's profile, as last known.
+    profile: SharedObservable<Profile>,
+    /// Asks the server for the profile, one ask at a time.
+    profile_asker: ProfileAsker,
+}
+
+/// Asks the server for the account's profile and keeps what it answers.
+#[derive(Clone)]
+struct ProfileAsker {
+    /// Who asks.
+    client: MatrixClient,
+    /// Where the profile is kept.
+    kept: Kept,
+    /// What is published.
+    profile: SharedObservable<Profile>,
+    /// Held for the whole of an ask, so asks answer in the order sent.
+    one_at_a_time: Arc<AsyncMutex<()>>,
+}
+
+impl ProfileAsker {
+    /// Asks the server for the display name and, when it differs from the
+    /// one known, keeps it with the store and publishes it. A blank name
+    /// reads as none. A failed ask is logged and changes nothing.
+    async fn ask(self) {
+        let _one_at_a_time = self.one_at_a_time.lock().await;
+        let display_name = match self.client.display_name().await {
+            Ok(name) => name.filter(|name| !name.trim().is_empty()),
+            Err(error) => {
+                tracing::warn!(%error, "couldn't ask the server for the account's display name");
+                return;
+            }
+        };
+        if self.profile.get().display_name == display_name {
+            return;
+        }
+        if let Err(error) = self.kept.keep_display_name(display_name.as_deref()).await {
+            tracing::warn!(%error, "couldn't keep the account's display name");
+        }
+        self.profile.set(Profile { display_name });
+    }
 }
 
 /// The rows each space showed last: in memory, so a space's list shows
@@ -197,6 +237,10 @@ impl RoomsService {
         let finished_before = sync.is_first_sync_finished().await?;
         let server = user.server_name().to_owned();
         let space_rows = SpaceRows::load(&sync).await;
+        let kept = sync.kept();
+        let profile = SharedObservable::new(Profile {
+            display_name: kept.display_name().await,
+        });
         let arrived = sync.arrived();
         let observed = Observed {
             finished_before,
@@ -218,6 +262,13 @@ impl RoomsService {
             home_rooms: SharedList::default(),
             space_rows,
             tasks: Mutex::new(Vec::new()),
+            profile_asker: ProfileAsker {
+                client: client.clone(),
+                kept,
+                profile: profile.clone(),
+                one_at_a_time: Arc::default(),
+            },
+            profile,
         });
         let weak = Arc::downgrade(&service);
         let watcher = runtime.spawn(service.sync.watch(move |change| {
@@ -314,6 +365,22 @@ impl RoomsService {
         self.spawn(keep_rows_of_every_space(spaces, space_rows));
     }
 
+    /// The account's profile now and as it changes.
+    pub(crate) fn profiles(&self) -> Profiles {
+        Profiles::new(self.profile.subscribe_reset())
+    }
+
+    /// Asks the server for the account's profile in a task of its own.
+    fn ask_profile(&self) {
+        self.spawn(self.profile_asker.clone().ask());
+    }
+
+    /// Starts the sync and asks for the profile it may have missed.
+    async fn start_sync(&self) {
+        self.sync.start().await;
+        self.ask_profile();
+    }
+
     /// The sync state now and as it changes.
     pub(crate) fn states(&self) -> SyncStates {
         SyncStates::new(self.state.subscribe_reset())
@@ -352,13 +419,13 @@ impl RoomsService {
     async fn start_if_supported(self: &Arc<Self>, control: &mut Control) {
         let support = *lock(&self.support);
         match support {
-            Support::Supported => self.sync.start().await,
+            Support::Supported => self.start_sync().await,
             Support::Unsupported => {}
             Support::Unchecked | Support::Unanswered => match self.sync.cached_sliding_sync().await {
                 Some(has_sliding_sync) => {
                     self.set_support(has_sliding_sync);
                     if has_sliding_sync {
-                        self.sync.start().await;
+                        self.start_sync().await;
                     }
                 }
                 None if control.checking.is_none() => {
@@ -386,7 +453,7 @@ impl RoomsService {
         control.checking = None;
         self.set_support(has_sliding_sync);
         if has_sliding_sync && control.wanted {
-            self.sync.start().await;
+            self.start_sync().await;
         }
         self.publish().await;
     }
@@ -401,6 +468,7 @@ impl RoomsService {
                 self.schedule_restart().await;
             }
             SyncChange::Synced => self.control.lock().await.restart_delay = None,
+            SyncChange::OwnMember => self.ask_profile(),
             SyncChange::Run(_) | SyncChange::Counted => {}
         }
         self.publish().await;
@@ -429,14 +497,16 @@ impl RoomsService {
         let mut control = self.control.lock().await;
         control.restarting = None;
         if control.wanted && matches!(self.sync.run(), SyncRun::Ended { cause: _ }) {
-            self.sync.start().await;
+            self.start_sync().await;
         }
         self.publish().await;
     }
 
     /// Derives the state from what the sync reports now and publishes it.
     /// The first time it is `Ready` on this device, keeps that with the
-    /// store, so later starts are `Ready` at once.
+    /// store, so later starts are `Ready` at once. When the server comes
+    /// back in reach, asks for the profile, which may have changed while
+    /// it was out of reach.
     async fn publish(&self) {
         let mut finished_before = self.finished_before.lock().await;
         let support = *lock(&self.support);
@@ -465,7 +535,12 @@ impl RoomsService {
             }
             state
         };
+        let was_reachable = is_reachable(&self.state.get());
+        let reachable = is_reachable(&state);
         self.state.set_if_not_eq(state);
+        if reachable && !was_reachable {
+            self.ask_profile();
+        }
     }
 }
 
@@ -485,6 +560,19 @@ impl Drop for RoomsService {
             task.abort();
         }
     }
+}
+
+/// Whether `state` has the server answering.
+const fn is_reachable(state: &SyncState) -> bool {
+    matches!(
+        state,
+        SyncState::Gathering {
+            progress: _,
+            reachable: Reachability::Reachable,
+        } | SyncState::Ready {
+            reachable: Reachability::Reachable
+        }
+    )
 }
 
 /// A live list of `list`'s rows.

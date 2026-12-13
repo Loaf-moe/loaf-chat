@@ -19,6 +19,8 @@ mod one_at_a_time;
 #[cfg(test)]
 mod password;
 #[cfg(test)]
+mod profile;
+#[cfg(test)]
 mod support;
 #[cfg(test)]
 mod sync;
