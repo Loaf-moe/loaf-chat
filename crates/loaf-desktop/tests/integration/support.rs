@@ -11,7 +11,8 @@ use std::time::Instant;
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use loaf_core::core::{CoreConfig, Platform};
 use loaf_core::fakes::{FakeSecretStore, ScriptedAuthBrowser};
-use loaf_core::session::SessionState;
+use loaf_core::session::{Account, SessionState};
+use loaf_core::test_support::{RoomListAnswer, SyncedRoom, mount_sliding_sync};
 use loaf_desktop::{Bridge, init, open_window};
 use matrix_sdk::test_utils::mocks::MatrixMockServer;
 use serde_json::{Value, json};
@@ -183,6 +184,17 @@ impl Homeserver {
             .await;
     }
 
+    /// Takes alice by password, lets her sign out, and syncs `rooms` by
+    /// Simplified Sliding Sync, counting `total` rooms. Mount before she
+    /// signs in: signing in keeps the server's `/versions`. Returns the
+    /// room list's answer, for the test to change.
+    pub async fn mount_synced_account(&self, rooms: &[SyncedRoom], total: u32) -> RoomListAnswer {
+        self.mount_password_flow().await;
+        self.mount_password_login("alice", "pw").await;
+        self.mount_logout().await;
+        mount_sliding_sync(&self.mock, rooms, total).await
+    }
+
     /// How many requests the server received.
     pub async fn request_count(&self) -> usize {
         self.mock.server().received_requests().await.unwrap_or_default().len()
@@ -274,6 +286,30 @@ impl Ports {
             server.password_sign_in().unwrap().sign_in("alice", "pw").await.unwrap();
         });
     }
+}
+
+/// Signs alice in on `server` from outside the window, as another part of
+/// the app would, and returns her account.
+pub fn sign_in(cx: &mut VisualTestContext, ports: &Ports, server: &Homeserver) -> Account {
+    let session = cx.read(|cx| Arc::clone(cx.global::<Bridge>().core().session()));
+    let SessionState::SignedOut(signed_out) = session.state().get() else {
+        panic!("signed in already");
+    };
+    let address = server.address();
+    ports.block_on(async move {
+        let server = signed_out.discover(&address).await.unwrap();
+        server.password_sign_in().unwrap().sign_in("alice", "pw").await.unwrap();
+    });
+    account(cx)
+}
+
+/// The signed-in account.
+pub fn account(cx: &mut VisualTestContext) -> Account {
+    let session = cx.read(|cx| Arc::clone(cx.global::<Bridge>().core().session()));
+    let SessionState::SignedIn(account) = session.state().get() else {
+        panic!("not signed in");
+    };
+    account
 }
 
 /// Launches the app on `ports` as `run` does, signing in from `home`, and
