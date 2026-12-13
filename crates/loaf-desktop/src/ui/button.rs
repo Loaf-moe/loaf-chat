@@ -246,7 +246,10 @@ impl RenderOnce for Button {
             .debug_selector(move || format!("button {label}"))
             .relative()
             .flex()
-            .flex_none()
+            // It may shrink to its room, never past it; the label truncates.
+            .flex_initial()
+            .min_w_0()
+            .max_w_full()
             .items_center()
             .justify_center()
             .h(self.size.height())
@@ -423,6 +426,53 @@ mod unit_tests {
         let label = cx.debug_bounds("button invite people label").unwrap();
         assert_eq!(icon.size.width, ICON_SM);
         assert_eq!(icon.right() + SPACE_2, label.left());
+    }
+
+    /// Buttons sized to their labels, each label too long for its 120px
+    /// room: one in a column, one in a row.
+    struct Cramped;
+
+    /// The column's button label.
+    const IN_COLUMN: &str = "use another server for this column";
+    /// The row's button label.
+    const IN_ROW: &str = "use another server for this row";
+
+    impl Render for Cramped {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .child(
+                    div()
+                        .w(px(120.0))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .debug_selector(|| "column".into())
+                        .child(Button::new("in-column", IN_COLUMN)),
+                )
+                .child(
+                    div()
+                        .w(px(120.0))
+                        .flex()
+                        .debug_selector(|| "row".into())
+                        .child(Button::new("in-row", IN_ROW)),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn a_long_label_stays_inside_its_room(cx: &mut TestAppContext) {
+        let (_, cx) = themed_window(cx, WindowAppearance::Light, |_, _| Cramped);
+        cx.run_until_parked();
+        for (room, label) in [("column", IN_COLUMN), ("row", IN_ROW)] {
+            let room_bounds = cx.debug_bounds(Box::leak(room.to_owned().into_boxed_str())).unwrap();
+            let button = cx
+                .debug_bounds(Box::leak(format!("button {label}").into_boxed_str()))
+                .unwrap();
+            assert!(
+                button.right() <= room_bounds.right(),
+                "{room}: {button:?} past {room_bounds:?}"
+            );
+        }
     }
 
     #[gpui::test]
