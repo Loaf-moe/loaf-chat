@@ -4,10 +4,6 @@
 /// A list's rows now and each change to them.
 mod live_list;
 /// Flattening a space, grouping direct rooms, and names that stand in.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by the lists, which the next change adds")
-)]
 mod rows;
 /// The only place in `rooms` that touches matrix-sdk's types.
 mod sdk;
@@ -29,7 +25,9 @@ use crate::session::{DeviceId, Session, UserId};
 use live_list::Keyed;
 
 /// The signed-in account's rooms and their sync. Once the account has been
-/// signed out, everything it hands out has ended.
+/// signed out, everything it hands out has ended. Every list comes as
+/// inserts, removes and sets, so a row that appears is one insert and a row
+/// that goes is one remove.
 #[derive(Clone)]
 pub struct Rooms {
     /// Holds the signed-in account's sync.
@@ -52,6 +50,46 @@ impl Rooms {
         self.session
             .rooms_of(&self.device)
             .map_or_else(SyncStates::ended, |rooms| rooms.states())
+    }
+
+    /// The top-level spaces the account has joined, in the order the
+    /// account gives them (MSC3230), then by id: the rail.
+    #[must_use]
+    pub fn spaces(&self) -> LiveList<Space> {
+        self.session
+            .rooms_of(&self.device)
+            .map_or_else(LiveList::ended, |rooms| rooms.spaces())
+    }
+
+    /// The rows of the space `id`: its own channels, then each category
+    /// with its channels, joined or not. Holds the rows it showed last at
+    /// once, offline too, and the server's once they arrive; asks the
+    /// server for the space's hierarchy, and keeps the rows current, only
+    /// while the list is held. An empty list that has ended when `id`
+    /// isn't a space the account has joined.
+    #[must_use]
+    pub fn space(&self, id: &RoomId) -> LiveList<SpaceRow> {
+        self.session
+            .rooms_of(&self.device)
+            .map_or_else(LiveList::ended, |rooms| rooms.space(id))
+    }
+
+    /// Home's direct messages, most recent first: a person's only room, a
+    /// person with several rooms over each of them, and group chats.
+    #[must_use]
+    pub fn direct_messages(&self) -> LiveList<DirectRow> {
+        self.session
+            .rooms_of(&self.device)
+            .map_or_else(LiveList::ended, |rooms| rooms.direct_messages())
+    }
+
+    /// Home's named rooms, by name: the joined rooms that are no direct
+    /// message and inside none of the account's joined spaces.
+    #[must_use]
+    pub fn home_rooms(&self) -> LiveList<Channel> {
+        self.session
+            .rooms_of(&self.device)
+            .map_or_else(LiveList::ended, |rooms| rooms.home_rooms())
     }
 }
 

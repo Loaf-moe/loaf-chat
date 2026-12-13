@@ -33,11 +33,19 @@ impl<T: Clone + Send + Sync + 'static> LiveList<T> {
         Some(batch)
     }
 
+    /// The same list, holding `guard` until it is dropped: the work that
+    /// keeps the list current stops when nobody holds the list any more.
+    pub(crate) fn holding(self, guard: impl Send + 'static) -> Self {
+        Self {
+            rows: self.rows,
+            diffs: Box::pin(self.diffs.map(move |batch| {
+                let _held = &guard;
+                batch
+            })),
+        }
+    }
+
     /// A list with no rows whose [`Self::next`] is `None` at once.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by the lists, which the next change adds")
-    )]
     pub(crate) fn ended() -> Self {
         Self {
             rows: Vec::new(),
@@ -98,10 +106,6 @@ where
 }
 
 /// What tells one row from another across a change to the list.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by the lists, which the next change adds")
-)]
 pub(crate) trait Keyed {
     /// The part of a row that stays the same while the rest changes.
     type Key: Eq + Hash + Clone;
@@ -113,10 +117,6 @@ pub(crate) trait Keyed {
 /// Changes `list` into `rows` with inserts, removes and sets that leave
 /// kept rows in place, sent as one batch. Every list goes through this, so
 /// the apps only ever see inserts, removes and sets.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by the lists, which the next change adds")
-)]
 pub(crate) fn reconcile<T>(list: &mut ObservableVector<T>, rows: Vec<T>)
 where
     T: Keyed + Clone + PartialEq + Send + Sync + 'static,
@@ -160,6 +160,8 @@ where
 
 #[cfg(test)]
 mod unit_tests {
+    use alloc::sync::Arc;
+
     use futures_util::FutureExt as _;
 
     use super::*;
@@ -287,5 +289,15 @@ mod unit_tests {
         let mut list = LiveList::<Row>::ended();
         assert_eq!(list.rows(), []);
         assert!(list.next().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_held_guard_goes_with_the_list() {
+        let source = ObservableVector::<Row>::new();
+        let guard = Arc::new(());
+        let list = LiveList::from(&source).holding(Arc::clone(&guard));
+        assert_eq!(Arc::strong_count(&guard), 2);
+        drop(list);
+        assert_eq!(Arc::strong_count(&guard), 1);
     }
 }

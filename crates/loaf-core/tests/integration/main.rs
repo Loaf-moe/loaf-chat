@@ -11,6 +11,8 @@ mod discovery;
 #[cfg(test)]
 mod keeping_the_session;
 #[cfg(test)]
+mod lists;
+#[cfg(test)]
 mod logs;
 #[cfg(test)]
 mod one_at_a_time;
