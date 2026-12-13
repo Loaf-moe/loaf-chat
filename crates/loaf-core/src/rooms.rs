@@ -3,6 +3,12 @@
 
 /// A list's rows now and each change to them.
 mod live_list;
+/// Flattening a space, grouping direct rooms, and names that stand in.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "used by the lists, which the next change adds")
+)]
+mod rows;
 
 pub use live_list::LiveList;
 
