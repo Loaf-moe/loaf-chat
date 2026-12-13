@@ -4691,7 +4691,6 @@ dependencies = [
  "async-trait",
  "eyeball",
  "eyeball-im",
- "eyeball-im-util",
  "futures-util",
  "loaf-core",
  "matrix-sdk",

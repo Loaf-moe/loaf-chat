@@ -13,7 +13,6 @@ workspace = true
 async-trait = "0.1.92"
 eyeball = "0.8.8"
 eyeball-im = "0.9.1"
-eyeball-im-util = "0.11.0"
 futures-util = { version = "0.3.34", default-features = false }
 matrix-sdk = { version = "=0.19.1", default-features = false, features = [
   "e2e-encryption",
