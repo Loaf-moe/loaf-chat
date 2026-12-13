@@ -71,7 +71,9 @@ the full match (below) over 1px-down only or a stock curve.
 **Page to page.** The design system reveals a new page through a circle
 growing from the bottom-right corner. GPUI clips only to rectangles and can't
 draw a page off screen, so the circle can't be built without patching GPUI's
-renderers. Chris chose a cross-fade over a rectangular reveal or a GPUI fork.
+renderers. Chris chose a cross-fade for now; the circle comes with the GPUI
+patch that letter spacing and voice chat also need (Basecamp card "Rust
+rewrite: page rise transition in GPUI").
 
 ## Design
 
