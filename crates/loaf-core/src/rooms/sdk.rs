@@ -11,7 +11,7 @@ use core::pin::Pin;
 use core::time::Duration;
 use std::collections::{HashMap, HashSet};
 
-use eyeball_im::Vector;
+use eyeball_im::{Vector, VectorDiff};
 use futures_util::stream::SelectAll;
 use futures_util::{Stream, StreamExt as _, pin_mut};
 use matrix_sdk::deserialized_responses::SyncOrStrippedState;
@@ -364,8 +364,22 @@ impl AccountSync {
             loop {
                 select! {
                     Some(batch) = entries.next() => {
+                        let adds = batch.iter().any(adds_rows);
                         for diff in batch {
                             diff.apply(&mut rooms);
+                        }
+                        // A room joined in the same sync as a space that
+                        // lists it passes the filter before the space
+                        // service has caught up; the filter is set from the
+                        // client's rooms now, and its own batch follows
+                        // this one, so the room never shows.
+                        if adds {
+                            let now = rooms_in_spaces_now(&spaces).await;
+                            if now != in_spaces {
+                                in_spaces = now;
+                                controller.set_filter(Box::new(is_on_home(in_spaces.clone())));
+                                continue;
+                            }
                         }
                         let (direct, named) = home_rows(&rooms).await;
                         publish(direct, named);
@@ -655,6 +669,32 @@ async fn rooms_in_spaces(spaces: &SpaceService) -> HashSet<OwnedRoomId> {
         .iter()
         .flat_map(|filter| filter.descendants.iter().cloned())
         .collect()
+}
+
+/// Every room any joined space lists, as deep as they go, worked out from
+/// the client's rooms now rather than the space service's last update.
+async fn rooms_in_spaces_now(spaces: &SpaceService) -> HashSet<OwnedRoomId> {
+    spaces
+        .space_filters()
+        .await
+        .iter()
+        .flat_map(|filter| filter.descendants.iter().cloned())
+        .collect()
+}
+
+/// Whether `diff` can bring a room into a list.
+const fn adds_rows<T>(diff: &VectorDiff<T>) -> bool
+where
+    T: Clone,
+{
+    matches!(
+        diff,
+        VectorDiff::Append { values: _ }
+            | VectorDiff::PushFront { value: _ }
+            | VectorDiff::PushBack { value: _ }
+            | VectorDiff::Insert { index: _, value: _ }
+            | VectorDiff::Reset { values: _ }
+    )
 }
 
 /// Whether a room is on Home: its state has arrived, the account is in it,

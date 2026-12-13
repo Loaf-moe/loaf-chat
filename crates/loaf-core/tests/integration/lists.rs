@@ -443,6 +443,63 @@ async fn a_change_elsewhere_sends_no_reset_or_clear() {
 }
 
 #[tokio::test]
+async fn a_room_joined_with_its_space_never_shows_on_home() {
+    let mut fixture = synced_account().await;
+    let rooms = fixture.rooms();
+    let mut direct = rooms.direct_messages();
+    let mut home = rooms.home_rooms();
+    wait_for_rows(&mut direct, &synced_direct_rows()).await;
+    wait_for_rows(&mut home, &synced_home_rooms()).await;
+
+    // One answer joins a space and the room and conversation inside it.
+    mount_hierarchy(&fixture.homeserver.mock, "!club:example.org", &[]).await;
+    fixture.sync(|synced| {
+        synced.extend([
+            SyncedRoom::space("!club:example.org", "Club").with_children(&["!lounge:example.org", "!dana:example.org"]),
+            SyncedRoom::room("!lounge:example.org", "lounge"),
+            SyncedRoom::room("!dana:example.org", "")
+                .direct_with(&["@dana:example.org"])
+                .with_heroes(&[("@dana:example.org", "Dana")])
+                .active_at(9),
+        ]);
+    });
+    let mut spaces = rooms.spaces();
+    let mut with_club = synced_spaces();
+    with_club.insert(0, space("club", "Club"));
+    wait_for_rows(&mut spaces, &with_club).await;
+
+    // A later answer brings a room on Home; every change before it has
+    // reached the lists by the time it shows.
+    fixture.sync(|synced| synced.push(SyncedRoom::room("!attic:example.org", "attic")));
+    let mut home_diffs = Vec::new();
+    timeout(Duration::from_secs(5), async {
+        while !home.rows().contains(&channel("attic", true)) {
+            home_diffs.extend(home.next().await.unwrap());
+        }
+    })
+    .await
+    .expect("attic never reached Home");
+    let mut direct_diffs = Vec::new();
+    while let Some(Some(batch)) = futures_util::FutureExt::now_or_never(direct.next()) {
+        direct_diffs.extend(batch);
+    }
+    // Home's one insert is attic.
+    assert_eq!(inserts(&home_diffs), 1, "{home_diffs:?}");
+    assert_eq!(inserts(&direct_diffs), 0, "{direct_diffs:?}");
+}
+
+/// How many of `diffs` are inserts.
+fn inserts<T>(diffs: &[VectorDiff<T>]) -> usize
+where
+    T: Clone,
+{
+    diffs
+        .iter()
+        .filter(|diff| matches!(diff, VectorDiff::Insert { index: _, value: _ }))
+        .count()
+}
+
+#[tokio::test]
 async fn unjoined_rooms_come_from_the_hierarchy() {
     let fixture = synced_account().await;
     let mut loaf = fixture.rooms().space(&id("loaf"));
