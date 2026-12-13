@@ -15,7 +15,9 @@ use loaf_core::core::{AppState, Core, CoreConfig, Platform};
 use loaf_core::fakes::{FakeSecretStore, ScriptedAuthBrowser};
 use loaf_core::ports::secret_store::SecretStore as _;
 use loaf_core::session::{Account, BrowserSignIn, PasswordSignIn, SessionState, SignedOut};
-use loaf_core::test_support::{HeldResponse, SLIDING_SYNC_PATH, SyncedRoom, room_list_answer, room_list_sync};
+use loaf_core::test_support::{
+    HeldResponse, SLIDING_SYNC_PATH, SyncedRoom, hierarchy_answer, room_list_answer, room_list_sync,
+};
 use matrix_sdk::test_utils::mocks::MatrixMockServer;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -545,4 +547,25 @@ pub async fn take_server_down(homeserver: &MockHomeserver) -> ServerDown {
             .await;
     }
     ServerDown(down)
+}
+
+/// Holds the next answer to `space`'s hierarchy, holding `children`, until
+/// the test releases it. Answers once, before any answer mounted earlier
+/// or later without a hold.
+pub async fn hold_hierarchy(homeserver: &MockHomeserver, space: &str, children: &[SyncedRoom]) -> HeldResponse {
+    let (held, responder) = HeldResponse::new(hierarchy_answer(space, children));
+    Mock::given(method("GET"))
+        .and(path_regex(format!(
+            "^/_matrix/client/v1/rooms/{}/hierarchy$",
+            space
+                .replace('.', "\\.")
+                .replace(':', "(?::|%3A|%3a)")
+                .replace('!', "(?:!|%21)")
+        )))
+        .respond_with(responder)
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&homeserver.mock)
+        .await;
+    held
 }

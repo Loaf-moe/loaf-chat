@@ -12,9 +12,9 @@ use super::lifecycle::Session;
 use super::sign_in::Server;
 use super::stored::StoredSession;
 use super::{DeviceId, UserId};
-#[cfg(any(test, feature = "test-support"))]
-use crate::rooms::break_sync_setup;
 use crate::rooms::{Profiles, Rooms};
+#[cfg(any(test, feature = "test-support"))]
+use crate::rooms::{RoomId, SpaceRow, break_sync_setup, kept_space_rows};
 
 /// Who is signed in on this device. A device id belongs to one sign-in, so
 /// it tells that sign-in from any later one.
@@ -206,6 +206,16 @@ impl Account {
             return Ok(());
         };
         self.session.run(async move { break_sync_setup(&client).await }).await
+    }
+
+    /// The rows this sign-in's store keeps for `space`; `None` when it
+    /// keeps none, or once it has been signed out.
+    pub(crate) async fn kept_space_rows(&self, space: &RoomId) -> Option<Vec<SpaceRow>> {
+        let client = self.session.client_of(&self.login.device)?;
+        let space = space.clone();
+        self.session
+            .run(async move { kept_space_rows(&client, &space).await })
+            .await
     }
 }
 

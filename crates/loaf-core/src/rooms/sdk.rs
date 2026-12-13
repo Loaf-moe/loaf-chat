@@ -435,10 +435,16 @@ impl Spaces {
         }
     }
 
-    /// The ids of the top-level joined spaces.
+    /// The ids of the top-level joined spaces, worked out from the
+    /// client's rooms now: the space service's own list catches up with a
+    /// sync only after it.
     pub(crate) async fn top_level_ids(&self) -> Vec<RoomId> {
-        let (now, _) = self.service.subscribe_to_top_level_joined_spaces().await;
-        now.iter().filter_map(|space| core_room_id(&space.room_id)).collect()
+        self.service
+            .top_level_joined_spaces()
+            .await
+            .iter()
+            .filter_map(|space| core_room_id(&space.room_id))
+            .collect()
     }
 
     /// The children of `space` and of every space inside it, asking the
@@ -768,6 +774,12 @@ pub(crate) async fn break_sync_setup(client: &MatrixClient) -> Result<(), StoreE
         .set_custom_value(FAIL_SYNC_SETUP, vec![1])
         .await
         .map(|_previous| ())
+}
+
+/// The rows `client`'s store keeps for `space`, for tests.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) async fn kept_space_rows(client: &MatrixClient, space: &RoomId) -> Option<Vec<SpaceRow>> {
+    Kept(client.sdk().clone()).space_rows(space).await
 }
 
 /// The values the core keeps with the account's store. Sign-out deletes

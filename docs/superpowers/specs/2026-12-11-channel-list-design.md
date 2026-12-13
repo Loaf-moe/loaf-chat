@@ -244,7 +244,8 @@ core's own immutable values.
   serves them at once on subscribe (so they show on a cached start and
   offline); the live rows replace them when the server answers. After the
   first sync the core builds every joined space's rows once so they are
-  kept.
+  kept; a build cut short by the app going to the background or quitting
+  runs again on a later start for the spaces still missing.
 - A category the server won't describe shows with no channels. When the
   space's own hierarchy fails, what it showed stays and the core asks
   again, waiting longer each time (1 s up to a minute), so a space opened
