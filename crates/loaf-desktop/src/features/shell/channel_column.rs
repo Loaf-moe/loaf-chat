@@ -64,14 +64,15 @@ impl RenderOnce for ChannelColumn {
 /// labelled with its path, each channel a row with the hash, muted with a
 /// disabled join when the account isn't in it.
 pub fn space_entries(rows: &[SpaceRow]) -> Vec<ListEntry> {
-    let mut category: Option<&str> = None;
+    let mut category: Option<String> = None;
     rows.iter()
         .map(|row| match row {
             SpaceRow::Category { id, path, joined: _ } => {
-                category = Some(id.as_str());
-                ListEntry::Section(path.join(PATH_SEPARATOR).into())
+                let label = path.join(PATH_SEPARATOR);
+                category = Some(format!("{} {label}", id.as_str()));
+                ListEntry::Section(label.into())
             }
-            SpaceRow::Channel(channel) => ListEntry::Row(channel_row(channel, category)),
+            SpaceRow::Channel(channel) => ListEntry::Row(channel_row(channel, category.as_deref())),
         })
         .collect()
 }
@@ -92,8 +93,9 @@ pub fn home_entries(direct: &[DirectRow], rooms: &[Channel]) -> Vec<ListEntry> {
     entries
 }
 
-/// `channel` as a row, keyed by its room and the `category` it sits under,
-/// since a room can sit under two.
+/// `channel` as a row, keyed by its room and the `category` it sits under
+/// (the category's id and path), since a room can sit under two categories
+/// and a category can be reached by two paths.
 fn channel_row(channel: &Channel, category: Option<&str>) -> RowSpec {
     let key = category.map_or_else(
         || channel.id.as_str().to_owned(),
@@ -225,7 +227,32 @@ mod unit_tests {
                 ListEntry::Section(_) => None,
             })
             .collect();
-        assert_eq!(keys, ["!a:x !shared:x", "!b:x !shared:x"]);
+        assert_eq!(keys, ["!a:x a !shared:x", "!b:x b !shared:x"]);
+    }
+
+    #[test]
+    fn a_category_reached_by_two_paths_gives_its_rows_two_keys() {
+        // Archive sits under both Projects and Ops, so the core lists it twice.
+        let archive = |parent: &str| SpaceRow::Category {
+            id: id("archive"),
+            path: vec![parent.to_owned(), "Archive".to_owned()],
+            joined: true,
+        };
+        let entries = space_entries(&[
+            archive("Projects"),
+            SpaceRow::Channel(channel("old", true)),
+            archive("Ops"),
+            SpaceRow::Channel(channel("old", true)),
+        ]);
+        let keys: Vec<String> = entries
+            .iter()
+            .filter_map(|entry| match entry {
+                ListEntry::Row(row) => Some(row.key.to_string()),
+                ListEntry::Section(_) => None,
+            })
+            .collect();
+        assert_eq!(keys.len(), 2);
+        assert_ne!(keys.first(), keys.get(1), "{keys:?}");
     }
 
     #[test]
