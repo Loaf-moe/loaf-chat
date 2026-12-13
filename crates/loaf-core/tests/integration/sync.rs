@@ -2,12 +2,17 @@
 
 use core::time::Duration;
 
+use futures_util::FutureExt as _;
+
 use loaf_core::core::AppState;
 use loaf_core::ports::secret_store::SecretStore as _;
 use loaf_core::rooms::{Progress, Reachability, RequiredFeature, SyncState, SyncStates};
-use loaf_core::test_support::{SyncedRoom, break_sync_setup, mount_sliding_sync};
+use loaf_core::test_support::{
+    SyncedRoom, break_sync_setup, mount_sliding_sync, mount_sliding_sync_without_count, room_list_sync,
+};
 use serde_json::json;
 use tokio::time::timeout;
+use wiremock::ResponseTemplate;
 
 use crate::support::{
     MockHomeserver, PASSPHRASE_KEY, SESSION_KEY, TestDevice, account, empty_ok, hold_room_list, is_signed_out,
@@ -155,6 +160,35 @@ async fn an_account_with_no_rooms_reaches_ready() {
 }
 
 #[tokio::test]
+async fn a_server_that_sends_no_count_reaches_ready() {
+    let homeserver = MockHomeserver::new().await;
+    let device = TestDevice::new();
+    mount_sliding_sync_without_count(&homeserver.mock, &three_rooms()).await;
+    let core = launch_signed_in(&homeserver, &device).await;
+
+    wait_for_state(&mut account(&core).unwrap().rooms().sync(), &ready()).await;
+}
+
+#[tokio::test]
+async fn a_sync_that_errors_once_comes_back_ready() {
+    let homeserver = MockHomeserver::new().await;
+    let device = TestDevice::new();
+    // A 400 with no Matrix body, which matrix-sdk doesn't retry.
+    room_list_sync()
+        .respond_with(ResponseTemplate::new(400))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .expect(1)
+        .mount(&homeserver.mock)
+        .await;
+    mount_sliding_sync(&homeserver.mock, &three_rooms(), 3).await;
+    let core = launch_signed_in(&homeserver, &device).await;
+
+    // The error is answered first; dropping the server checks it was.
+    wait_for_state(&mut account(&core).unwrap().rooms().sync(), &ready()).await;
+}
+
+#[tokio::test]
 async fn signing_out_mid_sync_ends_it() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
@@ -183,15 +217,28 @@ async fn signing_out_mid_sync_ends_it() {
 async fn the_background_stops_sync_before_the_store_closes() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
-    mount_sliding_sync(&homeserver.mock, &three_rooms(), 3).await;
+    let rooms = three_rooms();
+    mount_sliding_sync(&homeserver.mock, &rooms, 3).await;
     let core = launch_signed_in(&homeserver, &device).await;
-    let states = account(&core).unwrap().rooms().sync();
-    wait_until(async || states.get() == ready()).await;
+    let mut states = account(&core).unwrap().rooms().sync();
+    wait_for_state(&mut states, &ready()).await;
 
-    core.session().set_app_state(AppState::Background).await;
+    // The room list's next request is in flight when the app goes.
+    let held = hold_room_list(&homeserver, &rooms, 3).await;
+    held.wait_for_request().await;
+    timeout(
+        Duration::from_secs(10),
+        core.session().set_app_state(AppState::Background),
+    )
+    .await
+    .expect("going to the background waited for the request in flight");
     wait_until(async || !device.has_open_store()).await;
     // Stopping on purpose isn't losing the server.
+    while let Some(Some(state)) = states.next().now_or_never() {
+        assert_eq!(state, ready());
+    }
     assert_eq!(states.get(), ready());
+    held.release();
 
     let before = sliding_sync_requests(&homeserver).await;
     core.session().set_app_state(AppState::Foreground).await;
