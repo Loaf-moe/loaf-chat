@@ -11,6 +11,7 @@ use std::sync::{Mutex, PoisonError};
 use matrix_sdk::StoreError;
 use matrix_sdk::test_utils::mocks::MatrixMockServer;
 
+use crate::rooms::{RoomId, SpaceRow};
 use crate::session::Account;
 use serde_json::{Map, Value, json};
 use tokio::sync::Notify;
@@ -398,7 +399,8 @@ impl Respond for HierarchyAnswer {
 /// The hierarchy answer for `space` holding `children`: the space first,
 /// with an `m.space.child` event per child in the order given, then each
 /// child.
-fn hierarchy_answer(space: &str, children: &[SyncedRoom]) -> ResponseTemplate {
+#[must_use]
+pub fn hierarchy_answer(space: &str, children: &[SyncedRoom]) -> ResponseTemplate {
     let children_state: Vec<Value> = children
         .iter()
         .zip(0_u32..)
@@ -527,4 +529,10 @@ impl Respond for HeldResponder {
 /// The store wouldn't take the value that says so.
 pub async fn break_sync_setup(account: &Account) -> Result<(), StoreError> {
     account.break_sync_setup().await
+}
+
+/// The rows `account`'s store keeps for `space`, read from the store
+/// itself; `None` when it keeps none, or once the account is signed out.
+pub async fn kept_space_rows(account: &Account, space: &RoomId) -> Option<Vec<SpaceRow>> {
+    account.kept_space_rows(space).await
 }

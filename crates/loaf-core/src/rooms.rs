@@ -17,7 +17,7 @@ mod sync;
 pub use live_list::{Keyed, LiveList};
 pub use profile::{Profile, Profiles};
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use sdk::break_sync_setup;
+pub(crate) use sdk::{break_sync_setup, kept_space_rows};
 pub(crate) use service::{RoomsService, SyncSetupError};
 pub use sync::{Progress, Reachability, RequiredFeature, SyncState, SyncStates};
 

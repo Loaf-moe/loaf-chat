@@ -94,6 +94,11 @@ pub(crate) struct RoomsService {
     space_rows: SpaceRows,
     /// The tasks keeping the lists current, stopped with the service.
     tasks: Mutex<Vec<AbortHandle>>,
+    /// The tasks that run once to an end (profile asks, the warm-up),
+    /// stopped with the sync so none runs on a closed store.
+    one_shots: Mutex<Vec<AbortHandle>>,
+    /// Whether every top-level space's rows are still to be kept.
+    warm_up: Arc<Mutex<WarmUp>>,
     /// The account's profile, as last known.
     profile: SharedObservable<Profile>,
     /// Asks the server for the profile, one ask at a time.
@@ -162,14 +167,20 @@ impl SpaceRows {
         }
     }
 
+    /// Whether rows are kept for `space`.
+    fn has(&self, space: &RoomId) -> bool {
+        lock(&self.rows).contains_key(space)
+    }
+
     /// The rows `space` showed last; none when it hasn't shown any.
     fn of(&self, space: &RoomId) -> Vec<SpaceRow> {
         lock(&self.rows).get(space).cloned().unwrap_or_default()
     }
 
-    /// Keeps `rows` as what `space` shows, in memory and with the store,
-    /// when they differ from what it showed last. A store that won't take
-    /// them is logged.
+    /// Keeps `rows` as what `space` shows, with the store and then in
+    /// memory, when they differ from what it showed last. A store that
+    /// won't take them is logged and memory left as it was, so the same
+    /// rows are written again next time.
     async fn keep(&self, space: &RoomId, rows: &[SpaceRow]) {
         if lock(&self.rows)
             .get(space)
@@ -177,10 +188,12 @@ impl SpaceRows {
         {
             return;
         }
-        if let Err(error) = self.kept.keep_space_rows(space, rows).await {
-            tracing::warn!(%error, space = space.as_str(), "couldn't keep a space's rows");
+        match self.kept.keep_space_rows(space, rows).await {
+            Ok(()) => {
+                lock(&self.rows).insert(space.clone(), rows.to_vec());
+            }
+            Err(error) => tracing::warn!(%error, space = space.as_str(), "couldn't keep a space's rows"),
         }
-        lock(&self.rows).insert(space.clone(), rows.to_vec());
     }
 }
 
@@ -191,6 +204,17 @@ impl Drop for AbortOnDrop {
     fn drop(&mut self) {
         self.0.abort();
     }
+}
+
+/// Where the warm-up that keeps every top-level space's rows stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WarmUp {
+    /// To run the next time the sync is ready and the server answers.
+    Due,
+    /// Running.
+    Running,
+    /// Ran to its end on this start.
+    Done,
 }
 
 /// Whether the server has sliding sync, as far as is known.
@@ -266,6 +290,8 @@ impl RoomsService {
             home_rooms: SharedList::default(),
             space_rows,
             tasks: Mutex::new(Vec::new()),
+            one_shots: Mutex::new(Vec::new()),
+            warm_up: Arc::new(Mutex::new(WarmUp::Due)),
             profile_asker: ProfileAsker {
                 client: client.clone(),
                 kept,
@@ -315,6 +341,14 @@ impl RoomsService {
         task
     }
 
+    /// Runs `work`, which ends by itself, in a task [`Self::stop`] stops.
+    fn spawn_one_shot(&self, work: impl Future<Output = ()> + Send + 'static) {
+        let task = self.runtime.spawn(work).abort_handle();
+        let mut one_shots = lock(&self.one_shots);
+        one_shots.retain(|running| !running.is_finished());
+        one_shots.push(task);
+    }
+
     /// The top-level joined spaces, in the account's order.
     pub(crate) fn spaces(&self) -> LiveList<Space> {
         list_of(&self.spaces)
@@ -360,13 +394,26 @@ impl RoomsService {
         list.holding(AbortOnDrop(task))
     }
 
-    /// Loads every top-level space's rows once and keeps them, so each
-    /// shows at once the first time it is opened, offline too. A space
-    /// whose hierarchy fails is logged and skipped.
+    /// Loads the rows of every top-level space that has none kept and
+    /// keeps them, so each shows at once the first time it is opened,
+    /// offline too, when the warm-up is due: once per start of the
+    /// service, and again after a stop cut it short. A space whose hierarchy fails is logged
+    /// and skipped.
     fn keep_every_spaces_rows(&self) {
+        {
+            let mut warm_up = lock(&self.warm_up);
+            if *warm_up != WarmUp::Due {
+                return;
+            }
+            *warm_up = WarmUp::Running;
+        }
         let spaces = self.sync.spaces();
         let space_rows = self.space_rows.clone();
-        self.spawn(keep_rows_of_every_space(spaces, space_rows));
+        let warm_up = Arc::clone(&self.warm_up);
+        self.spawn_one_shot(async move {
+            keep_rows_of_every_space(spaces, space_rows).await;
+            *lock(&warm_up) = WarmUp::Done;
+        });
     }
 
     /// The account's profile now and as it changes.
@@ -376,7 +423,7 @@ impl RoomsService {
 
     /// Asks the server for the account's profile in a task of its own.
     fn ask_profile(&self) {
-        self.spawn(self.profile_asker.clone().ask());
+        self.spawn_one_shot(self.profile_asker.clone().ask());
     }
 
     /// Starts the sync and asks for the profile it may have missed.
@@ -403,6 +450,8 @@ impl RoomsService {
     }
 
     /// Stops syncing and waits until it has stopped, so the store can close.
+    /// Stops the profile asks and the warm-up too, which runs again on the
+    /// next start if this cut it short; the lists' own tasks keep going.
     /// A stop asked for isn't reported as the server being out of reach.
     pub(crate) async fn stop(&self) {
         let mut control = self.control.lock().await;
@@ -413,6 +462,15 @@ impl RoomsService {
             .flatten()
         {
             task.abort();
+        }
+        for task in lock(&self.one_shots).drain(..) {
+            task.abort();
+        }
+        {
+            let mut warm_up = lock(&self.warm_up);
+            if *warm_up == WarmUp::Running {
+                *warm_up = WarmUp::Due;
+            }
         }
         self.sync.stop().await;
         self.publish().await;
@@ -508,9 +566,10 @@ impl RoomsService {
 
     /// Derives the state from what the sync reports now and publishes it.
     /// The first time it is `Ready` on this device, keeps that with the
-    /// store, so later starts are `Ready` at once. When the server comes
-    /// back in reach, asks for the profile, which may have changed while
-    /// it was out of reach.
+    /// store, so later starts are `Ready` at once. While the sync runs and
+    /// is `Ready` with the server answering, starts the warm-up when it is
+    /// due. When the server comes back in reach, asks for the profile,
+    /// which may have changed while it was out of reach.
     async fn publish(&self) {
         let mut finished_before = self.finished_before.lock().await;
         let support = *lock(&self.support);
@@ -530,15 +589,21 @@ impl RoomsService {
             let state = SyncState::after(&observed, &self.server);
             if state.finishes_first_sync(&observed) {
                 match self.sync.mark_first_sync_finished().await {
-                    Ok(()) => {
-                        *finished_before = true;
-                        self.keep_every_spaces_rows();
-                    }
+                    Ok(()) => *finished_before = true,
                     Err(error) => tracing::warn!(%error, "couldn't keep that the first sync finished"),
                 }
             }
             state
         };
+        // Only while the sync runs: a stop publishes too, as the store closes.
+        if self.sync.run() == SyncRun::Running
+            && state
+                == (SyncState::Ready {
+                    reachable: Reachability::Reachable,
+                })
+        {
+            self.keep_every_spaces_rows();
+        }
         let was_reachable = is_reachable(&self.state.get());
         let reachable = is_reachable(&state);
         self.state.set_if_not_eq(state);
@@ -560,7 +625,18 @@ impl Drop for RoomsService {
         {
             task.abort();
         }
-        for task in self.tasks.get_mut().unwrap_or_else(PoisonError::into_inner).drain(..) {
+        for task in self
+            .tasks
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .drain(..)
+            .chain(
+                self.one_shots
+                    .get_mut()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .drain(..),
+            )
+        {
             task.abort();
         }
     }
@@ -587,9 +663,13 @@ where
     LiveList::from(&*lock(list))
 }
 
-/// Loads each top-level space's rows and keeps them, one space at a time.
+/// Loads the rows of each top-level space that has none kept and keeps
+/// them, one space at a time.
 async fn keep_rows_of_every_space(spaces: Spaces, space_rows: SpaceRows) {
     for space in spaces.top_level_ids().await {
+        if space_rows.has(&space) {
+            continue;
+        }
         match spaces.load_tree(&space).await {
             Ok(tree) => space_rows.keep(&space, &flatten(&space, &tree)).await,
             Err(error) => tracing::warn!(%error, "couldn't load a space's rows to keep"),

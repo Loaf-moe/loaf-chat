@@ -11,11 +11,15 @@ use loaf_core::rooms::{
     Channel, ConversationKind, DirectRow, LiveList, RoomId, Rooms, Space, SpaceRow, SyncState, SyncStates,
 };
 use loaf_core::session::UserId;
-use loaf_core::test_support::{HierarchyAnswer, RoomListAnswer, SyncedRoom, mount_hierarchy, mount_sliding_sync};
+use loaf_core::test_support::{
+    HierarchyAnswer, RoomListAnswer, SyncedRoom, kept_space_rows, mount_hierarchy, mount_sliding_sync,
+};
 use serde_json::json;
 use tokio::time::timeout;
 
-use crate::support::{MockHomeserver, SESSION_KEY, TestDevice, account, empty_ok, launch_signed_in, quit, wait_until};
+use crate::support::{
+    MockHomeserver, SESSION_KEY, TestDevice, account, empty_ok, hold_hierarchy, launch_signed_in, quit, wait_until,
+};
 
 /// The test account's spaces, rooms and direct messages, and the
 /// hierarchies its spaces answer with.
@@ -554,6 +558,37 @@ async fn a_space_whose_hierarchy_failed_shows_its_rows_once_it_answers() {
     let mut fresh = loaf_rows();
     fresh.insert(2, channel_row("news", false));
     wait_for_rows(&mut loaf, &fresh).await;
+}
+
+#[tokio::test]
+async fn a_warm_up_cut_short_runs_again_on_the_next_start() {
+    let homeserver = MockHomeserver::new().await;
+    let device = TestDevice::new();
+    let synced = synced_rooms();
+    mount_sliding_sync(&homeserver.mock, &synced, u32::try_from(synced.len()).unwrap()).await;
+    // The warm-up walks Family, Games, then Loaf; Loaf's first answer waits.
+    let held = hold_hierarchy(&homeserver, "!loaf:example.org", &loaf_children()).await;
+    mount_hierarchy(&homeserver.mock, "!loaf:example.org", &loaf_children()).await;
+    mount_hierarchy(&homeserver.mock, "!projects:example.org", &projects_children()).await;
+    mount_hierarchy(
+        &homeserver.mock,
+        "!archive:example.org",
+        &[SyncedRoom::room("!old:example.org", "old")],
+    )
+    .await;
+    for space in ["!family:example.org", "!games:example.org"] {
+        mount_hierarchy(&homeserver.mock, space, &[]).await;
+    }
+    let core = launch_signed_in(&homeserver, &device).await;
+    timeout(Duration::from_secs(5), held.wait_for_request())
+        .await
+        .expect("the warm-up never asked for Loaf's hierarchy");
+    quit(core).await;
+    held.release();
+
+    let core = device.launch().await;
+    let alice = account(&core).unwrap();
+    wait_until(async || kept_space_rows(&alice, &id("loaf")).await == Some(loaf_rows())).await;
 }
 
 #[tokio::test]
