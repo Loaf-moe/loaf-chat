@@ -13,6 +13,7 @@ use gpui_component::{Colorize as _, Icon, IconName, Sizable as _, Size as Editor
 pub use crate::ui::button::Size;
 use crate::ui::focus_ring::focus_ring;
 use crate::ui::motion::{Curve, DURATION_QUICK, Timing, Transition, mix};
+use crate::ui::selectable_text::SelectableText;
 use crate::ui::text::{Text, TextStyle, Tone};
 use crate::ui::theme::{ICON_SM, LINE_CONTROL, OPACITY_DISABLED, RADIUS_LG, SPACE_1, SPACE_2, SPACE_3, Scheme};
 
@@ -137,7 +138,10 @@ impl RenderOnce for Input {
                         .gap(SPACE_1)
                         .items_center()
                         .child(Icon::new(IconName::CircleAlert).size(ICON_SM).text_color(scheme.danger))
-                        .child(Text::new(TextStyle::BodySm, error).tone(Tone::Danger)),
+                        .child(
+                            SelectableText::new(("field error", self.state.entity_id()), TextStyle::BodySm, error)
+                                .tone(Tone::Danger),
+                        ),
                 )
             }
             (None, Some(hint)) => {

@@ -17,6 +17,7 @@ pub mod icon_button;
 pub mod input;
 pub mod logo;
 pub mod motion;
+pub mod selectable_text;
 pub mod surface;
 pub mod switch;
 pub mod tabs;

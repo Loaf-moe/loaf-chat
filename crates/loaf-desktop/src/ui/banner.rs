@@ -10,7 +10,8 @@ use gpui_component::{Colorize as _, Icon, IconName};
 use crate::ui::button::Size;
 use crate::ui::icon_button::IconButton;
 use crate::ui::motion::arrive::Arrive;
-use crate::ui::text::{Text, TextStyle, Tone};
+use crate::ui::selectable_text::SelectableText;
+use crate::ui::text::{TextStyle, Tone};
 use crate::ui::theme::{ICON_MD, RADIUS_LG, SPACE_3, SPACE_4, Scheme};
 
 /// What a dismissal runs.
@@ -141,9 +142,23 @@ impl RenderOnce for Banner {
                     .flex()
                     .flex_col()
                     .when_some(error_name, |content, name| content.debug_selector(move || name))
-                    .child(Text::new(TextStyle::TitleSm, self.title))
+                    .child(SelectableText::new(
+                        SharedString::from(format!("banner title {title}")),
+                        TextStyle::TitleSm,
+                        self.title,
+                    ))
                     .when_some(self.body, |content, body| {
-                        content.child(Text::new(TextStyle::BodySm, body).tone(Tone::Body))
+                        let name = format!("banner body: {body}");
+                        content.child(
+                            div().debug_selector(move || name).child(
+                                SelectableText::new(
+                                    SharedString::from(format!("banner body {title}")),
+                                    TextStyle::BodySm,
+                                    body,
+                                )
+                                .tone(Tone::Body),
+                            ),
+                        )
                     }),
             )
             .when_some(self.on_dismiss, |banner, handler| {
@@ -163,7 +178,11 @@ impl RenderOnce for Banner {
 
 #[cfg(test)]
 mod unit_tests {
-    use gpui::{Context, IntoElement, Render, TestAppContext, VisualTestContext, Window, WindowAppearance, div};
+    use gpui::{
+        Context, IntoElement, Modifiers, MouseButton, Render, TestAppContext, VisualTestContext, Window,
+        WindowAppearance, div, point,
+    };
+    use gpui_base::{TextSelection, TextSelectionLayer};
 
     use super::*;
     use crate::test_support::themed_window;
@@ -176,6 +195,7 @@ mod unit_tests {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             div()
                 .w_80()
+                .child(TextSelectionLayer)
                 .child(
                     Banner::new(BannerTone::Danger, "can't reach loaf.example")
                         .body("Check your connection, then try again."),
@@ -194,6 +214,27 @@ mod unit_tests {
     /// Whether an element carries `selector`.
     fn shown(cx: &mut VisualTestContext, selector: String) -> bool {
         cx.debug_bounds(Box::leak(selector.into_boxed_str())).is_some()
+    }
+
+    #[gpui::test]
+    fn its_body_can_be_selected(cx: &mut TestAppContext) {
+        let cx = open(cx);
+        let body = cx
+            .debug_bounds("banner body: Check your connection, then try again.")
+            .unwrap();
+        // The body wraps, so the drag runs from its first line's start to its
+        // last line's end.
+        let (from, to) = (body.origin, point(body.right(), body.bottom()));
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert_eq!(
+                TextSelection::selected_text(window, cx),
+                "Check your connection, then try again."
+            );
+        });
     }
 
     #[gpui::test]

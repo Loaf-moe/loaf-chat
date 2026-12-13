@@ -126,8 +126,12 @@ Letter spacing (display and title -0.02em, eyebrow +0.08em) is not drawn:
 GPUI text has no letter-spacing setting. It comes with a patch to GPUI's
 text style, made alongside the GPUI patch voice chat needs (Basecamp card
 "Rust rewrite: letter spacing in GPUI text"). A `Text` component takes a style, a tone (`ink`, `ink-body`,
-`ink-muted`, `on-ink`, `danger` …) and the words. Lora, Outfit and IBM Plex
-Mono are already embedded.
+`ink-muted`, `on-ink`, `danger` …) and the words. `SelectableText` takes an
+id, a style, a tone and the words, and can be selected and copied; it goes
+anywhere `Text` goes. It is gpui-base's `SelectableText`, which the window's
+root already supports with selection and copy. Banner titles and bodies, field
+errors and the start failure's reason use it, so errors can be quoted. Lora,
+Outfit and IBM Plex Mono are already embedded.
 
 ### Motion
 

@@ -14,6 +14,7 @@ use crate::features::sign_in::SignInScreen;
 use crate::features::signed_in::SignedIn;
 use crate::startup::{self, Failure};
 use crate::ui::button::{Button, TRY_AGAIN};
+use crate::ui::selectable_text::SelectableText;
 use crate::ui::surface::Surface;
 use crate::ui::text::{Text, TextStyle, Tone};
 use crate::ui::theme::{SPACE_2, SPACE_3, SPACE_8};
@@ -80,10 +81,10 @@ impl Render for Root {
                         .justify_center()
                         .child(Text::new(TextStyle::TitleLg, failure.heading.clone()))
                         .child(
-                            div()
-                                .max_w(px(420.0))
-                                .text_center()
-                                .child(Text::new(TextStyle::Body, failure.detail.clone()).tone(Tone::Body)),
+                            div().max_w(px(420.0)).text_center().child(
+                                SelectableText::new("start failure detail", TextStyle::Body, failure.detail.clone())
+                                    .tone(Tone::Body),
+                            ),
                         )
                         .child(
                             div().mt(SPACE_2).min_w(px(160.0)).child(
