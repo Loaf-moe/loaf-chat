@@ -109,6 +109,12 @@ impl FirstSync {
         &self.sync
     }
 
+    /// Whether "sign out" was pressed: the page stays until the core
+    /// reports signed out.
+    pub const fn is_signing_out(&self) -> bool {
+        self.signing_out.is_some()
+    }
+
     /// Signs out; the root shows sign-in once the core reports it. Does
     /// nothing while a sign-out runs.
     fn sign_out(&mut self, cx: &mut Context<Self>) {

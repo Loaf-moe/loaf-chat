@@ -1,7 +1,11 @@
 //! After sign-in: the first sync, then the rail, the channel column and the
 //! profile card, following what the account's sync brings in.
 
-use gpui::{Bounds, Pixels, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px};
+use gpui::{
+    Bounds, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, PlatformInput, ScrollDelta, ScrollEvent,
+    TestAppContext, VisualTestContext, point, px,
+};
+use loaf_core::rooms::SyncState;
 use loaf_core::test_support::{RoomListAnswer, SyncedRoom, mount_hierarchy};
 use loaf_desktop::Bridge;
 
@@ -559,4 +563,53 @@ fn leaving_the_open_space_elsewhere_goes_home(cx: &mut TestAppContext) {
     // The column lists Home's rows, which now hold Loaf's channels too.
     wait_for(cx, "list-section Rooms");
     assert!(!is_shown(cx, "list-section Projects"));
+}
+
+/// Clicks the middle of what is labelled `label` without running the app
+/// between the press and the release or after them, so work already waiting
+/// (a model's update the core has published) runs only after the click.
+fn click_before_pending_work(cx: &mut VisualTestContext, label: &str) {
+    let position = bounds(cx, label).center();
+    cx.update(|window, cx| {
+        window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Modifiers::none(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Modifiers::none(),
+                click_count: 1,
+            }),
+            cx,
+        );
+    });
+}
+
+#[gpui::test]
+fn a_sync_that_finishes_while_signing_out_doesnt_open_the_shell(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let rooms = three_rooms();
+    let (cx, server, answer) = open_on_synced_server(cx, &ports, &rooms[..1], 3);
+    let account = sign_in(cx, &ports, &server);
+    wait_for(cx, "text 1 of 3 rooms");
+
+    // The core finishes the first sync; the window hasn't run since, so the
+    // page learns of it only after "sign out" is pressed.
+    answer.set(&rooms, 3);
+    let mut states = account.rooms().sync();
+    ports.block_on(async { while !matches!(states.next().await.unwrap(), SyncState::Ready { reachable: _ }) {} });
+    click_before_pending_work(cx, "button sign out");
+    cx.run_until_parked();
+    assert!(!is_shown(cx, "space-rail"));
+
+    wait_for(cx, "button use a password");
+    assert!(!is_shown(cx, "space-rail"));
 }
