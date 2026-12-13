@@ -56,6 +56,8 @@ Read before any task. Source is under `~/.cargo/registry/src/*/`. Our code is th
 | Storing small values with the account | The state store's custom values (`set_custom_value`), wiped with the store | Three keys |
 | A scrolling, virtualised list | gpui-component `v_virtual_list` with `VirtualListScrollHandle`, its `Scrollbar`, and its `SelectUp`/`SelectDown` key bindings | Our `ListRow` and `ListSection` as what it draws; picking a row by key, skipping headers and rows that can't be picked |
 | Sections, selection and keys in one widget | gpui-component `List` and `ListDelegate` (`list/`) | Not used, found while building: it measures one header height from section 0 and gives every section that has rows that slot (so with the headerless first section measured, every header is 0 tall) (`list/list.rs:541-561`, `list/cache.rs:203-214`), where a space's own channels have no header and the first header sits closer to the top; and every row is clickable and selectable with no way to leave one out (`list.rs:585-617`), where labels and unjoined channels can't be picked |
+| A list row | gpui-component `ListItem` (`list/list_item.rs`): the hover fill from `tokens.list_hover` (:229-233), the selected fill `accent` when `list.active_highlight` is off (:260-265), no hover or press while `disabled` (:193), padding, height, radius and shadow through `refine_style` (:211) | `ListRow` lays it out to the design system's page, with the inset focus ring as a `shadow`. `Theme::wear_list_fills` sets `list_hover` to `surface-sunken` and `accent` to `neutral-soft` in the scheme's exact colours, and turns the active highlight off: its own fill, `list_active`, is capped at 20% opacity (`theme/schema.rs:1057-1062`) |
+| A hairline | gpui-component `Separator` (`separator.rs`) | Not used: its line is an absolutely placed 1px child (`separator.rs:79-83`) of a base with no size across the line (`:30`, `:42`), so it takes no space and overlaps its neighbours unless put in a sized box; and it isn't an `InteractiveElement`, so it can't carry the debug label the tests find it by. That sized box alone draws the line: `Divider` is it |
 | A sidebar | gpui-component `Sidebar`, `SidebarGroup`, `SidebarMenuItem` (`sidebar/`): header, footer, groups, items with icon, active, suffix, nested children | Not used: it draws its own rows, and the design system fixes ours. `List` gives the same mechanics with our rows |
 | A progress bar | gpui-component `Progress` (`progress/progress.rs`): `value`, `color` | Wrap it with the design system's height and colours |
 | Tooltips, icons, scrollbars | gpui-component `Tooltip`, `Icon`/`IconName`, `scroll` | Nothing |
@@ -456,7 +458,7 @@ Debug labels the tests find things by: `list-row {name}`, `list-row {name} selec
 - Produces:
 
 ```rust
-// list_row.rs — the design system's List row (components/ListRow/README.md)
+// list_row.rs — the design system's List row (components/ListRow/README.md), on gpui-component's `ListItem`
 pub enum Lead { None, Icon(IconName), Avatar(Avatar) }      // an avatar is drawn at AvatarSize::Xs
 pub struct ListRow;
 impl ListRow {

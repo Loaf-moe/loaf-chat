@@ -1,12 +1,15 @@
 //! The design system's List row and the section header above a group of
 //! rows: one line in a list you pick from, a channel, a person, a section.
+//! A row is gpui-component's `ListItem` laid out to the design system's
+//! page.
 
 use gpui::{
     AnyElement, App, BoxShadow, ClickEvent, ElementId, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    point, prelude::FluentBuilder as _, px,
+    ParentElement as _, Pixels, RenderOnce, SharedString, Styled as _, Window, div, point, prelude::FluentBuilder as _,
+    px,
 };
 use gpui_component::Icon;
+use gpui_component::list::ListItem;
 pub use gpui_kit_assets::IconName;
 
 use crate::ui::avatar::{Avatar, AvatarSize};
@@ -155,42 +158,49 @@ impl RenderOnce for ListRow {
             Lead::Avatar(avatar) => Some(avatar.size(AvatarSize::Xs).into_any_element()),
         };
 
-        div()
-            .id(self.id)
+        // gpui-component's item draws the hover and selected fills from the
+        // theme (`Theme::wear_list_fills`) and takes no hover or press while
+        // disabled: a muted row, and a label row with nothing to run.
+        ListItem::new(self.id)
             .debug_selector(move || row_name)
-            .relative()
-            .flex()
+            .selected(self.selected)
+            .disabled(!pressable)
             .flex_none()
-            .items_center()
-            .gap(SPACE_2)
             .w_full()
             .min_w_0()
             .h(CONTROL_SM)
+            .py_0()
             .pl(if self.nested { SPACE_10 } else { SPACE_2 })
             .pr(SPACE_2)
             .rounded(RADIUS_MD)
-            .when(self.selected, |row| row.bg(scheme.neutral_soft))
-            .when(pressable && !self.selected, |row| {
-                row.hover(move |style| style.bg(scheme.surface_sunken))
-            })
             .when(self.focused, |row| row.shadow(vec![ring]))
-            .when_some(state_name, |row, state_name| {
-                row.child(div().debug_selector(move || state_name).absolute().inset_0())
-            })
-            .children(lead)
+            .when(pressable, gpui::Styled::cursor_pointer)
             .child(
-                TextStyle::Body
-                    .apply(div())
-                    .debug_selector(move || text_name)
-                    .flex_1()
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap(SPACE_2)
+                    .w_full()
                     .min_w_0()
-                    .truncate()
-                    .text_color(text)
-                    .when(self.selected, |name| name.font_weight(FontWeight::SEMIBOLD))
-                    .child(self.name),
+                    .when_some(state_name, |row, state_name| {
+                        row.child(div().debug_selector(move || state_name).absolute().inset_0())
+                    })
+                    .children(lead)
+                    .child(
+                        TextStyle::Body
+                            .apply(div())
+                            .debug_selector(move || text_name)
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(text)
+                            .when(self.selected, |name| name.font_weight(FontWeight::SEMIBOLD))
+                            .child(self.name),
+                    )
+                    .children(self.end),
             )
-            .children(self.end)
-            .when_some(on_click, |row, handler| row.cursor_pointer().on_click(handler))
+            .when_some(on_click, |row, handler| row.on_click(handler))
     }
 }
 
