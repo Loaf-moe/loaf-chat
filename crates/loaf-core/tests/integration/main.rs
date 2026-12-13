@@ -18,3 +18,5 @@ mod one_at_a_time;
 mod password;
 #[cfg(test)]
 mod support;
+#[cfg(test)]
+mod sync;

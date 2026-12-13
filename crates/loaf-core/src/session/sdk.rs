@@ -134,6 +134,11 @@ pub(crate) async fn discover_server(address: &str) -> Result<DiscoveredServer, U
 pub(crate) struct MatrixClient(Client);
 
 impl MatrixClient {
+    /// The SDK's client, for the rooms' own SDK adapter.
+    pub(crate) const fn sdk(&self) -> &Client {
+        &self.0
+    }
+
     /// The client's token changes from now on.
     pub(crate) fn token_changes(&self) -> TokenChanges {
         TokenChanges(self.0.subscribe_to_session_changes())
