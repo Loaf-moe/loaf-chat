@@ -1,5 +1,7 @@
 //! The design system's Space rail: the column of spaces down the window's
-//! leading edge. Home first, a short divider, then one tile per space.
+//! leading edge. Home first, a short divider, then one tile per space. Home
+//! and the divider stay put; the tiles scroll, with gpui-component's
+//! scrollbar.
 
 use alloc::rc::Rc;
 
@@ -7,13 +9,14 @@ use gpui::{
     AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::tooltip::Tooltip;
 use gpui_kit_assets::IconName;
 
 use crate::ui::avatar::{Avatar, AvatarSize};
 use crate::ui::focus_ring::focus_ring;
 use crate::ui::icon_button::IconButton;
-use crate::ui::theme::{LINE_HAIRLINE, RADIUS_FULL, SPACE_1, SPACE_2, SPACE_4, SPACE_6, Scheme};
+use crate::ui::theme::{LINE_HAIRLINE, RADIUS_FULL, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_6, Scheme};
 
 /// How wide the rail is.
 const WIDTH: Pixels = px(64.0);
@@ -47,6 +50,8 @@ pub struct SpaceRail {
     current: Option<SharedString>,
     /// What a pick runs.
     on_pick: Option<OnPick>,
+    /// The room under the last tile once scrolled to the end.
+    room_below: Pixels,
 }
 
 impl SpaceRail {
@@ -57,7 +62,18 @@ impl SpaceRail {
             spaces,
             current: None,
             on_pick: None,
+            room_below: SPACE_4,
         }
+    }
+
+    /// Leaves `room` under the last tile once scrolled to the end, for
+    /// something that floats over the rail's foot; tiles still scroll under
+    /// it. `space-4`, the design system's room below the last item, unless
+    /// set.
+    #[must_use]
+    pub const fn room_below(mut self, room: Pixels) -> Self {
+        self.room_below = room;
+        self
     }
 
     /// Marks the space `current` as current; `None` is Home.
@@ -160,11 +176,9 @@ impl RenderOnce for SpaceRail {
             .flex_col()
             .flex_none()
             .items_center()
-            .gap(SPACE_2)
             .w(WIDTH)
             .h_full()
             .pt(SPACE_1)
-            .pb(SPACE_4)
             .bg(scheme.bg)
             .child(item(&HOME.into(), home_current, &scheme, home))
             .child(
@@ -172,10 +186,28 @@ impl RenderOnce for SpaceRail {
                     .flex_none()
                     .w(SPACE_6)
                     .h(LINE_HAIRLINE)
-                    .my(SPACE_1)
+                    // `space-2` between items and the divider's own `space-1`.
+                    .mt(SPACE_3)
                     .bg(scheme.border),
             )
-            .children(spaces)
+            .child(
+                div()
+                    .id("rail-spaces")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .items_center()
+                    .gap(SPACE_2)
+                    // The divider's `space-1` and `space-2` before the first
+                    // tile, inside the scrolling area so the top tile's focus
+                    // ring isn't clipped.
+                    .pt(SPACE_3)
+                    .pb(self.room_below)
+                    .children(spaces)
+                    .overflow_y_scrollbar(),
+            )
     }
 }
 
@@ -183,10 +215,16 @@ impl RenderOnce for SpaceRail {
 mod unit_tests {
     use core::cell::RefCell;
 
-    use gpui::{Context, Modifiers, Render, TestAppContext, VisualTestContext, WindowAppearance};
+    use gpui::{
+        Context, Modifiers, Render, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, WindowAppearance,
+        point,
+    };
 
     use super::*;
     use crate::test_support::themed_window;
+
+    /// The room [`LongRail`] leaves under its last space.
+    const ROOM: Pixels = px(100.0);
 
     /// What the rail last reported: `Some(None)` is Home.
     type Picked = Rc<RefCell<Option<Option<String>>>>;
@@ -217,6 +255,62 @@ mod unit_tests {
                 }),
             )
         }
+    }
+
+    /// A rail of thirty spaces, `s00` to `s29`, in a window too short for
+    /// them, leaving [`ROOM`] under the last.
+    struct LongRail;
+
+    impl Render for LongRail {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let spaces = (0_u32..30)
+                .map(|number| RailItem {
+                    id: format!("!s{number:02}:x").into(),
+                    name: format!("s{number:02}").into(),
+                })
+                .collect();
+            div().h(px(400.0)).child(SpaceRail::new(spaces).room_below(ROOM))
+        }
+    }
+
+    /// Opens [`LongRail`] and scrolls it as far down as it goes.
+    fn open_scrolled(cx: &mut TestAppContext) -> &mut VisualTestContext {
+        let (_, cx) = themed_window(cx, WindowAppearance::Light, |_, _| LongRail);
+        cx.run_until_parked();
+        let position = cx.debug_bounds("rail-item s00").unwrap().center();
+        cx.simulate_event(ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-100_000.0))),
+            ..ScrollEvent::default()
+        });
+        cx.run_until_parked();
+        cx
+    }
+
+    #[gpui::test]
+    #[expect(clippy::arithmetic_side_effects, reason = "two pixel positions in a small window")]
+    fn the_last_space_scrolls_clear_of_the_room_below(cx: &mut TestAppContext) {
+        let cx = open_scrolled(cx);
+        let rail = cx.debug_bounds("space-rail").unwrap();
+        let last = cx.debug_bounds("rail-item s29").unwrap();
+        assert_eq!(rail.bottom() - last.bottom(), ROOM, "{last:?} in {rail:?}");
+    }
+
+    #[gpui::test]
+    fn home_stays_put_as_the_spaces_scroll(cx: &mut TestAppContext) {
+        let (_, cx) = themed_window(cx, WindowAppearance::Light, |_, _| LongRail);
+        cx.run_until_parked();
+        let home = cx.debug_bounds("rail-item Home").unwrap();
+        let first = cx.debug_bounds("rail-item s00").unwrap();
+        cx.simulate_event(ScrollEvent {
+            position: first.center(),
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-100.0))),
+            ..ScrollEvent::default()
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("rail-item Home").unwrap(), home);
+        let scrolled = cx.debug_bounds("rail-item s00").unwrap();
+        assert!(scrolled.top() < first.top(), "{scrolled:?} didn't move from {first:?}");
     }
 
     /// Opens the rail with `current` current, in light.

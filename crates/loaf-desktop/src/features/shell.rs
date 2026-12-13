@@ -289,6 +289,7 @@ impl Render for Shell {
         let measured = shell.clone();
         let rail = SpaceRail::new(spaces)
             .current(self.current())
+            .room_below(self.room_below)
             .on_pick(move |id, _, cx| {
                 // A shell already gone has nothing to open.
                 drop(shell.update(cx, |shell, cx| shell.pick(id, cx)));

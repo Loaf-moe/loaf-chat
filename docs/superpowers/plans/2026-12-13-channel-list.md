@@ -494,6 +494,7 @@ impl SpaceRail {
     pub fn new(spaces: Vec<RailItem>) -> Self;
     pub fn current(self, current: Option<SharedString>) -> Self;   // None is Home
     pub fn on_pick(self, handler: impl Fn(Option<&SharedString>, &mut Window, &mut App) + 'static) -> Self;
+    pub fn room_below(self, room: Pixels) -> Self;                  // room under the last tile for the foot; space-4 unless set
 }
 
 // progress.rs — the design system's Progress, on gpui-component's `Progress`
@@ -507,7 +508,7 @@ pub enum Divider { Across, Down }
 pub struct TitleBarRow;   // 44px tall, empty; `HEIGHT` is shared with the chrome
 ```
 
-- Values come from the design system's pages and the wires: rows `CONTROL_SM` tall, `RADIUS_MD`, `SPACE_2` padding and gap, `SPACE_10` nested; hover `surface_sunken`; selected `neutral_soft` with `ink` at weight 600; muted `ink_muted`; section header `TextStyle::Eyebrow` in `ink_muted`, `SPACE_4` above and `SPACE_1` below, `SPACE_1` above when first; a name that runs out of room ends in an ellipsis; the focus ring sits inside the row's edge. Rail 64px wide, `SPACE_2` between items, `SPACE_1` above and `SPACE_4` below, Home an `IconButton` with the house that is `active` when current, a `SPACE_6` hairline, then one 40px `Avatar::room` per space; the current item has a 4 by 20 `ink` pill on the rail's leading edge. Progress 6px tall, full radius, track `ink` at 20% (gpui-component's `Progress` fixes it), bar `ink`. `InsetPanel` is `surface` with a hairline top and left border in `border` and a `RADIUS_XL` top-left corner.
+- Values come from the design system's pages and the wires: rows `CONTROL_SM` tall, `RADIUS_MD`, `SPACE_2` padding and gap, `SPACE_10` nested; hover `surface_sunken`; selected `neutral_soft` with `ink` at weight 600; muted `ink_muted`; section header `TextStyle::Eyebrow` in `ink_muted`, `SPACE_4` above and `SPACE_1` below, `SPACE_1` above when first; a name that runs out of room ends in an ellipsis; the focus ring sits inside the row's edge. Rail 64px wide, `SPACE_2` between items, `SPACE_1` above and `SPACE_4` below, Home an `IconButton` with the house that is `active` when current, a `SPACE_6` hairline, then one 40px `Avatar::room` per space; the current item has a 4 by 20 `ink` pill on the rail's leading edge. Home and the hairline stay put; the tiles scroll in gpui-component's `overflow_y_scrollbar` (`scroll/scrollable.rs`), whose padding holds the hairline's `SPACE_1` and the `SPACE_2` gap so the top tile's focus ring isn't clipped. The design system's page draws no scrollbar; the rail shows gpui-component's, as the channel column does, only while scrolling. Progress 6px tall, full radius, track `ink` at 20% (gpui-component's `Progress` fixes it), bar `ink`. `InsetPanel` is `surface` with a hairline top and left border in `border` and a `RADIUS_XL` top-left corner.
 - `Progress` wraps gpui-component's `Progress` (`value`, `color`), giving it the design system's height, track and bar colours. The percentage handed to it is computed where the lints allow.
 - Icons: house, hash and plus by their names in gpui-component's `IconName`; a missing one is added as an SVG under `assets/` and served through `ui/assets.rs`.
 

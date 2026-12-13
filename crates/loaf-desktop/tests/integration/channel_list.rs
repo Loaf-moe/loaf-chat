@@ -517,3 +517,20 @@ fn the_columns_last_row_scrolls_clear_of_the_problem_banner(cx: &mut TestAppCont
     assert!(last.bottom() <= foot.top(), "{last:?} under {foot:?}");
     assert!(foot.top() <= bounds(cx, &banner).top());
 }
+
+#[gpui::test]
+fn the_rails_last_space_scrolls_clear_of_the_profile_card(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let spaces: Vec<SyncedRoom> = (0_u32..30)
+        .map(|number| SyncedRoom::space(&format!("!space{number:02}:example.org"), &format!("space{number:02}")))
+        .collect();
+    let (cx, _shell) = Shell::open_with(cx, &ports, &spaces);
+    wait_for(cx, "rail-item space29");
+    let home = bounds(cx, "rail-item Home");
+
+    scroll_to_end(cx, "rail-item space00");
+    let last = bounds(cx, "rail-item space29");
+    let foot = bounds(cx, "shell foot");
+    assert!(last.bottom() <= foot.top(), "{last:?} under {foot:?}");
+    assert_eq!(bounds(cx, "rail-item Home"), home);
+}
