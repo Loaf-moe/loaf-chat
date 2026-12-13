@@ -160,9 +160,13 @@ port; the adapter runs `SyncService`. Its state
 keeps syncing in the background. iOS stops sync when backgrounded, leaving it
 to push, and resumes in the foreground.
 
-**Rooms.** The Matrix adapter maps `RoomListService` entries and the space
-hierarchy into port types; the core turns them into `RoomSummary` and `Space`. Unread state and mentions are computed by
-the core, by rules the sync and room list spec sets.
+**Rooms.** The core reports spaces and channels as live lists already
+shaped for a sidebar: the joined spaces, the open space's rows (categories
+and channels), and Home's direct messages and rooms
+(`2026-12-11-channel-list-design.md`). They hang off the signed-in handle,
+`account.rooms()`. The homeserver must support Simplified Sliding Sync
+(MSC4186); one that doesn't is a sync state the apps show. Unread state and
+mentions are computed by the core, by rules their own spec sets.
 
 Verification and recovery are a later feature. This spec only requires that
 `trust` is correct.
