@@ -12,7 +12,7 @@ use super::lifecycle::Session;
 use super::sign_in::Server;
 use super::stored::StoredSession;
 use super::{DeviceId, UserId};
-use crate::rooms::Rooms;
+use crate::rooms::{Profiles, Rooms};
 
 /// Who is signed in on this device. A device id belongs to one sign-in, so
 /// it tells that sign-in from any later one.
@@ -164,6 +164,16 @@ impl Account {
             .client_of(&self.login.device)
             .ok_or(ProfileError::SignedOut)?;
         self.session.run(async move { client.display_name().await }).await
+    }
+
+    /// The account's profile, kept with the store so it is there at once,
+    /// offline too, and asked of the server as sync runs. Ends with the
+    /// sign-in.
+    #[must_use]
+    pub fn profile(&self) -> Profiles {
+        self.session
+            .rooms_of(&self.login.device)
+            .map_or_else(Profiles::ended, |rooms| rooms.profiles())
     }
 
     /// The account's rooms and their sync.

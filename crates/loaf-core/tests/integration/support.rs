@@ -2,13 +2,14 @@
 //! a device with in-memory platform ports, and the waits and checks they share.
 
 use alloc::sync::Arc;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use core::time::Duration;
 #[cfg(target_os = "linux")]
 use std::fs::{read_dir, read_link};
 use std::path::PathBuf;
 #[cfg(target_os = "macos")]
 use std::process::{self, Command};
+use std::sync::Mutex;
 
 use loaf_core::core::{AppState, Core, CoreConfig, Platform};
 use loaf_core::fakes::{FakeSecretStore, ScriptedAuthBrowser};
@@ -125,6 +126,29 @@ impl MockHomeserver {
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "displayname": "Alice" })))
             .mount(&self.mock)
             .await;
+    }
+
+    /// Answers alice's display name with `name` until the test changes it.
+    pub async fn mount_display_name_answer(&self, name: &str) -> DisplayNameAnswer {
+        let answer = DisplayNameAnswer::new(name);
+        Mock::given(method("GET"))
+            .and(path_regex(DISPLAY_NAME_PATH))
+            .respond_with(answer.clone())
+            .mount(&self.mock)
+            .await;
+        answer
+    }
+
+    /// Holds alice's display name, "Alice", until the test releases it.
+    pub async fn hold_display_name(&self) -> HeldResponse {
+        let (held, responder) =
+            HeldResponse::new(ResponseTemplate::new(200).set_body_json(json!({ "displayname": "Alice" })));
+        Mock::given(method("GET"))
+            .and(path_regex(DISPLAY_NAME_PATH))
+            .respond_with(responder)
+            .mount(&self.mock)
+            .await;
+        held
     }
 
     /// Answers alice's display name with an unknown token for [`ACCESS`],
@@ -435,6 +459,55 @@ pub async fn sliding_sync_requests(homeserver: &MockHomeserver) -> usize {
         .iter()
         .filter(|request| request.url.path() == SLIDING_SYNC_PATH)
         .count()
+}
+
+/// What the server answers alice's display name with, which a test
+/// changes while the client runs, and how many times it was asked.
+#[derive(Clone)]
+pub struct DisplayNameAnswer {
+    /// The answer to the next ask.
+    answer: Arc<Mutex<ResponseTemplate>>,
+    /// Asks answered so far.
+    asked: Arc<AtomicUsize>,
+}
+
+impl DisplayNameAnswer {
+    fn new(name: &str) -> Self {
+        Self {
+            answer: Arc::new(Mutex::new(display_name_ok(name))),
+            asked: Arc::default(),
+        }
+    }
+
+    /// Answers every later ask with `name`.
+    pub fn set(&self, name: &str) {
+        *self.answer.lock().unwrap() = display_name_ok(name);
+    }
+
+    /// Answers every later ask with a 404 that has no Matrix body, as a
+    /// proxy in front of a stopped homeserver does; matrix-sdk doesn't
+    /// retry it.
+    pub fn refuse(&self) {
+        *self.answer.lock().unwrap() = ResponseTemplate::new(404);
+    }
+
+    /// How many asks the server has answered.
+    pub fn asked(&self) -> usize {
+        self.asked.load(Ordering::SeqCst)
+    }
+}
+
+impl Respond for DisplayNameAnswer {
+    fn respond(&self, _request: &Request) -> ResponseTemplate {
+        let answer = self.answer.lock().unwrap().clone();
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        answer
+    }
+}
+
+/// The server's answer to a display-name ask when the name is `name`.
+fn display_name_ok(name: &str) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({ "displayname": name }))
 }
 
 /// The server answers sync and `/versions` with a 404 that has no Matrix
