@@ -54,7 +54,8 @@ pub struct Shell {
     /// The room both lists leave under their last row, so it scrolls clear
     /// of the foot: the foot's height as last drawn, its inset and air.
     room_below: Pixels,
-    /// Redraws the shell as the sync, the profile and the spaces change.
+    /// Redraws the shell as the sync, the profile and the spaces change, and
+    /// goes Home when the open space leaves the rail.
     _observing: [Subscription; 3],
 }
 
@@ -107,7 +108,10 @@ impl Shell {
         let observing = [
             cx.observe(&sync, |_, _, cx| cx.notify()),
             cx.observe(&profile, |_, _, cx| cx.notify()),
-            cx.observe(&spaces, |_, _, cx| cx.notify()),
+            cx.observe(&spaces, |this, _, cx| {
+                this.close_gone_space(cx);
+                cx.notify();
+            }),
         ];
         let column = cx.new(RowListState::new);
         let open = Self::open_home(&rooms, cx);
@@ -173,6 +177,18 @@ impl Shell {
         self.column.update(cx, RowListState::clear_selection);
         self.show_rows(cx);
         cx.notify();
+    }
+
+    /// Opens Home when the open space is no longer on the rail: the account
+    /// left it, here or on another device.
+    fn close_gone_space(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = self.open.space() else {
+            return;
+        };
+        let listed = self.spaces.read(cx).rows().iter().any(|space| space.id == open.id);
+        if !listed {
+            self.pick(None, cx);
+        }
     }
 
     /// Lists the open lists' rows in the column.
