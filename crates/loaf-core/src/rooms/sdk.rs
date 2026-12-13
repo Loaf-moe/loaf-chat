@@ -29,7 +29,7 @@ use matrix_sdk_ui::spaces::{SpaceRoom, SpaceRoomList, SpaceService};
 use matrix_sdk_ui::sync_service::{self, State, SyncService};
 use tokio::select;
 use tokio::sync::broadcast::error::RecvError;
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 
 use super::rows::{DirectRoom, Listed, Membership, Person, SpaceTree, given_name, room_name};
 use super::service::{HierarchyFailed, SyncSetupError};
@@ -56,6 +56,10 @@ const FAIL_SYNC_SETUP: &[u8] = b"loaf.test.fail_sync_setup";
 /// How long a stop waits before it tells the room list's sync to stop
 /// again.
 const STOP_RESEND: Duration = Duration::from_millis(100);
+
+/// The longest a stop waits for the sync to stop before the store closes
+/// anyway.
+const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How many of Home's rooms the room list hands out: all of them.
 const EVERY_ROOM: usize = usize::MAX;
@@ -155,12 +159,22 @@ impl AccountSync {
         self.service.start().await;
     }
 
-    /// Stops syncing and waits until both syncs have stopped. A stop that
-    /// comes just after a start can reach the room list's sync before its
-    /// loop listens, and be lost (matrix-sdk-ui `sync_service.rs:286`); the
-    /// stop is sent to the room list again every [`STOP_RESEND`] until the
-    /// service has stopped.
+    /// Stops syncing and waits until both syncs have stopped, for at most
+    /// [`STOP_TIMEOUT`]; past it, logs and returns so the store can close
+    /// and a sign-out go on. A stop that comes just after a start can reach
+    /// a sync before its loop listens, and be lost (matrix-sdk-ui
+    /// `sync_service.rs:286`); the stop is sent to the room list again every
+    /// [`STOP_RESEND`] until the service has stopped. The encryption sync's
+    /// stop can't be sent again, which the bound covers.
     pub(crate) async fn stop(&self) {
+        if timeout(STOP_TIMEOUT, self.stop_until_stopped()).await.is_err() {
+            tracing::warn!(?STOP_TIMEOUT, "the sync didn't stop in time; going on without it");
+        }
+    }
+
+    /// Stops syncing, sending the room list's stop again until the service
+    /// has stopped.
+    async fn stop_until_stopped(&self) {
         let stopping = self.service.stop();
         pin_mut!(stopping);
         let room_list = self.service.room_list_service();

@@ -197,7 +197,8 @@ account is signed in: `account.rooms()` returns a `Rooms` handle.
 
 Sync starts when an account becomes signed in (sign-in or restore) and the
 app is in the foreground, and stops before the store closes (background,
-sign-out). The desktop app reports background only as it quits, so on
+sign-out), waiting at most 5 s for it so a sync that won't stop never
+holds up the store closing or a sign-out. The desktop app reports background only as it quits, so on
 desktop sync runs for as long as the app does, window hidden or not. The Matrix adapter runs `SyncService` with offline mode on.
 
 `rooms.sync()` is one observable, in the shape of `SessionStates`
