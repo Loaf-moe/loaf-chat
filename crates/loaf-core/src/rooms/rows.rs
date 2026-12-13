@@ -164,8 +164,15 @@ pub(crate) fn group_by_person(rooms: &[DirectRoom]) -> Vec<DirectRow> {
     rows
 }
 
+/// Puts Home's named rooms in order of their names, compared without
+/// case, and by id where two names match, so the order is the same every
+/// time.
+pub(crate) fn sort_by_name(rooms: &mut [Channel]) {
+    rooms.sort_by_cached_key(|room| (room.name.to_lowercase(), room.id.clone()));
+}
+
 /// `name`, or `None` when it is empty or only whitespace.
-fn given_name(name: &str) -> Option<&str> {
+pub(crate) fn given_name(name: &str) -> Option<&str> {
     (!name.trim().is_empty()).then_some(name)
 }
 
@@ -543,5 +550,23 @@ mod unit_tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn rooms_sort_by_name_without_case_then_by_id() {
+        let room = |name: &str, joined_id: &str| Channel {
+            id: id(joined_id),
+            name: name.to_owned(),
+            joined: true,
+        };
+        let mut rooms = vec![
+            room("kitchen", "k"),
+            room("Books", "b2"),
+            room("books", "b1"),
+            room("Attic", "a"),
+        ];
+        sort_by_name(&mut rooms);
+        let ids: Vec<&str> = rooms.iter().map(|room| room.id.as_str()).collect();
+        assert_eq!(ids, ["!a:x", "!b1:x", "!b2:x", "!k:x"]);
     }
 }

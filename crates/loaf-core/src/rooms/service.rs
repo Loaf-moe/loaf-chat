@@ -1,22 +1,31 @@
 //! The account's sync for as long as it is signed in: started and stopped by
-//! the session, restarted when it ends on its own, and the state it reports.
+//! the session, restarted when it ends on its own, the state it reports,
+//! and the lists it keeps current.
 
 use alloc::sync::{Arc, Weak};
 use core::fmt::Display;
 use core::ops::ControlFlow;
 use core::time::Duration;
+use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use eyeball::SharedObservable;
+use eyeball_im::ObservableVector;
 use tokio::sync::Mutex as AsyncMutex;
-use tokio::task::JoinHandle;
+use tokio::task::{AbortHandle, JoinHandle};
 use tokio::time::sleep;
 
-use super::sdk::{AccountSync, SlidingSyncCheck, SyncChange, SyncRun};
+use super::live_list::{LiveList, reconcile};
+use super::rows::{flatten, group_by_person, sort_by_name};
+use super::sdk::{AccountSync, Kept, SlidingSyncCheck, Spaces, SyncChange, SyncRun};
 use super::sync::{Observed, RequiredFeature, SyncState, SyncStates};
+use super::{Channel, DirectRow, RoomId, Space, SpaceRow};
 use crate::core::CoreRuntime;
 use crate::retry::next_retry;
 use crate::session::{MatrixClient, UserId};
+
+/// A list the service keeps current, shared with the task that does.
+type SharedList<T> = Arc<Mutex<ObservableVector<T>>>;
 
 /// The sync couldn't be set up on the account's store.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -35,7 +44,28 @@ impl SyncSetupError {
     }
 }
 
-/// The signed-in account's sync and the state it reports.
+/// A space's hierarchy couldn't be loaded.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("couldn't load the hierarchy of {space}: {message}")]
+pub(crate) struct HierarchyFailed {
+    /// The space whose hierarchy was asked for.
+    space: String,
+    /// What failed, in the SDK's words.
+    message: String,
+}
+
+impl HierarchyFailed {
+    /// Loading `space`'s hierarchy failed with `error`.
+    pub(crate) fn new(space: &str, error: &impl Display) -> Self {
+        Self {
+            space: space.to_owned(),
+            message: error.to_string(),
+        }
+    }
+}
+
+/// The signed-in account's sync, the state it reports and the lists it
+/// keeps current.
 pub(crate) struct RoomsService {
     /// Where the service's own tasks run.
     runtime: Arc<CoreRuntime>,
@@ -54,6 +84,73 @@ pub(crate) struct RoomsService {
     control: AsyncMutex<Control>,
     /// Follows the sync's changes for as long as the service lives.
     watcher: Mutex<Option<JoinHandle<()>>>,
+    /// The rail's top-level spaces.
+    spaces: SharedList<Space>,
+    /// Home's direct messages.
+    direct_messages: SharedList<DirectRow>,
+    /// Home's named rooms.
+    home_rooms: SharedList<Channel>,
+    /// The rows each space showed last, kept with the store.
+    space_rows: SpaceRows,
+    /// The tasks keeping the lists current, stopped with the service.
+    tasks: Mutex<Vec<AbortHandle>>,
+}
+
+/// The rows each space showed last: in memory, so a space's list shows
+/// them at once, and with the store, so they are there on the next start.
+#[derive(Clone)]
+struct SpaceRows {
+    /// The rows, by space.
+    rows: Arc<Mutex<HashMap<RoomId, Vec<SpaceRow>>>>,
+    /// Where they are kept.
+    kept: Kept,
+}
+
+impl SpaceRows {
+    /// The rows kept for every joined space in `sync`'s store.
+    async fn load(sync: &AccountSync) -> Self {
+        let kept = sync.kept();
+        let mut rows = HashMap::new();
+        for space in sync.joined_space_ids() {
+            if let Some(space_rows) = kept.space_rows(&space).await {
+                rows.insert(space, space_rows);
+            }
+        }
+        Self {
+            rows: Arc::new(Mutex::new(rows)),
+            kept,
+        }
+    }
+
+    /// The rows `space` showed last; none when it hasn't shown any.
+    fn of(&self, space: &RoomId) -> Vec<SpaceRow> {
+        lock(&self.rows).get(space).cloned().unwrap_or_default()
+    }
+
+    /// Keeps `rows` as what `space` shows, in memory and with the store,
+    /// when they differ from what it showed last. A store that won't take
+    /// them is logged.
+    async fn keep(&self, space: &RoomId, rows: &[SpaceRow]) {
+        if lock(&self.rows)
+            .get(space)
+            .is_some_and(|shown| shown.as_slice() == rows)
+        {
+            return;
+        }
+        if let Err(error) = self.kept.keep_space_rows(space, rows).await {
+            tracing::warn!(%error, space = space.as_str(), "couldn't keep a space's rows");
+        }
+        lock(&self.rows).insert(space.clone(), rows.to_vec());
+    }
+}
+
+/// Stops a task when dropped.
+struct AbortOnDrop(AbortHandle);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 /// Whether the server has sliding sync, as far as is known.
@@ -99,6 +196,7 @@ impl RoomsService {
         let sync = AccountSync::new(client).await?;
         let finished_before = sync.is_first_sync_finished().await?;
         let server = user.server_name().to_owned();
+        let space_rows = SpaceRows::load(&sync).await;
         let arrived = sync.arrived();
         let observed = Observed {
             finished_before,
@@ -115,6 +213,11 @@ impl RoomsService {
             finished_before: AsyncMutex::new(finished_before),
             control: AsyncMutex::new(Control::default()),
             watcher: Mutex::new(None),
+            spaces: SharedList::default(),
+            direct_messages: SharedList::default(),
+            home_rooms: SharedList::default(),
+            space_rows,
+            tasks: Mutex::new(Vec::new()),
         });
         let weak = Arc::downgrade(&service);
         let watcher = runtime.spawn(service.sync.watch(move |change| {
@@ -128,7 +231,87 @@ impl RoomsService {
             }
         }));
         *lock(&service.watcher) = Some(watcher);
+        service.follow_lists();
         Ok(service)
+    }
+
+    /// Starts the tasks that keep the rail's spaces and Home's two lists
+    /// current, for as long as the service lives.
+    fn follow_lists(&self) {
+        let spaces = Arc::clone(&self.spaces);
+        self.spawn(self.sync.spaces().follow_top_level(move |rows| {
+            reconcile(&mut lock(&spaces), rows);
+        }));
+        let direct_messages = Arc::clone(&self.direct_messages);
+        let home_rooms = Arc::clone(&self.home_rooms);
+        self.spawn(self.sync.follow_home(move |direct, mut named| {
+            reconcile(&mut lock(&direct_messages), group_by_person(&direct));
+            sort_by_name(&mut named);
+            reconcile(&mut lock(&home_rooms), named);
+        }));
+    }
+
+    /// Runs `work` in a task the service stops when it goes.
+    fn spawn(&self, work: impl Future<Output = ()> + Send + 'static) -> AbortHandle {
+        let task = self.runtime.spawn(work).abort_handle();
+        let mut tasks = lock(&self.tasks);
+        tasks.retain(|running| !running.is_finished());
+        tasks.push(task.clone());
+        task
+    }
+
+    /// The top-level joined spaces, in the account's order.
+    pub(crate) fn spaces(&self) -> LiveList<Space> {
+        list_of(&self.spaces)
+    }
+
+    /// Home's direct messages, most recent first, a person's several rooms
+    /// grouped under them.
+    pub(crate) fn direct_messages(&self) -> LiveList<DirectRow> {
+        list_of(&self.direct_messages)
+    }
+
+    /// Home's named rooms, by name.
+    pub(crate) fn home_rooms(&self) -> LiveList<Channel> {
+        list_of(&self.home_rooms)
+    }
+
+    /// The rows of `space`: the rows it showed last at once, then the
+    /// server's once its hierarchy has loaded, kept current while the list
+    /// is held. An empty list that has ended when `space` isn't a space the
+    /// account has joined.
+    pub(crate) fn space(&self, space: &RoomId) -> LiveList<SpaceRow> {
+        if !self.sync.is_joined_space(space) {
+            return LiveList::ended();
+        }
+        let mut rows = ObservableVector::new();
+        rows.append(self.space_rows.of(space).into_iter().collect());
+        let list = LiveList::from(&rows);
+        let rows = Arc::new(Mutex::new(rows));
+        let space_rows = self.space_rows.clone();
+        let id = space.clone();
+        let task = self.spawn(self.sync.spaces().follow_tree(space.clone(), move |tree| {
+            let shown = flatten(&id, &tree);
+            let rows = Arc::clone(&rows);
+            let space_rows = space_rows.clone();
+            let id = id.clone();
+            async move {
+                // Kept before it shows, so rows on screen are rows a later
+                // start has.
+                space_rows.keep(&id, &shown).await;
+                reconcile(&mut lock(&rows), shown);
+            }
+        }));
+        list.holding(AbortOnDrop(task))
+    }
+
+    /// Loads every top-level space's rows once and keeps them, so each
+    /// shows at once the first time it is opened, offline too. A space
+    /// whose hierarchy fails is logged and skipped.
+    fn keep_every_spaces_rows(&self) {
+        let spaces = self.sync.spaces();
+        let space_rows = self.space_rows.clone();
+        self.spawn(keep_rows_of_every_space(spaces, space_rows));
     }
 
     /// The sync state now and as it changes.
@@ -273,7 +456,10 @@ impl RoomsService {
             let state = SyncState::after(&observed, &self.server);
             if state.finishes_first_sync(&observed) {
                 match self.sync.mark_first_sync_finished().await {
-                    Ok(()) => *finished_before = true,
+                    Ok(()) => {
+                        *finished_before = true;
+                        self.keep_every_spaces_rows();
+                    }
                     Err(error) => tracing::warn!(%error, "couldn't keep that the first sync finished"),
                 }
             }
@@ -294,6 +480,27 @@ impl Drop for RoomsService {
             .flatten()
         {
             task.abort();
+        }
+        for task in self.tasks.get_mut().unwrap_or_else(PoisonError::into_inner).drain(..) {
+            task.abort();
+        }
+    }
+}
+
+/// A live list of `list`'s rows.
+fn list_of<T>(list: &SharedList<T>) -> LiveList<T>
+where
+    T: Clone + Send + Sync + 'static,
+{
+    LiveList::from(&*lock(list))
+}
+
+/// Loads each top-level space's rows and keeps them, one space at a time.
+async fn keep_rows_of_every_space(spaces: Spaces, space_rows: SpaceRows) {
+    for space in spaces.top_level_ids().await {
+        match spaces.load_tree(&space).await {
+            Ok(tree) => space_rows.keep(&space, &flatten(&space, &tree)).await,
+            Err(error) => tracing::warn!(%error, "couldn't load a space's rows to keep"),
         }
     }
 }
