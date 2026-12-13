@@ -14,7 +14,7 @@ mod service;
 /// The sync state the apps show and how it is derived.
 mod sync;
 
-pub use live_list::LiveList;
+pub use live_list::{Keyed, LiveList};
 pub use profile::{Profile, Profiles};
 pub(crate) use service::{RoomsService, SyncSetupError};
 pub use sync::{Progress, Reachability, RequiredFeature, SyncState, SyncStates};
@@ -25,7 +25,6 @@ use core::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::session::{DeviceId, Session, UserId};
-use live_list::Keyed;
 
 /// The signed-in account's rooms and their sync. Once the account has been
 /// signed out, everything it hands out has ended. Every list comes as

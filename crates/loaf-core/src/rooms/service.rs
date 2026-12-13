@@ -19,7 +19,7 @@ use super::live_list::{LiveList, reconcile};
 use super::rows::{flatten, group_by_person, sort_by_name};
 use super::sdk::{AccountSync, Kept, SlidingSyncCheck, Spaces, SyncChange, SyncRun};
 use super::sync::{Observed, Reachability, RequiredFeature, SyncState, SyncStates};
-use super::{Channel, DirectRow, Profile, Profiles, RoomId, Space, SpaceRow};
+use super::{Channel, DirectRow, Keyed, Profile, Profiles, RoomId, Space, SpaceRow};
 use crate::core::CoreRuntime;
 use crate::retry::next_retry;
 use crate::session::{MatrixClient, UserId};
@@ -578,7 +578,7 @@ const fn is_reachable(state: &SyncState) -> bool {
 /// A live list of `list`'s rows.
 fn list_of<T>(list: &SharedList<T>) -> LiveList<T>
 where
-    T: Clone + Send + Sync + 'static,
+    T: Keyed + Clone + PartialEq + Send + Sync + 'static,
 {
     LiveList::from(&*lock(list))
 }
