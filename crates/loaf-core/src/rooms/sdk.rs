@@ -101,6 +101,15 @@ impl SyncRun {
     pub(crate) const fn is_down(&self) -> bool {
         matches!(self, Self::Offline | Self::Ended { cause: _ })
     }
+
+    /// Whether the sync has halted: it runs again only once started. A
+    /// stop that outlasts [`STOP_TIMEOUT`] leaves the SDK's supervisor
+    /// running after it, reading `Running`, so a start then does nothing;
+    /// its `Stopped` comes only later, and the service starts it again if
+    /// it is still wanted.
+    pub(crate) const fn is_halted(&self) -> bool {
+        matches!(self, Self::Stopped | Self::Ended { cause: _ })
+    }
 }
 
 impl From<State> for SyncRun {
@@ -364,7 +373,7 @@ impl AccountSync {
             loop {
                 select! {
                     Some(batch) = entries.next() => {
-                        let adds = batch.iter().any(adds_rows);
+                        let adds = brings_new_rooms(&rooms, &batch);
                         for diff in batch {
                             diff.apply(&mut rooms);
                         }
@@ -682,19 +691,31 @@ async fn rooms_in_spaces_now(spaces: &SpaceService) -> HashSet<OwnedRoomId> {
         .collect()
 }
 
-/// Whether `diff` can bring a room into a list.
-const fn adds_rows<T>(diff: &VectorDiff<T>) -> bool
+/// Whether `batch` brings a room that `rooms`, the list before it, doesn't
+/// hold. A room a message moves comes as a remove and an insert of a room
+/// already held, and isn't new.
+fn brings_new_rooms(rooms: &Vector<RoomListItem>, batch: &[VectorDiff<RoomListItem>]) -> bool {
+    let held: HashSet<&SdkRoomId> = rooms.iter().map(|room| room.room_id()).collect();
+    brings_new_rows(batch, |room| held.contains(room.room_id()))
+}
+
+/// Whether `batch` brings a row for which `is_held` is false.
+fn brings_new_rows<T>(batch: &[VectorDiff<T>], is_held: impl Fn(&T) -> bool) -> bool
 where
     T: Clone,
 {
-    matches!(
-        diff,
-        VectorDiff::Append { values: _ }
-            | VectorDiff::PushFront { value: _ }
-            | VectorDiff::PushBack { value: _ }
-            | VectorDiff::Insert { index: _, value: _ }
-            | VectorDiff::Reset { values: _ }
-    )
+    batch.iter().any(|diff| match diff {
+        VectorDiff::Append { values } | VectorDiff::Reset { values } => values.iter().any(|row| !is_held(row)),
+        VectorDiff::PushFront { value } | VectorDiff::PushBack { value } | VectorDiff::Insert { index: _, value } => {
+            !is_held(value)
+        }
+        VectorDiff::Clear
+        | VectorDiff::PopFront
+        | VectorDiff::PopBack
+        | VectorDiff::Set { index: _, value: _ }
+        | VectorDiff::Remove { index: _ }
+        | VectorDiff::Truncate { length: _ } => false,
+    })
 }
 
 /// Whether a room is on Home: its state has arrived, the account is in it,
@@ -969,5 +990,42 @@ impl From<room_list_service::Error> for SyncSetupError {
 impl From<StoreError> for SyncSetupError {
     fn from(error: StoreError) -> Self {
         Self::new(&error)
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn a_stopped_or_ended_sync_is_halted() {
+        assert!(SyncRun::Stopped.is_halted());
+        assert!(SyncRun::Ended { cause: None }.is_halted());
+        assert!(!SyncRun::Running.is_halted());
+        assert!(!SyncRun::Offline.is_halted());
+    }
+
+    #[test]
+    fn a_room_moved_by_a_message_is_not_new() {
+        let shown = |room: &&str| ["!a", "!b"].contains(room);
+        let moved = [
+            VectorDiff::Remove { index: 1 },
+            VectorDiff::Insert { index: 0, value: "!b" },
+        ];
+        assert!(!brings_new_rows(&moved, shown));
+        assert!(!brings_new_rows(
+            &[VectorDiff::Reset {
+                values: ["!b", "!a"].into()
+            }],
+            shown
+        ));
+        assert!(brings_new_rows(&[VectorDiff::Insert { index: 0, value: "!c" }], shown));
+        assert!(brings_new_rows(&[VectorDiff::PushBack { value: "!c" }], shown));
+        assert!(brings_new_rows(
+            &[VectorDiff::Reset {
+                values: ["!a", "!c"].into()
+            }],
+            shown
+        ));
     }
 }
