@@ -12,6 +12,8 @@ const PEOPLE_SEPARATOR: &str = ", ";
 
 /// Unicode's `Default_Ignorable_Code_Point` ranges (`DerivedCoreProperties`,
 /// Unicode 16), first and last of each: characters drawn as nothing.
+/// A name made only of these would draw as a blank row that nobody can
+/// tell apart or report, so such a name counts as no name.
 const DEFAULT_IGNORABLE: &[(char, char)] = &[
     ('\u{00AD}', '\u{00AD}'),
     ('\u{034F}', '\u{034F}'),
