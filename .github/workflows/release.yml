@@ -120,6 +120,8 @@ jobs:
           install_args: rust
       - id: flutter
         run: echo "version=$(mise current flutter)" >> "$GITHUB_OUTPUT"
+      # flutter-action unpacks Flutter with unzip, which the image dropped.
+      - run: mise run ci:setup:windows:release
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ steps.flutter.outputs.version }}

@@ -70,6 +70,16 @@ run = [
     libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev""",
 ]
 
+# The Windows runner image lost unzip in 20261207 (it came with Git for
+# Windows), and flutter-action's setup.sh unpacks Flutter with it.
+# Chocolatey's Info-ZIP stands in until the image has it again; then this
+# does nothing.
+[tasks."ci:setup:windows:release"]
+description = "CI: install what the release's Windows build needs on its runner (unzip)"
+shell = "bash -c"
+run = """command -v unzip >/dev/null \
+  || choco install unzip --version=6.0.0.20250209 -y --no-progress"""
+
 # flutter test runs on half the cores by default; a CI runner has nothing
 # else to do with the other half.
 [tasks."ci:test"]
