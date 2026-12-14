@@ -160,11 +160,14 @@ impl RenderOnce for ListRow {
 
         // gpui-component's item draws the hover and selected fills from the
         // theme (`Theme::wear_list_fills`) and takes no hover or press while
-        // disabled: a muted row, and a label row with nothing to run.
+        // disabled: a muted row, and a label row with nothing to run. It
+        // draws no selected fill while disabled, so a selected row stays
+        // enabled; a selected item takes no hover fill, and with nothing to
+        // run it takes no press.
         ListItem::new(self.id)
             .debug_selector(move || row_name)
             .selected(self.selected)
-            .disabled(!pressable)
+            .disabled(!pressable && !self.selected)
             .flex_none()
             .w_full()
             .min_w_0()
@@ -265,7 +268,7 @@ mod unit_tests {
     use alloc::rc::Rc;
     use core::cell::Cell;
 
-    use gpui::{Context, Modifiers, Render, TestAppContext, VisualTestContext, WindowAppearance};
+    use gpui::{Context, Hsla, Modifiers, Render, TestAppContext, VisualTestContext, WindowAppearance};
 
     use super::*;
     use crate::test_support::themed_window;
@@ -337,6 +340,26 @@ mod unit_tests {
         let cx = open(cx, Rc::default());
         assert!(cx.debug_bounds("list-row general selected").is_some());
         assert!(cx.debug_bounds("list-row random selected").is_none());
+    }
+
+    /// Whether the row labelled `selector` is painted `fill`, edge to edge.
+    fn is_filled(cx: &mut VisualTestContext, selector: &'static str, fill: Hsla) -> bool {
+        let row = cx.debug_bounds(selector).unwrap();
+        cx.update(|window, _| {
+            let row = row.scale(window.scale_factor());
+            window
+                .painted_quads()
+                .iter()
+                .any(|quad| quad.bounds == row && quad.background == fill.into())
+        })
+    }
+
+    #[gpui::test]
+    fn a_selected_row_with_nothing_to_run_is_filled(cx: &mut TestAppContext) {
+        let cx = open(cx, Rc::default());
+        let fill = cx.update(|_, cx| cx.global::<Scheme>().neutral_soft);
+        assert!(is_filled(cx, "list-row general", fill));
+        assert!(!is_filled(cx, "list-row random", fill));
     }
 
     #[gpui::test]
