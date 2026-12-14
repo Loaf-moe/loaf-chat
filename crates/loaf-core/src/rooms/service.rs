@@ -520,15 +520,12 @@ impl RoomsService {
         self.publish().await;
     }
 
-    /// Acts on one change to the sync: a sync that ended on its own is
-    /// restarted after a wait, an answer resets that wait, and every change
-    /// publishes the state it leads to.
+    /// Acts on one change to the sync: a sync that halted while the session
+    /// wants it is restarted after a wait, an answer resets that wait, and
+    /// every change publishes the state it leads to.
     async fn follow(self: &Arc<Self>, change: SyncChange) {
         match change {
-            SyncChange::Run(SyncRun::Ended { cause }) => {
-                tracing::warn!(?cause, "the sync stopped on its own; restarting it");
-                self.schedule_restart().await;
-            }
+            SyncChange::Run(run) if run.is_halted() => self.schedule_restart(&run).await,
             SyncChange::Synced => self.control.lock().await.restart_delay = None,
             SyncChange::OwnMember => self.ask_profile(),
             SyncChange::Run(_) | SyncChange::Counted => {}
@@ -536,13 +533,15 @@ impl RoomsService {
         self.publish().await;
     }
 
-    /// Restarts the sync after the next doubling wait, unless a restart is
-    /// already due or the session stopped it.
-    async fn schedule_restart(self: &Arc<Self>) {
+    /// Restarts the sync, which halted as `run`, after the next doubling
+    /// wait, unless a restart is already due, the session stopped it, or it
+    /// runs again already.
+    async fn schedule_restart(self: &Arc<Self>, run: &SyncRun) {
         let mut control = self.control.lock().await;
-        if !control.wanted || control.restarting.is_some() {
+        if !control.wanted || control.restarting.is_some() || !self.sync.run().is_halted() {
             return;
         }
+        tracing::warn!(?run, "the sync halted while it was wanted; restarting it");
         let delay = next_retry(control.restart_delay);
         control.restart_delay = Some(delay);
         let weak = Arc::downgrade(self);
@@ -558,7 +557,7 @@ impl RoomsService {
     async fn restart(&self) {
         let mut control = self.control.lock().await;
         control.restarting = None;
-        if control.wanted && matches!(self.sync.run(), SyncRun::Ended { cause: _ }) {
+        if control.wanted && self.sync.run().is_halted() {
             self.start_sync().await;
         }
         self.publish().await;

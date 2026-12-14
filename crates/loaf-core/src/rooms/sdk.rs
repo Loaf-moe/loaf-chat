@@ -101,6 +101,15 @@ impl SyncRun {
     pub(crate) const fn is_down(&self) -> bool {
         matches!(self, Self::Offline | Self::Ended { cause: _ })
     }
+
+    /// Whether the sync has halted: it runs again only once started. A
+    /// stop that outlasts [`STOP_TIMEOUT`] leaves the SDK's supervisor
+    /// running after it, reading `Running`, so a start then does nothing;
+    /// its `Stopped` comes only later, and the service starts it again if
+    /// it is still wanted.
+    pub(crate) const fn is_halted(&self) -> bool {
+        matches!(self, Self::Stopped | Self::Ended { cause: _ })
+    }
 }
 
 impl From<State> for SyncRun {
@@ -969,5 +978,18 @@ impl From<room_list_service::Error> for SyncSetupError {
 impl From<StoreError> for SyncSetupError {
     fn from(error: StoreError) -> Self {
         Self::new(&error)
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn a_stopped_or_ended_sync_is_halted() {
+        assert!(SyncRun::Stopped.is_halted());
+        assert!(SyncRun::Ended { cause: None }.is_halted());
+        assert!(!SyncRun::Running.is_halted());
+        assert!(!SyncRun::Offline.is_halted());
     }
 }
