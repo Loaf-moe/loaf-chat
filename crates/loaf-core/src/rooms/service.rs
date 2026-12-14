@@ -397,8 +397,8 @@ impl RoomsService {
     /// Loads the rows of every top-level space that has none kept and
     /// keeps them, so each shows at once the first time it is opened,
     /// offline too, when the warm-up is due: once per start of the
-    /// service, and again after a stop cut it short. A space whose hierarchy fails is logged
-    /// and skipped.
+    /// service, and again after a stop cut it short. A space whose
+    /// hierarchy fails is logged and skipped.
     fn keep_every_spaces_rows(&self) {
         {
             let mut warm_up = lock(&self.warm_up);
