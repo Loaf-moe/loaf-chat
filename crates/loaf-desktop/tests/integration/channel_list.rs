@@ -677,3 +677,30 @@ fn a_sync_that_finishes_while_signing_out_keeps_the_count(cx: &mut TestAppContex
     logout.release();
     wait_for(cx, "button use a password");
 }
+
+#[gpui::test]
+fn renaming_a_category_elsewhere_keeps_the_selection(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, shell) = Shell::open(cx, &ports);
+    open_loaf(cx);
+    click(cx, "list-row plans");
+    wait_for(cx, "list-row plans selected");
+
+    let synced: Vec<SyncedRoom> = synced_rooms()
+        .into_iter()
+        .map(|room| {
+            if room.id() == "!projects:example.org" {
+                SyncedRoom::space("!projects:example.org", "Plans").with_children(&[
+                    "!plans:example.org",
+                    "!infra:example.org",
+                    "!archive:example.org",
+                ])
+            } else {
+                room
+            }
+        })
+        .collect();
+    shell.answer.set(&synced, u32::try_from(synced.len()).unwrap());
+    wait_for(cx, "list-section Plans");
+    assert!(is_shown(cx, "list-row plans selected"));
+}
