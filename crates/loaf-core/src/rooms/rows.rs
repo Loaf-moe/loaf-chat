@@ -4,33 +4,20 @@
 
 use std::collections::HashMap;
 
+use icu_properties::props::DefaultIgnorableCodePoint;
+use icu_properties::{CodePointSetData, CodePointSetDataBorrowed};
+
 use super::{Channel, ConversationKind, DirectRow, RoomId, SpaceRow};
 use crate::session::UserId;
 
 /// What joins a group chat's people into its name.
 const PEOPLE_SEPARATOR: &str = ", ";
 
-/// Unicode's `Default_Ignorable_Code_Point` ranges (`DerivedCoreProperties`,
-/// Unicode 16), first and last of each: characters drawn as nothing.
-const DEFAULT_IGNORABLE: &[(char, char)] = &[
-    ('\u{00AD}', '\u{00AD}'),
-    ('\u{034F}', '\u{034F}'),
-    ('\u{061C}', '\u{061C}'),
-    ('\u{115F}', '\u{1160}'),
-    ('\u{17B4}', '\u{17B5}'),
-    ('\u{180B}', '\u{180F}'),
-    ('\u{200B}', '\u{200F}'),
-    ('\u{202A}', '\u{202E}'),
-    ('\u{2060}', '\u{206F}'),
-    ('\u{3164}', '\u{3164}'),
-    ('\u{FE00}', '\u{FE0F}'),
-    ('\u{FEFF}', '\u{FEFF}'),
-    ('\u{FFA0}', '\u{FFA0}'),
-    ('\u{FFF0}', '\u{FFF8}'),
-    ('\u{1BCA0}', '\u{1BCA3}'),
-    ('\u{1D173}', '\u{1D17A}'),
-    ('\u{E0000}', '\u{E0FFF}'),
-];
+/// Unicode's `Default_Ignorable_Code_Point` characters, drawn as nothing:
+/// zero-width spaces and joiners, direction marks, variation selectors,
+/// fillers, tags. A name made only of these would draw as a blank row that
+/// nobody can tell apart or report, so such a name counts as no name.
+const DEFAULT_IGNORABLE: CodePointSetDataBorrowed<'static> = CodePointSetData::new::<DefaultIgnorableCodePoint>();
 
 /// One entry of an SDK space list, in the SDK's order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -203,10 +190,7 @@ pub(crate) fn given_name(name: &str) -> Option<&str> {
 /// `Default_Ignorable_Code_Point` (zero-width spaces and joiners, direction
 /// marks, variation selectors, fillers, tags).
 fn is_invisible(character: char) -> bool {
-    character.is_whitespace()
-        || DEFAULT_IGNORABLE
-            .iter()
-            .any(|&(first, last)| (first..=last).contains(&character))
+    character.is_whitespace() || DEFAULT_IGNORABLE.contains(character)
 }
 
 /// The name a room or space shows: its own, or its id when it has none

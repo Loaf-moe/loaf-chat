@@ -4692,6 +4692,7 @@ dependencies = [
  "eyeball",
  "eyeball-im",
  "futures-util",
+ "icu_properties",
  "loaf-core",
  "matrix-sdk",
  "matrix-sdk-ui",
