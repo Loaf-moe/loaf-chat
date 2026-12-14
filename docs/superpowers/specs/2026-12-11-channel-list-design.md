@@ -156,6 +156,8 @@ the wires in the "Loaf Chat wires" canvas are drawn with it.
   channel column at the bottom left: round avatar, display name, user id. It is
   not a control. Both lists leave room under their last row for it and
   the problem banner when that shows, so the last row scrolls clear of them.
+  A column scrolled to its end when the banner shows stays at its end, so
+  its last row moves up clear of the banner.
 - **Problem banner.** Stacked above the profile card, the same width: the
   design system's warning banner. This step has one: "can't reach loaf.moe"
   with "Trying again." beneath. It shows while the server can't be reached and goes when it can.

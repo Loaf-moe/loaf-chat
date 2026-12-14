@@ -544,6 +544,23 @@ fn the_columns_last_row_scrolls_clear_of_the_problem_banner(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn the_problem_banner_lifts_the_columns_last_row_clear(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, shell) = Shell::open_with(cx, &ports, &forty_rooms());
+    wait_for(cx, "list-row room00");
+    scroll_to_end(cx, "list-row room00");
+    wait_for(cx, "list-row room39");
+
+    // Nothing scrolls or moves the mouse once the banner shows.
+    let banner = format!("banner: can't reach {SERVER} Trying again.");
+    let _outage = ports.block_on(shell.server.take_down());
+    wait_for(cx, &banner);
+    let last = bounds(cx, "list-row room39");
+    let foot = bounds(cx, "shell foot");
+    assert!(last.bottom() <= foot.top(), "{last:?} under {foot:?}");
+}
+
+#[gpui::test]
 fn the_rails_last_space_scrolls_clear_of_the_profile_card(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let spaces: Vec<SyncedRoom> = (0_u32..30)

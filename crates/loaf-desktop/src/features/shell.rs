@@ -53,7 +53,8 @@ pub struct Shell {
     column: Entity<RowListState>,
     /// The room both lists leave under their last row, so it scrolls clear
     /// of the foot: the foot's height as last drawn, its inset and air.
-    room_below: Pixels,
+    /// `None` until the foot is first drawn, while each list keeps its own.
+    room_below: Option<Pixels>,
     /// Redraws the shell as the sync, the profile and the spaces change, and
     /// goes Home when the open space leaves the rail.
     _observing: [Subscription; 3],
@@ -123,7 +124,7 @@ impl Shell {
             spaces,
             open,
             column,
-            room_below: px(0.0),
+            room_below: None,
             _observing: observing,
         };
         shell.show_rows(cx);
@@ -213,10 +214,10 @@ impl Shell {
     #[expect(clippy::arithmetic_side_effects, reason = "three small pixel lengths")]
     fn fit_foot(&mut self, height: Pixels, cx: &mut Context<Self>) {
         let room = height + FOOT_INSET + FOOT_AIR;
-        if room == self.room_below {
+        if self.room_below == Some(room) {
             return;
         }
-        self.room_below = room;
+        self.room_below = Some(room);
         self.column.update(cx, |column, cx| column.set_room_below(room, cx));
         cx.notify();
     }
@@ -305,7 +306,7 @@ impl Render for Shell {
         let measured = shell.clone();
         let rail = SpaceRail::new(spaces)
             .current(self.current())
-            .room_below(self.room_below)
+            .when_some(self.room_below, SpaceRail::room_below)
             .on_pick(move |id, _, cx| {
                 // A shell already gone has nothing to open.
                 drop(shell.update(cx, |shell, cx| shell.pick(id, cx)));
@@ -350,8 +351,15 @@ impl Render for Shell {
                         })
                         .child(ProfileCard::new(user.as_str().to_owned(), name))
                         .on_children_prepainted(move |children, _, cx| {
-                            // A shell already gone has no lists to fit.
-                            drop(measured.update(cx, |shell, cx| shell.fit_foot(height_of(&children), cx)));
+                            // This runs mid-draw, where a redraw request is
+                            // dropped: fitting the foot waits for the draw to
+                            // end, so its redraw is drawn.
+                            let height = height_of(&children);
+                            let measured = measured.clone();
+                            cx.defer(move |cx| {
+                                // A shell already gone has no lists to fit.
+                                drop(measured.update(cx, |shell, cx| shell.fit_foot(height, cx)));
+                            });
                         }),
                 ),
         )

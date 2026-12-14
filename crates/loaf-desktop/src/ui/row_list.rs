@@ -112,12 +112,24 @@ impl RowListState {
 
     /// Leaves `room` under the last row once scrolled to the end, for
     /// something that floats over the list's foot; rows still scroll under
-    /// it. `space-2` until set. Redraws only when `room` changes.
+    /// it. `space-2` until set. A list scrolled to its end stays at its
+    /// end, so its last row clears what floats there. Redraws only when
+    /// `room` changes.
     pub fn set_room_below(&mut self, room: Pixels, cx: &mut Context<Self>) {
         if self.room_below != room {
+            if self.is_at_end() {
+                self.scroll.scroll_to_bottom();
+            }
             self.room_below = room;
             cx.notify();
         }
+    }
+
+    /// Whether it is scrolled as far down as it goes, with somewhere to
+    /// scroll. The offset grows negative as it scrolls down.
+    fn is_at_end(&self) -> bool {
+        let furthest = self.scroll.max_offset().y;
+        furthest > px(0.0) && self.scroll.offset().y.abs() >= furthest
     }
 
     /// Shows `entries`, keeping the selection when its row is still there
@@ -488,6 +500,35 @@ mod unit_tests {
         cx.run_until_parked();
         let room = bounds(cx, "column").bottom() - bounds(cx, "list-row row 99").bottom();
         assert_eq!(room, px(80.0));
+    }
+
+    #[gpui::test]
+    #[expect(clippy::arithmetic_side_effects, reason = "two pixel positions in a small window")]
+    fn a_list_at_its_end_stays_there_as_the_room_grows(cx: &mut TestAppContext) {
+        let rows = (0_u32..100).map(|number| channel(&format!("row {number}"))).collect();
+        let (list, cx) = open(cx, rows);
+        list.update(cx, |list, cx| {
+            list.scroll.scroll_to_item(99, ScrollStrategy::Top);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        list.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+
+        list.update(cx, |list, cx| list.set_room_below(px(80.0), cx));
+        cx.run_until_parked();
+        let room = bounds(cx, "column").bottom() - bounds(cx, "list-row row 99").bottom();
+        assert_eq!(room, px(80.0));
+    }
+
+    #[gpui::test]
+    fn a_list_scrolled_elsewhere_stays_put_as_the_room_grows(cx: &mut TestAppContext) {
+        let rows = (0_u32..100).map(|number| channel(&format!("row {number}"))).collect();
+        let (list, cx) = open(cx, rows);
+        let top = bounds(cx, "list-row row 0");
+        list.update(cx, |list, cx| list.set_room_below(px(80.0), cx));
+        cx.run_until_parked();
+        assert_eq!(bounds(cx, "list-row row 0"), top);
     }
 
     #[gpui::test]
