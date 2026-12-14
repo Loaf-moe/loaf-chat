@@ -446,7 +446,7 @@ impl RoomsService {
         let mut control = self.control.lock().await;
         control.wanted = true;
         self.start_if_supported(&mut control).await;
-        self.publish().await;
+        self.publish(&control).await;
     }
 
     /// Stops syncing and waits until it has stopped, so the store can close.
@@ -473,7 +473,7 @@ impl RoomsService {
             }
         }
         self.sync.stop().await;
-        self.publish().await;
+        self.publish(&control).await;
     }
 
     /// Starts the sync if the server has sliding sync, asking it first when
@@ -517,7 +517,7 @@ impl RoomsService {
         if has_sliding_sync && control.wanted {
             self.start_sync().await;
         }
-        self.publish().await;
+        self.publish(&control).await;
     }
 
     /// Acts on one change to the sync: a sync that halted while the session
@@ -530,7 +530,7 @@ impl RoomsService {
             SyncChange::OwnMember => self.ask_profile(),
             SyncChange::Run(_) | SyncChange::Counted => {}
         }
-        self.publish().await;
+        self.publish(&*self.control.lock().await).await;
     }
 
     /// Restarts the sync, which halted as `run`, after the next doubling
@@ -560,16 +560,16 @@ impl RoomsService {
         if control.wanted && self.sync.run().is_halted() {
             self.start_sync().await;
         }
-        self.publish().await;
+        self.publish(&control).await;
     }
 
     /// Derives the state from what the sync reports now and publishes it.
     /// The first time it is `Ready` on this device, keeps that with the
-    /// store, so later starts are `Ready` at once. While the sync runs and
-    /// is `Ready` with the server answering, starts the warm-up when it is
-    /// due. When the server comes back in reach, asks for the profile,
-    /// which may have changed while it was out of reach.
-    async fn publish(&self) {
+    /// store, so later starts are `Ready` at once. Starts the warm-up when it
+    /// is due and [`is_warm_up_time`] says so. When the server comes back in
+    /// reach, asks for the profile, which may have changed while it was out
+    /// of reach. Takes `control` held, so no start or stop runs meanwhile.
+    async fn publish(&self, control: &Control) {
         let mut finished_before = self.finished_before.lock().await;
         let support = *lock(&self.support);
         let state = if support == Support::Unsupported {
@@ -594,13 +594,7 @@ impl RoomsService {
             }
             state
         };
-        // Only while the sync runs: a stop publishes too, as the store closes.
-        if self.sync.run() == SyncRun::Running
-            && state
-                == (SyncState::Ready {
-                    reachable: Reachability::Reachable,
-                })
-        {
+        if is_warm_up_time(control.wanted, &self.sync.run(), &state) {
             self.keep_every_spaces_rows();
         }
         let was_reachable = is_reachable(&self.state.get());
@@ -654,6 +648,18 @@ const fn is_reachable(state: &SyncState) -> bool {
     )
 }
 
+/// Whether the warm-up may start: while the session `wanted` the sync and
+/// it runs and is `Ready` with the server answering. A stop publishes too,
+/// as the store closes, and a stop past its bound still reads `Running`.
+fn is_warm_up_time(wanted: bool, run: &SyncRun, state: &SyncState) -> bool {
+    wanted
+        && *run == SyncRun::Running
+        && *state
+            == (SyncState::Ready {
+                reachable: Reachability::Reachable,
+            })
+}
+
 /// A live list of `list`'s rows.
 fn list_of<T>(list: &SharedList<T>) -> LiveList<T>
 where
@@ -689,7 +695,7 @@ async fn check_sliding_sync(weak: Weak<RoomsService>, check: SlidingSyncCheck) {
             Err(error) => {
                 tracing::warn!(%error, "couldn't ask the server whether it has sliding sync");
                 *lock(&service.support) = Support::Unanswered;
-                service.publish().await;
+                service.publish(&*service.control.lock().await).await;
             }
         }
         drop(service);
@@ -703,4 +709,21 @@ async fn check_sliding_sync(weak: Weak<RoomsService>, check: SlidingSyncCheck) {
 /// whole, so it stays consistent.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    /// Ready, with the server answering.
+    const READY: SyncState = SyncState::Ready {
+        reachable: Reachability::Reachable,
+    };
+
+    #[test]
+    fn the_warm_up_starts_only_while_the_sync_is_wanted() {
+        assert!(is_warm_up_time(true, &SyncRun::Running, &READY));
+        // A stop past its bound still reads Running as the store closes.
+        assert!(!is_warm_up_time(false, &SyncRun::Running, &READY));
+    }
 }
