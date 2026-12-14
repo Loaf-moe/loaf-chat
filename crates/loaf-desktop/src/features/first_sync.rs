@@ -31,7 +31,8 @@ const WARNING_WIDTH: f32 = 320.0;
 const DANGER_WIDTH: f32 = 420.0;
 
 /// The page shown while the account's first sync runs, or when its server
-/// can't sync. The root swaps it for the app once the sync is ready.
+/// can't sync. The root swaps it for the app once the sync is ready,
+/// unless it is signing out.
 pub struct FirstSync {
     /// Who is signed in; signs out.
     account: Account,
@@ -40,11 +41,15 @@ pub struct FirstSync {
     /// The sign-out in flight; it can't be stopped, so the button stays
     /// disabled until the core reports signed out.
     signing_out: Option<Task<()>>,
+    /// What the page last showed; it keeps showing it once the sync is
+    /// ready, while it signs out.
+    shown: Look,
     /// Redraws the page as the sync state changes.
     _observing: Subscription,
 }
 
 /// What the page shows for a sync state.
+#[derive(Clone)]
 enum Look {
     /// The count so far; `CantReach` adds the warning banner.
     Gathering {
@@ -62,39 +67,56 @@ enum Look {
     },
 }
 
-impl From<&SyncState> for Look {
-    /// `Ready` looks like a first sync with nothing counted: the root
-    /// replaces the page before it draws.
-    fn from(state: &SyncState) -> Self {
+/// The sync has finished: the first-sync page has nothing new to show.
+struct SyncFinished;
+
+impl Look {
+    /// A first sync with nothing counted yet.
+    const CONNECTING: Self = Self::Gathering {
+        progress: None,
+        cant_reach: None,
+    };
+}
+
+impl TryFrom<&SyncState> for Look {
+    type Error = SyncFinished;
+
+    /// What the page shows for `state`.
+    ///
+    /// # Errors
+    ///
+    /// `state` is `Ready`: the root replaces the page then, unless it is
+    /// signing out, and the page keeps what it showed last.
+    fn try_from(state: &SyncState) -> Result<Self, SyncFinished> {
         let cant_reach = |reachable: &Reachability| match reachable {
             Reachability::Reachable => None,
             Reachability::CantReach { server } => Some(server.clone()),
         };
         match state {
-            SyncState::Gathering { progress, reachable } => Self::Gathering {
+            SyncState::Gathering { progress, reachable } => Ok(Self::Gathering {
                 progress: *progress,
                 cant_reach: cant_reach(reachable),
-            },
-            SyncState::Ready { reachable } => Self::Gathering {
-                progress: None,
-                cant_reach: cant_reach(reachable),
-            },
-            SyncState::Unsupported { server, feature } => Self::Unsupported {
+            }),
+            SyncState::Ready { reachable: _ } => Err(SyncFinished),
+            SyncState::Unsupported { server, feature } => Ok(Self::Unsupported {
                 server: server.clone(),
                 feature: *feature,
-            },
+            }),
         }
     }
 }
 
 impl FirstSync {
-    /// The page for `account`, showing `sync`.
+    /// The page for `account`, showing `sync`. Made for a sync that is
+    /// ready, it shows a first sync with nothing counted.
     pub fn new(account: Account, sync: Entity<SyncModel>, cx: &mut Context<Self>) -> Self {
         let observing = cx.observe(&sync, |_, _, cx| cx.notify());
+        let shown = Look::try_from(sync.read(cx).state()).unwrap_or(Look::CONNECTING);
         Self {
             account,
             sync,
             signing_out: None,
+            shown,
             _observing: observing,
         }
     }
@@ -192,8 +214,10 @@ impl FirstSync {
 
 impl Render for FirstSync {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let look = Look::from(self.sync.read(cx).state());
-        let content = match look {
+        if let Ok(look) = Look::try_from(self.sync.read(cx).state()) {
+            self.shown = look;
+        }
+        let content = match self.shown.clone() {
             Look::Gathering { progress, cant_reach } => self.draw_gathering(progress, cant_reach, cx),
             Look::Unsupported { server, feature } => self.draw_unsupported(&server, feature, cx),
         };

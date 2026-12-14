@@ -289,7 +289,8 @@ stable Matrix.
 - **`app.rs`** routes: signed out → sign-in; signed in and `Gathering` or
   `Unsupported` → the first-sync page; `Ready` → the shell. A first-sync
   page that is signing out stays until sign-in replaces it, even if the
-  sync finishes meanwhile.
+  sync finishes meanwhile; it keeps showing the count and bar it last
+  showed.
   `features/signed_in.rs` is deleted.
 - **`bridge.rs`** turns `rooms.sync()` into an entity like `SessionModel`,
   and each live list into an entity holding a `Vec` it applies diffs to.

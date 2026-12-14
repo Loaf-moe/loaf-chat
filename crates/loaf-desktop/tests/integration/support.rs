@@ -189,6 +189,20 @@ impl Homeserver {
             .await;
     }
 
+    /// Holds the next `/logout` answer until the test releases it. Answers
+    /// once, before any other answer.
+    pub async fn hold_logout(&self) -> HeldResponse {
+        let (held, responder) = HeldResponse::new(ResponseTemplate::new(200).set_body_json(json!({})));
+        Mock::given(method("POST"))
+            .and(path("/_matrix/client/v3/logout"))
+            .respond_with(responder)
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&self.mock)
+            .await;
+        held
+    }
+
     /// Takes alice by password, lets her sign out, and syncs `rooms` by
     /// Simplified Sliding Sync, counting `total` rooms. Mount before she
     /// signs in: signing in keeps the server's `/versions`. Returns the

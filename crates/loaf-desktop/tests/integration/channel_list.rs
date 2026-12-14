@@ -651,3 +651,29 @@ fn a_sync_that_finishes_while_signing_out_doesnt_open_the_shell(cx: &mut TestApp
     wait_for(cx, "button use a password");
     assert!(!is_shown(cx, "space-rail"));
 }
+
+#[gpui::test]
+fn a_sync_that_finishes_while_signing_out_keeps_the_count(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let rooms = three_rooms();
+    let (cx, server, answer) = open_on_synced_server(cx, &ports, &rooms[..1], 3);
+    let account = sign_in(cx, &ports, &server);
+    wait_for(cx, "text 1 of 3 rooms");
+    let logout = ports.block_on(server.hold_logout());
+
+    // The page learns the sync finished only after "sign out" is pressed.
+    answer.set(&rooms, 3);
+    let mut states = account.rooms().sync();
+    ports.block_on(async { while !matches!(states.next().await.unwrap(), SyncState::Ready { reachable: _ }) {} });
+    click_before_pending_work(cx, "button sign out");
+    cx.run_until_parked();
+    ports.block_on(logout.wait_for_request());
+    cx.run_until_parked();
+    assert!(is_shown(cx, RISING));
+    assert!(is_shown(cx, "text 1 of 3 rooms"));
+    assert!(is_shown(cx, "progress 33"));
+    assert!(!is_shown(cx, &format!("text connecting to {SERVER}")));
+
+    logout.release();
+    wait_for(cx, "button use a password");
+}
