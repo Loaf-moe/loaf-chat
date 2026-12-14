@@ -2,7 +2,7 @@
 //! direct messages and rooms.
 
 use gpui::{App, Entity, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div, px};
-use loaf_core::rooms::{Channel, ConversationKind, DirectRow, SpaceRow};
+use loaf_core::rooms::{Channel, ConversationKind, DirectRow, RoomId, SpaceRow};
 
 use super::copy;
 use crate::ui::avatar::Avatar;
@@ -64,17 +64,30 @@ impl RenderOnce for ChannelColumn {
 /// labelled with its path, each channel a row with the hash, muted with a
 /// disabled join when the account isn't in it.
 pub fn space_entries(rows: &[SpaceRow]) -> Vec<ListEntry> {
+    let mut seen: Vec<&RoomId> = Vec::new();
     let mut category: Option<String> = None;
     rows.iter()
         .map(|row| match row {
             SpaceRow::Category { id, path, joined: _ } => {
-                let label = path.join(PATH_SEPARATOR);
-                category = Some(format!("{} {label}", id.as_str()));
-                ListEntry::Section(label.into())
+                category = Some(category_key(id, &seen));
+                seen.push(id);
+                ListEntry::Section(path.join(PATH_SEPARATOR).into())
             }
             SpaceRow::Channel(channel) => ListEntry::Row(channel_row(channel, category.as_deref())),
         })
         .collect()
+}
+
+/// The key of the category `id`, which `seen` lists the categories above:
+/// its id, numbered from 2 when it is listed again (a category reached by
+/// two paths). Unique in the list, and the same after a rename.
+fn category_key(id: &RoomId, seen: &[&RoomId]) -> String {
+    let before = seen.iter().filter(|other| **other == id).count();
+    if before == 0 {
+        id.as_str().to_owned()
+    } else {
+        format!("{} {}", id.as_str(), before.saturating_add(1))
+    }
 }
 
 /// Home's rows as the column lists them: "Direct messages" over the direct
@@ -94,8 +107,8 @@ pub fn home_entries(direct: &[DirectRow], rooms: &[Channel]) -> Vec<ListEntry> {
 }
 
 /// `channel` as a row, keyed by its room and the `category` it sits under
-/// (the category's id and path), since a room can sit under two categories
-/// and a category can be reached by two paths.
+/// (its key from [`category_key`]), since a room can sit under two
+/// categories and a category can be reached by two paths.
 fn channel_row(channel: &Channel, category: Option<&str>) -> RowSpec {
     let key = category.map_or_else(
         || channel.id.as_str().to_owned(),
@@ -153,7 +166,6 @@ fn direct_row(row: &DirectRow) -> RowSpec {
 
 #[cfg(test)]
 mod unit_tests {
-    use loaf_core::rooms::RoomId;
     use loaf_core::session::UserId;
 
     use super::*;
@@ -227,7 +239,7 @@ mod unit_tests {
                 ListEntry::Section(_) => None,
             })
             .collect();
-        assert_eq!(keys, ["!a:x a !shared:x", "!b:x b !shared:x"]);
+        assert_eq!(keys, ["!a:x !shared:x", "!b:x !shared:x"]);
     }
 
     #[test]
@@ -253,6 +265,52 @@ mod unit_tests {
             .collect();
         assert_eq!(keys.len(), 2);
         assert_ne!(keys.first(), keys.get(1), "{keys:?}");
+    }
+
+    /// The rows' keys in `entries`.
+    fn keys(entries: &[ListEntry]) -> Vec<String> {
+        entries
+            .iter()
+            .filter_map(|entry| match entry {
+                ListEntry::Row(row) => Some(row.key.to_string()),
+                ListEntry::Section(_) => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_category_under_two_parents_of_one_name_gives_its_rows_two_keys() {
+        // Two categories both named Projects each hold Archive, so the core
+        // lists Archive twice with the same path.
+        let archive = || SpaceRow::Category {
+            id: id("archive"),
+            path: vec!["Projects".to_owned(), "Archive".to_owned()],
+            joined: true,
+        };
+        let entries = space_entries(&[
+            archive(),
+            SpaceRow::Channel(channel("old", true)),
+            archive(),
+            SpaceRow::Channel(channel("old", true)),
+        ]);
+        let keys = keys(&entries);
+        assert_eq!(keys.len(), 2);
+        assert_ne!(keys.first(), keys.get(1), "{keys:?}");
+    }
+
+    #[test]
+    fn renaming_a_category_keeps_its_rows_keys() {
+        let projects = |name: &str| {
+            space_entries(&[
+                SpaceRow::Category {
+                    id: id("projects"),
+                    path: vec![name.to_owned()],
+                    joined: true,
+                },
+                SpaceRow::Channel(channel("plans", true)),
+            ])
+        };
+        assert_eq!(keys(&projects("Projects")), keys(&projects("Plans and projects")));
     }
 
     #[test]
