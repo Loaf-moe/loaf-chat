@@ -160,9 +160,11 @@ pub(crate) fn reconcile<T: Keyed + Clone + PartialEq>(list: &mut eyeball_im::Obs
 
 ```rust
 /// One entry of an SDK space list, in the SDK's order.
-pub(crate) struct Room { pub id: RoomId, pub name: String, pub is_space: bool, pub membership: Membership } // Joined | Invited | NotJoined
+pub(crate) struct Room { pub id: RoomId, pub name: String, pub membership: Membership } // Joined | Invited | NotJoined
 /// A space's children with each category's own children, as far down as they go.
-pub(crate) struct SpaceTree { pub children: Vec<(Room, Option<SpaceTree>)> }   // `Some` for a space whose list has loaded
+pub(crate) struct Subspace { pub id: RoomId, pub name: String, pub membership: Membership, pub tree: Option<SpaceTree> } // `Some` once its own list has loaded
+pub(crate) enum Child { Room(Room), Subspace(Subspace) }                        // a room shows as a channel, a subspace as a category
+pub(crate) struct SpaceTree { pub children: Vec<Child> }
 pub(crate) fn flatten(tree: &SpaceTree) -> Vec<SpaceRow>;
 
 /// One direct or group room from the SDK's room list, most recent first.
