@@ -26,6 +26,25 @@ A handle can outlive its state, since Rust and Swift callers both hold
 shared references to it. Its calls then return an error saying so; they
 never act on whatever state came next.
 
+Two kinds of thing are two types. A struct never carries an `is_*` flag
+saying which kind it is, with fields that only mean something for one of
+them: an enum has a variant per kind, and each variant holds only what that
+kind has. What a space lists is `Child::Channel(Channel)` or
+`Child::Subspace(Subspace)`, and only a `Subspace` has a tree under it. A
+`bool` or an `Option` that the rest of the code branches on to learn what
+it is holding is a missing enum.
+
+A thing has one type. Before adding a type, look for the one the crate
+already has for that thing and use it: a room in a list is a `Channel`
+whether Home or a space lists it. A second type that repeats the first with
+a raw field or one extra state is the same thing written twice.
+
+A dependency's value becomes ours once, where it is read. That one place
+decides everything the SDK's value leaves open: what is left out (a room the
+account is only invited to), what stands in for a blank name, which of our
+types it is. Everything after it holds finished values and decides nothing
+again.
+
 When something can't be ruled out by types (a value from the user, an answer
 from a server, a session the server ended after its handle was handed out),
 the call returns a `Result` saying why: never ignore it silently.
@@ -75,6 +94,22 @@ Feature code and `app.rs` lay components out (flex, gaps, padding, widths)
 and wire their events. They never read a theme token or set a colour, font
 or text size. A look with no component yet gets one, even with a single use.
 
+## A type's name says what it is
+
+A type is named with the noun for the thing, in Matrix's word or Loaf's:
+`Room`, `Space`, `Channel`, `Subspace`. A participle or an adjective
+(`Listed`, `Pending`) names a state, and no reader can say what the value
+is.
+
+A prefix is there only for a real difference in what the thing is.
+`Subspace` earns its prefix: it is a space inside a space, drawn as a
+category and never on the rail. A prefix that says where the value came
+from, or which list it sits in, is dropped.
+
+A dependency having a type of the same name changes nothing. Ours gets the
+right name, and the dependency's is written by its path where the two meet:
+`matrix_sdk::Room`.
+
 ## A function's name says what it does
 
 A function is named for its effect, starting with the verb:
@@ -83,6 +118,18 @@ calling it changes without opening the body.
 
 It isn't named for the event that calls it. `password_answered` says when
 it runs; `show_password_outcome` says what it does.
+
+The name covers everything the function does. A function that lays rows
+out in order does only that: it doesn't also drop some, rename others or
+guard against loops. Work a name wouldn't lead the reader to expect belongs
+in the function whose job it is, or in the place the data is read.
+
+The name says what the caller gets, in the words of the thing: a tree's
+`rows()`. A word for the mechanics (`flatten`, `process`, `handle`) says
+how and leaves out what.
+
+What a type can produce from itself is its method: `tree.rows()`, with no
+free function taking the tree.
 
 A getter is the noun it returns (`state`, `server`); a question starts with
 `is_` or `has_`.

@@ -159,13 +159,13 @@ pub(crate) fn reconcile<T: Keyed + Clone + PartialEq>(list: &mut eyeball_im::Obs
 - Produces:
 
 ```rust
-/// A room that a space lists, as the space describes it.
-pub(crate) struct Room { pub id: RoomId, pub name: String, pub membership: Membership } // Joined | Invited | NotJoined
-/// A space that a space lists. `SpaceTree` is what a space lists, as far down as they go.
-pub(crate) struct Subspace { pub id: RoomId, pub name: String, pub membership: Membership, pub tree: Option<SpaceTree> } // `Some` once its own list has loaded
-pub(crate) enum Child { Room(Room), Subspace(Subspace) }                        // a room shows as a channel, a subspace as a category
+/// A space that a space lists, which shows as a category.
+pub(crate) struct Subspace { pub space: Space, pub joined: bool, pub tree: Option<SpaceTree> } // `Some` once its own list has loaded
+/// One thing a space lists.
+pub(crate) enum Child { Channel(Channel), Subspace(Subspace) }
+/// What a space lists, as far down as they go.
 pub(crate) struct SpaceTree { pub children: Vec<Child> }
-pub(crate) fn flatten(tree: &SpaceTree) -> Vec<SpaceRow>;
+impl SpaceTree { pub(crate) fn rows(&self) -> Vec<SpaceRow>; }
 
 /// One direct or group room from the SDK's room list, most recent first.
 pub(crate) struct DirectRoom { pub id: RoomId, pub name: Option<String>, pub direct_with: Vec<Person>, pub people: Vec<Person> }
@@ -174,7 +174,7 @@ pub(crate) fn group_by_person(rooms: &[DirectRoom]) -> Vec<DirectRow>;
 ```
 
 Rules (spec, "A space's rows" and "Home's rows"). Order is never ours: both functions keep the order they are given.
-- **`flatten`**: the non-space children first, then each space child as `Category` followed by its non-space children, depth first, a parent before its children; `path` is the names from the first category down. Invited rooms are skipped. `joined` is whether membership is `Joined`. A space already on the current path is skipped.
+- **`SpaceTree::rows`**: the channels first, then each subspace as `Category` followed by its channels, depth first, a parent before its children; `path` is the names from the first category down. It only lays out what the tree holds. The tree is built in `sdk.rs` (`tree_of`), which reads each `SpaceRoom` once: a room or space the account is only invited to is left out, a space already on the path above is left out, a blank name becomes the room's id, and `joined` is whether the SDK's state is `Joined`.
 - **`group_by_person`**: a room direct with one user, where that user has no other such room, is `Conversation { kind: Person }` named for the person. A user with several is `Person` at the place of their most recent room, then a `Nested` per room. A room direct with several users, or with none, is `Conversation { kind: Group }` named with its people joined by ", ".
 - **Names**: a name made only of whitespace and characters drawn as nothing (Unicode Default_Ignorable_Code_Point: U+200B and the like) counts as no name. One rule in `rows.rs` names spaces, space rows and Home alike, from the room's own `m.room.name`, never the SDK's computed display name (whose English "Empty Room" Loaf never shows): a room or space with no name is its room id, a person with no name is their user id's local part, and a group with no people is its room id.
 
@@ -187,8 +187,6 @@ Rules (spec, "A space's rows" and "Home's rows"). Order is never ours: both func
 #[test] fn an_unjoined_channel_stays_in_place()
 #[test] fn an_unjoined_category_keeps_its_channels()
 #[test] fn a_room_in_two_categories_shows_in_both()
-#[test] fn invites_dont_show()
-#[test] fn a_space_inside_itself_ends()                    // Review Focus 1
 #[test] fn one_direct_room_is_one_row()
 #[test] fn several_direct_rooms_nest_under_the_person()    // Person, Nested { name: Some }, Nested { name: None }
 #[test] fn a_room_with_several_people_is_a_group_chat()    // "Adalind, Myra", kind Group
@@ -339,7 +337,7 @@ pub async fn mount_hierarchy(server: &MatrixMockServer, space: &str, children: &
 Each list is the SDK's, mapped. Read `spaces/mod.rs`, `spaces/room_list.rs` and `room_list_service/room_list.rs` first.
 - **Every list is `reconcile`d** into a vector of our own, so a row that appears is one `Insert` and a row that goes is one `Remove`, whatever the SDK emitted. This is what row animation will hang off later. The SDK's own diffs can't be passed through: `SpaceService` clears and refills its vector on any change, and the room list resets when its filter is set again.
 - **`spaces`**: `SpaceService::subscribe_to_top_level_joined_spaces()`; on each batch, the SDK's rows mapped to `Space` and `reconcile`d.
-- **`space(id)`**: a `SpaceRoomList` for the space and one for each space among its children, as deep as they go, each paginated to its end. Any of them changing rebuilds a `SpaceTree`, `flatten`s it and `reconcile`s the list. The flattened rows are kept as JSON under the custom value `loaf.space_rows.<space id>`; `space(id)` serves those at once, so a cached or offline start shows them, and the live rows replace them when the first answer arrives. The warm-up builds each top-level space that has no rows kept, so that value exists: once per start of the service, when the session wants the sync and it runs and is `Ready` with the server answering (right after the first sync, and on later starts only where a space is missing). Stopping the sync stops it, and the profile asks, so neither runs on a closed store; one cut short runs again on the next start. Rows are kept in memory only once the store has taken them, so rows the store refused are written again. A category whose hierarchy call fails is logged and shows with no channels; only the space's own call failing is an error, which is logged, leaves what is shown, and is tried again after a doubling wait (`retry::next_retry`, 1 s up to 60 s) or sooner when a child list in sync changes.
+- **`space(id)`**: a `SpaceRoomList` for the space and one for each space among its children, as deep as they go, each paginated to its end. Any of them changing rebuilds a `SpaceTree`, takes its `rows()` and `reconcile`s the list. Those rows are kept as JSON under the custom value `loaf.space_rows.<space id>`; `space(id)` serves those at once, so a cached or offline start shows them, and the live rows replace them when the first answer arrives. The warm-up builds each top-level space that has no rows kept, so that value exists: once per start of the service, when the session wants the sync and it runs and is `Ready` with the server answering (right after the first sync, and on later starts only where a space is missing). Stopping the sync stops it, and the profile asks, so neither runs on a closed store; one cut short runs again on the next start. Rows are kept in memory only once the store has taken them, so rows the store refused are written again. A category whose hierarchy call fails is logged and shows with no channels; only the space's own call failing is an error, which is logged, leaves what is shown, and is tried again after a doubling wait (`retry::next_retry`, 1 s up to 60 s) or sooner when a child list in sync changes.
 - **Home's filter**: a closure over the union of every space's descendants from `SpaceService::space_filters()`, re-set on the list's controller whenever `subscribe_to_space_filters()` reports a change: joined, not a space, not in that union.
 - **`direct_messages`**: `all_rooms().entries_with_dynamic_adapters(..)` with Home's filter and "is a DM, or has no name", in the SDK's most-recent-first order, mapped to `DirectRoom`, through `group_by_person`, `reconcile`d.
 - **`home_rooms`**: the same entries with Home's filter and "not a DM, has a name", mapped to `Channel`, sorted by `rows::sort_by_name` (names compared without case, then by id) and `reconcile`d. The room list's own sorters can't do it: `entries_with_dynamic_adapters` fixes its sort to latest event, recency, then name, which Home's direct messages need, and its name sorter compares with case and without a tie-break.

@@ -31,9 +31,9 @@ use tokio::select;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{sleep, timeout};
 
-use super::rows::{Child, DirectRoom, Membership, Person, Room, SpaceTree, Subspace, given_name, room_name};
+use super::rows::{Child, DirectRoom, Person, SpaceTree, Subspace, given_name, room_name};
 use super::service::{HierarchyFailed, SyncSetupError};
-use super::{Channel, RoomId, Space, SpaceRow};
+use super::{Channel, InvalidRoomId, RoomId, Space, SpaceRow};
 use crate::retry::next_retry;
 use crate::session::{MatrixClient, UserId};
 
@@ -448,12 +448,12 @@ impl Spaces {
         let spaces = Arc::clone(&self.service);
         async move {
             let (now, mut changes) = spaces.subscribe_to_top_level_joined_spaces().await;
-            publish(now.iter().filter_map(to_space).collect());
+            publish(spaces_of(&now));
             while changes.next().await.is_some() {
                 // The service clears its list and fills it again under its
                 // lock; reading under that lock sees both halves at once.
                 let (now, _) = spaces.subscribe_to_top_level_joined_spaces().await;
-                publish(now.iter().filter_map(to_space).collect());
+                publish(spaces_of(&now));
             }
         }
     }
@@ -637,9 +637,10 @@ async fn load_to_end(list: &SpaceRoomList) -> Result<(), matrix_sdk::Error> {
     }
 }
 
-/// The tree of `root`'s children, each space among them carrying its own
-/// children as `lists` hold them. A space already above on the path is left
-/// without its children, so a space that contains itself ends.
+/// The tree of what `root` lists, each space among them carrying what it
+/// lists in turn as `lists` hold them. A room or space the account is only
+/// invited to is left out, and so is a space already above on the path, so a
+/// space that contains itself ends. A blank name becomes the room's id.
 async fn space_tree(root: &OwnedRoomId, lists: &BTreeMap<OwnedRoomId, SpaceRoomList>) -> SpaceTree {
     let mut children = BTreeMap::new();
     for (space, list) in lists {
@@ -658,26 +659,33 @@ fn tree_of(
 ) -> SpaceTree {
     let mut tree = SpaceTree::default();
     for child in children.get(space).into_iter().flatten() {
-        let Some(id) = core_room_id(&child.room_id) else {
-            continue;
+        let joined = match child.state {
+            Some(RoomState::Invited) => continue,
+            Some(RoomState::Joined) => true,
+            _ => false,
         };
-        let name = child.name.clone().unwrap_or_default();
-        let membership = Membership::from(child.state);
         if child.room_type != Some(RoomType::Space) {
-            tree.children.push(Child::Room(Room { id, name, membership }));
+            if let Some(id) = core_room_id(&child.room_id) {
+                let name = room_name(&id, child.name.as_deref());
+                tree.children.push(Child::Channel(Channel { id, name, joined }));
+            }
             continue;
         }
-        let has_own = !path.contains(&child.room_id) && children.contains_key(&child.room_id);
-        let below = has_own.then(|| {
+        if path.contains(&child.room_id) {
+            continue;
+        }
+        let Some(space) = spaces_of([child]).pop() else {
+            continue;
+        };
+        let below = children.contains_key(&child.room_id).then(|| {
             path.push(child.room_id.clone());
             let below = tree_of(&child.room_id, children, path);
             path.pop();
             below
         });
         tree.children.push(Child::Subspace(Subspace {
-            id,
-            name,
-            membership,
+            space,
+            joined,
             tree: below,
         }));
     }
@@ -802,26 +810,33 @@ async fn direct_room(
     }
 }
 
-/// A top-level space as the rail shows it, named by its own name or, when
-/// it has none that shows, its id.
-fn to_space(space: &SpaceRoom) -> Option<Space> {
-    let id = core_room_id(&space.room_id)?;
-    Some(Space {
-        name: room_name(&id, space.name.as_deref()),
-        id,
-    })
+impl TryFrom<&SpaceRoom> for Space {
+    type Error = InvalidRoomId;
+
+    /// The space, named by its own name or, when it has none that shows,
+    /// its id.
+    fn try_from(space: &SpaceRoom) -> Result<Self, InvalidRoomId> {
+        let id = RoomId::try_from(space.room_id.as_str())?;
+        Ok(Self {
+            name: room_name(&id, space.name.as_deref()),
+            id,
+        })
+    }
 }
 
-impl From<Option<RoomState>> for Membership {
-    /// The account's membership of a room a space lists; a room the SDK
-    /// gives no state for is one the account isn't in.
-    fn from(state: Option<RoomState>) -> Self {
-        match state {
-            Some(RoomState::Joined) => Self::Joined,
-            Some(RoomState::Invited) => Self::Invited,
-            _ => Self::NotJoined,
-        }
-    }
+/// Each of `rooms` as a space, in their order. One whose id the core
+/// doesn't read, which a server never sends, is logged and left out.
+fn spaces_of<'rooms>(rooms: impl IntoIterator<Item = &'rooms SpaceRoom>) -> Vec<Space> {
+    rooms
+        .into_iter()
+        .filter_map(|room| {
+            Space::try_from(room)
+                .inspect_err(
+                    |error| tracing::warn!(%error, room = %room.room_id, "skipping a space whose id isn't one"),
+                )
+                .ok()
+        })
+        .collect()
 }
 
 /// The core's id for the SDK's; `None` for one it doesn't read, which a
@@ -1043,5 +1058,155 @@ mod unit_tests {
             }],
             shown
         ));
+    }
+
+    /// The SDK's id `!{name}:x`.
+    fn sdk_id(name: &str) -> OwnedRoomId {
+        OwnedRoomId::try_from(format!("!{name}:x")).unwrap()
+    }
+
+    /// The room `!{id}:x` as a space lists it, named `name`.
+    fn listed(id: &str, name: Option<&str>, room_type: Option<RoomType>, state: Option<RoomState>) -> SpaceRoom {
+        SpaceRoom {
+            room_id: sdk_id(id),
+            canonical_alias: None,
+            name: name.map(str::to_owned),
+            display_name: String::new(),
+            topic: None,
+            avatar_url: None,
+            room_type,
+            num_joined_members: 0,
+            join_rule: None,
+            world_readable: None,
+            guest_can_join: false,
+            is_direct: None,
+            children_count: 0,
+            state,
+            heroes: None,
+            via: Vec::new(),
+            suggested: false,
+            is_dm: None,
+        }
+    }
+
+    /// A joined room named for its id.
+    fn room(id: &str) -> SpaceRoom {
+        listed(id, Some(id), None, Some(RoomState::Joined))
+    }
+
+    /// A joined space named for its id.
+    fn space(id: &str) -> SpaceRoom {
+        listed(id, Some(id), Some(RoomType::Space), Some(RoomState::Joined))
+    }
+
+    /// The rows of `!root:x`, where each of `lists` is a space and what it
+    /// lists.
+    fn rows_of(lists: Vec<(&str, Vec<SpaceRoom>)>) -> Vec<SpaceRow> {
+        let children = lists.into_iter().map(|(space, rooms)| (sdk_id(space), rooms)).collect();
+        let root = sdk_id("root");
+        tree_of(&root, &children, &mut vec![root.clone()]).rows()
+    }
+
+    /// A channel row for the room `!{id}:x`.
+    fn channel_row(id: &str, name: &str, joined: bool) -> SpaceRow {
+        SpaceRow::Channel(Channel {
+            id: core_room_id(&sdk_id(id)).unwrap(),
+            name: name.to_owned(),
+            joined,
+        })
+    }
+
+    /// A category row for the space `!{id}:x`.
+    fn category_row(id: &str, path: &[&str], joined: bool) -> SpaceRow {
+        SpaceRow::Category {
+            id: core_room_id(&sdk_id(id)).unwrap(),
+            path: path.iter().map(|&name| name.to_owned()).collect(),
+            joined,
+        }
+    }
+
+    #[test]
+    fn invites_are_left_out_of_a_spaces_tree() {
+        let rows = rows_of(vec![
+            (
+                "root",
+                vec![
+                    listed("secret", Some("secret"), None, Some(RoomState::Invited)),
+                    listed(
+                        "hidden",
+                        Some("hidden"),
+                        Some(RoomType::Space),
+                        Some(RoomState::Invited),
+                    ),
+                    room("general"),
+                ],
+            ),
+            ("hidden", vec![room("inside")]),
+        ]);
+        assert_eq!(rows, [channel_row("general", "general", true)]);
+    }
+
+    #[test]
+    fn a_room_the_account_isnt_in_is_listed_as_not_joined() {
+        let rows = rows_of(vec![(
+            "root",
+            vec![
+                listed("open", Some("open"), None, None),
+                listed("left", Some("left"), Some(RoomType::Space), Some(RoomState::Left)),
+            ],
+        )]);
+        assert_eq!(
+            rows,
+            [
+                channel_row("open", "open", false),
+                category_row("left", &["left"], false)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_space_inside_itself_ends() {
+        // root lists a, a lists root and b, b lists a.
+        let rows = rows_of(vec![
+            ("root", vec![space("a")]),
+            ("a", vec![space("root"), space("b"), room("ant")]),
+            ("b", vec![space("a"), room("bee")]),
+        ]);
+        assert_eq!(
+            rows,
+            [
+                category_row("a", &["a"], true),
+                channel_row("ant", "ant", true),
+                category_row("b", &["a", "b"], true),
+                channel_row("bee", "bee", true),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_listed_room_with_no_name_that_shows_is_its_id() {
+        let rows = rows_of(vec![(
+            "root",
+            vec![
+                listed("blank", Some("\t "), None, Some(RoomState::Joined)),
+                listed("zw", Some("\u{200B}"), None, Some(RoomState::Joined)),
+                listed("hollow", None, Some(RoomType::Space), Some(RoomState::Joined)),
+                listed(
+                    "zwcat",
+                    Some("\u{FEFF} "),
+                    Some(RoomType::Space),
+                    Some(RoomState::Joined),
+                ),
+            ],
+        )]);
+        assert_eq!(
+            rows,
+            [
+                channel_row("blank", "!blank:x", true),
+                channel_row("zw", "!zw:x", true),
+                category_row("hollow", &["!hollow:x"], true),
+                category_row("zwcat", &["!zwcat:x"], true),
+            ]
+        );
     }
 }
