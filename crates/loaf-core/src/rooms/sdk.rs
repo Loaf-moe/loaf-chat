@@ -22,7 +22,7 @@ use matrix_sdk::ruma::room::RoomType;
 use matrix_sdk::ruma::serde::Raw;
 use matrix_sdk::ruma::{OwnedEventId, OwnedRoomId, RoomId as SdkRoomId};
 use matrix_sdk::sync::{RoomUpdates, State as StateUpdates};
-use matrix_sdk::{Client, HttpError, Room, RoomState, StoreError};
+use matrix_sdk::{Client, HttpError, RoomState, StoreError};
 use matrix_sdk_ui::room_list_service::{self, RoomList, RoomListItem, RoomListLoadingState};
 use matrix_sdk_ui::spaces::room_list::SpaceRoomListPaginationState;
 use matrix_sdk_ui::spaces::{SpaceRoom, SpaceRoomList, SpaceService};
@@ -31,7 +31,7 @@ use tokio::select;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{sleep, timeout};
 
-use super::rows::{ChildRoom, DirectRoom, Membership, Person, SpaceTree, given_name, room_name};
+use super::rows::{DirectRoom, Membership, Person, Room, SpaceTree, given_name, room_name};
 use super::service::{HierarchyFailed, SyncSetupError};
 use super::{Channel, RoomId, Space, SpaceRow};
 use crate::retry::next_retry;
@@ -658,17 +658,17 @@ fn tree_of(
 ) -> SpaceTree {
     let mut tree = SpaceTree::default();
     for child in children.get(space).into_iter().flatten() {
-        let Some(child_room) = to_child_room(child) else {
+        let Some(room) = to_room(child) else {
             continue;
         };
-        let has_own = child_room.is_space && !path.contains(&child.room_id) && children.contains_key(&child.room_id);
+        let has_own = room.is_space && !path.contains(&child.room_id) && children.contains_key(&child.room_id);
         let below = has_own.then(|| {
             path.push(child.room_id.clone());
             let below = tree_of(&child.room_id, children, path);
             path.pop();
             below
         });
-        tree.children.push((child_room, below));
+        tree.children.push((room, below));
     }
     tree
 }
@@ -758,7 +758,12 @@ async fn home_rows(rooms: &Vector<RoomListItem>) -> (Vec<DirectRoom>, Vec<Channe
 }
 
 /// `room` as one of Home's direct rooms, direct with `direct_targets`.
-async fn direct_room(room: &Room, id: RoomId, name: Option<String>, direct_targets: &[UserId]) -> DirectRoom {
+async fn direct_room(
+    room: &matrix_sdk::Room,
+    id: RoomId,
+    name: Option<String>,
+    direct_targets: &[UserId],
+) -> DirectRoom {
     let people: Vec<Person> = room
         .heroes()
         .await
@@ -797,8 +802,8 @@ fn to_space(space: &SpaceRoom) -> Option<Space> {
 }
 
 /// One of a space's children as [`super::rows::flatten`] reads it.
-fn to_child_room(room: &SpaceRoom) -> Option<ChildRoom> {
-    Some(ChildRoom {
+fn to_room(room: &SpaceRoom) -> Option<Room> {
+    Some(Room {
         id: core_room_id(&room.room_id)?,
         name: room.name.clone().unwrap_or_default(),
         is_space: room.room_type == Some(RoomType::Space),
