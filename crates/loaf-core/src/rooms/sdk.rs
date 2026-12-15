@@ -31,7 +31,7 @@ use tokio::select;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{sleep, timeout};
 
-use super::rows::{DirectRoom, Membership, Person, Room, SpaceTree, given_name, room_name};
+use super::rows::{Child, DirectRoom, Membership, Person, Room, SpaceTree, Subspace, given_name, room_name};
 use super::service::{HierarchyFailed, SyncSetupError};
 use super::{Channel, RoomId, Space, SpaceRow};
 use crate::retry::next_retry;
@@ -658,17 +658,28 @@ fn tree_of(
 ) -> SpaceTree {
     let mut tree = SpaceTree::default();
     for child in children.get(space).into_iter().flatten() {
-        let Some(room) = to_room(child) else {
+        let Some(id) = core_room_id(&child.room_id) else {
             continue;
         };
-        let has_own = room.is_space && !path.contains(&child.room_id) && children.contains_key(&child.room_id);
+        let name = child.name.clone().unwrap_or_default();
+        let membership = Membership::from(child.state);
+        if child.room_type != Some(RoomType::Space) {
+            tree.children.push(Child::Room(Room { id, name, membership }));
+            continue;
+        }
+        let has_own = !path.contains(&child.room_id) && children.contains_key(&child.room_id);
         let below = has_own.then(|| {
             path.push(child.room_id.clone());
             let below = tree_of(&child.room_id, children, path);
             path.pop();
             below
         });
-        tree.children.push((room, below));
+        tree.children.push(Child::Subspace(Subspace {
+            id,
+            name,
+            membership,
+            tree: below,
+        }));
     }
     tree
 }
@@ -801,18 +812,16 @@ fn to_space(space: &SpaceRoom) -> Option<Space> {
     })
 }
 
-/// One of a space's children as [`super::rows::flatten`] reads it.
-fn to_room(room: &SpaceRoom) -> Option<Room> {
-    Some(Room {
-        id: core_room_id(&room.room_id)?,
-        name: room.name.clone().unwrap_or_default(),
-        is_space: room.room_type == Some(RoomType::Space),
-        membership: match room.state {
-            Some(RoomState::Joined) => Membership::Joined,
-            Some(RoomState::Invited) => Membership::Invited,
-            _ => Membership::NotJoined,
-        },
-    })
+impl From<Option<RoomState>> for Membership {
+    /// The account's membership of a room a space lists; a room the SDK
+    /// gives no state for is one the account isn't in.
+    fn from(state: Option<RoomState>) -> Self {
+        match state {
+            Some(RoomState::Joined) => Self::Joined,
+            Some(RoomState::Invited) => Self::Invited,
+            _ => Self::NotJoined,
+        }
+    }
 }
 
 /// The core's id for the SDK's; `None` for one it doesn't read, which a
