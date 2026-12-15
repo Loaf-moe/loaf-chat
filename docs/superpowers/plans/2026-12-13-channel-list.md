@@ -157,10 +157,8 @@ pub(crate) fn reconcile<T: Keyed + Clone + PartialEq>(list: &mut eyeball_im::Obs
 - Produces:
 
 ```rust
-/// A space that a space lists, which shows as a category.
-pub(crate) struct Subspace { pub space: Space, pub joined: bool, pub tree: Option<SpaceTree> } // `Some` once its own list has loaded
-/// One thing a space lists.
-pub(crate) enum Child { Channel(Channel), Subspace(Subspace) }
+/// One thing a space lists: a room, or a space with what it lists in turn (`Some` once its own list has loaded).
+pub(crate) enum Child { Channel(Channel), Space { space: Space, joined: bool, tree: Option<SpaceTree> } }
 /// What a space lists, as far down as they go.
 pub(crate) struct SpaceTree { pub children: Vec<Child> }
 impl SpaceTree { pub(crate) fn rows(&self) -> Vec<SpaceRow>; }
@@ -172,7 +170,7 @@ pub(crate) fn group_by_person(rooms: &[DirectRoom]) -> Vec<DirectRow>;
 ```
 
 Rules (spec, "A space's rows" and "Home's rows"). Order is never ours: both functions keep the order they are given.
-- **`SpaceTree::rows`**: the channels first, then each subspace as `Category` followed by its channels, depth first, a parent before its children; `path` is the names from the first category down. It only lays out what the tree holds. The tree is built in `sdk.rs` (`tree_of`), which reads each `SpaceRoom` once: a room or space the account is only invited to is left out, a space already on the path above is left out, a blank name becomes the room's id, and `joined` is whether the SDK's state is `Joined`.
+- **`SpaceTree::rows`**: the channels first, then each space as `Category` followed by its channels, depth first, a parent before its children; `path` is the names from the first category down. It only lays out what the tree holds. The tree is built in `sdk.rs`, which reads each `SpaceRoom` once. `tree_of` coordinates: `is_invite` leaves out what the account is only invited to, `child_of` picks a channel or a space, `space_child_of` leaves out a space already on the path above and attaches its tree, and `TryFrom<&SpaceRoom>` for `Channel` and `Space` gives a blank name the room's id and sets `joined` from the SDK's state.
 - **`group_by_person`**: a room direct with one user, where that user has no other such room, is `Conversation { kind: Person }` named for the person. A user with several is `Person` at the place of their most recent room, then a `Nested` per room. A room direct with several users, or with none, is `Conversation { kind: Group }` named with its people joined by ", ".
 - **Names**: a name made only of whitespace and characters drawn as nothing (Unicode Default_Ignorable_Code_Point: U+200B and the like) counts as no name. One rule in `rows.rs` names spaces, space rows and Home alike, from the room's own `m.room.name`, never the SDK's computed display name (whose English "Empty Room" Loaf never shows): a room or space with no name is its room id, a person with no name is their user id's local part, and a group with no people is its room id.
 
@@ -218,17 +216,17 @@ impl RequiredFeature { pub const fn msc(self) -> u16 }      // 4186
 pub struct SyncStates { /* eyeball Subscriber */ }
 impl SyncStates { pub fn get(&self) -> SyncState; pub async fn next(&mut self) -> Option<SyncState>; }
 
-/// What the adapter observed; `SyncState::after` is the whole rule.
-pub(crate) struct Observed {
+/// What the adapter report; `SyncState::after` is the whole rule.
+pub(crate) struct SyncReport {
     pub finished_before: bool,          // a sync finished on this device earlier
     pub expected: Option<u32>,          // the server's count for the all-rooms list
     pub arrived: u32,                   // entries that list holds
     pub running: bool,                  // false while offline, errored or restarting
 }
 impl SyncState {
-    pub(crate) fn after(observed: &Observed, server: &str) -> Self;
+    pub(crate) fn after(report: &SyncReport, server: &str) -> Self;
     /// Whether this state is the first time the sync counts as finished.
-    pub(crate) fn finishes_first_sync(&self, observed: &Observed) -> bool;
+    pub(crate) fn finishes_first_sync(&self, report: &SyncReport) -> bool;
 }
 ```
 
