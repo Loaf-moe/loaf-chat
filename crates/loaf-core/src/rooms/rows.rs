@@ -2,6 +2,7 @@
 //! categories and channels, grouping direct rooms by person, and what
 //! stands in for a missing name. Each keeps the order it is given.
 
+use core::iter;
 use std::collections::HashMap;
 
 use icu_properties::props::DefaultIgnorableCodePoint;
@@ -48,34 +49,52 @@ impl SpaceTree {
     /// category's label followed by its channels, depth first, a parent
     /// before its children.
     pub(crate) fn rows(&self) -> Vec<SpaceRow> {
-        let mut rows = Vec::new();
-        self.push_rows(&mut rows, &[]);
-        rows
+        self.rows_under(&[]).collect()
     }
 
-    /// Pushes the tree's channels and then each of its categories with
-    /// their own rows onto `rows`. `path` holds the names of the categories
-    /// on the way down to this tree.
-    fn push_rows(&self, rows: &mut Vec<SpaceRow>, path: &[String]) {
-        for child in &self.children {
-            if let Child::Channel(channel) = child {
-                rows.push(SpaceRow::Channel(channel.clone()));
-            }
+    /// The tree's channels, then each of its categories with its own rows,
+    /// made as they are read. `path` holds the names of the categories on
+    /// the way down to this tree.
+    fn rows_under<'tree>(&'tree self, path: &[String]) -> Box<dyn Iterator<Item = SpaceRow> + 'tree> {
+        let path = path.to_vec();
+        let channels = self.children.iter().filter_map(Child::channel_row);
+        let categories = self
+            .children
+            .iter()
+            .filter_map(move |child| child.category_rows(&path))
+            .flatten();
+        Box::new(channels.chain(categories))
+    }
+}
+
+impl Child {
+    /// The row of a channel; `None` for a space.
+    fn channel_row(&self) -> Option<SpaceRow> {
+        match self {
+            Self::Channel(channel) => Some(SpaceRow::Channel(channel.clone())),
+            Self::Space {
+                space: _,
+                joined: _,
+                tree: _,
+            } => None,
         }
-        for child in &self.children {
-            let Child::Space { space, joined, tree } = child else {
-                continue;
-            };
-            let path: Vec<String> = path.iter().cloned().chain([space.name.clone()]).collect();
-            rows.push(SpaceRow::Category {
-                id: space.id.clone(),
-                path: path.clone(),
-                joined: *joined,
-            });
-            if let Some(below) = tree {
-                below.push_rows(rows, &path);
-            }
-        }
+    }
+
+    /// The heading of a space followed by the rows under it, the heading
+    /// carrying the category names `above` and then its own; `None` for a
+    /// channel.
+    fn category_rows<'tree>(&'tree self, above: &[String]) -> Option<impl Iterator<Item = SpaceRow> + use<'tree>> {
+        let Self::Space { space, joined, tree } = self else {
+            return None;
+        };
+        let path: Vec<String> = above.iter().cloned().chain([space.name.clone()]).collect();
+        let heading = SpaceRow::Category {
+            id: space.id.clone(),
+            path: path.clone(),
+            joined: *joined,
+        };
+        let below = tree.iter().flat_map(move |tree| tree.rows_under(&path));
+        Some(iter::once(heading).chain(below))
     }
 }
 
