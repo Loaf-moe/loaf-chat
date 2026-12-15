@@ -19,20 +19,40 @@ const PEOPLE_SEPARATOR: &str = ", ";
 /// nobody can tell apart or report, so such a name counts as no name.
 const DEFAULT_IGNORABLE: CodePointSetDataBorrowed<'static> = CodePointSetData::new::<DefaultIgnorableCodePoint>();
 
-/// A room as the space that lists it describes it; a space is a room too.
+/// A room that a space lists, as the space describes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Room {
-    /// The room or space.
+    /// The room.
     pub id: RoomId,
     /// Its own name (`m.room.name`); blank when it has none.
     pub name: String,
-    /// Whether it is a space, which shows as a category.
-    pub is_space: bool,
     /// The account's membership of it.
     pub membership: Membership,
 }
 
-/// The account's membership of a room a space lists.
+/// A space that a space lists, which shows as a category.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Subspace {
+    /// The space's room.
+    pub id: RoomId,
+    /// Its own name (`m.room.name`); blank when it has none.
+    pub name: String,
+    /// The account's membership of it.
+    pub membership: Membership,
+    /// What it lists in turn, once its own list has loaded.
+    pub tree: Option<SpaceTree>,
+}
+
+/// One thing a space lists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Child {
+    /// A room, which shows as a channel.
+    Room(Room),
+    /// A space, which shows as a category.
+    Subspace(Subspace),
+}
+
+/// The account's membership of a room or space that a space lists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Membership {
     /// The account is in the room.
@@ -43,13 +63,12 @@ pub(crate) enum Membership {
     NotJoined,
 }
 
-/// A space's children with each category's own children, as far down as
-/// they go.
+/// What a space lists, with what each subspace lists in turn, as far down
+/// as they go.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct SpaceTree {
-    /// Each child in the SDK's order; a space child carries its own tree
-    /// once its list has loaded, and `None` until then.
-    pub children: Vec<(Room, Option<SpaceTree>)>,
+    /// Each child in the SDK's order.
+    pub children: Vec<Child>,
 }
 
 /// The rows of `space`, whose children are `tree`: its own channels with no
@@ -67,36 +86,36 @@ pub(crate) fn flatten(space: &RoomId, tree: &SpaceTree) -> Vec<SpaceRow> {
 /// rows onto `rows`. `above` holds the spaces on the path down to `tree`,
 /// whose category names are `path`.
 fn push_rows(rows: &mut Vec<SpaceRow>, tree: &SpaceTree, above: &[&RoomId], path: &[String]) {
-    let shown = tree
-        .children
-        .iter()
-        .filter(|(child, _)| child.membership != Membership::Invited);
-
-    for (child, _) in shown.clone().filter(|(child, _)| !child.is_space) {
+    for child in &tree.children {
+        let Child::Room(room) = child else { continue };
+        if room.membership == Membership::Invited {
+            continue;
+        }
         rows.push(SpaceRow::Channel(Channel {
-            id: child.id.clone(),
-            name: room_name(&child.id, Some(&child.name)),
-            joined: child.membership == Membership::Joined,
+            id: room.id.clone(),
+            name: room_name(&room.id, Some(&room.name)),
+            joined: room.membership == Membership::Joined,
         }));
     }
 
-    for (child, children) in shown.filter(|(child, _)| child.is_space) {
-        if above.contains(&&child.id) {
+    for child in &tree.children {
+        let Child::Subspace(subspace) = child else { continue };
+        if subspace.membership == Membership::Invited || above.contains(&&subspace.id) {
             continue;
         }
         let path: Vec<String> = path
             .iter()
             .cloned()
-            .chain([room_name(&child.id, Some(&child.name))])
+            .chain([room_name(&subspace.id, Some(&subspace.name))])
             .collect();
         rows.push(SpaceRow::Category {
-            id: child.id.clone(),
+            id: subspace.id.clone(),
             path: path.clone(),
-            joined: child.membership == Membership::Joined,
+            joined: subspace.membership == Membership::Joined,
         });
-        if let Some(children) = children {
-            let above: Vec<&RoomId> = above.iter().copied().chain([&child.id]).collect();
-            push_rows(rows, children, &above, &path);
+        if let Some(below) = &subspace.tree {
+            let above: Vec<&RoomId> = above.iter().copied().chain([&subspace.id]).collect();
+            push_rows(rows, below, &above, &path);
         }
     }
 }
@@ -231,34 +250,46 @@ mod unit_tests {
         RoomId::try_from(format!("!{name}:x")).unwrap()
     }
 
-    /// A joined room or space named `name`, with the id `!{name}:x`.
-    fn room(name: &str, is_space: bool) -> Room {
-        Room {
+    /// A joined channel in a space's tree: the room `!{name}:x`, named `name`.
+    fn channel(name: &str) -> Child {
+        Child::Room(Room {
             id: id(name),
             name: name.to_owned(),
-            is_space,
             membership: Membership::Joined,
+        })
+    }
+
+    /// A joined category in a space's tree: the space `!{name}:x`, named
+    /// `name`, holding `children`.
+    fn category(name: &str, children: Vec<Child>) -> Child {
+        Child::Subspace(Subspace {
+            id: id(name),
+            name: name.to_owned(),
+            membership: Membership::Joined,
+            tree: Some(SpaceTree { children }),
+        })
+    }
+
+    /// `child` with its membership set to `membership`.
+    fn with(membership: Membership, mut child: Child) -> Child {
+        match &mut child {
+            Child::Room(room) => room.membership = membership,
+            Child::Subspace(subspace) => subspace.membership = membership,
         }
+        child
     }
 
-    /// A joined channel in a space's tree.
-    fn channel(name: &str) -> (Room, Option<SpaceTree>) {
-        (room(name, false), None)
-    }
-
-    /// A joined category in a space's tree, holding `children`.
-    fn category(name: &str, children: Vec<(Room, Option<SpaceTree>)>) -> (Room, Option<SpaceTree>) {
-        (room(name, true), Some(SpaceTree { children }))
-    }
-
-    /// `entry` with its membership set to `membership`.
-    fn with(membership: Membership, mut entry: (Room, Option<SpaceTree>)) -> (Room, Option<SpaceTree>) {
-        entry.0.membership = membership;
-        entry
+    /// `child` with its own name set to `name`.
+    fn named(name: &str, mut child: Child) -> Child {
+        match &mut child {
+            Child::Room(room) => name.clone_into(&mut room.name),
+            Child::Subspace(subspace) => name.clone_into(&mut subspace.name),
+        }
+        child
     }
 
     /// The rows of the space `!root:x` holding `children`.
-    fn rows(children: Vec<(Room, Option<SpaceTree>)>) -> Vec<SpaceRow> {
+    fn rows(children: Vec<Child>) -> Vec<SpaceRow> {
         flatten(&id("root"), &SpaceTree { children })
     }
 
@@ -543,14 +574,10 @@ mod unit_tests {
             ]
         );
 
-        let mut blank_channel = room("blank", false);
-        blank_channel.name = "\t ".to_owned();
-        let mut blank_category = room("hollow", true);
-        blank_category.name = String::new();
         let space_rows = rows(vec![
-            (blank_channel, None),
+            named("\t ", channel("blank")),
             channel("🍞"),
-            (blank_category, Some(SpaceTree::default())),
+            named("", category("hollow", vec![])),
         ]);
         assert_eq!(
             space_rows,
@@ -614,12 +641,11 @@ mod unit_tests {
             ]
         );
 
-        let mut channel = room("zw", false);
-        channel.name = "\u{200B}".to_owned();
-        let mut category = room("zwcat", true);
-        category.name = "\u{FEFF} ".to_owned();
         assert_eq!(
-            rows(vec![(channel, None), (category, Some(SpaceTree::default()))]),
+            rows(vec![
+                named("\u{200B}", channel("zw")),
+                named("\u{FEFF} ", category("zwcat", vec![])),
+            ]),
             [
                 SpaceRow::Channel(Channel {
                     id: id("zw"),
