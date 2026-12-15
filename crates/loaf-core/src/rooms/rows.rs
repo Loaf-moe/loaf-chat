@@ -19,9 +19,9 @@ const PEOPLE_SEPARATOR: &str = ", ";
 /// nobody can tell apart or report, so such a name counts as no name.
 const DEFAULT_IGNORABLE: CodePointSetDataBorrowed<'static> = CodePointSetData::new::<DefaultIgnorableCodePoint>();
 
-/// One room that a space lists as its child; a space is a room too.
+/// A room as the space that lists it describes it; a space is a room too.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ChildRoom {
+pub(crate) struct Room {
     /// The room or space.
     pub id: RoomId,
     /// Its own name (`m.room.name`); blank when it has none.
@@ -49,7 +49,7 @@ pub(crate) enum Membership {
 pub(crate) struct SpaceTree {
     /// Each child in the SDK's order; a space child carries its own tree
     /// once its list has loaded, and `None` until then.
-    pub children: Vec<(ChildRoom, Option<SpaceTree>)>,
+    pub children: Vec<(Room, Option<SpaceTree>)>,
 }
 
 /// The rows of `space`, whose children are `tree`: its own channels with no
@@ -232,8 +232,8 @@ mod unit_tests {
     }
 
     /// A joined room or space named `name`, with the id `!{name}:x`.
-    fn child_room(name: &str, is_space: bool) -> ChildRoom {
-        ChildRoom {
+    fn room(name: &str, is_space: bool) -> Room {
+        Room {
             id: id(name),
             name: name.to_owned(),
             is_space,
@@ -242,23 +242,23 @@ mod unit_tests {
     }
 
     /// A joined channel in a space's tree.
-    fn channel(name: &str) -> (ChildRoom, Option<SpaceTree>) {
-        (child_room(name, false), None)
+    fn channel(name: &str) -> (Room, Option<SpaceTree>) {
+        (room(name, false), None)
     }
 
     /// A joined category in a space's tree, holding `children`.
-    fn category(name: &str, children: Vec<(ChildRoom, Option<SpaceTree>)>) -> (ChildRoom, Option<SpaceTree>) {
-        (child_room(name, true), Some(SpaceTree { children }))
+    fn category(name: &str, children: Vec<(Room, Option<SpaceTree>)>) -> (Room, Option<SpaceTree>) {
+        (room(name, true), Some(SpaceTree { children }))
     }
 
     /// `entry` with its membership set to `membership`.
-    fn with(membership: Membership, mut entry: (ChildRoom, Option<SpaceTree>)) -> (ChildRoom, Option<SpaceTree>) {
+    fn with(membership: Membership, mut entry: (Room, Option<SpaceTree>)) -> (Room, Option<SpaceTree>) {
         entry.0.membership = membership;
         entry
     }
 
     /// The rows of the space `!root:x` holding `children`.
-    fn rows(children: Vec<(ChildRoom, Option<SpaceTree>)>) -> Vec<SpaceRow> {
+    fn rows(children: Vec<(Room, Option<SpaceTree>)>) -> Vec<SpaceRow> {
         flatten(&id("root"), &SpaceTree { children })
     }
 
@@ -543,9 +543,9 @@ mod unit_tests {
             ]
         );
 
-        let mut blank_channel = child_room("blank", false);
+        let mut blank_channel = room("blank", false);
         blank_channel.name = "\t ".to_owned();
-        let mut blank_category = child_room("hollow", true);
+        let mut blank_category = room("hollow", true);
         blank_category.name = String::new();
         let space_rows = rows(vec![
             (blank_channel, None),
@@ -614,9 +614,9 @@ mod unit_tests {
             ]
         );
 
-        let mut channel = child_room("zw", false);
+        let mut channel = room("zw", false);
         channel.name = "\u{200B}".to_owned();
-        let mut category = child_room("zwcat", true);
+        let mut category = room("zwcat", true);
         category.name = "\u{FEFF} ".to_owned();
         assert_eq!(
             rows(vec![(channel, None), (category, Some(SpaceTree::default()))]),
