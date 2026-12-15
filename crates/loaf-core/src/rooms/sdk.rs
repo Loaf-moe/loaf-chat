@@ -31,7 +31,7 @@ use tokio::select;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{sleep, timeout};
 
-use super::rows::{Child, DirectRoom, Person, SpaceTree, Subspace, given_name, room_name};
+use super::rows::{Child, DirectRoom, Person, SpaceTree, given_name, room_name};
 use super::service::{HierarchyFailed, SyncSetupError};
 use super::{Channel, InvalidRoomId, RoomId, Space, SpaceRow};
 use crate::retry::next_retry;
@@ -324,8 +324,8 @@ impl AccountSync {
 
     /// The values the core keeps with the store, for tasks that outlive a
     /// call.
-    pub(crate) fn kept(&self) -> Kept {
-        Kept(self.client.clone())
+    pub(crate) fn stored_values(&self) -> StoredValues {
+        StoredValues(self.client.clone())
     }
 
     /// Whether `space` is a space the account has joined.
@@ -448,12 +448,12 @@ impl Spaces {
         let spaces = Arc::clone(&self.service);
         async move {
             let (now, mut changes) = spaces.subscribe_to_top_level_joined_spaces().await;
-            publish(spaces_of(&now));
+            publish(now.iter().filter_map(|space| Space::try_from(space).ok()).collect());
             while changes.next().await.is_some() {
                 // The service clears its list and fills it again under its
                 // lock; reading under that lock sees both halves at once.
                 let (now, _) = spaces.subscribe_to_top_level_joined_spaces().await;
-                publish(spaces_of(&now));
+                publish(now.iter().filter_map(|space| Space::try_from(space).ok()).collect());
             }
         }
     }
@@ -657,39 +657,62 @@ fn tree_of(
     children: &BTreeMap<OwnedRoomId, Vec<SpaceRoom>>,
     path: &mut Vec<OwnedRoomId>,
 ) -> SpaceTree {
-    let mut tree = SpaceTree::default();
-    for child in children.get(space).into_iter().flatten() {
-        let joined = match child.state {
-            Some(RoomState::Invited) => continue,
-            Some(RoomState::Joined) => true,
-            _ => false,
-        };
-        if child.room_type != Some(RoomType::Space) {
-            if let Some(id) = core_room_id(&child.room_id) {
-                let name = room_name(&id, child.name.as_deref());
-                tree.children.push(Child::Channel(Channel { id, name, joined }));
-            }
-            continue;
-        }
-        if path.contains(&child.room_id) {
-            continue;
-        }
-        let Some(space) = spaces_of([child]).pop() else {
-            continue;
-        };
-        let below = children.contains_key(&child.room_id).then(|| {
-            path.push(child.room_id.clone());
-            let below = tree_of(&child.room_id, children, path);
-            path.pop();
-            below
-        });
-        tree.children.push(Child::Subspace(Subspace {
-            space,
-            joined,
-            tree: below,
-        }));
+    let listed = children.get(space).into_iter().flatten();
+    SpaceTree {
+        children: listed
+            .filter(|room| !is_invite(room))
+            .filter_map(|room| child_of(room, children, path))
+            .collect(),
     }
-    tree
+}
+
+/// Whether the account is only invited to `room`.
+fn is_invite(room: &SpaceRoom) -> bool {
+    room.state == Some(RoomState::Invited)
+}
+
+/// Whether the account is in `room`.
+fn is_joined(room: &SpaceRoom) -> bool {
+    room.state == Some(RoomState::Joined)
+}
+
+/// `room` as a space's child: a space with its own tree, or a channel.
+/// `None` for one that has no place in the tree.
+fn child_of(
+    room: &SpaceRoom,
+    children: &BTreeMap<OwnedRoomId, Vec<SpaceRoom>>,
+    path: &mut Vec<OwnedRoomId>,
+) -> Option<Child> {
+    if room.room_type == Some(RoomType::Space) {
+        space_child_of(room, children, path)
+    } else {
+        Channel::try_from(room).ok().map(Child::Channel)
+    }
+}
+
+/// The space `room` as a child, with its tree when its list has loaded.
+/// `None` for a space already on `path`, so a space that contains itself
+/// ends.
+fn space_child_of(
+    room: &SpaceRoom,
+    children: &BTreeMap<OwnedRoomId, Vec<SpaceRoom>>,
+    path: &mut Vec<OwnedRoomId>,
+) -> Option<Child> {
+    if path.contains(&room.room_id) {
+        return None;
+    }
+    let space = Space::try_from(room).ok()?;
+    let tree = children.contains_key(&room.room_id).then(|| {
+        path.push(room.room_id.clone());
+        let tree = tree_of(&room.room_id, children, path);
+        path.pop();
+        tree
+    });
+    Some(Child::Space {
+        space,
+        joined: is_joined(room),
+        tree,
+    })
 }
 
 /// Every room any joined space lists, as deep as they go.
@@ -816,7 +839,7 @@ impl TryFrom<&SpaceRoom> for Space {
     /// The space, named by its own name or, when it has none that shows,
     /// its id.
     fn try_from(space: &SpaceRoom) -> Result<Self, InvalidRoomId> {
-        let id = RoomId::try_from(space.room_id.as_str())?;
+        let id = listed_id(space)?;
         Ok(Self {
             name: room_name(&id, space.name.as_deref()),
             id,
@@ -824,19 +847,26 @@ impl TryFrom<&SpaceRoom> for Space {
     }
 }
 
-/// Each of `rooms` as a space, in their order. One whose id the core
-/// doesn't read, which a server never sends, is logged and left out.
-fn spaces_of<'rooms>(rooms: impl IntoIterator<Item = &'rooms SpaceRoom>) -> Vec<Space> {
-    rooms
-        .into_iter()
-        .filter_map(|room| {
-            Space::try_from(room)
-                .inspect_err(
-                    |error| tracing::warn!(%error, room = %room.room_id, "skipping a space whose id isn't one"),
-                )
-                .ok()
+impl TryFrom<&SpaceRoom> for Channel {
+    type Error = InvalidRoomId;
+
+    /// The room a space lists, named by its own name or, when it has none
+    /// that shows, its id.
+    fn try_from(room: &SpaceRoom) -> Result<Self, InvalidRoomId> {
+        let id = listed_id(room)?;
+        Ok(Self {
+            name: room_name(&id, room.name.as_deref()),
+            id,
+            joined: is_joined(room),
         })
-        .collect()
+    }
+}
+
+/// The id of a room a space lists. One the core doesn't read, which a
+/// server never sends, is logged.
+fn listed_id(room: &SpaceRoom) -> Result<RoomId, InvalidRoomId> {
+    RoomId::try_from(room.room_id.as_str())
+        .inspect_err(|error| tracing::warn!(%error, room = %room.room_id, "skipping a listed room whose id isn't one"))
 }
 
 /// The core's id for the SDK's; `None` for one it doesn't read, which a
@@ -871,15 +901,15 @@ pub(crate) async fn break_sync_setup(client: &MatrixClient) -> Result<(), StoreE
 /// The rows `client`'s store keeps for `space`, for tests.
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn kept_space_rows(client: &MatrixClient, space: &RoomId) -> Option<Vec<SpaceRow>> {
-    Kept(client.sdk().clone()).space_rows(space).await
+    StoredValues(client.sdk().clone()).space_rows(space).await
 }
 
 /// The values the core keeps with the account's store. Sign-out deletes
 /// the store, and them with it.
 #[derive(Clone)]
-pub(crate) struct Kept(Client);
+pub(crate) struct StoredValues(Client);
 
-impl Kept {
+impl StoredValues {
     /// The rows `space` showed last, as kept; `None` when none are kept or
     /// they couldn't be read.
     pub(crate) async fn space_rows(&self, space: &RoomId) -> Option<Vec<SpaceRow>> {

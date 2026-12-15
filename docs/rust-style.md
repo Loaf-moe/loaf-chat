@@ -30,7 +30,8 @@ Two kinds of thing are two types. A struct never carries an `is_*` flag
 saying which kind it is, with fields that only mean something for one of
 them: an enum has a variant per kind, and each variant holds only what that
 kind has. What a space lists is `Child::Channel(Channel)` or
-`Child::Subspace(Subspace)`, and only a `Subspace` has a tree under it. A
+`Child::Space { space, joined, tree }`, and only the space has a tree under
+it. A
 `bool` or an `Option` that the rest of the code branches on to learn what
 it is holding is a missing enum.
 
@@ -97,14 +98,14 @@ or text size. A look with no component yet gets one, even with a single use.
 ## A type's name says what it is
 
 A type is named with the noun for the thing, in Matrix's word or Loaf's:
-`Room`, `Space`, `Channel`, `Subspace`. A participle or an adjective
-(`Listed`, `Pending`) names a state, and no reader can say what the value
-is.
+`Room`, `Space`, `Channel`, `SyncReport`. A participle or an adjective
+(`Listed`, `Kept`, `Observed`, `Open`) names a state, and no reader can say
+what the value is.
 
-A prefix is there only for a real difference in what the thing is.
-`Subspace` earns its prefix: it is a space inside a space, drawn as a
-category and never on the rail. A prefix that says where the value came
-from, or which list it sits in, is dropped.
+A prefix is there only for a real difference in what the thing is. A space
+inside a space is still a `Space`; where it sits is said by what holds it
+(`Child::Space`), with no `Subspace` type beside `Space`. A prefix that says
+where the value came from, or which list it sits in, is dropped.
 
 A dependency having a type of the same name changes nothing. Ours gets the
 right name, and the dependency's is written by its path where the two meet:
@@ -119,10 +120,28 @@ calling it changes without opening the body.
 It isn't named for the event that calls it. `password_answered` says when
 it runs; `show_password_outcome` says what it does.
 
-The name covers everything the function does. A function that lays rows
-out in order does only that: it doesn't also drop some, rename others or
-guard against loops. Work a name wouldn't lead the reader to expect belongs
-in the function whose job it is, or in the place the data is read.
+A function does one kind of work, and its name covers all of it. Reading a
+value, deciding whether it belongs, converting it and laying it out are
+four kinds of work and four functions: `is_invite`, `Channel::try_from`,
+`child_of`, `SpaceTree::rows`.
+
+A function that needs several kinds of work done is a coordinator. Its body
+is the list of steps, each a call to the function that does that step, and
+it does none of the work itself:
+
+```rust
+SpaceTree {
+    children: listed
+        .filter(|room| !is_invite(room))
+        .filter_map(|room| child_of(room, children, path))
+        .collect(),
+}
+```
+
+A body that filters, converts and recurses inline, with `continue`s between
+them, is several functions that haven't been taken apart yet. A function
+that lays rows out in order does only that: it doesn't also drop some,
+rename others or guard against loops.
 
 The name says what the caller gets, in the words of the thing: a tree's
 `rows()`. A word for the mechanics (`flatten`, `process`, `handle`) says

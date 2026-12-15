@@ -107,7 +107,7 @@ impl SyncStates {
 
 /// What the sync reported, from which [`SyncState::after`] derives the state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Observed {
+pub(crate) struct SyncReport {
     /// Whether a sync finished on this device on an earlier start.
     pub finished_before: bool,
     /// The server's count of the rooms on the all-rooms list; `None` until
@@ -121,24 +121,24 @@ pub(crate) struct Observed {
 }
 
 impl SyncState {
-    /// The state `observed` amounts to, naming `server` when it can't be
+    /// The state `report` amounts to, naming `server` when it can't be
     /// reached. `Ready` once a sync has finished before or every counted
     /// room has arrived; `Gathering` until then.
-    pub(crate) fn after(observed: &Observed, server: &str) -> Self {
-        let reachable = if observed.running {
+    pub(crate) fn after(report: &SyncReport, server: &str) -> Self {
+        let reachable = if report.running {
             Reachability::Reachable
         } else {
             Reachability::CantReach {
                 server: server.to_owned(),
             }
         };
-        let all_arrived = observed.expected.is_some_and(|expected| observed.arrived >= expected);
-        if observed.finished_before || all_arrived {
+        let all_arrived = report.expected.is_some_and(|expected| report.arrived >= expected);
+        if report.finished_before || all_arrived {
             Self::Ready { reachable }
         } else {
             Self::Gathering {
-                progress: observed.expected.map(|expected| Progress {
-                    arrived: observed.arrived,
+                progress: report.expected.map(|expected| Progress {
+                    arrived: report.arrived,
                     expected,
                 }),
                 reachable,
@@ -146,10 +146,10 @@ impl SyncState {
         }
     }
 
-    /// Whether this state, derived from `observed`, is the first time a sync
+    /// Whether this state, derived from `report`, is the first time a sync
     /// counts as finished on this device.
-    pub(crate) const fn finishes_first_sync(&self, observed: &Observed) -> bool {
-        !observed.finished_before && matches!(self, Self::Ready { reachable: _ })
+    pub(crate) const fn finishes_first_sync(&self, report: &SyncReport) -> bool {
+        !report.finished_before && matches!(self, Self::Ready { reachable: _ })
     }
 }
 
@@ -163,8 +163,8 @@ mod unit_tests {
     const SERVER: &str = "loaf.example";
 
     /// A first sync, running, with `arrived` of `expected` rooms in.
-    const fn gathering(expected: Option<u32>, arrived: u32) -> Observed {
-        Observed {
+    const fn gathering(expected: Option<u32>, arrived: u32) -> SyncReport {
+        SyncReport {
             finished_before: false,
             expected,
             arrived,
@@ -199,15 +199,15 @@ mod unit_tests {
 
     #[test]
     fn all_rooms_arrived_is_ready() {
-        let observed = gathering(Some(310), 310);
-        let state = SyncState::after(&observed, SERVER);
+        let report = gathering(Some(310), 310);
+        let state = SyncState::after(&report, SERVER);
         assert_eq!(
             state,
             SyncState::Ready {
                 reachable: Reachability::Reachable,
             }
         );
-        assert!(state.finishes_first_sync(&observed));
+        assert!(state.finishes_first_sync(&report));
     }
 
     #[test]
@@ -233,18 +233,18 @@ mod unit_tests {
     #[test]
     fn finished_before_is_ready_at_once() {
         for (expected, arrived) in [(None, 0), (Some(310), 0), (Some(310), 400)] {
-            let observed = Observed {
+            let report = SyncReport {
                 finished_before: true,
                 ..gathering(expected, arrived)
             };
-            let state = SyncState::after(&observed, SERVER);
+            let state = SyncState::after(&report, SERVER);
             assert_eq!(
                 state,
                 SyncState::Ready {
                     reachable: Reachability::Reachable,
                 }
             );
-            assert!(!state.finishes_first_sync(&observed));
+            assert!(!state.finishes_first_sync(&report));
         }
     }
 
@@ -253,7 +253,7 @@ mod unit_tests {
         let cant_reach = Reachability::CantReach {
             server: SERVER.to_owned(),
         };
-        let stopped = Observed {
+        let stopped = SyncReport {
             running: false,
             ..gathering(Some(310), 130)
         };
@@ -267,7 +267,7 @@ mod unit_tests {
                 reachable: cant_reach.clone(),
             }
         );
-        let stopped_after = Observed {
+        let stopped_after = SyncReport {
             finished_before: true,
             ..stopped
         };
