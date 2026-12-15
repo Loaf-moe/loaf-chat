@@ -16,7 +16,7 @@ use tokio::task::{AbortHandle, JoinHandle};
 use tokio::time::sleep;
 
 use super::live_list::{LiveList, reconcile};
-use super::rows::{flatten, group_by_person, sort_by_name};
+use super::rows::{group_by_person, sort_by_name};
 use super::sdk::{AccountSync, Kept, SlidingSyncCheck, Spaces, SyncChange, SyncRun};
 use super::sync::{Observed, Reachability, RequiredFeature, SyncState, SyncStates};
 use super::{Channel, DirectRow, Keyed, Profile, Profiles, RoomId, Space, SpaceRow};
@@ -380,7 +380,7 @@ impl RoomsService {
         let space_rows = self.space_rows.clone();
         let id = space.clone();
         let task = self.spawn(self.sync.spaces().follow_tree(space.clone(), move |tree| {
-            let shown = flatten(&id, &tree);
+            let shown = tree.rows();
             let rows = Arc::clone(&rows);
             let space_rows = space_rows.clone();
             let id = id.clone();
@@ -676,7 +676,7 @@ async fn keep_rows_of_every_space(spaces: Spaces, space_rows: SpaceRows) {
             continue;
         }
         match spaces.load_tree(&space).await {
-            Ok(tree) => space_rows.keep(&space, &flatten(&space, &tree)).await,
+            Ok(tree) => space_rows.keep(&space, &tree.rows()).await,
             Err(error) => tracing::warn!(%error, "couldn't load a space's rows to keep"),
         }
     }
