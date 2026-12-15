@@ -48,7 +48,7 @@ pub struct Shell {
     /// The rail's spaces.
     spaces: Entity<ListModel<Space>>,
     /// What the column lists.
-    open: Open,
+    open: ColumnContent,
     /// The column's rows and the selected one.
     column: Entity<RowListState>,
     /// The room both lists leave under their last row, so it scrolls clear
@@ -61,7 +61,7 @@ pub struct Shell {
 }
 
 /// What the column lists, with the lists that keep it current.
-enum Open {
+enum ColumnContent {
     /// Home: direct messages, then rooms outside every space.
     Home {
         /// The direct messages.
@@ -82,7 +82,7 @@ enum Open {
     },
 }
 
-impl Open {
+impl ColumnContent {
     /// The open space; `None` is Home.
     const fn space(&self) -> Option<&Space> {
         match self {
@@ -132,14 +132,14 @@ impl Shell {
     }
 
     /// Home's lists, each showing the column again as it changes.
-    fn open_home(rooms: &Rooms, cx: &mut Context<Self>) -> Open {
+    fn open_home(rooms: &Rooms, cx: &mut Context<Self>) -> ColumnContent {
         let direct = Bridge::list_model(rooms.direct_messages(), cx);
         let home_rooms = Bridge::list_model(rooms.home_rooms(), cx);
         let observing = [
             cx.observe(&direct, |this, _, cx| this.show_rows(cx)),
             cx.observe(&home_rooms, |this, _, cx| this.show_rows(cx)),
         ];
-        Open::Home {
+        ColumnContent::Home {
             direct,
             rooms: home_rooms,
             _observing: observing,
@@ -147,10 +147,10 @@ impl Shell {
     }
 
     /// `space`'s list, showing the column again as it changes.
-    fn open_space(rooms: &Rooms, space: Space, cx: &mut Context<Self>) -> Open {
+    fn open_space(rooms: &Rooms, space: Space, cx: &mut Context<Self>) -> ColumnContent {
         let rows = Bridge::list_model(rooms.space(&space.id), cx);
         let observing = cx.observe(&rows, |this, _, cx| this.show_rows(cx));
-        Open::Space {
+        ColumnContent::Space {
             space,
             rows,
             _observing: observing,
@@ -195,12 +195,12 @@ impl Shell {
     /// Lists the open lists' rows in the column.
     fn show_rows(&mut self, cx: &mut Context<Self>) {
         let entries = match &self.open {
-            Open::Home {
+            ColumnContent::Home {
                 direct,
                 rooms,
                 _observing: _,
             } => home_entries(direct.read(cx).rows(), rooms.read(cx).rows()),
-            Open::Space {
+            ColumnContent::Space {
                 space: _,
                 rows,
                 _observing: _,
