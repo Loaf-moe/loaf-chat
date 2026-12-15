@@ -19,27 +19,23 @@ const PEOPLE_SEPARATOR: &str = ", ";
 /// nobody can tell apart or report, so such a name counts as no name.
 const DEFAULT_IGNORABLE: CodePointSetDataBorrowed<'static> = CodePointSetData::new::<DefaultIgnorableCodePoint>();
 
-/// A space that a space lists, which shows as a category.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Subspace {
-    /// The space.
-    pub space: Space,
-    /// Whether the account is in it.
-    pub joined: bool,
-    /// What it lists in turn, once its own list has loaded.
-    pub tree: Option<SpaceTree>,
-}
-
 /// One thing a space lists.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Child {
     /// A room.
     Channel(Channel),
-    /// A space.
-    Subspace(Subspace),
+    /// A space, which shows as a category.
+    Space {
+        /// The space.
+        space: Space,
+        /// Whether the account is in it.
+        joined: bool,
+        /// What it lists in turn, once its own list has loaded.
+        tree: Option<SpaceTree>,
+    },
 }
 
-/// What a space lists, with what each subspace lists in turn, as far down
+/// What a space lists, with what each space in it lists in turn, as far down
 /// as they go.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct SpaceTree {
@@ -67,14 +63,16 @@ impl SpaceTree {
             }
         }
         for child in &self.children {
-            let Child::Subspace(subspace) = child else { continue };
-            let path: Vec<String> = path.iter().cloned().chain([subspace.space.name.clone()]).collect();
+            let Child::Space { space, joined, tree } = child else {
+                continue;
+            };
+            let path: Vec<String> = path.iter().cloned().chain([space.name.clone()]).collect();
             rows.push(SpaceRow::Category {
-                id: subspace.space.id.clone(),
+                id: space.id.clone(),
                 path: path.clone(),
-                joined: subspace.joined,
+                joined: *joined,
             });
-            if let Some(below) = &subspace.tree {
+            if let Some(below) = tree {
                 below.push_rows(rows, &path);
             }
         }
@@ -223,21 +221,25 @@ mod unit_tests {
     /// A joined category in a space's tree: the space `!{name}:x`, named
     /// `name`, holding `children`.
     fn category(name: &str, children: Vec<Child>) -> Child {
-        Child::Subspace(Subspace {
+        Child::Space {
             space: Space {
                 id: id(name),
                 name: name.to_owned(),
             },
             joined: true,
             tree: Some(SpaceTree { children }),
-        })
+        }
     }
 
     /// `child` as one the account isn't in.
     fn unjoined(mut child: Child) -> Child {
         match &mut child {
             Child::Channel(channel) => channel.joined = false,
-            Child::Subspace(subspace) => subspace.joined = false,
+            Child::Space {
+                joined,
+                space: _,
+                tree: _,
+            } => *joined = false,
         }
         child
     }
