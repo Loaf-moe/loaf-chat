@@ -31,7 +31,7 @@ use tokio::select;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{sleep, timeout};
 
-use super::rows::{DirectRoom, Listed, Membership, Person, SpaceTree, given_name, room_name};
+use super::rows::{DirectRoom, Membership, Person, SpaceChild, SpaceTree, given_name, room_name};
 use super::service::{HierarchyFailed, SyncSetupError};
 use super::{Channel, RoomId, Space, SpaceRow};
 use crate::retry::next_retry;
@@ -658,15 +658,17 @@ fn tree_of(
 ) -> SpaceTree {
     let mut tree = SpaceTree::default();
     for child in children.get(space).into_iter().flatten() {
-        let Some(listed) = to_listed(child) else { continue };
-        let has_own = listed.is_space && !path.contains(&child.room_id) && children.contains_key(&child.room_id);
+        let Some(space_child) = to_space_child(child) else {
+            continue;
+        };
+        let has_own = space_child.is_space && !path.contains(&child.room_id) && children.contains_key(&child.room_id);
         let below = has_own.then(|| {
             path.push(child.room_id.clone());
             let below = tree_of(&child.room_id, children, path);
             path.pop();
             below
         });
-        tree.children.push((listed, below));
+        tree.children.push((space_child, below));
     }
     tree
 }
@@ -795,8 +797,8 @@ fn to_space(space: &SpaceRoom) -> Option<Space> {
 }
 
 /// One of a space's children as [`super::rows::flatten`] reads it.
-fn to_listed(room: &SpaceRoom) -> Option<Listed> {
-    Some(Listed {
+fn to_space_child(room: &SpaceRoom) -> Option<SpaceChild> {
+    Some(SpaceChild {
         id: core_room_id(&room.room_id)?,
         name: room.name.clone().unwrap_or_default(),
         is_space: room.room_type == Some(RoomType::Space),
