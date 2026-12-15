@@ -17,8 +17,8 @@ use tokio::time::sleep;
 
 use super::live_list::{LiveList, reconcile};
 use super::rows::{group_by_person, sort_by_name};
-use super::sdk::{AccountSync, Kept, SlidingSyncCheck, Spaces, SyncChange, SyncRun};
-use super::sync::{Observed, Reachability, RequiredFeature, SyncState, SyncStates};
+use super::sdk::{AccountSync, SlidingSyncCheck, Spaces, StoredValues, SyncChange, SyncRun};
+use super::sync::{Reachability, RequiredFeature, SyncReport, SyncState, SyncStates};
 use super::{Channel, DirectRow, Keyed, Profile, Profiles, RoomId, Space, SpaceRow};
 use crate::core::CoreRuntime;
 use crate::retry::next_retry;
@@ -111,7 +111,7 @@ struct ProfileAsker {
     /// Who asks.
     client: MatrixClient,
     /// Where the profile is kept.
-    kept: Kept,
+    stored: StoredValues,
     /// What is published.
     profile: SharedObservable<Profile>,
     /// Held for the whole of an ask, so asks answer in the order sent.
@@ -134,7 +134,7 @@ impl ProfileAsker {
         if self.profile.get().display_name == display_name {
             return;
         }
-        if let Err(error) = self.kept.keep_display_name(display_name.as_deref()).await {
+        if let Err(error) = self.stored.keep_display_name(display_name.as_deref()).await {
             tracing::warn!(%error, "couldn't keep the account's display name");
         }
         self.profile.set(Profile { display_name });
@@ -148,22 +148,22 @@ struct SpaceRows {
     /// The rows, by space.
     rows: Arc<Mutex<HashMap<RoomId, Vec<SpaceRow>>>>,
     /// Where they are kept.
-    kept: Kept,
+    stored: StoredValues,
 }
 
 impl SpaceRows {
     /// The rows kept for every joined space in `sync`'s store.
     async fn load(sync: &AccountSync) -> Self {
-        let kept = sync.kept();
+        let stored = sync.stored_values();
         let mut rows = HashMap::new();
         for space in sync.joined_space_ids() {
-            if let Some(space_rows) = kept.space_rows(&space).await {
+            if let Some(space_rows) = stored.space_rows(&space).await {
                 rows.insert(space, space_rows);
             }
         }
         Self {
             rows: Arc::new(Mutex::new(rows)),
-            kept,
+            stored,
         }
     }
 
@@ -188,7 +188,7 @@ impl SpaceRows {
         {
             return;
         }
-        match self.kept.keep_space_rows(space, rows).await {
+        match self.stored.keep_space_rows(space, rows).await {
             Ok(()) => {
                 lock(&self.rows).insert(space.clone(), rows.to_vec());
             }
@@ -265,12 +265,12 @@ impl RoomsService {
         });
         let server = user.server_name().to_owned();
         let space_rows = SpaceRows::load(&sync).await;
-        let kept = sync.kept();
+        let stored = sync.stored_values();
         let profile = SharedObservable::new(Profile {
-            display_name: kept.display_name().await,
+            display_name: stored.display_name().await,
         });
         let arrived = sync.arrived();
-        let observed = Observed {
+        let report = SyncReport {
             finished_before,
             expected: sync.expected(arrived),
             arrived,
@@ -278,7 +278,7 @@ impl RoomsService {
         };
         let service = Arc::new(Self {
             runtime: Arc::clone(runtime),
-            state: SharedObservable::new(SyncState::after(&observed, &server)),
+            state: SharedObservable::new(SyncState::after(&report, &server)),
             sync,
             server,
             support: Mutex::new(Support::Unchecked),
@@ -294,7 +294,7 @@ impl RoomsService {
             warm_up: Arc::new(Mutex::new(WarmUp::Due)),
             profile_asker: ProfileAsker {
                 client: client.clone(),
-                kept,
+                stored,
                 profile: profile.clone(),
                 one_at_a_time: Arc::default(),
             },
@@ -579,14 +579,14 @@ impl RoomsService {
             }
         } else {
             let arrived = self.sync.arrived();
-            let observed = Observed {
+            let report = SyncReport {
                 finished_before: *finished_before,
                 expected: self.sync.expected(arrived),
                 arrived,
                 running: !self.sync.run().is_down() && support != Support::Unanswered,
             };
-            let state = SyncState::after(&observed, &self.server);
-            if state.finishes_first_sync(&observed) {
+            let state = SyncState::after(&report, &self.server);
+            if state.finishes_first_sync(&report) {
                 match self.sync.mark_first_sync_finished().await {
                     Ok(()) => *finished_before = true,
                     Err(error) => tracing::warn!(%error, "couldn't keep that the first sync finished"),
