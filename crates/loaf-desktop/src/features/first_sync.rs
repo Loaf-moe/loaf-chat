@@ -43,14 +43,14 @@ pub struct FirstSync {
     signing_out: Option<Task<()>>,
     /// What the page last showed; it keeps showing it once the sync is
     /// ready, while it signs out.
-    shown: Look,
+    shown: FirstSyncContent,
     /// Shows each sync state as it changes.
     _observing: Subscription,
 }
 
 /// What the page shows for a sync state.
 #[derive(Clone)]
-enum Look {
+enum FirstSyncContent {
     /// The count so far; `CantReach` adds the warning banner.
     Gathering {
         /// How many rooms have arrived of how many; `None` until counted.
@@ -70,7 +70,7 @@ enum Look {
 /// The sync has finished: the first-sync page has nothing new to show.
 struct SyncFinished;
 
-impl Look {
+impl FirstSyncContent {
     /// A first sync with nothing counted yet.
     const CONNECTING: Self = Self::Gathering {
         progress: None,
@@ -78,7 +78,7 @@ impl Look {
     };
 }
 
-impl TryFrom<&SyncState> for Look {
+impl TryFrom<&SyncState> for FirstSyncContent {
     type Error = SyncFinished;
 
     /// What the page shows for `state`.
@@ -111,7 +111,7 @@ impl FirstSync {
     /// ready, it shows a first sync with nothing counted.
     pub fn new(account: Account, sync: Entity<SyncModel>, cx: &mut Context<Self>) -> Self {
         let observing = cx.observe(&sync, |this, _, cx| this.show_sync(cx));
-        let shown = Look::try_from(sync.read(cx).state()).unwrap_or(Look::CONNECTING);
+        let shown = FirstSyncContent::try_from(sync.read(cx).state()).unwrap_or(FirstSyncContent::CONNECTING);
         Self {
             account,
             sync,
@@ -140,8 +140,8 @@ impl FirstSync {
     /// Shows the sync's latest state and redraws. A ready sync keeps what
     /// the page showed last.
     fn show_sync(&mut self, cx: &mut Context<Self>) {
-        if let Ok(look) = Look::try_from(self.sync.read(cx).state()) {
-            self.shown = look;
+        if let Ok(content) = FirstSyncContent::try_from(self.sync.read(cx).state()) {
+            self.shown = content;
         }
         cx.notify();
     }
@@ -230,8 +230,8 @@ impl FirstSync {
 impl Render for FirstSync {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = match self.shown.clone() {
-            Look::Gathering { progress, cant_reach } => self.draw_gathering(progress, cant_reach, cx),
-            Look::Unsupported { server, feature } => self.draw_unsupported(&server, feature, cx),
+            FirstSyncContent::Gathering { progress, cant_reach } => self.draw_gathering(progress, cant_reach, cx),
+            FirstSyncContent::Unsupported { server, feature } => self.draw_unsupported(&server, feature, cx),
         };
         Surface::new(
             div().size_full().flex().flex_col().child(TitleBarRow).child(
