@@ -16,7 +16,7 @@ use gpui_kit_assets::IconName;
 
 use crate::ui::button::Size as ControlSize;
 use crate::ui::icon_button::IconButton;
-use crate::ui::list_row::{Lead, ListRow, ListSection};
+use crate::ui::list_row::{Lead, ListRow, ListSection, RowState};
 use crate::ui::theme::{CONTROL_SM, SPACE_2};
 
 /// The key context gpui-component binds the up and down keys in.
@@ -252,18 +252,27 @@ impl RowListState {
         })
     }
 
+    /// The state `spec`'s row draws in: muted when it can't be opened,
+    /// focused when it is selected and `focused`, selected, or plain.
+    fn row_state(&self, spec: &RowSpec, focused: bool) -> RowState {
+        if spec.muted {
+            RowState::Muted
+        } else if self.selected.as_ref() != Some(&spec.key) {
+            RowState::Plain
+        } else if focused {
+            RowState::Focused
+        } else {
+            RowState::Selected
+        }
+    }
+
     /// `spec` as a row; picking it selects it and focuses the list.
     fn draw_row(&self, spec: &RowSpec, focused: bool, cx: &mut Context<Self>) -> ListRow {
-        let selected = self.selected.as_ref() == Some(&spec.key);
         let mut row = ListRow::new(spec.key.clone(), spec.name.clone())
             .lead(spec.lead.clone())
-            .selected(selected)
-            .focused(selected && focused);
+            .state(self.row_state(spec, focused));
         if spec.nested {
             row = row.nested();
-        }
-        if spec.muted {
-            row = row.muted();
         }
         if let Some(RowEnd::DisabledJoin { label }) = &spec.end {
             let id = SharedString::from(format!("{} join", spec.key));

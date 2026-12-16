@@ -50,7 +50,7 @@ mod unit_tests {
     use super::heading::Heading;
     use super::input::Input;
     use super::inset_panel::{Divider, InsetPanel};
-    use super::list_row::{IconName, Lead, ListRow, ListSection};
+    use super::list_row::{IconName, Lead, ListRow, ListSection, RowState};
     use super::progress::Progress;
     use super::row_list::{ListEntry, RowEnd, RowList, RowListState, RowSpec};
     use super::space_rail::{RailItem, SpaceRail};
@@ -144,7 +144,7 @@ mod unit_tests {
                                             .flex_col()
                                             .w_64()
                                             .child(ListSection::new("Channels").first(true))
-                                            .child(ListRow::new("general", "general").selected(true))
+                                            .child(ListRow::new("general", "general").state(RowState::Selected))
                                             .child(div().h_32().child(RowList::new(&self.rows))),
                                     )
                                     .child(Divider::Down)
