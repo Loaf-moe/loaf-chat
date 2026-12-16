@@ -27,11 +27,21 @@ const KEY_CONTEXT: &str = "List";
 pub enum ListEntry {
     /// A section header over the rows after it.
     Section(SharedString),
-    /// A row.
+    /// A row that a click or a key selects, unless it is muted.
     Row(RowSpec),
+    /// A row drawn like the others that nothing selects: a person's name
+    /// over their rooms.
+    Label {
+        /// Identifies the row across updates.
+        key: SharedString,
+        /// The name it shows.
+        name: SharedString,
+        /// What leads the name.
+        lead: Lead,
+    },
 }
 
-/// What a row shows and whether it can be picked.
+/// What a row that can be selected shows.
 #[derive(Clone)]
 pub struct RowSpec {
     /// Identifies the row across updates; the selection is kept by it.
@@ -44,8 +54,6 @@ pub struct RowSpec {
     pub nested: bool,
     /// Shown but not openable from here.
     pub muted: bool,
-    /// Whether picking it selects it: a label row is not.
-    pub selectable: bool,
     /// The control at its end, if any.
     pub end: Option<RowEnd>,
 }
@@ -53,7 +61,7 @@ pub struct RowSpec {
 impl RowSpec {
     /// Whether a click or a key can select it.
     const fn is_pickable(&self) -> bool {
-        self.selectable && !self.muted
+        !self.muted
     }
 }
 
@@ -178,7 +186,13 @@ impl RowListState {
             .enumerate()
             .filter_map(|(index, entry)| match entry {
                 ListEntry::Row(row) if row.is_pickable() => Some((index, &row.key)),
-                ListEntry::Row(_) | ListEntry::Section(_) => None,
+                ListEntry::Row(_)
+                | ListEntry::Section(_)
+                | ListEntry::Label {
+                    key: _,
+                    name: _,
+                    lead: _,
+                } => None,
             })
     }
 
@@ -232,6 +246,9 @@ impl RowListState {
         Some(match self.entries.get(index)? {
             ListEntry::Section(label) => ListSection::new(label.clone()).first(index == 0).into_any_element(),
             ListEntry::Row(spec) => self.draw_row(spec, focused, cx).into_any_element(),
+            ListEntry::Label { key, name, lead } => ListRow::new(key.clone(), name.clone())
+                .lead(lead.clone())
+                .into_any_element(),
         })
     }
 
@@ -281,7 +298,12 @@ fn sizes_of(entries: &[ListEntry]) -> Vec<Size<Pixels>> {
 fn entry_height(index: usize, entry: &ListEntry) -> Pixels {
     match entry {
         ListEntry::Section(_) => ListSection::height(index == 0),
-        ListEntry::Row(_) => CONTROL_SM,
+        ListEntry::Row(_)
+        | ListEntry::Label {
+            key: _,
+            name: _,
+            lead: _,
+        } => CONTROL_SM,
     }
 }
 
@@ -368,7 +390,6 @@ mod unit_tests {
             lead: Lead::Icon(IconName::Hash),
             nested: false,
             muted: false,
-            selectable: true,
             end: None,
         }
     }
@@ -389,11 +410,11 @@ mod unit_tests {
 
     /// A label row: a person over their rooms.
     fn person(name: &str) -> ListEntry {
-        ListEntry::Row(RowSpec {
-            selectable: false,
+        ListEntry::Label {
+            key: format!("!{name}:x").into(),
+            name: SharedString::from(name.to_owned()),
             lead: Lead::None,
-            ..joined(name)
-        })
+        }
     }
 
     /// A section labelled `label`.
@@ -469,7 +490,7 @@ mod unit_tests {
     }
 
     #[gpui::test]
-    fn a_muted_or_unselectable_row_cant_be_selected(cx: &mut TestAppContext) {
+    fn a_muted_row_or_a_label_cant_be_selected(cx: &mut TestAppContext) {
         let (list, cx) = open(cx, usual());
         click(cx, "list-row infra");
         click(cx, "list-row Adalind");

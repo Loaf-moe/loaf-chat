@@ -97,7 +97,6 @@ mod unit_tests {
                             lead: Lead::Icon(IconName::Hash),
                             nested: false,
                             muted: true,
-                            selectable: true,
                             end: Some(RowEnd::DisabledJoin { label: "join".into() }),
                         }),
                         ListEntry::Row(RowSpec {
@@ -106,7 +105,6 @@ mod unit_tests {
                             lead: Lead::Avatar(Avatar::person("@myra:x", "Myra")),
                             nested: true,
                             muted: false,
-                            selectable: true,
                             end: None,
                         }),
                     ],
