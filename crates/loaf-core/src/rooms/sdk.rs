@@ -1413,4 +1413,12 @@ mod unit_tests {
         );
     }
 
+    #[test]
+    fn a_listed_room_named_with_an_emoji_keeps_its_name() {
+        let rows = rows_of(vec![(
+            "root",
+            vec![listed("bread", Some("🍞"), None, Some(RoomState::Joined))],
+        )]);
+        assert_eq!(rows, [channel_row("bread", "🍞", true)]);
+    }
 }
