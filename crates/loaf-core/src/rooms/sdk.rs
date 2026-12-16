@@ -416,6 +416,7 @@ pub(crate) struct Spaces {
 
 /// A space's hierarchy lists: the space's own and one per space inside it,
 /// as deep as they go, each loaded to its end.
+#[derive(Default)]
 struct SpaceLists {
     /// Each space's list, by the space's id.
     lists: BTreeMap<OwnedRoomId, SpaceRoomList>,
@@ -429,6 +430,17 @@ impl SpaceLists {
     /// Every space in the tree, its hierarchy loaded or failed.
     fn spaces(&self) -> HashSet<OwnedRoomId> {
         self.lists.keys().chain(&self.failed).cloned().collect()
+    }
+
+    /// Whether `space`'s hierarchy has loaded or failed already.
+    fn has(&self, space: &OwnedRoomId) -> bool {
+        self.lists.contains_key(space) || self.failed.contains(space)
+    }
+
+    /// Makes [`Self::changes`] yield on each later change to `list`.
+    async fn watch_changes_of(&mut self, list: &SpaceRoomList) {
+        let (_, changes) = list.subscribe_to_room_updates().await;
+        self.changes.push(changes.map(|_| ()).boxed());
     }
 }
 
@@ -600,20 +612,15 @@ fn differ_within(tree: &HashSet<OwnedRoomId>, before: &SyncedChildren, after: &S
 ///
 /// The hierarchy call for `root` itself failed.
 async fn load_space_lists(spaces: &SpaceService, root: &OwnedRoomId) -> Result<SpaceLists, HierarchyFailed> {
-    let mut loaded = SpaceLists {
-        lists: BTreeMap::new(),
-        failed: BTreeSet::new(),
-        changes: SelectAll::new(),
-    };
+    let mut loaded = SpaceLists::default();
     let mut waiting = VecDeque::from([root.clone()]);
     while let Some(space) = waiting.pop_front() {
-        if loaded.lists.contains_key(&space) || loaded.failed.contains(&space) {
+        if loaded.has(&space) {
             continue;
         }
         let list = spaces.space_room_list(space.clone()).await;
         // Subscribed before it loads, so no change after is missed.
-        let (_, changes) = list.subscribe_to_room_updates().await;
-        loaded.changes.push(changes.map(|_| ()).boxed());
+        loaded.watch_changes_of(&list).await;
         if let Err(error) = load_to_end(&list).await {
             let failed = HierarchyFailed::new(space.as_str(), &error);
             if space == *root {
@@ -623,16 +630,20 @@ async fn load_space_lists(spaces: &SpaceService, root: &OwnedRoomId) -> Result<S
             loaded.failed.insert(space);
             continue;
         }
-        waiting.extend(
-            list.rooms()
-                .await
-                .into_iter()
-                .filter(|child| child.room_type == Some(RoomType::Space) && child.state != Some(RoomState::Invited))
-                .map(|child| child.room_id),
-        );
+        waiting.extend(child_spaces(&list).await);
         loaded.lists.insert(space, list);
     }
     Ok(loaded)
+}
+
+/// The spaces `list` holds now, leaving out those the account is only
+/// invited to.
+async fn child_spaces(list: &SpaceRoomList) -> impl Iterator<Item = OwnedRoomId> + use<> {
+    list.rooms()
+        .await
+        .into_iter()
+        .filter(|child| is_space(child) && !is_invite(child))
+        .map(|child| child.room_id)
 }
 
 /// Asks for `list`'s pages until the server says there are no more.
@@ -679,6 +690,11 @@ fn tree_of(
     }
 }
 
+/// Whether `room` is a space.
+fn is_space(room: &SpaceRoom) -> bool {
+    room.room_type == Some(RoomType::Space)
+}
+
 /// Whether the account is only invited to `room`.
 fn is_invite(room: &SpaceRoom) -> bool {
     room.state == Some(RoomState::Invited)
@@ -696,7 +712,7 @@ fn child_of(
     children: &BTreeMap<OwnedRoomId, Vec<SpaceRoom>>,
     path: &mut Vec<OwnedRoomId>,
 ) -> Option<Child> {
-    if room.room_type == Some(RoomType::Space) {
+    if is_space(room) {
         space_child_of(room, children, path)
     } else {
         Channel::try_from(room).ok().map(Child::Channel)
