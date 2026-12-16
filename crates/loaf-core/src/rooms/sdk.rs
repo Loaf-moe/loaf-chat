@@ -458,7 +458,7 @@ impl SpaceLists {
     }
 
     /// Whether `space`'s hierarchy has loaded or failed already.
-    fn has(&self, space: &OwnedRoomId) -> bool {
+    fn has_loaded(&self, space: &OwnedRoomId) -> bool {
         self.lists.contains_key(space) || self.failed.contains(space)
     }
 
@@ -704,7 +704,7 @@ async fn load_space_lists(spaces: &SpaceService, root: &OwnedRoomId) -> Result<S
     let mut loaded = SpaceLists::default();
     let mut waiting = VecDeque::from([root.clone()]);
     while let Some(space) = waiting.pop_front() {
-        if loaded.has(&space) {
+        if loaded.has_loaded(&space) {
             continue;
         }
         let list = spaces.space_room_list(space.clone()).await;
