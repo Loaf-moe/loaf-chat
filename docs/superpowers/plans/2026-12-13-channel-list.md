@@ -165,8 +165,9 @@ pub(crate) enum Child { Channel(Channel), Space { space: Space, joined: bool, tr
 pub(crate) struct SpaceTree { pub children: Vec<Child> }
 impl SpaceTree { pub(crate) fn rows(&self) -> Vec<SpaceRow>; }
 
-/// One direct or group room from the SDK's room list, most recent first; `sdk.rs` decides which when it reads the room.
+/// One direct or group room from the SDK's room list, most recent first; `new` decides which from its direct targets.
 pub(crate) enum DirectRoom { Person(PersonRoom), Group(GroupRoom) }
+impl DirectRoom { pub(crate) fn new(id: RoomId, name: Option<String>, people: Vec<Person>, direct_targets: &[UserId]) -> Self; }
 pub(crate) struct PersonRoom { pub id: RoomId, pub name: Option<String>, pub person: Person }
 pub(crate) struct GroupRoom { pub id: RoomId, pub people: Vec<Person> }
 pub(crate) struct Person { pub user: UserId, pub name: Option<String> }
@@ -174,7 +175,7 @@ pub(crate) fn group_by_person(rooms: &[DirectRoom]) -> Vec<DirectRow>;
 ```
 
 Rules (spec, "A space's rows" and "Home's rows"). Order is never ours: both functions keep the order they are given.
-- **`SpaceTree::rows`**: the channels first, then each space as `Category` followed by its channels, depth first, a parent before its children; `path` is the names from the first category down. It only lays out what the tree holds. The tree is built in `sdk.rs`, which reads each `SpaceRoom` once. `tree_of` coordinates: `is_invite` leaves out what the account is only invited to, `is_space_on` leaves out a space already on the path above, so a space that contains itself ends, `child_of` picks a channel or a space, and `space_child_of` converts a space and attaches its tree (`subtree_of`) once its list has loaded. `TryFrom<&SpaceRoom>` for `Channel` and `Space` gives a blank name the room's id; `Channel`'s sets `joined` from the SDK's state, and a space's `joined` comes from `is_joined` in `space_child_of`. Home's rooms are read in `sdk.rs` too: a room direct with one person becomes `DirectRoom::Person`, any other direct room `DirectRoom::Group`, so `group_by_person` matches on the variant.
+- **`SpaceTree::rows`**: the channels first, then each space as `Category` followed by its channels, depth first, a parent before its children; `path` is the names from the first category down. It only lays out what the tree holds. The tree is built in `sdk.rs`, which reads each `SpaceRoom` once. `tree_of` coordinates: `is_invite` leaves out what the account is only invited to, `is_space_on` leaves out a space already on the path above, so a space that contains itself ends, `child_of` picks a channel or a space, and `space_child_of` converts a space and attaches its tree (`subtree_of`) once its list has loaded. `TryFrom<&SpaceRoom>` for `Channel` and `Space` gives a blank name the room's id; `Channel`'s sets `joined` from the SDK's state, and a space's `joined` comes from `is_joined` in `space_child_of`. Home's rooms are read in `sdk.rs` too, which hands each direct room's values to `DirectRoom::new`: a room direct with exactly one person is `DirectRoom::Person`, any other `DirectRoom::Group`, so `group_by_person` matches on the variant.
 - **`group_by_person`**: a room direct with one user, where that user has no other such room, is `Conversation { kind: Person }` named for the person. A user with several is `Person` at the place of their most recent room, then a `Nested` per room. A room direct with several users, or with none, is `Conversation { kind: Group }` named with its people joined by ", ".
 - **Names**: a name made only of whitespace and characters drawn as nothing (Unicode Default_Ignorable_Code_Point: U+200B and the like) counts as no name. One rule in `rows.rs` names spaces, space rows and Home alike, from the room's own `m.room.name`, never the SDK's computed display name (whose English "Empty Room" Loaf never shows): a room or space with no name is its room id, a person with no name is their user id's local part, and a group with no people is its room id.
 
@@ -190,6 +191,7 @@ Rules (spec, "A space's rows" and "Home's rows"). Order is never ours: both func
 #[test] fn one_direct_room_is_one_row()
 #[test] fn several_direct_rooms_nest_under_the_person()    // Person, Nested { name: Some }, Nested { name: None }
 #[test] fn a_room_with_several_people_is_a_group_chat()    // "Adalind, Myra", kind Group
+#[test] fn a_room_direct_with_exactly_one_person_is_theirs() // DirectRoom::new with 0, 1 and 2 targets
 #[test] fn blank_and_emoji_names_still_show()              // Review Focus 5
 
 // in sdk.rs, where the tree is built from the SDK's lists:

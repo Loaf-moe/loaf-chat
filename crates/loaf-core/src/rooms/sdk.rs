@@ -34,7 +34,7 @@ use tokio::select;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{sleep, timeout};
 
-use super::rows::{Child, DirectRoom, GroupRoom, Person, PersonRoom, SpaceTree, given_name, room_name};
+use super::rows::{Child, DirectRoom, Person, SpaceTree, given_name, room_name};
 use super::service::{HierarchyError, SyncSetupError};
 use super::{Channel, InvalidRoomId, RoomId, Space, SpaceRow};
 use crate::retry::next_retry;
@@ -464,8 +464,8 @@ impl SpaceLists {
         self.lists.keys().chain(&self.failed).cloned().collect()
     }
 
-    /// Whether `space`'s hierarchy has loaded or failed already.
-    fn has_loaded(&self, space: &OwnedRoomId) -> bool {
+    /// Whether `space`'s hierarchy has been tried already: loaded, or failed.
+    fn has_tried(&self, space: &OwnedRoomId) -> bool {
         self.lists.contains_key(space) || self.failed.contains(space)
     }
 
@@ -476,11 +476,13 @@ impl SpaceLists {
     }
 
     /// Creates `space`'s hierarchy list, watches it for changes, loads it
-    /// to its end and keeps it; returns the spaces it lists.
+    /// to its end and keeps it; returns the spaces it lists. The list's
+    /// changes are watched from before it loads, whether or not it loads.
     ///
     /// # Errors
     ///
-    /// The hierarchy call for `space` failed; the list isn't kept.
+    /// The hierarchy call for `space` failed. The list isn't kept; its
+    /// changes are still watched, as part of [`Self::changes`].
     async fn load(&mut self, spaces: &SpaceService, space: &OwnedRoomId) -> Result<Vec<OwnedRoomId>, HierarchyError> {
         let list = spaces.space_room_list(space.clone()).await;
         // Subscribed before it loads, so no change after is missed.
@@ -736,7 +738,7 @@ async fn load_space_lists(spaces: &SpaceService, root: &OwnedRoomId) -> Result<S
     let mut loaded = SpaceLists::default();
     let mut waiting = VecDeque::from([root.clone()]);
     while let Some(space) = waiting.pop_front() {
-        if loaded.has_loaded(&space) {
+        if loaded.has_tried(&space) {
             continue;
         }
         match loaded.load(spaces, &space).await {
@@ -979,35 +981,16 @@ fn direct_targets(room: &matrix_sdk::Room) -> Vec<UserId> {
         .collect()
 }
 
-/// `room` as one of Home's direct rooms, direct with `direct_targets`: a
-/// person's room when it is direct with one person, a group otherwise.
+/// `room` as one of Home's direct rooms, direct with `direct_targets`,
+/// holding the people the SDK picks to name it.
 async fn direct_room(
     room: &matrix_sdk::Room,
     id: RoomId,
     name: Option<String>,
     direct_targets: &[UserId],
 ) -> DirectRoom {
-    let people: Vec<Person> = room.heroes().await.into_iter().map(Person::from).collect();
-    match direct_targets {
-        [user] => DirectRoom::Person(PersonRoom {
-            id,
-            name,
-            person: person_among(&people, user),
-        }),
-        _ => DirectRoom::Group(GroupRoom { id, people }),
-    }
-}
-
-/// `user` as a person, named as `people` name them; unnamed when they
-/// aren't among `people`.
-fn person_among(people: &[Person], user: &UserId) -> Person {
-    Person {
-        user: user.clone(),
-        name: people
-            .iter()
-            .find(|person| person.user == *user)
-            .and_then(|person| person.name.clone()),
-    }
+    let people = room.heroes().await.into_iter().map(Person::from).collect();
+    DirectRoom::new(id, name, people, direct_targets)
 }
 
 impl From<RoomHeroWithProfile> for Person {
@@ -1407,6 +1390,29 @@ mod unit_tests {
             [
                 channel_row("open", "open", false),
                 category_row("left", &["left"], false)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_space_in_two_spaces_shows_under_both() {
+        // root lists a and b, and both list c; only a space on the path
+        // above is left out, so c is under each.
+        let rows = rows_of(vec![
+            ("root", vec![space("a"), space("b")]),
+            ("a", vec![space("c")]),
+            ("b", vec![space("c")]),
+            ("c", vec![room("cat")]),
+        ]);
+        assert_eq!(
+            rows,
+            [
+                category_row("a", &["a"], true),
+                category_row("c", &["a", "c"], true),
+                channel_row("cat", "cat", true),
+                category_row("b", &["b"], true),
+                category_row("c", &["b", "c"], true),
+                channel_row("cat", "cat", true),
             ]
         );
     }
