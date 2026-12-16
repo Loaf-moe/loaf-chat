@@ -120,27 +120,45 @@ pub(crate) struct SyncReport {
     pub running: bool,
 }
 
-impl SyncState {
-    /// The state `report` amounts to, naming `server` when it can't be
-    /// reached. `Ready` once a sync has finished before or every counted
-    /// room has arrived; `Gathering` until then.
-    pub(crate) fn after(report: &SyncReport, server: &str) -> Self {
-        let reachable = if report.running {
+impl SyncReport {
+    /// Whether the server answers, naming `server` when it doesn't.
+    fn reachability(&self, server: &str) -> Reachability {
+        if self.running {
             Reachability::Reachable
         } else {
             Reachability::CantReach {
                 server: server.to_owned(),
             }
-        };
-        let all_arrived = report.expected.is_some_and(|expected| report.arrived >= expected);
-        if report.finished_before || all_arrived {
+        }
+    }
+
+    /// Whether every room the server counts has arrived; false until it
+    /// has given a count.
+    fn is_all_arrived(&self) -> bool {
+        self.expected.is_some_and(|expected| self.arrived >= expected)
+    }
+
+    /// How far the first sync has come; `None` until the server has given
+    /// its count.
+    fn progress(&self) -> Option<Progress> {
+        self.expected.map(|expected| Progress {
+            arrived: self.arrived,
+            expected,
+        })
+    }
+}
+
+impl SyncState {
+    /// The state `report` amounts to, naming `server` when it can't be
+    /// reached. `Ready` once a sync has finished before or every counted
+    /// room has arrived; `Gathering` until then.
+    pub(crate) fn after(report: &SyncReport, server: &str) -> Self {
+        let reachable = report.reachability(server);
+        if report.finished_before || report.is_all_arrived() {
             Self::Ready { reachable }
         } else {
             Self::Gathering {
-                progress: report.expected.map(|expected| Progress {
-                    arrived: report.arrived,
-                    expected,
-                }),
+                progress: report.progress(),
                 reachable,
             }
         }
