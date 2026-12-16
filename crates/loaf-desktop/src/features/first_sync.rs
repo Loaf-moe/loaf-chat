@@ -44,7 +44,7 @@ pub struct FirstSync {
     /// What the page last showed; it keeps showing it once the sync is
     /// ready, while it signs out.
     shown: Look,
-    /// Redraws the page as the sync state changes.
+    /// Shows each sync state as it changes.
     _observing: Subscription,
 }
 
@@ -110,7 +110,7 @@ impl FirstSync {
     /// The page for `account`, showing `sync`. Made for a sync that is
     /// ready, it shows a first sync with nothing counted.
     pub fn new(account: Account, sync: Entity<SyncModel>, cx: &mut Context<Self>) -> Self {
-        let observing = cx.observe(&sync, |_, _, cx| cx.notify());
+        let observing = cx.observe(&sync, |this, _, cx| this.show_sync(cx));
         let shown = Look::try_from(sync.read(cx).state()).unwrap_or(Look::CONNECTING);
         Self {
             account,
@@ -135,6 +135,24 @@ impl FirstSync {
     /// reports signed out.
     pub const fn is_signing_out(&self) -> bool {
         self.signing_out.is_some()
+    }
+
+    /// Shows the sync's latest state and redraws. A ready sync keeps what
+    /// the page showed last.
+    fn show_sync(&mut self, cx: &mut Context<Self>) {
+        if let Ok(look) = Look::try_from(self.sync.read(cx).state()) {
+            self.shown = look;
+        }
+        cx.notify();
+    }
+
+    /// The line under the bar: the rooms counted so far, or the server
+    /// being connected to until they are counted.
+    fn count(&self, progress: Option<RoomsProgress>) -> String {
+        progress.map_or_else(
+            || copy::connecting_to(self.account.user().server_name()),
+            |progress| copy::rooms_arrived(progress.arrived, progress.expected),
+        )
     }
 
     /// Signs out; the root shows sign-in once the core reports it. Does
@@ -167,10 +185,7 @@ impl FirstSync {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let (arrived, expected) = progress.map_or((0, 0), |progress| (progress.arrived, progress.expected));
-        let count = progress.map_or_else(
-            || copy::connecting_to(self.account.user().server_name()),
-            |progress| copy::rooms_arrived(progress.arrived, progress.expected),
-        );
+        let count = self.count(progress);
         vec![
             Heading::new(TextStyle::DisplayMd, copy::YOUR_LOAF_IS)
                 .emphasis(copy::RISING)
@@ -214,9 +229,6 @@ impl FirstSync {
 
 impl Render for FirstSync {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Ok(look) = Look::try_from(self.sync.read(cx).state()) {
-            self.shown = look;
-        }
         let content = match self.shown.clone() {
             Look::Gathering { progress, cant_reach } => self.draw_gathering(progress, cant_reach, cx),
             Look::Unsupported { server, feature } => self.draw_unsupported(&server, feature, cx),
