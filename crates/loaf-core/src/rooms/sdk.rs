@@ -540,7 +540,7 @@ impl Spaces {
             // The space service's filters change whenever a joined space's
             // children do, so they say when to look.
             let (_, graph_changes) = spaces.subscribe_to_space_filters().await;
-            TreeFollow {
+            SpaceTreeWatcher {
                 tree: HashSet::from([root.clone()]),
                 spaces,
                 client,
@@ -561,8 +561,8 @@ fn spaces_of(rooms: &Vector<SpaceRoom>) -> Vec<Space> {
     rooms.iter().filter_map(|space| Space::try_from(space).ok()).collect()
 }
 
-/// Follows one space's tree for [`Spaces::follow_tree`].
-struct TreeFollow<F> {
+/// Watches one space's tree for [`Spaces::follow_tree`].
+struct SpaceTreeWatcher<F> {
     /// The space service the hierarchy lists come from.
     spaces: Arc<SpaceService>,
     /// The client whose synced state says what each space lists.
@@ -581,7 +581,7 @@ struct TreeFollow<F> {
     retry: Option<Duration>,
 }
 
-impl<F, Fut> TreeFollow<F>
+impl<F, Fut> SpaceTreeWatcher<F>
 where
     F: FnMut(SpaceTree) -> Fut + Send + 'static,
     Fut: Future<Output = ()> + Send,
