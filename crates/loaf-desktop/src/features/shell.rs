@@ -203,7 +203,7 @@ impl Shell {
     /// Opens Home, or the space whose id is `id`, with nothing selected.
     /// Picking what is open already changes nothing.
     fn pick(&mut self, id: Option<&SharedString>, cx: &mut Context<Self>) {
-        if self.current().as_ref() == id {
+        if self.open_space_id().as_ref() == id {
             return;
         }
         let picked = id.and_then(|id| self.space_on_rail(id, cx)).cloned();
@@ -248,7 +248,7 @@ impl Shell {
     }
 
     /// The open space's id; `None` is Home.
-    fn current(&self) -> Option<SharedString> {
+    fn open_space_id(&self) -> Option<SharedString> {
         self.open.space().map(|space| space.id.as_str().to_owned().into())
     }
 
@@ -321,7 +321,7 @@ impl Render for Shell {
         let shell = cx.entity().downgrade();
         let measured = shell.clone();
         let rail = SpaceRail::new(self.rail_items(cx))
-            .current(self.current())
+            .current(self.open_space_id())
             .when_some(self.room_below, SpaceRail::room_below)
             .on_pick(move |id, _, cx| {
                 // A shell already gone has nothing to open.
