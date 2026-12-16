@@ -129,6 +129,21 @@ pub(crate) struct GroupRoom {
 }
 
 impl DirectRoom {
+    /// The room `id`, named `name`, holding `people` besides the account
+    /// and a direct message with `direct_targets`: a person's room when it
+    /// is direct with exactly one, named as `people` name them, and a group
+    /// when it is direct with several or with none.
+    pub(crate) fn new(id: RoomId, name: Option<String>, people: Vec<Person>, direct_targets: &[UserId]) -> Self {
+        match direct_targets {
+            [user] => Self::Person(PersonRoom {
+                id,
+                name,
+                person: person_among(&people, user),
+            }),
+            _ => Self::Group(GroupRoom { id, people }),
+        }
+    }
+
     /// The room when it is a direct message with one person; `None` for a
     /// group.
     const fn person_room(&self) -> Option<&PersonRoom> {
@@ -136,6 +151,18 @@ impl DirectRoom {
             Self::Person(room) => Some(room),
             Self::Group(_) => None,
         }
+    }
+}
+
+/// `user` as a person, named as `people` name them; unnamed when they
+/// aren't among `people`.
+fn person_among(people: &[Person], user: &UserId) -> Person {
+    Person {
+        user: user.clone(),
+        name: people
+            .iter()
+            .find(|person| person.user == *user)
+            .and_then(|person| person.name.clone()),
     }
 }
 
@@ -286,6 +313,8 @@ fn group_name(room: &GroupRoom) -> String {
 
 #[cfg(test)]
 mod unit_tests {
+    use core::slice;
+
     use super::*;
 
     /// The room id `!{name}:x`.
@@ -448,20 +477,45 @@ mod unit_tests {
     }
 
     /// The room `!{room}:x`, named `name`, direct with `direct_with` and
-    /// holding `people`: a person's room when it is direct with one, a
-    /// group otherwise.
+    /// holding `people`, built by [`DirectRoom::new`].
     fn direct(room: &str, name: Option<&str>, direct_with: &[&Person], people: &[&Person]) -> DirectRoom {
-        match direct_with {
-            [person] => DirectRoom::Person(PersonRoom {
-                id: id(room),
-                name: name.map(str::to_owned),
-                person: (*person).clone(),
-            }),
-            _ => DirectRoom::Group(GroupRoom {
-                id: id(room),
-                people: people.iter().copied().cloned().collect(),
-            }),
-        }
+        let targets: Vec<UserId> = direct_with.iter().map(|person| person.user.clone()).collect();
+        DirectRoom::new(
+            id(room),
+            name.map(str::to_owned),
+            people.iter().copied().cloned().collect(),
+            &targets,
+        )
+    }
+
+    #[test]
+    fn a_room_direct_with_exactly_one_person_is_theirs() {
+        let ada = person("ada", Some("Adalind"));
+        let myra = person("myra", Some("Myra"));
+        let people = vec![ada.clone(), myra.clone()];
+        let room = |targets: &[UserId]| DirectRoom::new(id("dm"), Some("Chat".to_owned()), people.clone(), targets);
+        assert_eq!(
+            room(slice::from_ref(&myra.user)),
+            DirectRoom::Person(PersonRoom {
+                id: id("dm"),
+                name: Some("Chat".to_owned()),
+                person: myra.clone(),
+            })
+        );
+        assert_eq!(
+            room(&[user("stranger")]),
+            DirectRoom::Person(PersonRoom {
+                id: id("dm"),
+                name: Some("Chat".to_owned()),
+                person: person("stranger", None),
+            })
+        );
+        let group = DirectRoom::Group(GroupRoom {
+            id: id("dm"),
+            people: people.clone(),
+        });
+        assert_eq!(room(&[]), group);
+        assert_eq!(room(&[ada.user.clone(), myra.user.clone()]), group);
     }
 
     #[test]

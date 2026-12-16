@@ -34,7 +34,7 @@ use tokio::select;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{sleep, timeout};
 
-use super::rows::{Child, DirectRoom, GroupRoom, Person, PersonRoom, SpaceTree, given_name, room_name};
+use super::rows::{Child, DirectRoom, Person, SpaceTree, given_name, room_name};
 use super::service::{HierarchyError, SyncSetupError};
 use super::{Channel, InvalidRoomId, RoomId, Space, SpaceRow};
 use crate::retry::next_retry;
@@ -979,35 +979,16 @@ fn direct_targets(room: &matrix_sdk::Room) -> Vec<UserId> {
         .collect()
 }
 
-/// `room` as one of Home's direct rooms, direct with `direct_targets`: a
-/// person's room when it is direct with one person, a group otherwise.
+/// `room` as one of Home's direct rooms, direct with `direct_targets`,
+/// holding the people the SDK picks to name it.
 async fn direct_room(
     room: &matrix_sdk::Room,
     id: RoomId,
     name: Option<String>,
     direct_targets: &[UserId],
 ) -> DirectRoom {
-    let people: Vec<Person> = room.heroes().await.into_iter().map(Person::from).collect();
-    match direct_targets {
-        [user] => DirectRoom::Person(PersonRoom {
-            id,
-            name,
-            person: person_among(&people, user),
-        }),
-        _ => DirectRoom::Group(GroupRoom { id, people }),
-    }
-}
-
-/// `user` as a person, named as `people` name them; unnamed when they
-/// aren't among `people`.
-fn person_among(people: &[Person], user: &UserId) -> Person {
-    Person {
-        user: user.clone(),
-        name: people
-            .iter()
-            .find(|person| person.user == *user)
-            .and_then(|person| person.name.clone()),
-    }
+    let people = room.heroes().await.into_iter().map(Person::from).collect();
+    DirectRoom::new(id, name, people, direct_targets)
 }
 
 impl From<RoomHeroWithProfile> for Person {
