@@ -7,8 +7,8 @@ pub mod copy;
 mod profile_card;
 
 use gpui::{
-    AppContext as _, Bounds, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
-    SharedString, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
+    App, AppContext as _, Bounds, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    Render, SharedString, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use loaf_core::rooms::{Channel, DirectRow, Reachability, Rooms, Space, SpaceRow, SyncState};
 use loaf_core::session::Account;
@@ -17,7 +17,7 @@ use crate::bridge::{Bridge, ListModel, ProfileModel, SyncModel};
 use crate::features::first_sync::copy::{TRYING_AGAIN, cant_reach};
 use crate::ui::banner::{Banner, BannerTone};
 use crate::ui::inset_panel::{Divider, InsetPanel};
-use crate::ui::row_list::RowListState;
+use crate::ui::row_list::{ListEntry, RowListState};
 use crate::ui::space_rail::{RailItem, SpaceRail};
 use crate::ui::surface::Surface;
 use crate::ui::text::{Text, TextStyle, Tone};
@@ -98,6 +98,49 @@ impl ColumnContent {
             } => Some(space),
         }
     }
+
+    /// The open lists' rows as the column lists them.
+    fn entries(&self, cx: &App) -> Vec<ListEntry> {
+        match self {
+            Self::Home {
+                direct,
+                rooms,
+                _observing: _,
+            } => home_entries(direct.read(cx).rows(), rooms.read(cx).rows()),
+            Self::Space {
+                space: _,
+                rows,
+                _observing: _,
+            } => space_entries(rows.read(cx).rows()),
+        }
+    }
+
+    /// What the content beside the column says: pick a channel in a space,
+    /// a conversation on Home.
+    const fn prompt(&self) -> &'static str {
+        match self {
+            Self::Home {
+                direct: _,
+                rooms: _,
+                _observing: _,
+            } => copy::PICK_A_CONVERSATION,
+            Self::Space {
+                space: _,
+                rows: _,
+                _observing: _,
+            } => copy::PICK_A_CHANNEL,
+        }
+    }
+}
+
+impl From<&Space> for RailItem {
+    /// `space` as a tile on the rail.
+    fn from(space: &Space) -> Self {
+        Self {
+            id: space.id.as_str().to_owned().into(),
+            name: space.name.clone().into(),
+        }
+    }
 }
 
 impl Shell {
@@ -163,14 +206,7 @@ impl Shell {
         if self.current().as_ref() == id {
             return;
         }
-        let picked = id.and_then(|id| {
-            self.spaces
-                .read(cx)
-                .rows()
-                .iter()
-                .find(|space| space.id.as_str() == id.as_ref())
-                .cloned()
-        });
+        let picked = id.and_then(|id| self.space_on_rail(id, cx)).cloned();
         self.open = match picked {
             Some(space) => Self::open_space(&self.rooms, space, cx),
             None => Self::open_home(&self.rooms, cx),
@@ -194,18 +230,7 @@ impl Shell {
 
     /// Lists the open lists' rows in the column.
     fn show_rows(&mut self, cx: &mut Context<Self>) {
-        let entries = match &self.open {
-            ColumnContent::Home {
-                direct,
-                rooms,
-                _observing: _,
-            } => home_entries(direct.read(cx).rows(), rooms.read(cx).rows()),
-            ColumnContent::Space {
-                space: _,
-                rows,
-                _observing: _,
-            } => space_entries(rows.read(cx).rows()),
-        };
+        let entries = self.open.entries(cx);
         self.column.update(cx, |column, cx| column.show(entries, cx));
     }
 
@@ -232,17 +257,30 @@ impl Shell {
     fn title(&self, cx: &Context<Self>) -> String {
         self.open.space().map_or_else(
             || copy::HOME.to_owned(),
-            |space| {
-                self.spaces
-                    .read(cx)
-                    .rows()
-                    .iter()
-                    .find(|listed| listed.id == space.id)
-                    .unwrap_or(space)
-                    .name
-                    .clone()
-            },
+            |space| self.space_on_rail(space.id.as_str(), cx).unwrap_or(space).name.clone(),
         )
+    }
+
+    /// The space whose id is `id` as the rail lists it now; `None` when the
+    /// rail doesn't list it.
+    fn space_on_rail<'app>(&self, id: &str, cx: &'app App) -> Option<&'app Space> {
+        self.spaces.read(cx).rows().iter().find(|space| space.id.as_str() == id)
+    }
+
+    /// The rail's tiles, one per space it lists.
+    fn rail_items(&self, cx: &App) -> Vec<RailItem> {
+        self.spaces.read(cx).rows().iter().map(RailItem::from).collect()
+    }
+
+    /// The account's display name, or its user id's local part when it has
+    /// none.
+    fn display_name(&self, cx: &App) -> String {
+        self.profile
+            .read(cx)
+            .profile()
+            .display_name
+            .clone()
+            .unwrap_or_else(|| self.account.user().local_part().to_owned())
     }
 
     /// The server named by the problem banner while it can't be reached.
@@ -279,32 +317,10 @@ fn height_of(children: &[Bounds<Pixels>]) -> Pixels {
 
 impl Render for Shell {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let spaces: Vec<RailItem> = self
-            .spaces
-            .read(cx)
-            .rows()
-            .iter()
-            .map(|space| RailItem {
-                id: space.id.as_str().to_owned().into(),
-                name: space.name.clone().into(),
-            })
-            .collect();
-        let content = if self.open.space().is_some() {
-            copy::PICK_A_CHANNEL
-        } else {
-            copy::PICK_A_CONVERSATION
-        };
         let user = self.account.user();
-        let name = self
-            .profile
-            .read(cx)
-            .profile()
-            .display_name
-            .clone()
-            .unwrap_or_else(|| user.local_part().to_owned());
         let shell = cx.entity().downgrade();
         let measured = shell.clone();
-        let rail = SpaceRail::new(spaces)
+        let rail = SpaceRail::new(self.rail_items(cx))
             .current(self.current())
             .when_some(self.room_below, SpaceRail::room_below)
             .on_pick(move |id, _, cx| {
@@ -332,7 +348,7 @@ impl Render for Shell {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .child(Text::new(TextStyle::Body, content).tone(Tone::Muted)),
+                                    .child(Text::new(TextStyle::Body, self.open.prompt()).tone(Tone::Muted)),
                             ),
                     )),
                 )
@@ -349,7 +365,7 @@ impl Render for Shell {
                         .when_some(self.unreachable_server(cx), |foot, server| {
                             foot.child(Banner::new(BannerTone::Warning, cant_reach(&server)).body(TRYING_AGAIN))
                         })
-                        .child(ProfileCard::new(user.as_str().to_owned(), name))
+                        .child(ProfileCard::new(user.as_str().to_owned(), self.display_name(cx)))
                         .on_children_prepainted(move |children, _, cx| {
                             // This runs mid-draw, where a redraw request is
                             // dropped: fitting the foot waits for the draw to
