@@ -46,7 +46,7 @@ impl Bridge {
         let state = states.get();
         cx.new(|cx| SessionModel {
             state,
-            _listen: follow(
+            _listen: keep_current(
                 cx,
                 async move || states.next().await,
                 |model: &mut SessionModel, state| model.state = state,
@@ -61,7 +61,7 @@ impl Bridge {
         let state = states.get();
         cx.new(|cx| SyncModel {
             state,
-            _listen: follow(
+            _listen: keep_current(
                 cx,
                 async move || states.next().await,
                 |model: &mut SyncModel, state| model.state = state,
@@ -81,7 +81,7 @@ impl Bridge {
             rows,
             // A batch of changes is applied to the list, then its rows are
             // read whole.
-            _listen: follow(
+            _listen: keep_current(
                 cx,
                 async move || {
                     list.next().await?;
@@ -99,7 +99,7 @@ impl Bridge {
         let profile = profiles.get();
         cx.new(|cx| ProfileModel {
             profile,
-            _listen: follow(
+            _listen: keep_current(
                 cx,
                 async move || profiles.next().await,
                 |model: &mut ProfileModel, profile| model.profile = profile,
@@ -133,7 +133,7 @@ impl SessionModel {
 /// Spawns the task that keeps `model` current: it awaits each value `next`
 /// yields, hands it to `apply` and notifies the model's observers. Ends when
 /// `next` yields `None` or the entity is dropped.
-fn follow<M, V>(
+fn keep_current<M, V>(
     cx: &mut Context<M>,
     mut next: impl AsyncFnMut() -> Option<V> + 'static,
     apply: impl Fn(&mut M, V) + 'static,
