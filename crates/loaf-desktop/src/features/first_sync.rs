@@ -41,8 +41,9 @@ pub struct FirstSync {
     /// The sign-out in flight; it can't be stopped, so the button stays
     /// disabled until the core reports signed out.
     signing_out: Option<Task<()>>,
-    /// What the page last showed; it keeps showing it once the sync is
-    /// ready, while it signs out.
+    /// What the page shows: the last state the sync reported before it was
+    /// ready, whether a frame has drawn it yet or not. Once the sync is
+    /// ready the page keeps showing it while it signs out.
     shown: FirstSyncContent,
     /// Shows each sync state as it changes.
     _observing: Subscription,
@@ -138,7 +139,9 @@ impl FirstSync {
     }
 
     /// Shows the sync's latest state and redraws. A ready sync keeps what
-    /// the page showed last.
+    /// the page showed last: the core's sync state stays `Ready` once it is
+    /// reached, so nothing overwrites the kept content while the page signs
+    /// out.
     fn show_sync(&mut self, cx: &mut Context<Self>) {
         if let Ok(content) = FirstSyncContent::try_from(self.sync.read(cx).state()) {
             self.shown = content;
