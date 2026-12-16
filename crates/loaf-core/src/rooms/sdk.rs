@@ -20,7 +20,7 @@ use matrix_sdk::ruma::events::SyncStateEvent;
 use matrix_sdk::ruma::events::space::child::SpaceChildEventContent;
 use matrix_sdk::ruma::room::RoomType;
 use matrix_sdk::ruma::serde::Raw;
-use matrix_sdk::ruma::{OwnedEventId, OwnedRoomId, RoomId as SdkRoomId};
+use matrix_sdk::ruma::{IdParseError, OwnedEventId, OwnedRoomId, RoomId as SdkRoomId};
 use matrix_sdk::sync::{RoomUpdates, State as StateUpdates};
 use matrix_sdk::{Client, HttpError, RoomState, StoreError};
 use matrix_sdk_ui::room_list_service::{self, RoomList, RoomListItem, RoomListLoadingState};
@@ -330,7 +330,8 @@ impl AccountSync {
 
     /// Whether `space` is a space the account has joined.
     pub(crate) fn is_joined_space(&self, space: &RoomId) -> bool {
-        sdk_room_id(space)
+        OwnedRoomId::try_from(space)
+            .ok()
             .and_then(|space| self.client.get_room(&space))
             .is_some_and(|room| room.is_space() && room.state() == RoomState::Joined)
     }
@@ -478,7 +479,8 @@ impl Spaces {
     ///
     /// The hierarchy call for `space` itself failed.
     pub(crate) async fn load_tree(&self, space: &RoomId) -> Result<SpaceTree, HierarchyFailed> {
-        let root = sdk_room_id(space).ok_or_else(|| HierarchyFailed::new(space.as_str(), &"not a room id"))?;
+        let root =
+            OwnedRoomId::try_from(space).map_err(|_invalid| HierarchyFailed::new(space.as_str(), &"not a room id"))?;
         let lists = load_space_lists(&self.service, &root).await?;
         Ok(space_tree(&root, &lists.lists).await)
     }
@@ -498,7 +500,9 @@ impl Spaces {
         let spaces = Arc::clone(&self.service);
         let client = self.client.clone();
         async move {
-            let Some(root) = sdk_room_id(&space) else { return };
+            let Ok(root) = OwnedRoomId::try_from(&space) else {
+                return;
+            };
             // The space service's filters change whenever a joined space's
             // children do, so they say when to look.
             let (_, mut graph_changes) = spaces.subscribe_to_space_filters().await;
@@ -865,21 +869,34 @@ impl TryFrom<&SpaceRoom> for Channel {
 /// The id of a room a space lists. One the core doesn't read, which a
 /// server never sends, is logged.
 fn listed_id(room: &SpaceRoom) -> Result<RoomId, InvalidRoomId> {
-    RoomId::try_from(room.room_id.as_str())
+    RoomId::try_from(&*room.room_id)
         .inspect_err(|error| tracing::warn!(%error, room = %room.room_id, "skipping a listed room whose id isn't one"))
 }
 
 /// The core's id for the SDK's; `None` for one it doesn't read, which a
-/// server never sends.
+/// server never sends, logged.
 fn core_room_id(room: &SdkRoomId) -> Option<RoomId> {
-    RoomId::try_from(room.as_str())
+    RoomId::try_from(room)
         .inspect_err(|error| tracing::warn!(%error, %room, "skipping a room whose id isn't one"))
         .ok()
 }
 
-/// The SDK's id for the core's; `None` for one the SDK refuses.
-fn sdk_room_id(room: &RoomId) -> Option<OwnedRoomId> {
-    OwnedRoomId::try_from(room.as_str()).ok()
+impl TryFrom<&SdkRoomId> for RoomId {
+    type Error = InvalidRoomId;
+
+    /// The core's id for the SDK's.
+    fn try_from(room: &SdkRoomId) -> Result<Self, InvalidRoomId> {
+        Self::try_from(room.as_str())
+    }
+}
+
+impl TryFrom<&RoomId> for OwnedRoomId {
+    type Error = IdParseError;
+
+    /// The SDK's id for the core's.
+    fn try_from(room: &RoomId) -> Result<Self, IdParseError> {
+        Self::try_from(room.as_str())
+    }
 }
 
 /// Makes setting the sync up fail on every later start of `client`'s
