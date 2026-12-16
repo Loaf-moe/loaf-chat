@@ -67,8 +67,8 @@ enum FirstSyncContent {
     },
 }
 
-/// The sync has finished: the first-sync page has nothing new to show.
-struct SyncFinished;
+/// The sync is ready: the first-sync page has nothing new to show.
+struct SyncIsReady;
 
 impl FirstSyncContent {
     /// A first sync with nothing counted yet.
@@ -79,7 +79,7 @@ impl FirstSyncContent {
 }
 
 impl TryFrom<&SyncState> for FirstSyncContent {
-    type Error = SyncFinished;
+    type Error = SyncIsReady;
 
     /// What the page shows for `state`.
     ///
@@ -87,7 +87,7 @@ impl TryFrom<&SyncState> for FirstSyncContent {
     ///
     /// `state` is `Ready`: the root replaces the page then, unless it is
     /// signing out, and the page keeps what it showed last.
-    fn try_from(state: &SyncState) -> Result<Self, SyncFinished> {
+    fn try_from(state: &SyncState) -> Result<Self, SyncIsReady> {
         let cant_reach = |reachable: &Reachability| match reachable {
             Reachability::Reachable => None,
             Reachability::CantReach { server } => Some(server.clone()),
@@ -97,7 +97,7 @@ impl TryFrom<&SyncState> for FirstSyncContent {
                 progress: *progress,
                 cant_reach: cant_reach(reachable),
             }),
-            SyncState::Ready { reachable: _ } => Err(SyncFinished),
+            SyncState::Ready { reachable: _ } => Err(SyncIsReady),
             SyncState::Unsupported { server, feature } => Ok(Self::Unsupported {
                 server: server.clone(),
                 feature: *feature,
