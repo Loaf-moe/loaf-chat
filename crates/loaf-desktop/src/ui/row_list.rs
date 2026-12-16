@@ -52,26 +52,27 @@ pub struct RowSpec {
     pub lead: Lead,
     /// Indented under the row above.
     pub nested: bool,
-    /// Shown but not openable from here.
-    pub muted: bool,
-    /// The control at its end, if any.
-    pub end: Option<RowEnd>,
+    /// Whether it can be opened from here.
+    pub access: RowAccess,
 }
 
 impl RowSpec {
     /// Whether a click or a key can select it.
     const fn is_pickable(&self) -> bool {
-        !self.muted
+        matches!(self.access, RowAccess::Open)
     }
 }
 
-/// The control at a row's end.
+/// Whether a row can be opened from here, and what its end shows when not.
 #[derive(Clone)]
-pub enum RowEnd {
-    /// The plus on a channel not joined yet, disabled; `label` is its tooltip.
-    DisabledJoin {
-        /// What the plus says it does.
-        label: SharedString,
+pub enum RowAccess {
+    /// Openable: a click or a key selects it, and nothing sits at its end.
+    Open,
+    /// A channel not joined yet: muted, never selected, with a disabled join
+    /// plus at its end.
+    Unjoined {
+        /// The plus's tooltip: what it says it does.
+        join_label: SharedString,
     },
 }
 
@@ -255,7 +256,7 @@ impl RowListState {
     /// The state `spec`'s row draws in: muted when it can't be opened,
     /// focused when it is selected and `focused`, selected, or plain.
     fn row_state(&self, spec: &RowSpec, focused: bool) -> RowState {
-        if spec.muted {
+        if !spec.is_pickable() {
             RowState::Muted
         } else if self.selected.as_ref() != Some(&spec.key) {
             RowState::Plain
@@ -274,10 +275,10 @@ impl RowListState {
         if spec.nested {
             row = row.nested();
         }
-        if let Some(RowEnd::DisabledJoin { label }) = &spec.end {
+        if let RowAccess::Unjoined { join_label } = &spec.access {
             let id = SharedString::from(format!("{} join", spec.key));
             row = row.end(
-                IconButton::new(id, IconName::Plus, label.clone())
+                IconButton::new(id, IconName::Plus, join_label.clone())
                     .size(ControlSize::Sm)
                     .disabled(true),
             );
@@ -398,8 +399,7 @@ mod unit_tests {
             name: SharedString::from(name.to_owned()),
             lead: Lead::Icon(IconName::Hash),
             nested: false,
-            muted: false,
-            end: None,
+            access: RowAccess::Open,
         }
     }
 
@@ -411,8 +411,9 @@ mod unit_tests {
     /// A channel named `name` not joined yet.
     fn unjoined(name: &str) -> ListEntry {
         ListEntry::Row(RowSpec {
-            muted: true,
-            end: Some(RowEnd::DisabledJoin { label: "join".into() }),
+            access: RowAccess::Unjoined {
+                join_label: "join".into(),
+            },
             ..joined(name)
         })
     }

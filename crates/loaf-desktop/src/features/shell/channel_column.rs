@@ -11,7 +11,7 @@ use crate::ui::avatar::Avatar;
 use crate::ui::heading::Heading;
 use crate::ui::inset_panel::Divider;
 use crate::ui::list_row::{IconName, Lead};
-use crate::ui::row_list::{ListEntry, RowEnd, RowList, RowListState, RowSpec};
+use crate::ui::row_list::{ListEntry, RowAccess, RowList, RowListState, RowSpec};
 use crate::ui::text::TextStyle;
 use crate::ui::theme::{SPACE_3, SPACE_4};
 
@@ -140,10 +140,13 @@ fn channel_row(channel: &Channel, category: Option<&str>) -> RowSpec {
         name: channel.name.clone().into(),
         lead: Lead::Icon(IconName::Hash),
         nested: false,
-        muted: !channel.joined,
-        end: (!channel.joined).then(|| RowEnd::DisabledJoin {
-            label: copy::join_unavailable(&channel.name).into(),
-        }),
+        access: if channel.joined {
+            RowAccess::Open
+        } else {
+            RowAccess::Unjoined {
+                join_label: copy::join_unavailable(&channel.name).into(),
+            }
+        },
     }
 }
 
@@ -161,8 +164,7 @@ impl From<&DirectRow> for ListEntry {
                     ConversationKind::Group => Avatar::room(room.as_str().to_owned(), name.clone()),
                 }),
                 nested: false,
-                muted: false,
-                end: None,
+                access: RowAccess::Open,
             }),
             DirectRow::Person { user, name } => Self::Label {
                 key: user.as_str().to_owned().into(),
@@ -174,8 +176,7 @@ impl From<&DirectRow> for ListEntry {
                 name: name.as_deref().unwrap_or(copy::DIRECT_MESSAGE).to_owned().into(),
                 lead: Lead::None,
                 nested: true,
-                muted: false,
-                end: None,
+                access: RowAccess::Open,
             }),
         }
     }
@@ -233,8 +234,9 @@ mod unit_tests {
         let Some(ListEntry::Row(row)) = entries.first() else {
             panic!("no row");
         };
-        assert!(row.muted);
-        assert!(matches!(&row.end, Some(RowEnd::DisabledJoin { label }) if label == "Join infra (not available yet)"));
+        assert!(
+            matches!(&row.access, RowAccess::Unjoined { join_label } if join_label == "Join infra (not available yet)")
+        );
     }
 
     #[test]
@@ -378,7 +380,7 @@ mod unit_tests {
                 ListEntry::Section(_),
                 ListEntry::Label { key: _, name: _, lead: _ },
                 ListEntry::Row(nested),
-            ] if nested.nested && !nested.muted
+            ] if nested.nested && matches!(nested.access, RowAccess::Open)
         ));
     }
 }
