@@ -647,7 +647,11 @@ impl RoomsService {
         if is_warm_up_time(control.wanted, &self.sync.status(), &state) {
             self.start_warm_up();
         }
-        self.set_state(state);
+        let is_back_in_reach = self.is_back_in_reach(&state);
+        self.state.set_if_not_eq(state);
+        if is_back_in_reach {
+            self.ask_profile();
+        }
     }
 
     /// What the sync reports now, with `finished_before` and the server's
@@ -672,15 +676,10 @@ impl RoomsService {
         }
     }
 
-    /// Publishes `state`, and asks for the profile when it brings the
-    /// server back in reach.
-    fn set_state(&self, state: SyncState) {
-        let was_reachable = is_reachable(&self.state.get());
-        let reachable = is_reachable(&state);
-        self.state.set_if_not_eq(state);
-        if reachable && !was_reachable {
-            self.ask_profile();
-        }
+    /// Whether `state` has the server answering where the state published
+    /// now doesn't.
+    fn is_back_in_reach(&self, state: &SyncState) -> bool {
+        is_reachable(state) && !is_reachable(&self.state.get())
     }
 }
 
