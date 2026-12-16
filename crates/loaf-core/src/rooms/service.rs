@@ -444,12 +444,12 @@ impl RoomsService {
         }))
     }
 
-    /// Loads the rows of every top-level space that has none kept and
-    /// keeps them, so each shows at once the first time it is opened,
-    /// offline too, when the warm-up is due: once per start of the
-    /// service, and again after a stop cut it short. A space whose
-    /// hierarchy fails is logged and skipped.
-    fn keep_every_spaces_rows(&self) {
+    /// Starts the warm-up in a task when it is due: once per start of the
+    /// service, and again after a stop cut it short. The warm-up loads the
+    /// rows of every top-level space that has none kept and keeps them, so
+    /// each shows at once the first time it is opened, offline too. A
+    /// space whose hierarchy fails is logged and skipped.
+    fn start_warm_up(&self) {
         if !lock(&self.warm_up).begin() {
             return;
         }
@@ -640,7 +640,7 @@ impl RoomsService {
             state
         };
         if is_warm_up_time(control.wanted, &self.sync.status(), &state) {
-            self.keep_every_spaces_rows();
+            self.start_warm_up();
         }
         self.set_state(state);
     }
