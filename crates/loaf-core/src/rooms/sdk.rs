@@ -1395,6 +1395,29 @@ mod unit_tests {
     }
 
     #[test]
+    fn a_space_in_two_spaces_shows_under_both() {
+        // root lists a and b, and both list c; only a space on the path
+        // above is left out, so c is under each.
+        let rows = rows_of(vec![
+            ("root", vec![space("a"), space("b")]),
+            ("a", vec![space("c")]),
+            ("b", vec![space("c")]),
+            ("c", vec![room("cat")]),
+        ]);
+        assert_eq!(
+            rows,
+            [
+                category_row("a", &["a"], true),
+                category_row("c", &["a", "c"], true),
+                channel_row("cat", "cat", true),
+                category_row("b", &["b"], true),
+                category_row("c", &["b", "c"], true),
+                channel_row("cat", "cat", true),
+            ]
+        );
+    }
+
+    #[test]
     fn a_space_inside_itself_ends() {
         // root lists a, a lists root and b, b lists a.
         let rows = rows_of(vec![
