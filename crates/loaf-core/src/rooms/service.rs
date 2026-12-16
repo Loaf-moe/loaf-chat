@@ -11,6 +11,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use eyeball::SharedObservable;
 use eyeball_im::ObservableVector;
+use futures_util::{StreamExt as _, stream};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::{AbortHandle, JoinHandle};
 use tokio::time::sleep;
@@ -171,12 +172,13 @@ impl SpaceRows {
     /// The rows kept for every joined space in `sync`'s store.
     async fn load(sync: &AccountSync) -> Self {
         let stored = sync.stored_values();
-        let mut rows = HashMap::new();
-        for space in sync.joined_space_ids() {
-            if let Some(space_rows) = stored.space_rows(&space).await {
-                rows.insert(space, space_rows);
-            }
-        }
+        let rows = stream::iter(sync.joined_space_ids())
+            .filter_map(|space| {
+                let store = &stored;
+                async move { store.space_rows(&space).await.map(|rows| (space, rows)) }
+            })
+            .collect()
+            .await;
         Self {
             rows: Arc::new(Mutex::new(rows)),
             stored,
@@ -186,6 +188,13 @@ impl SpaceRows {
     /// Whether rows are kept for `space`.
     fn has(&self, space: &RoomId) -> bool {
         lock(&self.rows).contains_key(space)
+    }
+
+    /// Whether `rows` are the rows `space` showed last.
+    fn is_shown(&self, space: &RoomId, rows: &[SpaceRow]) -> bool {
+        lock(&self.rows)
+            .get(space)
+            .is_some_and(|shown| shown.as_slice() == rows)
     }
 
     /// The rows `space` showed last; none when it hasn't shown any.
@@ -198,10 +207,7 @@ impl SpaceRows {
     /// won't take them is logged and memory left as it was, so the same
     /// rows are written again next time.
     async fn keep(&self, space: &RoomId, rows: &[SpaceRow]) {
-        if lock(&self.rows)
-            .get(space)
-            .is_some_and(|shown| shown.as_slice() == rows)
-        {
+        if self.is_shown(space, rows) {
             return;
         }
         match self.stored.keep_space_rows(space, rows).await {
@@ -413,13 +419,18 @@ impl RoomsService {
         if !self.sync.is_joined_space(space) {
             return LiveList::ended();
         }
-        let mut rows = ObservableVector::new();
-        rows.append(self.space_rows.of(space).into_iter().collect());
-        let list = LiveList::from(&rows);
-        let rows = Arc::new(Mutex::new(rows));
+        let rows = shared_list(self.space_rows.of(space));
+        let list = list_of(&rows);
+        let task = self.follow_space(space, rows);
+        list.holding(AbortOnDrop(task))
+    }
+
+    /// Keeps `rows` showing the rows of `space` in a task the service
+    /// stops when it goes, keeping each with the store before it shows.
+    fn follow_space(&self, space: &RoomId, rows: SharedList<SpaceRow>) -> AbortHandle {
         let space_rows = self.space_rows.clone();
         let id = space.clone();
-        let task = self.spawn(self.sync.spaces().follow_tree(space.clone(), move |tree| {
+        self.spawn(self.sync.spaces().follow_tree(space.clone(), move |tree| {
             let shown = tree.rows();
             let rows = Arc::clone(&rows);
             let space_rows = space_rows.clone();
@@ -430,8 +441,7 @@ impl RoomsService {
                 space_rows.keep(&id, &shown).await;
                 reconcile(&mut lock(&rows), shown);
             }
-        }));
-        list.holding(AbortOnDrop(task))
+        }))
     }
 
     /// Loads the rows of every top-level space that has none kept and
@@ -739,6 +749,16 @@ fn add_task(tasks: &mut Vec<AbortHandle>, task: AbortHandle) {
     tasks.push(task);
 }
 
+/// A list holding `rows`.
+fn shared_list<T>(rows: Vec<T>) -> SharedList<T>
+where
+    T: Clone + Send + Sync + 'static,
+{
+    let mut list = ObservableVector::new();
+    list.append(rows.into_iter().collect());
+    Arc::new(Mutex::new(list))
+}
+
 /// A live list of `list`'s rows.
 fn list_of<T>(list: &SharedList<T>) -> LiveList<T>
 where
@@ -750,10 +770,8 @@ where
 /// Loads the rows of each top-level space that has none kept and keeps
 /// them, one space at a time.
 async fn keep_rows_of_every_space(spaces: Spaces, space_rows: SpaceRows) {
-    for space in spaces.top_level_ids().await {
-        if space_rows.has(&space) {
-            continue;
-        }
+    let top_level = spaces.top_level_ids().await.into_iter();
+    for space in top_level.filter(|space| !space_rows.has(space)) {
         match spaces.load_tree(&space).await {
             Ok(tree) => space_rows.keep(&space, &tree.rows()).await,
             Err(error) => tracing::warn!(%error, "couldn't load a space's rows to keep"),
