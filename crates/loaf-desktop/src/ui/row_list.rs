@@ -509,6 +509,7 @@ mod unit_tests {
         assert_eq!(selection(&list, cx), None);
         assert!(cx.debug_bounds("list-row infra selected").is_none());
         assert!(cx.debug_bounds("list-row Adalind selected").is_none());
+        assert!(cx.debug_bounds("list-row Adalind muted").is_none());
     }
 
     #[gpui::test]
