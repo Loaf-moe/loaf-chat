@@ -33,7 +33,7 @@ use tokio::select;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{sleep, timeout};
 
-use super::rows::{Child, DirectRoom, Person, SpaceTree, given_name, room_name};
+use super::rows::{Child, DirectRoom, GroupRoom, Person, PersonRoom, SpaceTree, given_name, room_name};
 use super::service::{HierarchyError, SyncSetupError};
 use super::{Channel, InvalidRoomId, RoomId, Space, SpaceRow};
 use crate::retry::next_retry;
@@ -932,7 +932,8 @@ fn direct_targets(room: &matrix_sdk::Room) -> Vec<UserId> {
         .collect()
 }
 
-/// `room` as one of Home's direct rooms, direct with `direct_targets`.
+/// `room` as one of Home's direct rooms, direct with `direct_targets`: a
+/// person's room when it is direct with one person, a group otherwise.
 async fn direct_room(
     room: &matrix_sdk::Room,
     id: RoomId,
@@ -940,12 +941,13 @@ async fn direct_room(
     direct_targets: &[UserId],
 ) -> DirectRoom {
     let people: Vec<Person> = room.heroes().await.into_iter().map(Person::from).collect();
-    let direct_with = direct_targets.iter().map(|user| person_among(&people, user)).collect();
-    DirectRoom {
-        id,
-        name,
-        direct_with,
-        people,
+    match direct_targets {
+        [user] => DirectRoom::Person(PersonRoom {
+            id,
+            name,
+            person: person_among(&people, user),
+        }),
+        _ => DirectRoom::Group(GroupRoom { id, people }),
     }
 }
 

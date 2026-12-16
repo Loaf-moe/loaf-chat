@@ -163,8 +163,10 @@ pub(crate) enum Child { Channel(Channel), Space { space: Space, joined: bool, tr
 pub(crate) struct SpaceTree { pub children: Vec<Child> }
 impl SpaceTree { pub(crate) fn rows(&self) -> Vec<SpaceRow>; }
 
-/// One direct or group room from the SDK's room list, most recent first.
-pub(crate) struct DirectRoom { pub id: RoomId, pub name: Option<String>, pub direct_with: Vec<Person>, pub people: Vec<Person> }
+/// One direct or group room from the SDK's room list, most recent first; `sdk.rs` decides which when it reads the room.
+pub(crate) enum DirectRoom { Person(PersonRoom), Group(GroupRoom) }
+pub(crate) struct PersonRoom { pub id: RoomId, pub name: Option<String>, pub person: Person }
+pub(crate) struct GroupRoom { pub id: RoomId, pub people: Vec<Person> }
 pub(crate) struct Person { pub user: UserId, pub name: Option<String> }
 pub(crate) fn group_by_person(rooms: &[DirectRoom]) -> Vec<DirectRow>;
 ```
