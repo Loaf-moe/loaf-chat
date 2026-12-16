@@ -366,18 +366,14 @@ impl RoomsService {
     /// Runs `work` in a task the service stops when it goes.
     fn spawn(&self, work: impl Future<Output = ()> + Send + 'static) -> AbortHandle {
         let task = self.runtime.spawn(work).abort_handle();
-        let mut tasks = lock(&self.tasks);
-        tasks.retain(|running| !running.is_finished());
-        tasks.push(task.clone());
+        add_task(&mut lock(&self.tasks), task.clone());
         task
     }
 
     /// Runs `work`, which ends by itself, in a task [`Self::stop`] stops.
     fn spawn_one_shot(&self, work: impl Future<Output = ()> + Send + 'static) {
         let task = self.runtime.spawn(work).abort_handle();
-        let mut one_shots = lock(&self.one_shots);
-        one_shots.retain(|running| !running.is_finished());
-        one_shots.push(task);
+        add_task(&mut lock(&self.one_shots), task);
     }
 
     /// The top-level joined spaces, in the account's order.
@@ -504,19 +500,26 @@ impl RoomsService {
         match support {
             Support::Supported => self.start_sync().await,
             Support::Unsupported => {}
-            Support::Unchecked | Support::Unanswered => match self.sync.cached_sliding_sync().await {
-                Some(has_sliding_sync) => {
-                    self.set_support(has_sliding_sync);
-                    if has_sliding_sync {
-                        self.start_sync().await;
-                    }
+            Support::Unchecked | Support::Unanswered => self.check_support(control).await,
+        }
+    }
+
+    /// Reads whether the server has sliding sync from the store, records
+    /// it and starts the sync if it has. Without an answer there, asks the
+    /// server in a task of its own, unless one is asking already.
+    async fn check_support(self: &Arc<Self>, control: &mut Control) {
+        match self.sync.cached_sliding_sync().await {
+            Some(has_sliding_sync) => {
+                self.set_support(has_sliding_sync);
+                if has_sliding_sync {
+                    self.start_sync().await;
                 }
-                None if control.checking.is_none() => {
-                    let check = check_sliding_sync(Arc::downgrade(self), self.sync.sliding_sync_check());
-                    control.checking = Some(self.runtime.spawn(check));
-                }
-                None => {}
-            },
+            }
+            None if control.checking.is_none() => {
+                let check = check_sliding_sync(Arc::downgrade(self), self.sync.sliding_sync_check());
+                control.checking = Some(self.runtime.spawn(check));
+            }
+            None => {}
         }
     }
 
@@ -527,6 +530,13 @@ impl RoomsService {
         } else {
             Support::Unsupported
         };
+    }
+
+    /// Records that the server didn't answer whether it has sliding sync,
+    /// and publishes the state that leads to.
+    async fn mark_unanswered(&self) {
+        *lock(&self.support) = Support::Unanswered;
+        self.publish(&*self.control.lock().await).await;
     }
 
     /// The server answered whether it has sliding sync: records it, and
@@ -700,6 +710,12 @@ fn is_warm_up_time(wanted: bool, run: &SyncRun, state: &SyncState) -> bool {
             })
 }
 
+/// Adds `task` to `tasks`, dropping the ones that have finished.
+fn add_task(tasks: &mut Vec<AbortHandle>, task: AbortHandle) {
+    tasks.retain(|running| !running.is_finished());
+    tasks.push(task);
+}
+
 /// A live list of `list`'s rows.
 fn list_of<T>(list: &SharedList<T>) -> LiveList<T>
 where
@@ -734,8 +750,7 @@ async fn check_sliding_sync(weak: Weak<RoomsService>, check: SlidingSyncCheck) {
             Ok(has_sliding_sync) => return service.finish_sliding_sync_check(has_sliding_sync).await,
             Err(error) => {
                 tracing::warn!(%error, "couldn't ask the server whether it has sliding sync");
-                *lock(&service.support) = Support::Unanswered;
-                service.publish(&*service.control.lock().await).await;
+                service.mark_unanswered().await;
             }
         }
         drop(service);
