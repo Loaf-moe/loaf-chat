@@ -476,11 +476,13 @@ impl SpaceLists {
     }
 
     /// Creates `space`'s hierarchy list, watches it for changes, loads it
-    /// to its end and keeps it; returns the spaces it lists.
+    /// to its end and keeps it; returns the spaces it lists. The list's
+    /// changes are watched from before it loads, whether or not it loads.
     ///
     /// # Errors
     ///
-    /// The hierarchy call for `space` failed; the list isn't kept.
+    /// The hierarchy call for `space` failed. The list isn't kept; its
+    /// changes are still watched, as part of [`Self::changes`].
     async fn load(&mut self, spaces: &SpaceService, space: &OwnedRoomId) -> Result<Vec<OwnedRoomId>, HierarchyError> {
         let list = spaces.space_room_list(space.clone()).await;
         // Subscribed before it loads, so no change after is missed.
