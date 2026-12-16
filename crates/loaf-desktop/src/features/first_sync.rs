@@ -156,7 +156,7 @@ impl FirstSync {
 
     /// The line under the bar: the rooms counted so far, or the server
     /// being connected to until they are counted.
-    fn count(&self, progress: Option<RoomsProgress>) -> String {
+    fn count_line(&self, progress: Option<RoomsProgress>) -> String {
         progress.map_or_else(
             || copy::connecting_to(self.account.user().server_name()),
             |progress| copy::rooms_arrived(progress.arrived, progress.expected),
@@ -193,7 +193,7 @@ impl FirstSync {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let (arrived, expected) = progress.map_or((0, 0), |progress| (progress.arrived, progress.expected));
-        let count = self.count(progress);
+        let count = self.count_line(progress);
         vec![
             Heading::new(TextStyle::DisplayMd, copy::YOUR_LOAF_IS)
                 .emphasis(copy::RISING)
