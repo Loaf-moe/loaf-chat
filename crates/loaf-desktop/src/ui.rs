@@ -52,7 +52,7 @@ mod unit_tests {
     use super::inset_panel::{Divider, InsetPanel};
     use super::list_row::{IconName, Lead, ListRow, ListSection, RowState};
     use super::progress::Progress;
-    use super::row_list::{ListEntry, RowEnd, RowList, RowListState, RowSpec};
+    use super::row_list::{ListEntry, RowAccess, RowList, RowListState, RowSpec};
     use super::space_rail::{RailItem, SpaceRail};
     use super::surface::Surface;
     use super::text::TextStyle;
@@ -96,16 +96,16 @@ mod unit_tests {
                             name: "infra".into(),
                             lead: Lead::Icon(IconName::Hash),
                             nested: false,
-                            muted: true,
-                            end: Some(RowEnd::DisabledJoin { label: "join".into() }),
+                            access: RowAccess::Unjoined {
+                                join_label: "join".into(),
+                            },
                         }),
                         ListEntry::Row(RowSpec {
                             key: "!myra:x".into(),
                             name: "Myra".into(),
                             lead: Lead::Avatar(Avatar::person("@myra:x", "Myra")),
                             nested: true,
-                            muted: false,
-                            end: None,
+                            access: RowAccess::Open,
                         }),
                     ],
                     cx,
