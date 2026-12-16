@@ -483,12 +483,12 @@ impl Spaces {
         let spaces = Arc::clone(&self.service);
         async move {
             let (now, mut changes) = spaces.subscribe_to_top_level_joined_spaces().await;
-            publish(now.iter().filter_map(|space| Space::try_from(space).ok()).collect());
+            publish(spaces_of(&now));
             while changes.next().await.is_some() {
                 // The service clears its list and fills it again under its
                 // lock; reading under that lock sees both halves at once.
                 let (now, _) = spaces.subscribe_to_top_level_joined_spaces().await;
-                publish(now.iter().filter_map(|space| Space::try_from(space).ok()).collect());
+                publish(spaces_of(&now));
             }
         }
     }
@@ -553,6 +553,12 @@ impl Spaces {
             .await;
         }
     }
+}
+
+/// The spaces among `rooms`, in their order, leaving out any whose id the
+/// core doesn't read.
+fn spaces_of(rooms: &Vector<SpaceRoom>) -> Vec<Space> {
+    rooms.iter().filter_map(|space| Space::try_from(space).ok()).collect()
 }
 
 /// Follows one space's tree for [`Spaces::follow_tree`].
