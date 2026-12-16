@@ -110,16 +110,19 @@ fn category_key(id: &RoomId, seen: &[&RoomId]) -> String {
 /// rows, then "Rooms" over the named rooms; a section with no rows isn't
 /// listed.
 pub fn home_entries(direct: &[DirectRow], rooms: &[Channel]) -> Vec<ListEntry> {
-    section(copy::DIRECT_MESSAGES, direct.iter().map(RowSpec::from))
-        .chain(section(copy::ROOMS, rooms.iter().map(|room| channel_row(room, None))))
+    section(copy::DIRECT_MESSAGES, direct.iter().map(ListEntry::from))
+        .chain(section(
+            copy::ROOMS,
+            rooms.iter().map(|room| ListEntry::Row(channel_row(room, None))),
+        ))
         .collect()
 }
 
 /// A section labelled `label` over `rows`; nothing when there are no rows.
-fn section(label: &'static str, rows: impl Iterator<Item = RowSpec>) -> impl Iterator<Item = ListEntry> {
+fn section(label: &'static str, rows: impl Iterator<Item = ListEntry>) -> impl Iterator<Item = ListEntry> {
     let mut rows = rows.peekable();
     let heading = rows.peek().is_some().then(|| ListEntry::Section(label.into()));
-    heading.into_iter().chain(rows.map(ListEntry::Row))
+    heading.into_iter().chain(rows)
 }
 
 /// `channel` as a row, keyed by its room and the `category` it sits under
@@ -136,49 +139,42 @@ fn channel_row(channel: &Channel, category: Option<&str>) -> RowSpec {
         lead: Lead::Icon(IconName::Hash),
         nested: false,
         muted: !channel.joined,
-        selectable: true,
         end: (!channel.joined).then(|| RowEnd::DisabledJoin {
             label: copy::join_unavailable(&channel.name).into(),
         }),
     }
 }
 
-impl From<&DirectRow> for RowSpec {
-    /// A direct row: a conversation with its person's or its group's avatar,
-    /// a person as a label over their rooms, and those rooms nested under
-    /// them.
+impl From<&DirectRow> for ListEntry {
+    /// A direct row: a conversation as a row with its person's or its
+    /// group's avatar, a person as a label over their rooms, and those rooms
+    /// as rows nested under them.
     fn from(row: &DirectRow) -> Self {
-        let (key, name, lead, nested, selectable) = match row {
-            DirectRow::Conversation { room, name, kind } => {
-                let avatar = match kind {
+        match row {
+            DirectRow::Conversation { room, name, kind } => Self::Row(RowSpec {
+                key: room.as_str().to_owned().into(),
+                name: name.clone().into(),
+                lead: Lead::Avatar(match kind {
                     ConversationKind::Person => Avatar::person(room.as_str().to_owned(), name.clone()),
                     ConversationKind::Group => Avatar::room(room.as_str().to_owned(), name.clone()),
-                };
-                (room.as_str(), name.as_str(), Lead::Avatar(avatar), false, true)
-            }
-            DirectRow::Person { user, name } => (
-                user.as_str(),
-                name.as_str(),
-                Lead::Avatar(Avatar::person(user.as_str().to_owned(), name.clone())),
-                false,
-                false,
-            ),
-            DirectRow::Nested { room, name } => (
-                room.as_str(),
-                name.as_deref().unwrap_or(copy::DIRECT_MESSAGE),
-                Lead::None,
-                true,
-                true,
-            ),
-        };
-        Self {
-            key: key.to_owned().into(),
-            name: name.to_owned().into(),
-            lead,
-            nested,
-            muted: false,
-            selectable,
-            end: None,
+                }),
+                nested: false,
+                muted: false,
+                end: None,
+            }),
+            DirectRow::Person { user, name } => Self::Label {
+                key: user.as_str().to_owned().into(),
+                name: name.clone().into(),
+                lead: Lead::Avatar(Avatar::person(user.as_str().to_owned(), name.clone())),
+            },
+            DirectRow::Nested { room, name } => Self::Row(RowSpec {
+                key: room.as_str().to_owned().into(),
+                name: name.as_deref().unwrap_or(copy::DIRECT_MESSAGE).to_owned().into(),
+                lead: Lead::None,
+                nested: true,
+                muted: false,
+                end: None,
+            }),
         }
     }
 }
@@ -210,6 +206,7 @@ mod unit_tests {
             .map(|entry| match entry {
                 ListEntry::Section(label) => format!("# {label}"),
                 ListEntry::Row(row) => row.name.to_string(),
+                ListEntry::Label { key: _, name, lead: _ } => name.to_string(),
             })
             .collect()
     }
@@ -255,7 +252,12 @@ mod unit_tests {
             .iter()
             .filter_map(|entry| match entry {
                 ListEntry::Row(row) => Some(row.key.to_string()),
-                ListEntry::Section(_) => None,
+                ListEntry::Section(_)
+                | ListEntry::Label {
+                    key: _,
+                    name: _,
+                    lead: _,
+                } => None,
             })
             .collect();
         assert_eq!(keys, ["!a:x !shared:x", "!b:x !shared:x"]);
@@ -279,7 +281,12 @@ mod unit_tests {
             .iter()
             .filter_map(|entry| match entry {
                 ListEntry::Row(row) => Some(row.key.to_string()),
-                ListEntry::Section(_) => None,
+                ListEntry::Section(_)
+                | ListEntry::Label {
+                    key: _,
+                    name: _,
+                    lead: _,
+                } => None,
             })
             .collect();
         assert_eq!(keys.len(), 2);
@@ -292,7 +299,12 @@ mod unit_tests {
             .iter()
             .filter_map(|entry| match entry {
                 ListEntry::Row(row) => Some(row.key.to_string()),
-                ListEntry::Section(_) => None,
+                ListEntry::Section(_)
+                | ListEntry::Label {
+                    key: _,
+                    name: _,
+                    lead: _,
+                } => None,
             })
             .collect()
     }
@@ -358,15 +370,13 @@ mod unit_tests {
             &[],
         );
         assert_eq!(shown(&entries), ["# Direct messages", "Bob", "direct message"]);
-        let rows: Vec<&RowSpec> = entries
-            .iter()
-            .filter_map(|entry| match entry {
-                ListEntry::Row(row) => Some(row),
-                ListEntry::Section(_) => None,
-            })
-            .collect();
-        assert!(
-            matches!(rows.as_slice(), [person, nested] if !person.selectable && nested.nested && nested.selectable)
-        );
+        assert!(matches!(
+            entries.as_slice(),
+            [
+                ListEntry::Section(_),
+                ListEntry::Label { key: _, name: _, lead: _ },
+                ListEntry::Row(nested),
+            ] if nested.nested && !nested.muted
+        ));
     }
 }
