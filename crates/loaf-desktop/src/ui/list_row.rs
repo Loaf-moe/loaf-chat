@@ -30,12 +30,37 @@ pub enum Lead {
     Avatar(Avatar),
 }
 
+/// Which of the design system's row states a row is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowState {
+    /// Listed and openable: `ink-body`, the lead icon `ink-muted`.
+    Plain,
+    /// The one row the list has picked: `neutral-soft`, `ink` at weight 600.
+    Selected,
+    /// The picked row while the list has the keyboard's focus: as
+    /// [`RowState::Selected`], with the focus ring inside its edge.
+    Focused,
+    /// Listed, but not openable from here: `ink-muted`, no hover, no press.
+    Muted,
+}
+
+impl RowState {
+    /// Whether it is the list's picked row, with the focus ring or without.
+    const fn is_selected(self) -> bool {
+        matches!(self, Self::Selected | Self::Focused)
+    }
+}
+
+/// The colours a row's name and its lead icon are drawn in.
+struct RowInks {
+    /// The name's colour.
+    name: Hsla,
+    /// The lead icon's colour.
+    icon: Hsla,
+}
+
 /// One row in a list: a name, what leads it, and an optional control at its end.
 #[derive(IntoElement)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "selected, nested, muted and focused are the design system's row states, each set on its own"
-)]
 pub struct ListRow {
     /// Identifies it for clicks and its state.
     id: ElementId,
@@ -43,14 +68,10 @@ pub struct ListRow {
     name: SharedString,
     /// What sits before the name.
     lead: Lead,
-    /// The one row the list has picked: `neutral-soft`, `ink` at weight 600.
-    selected: bool,
+    /// Its state: plain, selected, focused or muted.
+    state: RowState,
     /// Belongs to the row above: `space-10` in from the start.
     nested: bool,
-    /// Listed, but not openable from here: `ink-muted`, no hover, no press.
-    muted: bool,
-    /// Showing the keyboard's focus ring, inside its edge.
-    focused: bool,
     /// The control at its end.
     end: Option<AnyElement>,
     /// What a click runs.
@@ -64,10 +85,8 @@ impl ListRow {
             id: id.into(),
             name: name.into(),
             lead: Lead::None,
-            selected: false,
+            state: RowState::Plain,
             nested: false,
-            muted: false,
-            focused: false,
             end: None,
             on_click: None,
         }
@@ -80,10 +99,10 @@ impl ListRow {
         self
     }
 
-    /// Marks it the list's picked row.
+    /// Puts it in `state`; [`RowState::Plain`] unless set.
     #[must_use]
-    pub const fn selected(mut self, selected: bool) -> Self {
-        self.selected = selected;
+    pub const fn state(mut self, state: RowState) -> Self {
+        self.state = state;
         self
     }
 
@@ -91,20 +110,6 @@ impl ListRow {
     #[must_use]
     pub const fn nested(mut self) -> Self {
         self.nested = true;
-        self
-    }
-
-    /// Mutes it: shown, not pressable, no hover.
-    #[must_use]
-    pub const fn muted(mut self) -> Self {
-        self.muted = true;
-        self
-    }
-
-    /// Shows the focus ring inside its edge.
-    #[must_use]
-    pub const fn focused(mut self, focused: bool) -> Self {
-        self.focused = focused;
         self
     }
 
@@ -125,25 +130,30 @@ impl ListRow {
     /// The name's colour and the lead icon's, from `scheme`: `ink-muted`
     /// for both when muted, `ink` for both when selected, else `ink-body`
     /// and `ink-muted`.
-    const fn inks(&self, scheme: &Scheme) -> (Hsla, Hsla) {
-        if self.muted {
-            (scheme.ink_muted, scheme.ink_muted)
-        } else if self.selected {
-            (scheme.ink, scheme.ink)
-        } else {
-            (scheme.ink_body, scheme.ink_muted)
+    const fn inks(&self, scheme: &Scheme) -> RowInks {
+        match self.state {
+            RowState::Plain => RowInks {
+                name: scheme.ink_body,
+                icon: scheme.ink_muted,
+            },
+            RowState::Selected | RowState::Focused => RowInks {
+                name: scheme.ink,
+                icon: scheme.ink,
+            },
+            RowState::Muted => RowInks {
+                name: scheme.ink_muted,
+                icon: scheme.ink_muted,
+            },
         }
     }
 
     /// What tests find its state by: `list-row {name} selected` or
     /// `list-row {name} muted`; `None` for a plain row.
     fn state_name(&self) -> Option<String> {
-        let state = if self.selected {
-            "selected"
-        } else if self.muted {
-            "muted"
-        } else {
-            return None;
+        let state = match self.state {
+            RowState::Plain => return None,
+            RowState::Selected | RowState::Focused => "selected",
+            RowState::Muted => "muted",
         };
         Some(format!("list-row {} {state}", self.name))
     }
@@ -152,9 +162,10 @@ impl ListRow {
 impl RenderOnce for ListRow {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = *cx.global::<Scheme>();
-        let (text, icon) = self.inks(&scheme);
+        let inks = self.inks(&scheme);
+        let selected = self.state.is_selected();
         let state_name = self.state_name();
-        let on_click = self.on_click.filter(|_| !self.muted);
+        let on_click = self.on_click.filter(|_| self.state != RowState::Muted);
         let pressable = on_click.is_some();
         let name = self.name.clone();
         let row_name = format!("list-row {name}");
@@ -168,7 +179,7 @@ impl RenderOnce for ListRow {
         };
         let lead: Option<AnyElement> = match self.lead {
             Lead::None => None,
-            Lead::Icon(name) => Some(Icon::new(name).size(ICON_SM).text_color(icon).into_any_element()),
+            Lead::Icon(name) => Some(Icon::new(name).size(ICON_SM).text_color(inks.icon).into_any_element()),
             Lead::Avatar(avatar) => Some(avatar.size(AvatarSize::Xs).into_any_element()),
         };
 
@@ -180,8 +191,8 @@ impl RenderOnce for ListRow {
         // run it takes no press.
         ListItem::new(self.id)
             .debug_selector(move || row_name)
-            .selected(self.selected)
-            .disabled(!pressable && !self.selected)
+            .selected(selected)
+            .disabled(!pressable && !selected)
             .flex_none()
             .w_full()
             .min_w_0()
@@ -190,7 +201,7 @@ impl RenderOnce for ListRow {
             .pl(if self.nested { SPACE_10 } else { SPACE_2 })
             .pr(SPACE_2)
             .rounded(RADIUS_MD)
-            .when(self.focused, |row| row.shadow(vec![ring]))
+            .when(self.state == RowState::Focused, |row| row.shadow(vec![ring]))
             .when(pressable, gpui::Styled::cursor_pointer)
             .child(
                 div()
@@ -211,8 +222,8 @@ impl RenderOnce for ListRow {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_color(text)
-                            .when(self.selected, |name| name.font_weight(FontWeight::SEMIBOLD))
+                            .text_color(inks.name)
+                            .when(selected, |name| name.font_weight(FontWeight::SEMIBOLD))
                             .child(self.name),
                     )
                     .children(self.end),
@@ -308,7 +319,7 @@ mod unit_tests {
                 .child(
                     ListRow::new("general", "general")
                         .lead(Lead::Icon(IconName::Hash))
-                        .selected(true),
+                        .state(RowState::Selected),
                 )
                 .child(
                     ListRow::new("random", "random")
@@ -317,7 +328,7 @@ mod unit_tests {
                 )
                 .child(
                     ListRow::new("infra", "infra")
-                        .muted()
+                        .state(RowState::Muted)
                         .on_click(move |_, _, _| dead.set(dead.get().saturating_add(1))),
                 )
                 .child(ListSection::new("Projects"))
