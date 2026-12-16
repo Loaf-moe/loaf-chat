@@ -474,6 +474,31 @@ impl SpaceLists {
         let (_, changes) = list.subscribe_to_room_updates().await;
         self.changes.push(changes.map(|_| ()).boxed());
     }
+
+    /// Creates `space`'s hierarchy list, watches it for changes, loads it
+    /// to its end and keeps it; returns the spaces it lists.
+    ///
+    /// # Errors
+    ///
+    /// The hierarchy call for `space` failed; the list isn't kept.
+    async fn load(&mut self, spaces: &SpaceService, space: &OwnedRoomId) -> Result<Vec<OwnedRoomId>, HierarchyError> {
+        let list = spaces.space_room_list(space.clone()).await;
+        // Subscribed before it loads, so no change after is missed.
+        self.watch_changes_of(&list).await;
+        load_to_end(&list)
+            .await
+            .map_err(|error| HierarchyError::new(space.as_str(), &error))?;
+        let child_spaces = child_spaces(&list).await.collect();
+        self.lists.insert(space.clone(), list);
+        Ok(child_spaces)
+    }
+
+    /// Logs `error` and keeps `space`, a space inside, as one shown without
+    /// children.
+    fn mark_failed(&mut self, space: OwnedRoomId, error: &HierarchyError) {
+        tracing::warn!(%error, "showing a category without its channels");
+        self.failed.insert(space);
+    }
 }
 
 /// The children each joined space lists in its synced state, by space.
@@ -714,20 +739,11 @@ async fn load_space_lists(spaces: &SpaceService, root: &OwnedRoomId) -> Result<S
         if loaded.has_loaded(&space) {
             continue;
         }
-        let list = spaces.space_room_list(space.clone()).await;
-        // Subscribed before it loads, so no change after is missed.
-        loaded.watch_changes_of(&list).await;
-        if let Err(error) = load_to_end(&list).await {
-            let failed = HierarchyError::new(space.as_str(), &error);
-            if space == *root {
-                return Err(failed);
-            }
-            tracing::warn!(error = %failed, "showing a category without its channels");
-            loaded.failed.insert(space);
-            continue;
+        match loaded.load(spaces, &space).await {
+            Ok(child_spaces) => waiting.extend(child_spaces),
+            Err(error) if space == *root => return Err(error),
+            Err(error) => loaded.mark_failed(space, &error),
         }
-        waiting.extend(child_spaces(&list).await);
-        loaded.lists.insert(space, list);
     }
     Ok(loaded)
 }
