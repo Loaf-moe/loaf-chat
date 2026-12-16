@@ -172,7 +172,7 @@ impl RowListState {
     }
 
     /// The pickable rows, as their entry index and key.
-    fn pickable(&self) -> impl Iterator<Item = (usize, &SharedString)> {
+    fn pickable_rows(&self) -> impl Iterator<Item = (usize, &SharedString)> {
         self.entries
             .iter()
             .enumerate()
@@ -184,7 +184,7 @@ impl RowListState {
 
     /// Where `key` is among the pickable rows.
     fn pickable_position(&self, key: &SharedString) -> Option<usize> {
-        self.pickable().position(|(_, pickable)| pickable == key)
+        self.pickable_rows().position(|(_, pickable)| pickable == key)
     }
 
     /// Moves the selection one pickable row by `step`, stopping at the ends,
@@ -200,7 +200,7 @@ impl RowListState {
     /// key: the selection itself at an end, the first or last pickable row
     /// with nothing selected; `None` when no row can be picked.
     fn step_target(&self, step: Step) -> Option<(usize, SharedString)> {
-        let rows: Vec<(usize, &SharedString)> = self.pickable().collect();
+        let rows: Vec<(usize, &SharedString)> = self.pickable_rows().collect();
         let position = self.selected.as_ref().and_then(|key| self.pickable_position(key));
         let target = match (step, position) {
             (Step::Down, None) => rows.first(),
