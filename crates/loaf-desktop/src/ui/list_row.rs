@@ -4,7 +4,7 @@
 //! page.
 
 use gpui::{
-    AnyElement, App, BoxShadow, ClickEvent, ElementId, FontWeight, InteractiveElement as _, IntoElement,
+    AnyElement, App, BoxShadow, ClickEvent, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, RenderOnce, SharedString, Styled as _, Window, div, point, prelude::FluentBuilder as _,
     px,
 };
@@ -121,30 +121,44 @@ impl ListRow {
         self.on_click = Some(Box::new(handler));
         self
     }
-}
 
-impl RenderOnce for ListRow {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let scheme = *cx.global::<Scheme>();
-        let (text, icon) = if self.muted {
+    /// The name's colour and the lead icon's, from `scheme`: `ink-muted`
+    /// for both when muted, `ink` for both when selected, else `ink-body`
+    /// and `ink-muted`.
+    const fn inks(&self, scheme: &Scheme) -> (Hsla, Hsla) {
+        if self.muted {
             (scheme.ink_muted, scheme.ink_muted)
         } else if self.selected {
             (scheme.ink, scheme.ink)
         } else {
             (scheme.ink_body, scheme.ink_muted)
+        }
+    }
+
+    /// What tests find its state by: `list-row {name} selected` or
+    /// `list-row {name} muted`; `None` for a plain row.
+    fn state_name(&self) -> Option<String> {
+        let state = if self.selected {
+            "selected"
+        } else if self.muted {
+            "muted"
+        } else {
+            return None;
         };
+        Some(format!("list-row {} {state}", self.name))
+    }
+}
+
+impl RenderOnce for ListRow {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let scheme = *cx.global::<Scheme>();
+        let (text, icon) = self.inks(&scheme);
+        let state_name = self.state_name();
         let on_click = self.on_click.filter(|_| !self.muted);
         let pressable = on_click.is_some();
         let name = self.name.clone();
         let row_name = format!("list-row {name}");
         let text_name = format!("list-row {name} text");
-        let state_name = if self.selected {
-            Some(format!("list-row {name} selected"))
-        } else if self.muted {
-            Some(format!("list-row {name} muted"))
-        } else {
-            None
-        };
         let ring = BoxShadow {
             color: scheme.focus,
             offset: point(px(0.0), px(0.0)),
