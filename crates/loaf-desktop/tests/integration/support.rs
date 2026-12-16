@@ -468,6 +468,7 @@ pub fn is_shown(cx: &mut VisualTestContext, label: &str) -> bool {
 /// Runs the app until `done` holds, waiting in real time for the core's work
 /// on tokio threads the test executor can't see. Fails after 30 s: a debug
 /// build of the core takes seconds to sign in when the suite runs in parallel.
+#[track_caller]
 pub fn wait_until(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
     let start = Instant::now();
     loop {
@@ -481,6 +482,7 @@ pub fn wait_until(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTe
 }
 
 /// Runs the app until it shows `label`.
+#[track_caller]
 pub fn wait_for(cx: &mut VisualTestContext, label: &str) {
     wait_until(cx, |cx| is_shown(cx, label));
 }
