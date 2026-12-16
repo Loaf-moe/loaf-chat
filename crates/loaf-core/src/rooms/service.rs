@@ -359,7 +359,7 @@ impl RoomsService {
                 let Some(service) = weak.upgrade() else {
                     return ControlFlow::Break(());
                 };
-                service.follow(change).await;
+                service.apply_change(change).await;
                 ControlFlow::Continue(())
             }
         }));
@@ -577,7 +577,7 @@ impl RoomsService {
     /// Acts on one change to the sync: a sync that halted while the session
     /// wants it is restarted after a wait, an answer resets that wait, and
     /// every change publishes the state it leads to.
-    async fn follow(self: &Arc<Self>, change: SyncChange) {
+    async fn apply_change(self: &Arc<Self>, change: SyncChange) {
         match change {
             SyncChange::Status(status) if status.is_halted() => self.schedule_restart(&status).await,
             SyncChange::Synced => self.control.lock().await.restart_delay = None,
