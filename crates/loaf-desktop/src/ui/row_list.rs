@@ -27,7 +27,8 @@ const KEY_CONTEXT: &str = "List";
 pub enum ListEntry {
     /// A section header over the rows after it.
     Section(SharedString),
-    /// A row that a click or a key selects, unless it is muted.
+    /// A row that a click or a key selects, unless it is an unjoined channel
+    /// ([`RowAccess::Unjoined`]).
     Row(RowSpec),
     /// A row drawn like the others that nothing selects: a person's name
     /// over their rooms.
@@ -41,7 +42,8 @@ pub enum ListEntry {
     },
 }
 
-/// What a row shows that a click or a key selects, unless it is muted.
+/// What a row shows that a click or a key selects, unless it is an
+/// unjoined channel ([`RowAccess::Unjoined`]).
 #[derive(Clone)]
 pub struct RowSpec {
     /// Identifies the row across updates; the selection is kept by it.
