@@ -266,18 +266,20 @@ impl Root {
     /// Swaps the page when the session signs in or out; a page already
     /// showing its state stays as it is.
     fn show_page_for_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Self::Started {
+        let Self::Started {
             session,
             page,
             _observing: _,
         } = self
-        {
-            let state = session.read(cx).state().clone();
-            if !page.is_for(&state) {
-                *page = Self::build_page(state, window, cx);
-                cx.notify();
-            }
+        else {
+            return;
+        };
+        let state = session.read(cx).state().clone();
+        if page.is_for(&state) {
+            return;
         }
+        let page = Self::build_page(state, window, cx);
+        self.show(page, cx);
     }
 
     /// Starts the core again after a failed start.
