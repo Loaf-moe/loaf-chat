@@ -142,11 +142,17 @@ pub(crate) enum SyncChange {
     OwnMember,
 }
 
-impl SyncChange {
-    /// [`Self::Synced`] when `state` has the room list's sync running;
-    /// `None` for any other state.
-    fn synced_by(state: &room_list_service::State) -> Option<Self> {
-        (*state == room_list_service::State::Running).then_some(Self::Synced)
+impl TryFrom<room_list_service::State> for SyncChange {
+    type Error = room_list_service::State;
+
+    /// [`Self::Synced`] when `state` has the room list's sync running; any
+    /// other state is given back.
+    fn try_from(state: room_list_service::State) -> Result<Self, room_list_service::State> {
+        if state == room_list_service::State::Running {
+            Ok(Self::Synced)
+        } else {
+            Err(state)
+        }
     }
 }
 
@@ -252,7 +258,7 @@ impl AccountSync {
             loop {
                 let change = select! {
                     Some(state) = statuses.next() => Some(SyncChange::Status(state.into())),
-                    Some(state) = room_list_states.next() => SyncChange::synced_by(&state),
+                    Some(state) = room_list_states.next() => SyncChange::try_from(state).ok(),
                     Some(_) = loading.next() => Some(SyncChange::Counted),
                     Some(_) = room_changes.next() => Some(SyncChange::Counted),
                     update = room_updates.recv() => match own_members.change_from(&client, update) {
