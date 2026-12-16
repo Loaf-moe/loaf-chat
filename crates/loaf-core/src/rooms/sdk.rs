@@ -8,6 +8,7 @@ use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::sync::Arc;
 use core::ops::ControlFlow;
 use core::pin::Pin;
+use core::slice;
 use core::time::Duration;
 use std::collections::{HashMap, HashSet};
 
@@ -757,8 +758,7 @@ async fn load_to_end(list: &SpaceRoomList) -> Result<(), matrix_sdk::Error> {
 /// space that contains itself ends. A blank name becomes the room's id.
 async fn space_tree(root: &OwnedRoomId, lists: &BTreeMap<OwnedRoomId, SpaceRoomList>) -> SpaceTree {
     let children = listed_rooms(lists).await;
-    let mut path = vec![root.clone()];
-    tree_of(root, &children, &mut path)
+    tree_of(root, &children, slice::from_ref(root))
 }
 
 /// What each of `lists` holds now, by its space.
@@ -771,15 +771,12 @@ async fn listed_rooms(lists: &BTreeMap<OwnedRoomId, SpaceRoomList>) -> BTreeMap<
 
 /// The tree under `space`, from each space's `children`; `path` holds the
 /// spaces from the root down to `space`.
-fn tree_of(
-    space: &OwnedRoomId,
-    children: &BTreeMap<OwnedRoomId, Vec<SpaceRoom>>,
-    path: &mut Vec<OwnedRoomId>,
-) -> SpaceTree {
+fn tree_of(space: &OwnedRoomId, children: &BTreeMap<OwnedRoomId, Vec<SpaceRoom>>, path: &[OwnedRoomId]) -> SpaceTree {
     let listed = children.get(space).into_iter().flatten();
     SpaceTree {
         children: listed
             .filter(|room| !is_invite(room))
+            .filter(|room| !is_space_on(path, room))
             .filter_map(|room| child_of(room, children, path))
             .collect(),
     }
@@ -800,13 +797,15 @@ fn is_joined(room: &SpaceRoom) -> bool {
     room.state == Some(RoomState::Joined)
 }
 
+/// Whether `room` is a space already on `path`, so a space that contains
+/// itself ends.
+fn is_space_on(path: &[OwnedRoomId], room: &SpaceRoom) -> bool {
+    is_space(room) && path.contains(&room.room_id)
+}
+
 /// `room` as a space's child: a space with its own tree, or a channel.
-/// `None` for one that has no place in the tree.
-fn child_of(
-    room: &SpaceRoom,
-    children: &BTreeMap<OwnedRoomId, Vec<SpaceRoom>>,
-    path: &mut Vec<OwnedRoomId>,
-) -> Option<Child> {
+/// `None` for one whose id the core doesn't read.
+fn child_of(room: &SpaceRoom, children: &BTreeMap<OwnedRoomId, Vec<SpaceRoom>>, path: &[OwnedRoomId]) -> Option<Child> {
     if is_space(room) {
         space_child_of(room, children, path)
     } else {
@@ -815,28 +814,34 @@ fn child_of(
 }
 
 /// The space `room` as a child, with its tree when its list has loaded.
-/// `None` for a space already on `path`, so a space that contains itself
-/// ends.
+/// `None` for one whose id the core doesn't read.
 fn space_child_of(
     room: &SpaceRoom,
     children: &BTreeMap<OwnedRoomId, Vec<SpaceRoom>>,
-    path: &mut Vec<OwnedRoomId>,
+    path: &[OwnedRoomId],
 ) -> Option<Child> {
-    if path.contains(&room.room_id) {
-        return None;
-    }
-    let space = Space::try_from(room).ok()?;
-    let tree = children.contains_key(&room.room_id).then(|| {
-        path.push(room.room_id.clone());
-        let tree = tree_of(&room.room_id, children, path);
-        path.pop();
-        tree
-    });
     Some(Child::Space {
-        space,
+        space: Space::try_from(room).ok()?,
         joined: is_joined(room),
-        tree,
+        tree: subtree_of(room, children, path),
     })
+}
+
+/// The tree under the space `room`, which `path` leads to; `None` until its
+/// list has loaded.
+fn subtree_of(
+    room: &SpaceRoom,
+    children: &BTreeMap<OwnedRoomId, Vec<SpaceRoom>>,
+    path: &[OwnedRoomId],
+) -> Option<SpaceTree> {
+    children
+        .contains_key(&room.room_id)
+        .then(|| tree_of(&room.room_id, children, &path_through(path, room)))
+}
+
+/// `path` with the space `room` added at its end.
+fn path_through(path: &[OwnedRoomId], room: &SpaceRoom) -> Vec<OwnedRoomId> {
+    path.iter().chain([&room.room_id]).cloned().collect()
 }
 
 /// Every room any joined space lists, as deep as they go.
@@ -1335,7 +1340,7 @@ mod unit_tests {
     fn rows_of(lists: Vec<(&str, Vec<SpaceRoom>)>) -> Vec<SpaceRow> {
         let children = lists.into_iter().map(|(space, rooms)| (sdk_id(space), rooms)).collect();
         let root = sdk_id("root");
-        tree_of(&root, &children, &mut vec![root.clone()]).rows()
+        tree_of(&root, &children, slice::from_ref(&root)).rows()
     }
 
     /// A channel row for the room `!{id}:x`.
