@@ -50,8 +50,8 @@ const LOGIN_TOKEN_PARAM: &str = "loginToken";
 /// How long a server logout may take before local data is wiped anyway.
 const LOGOUT_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Sign-in requests fail at once, so a rate limit reaches the UI instead of
-/// being waited out by the SDK.
+/// Sign-in requests fail at once, with no retry, so a rate limit reaches
+/// the UI as soon as the server answers.
 fn no_retry_requests() -> RequestConfig {
     RequestConfig::new().disable_retry()
 }
