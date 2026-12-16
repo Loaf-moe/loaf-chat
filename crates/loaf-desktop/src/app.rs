@@ -2,8 +2,8 @@
 
 use alloc::sync::Arc;
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, Global, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, Styled as _, Subscription, Task, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, Global, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, Styled as _, Subscription, Task, Window, div, px,
 };
 
 use loaf_core::core::AppState;
@@ -61,6 +61,33 @@ pub enum Page {
     },
     /// Signed in, and a sync has finished on this device.
     Shell(Entity<Shell>),
+}
+
+impl Page {
+    /// Whether it is a page for the session in `state`: sign-in while signed
+    /// out, the first-sync page or the shell while signed in.
+    const fn is_for(&self, state: &SessionState) -> bool {
+        matches!(
+            (state, self),
+            (SessionState::SignedOut(_), Self::SignIn(_))
+                | (
+                    SessionState::SignedIn(_),
+                    Self::FirstSync { page: _, _following: _ } | Self::Shell(_)
+                )
+        )
+    }
+}
+
+/// Whether `sync` is ready: a sync has finished on this device.
+fn is_ready(sync: &Entity<SyncModel>, cx: &App) -> bool {
+    matches!(sync.read(cx).state(), SyncState::Ready { reachable: _ })
+}
+
+/// Whether the first-sync page is done: its sync is ready and it isn't
+/// signing out.
+fn is_finished(first_sync: &Entity<FirstSync>, cx: &App) -> bool {
+    let first_sync = first_sync.read(cx);
+    !first_sync.is_signing_out() && is_ready(first_sync.sync(), cx)
 }
 
 impl Render for Root {
@@ -167,7 +194,7 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Page {
-        if matches!(sync.read(cx).state(), SyncState::Ready { reachable: _ }) {
+        if is_ready(&sync, cx) {
             return Page::Shell(cx.new(|cx| Shell::new(account, sync, window, cx)));
         }
         let following = cx.observe_in(&sync, window, |this, _, window, cx| this.follow_sync(window, cx));
@@ -177,35 +204,59 @@ impl Root {
         }
     }
 
-    /// Swaps the first-sync page for the shell once the sync is ready,
-    /// unless the page is signing out: sign-in replaces it once that ends.
-    fn follow_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Self::Started {
-            page,
+    /// The page that follows `first_sync`, for its account and its sync.
+    fn build_page_after(first_sync: &Entity<FirstSync>, window: &mut Window, cx: &mut Context<Self>) -> Page {
+        let (account, sync) = {
+            let first_sync = first_sync.read(cx);
+            (first_sync.account().clone(), first_sync.sync().clone())
+        };
+        Self::build_signed_in_page(account, sync, window, cx)
+    }
+
+    /// The first-sync page; `None` while another page, or none, is shown.
+    const fn first_sync_page(&self) -> Option<&Entity<FirstSync>> {
+        match self {
+            Self::Started {
+                page: Page::FirstSync { page, _following: _ },
+                session: _,
+                _observing: _,
+            } => Some(page),
+            Self::Started {
+                page: Page::SignIn(_) | Page::Shell(_),
+                session: _,
+                _observing: _,
+            }
+            | Self::Failed(_)
+            | Self::Starting { _task: _ } => None,
+        }
+    }
+
+    /// Shows `page` in place of the page shown, and redraws. Does nothing
+    /// while the core isn't running.
+    fn show(&mut self, page: Page, cx: &mut Context<Self>) {
+        if let Self::Started {
+            page: shown,
             session: _,
             _observing: _,
         } = self
-        else {
-            return;
-        };
-        let Page::FirstSync {
-            page: first_sync,
-            _following: _,
-        } = &*page
-        else {
-            return;
-        };
-        let (account, sync) = {
-            let first_sync = first_sync.read(cx);
-            if first_sync.is_signing_out() {
-                return;
-            }
-            (first_sync.account().clone(), first_sync.sync().clone())
-        };
-        if matches!(sync.read(cx).state(), SyncState::Ready { reachable: _ }) {
-            *page = Self::build_signed_in_page(account, sync, window, cx);
+        {
+            *shown = page;
             cx.notify();
         }
+    }
+
+    /// Swaps the first-sync page for the shell once the sync is ready,
+    /// unless the page is signing out: sign-in replaces it once that ends.
+    fn follow_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(first_sync) = self
+            .first_sync_page()
+            .filter(|first_sync| is_finished(first_sync, cx))
+            .cloned()
+        else {
+            return;
+        };
+        let page = Self::build_page_after(&first_sync, window, cx);
+        self.show(page, cx);
     }
 
     /// Swaps the page when the session signs in or out; a page already
@@ -218,15 +269,7 @@ impl Root {
         } = self
         {
             let state = session.read(cx).state().clone();
-            let showing = matches!(
-                (&state, &*page),
-                (SessionState::SignedOut(_), Page::SignIn(_))
-                    | (
-                        SessionState::SignedIn(_),
-                        Page::FirstSync { page: _, _following: _ } | Page::Shell(_)
-                    )
-            );
-            if !showing {
+            if !page.is_for(&state) {
                 *page = Self::build_page(state, window, cx);
                 cx.notify();
             }
