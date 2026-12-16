@@ -158,7 +158,7 @@ impl Shell {
             }),
         ];
         let column = cx.new(RowListState::new);
-        let content = Self::open_home(&rooms, cx);
+        let content = Self::home_content(&rooms, cx);
         let mut shell = Self {
             account,
             rooms,
@@ -175,7 +175,7 @@ impl Shell {
     }
 
     /// Home's lists, each showing the column again as it changes.
-    fn open_home(rooms: &Rooms, cx: &mut Context<Self>) -> ColumnContent {
+    fn home_content(rooms: &Rooms, cx: &mut Context<Self>) -> ColumnContent {
         let direct = Bridge::list_model(rooms.direct_messages(), cx);
         let home_rooms = Bridge::list_model(rooms.home_rooms(), cx);
         let observing = [
@@ -190,7 +190,7 @@ impl Shell {
     }
 
     /// `space`'s list, showing the column again as it changes.
-    fn open_space(rooms: &Rooms, space: Space, cx: &mut Context<Self>) -> ColumnContent {
+    fn space_content(rooms: &Rooms, space: Space, cx: &mut Context<Self>) -> ColumnContent {
         let rows = Bridge::list_model(rooms.space(&space.id), cx);
         let observing = cx.observe(&rows, |this, _, cx| this.show_rows(cx));
         ColumnContent::Space {
@@ -208,8 +208,8 @@ impl Shell {
         }
         let picked = id.and_then(|id| self.space_on_rail(id, cx)).cloned();
         self.content = match picked {
-            Some(space) => Self::open_space(&self.rooms, space, cx),
-            None => Self::open_home(&self.rooms, cx),
+            Some(space) => Self::space_content(&self.rooms, space, cx),
+            None => Self::home_content(&self.rooms, cx),
         };
         self.column.update(cx, RowListState::clear_selection);
         self.show_rows(cx);
