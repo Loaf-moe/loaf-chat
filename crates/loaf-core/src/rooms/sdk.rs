@@ -140,6 +140,14 @@ pub(crate) enum SyncChange {
     OwnMember,
 }
 
+impl SyncChange {
+    /// [`Self::Synced`] when `state` has the room list's sync running;
+    /// `None` for any other state.
+    fn synced_by(state: &room_list_service::State) -> Option<Self> {
+        (*state == room_list_service::State::Running).then_some(Self::Synced)
+    }
+}
+
 impl AccountSync {
     /// The sync for `client`, not yet started.
     ///
@@ -241,28 +249,17 @@ impl AccountSync {
             let mut own_members = OwnMemberEvents::default();
             loop {
                 let change = select! {
-                    Some(state) = runs.next() => SyncChange::Run(state.into()),
-                    Some(state) = room_list_states.next() => {
-                        if state != room_list_service::State::Running {
-                            continue;
-                        }
-                        SyncChange::Synced
-                    }
-                    Some(_) = loading.next() => SyncChange::Counted,
-                    Some(_) = room_changes.next() => SyncChange::Counted,
-                    update = room_updates.recv() => match update {
-                        Ok(updates) => {
-                            if !own_members.record_new(&client, &updates) {
-                                continue;
-                            }
-                            SyncChange::OwnMember
-                        }
-                        // Updates were missed, so one of them may have been it.
-                        Err(RecvError::Lagged(_)) => SyncChange::OwnMember,
-                        Err(RecvError::Closed) => return,
+                    Some(state) = runs.next() => Some(SyncChange::Run(state.into())),
+                    Some(state) = room_list_states.next() => SyncChange::synced_by(&state),
+                    Some(_) = loading.next() => Some(SyncChange::Counted),
+                    Some(_) = room_changes.next() => Some(SyncChange::Counted),
+                    update = room_updates.recv() => match own_members.change_from(&client, update) {
+                        ControlFlow::Continue(change) => change,
+                        ControlFlow::Break(()) => return,
                     },
                     else => return,
                 };
+                let Some(change) = change else { continue };
                 if on_change(change).await.is_break() {
                     return;
                 }
@@ -994,6 +991,23 @@ impl StoredValues {
 struct OwnMemberEvents(HashMap<OwnedRoomId, OwnedEventId>);
 
 impl OwnMemberEvents {
+    /// The change one receive of the room updates amounts to, recording
+    /// the own member events it brings: [`SyncChange::OwnMember`] when it
+    /// brings a new one, or when updates were missed and one of them may
+    /// have been it; `None` when it brings none. Breaks once the updates
+    /// have closed.
+    fn change_from(
+        &mut self,
+        client: &Client,
+        update: Result<RoomUpdates, RecvError>,
+    ) -> ControlFlow<(), Option<SyncChange>> {
+        match update {
+            Ok(updates) => ControlFlow::Continue(self.record_new(client, &updates).then_some(SyncChange::OwnMember)),
+            Err(RecvError::Lagged(_)) => ControlFlow::Continue(Some(SyncChange::OwnMember)),
+            Err(RecvError::Closed) => ControlFlow::Break(()),
+        }
+    }
+
     /// Records each `m.room.member` event for the account that `updates`
     /// bring and that hasn't been seen in its room before; returns whether
     /// there was any.
