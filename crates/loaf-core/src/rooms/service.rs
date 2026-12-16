@@ -578,25 +578,44 @@ impl RoomsService {
                 feature: RequiredFeature::SimplifiedSlidingSync,
             }
         } else {
-            let arrived = self.sync.arrived();
-            let report = SyncReport {
-                finished_before: *finished_before,
-                expected: self.sync.expected(arrived),
-                arrived,
-                running: !self.sync.run().is_down() && support != Support::Unanswered,
-            };
+            let report = self.report(*finished_before, support);
             let state = SyncState::after(&report, &self.server);
             if state.finishes_first_sync(&report) {
-                match self.sync.mark_first_sync_finished().await {
-                    Ok(()) => *finished_before = true,
-                    Err(error) => tracing::warn!(%error, "couldn't keep that the first sync finished"),
-                }
+                self.keep_first_sync_finished(&mut finished_before).await;
             }
             state
         };
         if is_warm_up_time(control.wanted, &self.sync.run(), &state) {
             self.keep_every_spaces_rows();
         }
+        self.set_state(state);
+    }
+
+    /// What the sync reports now, with `finished_before` and the server's
+    /// `support` for sliding sync as known.
+    fn report(&self, finished_before: bool, support: Support) -> SyncReport {
+        let arrived = self.sync.arrived();
+        SyncReport {
+            finished_before,
+            expected: self.sync.expected(arrived),
+            arrived,
+            running: !self.sync.run().is_down() && support != Support::Unanswered,
+        }
+    }
+
+    /// Keeps with the store that a sync has finished on this device, and
+    /// sets `finished_before` once the store has taken it. A store that
+    /// won't take it is logged.
+    async fn keep_first_sync_finished(&self, finished_before: &mut bool) {
+        match self.sync.mark_first_sync_finished().await {
+            Ok(()) => *finished_before = true,
+            Err(error) => tracing::warn!(%error, "couldn't keep that the first sync finished"),
+        }
+    }
+
+    /// Publishes `state`, and asks for the profile when it brings the
+    /// server back in reach.
+    fn set_state(&self, state: SyncState) {
         let was_reachable = is_reachable(&self.state.get());
         let reachable = is_reachable(&state);
         self.state.set_if_not_eq(state);
