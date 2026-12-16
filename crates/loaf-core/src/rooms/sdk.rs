@@ -21,7 +21,7 @@ use matrix_sdk::ruma::events::space::child::SpaceChildEventContent;
 use matrix_sdk::ruma::room::RoomType;
 use matrix_sdk::ruma::serde::Raw;
 use matrix_sdk::ruma::{IdParseError, OwnedEventId, OwnedRoomId, RoomId as SdkRoomId};
-use matrix_sdk::sync::{RoomUpdates, State as StateUpdates};
+use matrix_sdk::sync::{JoinedRoomUpdate, RoomUpdates, State as StateUpdates};
 use matrix_sdk::{Client, HttpError, RoomState, StoreError};
 use matrix_sdk_ui::room_list_service::{self, RoomList, RoomListItem, RoomListLoadingState};
 use matrix_sdk_ui::spaces::room_list::SpaceRoomListPaginationState;
@@ -252,7 +252,7 @@ impl AccountSync {
                     Some(_) = room_changes.next() => SyncChange::Counted,
                     update = room_updates.recv() => match update {
                         Ok(updates) => {
-                            if !own_members.is_any_new(&client, &updates) {
+                            if !own_members.record_new(&client, &updates) {
                                 continue;
                             }
                             SyncChange::OwnMember
@@ -994,32 +994,46 @@ impl StoredValues {
 struct OwnMemberEvents(HashMap<OwnedRoomId, OwnedEventId>);
 
 impl OwnMemberEvents {
-    /// Whether `updates` bring an `m.room.member` event for the account
-    /// that hasn't been seen in its room before; records each one.
-    fn is_any_new(&mut self, client: &Client, updates: &RoomUpdates) -> bool {
+    /// Records each `m.room.member` event for the account that `updates`
+    /// bring and that hasn't been seen in its room before; returns whether
+    /// there was any.
+    fn record_new(&mut self, client: &Client, updates: &RoomUpdates) -> bool {
         let Some(own_user) = client.user_id() else { return false };
-        let mut any_new = false;
-        for (room, update) in &updates.joined {
-            let (StateUpdates::Before(state) | StateUpdates::After(state)) = &update.state;
-            let ids = state
-                .iter()
-                .filter_map(|event| own_member_event_id(event, own_user.as_str()))
-                .chain(
-                    update
-                        .timeline
-                        .events
-                        .iter()
-                        .filter_map(|event| own_member_event_id(event.raw(), own_user.as_str())),
-                );
-            for id in ids {
-                if self.0.get(room) != Some(&id) {
-                    self.0.insert(room.clone(), id);
-                    any_new = true;
-                }
-            }
-        }
-        any_new
+        updates
+            .joined
+            .iter()
+            .flat_map(|(room, update)| own_member_event_ids(update, own_user.as_str()).map(move |id| (room, id)))
+            .fold(false, |any_new, (room, id)| self.record(room, id) || any_new)
     }
+
+    /// Records `id` as the last own member event in `room`; returns whether
+    /// it differs from the one recorded before.
+    fn record(&mut self, room: &OwnedRoomId, id: OwnedEventId) -> bool {
+        let is_new = self.0.get(room) != Some(&id);
+        if is_new {
+            self.0.insert(room.clone(), id);
+        }
+        is_new
+    }
+}
+
+/// The ids of the `m.room.member` events about `own_user` that `update`
+/// brings, its state's first, then its timeline's.
+fn own_member_event_ids<'update>(
+    update: &'update JoinedRoomUpdate,
+    own_user: &'update str,
+) -> impl Iterator<Item = OwnedEventId> + 'update {
+    let (StateUpdates::Before(state) | StateUpdates::After(state)) = &update.state;
+    state
+        .iter()
+        .filter_map(move |event| own_member_event_id(event, own_user))
+        .chain(
+            update
+                .timeline
+                .events
+                .iter()
+                .filter_map(move |event| own_member_event_id(event.raw(), own_user)),
+        )
 }
 
 /// The id of `event` when it is an `m.room.member` event about `own_user`.
