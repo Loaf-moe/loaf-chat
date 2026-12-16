@@ -41,7 +41,7 @@ pub enum ListEntry {
     },
 }
 
-/// What a row that can be selected shows.
+/// What a row shows that a click or a key selects, unless it is muted.
 #[derive(Clone)]
 pub struct RowSpec {
     /// Identifies the row across updates; the selection is kept by it.
