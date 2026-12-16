@@ -22,7 +22,7 @@ use matrix_sdk::ruma::room::RoomType;
 use matrix_sdk::ruma::serde::Raw;
 use matrix_sdk::ruma::{IdParseError, OwnedEventId, OwnedRoomId, RoomId as SdkRoomId};
 use matrix_sdk::sync::{JoinedRoomUpdate, RoomUpdates, State as StateUpdates};
-use matrix_sdk::{Client, HttpError, RoomState, StoreError};
+use matrix_sdk::{Client, HttpError, RoomHeroWithProfile, RoomState, StoreError};
 use matrix_sdk_ui::room_list_service::{self, RoomList, RoomListItem, RoomListLoadingState};
 use matrix_sdk_ui::spaces::room_list::SpaceRoomListPaginationState;
 use matrix_sdk_ui::spaces::{SpaceRoom, SpaceRoomList, SpaceService};
@@ -810,22 +810,31 @@ fn is_on_home(in_spaces: HashSet<OwnedRoomId>) -> impl Fn(&RoomListItem) -> bool
 async fn home_rows(rooms: &Vector<RoomListItem>) -> (Vec<DirectRoom>, Vec<Channel>) {
     let mut direct = Vec::new();
     let mut named = Vec::new();
-    for room in rooms {
-        let Some(id) = core_room_id(room.room_id()) else {
-            continue;
-        };
-        let name = room.name().filter(|name| given_name(name).is_some());
-        let direct_targets: Vec<UserId> = room
-            .direct_targets()
-            .iter()
-            .filter_map(|target| target.as_user_id().map(UserId::from))
-            .collect();
-        match name {
+    for (room, id) in rooms
+        .iter()
+        .filter_map(|room| Some((room, core_room_id(room.room_id())?)))
+    {
+        let direct_targets = direct_targets(room);
+        match shown_name(room) {
             Some(name) if direct_targets.is_empty() => named.push(Channel { id, name, joined: true }),
             given => direct.push(direct_room(room, id, given, &direct_targets).await),
         }
     }
     (direct, named)
+}
+
+/// `room`'s own name; `None` when it has none that shows.
+fn shown_name(room: &matrix_sdk::Room) -> Option<String> {
+    room.name().filter(|name| given_name(name).is_some())
+}
+
+/// The users `room` is a direct message with; none when it is no direct
+/// message.
+fn direct_targets(room: &matrix_sdk::Room) -> Vec<UserId> {
+    room.direct_targets()
+        .iter()
+        .filter_map(|target| target.as_user_id().map(UserId::from))
+        .collect()
 }
 
 /// `room` as one of Home's direct rooms, direct with `direct_targets`.
@@ -835,30 +844,35 @@ async fn direct_room(
     name: Option<String>,
     direct_targets: &[UserId],
 ) -> DirectRoom {
-    let people: Vec<Person> = room
-        .heroes()
-        .await
-        .into_iter()
-        .map(|hero| Person {
-            user: UserId::from(&*hero.user_id),
-            name: hero.display_name,
-        })
-        .collect();
-    let direct_with = direct_targets
-        .iter()
-        .map(|user| Person {
-            user: user.clone(),
-            name: people
-                .iter()
-                .find(|person| person.user == *user)
-                .and_then(|person| person.name.clone()),
-        })
-        .collect();
+    let people: Vec<Person> = room.heroes().await.into_iter().map(Person::from).collect();
+    let direct_with = direct_targets.iter().map(|user| person_among(&people, user)).collect();
     DirectRoom {
         id,
         name,
         direct_with,
         people,
+    }
+}
+
+/// `user` as a person, named as `people` name them; unnamed when they
+/// aren't among `people`.
+fn person_among(people: &[Person], user: &UserId) -> Person {
+    Person {
+        user: user.clone(),
+        name: people
+            .iter()
+            .find(|person| person.user == *user)
+            .and_then(|person| person.name.clone()),
+    }
+}
+
+impl From<RoomHeroWithProfile> for Person {
+    /// One of the people the SDK picks to name a room.
+    fn from(hero: RoomHeroWithProfile) -> Self {
+        Self {
+            user: UserId::from(&*hero.user_id),
+            name: hero.display_name,
+        }
     }
 }
 
