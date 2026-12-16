@@ -5,7 +5,7 @@
 mod live_list;
 /// The account's own profile, as the profile card shows it.
 mod profile;
-/// Flattening a space, grouping direct rooms, and names that stand in.
+/// A space's rows, direct rooms grouped by person, and names that stand in.
 mod rows;
 /// The only place in `rooms` that touches matrix-sdk's types.
 mod sdk;
