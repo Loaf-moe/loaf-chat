@@ -34,15 +34,24 @@ pub enum BannerTone {
     Danger,
 }
 
+/// The colours a banner is drawn in.
+struct BannerInks {
+    /// The fill behind it.
+    fill: Hsla,
+    /// The icon's colour.
+    icon: Hsla,
+}
+
 impl BannerTone {
     /// The fill and the icon's colour in `scheme`.
-    const fn colors(self, scheme: &Scheme) -> (Hsla, Hsla) {
-        match self {
+    const fn inks(self, scheme: &Scheme) -> BannerInks {
+        let (fill, icon) = match self {
             Self::Info => (scheme.neutral_soft, scheme.ink),
             Self::Success => (scheme.success_soft, scheme.success),
             Self::Warning => (scheme.warning_soft, scheme.warning),
             Self::Danger => (scheme.danger_soft, scheme.danger),
-        }
+        };
+        BannerInks { fill, icon }
     }
 
     /// The icon it shows unless told otherwise.
@@ -233,7 +242,7 @@ impl RenderOnce for BannerSlot {
 impl RenderOnce for Banner {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = *cx.global::<Scheme>();
-        let (fill, ink) = self.tone.colors(&scheme);
+        let BannerInks { fill, icon: ink } = self.tone.inks(&scheme);
         let title = self.title.clone();
         let fill_name = format!("banner {title} fill {}", fill.to_hex());
         let content_name = self.content_name();
