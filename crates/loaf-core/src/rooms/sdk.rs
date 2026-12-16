@@ -23,7 +23,9 @@ use matrix_sdk::ruma::serde::Raw;
 use matrix_sdk::ruma::{IdParseError, OwnedEventId, OwnedRoomId, RoomId as SdkRoomId};
 use matrix_sdk::sync::{JoinedRoomUpdate, RoomUpdates, State as StateUpdates};
 use matrix_sdk::{Client, HttpError, RoomHeroWithProfile, RoomState, StoreError};
-use matrix_sdk_ui::room_list_service::{self, RoomList, RoomListItem, RoomListLoadingState};
+use matrix_sdk_ui::room_list_service::{
+    self, RoomList, RoomListDynamicEntriesController, RoomListItem, RoomListLoadingState,
+};
 use matrix_sdk_ui::spaces::room_list::SpaceRoomListPaginationState;
 use matrix_sdk_ui::spaces::{SpaceRoom, SpaceRoomList, SpaceService};
 use matrix_sdk_ui::sync_service::{self, State, SyncService};
@@ -365,43 +367,66 @@ impl AccountSync {
             let (entries, controller) = all_rooms.entries_with_dynamic_adapters(EVERY_ROOM);
             pin_mut!(entries);
             let (_, mut graph_changes) = spaces.subscribe_to_space_filters().await;
-            let mut in_spaces = rooms_in_spaces(&spaces).await;
-            controller.set_filter(Box::new(is_on_home(in_spaces.clone())));
+            let mut filter = HomeFilter::new(controller, rooms_in_spaces(&spaces).await);
             let mut rooms: Vector<RoomListItem> = Vector::new();
             loop {
                 select! {
                     Some(batch) = entries.next() => {
                         let adds = brings_new_rooms(&rooms, &batch);
-                        for diff in batch {
-                            diff.apply(&mut rooms);
-                        }
+                        apply_batch(&mut rooms, batch);
                         // A room joined in the same sync as a space that
                         // lists it passes the filter before the space
                         // service has caught up; the filter is set from the
                         // client's rooms now, and its own batch follows
                         // this one, so the room never shows.
-                        if adds {
-                            let now = rooms_in_spaces_now(&spaces).await;
-                            if now != in_spaces {
-                                in_spaces = now;
-                                controller.set_filter(Box::new(is_on_home(in_spaces.clone())));
-                                continue;
-                            }
+                        if adds && filter.update(rooms_in_spaces_now(&spaces).await) {
+                            continue;
                         }
                         let (direct, named) = home_rows(&rooms).await;
                         publish(direct, named);
                     }
                     Some(_) = graph_changes.next() => {
-                        let now = rooms_in_spaces(&spaces).await;
-                        if now != in_spaces {
-                            in_spaces = now;
-                            controller.set_filter(Box::new(is_on_home(in_spaces.clone())));
-                        }
+                        filter.update(rooms_in_spaces(&spaces).await);
                     }
                     else => return,
                 }
             }
         }
+    }
+}
+
+/// The filter that keeps Home's list to the rooms on Home, and the rooms in
+/// spaces it leaves out.
+struct HomeFilter {
+    /// Sets the room list's filter.
+    controller: RoomListDynamicEntriesController,
+    /// The rooms any joined space lists, as the filter last left them out.
+    in_spaces: HashSet<OwnedRoomId>,
+}
+
+impl HomeFilter {
+    /// Sets `controller`'s filter to leave out `in_spaces`.
+    fn new(controller: RoomListDynamicEntriesController, in_spaces: HashSet<OwnedRoomId>) -> Self {
+        controller.set_filter(Box::new(is_on_home(in_spaces.clone())));
+        Self { controller, in_spaces }
+    }
+
+    /// Sets the filter to leave out `in_spaces` when they differ from the
+    /// rooms it leaves out now; returns whether it did.
+    fn update(&mut self, in_spaces: HashSet<OwnedRoomId>) -> bool {
+        if in_spaces == self.in_spaces {
+            return false;
+        }
+        self.in_spaces = in_spaces;
+        self.controller.set_filter(Box::new(is_on_home(self.in_spaces.clone())));
+        true
+    }
+}
+
+/// Applies each diff of `batch` to `rooms`, in order.
+fn apply_batch(rooms: &mut Vector<RoomListItem>, batch: Vec<VectorDiff<RoomListItem>>) {
+    for diff in batch {
+        diff.apply(rooms);
     }
 }
 
