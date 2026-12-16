@@ -197,7 +197,9 @@ impl Root {
         if is_ready(&sync, cx) {
             return Page::Shell(cx.new(|cx| Shell::new(account, sync, window, cx)));
         }
-        let following = cx.observe_in(&sync, window, |this, _, window, cx| this.follow_sync(window, cx));
+        let following = cx.observe_in(&sync, window, |this, _, window, cx| {
+            this.show_shell_once_synced(window, cx);
+        });
         Page::FirstSync {
             page: cx.new(|cx| FirstSync::new(account, sync, cx)),
             _following: following,
@@ -247,7 +249,7 @@ impl Root {
 
     /// Swaps the first-sync page for the shell once the sync is ready,
     /// unless the page is signing out: sign-in replaces it once that ends.
-    fn follow_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_shell_once_synced(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(first_sync) = self
             .first_sync_page()
             .filter(|first_sync| is_finished(first_sync, cx))
