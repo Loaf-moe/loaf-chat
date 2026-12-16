@@ -48,7 +48,7 @@ pub struct Shell {
     /// The rail's spaces.
     spaces: Entity<ListModel<Space>>,
     /// What the column lists.
-    open: ColumnContent,
+    content: ColumnContent,
     /// The column's rows and the selected one.
     column: Entity<RowListState>,
     /// The room both lists leave under their last row, so it scrolls clear
@@ -158,14 +158,14 @@ impl Shell {
             }),
         ];
         let column = cx.new(RowListState::new);
-        let open = Self::open_home(&rooms, cx);
+        let content = Self::open_home(&rooms, cx);
         let mut shell = Self {
             account,
             rooms,
             sync,
             profile,
             spaces,
-            open,
+            content,
             column,
             room_below: None,
             _observing: observing,
@@ -207,7 +207,7 @@ impl Shell {
             return;
         }
         let picked = id.and_then(|id| self.space_on_rail(id, cx)).cloned();
-        self.open = match picked {
+        self.content = match picked {
             Some(space) => Self::open_space(&self.rooms, space, cx),
             None => Self::open_home(&self.rooms, cx),
         };
@@ -219,7 +219,7 @@ impl Shell {
     /// Opens Home when the open space is no longer on the rail: the account
     /// left it, here or on another device.
     fn close_gone_space(&mut self, cx: &mut Context<Self>) {
-        let Some(open) = self.open.space() else {
+        let Some(open) = self.content.space() else {
             return;
         };
         let listed = self.spaces.read(cx).rows().iter().any(|space| space.id == open.id);
@@ -230,7 +230,7 @@ impl Shell {
 
     /// Lists the open lists' rows in the column.
     fn show_rows(&mut self, cx: &mut Context<Self>) {
-        let entries = self.open.entries(cx);
+        let entries = self.content.entries(cx);
         self.column.update(cx, |column, cx| column.show(entries, cx));
     }
 
@@ -249,13 +249,13 @@ impl Shell {
 
     /// The open space's id; `None` is Home.
     fn open_space_id(&self) -> Option<SharedString> {
-        self.open.space().map(|space| space.id.as_str().to_owned().into())
+        self.content.space().map(|space| space.id.as_str().to_owned().into())
     }
 
     /// The column's heading: the open space's name as the rail has it now,
     /// or Home's.
     fn title(&self, cx: &Context<Self>) -> String {
-        self.open.space().map_or_else(
+        self.content.space().map_or_else(
             || copy::HOME.to_owned(),
             |space| self.space_on_rail(space.id.as_str(), cx).unwrap_or(space).name.clone(),
         )
@@ -348,7 +348,7 @@ impl Render for Shell {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .child(Text::new(TextStyle::Body, self.open.prompt()).tone(Tone::Muted)),
+                                    .child(Text::new(TextStyle::Body, self.content.prompt()).tone(Tone::Muted)),
                             ),
                     )),
                 )
