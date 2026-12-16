@@ -497,7 +497,7 @@ fn room_id_pattern(room: &str) -> String {
 /// An answer the test holds back: [`HeldResponse::arrived`] resolves once
 /// the request reaches the server, and the server answers only after
 /// [`HeldResponse::release`]. A test acts in that window knowing the
-/// request is in flight, rather than guessing it from a sleep.
+/// request is in flight.
 pub struct HeldResponse {
     /// Signalled by the server when the request arrives.
     arrived: Arc<Notify>,

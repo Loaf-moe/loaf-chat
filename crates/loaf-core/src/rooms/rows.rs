@@ -1,5 +1,5 @@
-//! The rules of our own for a list's rows: flattening a space into its
-//! categories and channels, grouping direct rooms by person, and what
+//! The rules of our own for a list's rows: a space's rows, its categories
+//! and channels in one list; direct rooms grouped by person; and what
 //! stands in for a missing name. Each keeps the order it is given.
 
 use core::iter;
@@ -100,31 +100,47 @@ impl Child {
 
 /// One direct or group room from the SDK's room list, most recent first.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct DirectRoom {
+pub(crate) enum DirectRoom {
+    /// A room that is a direct message with one person.
+    Person(PersonRoom),
+    /// A room that is a direct message with several people, or with none.
+    Group(GroupRoom),
+}
+
+/// A room that is a direct message with one person.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PersonRoom {
     /// The room.
     pub id: RoomId,
     /// The room's own name; `None` when it has none.
     pub name: Option<String>,
-    /// The people the room is a direct message with.
-    pub direct_with: Vec<Person>,
+    /// The person the room is a direct message with.
+    pub person: Person,
+}
+
+/// A room that is a direct message with several people, or with none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GroupRoom {
+    /// The room.
+    pub id: RoomId,
     /// The people in the room besides the account, as the SDK picks them
     /// to name it.
     pub people: Vec<Person>,
 }
 
 impl DirectRoom {
-    /// The one person the room is direct with; `None` when it is direct
-    /// with several or with none.
-    fn only_person(&self) -> Option<&Person> {
-        match self.direct_with.as_slice() {
-            [person] => Some(person),
-            _ => None,
+    /// The room when it is a direct message with one person; `None` for a
+    /// group.
+    const fn person_room(&self) -> Option<&PersonRoom> {
+        match self {
+            Self::Person(room) => Some(room),
+            Self::Group(_) => None,
         }
     }
 }
 
 /// Each person's direct rooms, most recent first, by person.
-type RoomsByPerson<'rooms> = HashMap<&'rooms UserId, Vec<&'rooms DirectRoom>>;
+type RoomsByPerson<'rooms> = HashMap<&'rooms UserId, Vec<&'rooms PersonRoom>>;
 
 /// Someone in a direct or group room.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -154,9 +170,9 @@ pub(crate) fn group_by_person(rooms: &[DirectRoom]) -> Vec<DirectRow> {
 fn rooms_by_person(rooms: &[DirectRoom]) -> RoomsByPerson<'_> {
     rooms
         .iter()
-        .filter_map(|room| Some((&room.only_person()?.user, room)))
-        .fold(HashMap::new(), |mut rooms_with, (user, room)| {
-            rooms_with.entry(user).or_default().push(room);
+        .filter_map(DirectRoom::person_room)
+        .fold(HashMap::new(), |mut rooms_with, room| {
+            rooms_with.entry(&room.person.user).or_default().push(room);
             rooms_with
         })
 }
@@ -166,7 +182,7 @@ fn rooms_by_person(rooms: &[DirectRoom]) -> RoomsByPerson<'_> {
 fn several_rooms_of<'map, 'rooms>(
     person: &Person,
     rooms_with: &'map RoomsByPerson<'rooms>,
-) -> Option<&'map [&'rooms DirectRoom]> {
+) -> Option<&'map [&'rooms PersonRoom]> {
     rooms_with
         .get(&person.user)
         .map(Vec::as_slice)
@@ -176,23 +192,31 @@ fn several_rooms_of<'map, 'rooms>(
 /// Whether `room` is one of a person's several direct rooms other than the
 /// most recent, so it shows only nested under their label.
 fn is_later_of_several(room: &DirectRoom, rooms_with: &RoomsByPerson<'_>) -> bool {
-    room.only_person()
-        .and_then(|person| several_rooms_of(person, rooms_with))
-        .and_then(<[&DirectRoom]>::first)
-        .is_some_and(|first| first.id != room.id)
+    room.person_room().is_some_and(|room| {
+        several_rooms_of(&room.person, rooms_with)
+            .and_then(<[&PersonRoom]>::first)
+            .is_some_and(|first| first.id != room.id)
+    })
 }
 
-/// The rows `room` places: a group chat's row; a person's only room's row;
-/// or, for a person's most recent of several rooms, their label and each
-/// of their rooms nested under it.
+/// The rows `room` places: a group chat's row, or the rows of a room
+/// direct with one person.
 fn rows_placed_by(room: &DirectRoom, rooms_with: &RoomsByPerson<'_>) -> Vec<DirectRow> {
-    let Some(person) = room.only_person() else {
-        return vec![DirectRow::Conversation {
-            room: room.id.clone(),
-            name: group_name(room),
+    match room {
+        DirectRoom::Group(group) => vec![DirectRow::Conversation {
+            room: group.id.clone(),
+            name: group_name(group),
             kind: ConversationKind::Group,
-        }];
-    };
+        }],
+        DirectRoom::Person(room) => person_rows(room, rooms_with),
+    }
+}
+
+/// The rows a room direct with one person places: a person's only room's
+/// row or, for a person's most recent of several rooms, their label and
+/// each of their rooms nested under it.
+fn person_rows(room: &PersonRoom, rooms_with: &RoomsByPerson<'_>) -> Vec<DirectRow> {
+    let person = &room.person;
     let Some(several) = several_rooms_of(person, rooms_with) else {
         return vec![DirectRow::Conversation {
             room: room.id.clone(),
@@ -249,7 +273,7 @@ fn person_name(person: &Person) -> String {
 
 /// The name a group chat shows: its people's names joined, or its id when
 /// it has no people.
-fn group_name(room: &DirectRoom) -> String {
+fn group_name(room: &GroupRoom) -> String {
     if room.people.is_empty() {
         return room.id.as_str().to_owned();
     }
@@ -424,13 +448,19 @@ mod unit_tests {
     }
 
     /// The room `!{room}:x`, named `name`, direct with `direct_with` and
-    /// holding `people`.
+    /// holding `people`: a person's room when it is direct with one, a
+    /// group otherwise.
     fn direct(room: &str, name: Option<&str>, direct_with: &[&Person], people: &[&Person]) -> DirectRoom {
-        DirectRoom {
-            id: id(room),
-            name: name.map(str::to_owned),
-            direct_with: direct_with.iter().copied().cloned().collect(),
-            people: people.iter().copied().cloned().collect(),
+        match direct_with {
+            [person] => DirectRoom::Person(PersonRoom {
+                id: id(room),
+                name: name.map(str::to_owned),
+                person: (*person).clone(),
+            }),
+            _ => DirectRoom::Group(GroupRoom {
+                id: id(room),
+                people: people.iter().copied().cloned().collect(),
+            }),
         }
     }
 

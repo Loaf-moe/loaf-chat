@@ -18,7 +18,7 @@ use tokio::time::sleep;
 
 use super::live_list::{LiveList, reconcile};
 use super::rows::{group_by_person, sort_by_name};
-use super::sdk::{AccountSync, SlidingSyncCheck, Spaces, StoredValues, SyncChange, SyncRun};
+use super::sdk::{AccountSync, SlidingSyncCheck, Spaces, StoredValues, SyncChange, SyncStatus};
 use super::sync::{Reachability, RequiredFeature, SyncReport, SyncState, SyncStates};
 use super::{Channel, DirectRow, Keyed, Profile, Profiles, RoomId, Space, SpaceRow};
 use crate::core::CoreRuntime;
@@ -48,14 +48,14 @@ impl SyncSetupError {
 /// A space's hierarchy couldn't be loaded.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("couldn't load the hierarchy of {space}: {message}")]
-pub(crate) struct HierarchyFailed {
+pub(crate) struct HierarchyError {
     /// The space whose hierarchy was asked for.
     space: String,
     /// What failed, in the SDK's words.
     message: String,
 }
 
-impl HierarchyFailed {
+impl HierarchyError {
     /// Loading `space`'s hierarchy failed with `error`.
     pub(crate) fn new(space: &str, error: &impl Display) -> Self {
         Self {
@@ -144,16 +144,21 @@ impl ProfileAsker {
             }
         };
         if self.profile.get().display_name != display_name {
-            self.keep(display_name).await;
+            self.keep(display_name.as_deref()).await;
+            self.publish(display_name);
         }
     }
 
     /// Keeps `display_name` with the store, logging a store that won't take
-    /// it, and publishes it.
-    async fn keep(&self, display_name: Option<String>) {
-        if let Err(error) = self.stored.keep_display_name(display_name.as_deref()).await {
+    /// it.
+    async fn keep(&self, display_name: Option<&str>) {
+        if let Err(error) = self.stored.keep_display_name(display_name).await {
             tracing::warn!(%error, "couldn't keep the account's display name");
         }
+    }
+
+    /// Publishes `display_name` as the account's profile.
+    fn publish(&self, display_name: Option<String>) {
         self.profile.set(Profile { display_name });
     }
 }
@@ -186,7 +191,7 @@ impl SpaceRows {
     }
 
     /// Whether rows are kept for `space`.
-    fn has(&self, space: &RoomId) -> bool {
+    fn has_rows(&self, space: &RoomId) -> bool {
         lock(&self.rows).contains_key(space)
     }
 
@@ -198,7 +203,7 @@ impl SpaceRows {
     }
 
     /// The rows `space` showed last; none when it hasn't shown any.
-    fn of(&self, space: &RoomId) -> Vec<SpaceRow> {
+    fn rows_of(&self, space: &RoomId) -> Vec<SpaceRow> {
         lock(&self.rows).get(space).cloned().unwrap_or_default()
     }
 
@@ -318,10 +323,10 @@ impl RoomsService {
         let profile = SharedObservable::new(Profile {
             display_name: stored.display_name().await,
         });
-        let arrived = sync.arrived();
+        let arrived = sync.room_count();
         let report = SyncReport {
             finished_before,
-            expected: sync.expected(arrived),
+            expected: sync.server_room_count(arrived),
             arrived,
             running: true,
         };
@@ -359,7 +364,7 @@ impl RoomsService {
                 let Some(service) = weak.upgrade() else {
                     return ControlFlow::Break(());
                 };
-                service.follow(change).await;
+                service.apply_change(change).await;
                 ControlFlow::Continue(())
             }
         }));
@@ -419,7 +424,7 @@ impl RoomsService {
         if !self.sync.is_joined_space(space) {
             return LiveList::ended();
         }
-        let rows = shared_list(self.space_rows.of(space));
+        let rows = shared_list(self.space_rows.rows_of(space));
         let list = list_of(&rows);
         let task = self.follow_space(space, rows);
         list.holding(AbortOnDrop(task))
@@ -444,12 +449,12 @@ impl RoomsService {
         }))
     }
 
-    /// Loads the rows of every top-level space that has none kept and
-    /// keeps them, so each shows at once the first time it is opened,
-    /// offline too, when the warm-up is due: once per start of the
-    /// service, and again after a stop cut it short. A space whose
-    /// hierarchy fails is logged and skipped.
-    fn keep_every_spaces_rows(&self) {
+    /// Starts the warm-up in a task when it is due: once per start of the
+    /// service, and again after a stop cut it short. The warm-up loads the
+    /// rows of every top-level space that has none kept and keeps them, so
+    /// each shows at once the first time it is opened, offline too. A
+    /// space whose hierarchy fails is logged and skipped.
+    fn start_warm_up(&self) {
         if !lock(&self.warm_up).begin() {
             return;
         }
@@ -577,25 +582,25 @@ impl RoomsService {
     /// Acts on one change to the sync: a sync that halted while the session
     /// wants it is restarted after a wait, an answer resets that wait, and
     /// every change publishes the state it leads to.
-    async fn follow(self: &Arc<Self>, change: SyncChange) {
+    async fn apply_change(self: &Arc<Self>, change: SyncChange) {
         match change {
-            SyncChange::Run(run) if run.is_halted() => self.schedule_restart(&run).await,
+            SyncChange::Status(status) if status.is_halted() => self.schedule_restart(&status).await,
             SyncChange::Synced => self.control.lock().await.restart_delay = None,
             SyncChange::OwnMember => self.ask_profile(),
-            SyncChange::Run(_) | SyncChange::Counted => {}
+            SyncChange::Status(_) | SyncChange::Counted => {}
         }
         self.publish(&*self.control.lock().await).await;
     }
 
-    /// Restarts the sync, which halted as `run`, after the next doubling
+    /// Restarts the sync, which halted as `status`, after the next doubling
     /// wait, unless a restart is already due, the session stopped it, or it
     /// runs again already.
-    async fn schedule_restart(self: &Arc<Self>, run: &SyncRun) {
+    async fn schedule_restart(self: &Arc<Self>, status: &SyncStatus) {
         let mut control = self.control.lock().await;
-        if !control.wanted || control.restarting.is_some() || !self.sync.run().is_halted() {
+        if !control.wanted || control.restarting.is_some() || !self.sync.status().is_halted() {
             return;
         }
-        tracing::warn!(?run, "the sync halted while it was wanted; restarting it");
+        tracing::warn!(run = ?status, "the sync halted while it was wanted; restarting it");
         let delay = next_retry(control.restart_delay);
         control.restart_delay = Some(delay);
         let weak = Arc::downgrade(self);
@@ -611,7 +616,7 @@ impl RoomsService {
     async fn restart(&self) {
         let mut control = self.control.lock().await;
         control.restarting = None;
-        if control.wanted && self.sync.run().is_halted() {
+        if control.wanted && self.sync.status().is_halted() {
             self.start_sync().await;
         }
         self.publish(&control).await;
@@ -639,21 +644,25 @@ impl RoomsService {
             }
             state
         };
-        if is_warm_up_time(control.wanted, &self.sync.run(), &state) {
-            self.keep_every_spaces_rows();
+        if is_warm_up_time(control.wanted, &self.sync.status(), &state) {
+            self.start_warm_up();
         }
-        self.set_state(state);
+        let is_back_in_reach = self.is_back_in_reach(&state);
+        self.state.set_if_not_eq(state);
+        if is_back_in_reach {
+            self.ask_profile();
+        }
     }
 
     /// What the sync reports now, with `finished_before` and the server's
     /// `support` for sliding sync as known.
     fn report(&self, finished_before: bool, support: Support) -> SyncReport {
-        let arrived = self.sync.arrived();
+        let arrived = self.sync.room_count();
         SyncReport {
             finished_before,
-            expected: self.sync.expected(arrived),
+            expected: self.sync.server_room_count(arrived),
             arrived,
-            running: !self.sync.run().is_down() && support != Support::Unanswered,
+            running: !self.sync.status().is_down() && support != Support::Unanswered,
         }
     }
 
@@ -667,15 +676,10 @@ impl RoomsService {
         }
     }
 
-    /// Publishes `state`, and asks for the profile when it brings the
-    /// server back in reach.
-    fn set_state(&self, state: SyncState) {
-        let was_reachable = is_reachable(&self.state.get());
-        let reachable = is_reachable(&state);
-        self.state.set_if_not_eq(state);
-        if reachable && !was_reachable {
-            self.ask_profile();
-        }
+    /// Whether `state` has the server answering where the state published
+    /// now doesn't.
+    fn is_back_in_reach(&self, state: &SyncState) -> bool {
+        is_reachable(state) && !is_reachable(&self.state.get())
     }
 }
 
@@ -734,9 +738,9 @@ const fn is_reachable(state: &SyncState) -> bool {
 /// Whether the warm-up may start: while the session `wanted` the sync and
 /// it runs and is `Ready` with the server answering. A stop publishes too,
 /// as the store closes, and a stop past its bound still reads `Running`.
-fn is_warm_up_time(wanted: bool, run: &SyncRun, state: &SyncState) -> bool {
+fn is_warm_up_time(wanted: bool, status: &SyncStatus, state: &SyncState) -> bool {
     wanted
-        && *run == SyncRun::Running
+        && *status == SyncStatus::Running
         && *state
             == (SyncState::Ready {
                 reachable: Reachability::Reachable,
@@ -771,7 +775,7 @@ where
 /// them, one space at a time.
 async fn keep_rows_of_every_space(spaces: Spaces, space_rows: SpaceRows) {
     let top_level = spaces.top_level_ids().await.into_iter();
-    for space in top_level.filter(|space| !space_rows.has(space)) {
+    for space in top_level.filter(|space| !space_rows.has_rows(space)) {
         match spaces.load_tree(&space).await {
             Ok(tree) => space_rows.keep(&space, &tree.rows()).await,
             Err(error) => tracing::warn!(%error, "couldn't load a space's rows to keep"),
@@ -818,8 +822,8 @@ mod unit_tests {
 
     #[test]
     fn the_warm_up_starts_only_while_the_sync_is_wanted() {
-        assert!(is_warm_up_time(true, &SyncRun::Running, &READY));
+        assert!(is_warm_up_time(true, &SyncStatus::Running, &READY));
         // A stop past its bound still reads Running as the store closes.
-        assert!(!is_warm_up_time(false, &SyncRun::Running, &READY));
+        assert!(!is_warm_up_time(false, &SyncStatus::Running, &READY));
     }
 }

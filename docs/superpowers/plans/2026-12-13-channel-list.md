@@ -46,7 +46,7 @@ Read before any task. Source is under `~/.cargo/registry/src/*/`. Our code is th
 | First-sync progress | `RoomListService::all_rooms().loading_state()`: `Loaded { maximum_number_of_rooms }`; the list's entries | Compare the two; remember that a sync finished |
 | Is sliding sync supported | `Client::supported_versions()` and `FeatureFlag::Msc4186` | One check before the first start |
 | The rail's spaces | `spaces::SpaceService::subscribe_to_top_level_joined_spaces()`: the rows now and batched `VectorDiff`s, already limited to top-level joined spaces, in the user's own space order (MSC3230), cycles removed by its `SpaceGraph` | Map `SpaceRoom` to `Space` |
-| A space's children, joined or not | `SpaceService::space_room_list(id)` → `SpaceRoomList`: the hierarchy call, pagination, `SpaceRoom { room_id, display_name, room_type, state, children_count, .. }`, rows in Matrix's order (`order`, then when added, then id), updated as rooms are joined and left | One list per category, flattened into rows; the last rows kept for an offline start |
+| A space's children, joined or not | `SpaceService::space_room_list(id)` → `SpaceRoomList`: the hierarchy call, pagination, `SpaceRoom { room_id, display_name, room_type, state, children_count, .. }`, rows in Matrix's order (`order`, then when added, then id), updated as rooms are joined and left | One list per category, made into a space's rows; the last rows kept for an offline start |
 | Which joined rooms are inside a space | `SpaceService::space_filters()` and `subscribe_to_space_filters()`: each space's descendants | Their union decides what is on Home. Found while building: the service updates its filters a moment after a sync, so a room joined in the same sync as a space that lists it would pass Home's filter first; when a batch of Home's entries brings a room the list didn't hold (a room a message moves comes as a remove and an insert of one it holds, and doesn't count), `space_filters()` (which rebuilds from the client's rooms at once) sets the filter first and that batch isn't published |
 | Home's rooms and DMs | `RoomListService::all_rooms().entries_with_dynamic_adapters()`: live `VectorDiff`s, a settable filter (`filters::new_filter_joined`, `new_filter_category(People \| Group)`, `new_filter_all`, `new_filter_not`, or any closure), sorted most recent first | The Home filter; grouping a person's several rooms; Rooms sorted by name on each change, then reconciled |
 | A space's list gaining and losing children | Nothing: `SpaceRoomList` only updates rows it already holds (`spaces/room_list.rs:128-170`) | Found while building: the core reads each joined space's synced `m.space.child` state and loads the space again when it differs |
@@ -72,7 +72,7 @@ File map, all under `crates/loaf-core/`:
 | File | Holds |
 |---|---|
 | `src/rooms.rs` | `Rooms` handle, `RoomId`, the public row types, module docs |
-| `src/rooms/rows.rs` | The rules of our own, pure: flattening a space's lists, grouping direct rooms, name fallbacks |
+| `src/rooms/rows.rs` | The rules of our own, pure: a space's rows, grouping direct rooms, name fallbacks |
 | `src/rooms/live_list.rs` | `LiveList<T>`; `reconcile` |
 | `src/rooms/sync.rs` | `SyncState` and how it is derived |
 | `src/rooms/profile.rs` | `Profile`, `Profiles` |
@@ -165,14 +165,16 @@ pub(crate) enum Child { Channel(Channel), Space { space: Space, joined: bool, tr
 pub(crate) struct SpaceTree { pub children: Vec<Child> }
 impl SpaceTree { pub(crate) fn rows(&self) -> Vec<SpaceRow>; }
 
-/// One direct or group room from the SDK's room list, most recent first.
-pub(crate) struct DirectRoom { pub id: RoomId, pub name: Option<String>, pub direct_with: Vec<Person>, pub people: Vec<Person> }
+/// One direct or group room from the SDK's room list, most recent first; `sdk.rs` decides which when it reads the room.
+pub(crate) enum DirectRoom { Person(PersonRoom), Group(GroupRoom) }
+pub(crate) struct PersonRoom { pub id: RoomId, pub name: Option<String>, pub person: Person }
+pub(crate) struct GroupRoom { pub id: RoomId, pub people: Vec<Person> }
 pub(crate) struct Person { pub user: UserId, pub name: Option<String> }
 pub(crate) fn group_by_person(rooms: &[DirectRoom]) -> Vec<DirectRow>;
 ```
 
 Rules (spec, "A space's rows" and "Home's rows"). Order is never ours: both functions keep the order they are given.
-- **`SpaceTree::rows`**: the channels first, then each space as `Category` followed by its channels, depth first, a parent before its children; `path` is the names from the first category down. It only lays out what the tree holds. The tree is built in `sdk.rs`, which reads each `SpaceRoom` once. `tree_of` coordinates: `is_invite` leaves out what the account is only invited to, `child_of` picks a channel or a space, `space_child_of` leaves out a space already on the path above and attaches its tree, and `TryFrom<&SpaceRoom>` for `Channel` and `Space` gives a blank name the room's id and sets `joined` from the SDK's state.
+- **`SpaceTree::rows`**: the channels first, then each space as `Category` followed by its channels, depth first, a parent before its children; `path` is the names from the first category down. It only lays out what the tree holds. The tree is built in `sdk.rs`, which reads each `SpaceRoom` once. `tree_of` coordinates: `is_invite` leaves out what the account is only invited to, `is_space_on` leaves out a space already on the path above, so a space that contains itself ends, `child_of` picks a channel or a space, and `space_child_of` converts a space and attaches its tree (`subtree_of`) once its list has loaded. `TryFrom<&SpaceRoom>` for `Channel` and `Space` gives a blank name the room's id; `Channel`'s sets `joined` from the SDK's state, and a space's `joined` comes from `is_joined` in `space_child_of`. Home's rooms are read in `sdk.rs` too: a room direct with one person becomes `DirectRoom::Person`, any other direct room `DirectRoom::Group`, so `group_by_person` matches on the variant.
 - **`group_by_person`**: a room direct with one user, where that user has no other such room, is `Conversation { kind: Person }` named for the person. A user with several is `Person` at the place of their most recent room, then a `Nested` per room. A room direct with several users, or with none, is `Conversation { kind: Group }` named with its people joined by ", ".
 - **Names**: a name made only of whitespace and characters drawn as nothing (Unicode Default_Ignorable_Code_Point: U+200B and the like) counts as no name. One rule in `rows.rs` names spaces, space rows and Home alike, from the room's own `m.room.name`, never the SDK's computed display name (whose English "Empty Room" Loaf never shows): a room or space with no name is its room id, a person with no name is their user id's local part, and a group with no people is its room id.
 
@@ -189,12 +191,16 @@ Rules (spec, "A space's rows" and "Home's rows"). Order is never ours: both func
 #[test] fn several_direct_rooms_nest_under_the_person()    // Person, Nested { name: Some }, Nested { name: None }
 #[test] fn a_room_with_several_people_is_a_group_chat()    // "Adalind, Myra", kind Group
 #[test] fn blank_and_emoji_names_still_show()              // Review Focus 5
+
+// in sdk.rs, where the tree is built from the SDK's lists:
+#[test] fn invites_are_left_out_of_a_spaces_tree()
+#[test] fn a_space_inside_itself_ends()                    // Review Focus 1
 ```
 
 - [ ] **Step 2: Run** `cargo nextest run -p loaf-core --lib rooms::rows` — expected: fail.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** — expected: pass.
-- [ ] **Step 5: Commit** `feat(core): flattening a space and grouping direct rooms`.
+- [ ] **Step 5: Commit** `feat(core): a space's rows and direct rooms grouped by person`.
 
 ### Task 3: `SyncState` and how it is derived
 
@@ -218,7 +224,7 @@ impl RequiredFeature { pub const fn msc(self) -> u16 }      // 4186
 pub struct SyncStates { /* eyeball Subscriber */ }
 impl SyncStates { pub fn get(&self) -> SyncState; pub async fn next(&mut self) -> Option<SyncState>; }
 
-/// What the adapter report; `SyncState::after` is the whole rule.
+/// What the adapter reports; `SyncState::after` is the whole rule.
 pub(crate) struct SyncReport {
     pub finished_before: bool,          // a sync finished on this device earlier
     pub expected: Option<u32>,          // the server's count for the all-rooms list
