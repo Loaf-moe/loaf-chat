@@ -191,7 +191,7 @@ impl SpaceRows {
     }
 
     /// Whether rows are kept for `space`.
-    fn has(&self, space: &RoomId) -> bool {
+    fn has_rows(&self, space: &RoomId) -> bool {
         lock(&self.rows).contains_key(space)
     }
 
@@ -203,7 +203,7 @@ impl SpaceRows {
     }
 
     /// The rows `space` showed last; none when it hasn't shown any.
-    fn of(&self, space: &RoomId) -> Vec<SpaceRow> {
+    fn rows_of(&self, space: &RoomId) -> Vec<SpaceRow> {
         lock(&self.rows).get(space).cloned().unwrap_or_default()
     }
 
@@ -424,7 +424,7 @@ impl RoomsService {
         if !self.sync.is_joined_space(space) {
             return LiveList::ended();
         }
-        let rows = shared_list(self.space_rows.of(space));
+        let rows = shared_list(self.space_rows.rows_of(space));
         let list = list_of(&rows);
         let task = self.follow_space(space, rows);
         list.holding(AbortOnDrop(task))
@@ -775,7 +775,7 @@ where
 /// them, one space at a time.
 async fn keep_rows_of_every_space(spaces: Spaces, space_rows: SpaceRows) {
     let top_level = spaces.top_level_ids().await.into_iter();
-    for space in top_level.filter(|space| !space_rows.has(space)) {
+    for space in top_level.filter(|space| !space_rows.has_rows(space)) {
         match spaces.load_tree(&space).await {
             Ok(tree) => space_rows.keep(&space, &tree.rows()).await,
             Err(error) => tracing::warn!(%error, "couldn't load a space's rows to keep"),
