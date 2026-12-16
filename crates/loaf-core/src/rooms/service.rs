@@ -144,16 +144,21 @@ impl ProfileAsker {
             }
         };
         if self.profile.get().display_name != display_name {
-            self.keep(display_name).await;
+            self.keep(display_name.as_deref()).await;
+            self.publish(display_name);
         }
     }
 
     /// Keeps `display_name` with the store, logging a store that won't take
-    /// it, and publishes it.
-    async fn keep(&self, display_name: Option<String>) {
-        if let Err(error) = self.stored.keep_display_name(display_name.as_deref()).await {
+    /// it.
+    async fn keep(&self, display_name: Option<&str>) {
+        if let Err(error) = self.stored.keep_display_name(display_name).await {
             tracing::warn!(%error, "couldn't keep the account's display name");
         }
+    }
+
+    /// Publishes `display_name` as the account's profile.
+    fn publish(&self, display_name: Option<String>) {
         self.profile.set(Profile { display_name });
     }
 }
