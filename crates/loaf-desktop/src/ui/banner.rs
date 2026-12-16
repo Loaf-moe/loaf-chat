@@ -108,7 +108,7 @@ impl Banner {
 
 /// What a banner shows, kept so it can be drawn while it leaves.
 #[derive(Clone)]
-struct Look {
+struct BannerContent {
     /// What it says about the screen.
     tone: BannerTone,
     /// Its title.
@@ -119,7 +119,7 @@ struct Look {
     icon: Option<IconName>,
 }
 
-impl From<&Banner> for Look {
+impl From<&Banner> for BannerContent {
     fn from(banner: &Banner) -> Self {
         Self {
             tone: banner.tone,
@@ -130,13 +130,13 @@ impl From<&Banner> for Look {
     }
 }
 
-impl From<Look> for Banner {
-    fn from(look: Look) -> Self {
+impl From<BannerContent> for Banner {
+    fn from(content: BannerContent) -> Self {
         Self {
-            tone: look.tone,
-            title: look.title,
-            body: look.body,
-            icon: look.icon,
+            tone: content.tone,
+            title: content.title,
+            body: content.body,
+            icon: content.icon,
             on_dismiss: None,
         }
     }
@@ -147,22 +147,22 @@ impl From<Look> for Banner {
 #[derive(Default)]
 struct SlotMemory {
     /// The banner last shown.
-    shown: Option<Look>,
+    shown: Option<BannerContent>,
     /// Its fade out, once the slot is emptied.
     leaving: Option<Transition>,
 }
 
 impl SlotMemory {
-    /// Shows `look`, calling off any leave.
-    fn show(&mut self, look: Look) {
-        self.shown = Some(look);
+    /// Shows `content`, calling off any leave.
+    fn show(&mut self, content: BannerContent) {
+        self.shown = Some(content);
         self.leaving = None;
     }
 
     /// The banner still leaving and how solid it is, if one is; forgets it
     /// once its fade is over.
-    fn leave(&mut self, now: Instant, reduce_motion: bool) -> Option<(Look, f32)> {
-        let look = self.shown.clone()?;
+    fn leave(&mut self, now: Instant, reduce_motion: bool) -> Option<(BannerContent, f32)> {
+        let content = self.shown.clone()?;
         let leaving = self.leaving.get_or_insert_with(|| {
             let fading = Timing::new(DURATION_BASE, Curve::In);
             let mut leaving = Transition::at(1.0);
@@ -170,7 +170,7 @@ impl SlotMemory {
             leaving
         });
         if leaving.running(now, reduce_motion) {
-            Some((look, leaving.value(now, reduce_motion)))
+            Some((content, leaving.value(now, reduce_motion)))
         } else {
             *self = Self::default();
             None
@@ -201,14 +201,14 @@ impl RenderOnce for BannerSlot {
         let memory = window.use_keyed_state(self.id, cx, |_, _| SlotMemory::default());
         let slot = div().w_full();
         if let Some(banner) = self.banner {
-            memory.update(cx, |memory, _| memory.show(Look::from(&banner)));
+            memory.update(cx, |memory, _| memory.show(BannerContent::from(&banner)));
             return slot.child(banner);
         }
         let reduce = cx.reduce_motion();
         match memory.update(cx, |memory, _| memory.leave(Instant::now(), reduce)) {
-            Some((look, opacity)) => {
+            Some((content, opacity)) => {
                 window.request_animation_frame();
-                slot.opacity(opacity).child(Banner::from(look))
+                slot.opacity(opacity).child(Banner::from(content))
             }
             None => slot.hidden(),
         }
