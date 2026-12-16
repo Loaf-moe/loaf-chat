@@ -379,7 +379,7 @@ impl AccountSync {
             loop {
                 select! {
                     Some(batch) = entries.next() => {
-                        let adds = brings_new_rooms(&rooms, &batch);
+                        let adds = has_new_rooms(&rooms, &batch);
                         apply_batch(&mut rooms, batch);
                         // A room joined in the same sync as a space that
                         // lists it passes the filter before the space
@@ -653,7 +653,7 @@ where
                     (self.publish)(space_tree(&self.root, &loaded.lists).await).await;
                 }
                 Some(_) = self.graph_changes.next() => {
-                    if differ_within(&self.tree, before, &space_children(&self.client).await) {
+                    if has_changes_within(&self.tree, before, &space_children(&self.client).await) {
                         return ControlFlow::Continue(());
                     }
                 }
@@ -678,7 +678,7 @@ where
                     if change.is_none() {
                         return ControlFlow::Break(());
                     }
-                    if differ_within(&self.tree, before, &space_children(&self.client).await) {
+                    if has_changes_within(&self.tree, before, &space_children(&self.client).await) {
                         return ControlFlow::Continue(());
                     }
                 }
@@ -721,7 +721,7 @@ fn listed_child(event: &RawSyncOrStrippedState<SpaceChildEventContent>) -> Optio
 
 /// Whether any space in `tree` lists other children in `after` than in
 /// `before`.
-fn differ_within(tree: &HashSet<OwnedRoomId>, before: &SpaceChildren, after: &SpaceChildren) -> bool {
+fn has_changes_within(tree: &HashSet<OwnedRoomId>, before: &SpaceChildren, after: &SpaceChildren) -> bool {
     tree.iter().any(|space| before.get(space) != after.get(space))
 }
 
@@ -883,13 +883,13 @@ async fn rooms_in_spaces_now(spaces: &SpaceService) -> HashSet<OwnedRoomId> {
 /// Whether `batch` brings a room that `rooms`, the list before it, doesn't
 /// hold. A room a message moves comes as a remove and an insert of a room
 /// already held, and isn't new.
-fn brings_new_rooms(rooms: &Vector<RoomListItem>, batch: &[VectorDiff<RoomListItem>]) -> bool {
+fn has_new_rooms(rooms: &Vector<RoomListItem>, batch: &[VectorDiff<RoomListItem>]) -> bool {
     let held: HashSet<&SdkRoomId> = rooms.iter().map(|room| room.room_id()).collect();
-    brings_new_rows(batch, |room| held.contains(room.room_id()))
+    has_new_rows(batch, |room| held.contains(room.room_id()))
 }
 
 /// Whether `batch` brings a row for which `is_held` is false.
-fn brings_new_rows<T>(batch: &[VectorDiff<T>], is_held: impl Fn(&T) -> bool) -> bool
+fn has_new_rows<T>(batch: &[VectorDiff<T>], is_held: impl Fn(&T) -> bool) -> bool
 where
     T: Clone,
 {
@@ -1290,16 +1290,16 @@ mod unit_tests {
             VectorDiff::Remove { index: 1 },
             VectorDiff::Insert { index: 0, value: "!b" },
         ];
-        assert!(!brings_new_rows(&moved, shown));
-        assert!(!brings_new_rows(
+        assert!(!has_new_rows(&moved, shown));
+        assert!(!has_new_rows(
             &[VectorDiff::Reset {
                 values: ["!b", "!a"].into()
             }],
             shown
         ));
-        assert!(brings_new_rows(&[VectorDiff::Insert { index: 0, value: "!c" }], shown));
-        assert!(brings_new_rows(&[VectorDiff::PushBack { value: "!c" }], shown));
-        assert!(brings_new_rows(
+        assert!(has_new_rows(&[VectorDiff::Insert { index: 0, value: "!c" }], shown));
+        assert!(has_new_rows(&[VectorDiff::PushBack { value: "!c" }], shown));
+        assert!(has_new_rows(
             &[VectorDiff::Reset {
                 values: ["!a", "!c"].into()
             }],
