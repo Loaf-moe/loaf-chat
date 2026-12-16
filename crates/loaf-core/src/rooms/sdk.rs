@@ -82,7 +82,7 @@ pub(crate) struct AccountSync {
 
 /// What the sync service is doing.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum SyncRun {
+pub(crate) enum SyncStatus {
     /// Not started, or stopped on request.
     Stopped,
     /// Syncing.
@@ -98,7 +98,7 @@ pub(crate) enum SyncRun {
     },
 }
 
-impl SyncRun {
+impl SyncStatus {
     /// Whether the sync is down without having been asked to stop.
     pub(crate) const fn is_down(&self) -> bool {
         matches!(self, Self::Offline | Self::Ended { cause: _ })
@@ -114,7 +114,7 @@ impl SyncRun {
     }
 }
 
-impl From<State> for SyncRun {
+impl From<State> for SyncStatus {
     fn from(state: State) -> Self {
         match state {
             State::Idle => Self::Stopped,
@@ -132,7 +132,7 @@ impl From<State> for SyncRun {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SyncChange {
     /// The sync service is doing something else now.
-    Run(SyncRun),
+    Status(SyncStatus),
     /// The room list answered a sync request: the sync works.
     Synced,
     /// The server's count of rooms, or the rooms the client holds, changed.
@@ -210,7 +210,7 @@ impl AccountSync {
     }
 
     /// What the sync service is doing now.
-    pub(crate) fn run(&self) -> SyncRun {
+    pub(crate) fn status(&self) -> SyncStatus {
         self.service.state().get().into()
     }
 
@@ -241,7 +241,7 @@ impl AccountSync {
         Fut: Future<Output = ControlFlow<()>> + Send,
     {
         let client = self.client.clone();
-        let mut runs = self.service.state();
+        let mut statuses = self.service.state();
         let mut room_list_states = self.service.room_list_service().state();
         let mut loading = self.all_rooms.loading_state();
         let mut room_updates = self.client.subscribe_to_all_room_updates();
@@ -251,7 +251,7 @@ impl AccountSync {
             let mut own_members = OwnMemberEvents::default();
             loop {
                 let change = select! {
-                    Some(state) = runs.next() => Some(SyncChange::Run(state.into())),
+                    Some(state) = statuses.next() => Some(SyncChange::Status(state.into())),
                     Some(state) = room_list_states.next() => SyncChange::synced_by(&state),
                     Some(_) = loading.next() => Some(SyncChange::Counted),
                     Some(_) = room_changes.next() => Some(SyncChange::Counted),
@@ -1236,10 +1236,10 @@ mod unit_tests {
 
     #[test]
     fn a_stopped_or_ended_sync_is_halted() {
-        assert!(SyncRun::Stopped.is_halted());
-        assert!(SyncRun::Ended { cause: None }.is_halted());
-        assert!(!SyncRun::Running.is_halted());
-        assert!(!SyncRun::Offline.is_halted());
+        assert!(SyncStatus::Stopped.is_halted());
+        assert!(SyncStatus::Ended { cause: None }.is_halted());
+        assert!(!SyncStatus::Running.is_halted());
+        assert!(!SyncStatus::Offline.is_halted());
     }
 
     #[test]

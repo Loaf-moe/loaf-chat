@@ -18,7 +18,7 @@ use tokio::time::sleep;
 
 use super::live_list::{LiveList, reconcile};
 use super::rows::{group_by_person, sort_by_name};
-use super::sdk::{AccountSync, SlidingSyncCheck, Spaces, StoredValues, SyncChange, SyncRun};
+use super::sdk::{AccountSync, SlidingSyncCheck, Spaces, StoredValues, SyncChange, SyncStatus};
 use super::sync::{Reachability, RequiredFeature, SyncReport, SyncState, SyncStates};
 use super::{Channel, DirectRow, Keyed, Profile, Profiles, RoomId, Space, SpaceRow};
 use crate::core::CoreRuntime;
@@ -579,23 +579,23 @@ impl RoomsService {
     /// every change publishes the state it leads to.
     async fn follow(self: &Arc<Self>, change: SyncChange) {
         match change {
-            SyncChange::Run(run) if run.is_halted() => self.schedule_restart(&run).await,
+            SyncChange::Status(status) if status.is_halted() => self.schedule_restart(&status).await,
             SyncChange::Synced => self.control.lock().await.restart_delay = None,
             SyncChange::OwnMember => self.ask_profile(),
-            SyncChange::Run(_) | SyncChange::Counted => {}
+            SyncChange::Status(_) | SyncChange::Counted => {}
         }
         self.publish(&*self.control.lock().await).await;
     }
 
-    /// Restarts the sync, which halted as `run`, after the next doubling
+    /// Restarts the sync, which halted as `status`, after the next doubling
     /// wait, unless a restart is already due, the session stopped it, or it
     /// runs again already.
-    async fn schedule_restart(self: &Arc<Self>, run: &SyncRun) {
+    async fn schedule_restart(self: &Arc<Self>, status: &SyncStatus) {
         let mut control = self.control.lock().await;
-        if !control.wanted || control.restarting.is_some() || !self.sync.run().is_halted() {
+        if !control.wanted || control.restarting.is_some() || !self.sync.status().is_halted() {
             return;
         }
-        tracing::warn!(?run, "the sync halted while it was wanted; restarting it");
+        tracing::warn!(run = ?status, "the sync halted while it was wanted; restarting it");
         let delay = next_retry(control.restart_delay);
         control.restart_delay = Some(delay);
         let weak = Arc::downgrade(self);
@@ -611,7 +611,7 @@ impl RoomsService {
     async fn restart(&self) {
         let mut control = self.control.lock().await;
         control.restarting = None;
-        if control.wanted && self.sync.run().is_halted() {
+        if control.wanted && self.sync.status().is_halted() {
             self.start_sync().await;
         }
         self.publish(&control).await;
@@ -639,7 +639,7 @@ impl RoomsService {
             }
             state
         };
-        if is_warm_up_time(control.wanted, &self.sync.run(), &state) {
+        if is_warm_up_time(control.wanted, &self.sync.status(), &state) {
             self.keep_every_spaces_rows();
         }
         self.set_state(state);
@@ -653,7 +653,7 @@ impl RoomsService {
             finished_before,
             expected: self.sync.expected(arrived),
             arrived,
-            running: !self.sync.run().is_down() && support != Support::Unanswered,
+            running: !self.sync.status().is_down() && support != Support::Unanswered,
         }
     }
 
@@ -734,9 +734,9 @@ const fn is_reachable(state: &SyncState) -> bool {
 /// Whether the warm-up may start: while the session `wanted` the sync and
 /// it runs and is `Ready` with the server answering. A stop publishes too,
 /// as the store closes, and a stop past its bound still reads `Running`.
-fn is_warm_up_time(wanted: bool, run: &SyncRun, state: &SyncState) -> bool {
+fn is_warm_up_time(wanted: bool, status: &SyncStatus, state: &SyncState) -> bool {
     wanted
-        && *run == SyncRun::Running
+        && *status == SyncStatus::Running
         && *state
             == (SyncState::Ready {
                 reachable: Reachability::Reachable,
@@ -818,8 +818,8 @@ mod unit_tests {
 
     #[test]
     fn the_warm_up_starts_only_while_the_sync_is_wanted() {
-        assert!(is_warm_up_time(true, &SyncRun::Running, &READY));
+        assert!(is_warm_up_time(true, &SyncStatus::Running, &READY));
         // A stop past its bound still reads Running as the store closes.
-        assert!(!is_warm_up_time(false, &SyncRun::Running, &READY));
+        assert!(!is_warm_up_time(false, &SyncStatus::Running, &READY));
     }
 }
