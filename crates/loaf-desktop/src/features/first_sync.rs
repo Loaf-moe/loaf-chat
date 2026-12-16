@@ -4,8 +4,8 @@
 pub mod copy;
 
 use gpui::{
-    AnyElement, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Subscription, Task, Window, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, App, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Subscription, Task, Window,
+    div, prelude::FluentBuilder as _, px,
 };
 use loaf_core::rooms::{Progress as RoomsProgress, Reachability, RequiredFeature, SyncState};
 use loaf_core::session::Account;
@@ -136,6 +136,11 @@ impl FirstSync {
     /// reports signed out.
     pub const fn is_signing_out(&self) -> bool {
         self.signing_out.is_some()
+    }
+
+    /// Whether the page is done: its sync is ready and it isn't signing out.
+    pub fn is_finished(&self, cx: &App) -> bool {
+        !self.is_signing_out() && self.sync.read(cx).is_ready()
     }
 
     /// Shows the sync's latest state and redraws. A ready sync keeps what

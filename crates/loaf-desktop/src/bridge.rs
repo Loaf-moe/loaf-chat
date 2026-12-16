@@ -167,6 +167,12 @@ impl SyncModel {
     pub const fn state(&self) -> &SyncState {
         &self.state
     }
+
+    /// Whether the sync is ready: a sync has finished on this device.
+    #[must_use]
+    pub const fn is_ready(&self) -> bool {
+        matches!(self.state, SyncState::Ready { reachable: _ })
+    }
 }
 
 /// A live list's rows, for views to observe.
