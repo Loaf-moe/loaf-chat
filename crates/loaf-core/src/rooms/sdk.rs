@@ -11,21 +11,23 @@ use core::pin::Pin;
 use core::time::Duration;
 use std::collections::{HashMap, HashSet};
 
-use eyeball_im::{Vector, VectorDiff};
+use eyeball_im::{Vector, VectorDiff, VectorSubscriberBatchedStream};
 use futures_util::stream::SelectAll;
-use futures_util::{Stream, StreamExt as _, pin_mut};
-use matrix_sdk::deserialized_responses::SyncOrStrippedState;
+use futures_util::{Stream, StreamExt as _, pin_mut, stream};
+use matrix_sdk::deserialized_responses::{RawSyncOrStrippedState, SyncOrStrippedState};
 use matrix_sdk::ruma::api::FeatureFlag;
 use matrix_sdk::ruma::events::SyncStateEvent;
 use matrix_sdk::ruma::events::space::child::SpaceChildEventContent;
 use matrix_sdk::ruma::room::RoomType;
 use matrix_sdk::ruma::serde::Raw;
-use matrix_sdk::ruma::{OwnedEventId, OwnedRoomId, RoomId as SdkRoomId};
-use matrix_sdk::sync::{RoomUpdates, State as StateUpdates};
-use matrix_sdk::{Client, HttpError, RoomState, StoreError};
-use matrix_sdk_ui::room_list_service::{self, RoomList, RoomListItem, RoomListLoadingState};
+use matrix_sdk::ruma::{IdParseError, OwnedEventId, OwnedRoomId, RoomId as SdkRoomId};
+use matrix_sdk::sync::{JoinedRoomUpdate, RoomUpdates, State as StateUpdates};
+use matrix_sdk::{Client, HttpError, RoomHeroWithProfile, RoomState, StoreError};
+use matrix_sdk_ui::room_list_service::{
+    self, RoomList, RoomListDynamicEntriesController, RoomListItem, RoomListLoadingState,
+};
 use matrix_sdk_ui::spaces::room_list::SpaceRoomListPaginationState;
-use matrix_sdk_ui::spaces::{SpaceRoom, SpaceRoomList, SpaceService};
+use matrix_sdk_ui::spaces::{SpaceFilter, SpaceRoom, SpaceRoomList, SpaceService};
 use matrix_sdk_ui::sync_service::{self, State, SyncService};
 use tokio::select;
 use tokio::sync::broadcast::error::RecvError;
@@ -140,6 +142,14 @@ pub(crate) enum SyncChange {
     OwnMember,
 }
 
+impl SyncChange {
+    /// [`Self::Synced`] when `state` has the room list's sync running;
+    /// `None` for any other state.
+    fn synced_by(state: &room_list_service::State) -> Option<Self> {
+        (*state == room_list_service::State::Running).then_some(Self::Synced)
+    }
+}
+
 impl AccountSync {
     /// The sync for `client`, not yet started.
     ///
@@ -241,28 +251,17 @@ impl AccountSync {
             let mut own_members = OwnMemberEvents::default();
             loop {
                 let change = select! {
-                    Some(state) = runs.next() => SyncChange::Run(state.into()),
-                    Some(state) = room_list_states.next() => {
-                        if state != room_list_service::State::Running {
-                            continue;
-                        }
-                        SyncChange::Synced
-                    }
-                    Some(_) = loading.next() => SyncChange::Counted,
-                    Some(_) = room_changes.next() => SyncChange::Counted,
-                    update = room_updates.recv() => match update {
-                        Ok(updates) => {
-                            if !own_members.is_any_new(&client, &updates) {
-                                continue;
-                            }
-                            SyncChange::OwnMember
-                        }
-                        // Updates were missed, so one of them may have been it.
-                        Err(RecvError::Lagged(_)) => SyncChange::OwnMember,
-                        Err(RecvError::Closed) => return,
+                    Some(state) = runs.next() => Some(SyncChange::Run(state.into())),
+                    Some(state) = room_list_states.next() => SyncChange::synced_by(&state),
+                    Some(_) = loading.next() => Some(SyncChange::Counted),
+                    Some(_) = room_changes.next() => Some(SyncChange::Counted),
+                    update = room_updates.recv() => match own_members.change_from(&client, update) {
+                        ControlFlow::Continue(change) => change,
+                        ControlFlow::Break(()) => return,
                     },
                     else => return,
                 };
+                let Some(change) = change else { continue };
                 if on_change(change).await.is_break() {
                     return;
                 }
@@ -330,7 +329,8 @@ impl AccountSync {
 
     /// Whether `space` is a space the account has joined.
     pub(crate) fn is_joined_space(&self, space: &RoomId) -> bool {
-        sdk_room_id(space)
+        OwnedRoomId::try_from(space)
+            .ok()
             .and_then(|space| self.client.get_room(&space))
             .is_some_and(|room| room.is_space() && room.state() == RoomState::Joined)
     }
@@ -367,43 +367,66 @@ impl AccountSync {
             let (entries, controller) = all_rooms.entries_with_dynamic_adapters(EVERY_ROOM);
             pin_mut!(entries);
             let (_, mut graph_changes) = spaces.subscribe_to_space_filters().await;
-            let mut in_spaces = rooms_in_spaces(&spaces).await;
-            controller.set_filter(Box::new(is_on_home(in_spaces.clone())));
+            let mut filter = HomeFilter::new(controller, rooms_in_spaces(&spaces).await);
             let mut rooms: Vector<RoomListItem> = Vector::new();
             loop {
                 select! {
                     Some(batch) = entries.next() => {
                         let adds = brings_new_rooms(&rooms, &batch);
-                        for diff in batch {
-                            diff.apply(&mut rooms);
-                        }
+                        apply_batch(&mut rooms, batch);
                         // A room joined in the same sync as a space that
                         // lists it passes the filter before the space
                         // service has caught up; the filter is set from the
                         // client's rooms now, and its own batch follows
                         // this one, so the room never shows.
-                        if adds {
-                            let now = rooms_in_spaces_now(&spaces).await;
-                            if now != in_spaces {
-                                in_spaces = now;
-                                controller.set_filter(Box::new(is_on_home(in_spaces.clone())));
-                                continue;
-                            }
+                        if adds && filter.update(rooms_in_spaces_now(&spaces).await) {
+                            continue;
                         }
                         let (direct, named) = home_rows(&rooms).await;
                         publish(direct, named);
                     }
                     Some(_) = graph_changes.next() => {
-                        let now = rooms_in_spaces(&spaces).await;
-                        if now != in_spaces {
-                            in_spaces = now;
-                            controller.set_filter(Box::new(is_on_home(in_spaces.clone())));
-                        }
+                        filter.update(rooms_in_spaces(&spaces).await);
                     }
                     else => return,
                 }
             }
         }
+    }
+}
+
+/// The filter that keeps Home's list to the rooms on Home, and the rooms in
+/// spaces it leaves out.
+struct HomeFilter {
+    /// Sets the room list's filter.
+    controller: RoomListDynamicEntriesController,
+    /// The rooms any joined space lists, as the filter last left them out.
+    in_spaces: HashSet<OwnedRoomId>,
+}
+
+impl HomeFilter {
+    /// Sets `controller`'s filter to leave out `in_spaces`.
+    fn new(controller: RoomListDynamicEntriesController, in_spaces: HashSet<OwnedRoomId>) -> Self {
+        controller.set_filter(Box::new(is_on_home(in_spaces.clone())));
+        Self { controller, in_spaces }
+    }
+
+    /// Sets the filter to leave out `in_spaces` when they differ from the
+    /// rooms it leaves out now; returns whether it did.
+    fn update(&mut self, in_spaces: HashSet<OwnedRoomId>) -> bool {
+        if in_spaces == self.in_spaces {
+            return false;
+        }
+        self.in_spaces = in_spaces;
+        self.controller.set_filter(Box::new(is_on_home(self.in_spaces.clone())));
+        true
+    }
+}
+
+/// Applies each diff of `batch` to `rooms`, in order.
+fn apply_batch(rooms: &mut Vector<RoomListItem>, batch: Vec<VectorDiff<RoomListItem>>) {
+    for diff in batch {
+        diff.apply(rooms);
     }
 }
 
@@ -418,6 +441,7 @@ pub(crate) struct Spaces {
 
 /// A space's hierarchy lists: the space's own and one per space inside it,
 /// as deep as they go, each loaded to its end.
+#[derive(Default)]
 struct SpaceLists {
     /// Each space's list, by the space's id.
     lists: BTreeMap<OwnedRoomId, SpaceRoomList>,
@@ -431,6 +455,17 @@ impl SpaceLists {
     /// Every space in the tree, its hierarchy loaded or failed.
     fn spaces(&self) -> HashSet<OwnedRoomId> {
         self.lists.keys().chain(&self.failed).cloned().collect()
+    }
+
+    /// Whether `space`'s hierarchy has loaded or failed already.
+    fn has(&self, space: &OwnedRoomId) -> bool {
+        self.lists.contains_key(space) || self.failed.contains(space)
+    }
+
+    /// Makes [`Self::changes`] yield on each later change to `list`.
+    async fn watch_changes_of(&mut self, list: &SpaceRoomList) {
+        let (_, changes) = list.subscribe_to_room_updates().await;
+        self.changes.push(changes.map(|_| ()).boxed());
     }
 }
 
@@ -448,12 +483,12 @@ impl Spaces {
         let spaces = Arc::clone(&self.service);
         async move {
             let (now, mut changes) = spaces.subscribe_to_top_level_joined_spaces().await;
-            publish(now.iter().filter_map(|space| Space::try_from(space).ok()).collect());
+            publish(spaces_of(&now));
             while changes.next().await.is_some() {
                 // The service clears its list and fills it again under its
                 // lock; reading under that lock sees both halves at once.
                 let (now, _) = spaces.subscribe_to_top_level_joined_spaces().await;
-                publish(now.iter().filter_map(|space| Space::try_from(space).ok()).collect());
+                publish(spaces_of(&now));
             }
         }
     }
@@ -478,7 +513,8 @@ impl Spaces {
     ///
     /// The hierarchy call for `space` itself failed.
     pub(crate) async fn load_tree(&self, space: &RoomId) -> Result<SpaceTree, HierarchyFailed> {
-        let root = sdk_room_id(space).ok_or_else(|| HierarchyFailed::new(space.as_str(), &"not a room id"))?;
+        let root =
+            OwnedRoomId::try_from(space).map_err(|_invalid| HierarchyFailed::new(space.as_str(), &"not a room id"))?;
         let lists = load_space_lists(&self.service, &root).await?;
         Ok(space_tree(&root, &lists.lists).await)
     }
@@ -490,7 +526,7 @@ impl Spaces {
     /// `space` itself is logged, publishes nothing, and is tried again
     /// after a doubling wait from [`next_retry`] (1 s up to 60 s), or
     /// sooner on such a change. Runs until the space service is gone.
-    pub(crate) fn follow_tree<F, Fut>(&self, space: RoomId, mut publish: F) -> impl Future<Output = ()> + Send + 'static
+    pub(crate) fn follow_tree<F, Fut>(&self, space: RoomId, publish: F) -> impl Future<Output = ()> + Send + 'static
     where
         F: FnMut(SpaceTree) -> Fut + Send + 'static,
         Fut: Future<Output = ()> + Send,
@@ -498,54 +534,120 @@ impl Spaces {
         let spaces = Arc::clone(&self.service);
         let client = self.client.clone();
         async move {
-            let Some(root) = sdk_room_id(&space) else { return };
+            let Ok(root) = OwnedRoomId::try_from(&space) else {
+                return;
+            };
             // The space service's filters change whenever a joined space's
             // children do, so they say when to look.
-            let (_, mut graph_changes) = spaces.subscribe_to_space_filters().await;
-            let mut tree = HashSet::from([root.clone()]);
-            let mut retry = None;
-            loop {
-                // Read before loading, so a change made while it loads is
-                // seen after.
-                let before = synced_children(&client).await;
-                match load_space_lists(&spaces, &root).await {
-                    Ok(mut loaded) => {
-                        retry = None;
-                        tree = loaded.spaces();
-                        publish(space_tree(&root, &loaded.lists).await).await;
-                        loop {
-                            select! {
-                                Some(()) = loaded.changes.next() => {
-                                    publish(space_tree(&root, &loaded.lists).await).await;
-                                }
-                                Some(_) = graph_changes.next() => {
-                                    if differ_within(&tree, &before, &synced_children(&client).await) {
-                                        break;
-                                    }
-                                }
-                                else => return,
-                            }
-                        }
+            let (_, graph_changes) = spaces.subscribe_to_space_filters().await;
+            TreeFollow {
+                tree: HashSet::from([root.clone()]),
+                spaces,
+                client,
+                root,
+                graph_changes,
+                publish,
+                retry: None,
+            }
+            .run()
+            .await;
+        }
+    }
+}
+
+/// The spaces among `rooms`, in their order, leaving out any whose id the
+/// core doesn't read.
+fn spaces_of(rooms: &Vector<SpaceRoom>) -> Vec<Space> {
+    rooms.iter().filter_map(|space| Space::try_from(space).ok()).collect()
+}
+
+/// Follows one space's tree for [`Spaces::follow_tree`].
+struct TreeFollow<F> {
+    /// The space service the hierarchy lists come from.
+    spaces: Arc<SpaceService>,
+    /// The client whose synced state says what each space lists.
+    client: Client,
+    /// The space followed.
+    root: OwnedRoomId,
+    /// Yields whenever a joined space's children change.
+    graph_changes: VectorSubscriberBatchedStream<SpaceFilter>,
+    /// Takes each tree.
+    publish: F,
+    /// The spaces in the tree as last loaded; only the root before any
+    /// load.
+    tree: HashSet<OwnedRoomId>,
+    /// The wait before the last retry of a failed load; `None` once one
+    /// has loaded.
+    retry: Option<Duration>,
+}
+
+impl<F, Fut> TreeFollow<F>
+where
+    F: FnMut(SpaceTree) -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + Send,
+{
+    /// Loads the tree and publishes it until a space in it lists other
+    /// children, or waits to retry a failed load, then loads it again;
+    /// until the space service is gone.
+    async fn run(mut self) {
+        loop {
+            // Read before loading, so a change made while it loads is seen
+            // after.
+            let before = synced_children(&self.client).await;
+            let next = match load_space_lists(&self.spaces, &self.root).await {
+                Ok(loaded) => self.publish_until_children_change(loaded, &before).await,
+                Err(error) => self.wait_to_retry(&error, &before).await,
+            };
+            if next.is_break() {
+                return;
+            }
+        }
+    }
+
+    /// Publishes the tree `loaded` holds now and on each change to its
+    /// lists, until a space in it lists other children in sync than
+    /// `before`. Breaks once neither can change any more.
+    async fn publish_until_children_change(
+        &mut self,
+        mut loaded: SpaceLists,
+        before: &SyncedChildren,
+    ) -> ControlFlow<()> {
+        self.retry = None;
+        self.tree = loaded.spaces();
+        (self.publish)(space_tree(&self.root, &loaded.lists).await).await;
+        loop {
+            select! {
+                Some(()) = loaded.changes.next() => {
+                    (self.publish)(space_tree(&self.root, &loaded.lists).await).await;
+                }
+                Some(_) = self.graph_changes.next() => {
+                    if differ_within(&self.tree, before, &synced_children(&self.client).await) {
+                        return ControlFlow::Continue(());
                     }
-                    Err(error) => {
-                        let wait = next_retry(retry);
-                        retry = Some(wait);
-                        tracing::warn!(%error, ?wait, "keeping the space's rows as they were; trying again");
-                        let deadline = sleep(wait);
-                        pin_mut!(deadline);
-                        loop {
-                            select! {
-                                () = &mut deadline => break,
-                                change = graph_changes.next() => {
-                                    if change.is_none() {
-                                        return;
-                                    }
-                                    if differ_within(&tree, &before, &synced_children(&client).await) {
-                                        break;
-                                    }
-                                }
-                            }
-                        }
+                }
+                else => return ControlFlow::Break(()),
+            }
+        }
+    }
+
+    /// Logs `error` and waits the next doubling wait, or less when a space
+    /// in the tree lists other children in sync than `before`. Breaks once
+    /// the space service is gone.
+    async fn wait_to_retry(&mut self, error: &HierarchyFailed, before: &SyncedChildren) -> ControlFlow<()> {
+        let wait = next_retry(self.retry);
+        self.retry = Some(wait);
+        tracing::warn!(%error, ?wait, "keeping the space's rows as they were; trying again");
+        let deadline = sleep(wait);
+        pin_mut!(deadline);
+        loop {
+            select! {
+                () = &mut deadline => return ControlFlow::Continue(()),
+                change = self.graph_changes.next() => {
+                    if change.is_none() {
+                        return ControlFlow::Break(());
+                    }
+                    if differ_within(&self.tree, before, &synced_children(&self.client).await) {
+                        return ControlFlow::Continue(());
                     }
                 }
             }
@@ -557,25 +659,32 @@ impl Spaces {
 /// `m.space.child` state. A child event whose content has no `via` removes
 /// the child, as Matrix specifies, and doesn't read as one.
 async fn synced_children(client: &Client) -> SyncedChildren {
-    let mut children = SyncedChildren::new();
-    for space in client.joined_space_rooms() {
-        let listed = match space.get_state_events_static::<SpaceChildEventContent>().await {
-            Ok(events) => events
-                .into_iter()
-                .filter_map(|event| match event.deserialize() {
-                    Ok(SyncOrStrippedState::Sync(SyncStateEvent::Original(event))) => Some(event.state_key),
-                    Ok(SyncOrStrippedState::Stripped(event)) => Some(event.state_key),
-                    Ok(SyncOrStrippedState::Sync(SyncStateEvent::Redacted(_))) | Err(_) => None,
-                })
-                .collect(),
-            Err(error) => {
-                tracing::warn!(%error, space = %space.room_id(), "couldn't read a space's children");
-                BTreeSet::new()
-            }
-        };
-        children.insert(space.room_id().to_owned(), listed);
+    stream::iter(client.joined_space_rooms())
+        .then(|space| async move { (space.room_id().to_owned(), children_listed_by(&space).await) })
+        .collect()
+        .await
+}
+
+/// The children `space` lists in its synced `m.space.child` state; none,
+/// logged, when that state couldn't be read.
+async fn children_listed_by(space: &matrix_sdk::Room) -> BTreeSet<OwnedRoomId> {
+    match space.get_state_events_static::<SpaceChildEventContent>().await {
+        Ok(events) => events.iter().filter_map(listed_child).collect(),
+        Err(error) => {
+            tracing::warn!(%error, space = %space.room_id(), "couldn't read a space's children");
+            BTreeSet::new()
+        }
     }
-    children
+}
+
+/// The child an `m.space.child` event lists; `None` for one that is
+/// redacted or doesn't read.
+fn listed_child(event: &RawSyncOrStrippedState<SpaceChildEventContent>) -> Option<OwnedRoomId> {
+    match event.deserialize() {
+        Ok(SyncOrStrippedState::Sync(SyncStateEvent::Original(event))) => Some(event.state_key),
+        Ok(SyncOrStrippedState::Stripped(event)) => Some(event.state_key),
+        Ok(SyncOrStrippedState::Sync(SyncStateEvent::Redacted(_))) | Err(_) => None,
+    }
 }
 
 /// Whether any space in `tree` lists other children in `after` than in
@@ -592,20 +701,15 @@ fn differ_within(tree: &HashSet<OwnedRoomId>, before: &SyncedChildren, after: &S
 ///
 /// The hierarchy call for `root` itself failed.
 async fn load_space_lists(spaces: &SpaceService, root: &OwnedRoomId) -> Result<SpaceLists, HierarchyFailed> {
-    let mut loaded = SpaceLists {
-        lists: BTreeMap::new(),
-        failed: BTreeSet::new(),
-        changes: SelectAll::new(),
-    };
+    let mut loaded = SpaceLists::default();
     let mut waiting = VecDeque::from([root.clone()]);
     while let Some(space) = waiting.pop_front() {
-        if loaded.lists.contains_key(&space) || loaded.failed.contains(&space) {
+        if loaded.has(&space) {
             continue;
         }
         let list = spaces.space_room_list(space.clone()).await;
         // Subscribed before it loads, so no change after is missed.
-        let (_, changes) = list.subscribe_to_room_updates().await;
-        loaded.changes.push(changes.map(|_| ()).boxed());
+        loaded.watch_changes_of(&list).await;
         if let Err(error) = load_to_end(&list).await {
             let failed = HierarchyFailed::new(space.as_str(), &error);
             if space == *root {
@@ -615,16 +719,20 @@ async fn load_space_lists(spaces: &SpaceService, root: &OwnedRoomId) -> Result<S
             loaded.failed.insert(space);
             continue;
         }
-        waiting.extend(
-            list.rooms()
-                .await
-                .into_iter()
-                .filter(|child| child.room_type == Some(RoomType::Space) && child.state != Some(RoomState::Invited))
-                .map(|child| child.room_id),
-        );
+        waiting.extend(child_spaces(&list).await);
         loaded.lists.insert(space, list);
     }
     Ok(loaded)
+}
+
+/// The spaces `list` holds now, leaving out those the account is only
+/// invited to.
+async fn child_spaces(list: &SpaceRoomList) -> impl Iterator<Item = OwnedRoomId> + use<> {
+    list.rooms()
+        .await
+        .into_iter()
+        .filter(|child| is_space(child) && !is_invite(child))
+        .map(|child| child.room_id)
 }
 
 /// Asks for `list`'s pages until the server says there are no more.
@@ -642,12 +750,17 @@ async fn load_to_end(list: &SpaceRoomList) -> Result<(), matrix_sdk::Error> {
 /// invited to is left out, and so is a space already above on the path, so a
 /// space that contains itself ends. A blank name becomes the room's id.
 async fn space_tree(root: &OwnedRoomId, lists: &BTreeMap<OwnedRoomId, SpaceRoomList>) -> SpaceTree {
-    let mut children = BTreeMap::new();
-    for (space, list) in lists {
-        children.insert(space.clone(), list.rooms().await);
-    }
+    let children = listed_rooms(lists).await;
     let mut path = vec![root.clone()];
     tree_of(root, &children, &mut path)
+}
+
+/// What each of `lists` holds now, by its space.
+async fn listed_rooms(lists: &BTreeMap<OwnedRoomId, SpaceRoomList>) -> BTreeMap<OwnedRoomId, Vec<SpaceRoom>> {
+    stream::iter(lists)
+        .then(|(space, list)| async move { (space.clone(), list.rooms().await) })
+        .collect()
+        .await
 }
 
 /// The tree under `space`, from each space's `children`; `path` holds the
@@ -664,6 +777,11 @@ fn tree_of(
             .filter_map(|room| child_of(room, children, path))
             .collect(),
     }
+}
+
+/// Whether `room` is a space.
+fn is_space(room: &SpaceRoom) -> bool {
+    room.room_type == Some(RoomType::Space)
 }
 
 /// Whether the account is only invited to `room`.
@@ -683,7 +801,7 @@ fn child_of(
     children: &BTreeMap<OwnedRoomId, Vec<SpaceRoom>>,
     path: &mut Vec<OwnedRoomId>,
 ) -> Option<Child> {
-    if room.room_type == Some(RoomType::Space) {
+    if is_space(room) {
         space_child_of(room, children, path)
     } else {
         Channel::try_from(room).ok().map(Child::Channel)
@@ -781,22 +899,31 @@ fn is_on_home(in_spaces: HashSet<OwnedRoomId>) -> impl Fn(&RoomListItem) -> bool
 async fn home_rows(rooms: &Vector<RoomListItem>) -> (Vec<DirectRoom>, Vec<Channel>) {
     let mut direct = Vec::new();
     let mut named = Vec::new();
-    for room in rooms {
-        let Some(id) = core_room_id(room.room_id()) else {
-            continue;
-        };
-        let name = room.name().filter(|name| given_name(name).is_some());
-        let direct_targets: Vec<UserId> = room
-            .direct_targets()
-            .iter()
-            .filter_map(|target| target.as_user_id().map(UserId::from))
-            .collect();
-        match name {
+    for (room, id) in rooms
+        .iter()
+        .filter_map(|room| Some((room, core_room_id(room.room_id())?)))
+    {
+        let direct_targets = direct_targets(room);
+        match shown_name(room) {
             Some(name) if direct_targets.is_empty() => named.push(Channel { id, name, joined: true }),
             given => direct.push(direct_room(room, id, given, &direct_targets).await),
         }
     }
     (direct, named)
+}
+
+/// `room`'s own name; `None` when it has none that shows.
+fn shown_name(room: &matrix_sdk::Room) -> Option<String> {
+    room.name().filter(|name| given_name(name).is_some())
+}
+
+/// The users `room` is a direct message with; none when it is no direct
+/// message.
+fn direct_targets(room: &matrix_sdk::Room) -> Vec<UserId> {
+    room.direct_targets()
+        .iter()
+        .filter_map(|target| target.as_user_id().map(UserId::from))
+        .collect()
 }
 
 /// `room` as one of Home's direct rooms, direct with `direct_targets`.
@@ -806,30 +933,35 @@ async fn direct_room(
     name: Option<String>,
     direct_targets: &[UserId],
 ) -> DirectRoom {
-    let people: Vec<Person> = room
-        .heroes()
-        .await
-        .into_iter()
-        .map(|hero| Person {
-            user: UserId::from(&*hero.user_id),
-            name: hero.display_name,
-        })
-        .collect();
-    let direct_with = direct_targets
-        .iter()
-        .map(|user| Person {
-            user: user.clone(),
-            name: people
-                .iter()
-                .find(|person| person.user == *user)
-                .and_then(|person| person.name.clone()),
-        })
-        .collect();
+    let people: Vec<Person> = room.heroes().await.into_iter().map(Person::from).collect();
+    let direct_with = direct_targets.iter().map(|user| person_among(&people, user)).collect();
     DirectRoom {
         id,
         name,
         direct_with,
         people,
+    }
+}
+
+/// `user` as a person, named as `people` name them; unnamed when they
+/// aren't among `people`.
+fn person_among(people: &[Person], user: &UserId) -> Person {
+    Person {
+        user: user.clone(),
+        name: people
+            .iter()
+            .find(|person| person.user == *user)
+            .and_then(|person| person.name.clone()),
+    }
+}
+
+impl From<RoomHeroWithProfile> for Person {
+    /// One of the people the SDK picks to name a room.
+    fn from(hero: RoomHeroWithProfile) -> Self {
+        Self {
+            user: UserId::from(&*hero.user_id),
+            name: hero.display_name,
+        }
     }
 }
 
@@ -865,21 +997,34 @@ impl TryFrom<&SpaceRoom> for Channel {
 /// The id of a room a space lists. One the core doesn't read, which a
 /// server never sends, is logged.
 fn listed_id(room: &SpaceRoom) -> Result<RoomId, InvalidRoomId> {
-    RoomId::try_from(room.room_id.as_str())
+    RoomId::try_from(&*room.room_id)
         .inspect_err(|error| tracing::warn!(%error, room = %room.room_id, "skipping a listed room whose id isn't one"))
 }
 
 /// The core's id for the SDK's; `None` for one it doesn't read, which a
-/// server never sends.
+/// server never sends, logged.
 fn core_room_id(room: &SdkRoomId) -> Option<RoomId> {
-    RoomId::try_from(room.as_str())
+    RoomId::try_from(room)
         .inspect_err(|error| tracing::warn!(%error, %room, "skipping a room whose id isn't one"))
         .ok()
 }
 
-/// The SDK's id for the core's; `None` for one the SDK refuses.
-fn sdk_room_id(room: &RoomId) -> Option<OwnedRoomId> {
-    OwnedRoomId::try_from(room.as_str()).ok()
+impl TryFrom<&SdkRoomId> for RoomId {
+    type Error = InvalidRoomId;
+
+    /// The core's id for the SDK's.
+    fn try_from(room: &SdkRoomId) -> Result<Self, InvalidRoomId> {
+        Self::try_from(room.as_str())
+    }
+}
+
+impl TryFrom<&RoomId> for OwnedRoomId {
+    type Error = IdParseError;
+
+    /// The SDK's id for the core's.
+    fn try_from(room: &RoomId) -> Result<Self, IdParseError> {
+        Self::try_from(room.as_str())
+    }
 }
 
 /// Makes setting the sync up fail on every later start of `client`'s
@@ -977,32 +1122,63 @@ impl StoredValues {
 struct OwnMemberEvents(HashMap<OwnedRoomId, OwnedEventId>);
 
 impl OwnMemberEvents {
-    /// Whether `updates` bring an `m.room.member` event for the account
-    /// that hasn't been seen in its room before; records each one.
-    fn is_any_new(&mut self, client: &Client, updates: &RoomUpdates) -> bool {
-        let Some(own_user) = client.user_id() else { return false };
-        let mut any_new = false;
-        for (room, update) in &updates.joined {
-            let (StateUpdates::Before(state) | StateUpdates::After(state)) = &update.state;
-            let ids = state
-                .iter()
-                .filter_map(|event| own_member_event_id(event, own_user.as_str()))
-                .chain(
-                    update
-                        .timeline
-                        .events
-                        .iter()
-                        .filter_map(|event| own_member_event_id(event.raw(), own_user.as_str())),
-                );
-            for id in ids {
-                if self.0.get(room) != Some(&id) {
-                    self.0.insert(room.clone(), id);
-                    any_new = true;
-                }
-            }
+    /// The change one receive of the room updates amounts to, recording
+    /// the own member events it brings: [`SyncChange::OwnMember`] when it
+    /// brings a new one, or when updates were missed and one of them may
+    /// have been it; `None` when it brings none. Breaks once the updates
+    /// have closed.
+    fn change_from(
+        &mut self,
+        client: &Client,
+        update: Result<RoomUpdates, RecvError>,
+    ) -> ControlFlow<(), Option<SyncChange>> {
+        match update {
+            Ok(updates) => ControlFlow::Continue(self.record_new(client, &updates).then_some(SyncChange::OwnMember)),
+            Err(RecvError::Lagged(_)) => ControlFlow::Continue(Some(SyncChange::OwnMember)),
+            Err(RecvError::Closed) => ControlFlow::Break(()),
         }
-        any_new
     }
+
+    /// Records each `m.room.member` event for the account that `updates`
+    /// bring and that hasn't been seen in its room before; returns whether
+    /// there was any.
+    fn record_new(&mut self, client: &Client, updates: &RoomUpdates) -> bool {
+        let Some(own_user) = client.user_id() else { return false };
+        updates
+            .joined
+            .iter()
+            .flat_map(|(room, update)| own_member_event_ids(update, own_user.as_str()).map(move |id| (room, id)))
+            .fold(false, |any_new, (room, id)| self.record(room, id) || any_new)
+    }
+
+    /// Records `id` as the last own member event in `room`; returns whether
+    /// it differs from the one recorded before.
+    fn record(&mut self, room: &OwnedRoomId, id: OwnedEventId) -> bool {
+        let is_new = self.0.get(room) != Some(&id);
+        if is_new {
+            self.0.insert(room.clone(), id);
+        }
+        is_new
+    }
+}
+
+/// The ids of the `m.room.member` events about `own_user` that `update`
+/// brings, its state's first, then its timeline's.
+fn own_member_event_ids<'update>(
+    update: &'update JoinedRoomUpdate,
+    own_user: &'update str,
+) -> impl Iterator<Item = OwnedEventId> + 'update {
+    let (StateUpdates::Before(state) | StateUpdates::After(state)) = &update.state;
+    state
+        .iter()
+        .filter_map(move |event| own_member_event_id(event, own_user))
+        .chain(
+            update
+                .timeline
+                .events
+                .iter()
+                .filter_map(move |event| own_member_event_id(event.raw(), own_user)),
+        )
 }
 
 /// The id of `event` when it is an `m.room.member` event about `own_user`.

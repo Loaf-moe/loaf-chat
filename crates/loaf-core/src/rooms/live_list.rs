@@ -5,7 +5,7 @@ use core::hash::Hash;
 use core::pin::Pin;
 use std::collections::HashSet;
 
-use eyeball_im::{ObservableVector, VectorDiff};
+use eyeball_im::{ObservableVector, ObservableVectorTransaction, VectorDiff};
 use futures_util::{Stream, StreamExt as _, stream};
 
 /// A list that stays current: its rows now, and each batch of changes.
@@ -257,17 +257,24 @@ where
     let changes = changes_between(&current, rows);
     let mut list = list.transaction();
     for change in changes {
-        match change {
-            Change::Insert { index, value } => list.insert(index, value),
-            Change::Remove { index } => {
+        change.apply_to(&mut list);
+    }
+    list.commit();
+}
+
+impl<T: Clone + Send + Sync + 'static> Change<T> {
+    /// Makes this change to `list`.
+    fn apply_to(self, list: &mut ObservableVectorTransaction<'_, T>) {
+        match self {
+            Self::Insert { index, value } => list.insert(index, value),
+            Self::Remove { index } => {
                 list.remove(index);
             }
-            Change::Set { index, value } => {
+            Self::Set { index, value } => {
                 list.set(index, value);
             }
         }
     }
-    list.commit();
 }
 
 #[cfg(test)]

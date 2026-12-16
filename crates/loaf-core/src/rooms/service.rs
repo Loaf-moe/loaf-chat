@@ -11,6 +11,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use eyeball::SharedObservable;
 use eyeball_im::ObservableVector;
+use futures_util::{StreamExt as _, stream};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::{AbortHandle, JoinHandle};
 use tokio::time::sleep;
@@ -119,6 +120,17 @@ struct ProfileAsker {
 }
 
 impl ProfileAsker {
+    /// Asks as `client`, keeping the answer in `stored` and publishing it
+    /// to `profile`.
+    fn new(client: MatrixClient, stored: StoredValues, profile: SharedObservable<Profile>) -> Self {
+        Self {
+            client,
+            stored,
+            profile,
+            one_at_a_time: Arc::default(),
+        }
+    }
+
     /// Asks the server for the display name and, when it differs from the
     /// one known, keeps it with the store and publishes it. A blank name
     /// reads as none. A failed ask is logged and changes nothing.
@@ -131,9 +143,14 @@ impl ProfileAsker {
                 return;
             }
         };
-        if self.profile.get().display_name == display_name {
-            return;
+        if self.profile.get().display_name != display_name {
+            self.keep(display_name).await;
         }
+    }
+
+    /// Keeps `display_name` with the store, logging a store that won't take
+    /// it, and publishes it.
+    async fn keep(&self, display_name: Option<String>) {
         if let Err(error) = self.stored.keep_display_name(display_name.as_deref()).await {
             tracing::warn!(%error, "couldn't keep the account's display name");
         }
@@ -155,12 +172,13 @@ impl SpaceRows {
     /// The rows kept for every joined space in `sync`'s store.
     async fn load(sync: &AccountSync) -> Self {
         let stored = sync.stored_values();
-        let mut rows = HashMap::new();
-        for space in sync.joined_space_ids() {
-            if let Some(space_rows) = stored.space_rows(&space).await {
-                rows.insert(space, space_rows);
-            }
-        }
+        let rows = stream::iter(sync.joined_space_ids())
+            .filter_map(|space| {
+                let store = &stored;
+                async move { store.space_rows(&space).await.map(|rows| (space, rows)) }
+            })
+            .collect()
+            .await;
         Self {
             rows: Arc::new(Mutex::new(rows)),
             stored,
@@ -170,6 +188,13 @@ impl SpaceRows {
     /// Whether rows are kept for `space`.
     fn has(&self, space: &RoomId) -> bool {
         lock(&self.rows).contains_key(space)
+    }
+
+    /// Whether `rows` are the rows `space` showed last.
+    fn is_shown(&self, space: &RoomId, rows: &[SpaceRow]) -> bool {
+        lock(&self.rows)
+            .get(space)
+            .is_some_and(|shown| shown.as_slice() == rows)
     }
 
     /// The rows `space` showed last; none when it hasn't shown any.
@@ -182,10 +207,7 @@ impl SpaceRows {
     /// won't take them is logged and memory left as it was, so the same
     /// rows are written again next time.
     async fn keep(&self, space: &RoomId, rows: &[SpaceRow]) {
-        if lock(&self.rows)
-            .get(space)
-            .is_some_and(|shown| shown.as_slice() == rows)
-        {
+        if self.is_shown(space, rows) {
             return;
         }
         match self.stored.keep_space_rows(space, rows).await {
@@ -217,6 +239,24 @@ enum WarmUp {
     Done,
 }
 
+impl WarmUp {
+    /// Moves a due warm-up to running; returns whether it was due.
+    fn begin(&mut self) -> bool {
+        let is_due = *self == Self::Due;
+        if is_due {
+            *self = Self::Running;
+        }
+        is_due
+    }
+
+    /// Makes a running warm-up due again, for a stop that cut it short.
+    fn cut_short(&mut self) {
+        if *self == Self::Running {
+            *self = Self::Due;
+        }
+    }
+}
+
 /// Whether the server has sliding sync, as far as is known.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Support {
@@ -244,6 +284,19 @@ struct Control {
     restart_delay: Option<Duration>,
 }
 
+impl Control {
+    /// Records that the session no longer wants the sync, so the next
+    /// restart comes after the shortest wait, and stops the check and the
+    /// restart under way.
+    fn stop(&mut self) {
+        self.wanted = false;
+        self.restart_delay = None;
+        for task in [self.checking.take(), self.restarting.take()].into_iter().flatten() {
+            task.abort();
+        }
+    }
+}
+
 impl RoomsService {
     /// The sync for `client`, signed in as `user`, not yet started. Reads
     /// whether a sync has finished on this device before (a store that
@@ -258,11 +311,7 @@ impl RoomsService {
         runtime: &Arc<CoreRuntime>,
     ) -> Result<Arc<Self>, SyncSetupError> {
         let sync = AccountSync::new(client).await?;
-        // Unread, it costs the first-sync page once more, nothing else.
-        let finished_before = sync.is_first_sync_finished().await.unwrap_or_else(|error| {
-            tracing::warn!(%error, "couldn't read whether a sync has finished here; showing the first sync");
-            false
-        });
+        let finished_before = has_finished_before(&sync).await;
         let server = user.server_name().to_owned();
         let space_rows = SpaceRows::load(&sync).await;
         let stored = sync.stored_values();
@@ -292,16 +341,19 @@ impl RoomsService {
             tasks: Mutex::new(Vec::new()),
             one_shots: Mutex::new(Vec::new()),
             warm_up: Arc::new(Mutex::new(WarmUp::Due)),
-            profile_asker: ProfileAsker {
-                client: client.clone(),
-                stored,
-                profile: profile.clone(),
-                one_at_a_time: Arc::default(),
-            },
+            profile_asker: ProfileAsker::new(client.clone(), stored, profile.clone()),
             profile,
         });
-        let weak = Arc::downgrade(&service);
-        let watcher = runtime.spawn(service.sync.watch(move |change| {
+        service.watch_sync();
+        service.follow_lists();
+        Ok(service)
+    }
+
+    /// Starts the task that acts on each change to the sync, for as long as
+    /// the service lives.
+    fn watch_sync(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        let watcher = self.runtime.spawn(self.sync.watch(move |change| {
             let weak = Weak::clone(&weak);
             async move {
                 let Some(service) = weak.upgrade() else {
@@ -311,9 +363,7 @@ impl RoomsService {
                 ControlFlow::Continue(())
             }
         }));
-        *lock(&service.watcher) = Some(watcher);
-        service.follow_lists();
-        Ok(service)
+        *lock(&self.watcher) = Some(watcher);
     }
 
     /// Starts the tasks that keep the rail's spaces and Home's two lists
@@ -335,18 +385,14 @@ impl RoomsService {
     /// Runs `work` in a task the service stops when it goes.
     fn spawn(&self, work: impl Future<Output = ()> + Send + 'static) -> AbortHandle {
         let task = self.runtime.spawn(work).abort_handle();
-        let mut tasks = lock(&self.tasks);
-        tasks.retain(|running| !running.is_finished());
-        tasks.push(task.clone());
+        add_task(&mut lock(&self.tasks), task.clone());
         task
     }
 
     /// Runs `work`, which ends by itself, in a task [`Self::stop`] stops.
     fn spawn_one_shot(&self, work: impl Future<Output = ()> + Send + 'static) {
         let task = self.runtime.spawn(work).abort_handle();
-        let mut one_shots = lock(&self.one_shots);
-        one_shots.retain(|running| !running.is_finished());
-        one_shots.push(task);
+        add_task(&mut lock(&self.one_shots), task);
     }
 
     /// The top-level joined spaces, in the account's order.
@@ -373,13 +419,18 @@ impl RoomsService {
         if !self.sync.is_joined_space(space) {
             return LiveList::ended();
         }
-        let mut rows = ObservableVector::new();
-        rows.append(self.space_rows.of(space).into_iter().collect());
-        let list = LiveList::from(&rows);
-        let rows = Arc::new(Mutex::new(rows));
+        let rows = shared_list(self.space_rows.of(space));
+        let list = list_of(&rows);
+        let task = self.follow_space(space, rows);
+        list.holding(AbortOnDrop(task))
+    }
+
+    /// Keeps `rows` showing the rows of `space` in a task the service
+    /// stops when it goes, keeping each with the store before it shows.
+    fn follow_space(&self, space: &RoomId, rows: SharedList<SpaceRow>) -> AbortHandle {
         let space_rows = self.space_rows.clone();
         let id = space.clone();
-        let task = self.spawn(self.sync.spaces().follow_tree(space.clone(), move |tree| {
+        self.spawn(self.sync.spaces().follow_tree(space.clone(), move |tree| {
             let shown = tree.rows();
             let rows = Arc::clone(&rows);
             let space_rows = space_rows.clone();
@@ -390,8 +441,7 @@ impl RoomsService {
                 space_rows.keep(&id, &shown).await;
                 reconcile(&mut lock(&rows), shown);
             }
-        }));
-        list.holding(AbortOnDrop(task))
+        }))
     }
 
     /// Loads the rows of every top-level space that has none kept and
@@ -400,12 +450,8 @@ impl RoomsService {
     /// service, and again after a stop cut it short. A space whose
     /// hierarchy fails is logged and skipped.
     fn keep_every_spaces_rows(&self) {
-        {
-            let mut warm_up = lock(&self.warm_up);
-            if *warm_up != WarmUp::Due {
-                return;
-            }
-            *warm_up = WarmUp::Running;
+        if !lock(&self.warm_up).begin() {
+            return;
         }
         let spaces = self.sync.spaces();
         let space_rows = self.space_rows.clone();
@@ -455,25 +501,19 @@ impl RoomsService {
     /// A stop asked for isn't reported as the server being out of reach.
     pub(crate) async fn stop(&self) {
         let mut control = self.control.lock().await;
-        control.wanted = false;
-        control.restart_delay = None;
-        for task in [control.checking.take(), control.restarting.take()]
-            .into_iter()
-            .flatten()
-        {
-            task.abort();
-        }
+        control.stop();
+        self.stop_one_shots();
+        self.sync.stop().await;
+        self.publish(&control).await;
+    }
+
+    /// Stops the profile asks and the warm-up, which is due again if this
+    /// cut it short.
+    fn stop_one_shots(&self) {
         for task in lock(&self.one_shots).drain(..) {
             task.abort();
         }
-        {
-            let mut warm_up = lock(&self.warm_up);
-            if *warm_up == WarmUp::Running {
-                *warm_up = WarmUp::Due;
-            }
-        }
-        self.sync.stop().await;
-        self.publish(&control).await;
+        lock(&self.warm_up).cut_short();
     }
 
     /// Starts the sync if the server has sliding sync, asking it first when
@@ -483,19 +523,26 @@ impl RoomsService {
         match support {
             Support::Supported => self.start_sync().await,
             Support::Unsupported => {}
-            Support::Unchecked | Support::Unanswered => match self.sync.cached_sliding_sync().await {
-                Some(has_sliding_sync) => {
-                    self.set_support(has_sliding_sync);
-                    if has_sliding_sync {
-                        self.start_sync().await;
-                    }
+            Support::Unchecked | Support::Unanswered => self.check_support(control).await,
+        }
+    }
+
+    /// Reads whether the server has sliding sync from the store, records
+    /// it and starts the sync if it has. Without an answer there, asks the
+    /// server in a task of its own, unless one is asking already.
+    async fn check_support(self: &Arc<Self>, control: &mut Control) {
+        match self.sync.cached_sliding_sync().await {
+            Some(has_sliding_sync) => {
+                self.set_support(has_sliding_sync);
+                if has_sliding_sync {
+                    self.start_sync().await;
                 }
-                None if control.checking.is_none() => {
-                    let check = check_sliding_sync(Arc::downgrade(self), self.sync.sliding_sync_check());
-                    control.checking = Some(self.runtime.spawn(check));
-                }
-                None => {}
-            },
+            }
+            None if control.checking.is_none() => {
+                let check = check_sliding_sync(Arc::downgrade(self), self.sync.sliding_sync_check());
+                control.checking = Some(self.runtime.spawn(check));
+            }
+            None => {}
         }
     }
 
@@ -506,6 +553,13 @@ impl RoomsService {
         } else {
             Support::Unsupported
         };
+    }
+
+    /// Records that the server didn't answer whether it has sliding sync,
+    /// and publishes the state that leads to.
+    async fn mark_unanswered(&self) {
+        *lock(&self.support) = Support::Unanswered;
+        self.publish(&*self.control.lock().await).await;
     }
 
     /// The server answered whether it has sliding sync: records it, and
@@ -578,25 +632,44 @@ impl RoomsService {
                 feature: RequiredFeature::SimplifiedSlidingSync,
             }
         } else {
-            let arrived = self.sync.arrived();
-            let report = SyncReport {
-                finished_before: *finished_before,
-                expected: self.sync.expected(arrived),
-                arrived,
-                running: !self.sync.run().is_down() && support != Support::Unanswered,
-            };
+            let report = self.report(*finished_before, support);
             let state = SyncState::after(&report, &self.server);
             if state.finishes_first_sync(&report) {
-                match self.sync.mark_first_sync_finished().await {
-                    Ok(()) => *finished_before = true,
-                    Err(error) => tracing::warn!(%error, "couldn't keep that the first sync finished"),
-                }
+                self.keep_first_sync_finished(&mut finished_before).await;
             }
             state
         };
         if is_warm_up_time(control.wanted, &self.sync.run(), &state) {
             self.keep_every_spaces_rows();
         }
+        self.set_state(state);
+    }
+
+    /// What the sync reports now, with `finished_before` and the server's
+    /// `support` for sliding sync as known.
+    fn report(&self, finished_before: bool, support: Support) -> SyncReport {
+        let arrived = self.sync.arrived();
+        SyncReport {
+            finished_before,
+            expected: self.sync.expected(arrived),
+            arrived,
+            running: !self.sync.run().is_down() && support != Support::Unanswered,
+        }
+    }
+
+    /// Keeps with the store that a sync has finished on this device, and
+    /// sets `finished_before` once the store has taken it. A store that
+    /// won't take it is logged.
+    async fn keep_first_sync_finished(&self, finished_before: &mut bool) {
+        match self.sync.mark_first_sync_finished().await {
+            Ok(()) => *finished_before = true,
+            Err(error) => tracing::warn!(%error, "couldn't keep that the first sync finished"),
+        }
+    }
+
+    /// Publishes `state`, and asks for the profile when it brings the
+    /// server back in reach.
+    fn set_state(&self, state: SyncState) {
         let was_reachable = is_reachable(&self.state.get());
         let reachable = is_reachable(&state);
         self.state.set_if_not_eq(state);
@@ -635,6 +708,16 @@ impl Drop for RoomsService {
     }
 }
 
+/// Whether a sync has finished on this device before; a store that won't
+/// say is logged and reads as not.
+async fn has_finished_before(sync: &AccountSync) -> bool {
+    // Unread, it costs the first-sync page once more, nothing else.
+    sync.is_first_sync_finished().await.unwrap_or_else(|error| {
+        tracing::warn!(%error, "couldn't read whether a sync has finished here; showing the first sync");
+        false
+    })
+}
+
 /// Whether `state` has the server answering.
 const fn is_reachable(state: &SyncState) -> bool {
     matches!(
@@ -660,6 +743,22 @@ fn is_warm_up_time(wanted: bool, run: &SyncRun, state: &SyncState) -> bool {
             })
 }
 
+/// Adds `task` to `tasks`, dropping the ones that have finished.
+fn add_task(tasks: &mut Vec<AbortHandle>, task: AbortHandle) {
+    tasks.retain(|running| !running.is_finished());
+    tasks.push(task);
+}
+
+/// A list holding `rows`.
+fn shared_list<T>(rows: Vec<T>) -> SharedList<T>
+where
+    T: Clone + Send + Sync + 'static,
+{
+    let mut list = ObservableVector::new();
+    list.append(rows.into_iter().collect());
+    Arc::new(Mutex::new(list))
+}
+
 /// A live list of `list`'s rows.
 fn list_of<T>(list: &SharedList<T>) -> LiveList<T>
 where
@@ -671,10 +770,8 @@ where
 /// Loads the rows of each top-level space that has none kept and keeps
 /// them, one space at a time.
 async fn keep_rows_of_every_space(spaces: Spaces, space_rows: SpaceRows) {
-    for space in spaces.top_level_ids().await {
-        if space_rows.has(&space) {
-            continue;
-        }
+    let top_level = spaces.top_level_ids().await.into_iter();
+    for space in top_level.filter(|space| !space_rows.has(space)) {
         match spaces.load_tree(&space).await {
             Ok(tree) => space_rows.keep(&space, &tree.rows()).await,
             Err(error) => tracing::warn!(%error, "couldn't load a space's rows to keep"),
@@ -694,8 +791,7 @@ async fn check_sliding_sync(weak: Weak<RoomsService>, check: SlidingSyncCheck) {
             Ok(has_sliding_sync) => return service.finish_sliding_sync_check(has_sliding_sync).await,
             Err(error) => {
                 tracing::warn!(%error, "couldn't ask the server whether it has sliding sync");
-                *lock(&service.support) = Support::Unanswered;
-                service.publish(&*service.control.lock().await).await;
+                service.mark_unanswered().await;
             }
         }
         drop(service);
