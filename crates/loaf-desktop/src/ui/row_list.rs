@@ -135,14 +135,15 @@ impl RowListState {
     /// Shows `entries`, keeping the selection when its row is still there
     /// and can still be picked.
     pub fn show(&mut self, entries: Vec<ListEntry>, cx: &mut Context<Self>) {
-        self.sizes = Rc::new(
-            entries
-                .iter()
-                .enumerate()
-                .map(|(index, entry)| size(px(0.0), entry_height(index, entry)))
-                .collect(),
-        );
+        self.sizes = Rc::new(sizes_of(&entries));
         self.entries = entries;
+        self.drop_lost_selection();
+        cx.notify();
+    }
+
+    /// Selects nothing when the selected row is no longer listed or can no
+    /// longer be picked.
+    fn drop_lost_selection(&mut self) {
         if self
             .selected
             .as_ref()
@@ -150,7 +151,6 @@ impl RowListState {
         {
             self.selected = None;
         }
-        cx.notify();
     }
 
     /// The key of the selected row.
@@ -190,7 +190,17 @@ impl RowListState {
     /// Moves the selection one pickable row by `step`, stopping at the ends,
     /// and scrolls it into view.
     fn move_selection(&mut self, step: Step, cx: &mut Context<Self>) {
-        let rows: Vec<(usize, SharedString)> = self.pickable().map(|(index, key)| (index, key.clone())).collect();
+        if let Some((index, key)) = self.step_target(step) {
+            self.scroll.scroll_to_item(index, ScrollStrategy::Top);
+            self.select(key, cx);
+        }
+    }
+
+    /// The pickable row one `step` from the selection, as its entry index and
+    /// key: the selection itself at an end, the first or last pickable row
+    /// with nothing selected; `None` when no row can be picked.
+    fn step_target(&self, step: Step) -> Option<(usize, SharedString)> {
+        let rows: Vec<(usize, &SharedString)> = self.pickable().collect();
         let position = self.selected.as_ref().and_then(|key| self.pickable_position(key));
         let target = match (step, position) {
             (Step::Down, None) => rows.first(),
@@ -204,10 +214,7 @@ impl RowListState {
                 .and_then(|next| rows.get(next))
                 .or_else(|| rows.get(at)),
         };
-        if let Some((index, key)) = target.cloned() {
-            self.scroll.scroll_to_item(index, ScrollStrategy::Top);
-            self.select(key, cx);
-        }
+        target.map(|&(index, key)| (index, key.clone()))
     }
 
     /// Selects the pickable row above the selection.
@@ -258,6 +265,16 @@ impl RowListState {
         }
         row
     }
+}
+
+/// Each of `entries`' sizes as the virtual list lays them out: its height,
+/// with the width left to the list.
+fn sizes_of(entries: &[ListEntry]) -> Vec<Size<Pixels>> {
+    entries
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| size(px(0.0), entry_height(index, entry)))
+        .collect()
 }
 
 /// How tall the entry at `index` is.
