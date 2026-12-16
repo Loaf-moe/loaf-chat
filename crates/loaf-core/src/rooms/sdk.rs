@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 
 use eyeball_im::{Vector, VectorDiff, VectorSubscriberBatchedStream};
 use futures_util::stream::SelectAll;
-use futures_util::{Stream, StreamExt as _, pin_mut, stream};
+use futures_util::{Stream, StreamExt as _, future, pin_mut, stream};
 use matrix_sdk::deserialized_responses::{RawSyncOrStrippedState, SyncOrStrippedState};
 use matrix_sdk::ruma::api::FeatureFlag;
 use matrix_sdk::ruma::events::SyncStateEvent;
@@ -900,22 +900,48 @@ fn is_on_home(in_spaces: HashSet<OwnedRoomId>) -> impl Fn(&RoomListItem) -> bool
     }
 }
 
+/// One of Home's rooms, as read from the room list.
+enum HomeRoom {
+    /// A direct message, or a room without a name.
+    Direct(DirectRoom),
+    /// A named room that is no direct message.
+    Named(Channel),
+}
+
 /// Home's direct rooms and named rooms among `rooms`, in their order: a
-/// direct message, or a room without a name, is a [`DirectRoom`].
+/// direct message, or a room without a name, is a [`DirectRoom`]. A room
+/// whose id the core doesn't read is logged and left out.
 async fn home_rows(rooms: &Vector<RoomListItem>) -> (Vec<DirectRoom>, Vec<Channel>) {
-    let mut direct = Vec::new();
-    let mut named = Vec::new();
-    for (room, id) in rooms
-        .iter()
-        .filter_map(|room| Some((room, core_room_id(room.room_id()).ok()?)))
-    {
-        let direct_targets = direct_targets(room);
-        match shown_name(room) {
-            Some(name) if direct_targets.is_empty() => named.push(Channel { id, name, joined: true }),
-            given => direct.push(direct_room(room, id, given, &direct_targets).await),
-        }
+    let home_rooms: Vec<HomeRoom> = stream::iter(rooms)
+        .filter_map(|room| future::ready(core_room_id(room.room_id()).ok().map(|id| (room, id))))
+        .then(|(room, id)| home_room(room, id))
+        .collect()
+        .await;
+    split_home_rooms(home_rooms)
+}
+
+/// `room`, whose id is `id`, as one of Home's rooms: a named room when it
+/// has a name that shows and is no direct message, a direct room
+/// otherwise.
+async fn home_room(room: &matrix_sdk::Room, id: RoomId) -> HomeRoom {
+    let direct_targets = direct_targets(room);
+    match shown_name(room) {
+        Some(name) if direct_targets.is_empty() => HomeRoom::Named(Channel { id, name, joined: true }),
+        name => HomeRoom::Direct(direct_room(room, id, name, &direct_targets).await),
     }
-    (direct, named)
+}
+
+/// `rooms`' direct rooms and named rooms, each in their order.
+fn split_home_rooms(rooms: Vec<HomeRoom>) -> (Vec<DirectRoom>, Vec<Channel>) {
+    rooms
+        .into_iter()
+        .fold((Vec::new(), Vec::new()), |(mut direct, mut named), room| {
+            match room {
+                HomeRoom::Direct(room) => direct.push(room),
+                HomeRoom::Named(room) => named.push(room),
+            }
+            (direct, named)
+        })
 }
 
 /// `room`'s own name; `None` when it has none that shows.
