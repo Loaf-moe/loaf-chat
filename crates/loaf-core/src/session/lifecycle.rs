@@ -293,22 +293,7 @@ impl Session {
             self.wipe_store().await;
             return Err(error);
         }
-        let written = match client.stored_session().await {
-            Ok(session) => self
-                .write_session_and_passphrase(&session, passphrase)
-                .await
-                .map(|()| session)
-                .map_err(FinishError::from),
-            Err(no_session) => Err(no_session.into()),
-        };
-        let kept = match written {
-            Ok(session) => RoomsService::new(&client, &session.user, &self.runtime)
-                .await
-                .map(|rooms| (session, rooms))
-                .map_err(FinishError::from),
-            Err(error) => Err(error),
-        };
-        match kept {
+        match self.write_session_and_set_up_sync(&client, passphrase).await {
             Ok((session, rooms)) => {
                 self.set_signed_in(client, rooms, Login::from(session)).await;
                 Ok(())
@@ -321,6 +306,24 @@ impl Session {
                 Err(error.into())
             }
         }
+    }
+
+    /// Writes the session `client` holds and `passphrase`, then sets the
+    /// sync up on `client`'s store.
+    ///
+    /// # Errors
+    ///
+    /// The client holds no session, the secret store wouldn't take it, or
+    /// the sync couldn't be set up.
+    async fn write_session_and_set_up_sync(
+        &self,
+        client: &MatrixClient,
+        passphrase: &str,
+    ) -> Result<(StoredSession, Arc<RoomsService>), FinishError> {
+        let session = client.stored_session().await?;
+        self.write_session_and_passphrase(&session, passphrase).await?;
+        let rooms = RoomsService::new(client, &session.user, &self.runtime).await?;
+        Ok((session, rooms))
     }
 
     /// Writes `session`, then the passphrase its store is encrypted with.
