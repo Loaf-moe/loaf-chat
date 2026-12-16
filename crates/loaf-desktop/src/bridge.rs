@@ -3,7 +3,7 @@
 
 use alloc::sync::Arc;
 
-use gpui::{App, AppContext as _, Entity, Global, Task};
+use gpui::{App, AppContext as _, Context, Entity, Global, Task};
 use loaf_core::core::{Core, CoreConfig, StartError};
 use loaf_core::ports::secret_store::SecretStoreError;
 use loaf_core::rooms::{LiveList, Profile, Rooms, SyncState};
@@ -44,19 +44,13 @@ impl Bridge {
     pub fn session_model(&self, cx: &mut App) -> Entity<SessionModel> {
         let mut states = self.core.session().state();
         let state = states.get();
-        cx.new(|cx| {
-            let listen = cx.spawn(async move |model, cx| {
-                while let Some(state) = states.next().await {
-                    let updated = model.update(cx, |model: &mut SessionModel, cx| {
-                        model.state = state;
-                        cx.notify();
-                    });
-                    if updated.is_err() {
-                        break;
-                    }
-                }
-            });
-            SessionModel { state, _listen: listen }
+        cx.new(|cx| SessionModel {
+            state,
+            _listen: follow(
+                cx,
+                async move || states.next().await,
+                |model: &mut SessionModel, state| model.state = state,
+            ),
         })
     }
 
@@ -65,19 +59,13 @@ impl Bridge {
     pub fn sync_model(rooms: &Rooms, cx: &mut App) -> Entity<SyncModel> {
         let mut states = rooms.sync();
         let state = states.get();
-        cx.new(|cx| {
-            let listen = cx.spawn(async move |model, cx| {
-                while let Some(state) = states.next().await {
-                    let updated = model.update(cx, |model: &mut SyncModel, cx| {
-                        model.state = state;
-                        cx.notify();
-                    });
-                    if updated.is_err() {
-                        break;
-                    }
-                }
-            });
-            SyncModel { state, _listen: listen }
+        cx.new(|cx| SyncModel {
+            state,
+            _listen: follow(
+                cx,
+                async move || states.next().await,
+                |model: &mut SyncModel, state| model.state = state,
+            ),
         })
     }
 
@@ -89,20 +77,18 @@ impl Bridge {
         T: Clone + Send + Sync + 'static,
     {
         let rows = list.rows().to_vec();
-        cx.new(|cx| {
-            let listen = cx.spawn(async move |model, cx| {
-                while list.next().await.is_some() {
-                    let rows = list.rows().to_vec();
-                    let updated = model.update(cx, |model: &mut ListModel<T>, cx| {
-                        model.rows = rows;
-                        cx.notify();
-                    });
-                    if updated.is_err() {
-                        break;
-                    }
-                }
-            });
-            ListModel { rows, _listen: listen }
+        cx.new(|cx| ListModel {
+            rows,
+            // A batch of changes is applied to the list, then its rows are
+            // read whole.
+            _listen: follow(
+                cx,
+                async move || {
+                    list.next().await?;
+                    Some(list.rows().to_vec())
+                },
+                |model: &mut ListModel<T>, rows| model.rows = rows,
+            ),
         })
     }
 
@@ -111,22 +97,13 @@ impl Bridge {
     pub fn profile_model(account: &Account, cx: &mut App) -> Entity<ProfileModel> {
         let mut profiles = account.profile();
         let profile = profiles.get();
-        cx.new(|cx| {
-            let listen = cx.spawn(async move |model, cx| {
-                while let Some(profile) = profiles.next().await {
-                    let updated = model.update(cx, |model: &mut ProfileModel, cx| {
-                        model.profile = profile;
-                        cx.notify();
-                    });
-                    if updated.is_err() {
-                        break;
-                    }
-                }
-            });
-            ProfileModel {
-                profile,
-                _listen: listen,
-            }
+        cx.new(|cx| ProfileModel {
+            profile,
+            _listen: follow(
+                cx,
+                async move || profiles.next().await,
+                |model: &mut ProfileModel, profile| model.profile = profile,
+            ),
         })
     }
 
@@ -151,6 +128,31 @@ impl SessionModel {
     pub const fn state(&self) -> &SessionState {
         &self.state
     }
+}
+
+/// Spawns the task that keeps `model` current: it awaits each value `next`
+/// yields, hands it to `apply` and notifies the model's observers. Ends when
+/// `next` yields `None` or the entity is dropped.
+fn follow<M, V>(
+    cx: &mut Context<M>,
+    mut next: impl AsyncFnMut() -> Option<V> + 'static,
+    apply: impl Fn(&mut M, V) + 'static,
+) -> Task<()>
+where
+    M: 'static,
+    V: 'static,
+{
+    cx.spawn(async move |model, cx| {
+        while let Some(value) = next().await {
+            let updated = model.update(cx, |model, cx| {
+                apply(model, value);
+                cx.notify();
+            });
+            if updated.is_err() {
+                break;
+            }
+        }
+    })
 }
 
 /// An account's latest sync state, for views to observe.
