@@ -1,0 +1,16 @@
+{
+  "version": "0.1.33",
+  "build": 550,
+  "appimage": {
+    "url": "https://github.com/Loaf-moe/loaf-chat/releases/download/v0.1.33/Loaf-Chat-0.1.33-x86_64.AppImage",
+    "sha256": "35c3434aa8baaa17a09681699cee314a75c964d300f66d71429c95065b330a87",
+    "size": 29796856,
+    "signature": "ky6BoO0scMCPVtAHZ6y87+k0Ds6/1mF/sM+7gzP/U5VyhuBcqxXhqmF8D6idC5rEXyAMOKS2GNA10RV3PK+iAg=="
+  },
+  "windows": {
+    "url": "https://github.com/Loaf-moe/loaf-chat/releases/download/v0.1.33/Loaf-Chat-0.1.33-windows-x64.zip",
+    "sha256": "b98839bcdc3fb76ba53b82479996fb2d9a68c8bcbe103e95c2aacec38a569601",
+    "size": 28884182,
+    "signature": "sTGnFUb0R3L4q7nThc0Swxx3BnSHa5szQ7k3TApugFrd7blRlXq67lHFe1h3CaxNozD1/fde1yFXJ6jcFRUfDQ=="
+  }
+}
