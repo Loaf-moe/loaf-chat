@@ -155,7 +155,7 @@ impl RowListState {
 
     /// The key of the selected row.
     #[must_use]
-    pub const fn selected(&self) -> Option<&SharedString> {
+    pub const fn selection(&self) -> Option<&SharedString> {
         self.selected.as_ref()
     }
 
@@ -439,8 +439,8 @@ mod unit_tests {
     }
 
     /// The selected row's key.
-    fn selected(list: &Entity<RowListState>, cx: &mut VisualTestContext) -> Option<String> {
-        list.read_with(cx, |list, _| list.selected().map(ToString::to_string))
+    fn selection(list: &Entity<RowListState>, cx: &mut VisualTestContext) -> Option<String> {
+        list.read_with(cx, |list, _| list.selection().map(ToString::to_string))
     }
 
     #[gpui::test]
@@ -464,7 +464,7 @@ mod unit_tests {
     fn clicking_a_row_selects_it(cx: &mut TestAppContext) {
         let (list, cx) = open(cx, usual());
         click(cx, "list-row general");
-        assert_eq!(selected(&list, cx).as_deref(), Some("!general:x"));
+        assert_eq!(selection(&list, cx).as_deref(), Some("!general:x"));
         assert!(cx.debug_bounds("list-row general selected").is_some());
     }
 
@@ -473,7 +473,7 @@ mod unit_tests {
         let (list, cx) = open(cx, usual());
         click(cx, "list-row infra");
         click(cx, "list-row Adalind");
-        assert_eq!(selected(&list, cx), None);
+        assert_eq!(selection(&list, cx), None);
         assert!(cx.debug_bounds("list-row infra selected").is_none());
         assert!(cx.debug_bounds("list-row Adalind selected").is_none());
     }
@@ -484,11 +484,11 @@ mod unit_tests {
         click(cx, "list-row general");
         cx.simulate_keystrokes("down");
         cx.run_until_parked();
-        assert_eq!(selected(&list, cx).as_deref(), Some("!design:x"));
+        assert_eq!(selection(&list, cx).as_deref(), Some("!design:x"));
         assert!(cx.debug_bounds("list-row design selected").is_some());
         cx.simulate_keystrokes("up");
         cx.run_until_parked();
-        assert_eq!(selected(&list, cx).as_deref(), Some("!general:x"));
+        assert_eq!(selection(&list, cx).as_deref(), Some("!general:x"));
     }
 
     #[gpui::test]
@@ -497,10 +497,10 @@ mod unit_tests {
         click(cx, "list-row general");
         list.update(cx, |list, cx| list.show(vec![channel("new"), channel("general")], cx));
         cx.run_until_parked();
-        assert_eq!(selected(&list, cx).as_deref(), Some("!general:x"));
+        assert_eq!(selection(&list, cx).as_deref(), Some("!general:x"));
         list.update(cx, |list, cx| list.show(vec![channel("new")], cx));
         cx.run_until_parked();
-        assert_eq!(selected(&list, cx), None);
+        assert_eq!(selection(&list, cx), None);
     }
 
     #[gpui::test]
