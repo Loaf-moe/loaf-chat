@@ -262,8 +262,8 @@ impl AccountSync {
                     Some(state) = room_list_states.next() => SyncChange::try_from(state).ok(),
                     Some(_) = loading.next() => Some(SyncChange::Counted),
                     Some(_) = room_changes.next() => Some(SyncChange::Counted),
-                    update = room_updates.recv() => match own_members.change_from(&client, update) {
-                        ControlFlow::Continue(change) => change,
+                    update = room_updates.recv() => match own_members.record_update(&client, update) {
+                        ControlFlow::Continue(may_be_new) => may_be_new.then_some(SyncChange::OwnMember),
                         ControlFlow::Break(()) => return,
                     },
                     else => return,
@@ -1168,19 +1168,14 @@ impl StoredValues {
 struct OwnMemberEvents(HashMap<OwnedRoomId, OwnedEventId>);
 
 impl OwnMemberEvents {
-    /// The change one receive of the room updates amounts to, recording
-    /// the own member events it brings: [`SyncChange::OwnMember`] when it
-    /// brings a new one, or when updates were missed and one of them may
-    /// have been it; `None` when it brings none. Breaks once the updates
-    /// have closed.
-    fn change_from(
-        &mut self,
-        client: &Client,
-        update: Result<RoomUpdates, RecvError>,
-    ) -> ControlFlow<(), Option<SyncChange>> {
+    /// Records the own member events one receive of the room updates
+    /// brings. Continues with whether one may be new: true when it brings
+    /// a new one, or when updates were missed and one of them may have
+    /// been it. Breaks once the updates have closed.
+    fn record_update(&mut self, client: &Client, update: Result<RoomUpdates, RecvError>) -> ControlFlow<(), bool> {
         match update {
-            Ok(updates) => ControlFlow::Continue(self.record_new(client, &updates).then_some(SyncChange::OwnMember)),
-            Err(RecvError::Lagged(_)) => ControlFlow::Continue(Some(SyncChange::OwnMember)),
+            Ok(updates) => ControlFlow::Continue(self.record_new(client, &updates)),
+            Err(RecvError::Lagged(_)) => ControlFlow::Continue(true),
             Err(RecvError::Closed) => ControlFlow::Break(()),
         }
     }
