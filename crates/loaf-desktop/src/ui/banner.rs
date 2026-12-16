@@ -145,14 +145,14 @@ impl From<Look> for Banner {
 /// What a slot remembers across frames: the banner it last showed, and its
 /// leave once it's gone.
 #[derive(Default)]
-struct Remembered {
+struct SlotMemory {
     /// The banner last shown.
     shown: Option<Look>,
     /// Its fade out, once the slot is emptied.
     leaving: Option<Transition>,
 }
 
-impl Remembered {
+impl SlotMemory {
     /// Shows `look`, calling off any leave.
     fn show(&mut self, look: Look) {
         self.shown = Some(look);
@@ -198,14 +198,14 @@ impl BannerSlot {
 
 impl RenderOnce for BannerSlot {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let remembered = window.use_keyed_state(self.id, cx, |_, _| Remembered::default());
+        let memory = window.use_keyed_state(self.id, cx, |_, _| SlotMemory::default());
         let slot = div().w_full();
         if let Some(banner) = self.banner {
-            remembered.update(cx, |remembered, _| remembered.show(Look::from(&banner)));
+            memory.update(cx, |memory, _| memory.show(Look::from(&banner)));
             return slot.child(banner);
         }
         let reduce = cx.reduce_motion();
-        match remembered.update(cx, |remembered, _| remembered.leave(Instant::now(), reduce)) {
+        match memory.update(cx, |memory, _| memory.leave(Instant::now(), reduce)) {
             Some((look, opacity)) => {
                 window.request_animation_frame();
                 slot.opacity(opacity).child(Banner::from(look))
