@@ -214,21 +214,21 @@ impl AccountSync {
         self.service.state().get().into()
     }
 
-    /// The rooms the client holds: every room the all-rooms list has brought
-    /// in, on this start or an earlier one.
-    pub(crate) fn arrived(&self) -> u32 {
+    /// How many rooms the client holds: every room the all-rooms list has
+    /// brought in, on this start or an earlier one.
+    pub(crate) fn room_count(&self) -> u32 {
         u32::try_from(self.client.rooms().len()).unwrap_or(u32::MAX)
     }
 
     /// The server's count of the account's rooms; `None` until its first
-    /// answer. A server that answers without a count counts as `arrived`,
-    /// so nothing waits for a number that never comes.
-    pub(crate) fn expected(&self, arrived: u32) -> Option<u32> {
+    /// answer. A server that answers without a count counts as
+    /// `room_count`, so nothing waits for a number that never comes.
+    pub(crate) fn server_room_count(&self, room_count: u32) -> Option<u32> {
         match self.all_rooms.loading_state().get() {
             RoomListLoadingState::NotLoaded => None,
             RoomListLoadingState::Loaded {
                 maximum_number_of_rooms,
-            } => Some(maximum_number_of_rooms.unwrap_or(arrived)),
+            } => Some(maximum_number_of_rooms.unwrap_or(room_count)),
         }
     }
 
