@@ -157,7 +157,9 @@ impl Root {
         let session = bridge.session_model(cx);
         cx.set_global(bridge);
         let page = Self::build_page(session.read(cx).state().clone(), window, cx);
-        let observing = cx.observe_in(&session, window, |this, _, window, cx| this.follow_session(window, cx));
+        let observing = cx.observe_in(&session, window, |this, _, window, cx| {
+            this.show_page_for_session(window, cx);
+        });
         // The core closes its store when told the app is going away.
         cx.on_app_quit(|_, cx| {
             let session = Arc::clone(cx.global::<Bridge>().core().session());
@@ -263,7 +265,7 @@ impl Root {
 
     /// Swaps the page when the session signs in or out; a page already
     /// showing its state stays as it is.
-    fn follow_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_page_for_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Self::Started {
             session,
             page,
