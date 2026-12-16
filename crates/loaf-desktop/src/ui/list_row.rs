@@ -147,6 +147,21 @@ impl ListRow {
         }
     }
 
+    /// The focus ring a focused row draws inside its edge: `line-focus` in
+    /// `focus`; `None` in any other state.
+    const fn focus_ring(&self, scheme: &Scheme) -> Option<BoxShadow> {
+        match self.state {
+            RowState::Focused => Some(BoxShadow {
+                color: scheme.focus,
+                offset: point(px(0.0), px(0.0)),
+                blur_radius: px(0.0),
+                spread_radius: LINE_FOCUS,
+                inset: true,
+            }),
+            RowState::Plain | RowState::Selected | RowState::Muted => None,
+        }
+    }
+
     /// What tests find its state by: `list-row {name} selected` or
     /// `list-row {name} muted`; `None` for a plain row.
     fn state_name(&self) -> Option<String> {
@@ -165,18 +180,12 @@ impl RenderOnce for ListRow {
         let inks = self.inks(&scheme);
         let selected = self.state.is_selected();
         let state_name = self.state_name();
+        let ring = self.focus_ring(&scheme);
         let on_click = self.on_click.filter(|_| self.state != RowState::Muted);
         let pressable = on_click.is_some();
         let name = self.name.clone();
         let row_name = format!("list-row {name}");
         let text_name = format!("list-row {name} text");
-        let ring = BoxShadow {
-            color: scheme.focus,
-            offset: point(px(0.0), px(0.0)),
-            blur_radius: px(0.0),
-            spread_radius: LINE_FOCUS,
-            inset: true,
-        };
         let lead: Option<AnyElement> = match self.lead {
             Lead::None => None,
             Lead::Icon(name) => Some(Icon::new(name).size(ICON_SM).text_color(inks.icon).into_any_element()),
@@ -201,7 +210,7 @@ impl RenderOnce for ListRow {
             .pl(if self.nested { SPACE_10 } else { SPACE_2 })
             .pr(SPACE_2)
             .rounded(RADIUS_MD)
-            .when(self.state == RowState::Focused, |row| row.shadow(vec![ring]))
+            .when_some(ring, |row, ring| row.shadow(vec![ring]))
             .when(pressable, gpui::Styled::cursor_pointer)
             .child(
                 div()
@@ -423,5 +432,36 @@ mod unit_tests {
         assert_eq!(first.size.height, ListSection::height(true));
         assert_eq!(later.size.height, ListSection::height(false));
         assert!(first.size.height < later.size.height, "{first:?} {later:?}");
+    }
+
+    /// One focused row in a column.
+    struct FocusedRow;
+
+    impl Render for FocusedRow {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .flex()
+                .flex_col()
+                .w(COLUMN)
+                .child(ListRow::new("design", "design").state(RowState::Focused))
+        }
+    }
+
+    #[gpui::test]
+    fn a_focused_row_is_filled_and_ringed(cx: &mut TestAppContext) {
+        let (_, cx) = themed_window(cx, WindowAppearance::Light, |_, _| FocusedRow);
+        cx.run_until_parked();
+        let scheme = cx.update(|_, cx| *cx.global::<Scheme>());
+        assert!(is_filled(cx, "list-row design", scheme.neutral_soft));
+        assert!(cx.debug_bounds("list-row design selected").is_some());
+        let ring = ListRow::new("design", "design")
+            .state(RowState::Focused)
+            .focus_ring(&scheme)
+            .map(|ring| (ring.color, ring.spread_radius, ring.inset));
+        assert_eq!(ring, Some((scheme.focus, LINE_FOCUS, true)));
+        let unringed = ListRow::new("design", "design")
+            .state(RowState::Selected)
+            .focus_ring(&scheme);
+        assert!(unringed.is_none());
     }
 }
