@@ -11,7 +11,7 @@ use core::pin::Pin;
 use core::time::Duration;
 use std::collections::{HashMap, HashSet};
 
-use eyeball_im::{Vector, VectorDiff};
+use eyeball_im::{Vector, VectorDiff, VectorSubscriberBatchedStream};
 use futures_util::stream::SelectAll;
 use futures_util::{Stream, StreamExt as _, pin_mut, stream};
 use matrix_sdk::deserialized_responses::{RawSyncOrStrippedState, SyncOrStrippedState};
@@ -27,7 +27,7 @@ use matrix_sdk_ui::room_list_service::{
     self, RoomList, RoomListDynamicEntriesController, RoomListItem, RoomListLoadingState,
 };
 use matrix_sdk_ui::spaces::room_list::SpaceRoomListPaginationState;
-use matrix_sdk_ui::spaces::{SpaceRoom, SpaceRoomList, SpaceService};
+use matrix_sdk_ui::spaces::{SpaceFilter, SpaceRoom, SpaceRoomList, SpaceService};
 use matrix_sdk_ui::sync_service::{self, State, SyncService};
 use tokio::select;
 use tokio::sync::broadcast::error::RecvError;
@@ -526,7 +526,7 @@ impl Spaces {
     /// `space` itself is logged, publishes nothing, and is tried again
     /// after a doubling wait from [`next_retry`] (1 s up to 60 s), or
     /// sooner on such a change. Runs until the space service is gone.
-    pub(crate) fn follow_tree<F, Fut>(&self, space: RoomId, mut publish: F) -> impl Future<Output = ()> + Send + 'static
+    pub(crate) fn follow_tree<F, Fut>(&self, space: RoomId, publish: F) -> impl Future<Output = ()> + Send + 'static
     where
         F: FnMut(SpaceTree) -> Fut + Send + 'static,
         Fut: Future<Output = ()> + Send,
@@ -539,51 +539,109 @@ impl Spaces {
             };
             // The space service's filters change whenever a joined space's
             // children do, so they say when to look.
-            let (_, mut graph_changes) = spaces.subscribe_to_space_filters().await;
-            let mut tree = HashSet::from([root.clone()]);
-            let mut retry = None;
-            loop {
-                // Read before loading, so a change made while it loads is
-                // seen after.
-                let before = synced_children(&client).await;
-                match load_space_lists(&spaces, &root).await {
-                    Ok(mut loaded) => {
-                        retry = None;
-                        tree = loaded.spaces();
-                        publish(space_tree(&root, &loaded.lists).await).await;
-                        loop {
-                            select! {
-                                Some(()) = loaded.changes.next() => {
-                                    publish(space_tree(&root, &loaded.lists).await).await;
-                                }
-                                Some(_) = graph_changes.next() => {
-                                    if differ_within(&tree, &before, &synced_children(&client).await) {
-                                        break;
-                                    }
-                                }
-                                else => return,
-                            }
-                        }
+            let (_, graph_changes) = spaces.subscribe_to_space_filters().await;
+            TreeFollow {
+                tree: HashSet::from([root.clone()]),
+                spaces,
+                client,
+                root,
+                graph_changes,
+                publish,
+                retry: None,
+            }
+            .run()
+            .await;
+        }
+    }
+}
+
+/// Follows one space's tree for [`Spaces::follow_tree`].
+struct TreeFollow<F> {
+    /// The space service the hierarchy lists come from.
+    spaces: Arc<SpaceService>,
+    /// The client whose synced state says what each space lists.
+    client: Client,
+    /// The space followed.
+    root: OwnedRoomId,
+    /// Yields whenever a joined space's children change.
+    graph_changes: VectorSubscriberBatchedStream<SpaceFilter>,
+    /// Takes each tree.
+    publish: F,
+    /// The spaces in the tree as last loaded; only the root before any
+    /// load.
+    tree: HashSet<OwnedRoomId>,
+    /// The wait before the last retry of a failed load; `None` once one
+    /// has loaded.
+    retry: Option<Duration>,
+}
+
+impl<F, Fut> TreeFollow<F>
+where
+    F: FnMut(SpaceTree) -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + Send,
+{
+    /// Loads the tree and publishes it until a space in it lists other
+    /// children, or waits to retry a failed load, then loads it again;
+    /// until the space service is gone.
+    async fn run(mut self) {
+        loop {
+            // Read before loading, so a change made while it loads is seen
+            // after.
+            let before = synced_children(&self.client).await;
+            let next = match load_space_lists(&self.spaces, &self.root).await {
+                Ok(loaded) => self.publish_until_children_change(loaded, &before).await,
+                Err(error) => self.wait_to_retry(&error, &before).await,
+            };
+            if next.is_break() {
+                return;
+            }
+        }
+    }
+
+    /// Publishes the tree `loaded` holds now and on each change to its
+    /// lists, until a space in it lists other children in sync than
+    /// `before`. Breaks once neither can change any more.
+    async fn publish_until_children_change(
+        &mut self,
+        mut loaded: SpaceLists,
+        before: &SyncedChildren,
+    ) -> ControlFlow<()> {
+        self.retry = None;
+        self.tree = loaded.spaces();
+        (self.publish)(space_tree(&self.root, &loaded.lists).await).await;
+        loop {
+            select! {
+                Some(()) = loaded.changes.next() => {
+                    (self.publish)(space_tree(&self.root, &loaded.lists).await).await;
+                }
+                Some(_) = self.graph_changes.next() => {
+                    if differ_within(&self.tree, before, &synced_children(&self.client).await) {
+                        return ControlFlow::Continue(());
                     }
-                    Err(error) => {
-                        let wait = next_retry(retry);
-                        retry = Some(wait);
-                        tracing::warn!(%error, ?wait, "keeping the space's rows as they were; trying again");
-                        let deadline = sleep(wait);
-                        pin_mut!(deadline);
-                        loop {
-                            select! {
-                                () = &mut deadline => break,
-                                change = graph_changes.next() => {
-                                    if change.is_none() {
-                                        return;
-                                    }
-                                    if differ_within(&tree, &before, &synced_children(&client).await) {
-                                        break;
-                                    }
-                                }
-                            }
-                        }
+                }
+                else => return ControlFlow::Break(()),
+            }
+        }
+    }
+
+    /// Logs `error` and waits the next doubling wait, or less when a space
+    /// in the tree lists other children in sync than `before`. Breaks once
+    /// the space service is gone.
+    async fn wait_to_retry(&mut self, error: &HierarchyFailed, before: &SyncedChildren) -> ControlFlow<()> {
+        let wait = next_retry(self.retry);
+        self.retry = Some(wait);
+        tracing::warn!(%error, ?wait, "keeping the space's rows as they were; trying again");
+        let deadline = sleep(wait);
+        pin_mut!(deadline);
+        loop {
+            select! {
+                () = &mut deadline => return ControlFlow::Continue(()),
+                change = self.graph_changes.next() => {
+                    if change.is_none() {
+                        return ControlFlow::Break(());
+                    }
+                    if differ_within(&self.tree, before, &synced_children(&self.client).await) {
+                        return ControlFlow::Continue(());
                     }
                 }
             }
