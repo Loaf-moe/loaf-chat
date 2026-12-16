@@ -2,12 +2,11 @@
 
 use alloc::sync::Arc;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, Global, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, Task, Window, div, px,
+    AnyElement, AppContext as _, Context, Entity, Global, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, Styled as _, Subscription, Task, Window, div, px,
 };
 
 use loaf_core::core::AppState;
-use loaf_core::rooms::SyncState;
 use loaf_core::session::{Account, SessionState};
 
 use crate::bridge::{Bridge, SessionModel, SyncModel};
@@ -76,18 +75,6 @@ impl Page {
                 )
         )
     }
-}
-
-/// Whether `sync` is ready: a sync has finished on this device.
-fn is_ready(sync: &Entity<SyncModel>, cx: &App) -> bool {
-    matches!(sync.read(cx).state(), SyncState::Ready { reachable: _ })
-}
-
-/// Whether the first-sync page is done: its sync is ready and it isn't
-/// signing out.
-fn is_finished(first_sync: &Entity<FirstSync>, cx: &App) -> bool {
-    let first_sync = first_sync.read(cx);
-    !first_sync.is_signing_out() && is_ready(first_sync.sync(), cx)
 }
 
 impl Render for Root {
@@ -196,7 +183,7 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Page {
-        if is_ready(&sync, cx) {
+        if sync.read(cx).is_ready() {
             return Page::Shell(cx.new(|cx| Shell::new(account, sync, window, cx)));
         }
         let following = cx.observe_in(&sync, window, |this, _, window, cx| {
@@ -254,7 +241,7 @@ impl Root {
     fn show_shell_once_synced(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(first_sync) = self
             .first_sync_page()
-            .filter(|first_sync| is_finished(first_sync, cx))
+            .filter(|first_sync| first_sync.read(cx).is_finished(cx))
             .cloned()
         else {
             return;
