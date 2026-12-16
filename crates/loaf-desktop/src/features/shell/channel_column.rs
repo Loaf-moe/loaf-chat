@@ -64,18 +64,34 @@ impl RenderOnce for ChannelColumn {
 /// labelled with its path, each channel a row with the hash, muted with a
 /// disabled join when the account isn't in it.
 pub fn space_entries(rows: &[SpaceRow]) -> Vec<ListEntry> {
-    let mut seen: Vec<&RoomId> = Vec::new();
-    let mut category: Option<String> = None;
     rows.iter()
-        .map(|row| match row {
-            SpaceRow::Category { id, path, joined: _ } => {
-                category = Some(category_key(id, &seen));
-                seen.push(id);
-                ListEntry::Section(path.join(PATH_SEPARATOR).into())
-            }
-            SpaceRow::Channel(channel) => ListEntry::Row(channel_row(channel, category.as_deref())),
-        })
+        .zip(category_keys(rows))
+        .map(|(row, category)| space_entry(row, category.as_deref()))
         .collect()
+}
+
+/// For each of `rows`, the key of the category it sits under, a category's
+/// heading under its own; `None` above the first category.
+fn category_keys<'rows>(rows: &'rows [SpaceRow]) -> impl Iterator<Item = Option<String>> + 'rows {
+    rows.iter().scan(
+        (Vec::new(), None),
+        |(seen, category): &mut (Vec<&'rows RoomId>, Option<String>), row| {
+            if let SpaceRow::Category { id, path: _, joined: _ } = row {
+                *category = Some(category_key(id, seen));
+                seen.push(id);
+            }
+            Some(category.clone())
+        },
+    )
+}
+
+/// `row` as the column lists it: a category as a section labelled with its
+/// path, a channel as a row under the category keyed `category`.
+fn space_entry(row: &SpaceRow, category: Option<&str>) -> ListEntry {
+    match row {
+        SpaceRow::Category { id: _, path, joined: _ } => ListEntry::Section(path.join(PATH_SEPARATOR).into()),
+        SpaceRow::Channel(channel) => ListEntry::Row(channel_row(channel, category)),
+    }
 }
 
 /// The key of the category `id`, which `seen` lists the categories above:
@@ -94,16 +110,16 @@ fn category_key(id: &RoomId, seen: &[&RoomId]) -> String {
 /// rows, then "Rooms" over the named rooms; a section with no rows isn't
 /// listed.
 pub fn home_entries(direct: &[DirectRow], rooms: &[Channel]) -> Vec<ListEntry> {
-    let mut entries = Vec::new();
-    if !direct.is_empty() {
-        entries.push(ListEntry::Section(copy::DIRECT_MESSAGES.into()));
-        entries.extend(direct.iter().map(|row| ListEntry::Row(direct_row(row))));
-    }
-    if !rooms.is_empty() {
-        entries.push(ListEntry::Section(copy::ROOMS.into()));
-        entries.extend(rooms.iter().map(|room| ListEntry::Row(channel_row(room, None))));
-    }
-    entries
+    section(copy::DIRECT_MESSAGES, direct.iter().map(RowSpec::from))
+        .chain(section(copy::ROOMS, rooms.iter().map(|room| channel_row(room, None))))
+        .collect()
+}
+
+/// A section labelled `label` over `rows`; nothing when there are no rows.
+fn section(label: &'static str, rows: impl Iterator<Item = RowSpec>) -> impl Iterator<Item = ListEntry> {
+    let mut rows = rows.peekable();
+    let heading = rows.peek().is_some().then(|| ListEntry::Section(label.into()));
+    heading.into_iter().chain(rows.map(ListEntry::Row))
 }
 
 /// `channel` as a row, keyed by its room and the `category` it sits under
@@ -127,40 +143,43 @@ fn channel_row(channel: &Channel, category: Option<&str>) -> RowSpec {
     }
 }
 
-/// A direct row: a conversation with its person's or its group's avatar, a
-/// person as a label over their rooms, and those rooms nested under them.
-fn direct_row(row: &DirectRow) -> RowSpec {
-    let (key, name, lead, nested, selectable) = match row {
-        DirectRow::Conversation { room, name, kind } => {
-            let avatar = match kind {
-                ConversationKind::Person => Avatar::person(room.as_str().to_owned(), name.clone()),
-                ConversationKind::Group => Avatar::room(room.as_str().to_owned(), name.clone()),
-            };
-            (room.as_str(), name.as_str(), Lead::Avatar(avatar), false, true)
+impl From<&DirectRow> for RowSpec {
+    /// A direct row: a conversation with its person's or its group's avatar,
+    /// a person as a label over their rooms, and those rooms nested under
+    /// them.
+    fn from(row: &DirectRow) -> Self {
+        let (key, name, lead, nested, selectable) = match row {
+            DirectRow::Conversation { room, name, kind } => {
+                let avatar = match kind {
+                    ConversationKind::Person => Avatar::person(room.as_str().to_owned(), name.clone()),
+                    ConversationKind::Group => Avatar::room(room.as_str().to_owned(), name.clone()),
+                };
+                (room.as_str(), name.as_str(), Lead::Avatar(avatar), false, true)
+            }
+            DirectRow::Person { user, name } => (
+                user.as_str(),
+                name.as_str(),
+                Lead::Avatar(Avatar::person(user.as_str().to_owned(), name.clone())),
+                false,
+                false,
+            ),
+            DirectRow::Nested { room, name } => (
+                room.as_str(),
+                name.as_deref().unwrap_or(copy::DIRECT_MESSAGE),
+                Lead::None,
+                true,
+                true,
+            ),
+        };
+        Self {
+            key: key.to_owned().into(),
+            name: name.to_owned().into(),
+            lead,
+            nested,
+            muted: false,
+            selectable,
+            end: None,
         }
-        DirectRow::Person { user, name } => (
-            user.as_str(),
-            name.as_str(),
-            Lead::Avatar(Avatar::person(user.as_str().to_owned(), name.clone())),
-            false,
-            false,
-        ),
-        DirectRow::Nested { room, name } => (
-            room.as_str(),
-            name.as_deref().unwrap_or(copy::DIRECT_MESSAGE),
-            Lead::None,
-            true,
-            true,
-        ),
-    };
-    RowSpec {
-        key: key.to_owned().into(),
-        name: name.to_owned().into(),
-        lead,
-        nested,
-        muted: false,
-        selectable,
-        end: None,
     }
 }
 
