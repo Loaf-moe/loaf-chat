@@ -104,6 +104,21 @@ impl Banner {
         self.on_dismiss = Some(Box::new(handler));
         self
     }
+
+    /// What tests find its content by: `error: {title} {body}` for a danger
+    /// banner, `banner: {title} {body}` for the others; the title alone
+    /// when it has no body.
+    fn content_name(&self) -> String {
+        let prefix = if self.tone == BannerTone::Danger {
+            "error"
+        } else {
+            "banner"
+        };
+        match &self.body {
+            Some(body) => format!("{prefix}: {} {body}", self.title),
+            None => format!("{prefix}: {}", self.title),
+        }
+    }
 }
 
 /// What a banner shows, kept so it can be drawn while it leaves.
@@ -221,15 +236,7 @@ impl RenderOnce for Banner {
         let (fill, ink) = self.tone.colors(&scheme);
         let title = self.title.clone();
         let fill_name = format!("banner {title} fill {}", fill.to_hex());
-        let prefix = if self.tone == BannerTone::Danger {
-            "error"
-        } else {
-            "banner"
-        };
-        let content_name = match &self.body {
-            Some(body) => format!("{prefix}: {title} {body}"),
-            None => format!("{prefix}: {title}"),
-        };
+        let content_name = self.content_name();
         let banner = div()
             .debug_selector(move || fill_name)
             .w_full()
