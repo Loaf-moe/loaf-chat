@@ -217,6 +217,24 @@ enum WarmUp {
     Done,
 }
 
+impl WarmUp {
+    /// Moves a due warm-up to running; returns whether it was due.
+    fn begin(&mut self) -> bool {
+        let is_due = *self == Self::Due;
+        if is_due {
+            *self = Self::Running;
+        }
+        is_due
+    }
+
+    /// Makes a running warm-up due again, for a stop that cut it short.
+    fn cut_short(&mut self) {
+        if *self == Self::Running {
+            *self = Self::Due;
+        }
+    }
+}
+
 /// Whether the server has sliding sync, as far as is known.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Support {
@@ -242,6 +260,19 @@ struct Control {
     /// The wait before the last restart; `None` once the sync has answered
     /// since, so the next restart comes after the shortest wait.
     restart_delay: Option<Duration>,
+}
+
+impl Control {
+    /// Records that the session no longer wants the sync, so the next
+    /// restart comes after the shortest wait, and stops the check and the
+    /// restart under way.
+    fn stop(&mut self) {
+        self.wanted = false;
+        self.restart_delay = None;
+        for task in [self.checking.take(), self.restarting.take()].into_iter().flatten() {
+            task.abort();
+        }
+    }
 }
 
 impl RoomsService {
@@ -400,12 +431,8 @@ impl RoomsService {
     /// service, and again after a stop cut it short. A space whose
     /// hierarchy fails is logged and skipped.
     fn keep_every_spaces_rows(&self) {
-        {
-            let mut warm_up = lock(&self.warm_up);
-            if *warm_up != WarmUp::Due {
-                return;
-            }
-            *warm_up = WarmUp::Running;
+        if !lock(&self.warm_up).begin() {
+            return;
         }
         let spaces = self.sync.spaces();
         let space_rows = self.space_rows.clone();
@@ -455,25 +482,19 @@ impl RoomsService {
     /// A stop asked for isn't reported as the server being out of reach.
     pub(crate) async fn stop(&self) {
         let mut control = self.control.lock().await;
-        control.wanted = false;
-        control.restart_delay = None;
-        for task in [control.checking.take(), control.restarting.take()]
-            .into_iter()
-            .flatten()
-        {
-            task.abort();
-        }
+        control.stop();
+        self.stop_one_shots();
+        self.sync.stop().await;
+        self.publish(&control).await;
+    }
+
+    /// Stops the profile asks and the warm-up, which is due again if this
+    /// cut it short.
+    fn stop_one_shots(&self) {
         for task in lock(&self.one_shots).drain(..) {
             task.abort();
         }
-        {
-            let mut warm_up = lock(&self.warm_up);
-            if *warm_up == WarmUp::Running {
-                *warm_up = WarmUp::Due;
-            }
-        }
-        self.sync.stop().await;
-        self.publish(&control).await;
+        lock(&self.warm_up).cut_short();
     }
 
     /// Starts the sync if the server has sliding sync, asking it first when
