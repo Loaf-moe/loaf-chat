@@ -13,8 +13,8 @@ use std::collections::{HashMap, HashSet};
 
 use eyeball_im::{Vector, VectorDiff};
 use futures_util::stream::SelectAll;
-use futures_util::{Stream, StreamExt as _, pin_mut};
-use matrix_sdk::deserialized_responses::SyncOrStrippedState;
+use futures_util::{Stream, StreamExt as _, pin_mut, stream};
+use matrix_sdk::deserialized_responses::{RawSyncOrStrippedState, SyncOrStrippedState};
 use matrix_sdk::ruma::api::FeatureFlag;
 use matrix_sdk::ruma::events::SyncStateEvent;
 use matrix_sdk::ruma::events::space::child::SpaceChildEventContent;
@@ -558,25 +558,32 @@ impl Spaces {
 /// `m.space.child` state. A child event whose content has no `via` removes
 /// the child, as Matrix specifies, and doesn't read as one.
 async fn synced_children(client: &Client) -> SyncedChildren {
-    let mut children = SyncedChildren::new();
-    for space in client.joined_space_rooms() {
-        let listed = match space.get_state_events_static::<SpaceChildEventContent>().await {
-            Ok(events) => events
-                .into_iter()
-                .filter_map(|event| match event.deserialize() {
-                    Ok(SyncOrStrippedState::Sync(SyncStateEvent::Original(event))) => Some(event.state_key),
-                    Ok(SyncOrStrippedState::Stripped(event)) => Some(event.state_key),
-                    Ok(SyncOrStrippedState::Sync(SyncStateEvent::Redacted(_))) | Err(_) => None,
-                })
-                .collect(),
-            Err(error) => {
-                tracing::warn!(%error, space = %space.room_id(), "couldn't read a space's children");
-                BTreeSet::new()
-            }
-        };
-        children.insert(space.room_id().to_owned(), listed);
+    stream::iter(client.joined_space_rooms())
+        .then(|space| async move { (space.room_id().to_owned(), children_listed_by(&space).await) })
+        .collect()
+        .await
+}
+
+/// The children `space` lists in its synced `m.space.child` state; none,
+/// logged, when that state couldn't be read.
+async fn children_listed_by(space: &matrix_sdk::Room) -> BTreeSet<OwnedRoomId> {
+    match space.get_state_events_static::<SpaceChildEventContent>().await {
+        Ok(events) => events.iter().filter_map(listed_child).collect(),
+        Err(error) => {
+            tracing::warn!(%error, space = %space.room_id(), "couldn't read a space's children");
+            BTreeSet::new()
+        }
     }
-    children
+}
+
+/// The child an `m.space.child` event lists; `None` for one that is
+/// redacted or doesn't read.
+fn listed_child(event: &RawSyncOrStrippedState<SpaceChildEventContent>) -> Option<OwnedRoomId> {
+    match event.deserialize() {
+        Ok(SyncOrStrippedState::Sync(SyncStateEvent::Original(event))) => Some(event.state_key),
+        Ok(SyncOrStrippedState::Stripped(event)) => Some(event.state_key),
+        Ok(SyncOrStrippedState::Sync(SyncStateEvent::Redacted(_))) | Err(_) => None,
+    }
 }
 
 /// Whether any space in `tree` lists other children in `after` than in
@@ -643,12 +650,17 @@ async fn load_to_end(list: &SpaceRoomList) -> Result<(), matrix_sdk::Error> {
 /// invited to is left out, and so is a space already above on the path, so a
 /// space that contains itself ends. A blank name becomes the room's id.
 async fn space_tree(root: &OwnedRoomId, lists: &BTreeMap<OwnedRoomId, SpaceRoomList>) -> SpaceTree {
-    let mut children = BTreeMap::new();
-    for (space, list) in lists {
-        children.insert(space.clone(), list.rooms().await);
-    }
+    let children = listed_rooms(lists).await;
     let mut path = vec![root.clone()];
     tree_of(root, &children, &mut path)
+}
+
+/// What each of `lists` holds now, by its space.
+async fn listed_rooms(lists: &BTreeMap<OwnedRoomId, SpaceRoomList>) -> BTreeMap<OwnedRoomId, Vec<SpaceRoom>> {
+    stream::iter(lists)
+        .then(|(space, list)| async move { (space.clone(), list.rooms().await) })
+        .collect()
+        .await
 }
 
 /// The tree under `space`, from each space's `children`; `path` holds the
