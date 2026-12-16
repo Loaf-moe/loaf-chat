@@ -1,5 +1,5 @@
-//! The rules of our own for a list's rows: flattening a space into its
-//! categories and channels, grouping direct rooms by person, and what
+//! The rules of our own for a list's rows: a space's rows, its categories
+//! and channels in one list; direct rooms grouped by person; and what
 //! stands in for a missing name. Each keeps the order it is given.
 
 use core::iter;

@@ -83,8 +83,8 @@ The lists are matrix-sdk-ui's, mapped into the core's row types:
 `SyncService` (offline mode) for sync, `RoomListService` for the room count
 and for Home's rooms and direct messages, and `SpaceService` with its
 `SpaceRoomList` for the rail and for a space's children, joined or not. The
-core adds only what those don't do: flattening a space's categories into
-one list of rows, deciding what is on Home, grouping one person's several
+core adds only what those don't do: a space's rows, its categories and
+channels in one list, deciding what is on Home, grouping one person's several
 direct rooms, and keeping a space's last rows for an offline start. It
 also loads a space again when sync shows its children changed, since the
 SDK's list only updates the rows it already holds. On
