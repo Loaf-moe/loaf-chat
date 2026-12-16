@@ -470,7 +470,7 @@ impl SpaceLists {
 }
 
 /// The children each joined space lists in its synced state, by space.
-type SyncedChildren = HashMap<OwnedRoomId, BTreeSet<OwnedRoomId>>;
+type SpaceChildren = HashMap<OwnedRoomId, BTreeSet<OwnedRoomId>>;
 
 impl Spaces {
     /// Calls `publish` with the top-level joined spaces now and after each
@@ -593,7 +593,7 @@ where
         loop {
             // Read before loading, so a change made while it loads is seen
             // after.
-            let before = synced_children(&self.client).await;
+            let before = space_children(&self.client).await;
             let next = match load_space_lists(&self.spaces, &self.root).await {
                 Ok(loaded) => self.publish_until_children_change(loaded, &before).await,
                 Err(error) => self.wait_to_retry(&error, &before).await,
@@ -610,7 +610,7 @@ where
     async fn publish_until_children_change(
         &mut self,
         mut loaded: SpaceLists,
-        before: &SyncedChildren,
+        before: &SpaceChildren,
     ) -> ControlFlow<()> {
         self.retry = None;
         self.tree = loaded.spaces();
@@ -621,7 +621,7 @@ where
                     (self.publish)(space_tree(&self.root, &loaded.lists).await).await;
                 }
                 Some(_) = self.graph_changes.next() => {
-                    if differ_within(&self.tree, before, &synced_children(&self.client).await) {
+                    if differ_within(&self.tree, before, &space_children(&self.client).await) {
                         return ControlFlow::Continue(());
                     }
                 }
@@ -633,7 +633,7 @@ where
     /// Logs `error` and waits the next doubling wait, or less when a space
     /// in the tree lists other children in sync than `before`. Breaks once
     /// the space service is gone.
-    async fn wait_to_retry(&mut self, error: &HierarchyError, before: &SyncedChildren) -> ControlFlow<()> {
+    async fn wait_to_retry(&mut self, error: &HierarchyError, before: &SpaceChildren) -> ControlFlow<()> {
         let wait = next_retry(self.retry);
         self.retry = Some(wait);
         tracing::warn!(%error, ?wait, "keeping the space's rows as they were; trying again");
@@ -646,7 +646,7 @@ where
                     if change.is_none() {
                         return ControlFlow::Break(());
                     }
-                    if differ_within(&self.tree, before, &synced_children(&self.client).await) {
+                    if differ_within(&self.tree, before, &space_children(&self.client).await) {
                         return ControlFlow::Continue(());
                     }
                 }
@@ -658,7 +658,7 @@ where
 /// The children each joined space of `client` lists in its synced
 /// `m.space.child` state. A child event whose content has no `via` removes
 /// the child, as Matrix specifies, and doesn't read as one.
-async fn synced_children(client: &Client) -> SyncedChildren {
+async fn space_children(client: &Client) -> SpaceChildren {
     stream::iter(client.joined_space_rooms())
         .then(|space| async move { (space.room_id().to_owned(), children_listed_by(&space).await) })
         .collect()
@@ -689,7 +689,7 @@ fn listed_child(event: &RawSyncOrStrippedState<SpaceChildEventContent>) -> Optio
 
 /// Whether any space in `tree` lists other children in `after` than in
 /// `before`.
-fn differ_within(tree: &HashSet<OwnedRoomId>, before: &SyncedChildren, after: &SyncedChildren) -> bool {
+fn differ_within(tree: &HashSet<OwnedRoomId>, before: &SpaceChildren, after: &SpaceChildren) -> bool {
     tree.iter().any(|space| before.get(space) != after.get(space))
 }
 
