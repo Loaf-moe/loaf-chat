@@ -346,7 +346,7 @@ impl AccountSync {
         self.client
             .joined_space_rooms()
             .iter()
-            .filter_map(|room| core_room_id(room.room_id()))
+            .filter_map(|room| core_room_id(room.room_id()).ok())
             .collect()
     }
 
@@ -507,7 +507,7 @@ impl Spaces {
             .top_level_joined_spaces()
             .await
             .iter()
-            .filter_map(|space| core_room_id(&space.room_id))
+            .filter_map(|space| core_room_id(&space.room_id).ok())
             .collect()
     }
 
@@ -907,7 +907,7 @@ async fn home_rows(rooms: &Vector<RoomListItem>) -> (Vec<DirectRoom>, Vec<Channe
     let mut named = Vec::new();
     for (room, id) in rooms
         .iter()
-        .filter_map(|room| Some((room, core_room_id(room.room_id())?)))
+        .filter_map(|room| Some((room, core_room_id(room.room_id()).ok()?)))
     {
         let direct_targets = direct_targets(room);
         match shown_name(room) {
@@ -977,7 +977,7 @@ impl TryFrom<&SpaceRoom> for Space {
     /// The space, named by its own name or, when it has none that shows,
     /// its id.
     fn try_from(space: &SpaceRoom) -> Result<Self, InvalidRoomId> {
-        let id = listed_id(space)?;
+        let id = core_room_id(&space.room_id)?;
         Ok(Self {
             name: room_name(&id, space.name.as_deref()),
             id,
@@ -991,7 +991,7 @@ impl TryFrom<&SpaceRoom> for Channel {
     /// The room a space lists, named by its own name or, when it has none
     /// that shows, its id.
     fn try_from(room: &SpaceRoom) -> Result<Self, InvalidRoomId> {
-        let id = listed_id(room)?;
+        let id = core_room_id(&room.room_id)?;
         Ok(Self {
             name: room_name(&id, room.name.as_deref()),
             id,
@@ -1000,19 +1000,10 @@ impl TryFrom<&SpaceRoom> for Channel {
     }
 }
 
-/// The id of a room a space lists. One the core doesn't read, which a
-/// server never sends, is logged.
-fn listed_id(room: &SpaceRoom) -> Result<RoomId, InvalidRoomId> {
-    RoomId::try_from(&*room.room_id)
-        .inspect_err(|error| tracing::warn!(%error, room = %room.room_id, "skipping a listed room whose id isn't one"))
-}
-
-/// The core's id for the SDK's; `None` for one it doesn't read, which a
-/// server never sends, logged.
-fn core_room_id(room: &SdkRoomId) -> Option<RoomId> {
-    RoomId::try_from(room)
-        .inspect_err(|error| tracing::warn!(%error, %room, "skipping a room whose id isn't one"))
-        .ok()
+/// The core's id for the SDK's. One the core doesn't read, which a server
+/// never sends, is logged.
+fn core_room_id(room: &SdkRoomId) -> Result<RoomId, InvalidRoomId> {
+    RoomId::try_from(room).inspect_err(|error| tracing::warn!(%error, %room, "skipping a room whose id isn't one"))
 }
 
 impl TryFrom<&SdkRoomId> for RoomId {
