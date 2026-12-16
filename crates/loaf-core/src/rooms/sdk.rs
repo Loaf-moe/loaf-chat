@@ -849,7 +849,7 @@ async fn rooms_in_spaces(spaces: &SpaceService) -> HashSet<OwnedRoomId> {
 }
 
 /// Every room any joined space lists, as deep as they go, worked out from
-/// the client's rooms now rather than the space service's last update.
+/// the client's rooms as they are now.
 async fn rooms_in_spaces_now(spaces: &SpaceService) -> HashSet<OwnedRoomId> {
     spaces
         .space_filters()
@@ -1412,4 +1412,5 @@ mod unit_tests {
             ]
         );
     }
+
 }
