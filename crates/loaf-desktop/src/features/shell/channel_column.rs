@@ -1,6 +1,8 @@
 //! The channel column: the open space's name over its rows, or Home's
 //! direct messages and rooms.
 
+use alloc::rc::Rc;
+
 use gpui::{App, Entity, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div, px};
 use loaf_core::rooms::{Channel, ConversationKind, DirectRow, RoomId, SpaceRow};
 
@@ -72,12 +74,12 @@ pub fn space_entries(rows: &[SpaceRow]) -> Vec<ListEntry> {
 
 /// For each of `rows`, the key of the category it sits under, a category's
 /// heading under its own; `None` above the first category.
-fn category_keys<'rows>(rows: &'rows [SpaceRow]) -> impl Iterator<Item = Option<String>> + 'rows {
+fn category_keys<'rows>(rows: &'rows [SpaceRow]) -> impl Iterator<Item = Option<Rc<str>>> + 'rows {
     rows.iter().scan(
         (Vec::new(), None),
-        |(seen, category): &mut (Vec<&'rows RoomId>, Option<String>), row| {
+        |(seen, category): &mut (Vec<&'rows RoomId>, Option<Rc<str>>), row| {
             if let SpaceRow::Category { id, path: _, joined: _ } = row {
-                *category = Some(category_key(id, seen));
+                *category = Some(category_key(id, seen).into());
                 seen.push(id);
             }
             Some(category.clone())
