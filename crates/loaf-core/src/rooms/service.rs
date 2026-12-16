@@ -48,14 +48,14 @@ impl SyncSetupError {
 /// A space's hierarchy couldn't be loaded.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("couldn't load the hierarchy of {space}: {message}")]
-pub(crate) struct HierarchyFailed {
+pub(crate) struct HierarchyError {
     /// The space whose hierarchy was asked for.
     space: String,
     /// What failed, in the SDK's words.
     message: String,
 }
 
-impl HierarchyFailed {
+impl HierarchyError {
     /// Loading `space`'s hierarchy failed with `error`.
     pub(crate) fn new(space: &str, error: &impl Display) -> Self {
         Self {

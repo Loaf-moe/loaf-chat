@@ -34,7 +34,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{sleep, timeout};
 
 use super::rows::{Child, DirectRoom, Person, SpaceTree, given_name, room_name};
-use super::service::{HierarchyFailed, SyncSetupError};
+use super::service::{HierarchyError, SyncSetupError};
 use super::{Channel, InvalidRoomId, RoomId, Space, SpaceRow};
 use crate::retry::next_retry;
 use crate::session::{MatrixClient, UserId};
@@ -512,9 +512,9 @@ impl Spaces {
     /// # Errors
     ///
     /// The hierarchy call for `space` itself failed.
-    pub(crate) async fn load_tree(&self, space: &RoomId) -> Result<SpaceTree, HierarchyFailed> {
+    pub(crate) async fn load_tree(&self, space: &RoomId) -> Result<SpaceTree, HierarchyError> {
         let root =
-            OwnedRoomId::try_from(space).map_err(|_invalid| HierarchyFailed::new(space.as_str(), &"not a room id"))?;
+            OwnedRoomId::try_from(space).map_err(|_invalid| HierarchyError::new(space.as_str(), &"not a room id"))?;
         let lists = load_space_lists(&self.service, &root).await?;
         Ok(space_tree(&root, &lists.lists).await)
     }
@@ -633,7 +633,7 @@ where
     /// Logs `error` and waits the next doubling wait, or less when a space
     /// in the tree lists other children in sync than `before`. Breaks once
     /// the space service is gone.
-    async fn wait_to_retry(&mut self, error: &HierarchyFailed, before: &SyncedChildren) -> ControlFlow<()> {
+    async fn wait_to_retry(&mut self, error: &HierarchyError, before: &SyncedChildren) -> ControlFlow<()> {
         let wait = next_retry(self.retry);
         self.retry = Some(wait);
         tracing::warn!(%error, ?wait, "keeping the space's rows as they were; trying again");
@@ -700,7 +700,7 @@ fn differ_within(tree: &HashSet<OwnedRoomId>, before: &SyncedChildren, after: &S
 /// # Errors
 ///
 /// The hierarchy call for `root` itself failed.
-async fn load_space_lists(spaces: &SpaceService, root: &OwnedRoomId) -> Result<SpaceLists, HierarchyFailed> {
+async fn load_space_lists(spaces: &SpaceService, root: &OwnedRoomId) -> Result<SpaceLists, HierarchyError> {
     let mut loaded = SpaceLists::default();
     let mut waiting = VecDeque::from([root.clone()]);
     while let Some(space) = waiting.pop_front() {
@@ -711,7 +711,7 @@ async fn load_space_lists(spaces: &SpaceService, root: &OwnedRoomId) -> Result<S
         // Subscribed before it loads, so no change after is missed.
         loaded.watch_changes_of(&list).await;
         if let Err(error) = load_to_end(&list).await {
-            let failed = HierarchyFailed::new(space.as_str(), &error);
+            let failed = HierarchyError::new(space.as_str(), &error);
             if space == *root {
                 return Err(failed);
             }
