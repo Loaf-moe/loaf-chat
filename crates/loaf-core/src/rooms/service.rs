@@ -318,10 +318,10 @@ impl RoomsService {
         let profile = SharedObservable::new(Profile {
             display_name: stored.display_name().await,
         });
-        let arrived = sync.arrived();
+        let arrived = sync.room_count();
         let report = SyncReport {
             finished_before,
-            expected: sync.expected(arrived),
+            expected: sync.server_room_count(arrived),
             arrived,
             running: true,
         };
@@ -648,10 +648,10 @@ impl RoomsService {
     /// What the sync reports now, with `finished_before` and the server's
     /// `support` for sliding sync as known.
     fn report(&self, finished_before: bool, support: Support) -> SyncReport {
-        let arrived = self.sync.arrived();
+        let arrived = self.sync.room_count();
         SyncReport {
             finished_before,
-            expected: self.sync.expected(arrived),
+            expected: self.sync.server_room_count(arrived),
             arrived,
             running: !self.sync.status().is_down() && support != Support::Unanswered,
         }
