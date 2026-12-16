@@ -255,13 +255,13 @@ struct Shell {
 }
 
 impl Shell {
-    /// Signs in and waits for the shell.
+    /// Signs in and waits for the shell with its spaces on the rail.
     fn open<'app>(cx: &'app mut TestAppContext, ports: &Ports) -> (&'app mut VisualTestContext, Self) {
         Self::open_with(cx, ports, &[])
     }
 
     /// Signs in to an account that also holds `more`, and waits for the
-    /// shell.
+    /// shell with its spaces on the rail.
     fn open_with<'app>(
         cx: &'app mut TestAppContext,
         ports: &Ports,
@@ -289,7 +289,10 @@ impl Shell {
         });
         let cx = open_app(cx, ports, server.address());
         sign_in(cx, ports, &server);
-        wait_for(cx, "space-rail");
+        // The rail's spaces come in after the shell shows.
+        for space in ["Family", "Games", "Loaf"] {
+            wait_for(cx, &format!("rail-item {space}"));
+        }
         (cx, Self { server, answer, name })
     }
 
@@ -316,15 +319,21 @@ fn assert_in_order(cx: &mut VisualTestContext, labels: &[&str]) {
     );
 }
 
-/// Scrolls what is labelled `label` as far down as it goes.
-fn scroll_to_end(cx: &mut VisualTestContext, label: &str) {
-    let position = bounds(cx, label).center();
-    cx.simulate_event(ScrollEvent {
-        position,
-        delta: ScrollDelta::Pixels(point(px(0.0), px(-100_000.0))),
-        ..ScrollEvent::default()
+/// Scrolls the list whose first row is labelled `first` as far down as it
+/// goes, until it shows the one labelled `last`. The rows come in batches,
+/// so the end moves down until the last of them is in.
+#[track_caller]
+fn scroll_to_end(cx: &mut VisualTestContext, first: &str, last: &str) {
+    let position = bounds(cx, first).center();
+    wait_until(cx, |cx| {
+        cx.simulate_event(ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-100_000.0))),
+            ..ScrollEvent::default()
+        });
+        cx.run_until_parked();
+        is_shown(cx, last)
     });
-    cx.run_until_parked();
 }
 
 /// Forty rooms outside every space, `room00` to `room39`.
@@ -518,8 +527,7 @@ fn the_columns_last_row_scrolls_clear_of_the_profile_card(cx: &mut TestAppContex
     let (cx, _shell) = Shell::open_with(cx, &ports, &forty_rooms());
     wait_for(cx, "list-row room00");
 
-    scroll_to_end(cx, "list-row room00");
-    wait_for(cx, "list-row room39");
+    scroll_to_end(cx, "list-row room00", "list-row room39");
     let last = bounds(cx, "list-row room39");
     let foot = bounds(cx, "shell foot");
     assert!(last.bottom() <= foot.top(), "{last:?} under {foot:?}");
@@ -535,8 +543,7 @@ fn the_columns_last_row_scrolls_clear_of_the_problem_banner(cx: &mut TestAppCont
     let _outage = ports.block_on(shell.server.take_down());
     wait_for(cx, &banner);
 
-    scroll_to_end(cx, "list-row room00");
-    wait_for(cx, "list-row room39");
+    scroll_to_end(cx, "list-row room00", "list-row room39");
     let last = bounds(cx, "list-row room39");
     let foot = bounds(cx, "shell foot");
     assert!(last.bottom() <= foot.top(), "{last:?} under {foot:?}");
@@ -548,8 +555,7 @@ fn the_problem_banner_lifts_the_columns_last_row_clear(cx: &mut TestAppContext) 
     let ports = Ports::new();
     let (cx, shell) = Shell::open_with(cx, &ports, &forty_rooms());
     wait_for(cx, "list-row room00");
-    scroll_to_end(cx, "list-row room00");
-    wait_for(cx, "list-row room39");
+    scroll_to_end(cx, "list-row room00", "list-row room39");
 
     // Nothing scrolls or moves the mouse once the banner shows.
     let banner = format!("banner: can't reach {SERVER} Trying again.");
@@ -570,7 +576,7 @@ fn the_rails_last_space_scrolls_clear_of_the_profile_card(cx: &mut TestAppContex
     wait_for(cx, "rail-item space29");
     let home = bounds(cx, "rail-item Home");
 
-    scroll_to_end(cx, "rail-item space00");
+    scroll_to_end(cx, "rail-item space00", "rail-item space29");
     let last = bounds(cx, "rail-item space29");
     let foot = bounds(cx, "shell foot");
     assert!(last.bottom() <= foot.top(), "{last:?} under {foot:?}");
