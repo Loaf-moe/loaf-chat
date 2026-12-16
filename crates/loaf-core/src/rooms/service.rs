@@ -119,6 +119,17 @@ struct ProfileAsker {
 }
 
 impl ProfileAsker {
+    /// Asks as `client`, keeping the answer in `stored` and publishing it
+    /// to `profile`.
+    fn new(client: MatrixClient, stored: StoredValues, profile: SharedObservable<Profile>) -> Self {
+        Self {
+            client,
+            stored,
+            profile,
+            one_at_a_time: Arc::default(),
+        }
+    }
+
     /// Asks the server for the display name and, when it differs from the
     /// one known, keeps it with the store and publishes it. A blank name
     /// reads as none. A failed ask is logged and changes nothing.
@@ -131,9 +142,14 @@ impl ProfileAsker {
                 return;
             }
         };
-        if self.profile.get().display_name == display_name {
-            return;
+        if self.profile.get().display_name != display_name {
+            self.keep(display_name).await;
         }
+    }
+
+    /// Keeps `display_name` with the store, logging a store that won't take
+    /// it, and publishes it.
+    async fn keep(&self, display_name: Option<String>) {
         if let Err(error) = self.stored.keep_display_name(display_name.as_deref()).await {
             tracing::warn!(%error, "couldn't keep the account's display name");
         }
@@ -289,11 +305,7 @@ impl RoomsService {
         runtime: &Arc<CoreRuntime>,
     ) -> Result<Arc<Self>, SyncSetupError> {
         let sync = AccountSync::new(client).await?;
-        // Unread, it costs the first-sync page once more, nothing else.
-        let finished_before = sync.is_first_sync_finished().await.unwrap_or_else(|error| {
-            tracing::warn!(%error, "couldn't read whether a sync has finished here; showing the first sync");
-            false
-        });
+        let finished_before = has_finished_before(&sync).await;
         let server = user.server_name().to_owned();
         let space_rows = SpaceRows::load(&sync).await;
         let stored = sync.stored_values();
@@ -323,16 +335,19 @@ impl RoomsService {
             tasks: Mutex::new(Vec::new()),
             one_shots: Mutex::new(Vec::new()),
             warm_up: Arc::new(Mutex::new(WarmUp::Due)),
-            profile_asker: ProfileAsker {
-                client: client.clone(),
-                stored,
-                profile: profile.clone(),
-                one_at_a_time: Arc::default(),
-            },
+            profile_asker: ProfileAsker::new(client.clone(), stored, profile.clone()),
             profile,
         });
-        let weak = Arc::downgrade(&service);
-        let watcher = runtime.spawn(service.sync.watch(move |change| {
+        service.watch_sync();
+        service.follow_lists();
+        Ok(service)
+    }
+
+    /// Starts the task that acts on each change to the sync, for as long as
+    /// the service lives.
+    fn watch_sync(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        let watcher = self.runtime.spawn(self.sync.watch(move |change| {
             let weak = Weak::clone(&weak);
             async move {
                 let Some(service) = weak.upgrade() else {
@@ -342,9 +357,7 @@ impl RoomsService {
                 ControlFlow::Continue(())
             }
         }));
-        *lock(&service.watcher) = Some(watcher);
-        service.follow_lists();
-        Ok(service)
+        *lock(&self.watcher) = Some(watcher);
     }
 
     /// Starts the tasks that keep the rail's spaces and Home's two lists
@@ -683,6 +696,16 @@ impl Drop for RoomsService {
             task.abort();
         }
     }
+}
+
+/// Whether a sync has finished on this device before; a store that won't
+/// say is logged and reads as not.
+async fn has_finished_before(sync: &AccountSync) -> bool {
+    // Unread, it costs the first-sync page once more, nothing else.
+    sync.is_first_sync_finished().await.unwrap_or_else(|error| {
+        tracing::warn!(%error, "couldn't read whether a sync has finished here; showing the first sync");
+        false
+    })
 }
 
 /// Whether `state` has the server answering.
