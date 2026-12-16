@@ -219,11 +219,11 @@ impl Shell {
     /// Opens Home when the open space is no longer on the rail: the account
     /// left it, here or on another device.
     fn close_gone_space(&mut self, cx: &mut Context<Self>) {
-        let Some(open) = self.content.space() else {
-            return;
-        };
-        let listed = self.spaces.read(cx).rows().iter().any(|space| space.id == open.id);
-        if !listed {
+        let gone = self
+            .content
+            .space()
+            .is_some_and(|open| self.space_on_rail(open.id.as_str(), cx).is_none());
+        if gone {
             self.pick(None, cx);
         }
     }
