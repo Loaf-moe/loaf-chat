@@ -25,7 +25,7 @@ use matrix_sdk::ruma::api::client::session::login::{
 use matrix_sdk::ruma::api::client::uiaa::{MatrixUserIdentifier, UserIdentifier};
 use matrix_sdk::ruma::api::error::{Error as ApiError, ErrorBody, ErrorKind, RetryAfter};
 use matrix_sdk::ruma::serde::Raw;
-use matrix_sdk::ruma::{OwnedDeviceId, OwnedUserId, UserId as SdkUserId};
+use matrix_sdk::ruma::{IdParseError, OwnedDeviceId, OwnedUserId, UserId as SdkUserId};
 use matrix_sdk::store::RoomLoadSettings;
 use matrix_sdk::{
     AuthSession, Client, ClientBuildError, HttpError, RefreshTokenError, SessionChange, SessionMeta, SessionTokens,
@@ -813,13 +813,32 @@ impl From<NoSession> for FinishError {
     }
 }
 
+/// Why matrix-sdk refused the session's user id, in its words, which name
+/// the rule the id breaks and never quote the id.
+#[derive(Debug, thiserror::Error)]
+#[error("matrix-sdk refused its user id: {reason}")]
+pub(crate) struct UserIdFault {
+    /// matrix-sdk's text.
+    reason: String,
+}
+
+impl From<IdParseError> for UserIdFault {
+    /// The rule `error` says the id breaks.
+    fn from(error: IdParseError) -> Self {
+        Self {
+            reason: error.to_string(),
+        }
+    }
+}
+
 impl TryFrom<&StoredSession> for AuthSession {
     type Error = CorruptSession;
 
     /// The SDK's form of a stored session.
     fn try_from(session: &StoredSession) -> Result<Self, CorruptSession> {
         let meta = SessionMeta {
-            user_id: OwnedUserId::try_from(session.user.as_str()).map_err(|error| CorruptSession::new(&error))?,
+            user_id: OwnedUserId::try_from(session.user.as_str())
+                .map_err(|error| CorruptSession::from(UserIdFault::from(error)))?,
             device_id: OwnedDeviceId::from(session.device.as_str()),
         };
         Ok(match &session.auth {
