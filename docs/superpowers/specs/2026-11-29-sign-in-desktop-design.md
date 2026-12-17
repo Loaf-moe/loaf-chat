@@ -157,8 +157,7 @@ the cream "l." tile, "your crew is *waiting*" in Lora with the italic word
 in `accent-300`, and "chat for friends & family 🍞"; on the right, cream,
 the form, vertically centred, at most 340 px wide. In dark mode the right
 side is `primary-900` with cream text; the panel stays. A form taller than
-the window (a long restore error above the password form and its own error
-banner) scrolls in its pane with GPUI's own scrolling: it starts `space-3`
+the window (a long restore error above the password form) scrolls in its pane with GPUI's own scrolling: it starts `space-3`
 from the top and scrolls to `space-3` past its last button.
 
 **Screen state.** One enum in the sign-in entity; the views render it.
@@ -214,9 +213,14 @@ The states are the approved mockups 1–7; the signed-in placeholder is 8.
   choose, browser, password, server entry, unreachable, no way in). It
   stands outside the page fade, so changing page doesn't fade it again,
   and it has no dismiss button. The view reads it from `signed_out` at
-  each render. It goes when the person signs in; the `SignedOut` after a
-  sign-out has no restore error, so the next sign-in screen shows none.
-  With no restore error the column is the page alone.
+  each render. It goes once a sign-in attempt starts, password or browser:
+  the attempt wipes the stored data before asking the server, and core
+  then answers `None` and publishes `SignedOut` again, which redraws the
+  screen. It stays gone whether the attempt is refused, fails, is
+  cancelled or succeeds. An attempt that stops before the wipe (empty
+  fields, another under way) leaves it. The `SignedOut` after a sign-out
+  has no restore error, so the next sign-in screen shows none. With no
+  restore error the column is the page alone.
 
 **Signed-in placeholder.** A mono "SIGNED IN" label, the user id in Lora
 with the server part in red, "the rest of your loaf is still rising 🍞",
@@ -270,7 +274,8 @@ body is the cause, a space, then the ending.
 | `KeysMissing` | The saved session's store is missing its encryption keys. |
 
 The ending follows `keeps_local_data()`: true reads "Reopen loaf to try
-again. Signing in now erases this device's data and encryption keys.";
+again. Any sign-in attempt erases this device's data and encryption
+keys.";
 false reads "Its data was deleted from this device. Sign in again.", "its"
 being the saved session's.
 
@@ -359,11 +364,13 @@ shows the placeholder; sign-out returns to sign-in; a secret store that
 errors on launch shows the restore banner above the title, and it stays on
 the server entry page and the password form; an unreadable stored session
 shows the deleted ending; a first launch, and a sign-in screen after
-signing in and out, show no banner; at the window's smallest size, with a
-`SyncSetup` error, the banner, title, fields and buttons of the password
-form sit inside the window without scrolling; with a refused password's
-banner added, the column starts `space-3` from the window's top and scrolls
-until "back" ends `space-3` above its bottom; a column that fits sits in
+signing in and out, show no banner; the banner is there before a refused
+password, a cancelled, closed or failed browser sign-in, and gone after
+it; submitting empty fields leaves it; at the window's smallest size, with
+a `SyncSetup` error, the banner, title, fields and buttons of the password
+form sit inside the window without scrolling; with a long
+`SecretStoreError::Other` message, the column starts `space-3` from the
+window's top and scrolls until "back" ends `space-3` above its bottom; a column that fits sits in
 the middle of the window. A found user id
 filling the username is covered by the prefill unit test only: a user id
 is looked up over https, which the mock homeserver doesn't serve.

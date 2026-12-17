@@ -1,19 +1,29 @@
 //! A stored session that didn't restore: the sign-in page says why.
 
 use gpui::{Bounds, Pixels, ScrollDelta, ScrollEvent, Size, TestAppContext, VisualTestContext, point, px, size};
+use loaf_core::ports::auth_browser::AuthBrowserError;
+use loaf_core::ports::secret_store::SecretStoreError;
 use serde_json::json;
+use url::Url;
 
-use crate::support::{Homeserver, Ports, click, is_shown, matrix_error, open_app, type_into, wait_for};
+use crate::support::{
+    Homeserver, Ports, REDIRECT, click, is_shown, matrix_error, open_app, type_into, wait_for, wait_until,
+};
 
 /// The window's smallest size.
 const SMALLEST: Size<Pixels> = size(px(760.0), px(520.0));
 /// The room above and below a column taller than the window.
 const SPACE_3: Pixels = px(12.0);
 /// The banner's label for a stored session whose sync won't set up.
-const SYNC_SETUP: &str = "error: couldn't restore your session Couldn't set up sync on the account's store: the store holds loaf.test.fail_sync_setup. Reopen loaf to try again. Signing in now erases this device's data and encryption keys.";
+const SYNC_SETUP: &str = "error: couldn't restore your session Couldn't set up sync on the account's store: the store holds loaf.test.fail_sync_setup. Reopen loaf to try again. Any sign-in attempt erases this device's data and encryption keys.";
 
 /// What the banner ends with when this device's data stays.
-const KEPT: &str = "Reopen loaf to try again. Signing in now erases this device's data and encryption keys.";
+const KEPT: &str = "Reopen loaf to try again. Any sign-in attempt erases this device's data and encryption keys.";
+/// The banner's label for a keychain that was locked at launch.
+const LOCKED: &str = "error: couldn't restore your session Your keychain is locked or not running. Reopen loaf to try again. Any sign-in attempt erases this device's data and encryption keys.";
+/// A keychain failure long enough that the password form under it is
+/// taller than the smallest window.
+const LONG_KEYCHAIN_FAILURE: &str = "The user name or passphrase you entered is not correct, so the login keychain at ~/Library/Keychains/login.keychain-db stayed locked and loaf couldn't read the saved session";
 /// The banner's label for an unreadable stored session.
 const UNREADABLE: &str = "error: couldn't restore your session The saved session is unreadable: the text is cut short at line 1, column 1. Its data was deleted from this device. Sign in again.";
 
@@ -27,6 +37,21 @@ fn start_server(ports: &Ports) -> Homeserver {
         server.mount_logout().await;
         server
     })
+}
+
+/// Launches with alice's session stored and the keychain locked, on the
+/// server's ways in.
+fn open_with_locked_keychain(
+    cx: &mut TestAppContext,
+    ports: &Ports,
+    server: &Homeserver,
+) -> &'static mut VisualTestContext {
+    ports.store_session(server);
+    ports.secrets.fail_next_get();
+    let cx = open_app(cx, ports, server.address());
+    wait_for(cx, "button continue with GitHub");
+    assert!(is_shown(cx, LOCKED));
+    cx
 }
 
 /// The bounds of the element labelled `label`.
@@ -55,21 +80,20 @@ fn a_secret_store_error_stays_on_every_page(cx: &mut TestAppContext) {
     ports.store_session(&server);
     ports.secrets.fail_next_get();
     let cx = open_app(cx, &ports, server.address());
-    let banner = format!("error: couldn't restore your session Your keychain is locked or not running. {KEPT}");
     wait_for(cx, "button use a password");
-    assert!(is_shown(cx, &banner));
-    assert_above_title(cx, &banner, &server);
+    assert!(is_shown(cx, LOCKED));
+    assert_above_title(cx, LOCKED, &server);
 
     click(cx, "button use another server");
     wait_for(cx, "field server");
-    assert!(is_shown(cx, &banner));
+    assert!(is_shown(cx, LOCKED));
 
     click(cx, &format!("button back to {}", server.address()));
     wait_for(cx, "button use a password");
     click(cx, "button use a password");
     wait_for(cx, "button sign in");
-    assert!(is_shown(cx, &banner));
-    assert_above_title(cx, &banner, &server);
+    assert!(is_shown(cx, LOCKED));
+    assert_above_title(cx, LOCKED, &server);
 }
 
 #[gpui::test]
@@ -170,21 +194,18 @@ fn the_banner_and_the_password_form_fit_the_smallest_window(cx: &mut TestAppCont
 fn a_column_taller_than_the_window_scrolls_to_its_last_button(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let server = start_server(&ports);
-    let refused = matrix_error(400, "M_UNKNOWN", json!({}));
-    ports.block_on(server.mount_password_answer("alice", "nope", refused));
-    let cx = open_smallest_password_form(cx, &ports, &server);
-    type_into(cx, "username", "alice");
-    type_into(cx, "password", "nope");
-    click(cx, "button sign in");
-    wait_for(
-        cx,
-        &format!(
-            "error: couldn't sign in {} refused the sign-in: no (M_UNKNOWN).",
-            server.name()
-        ),
-    );
+    ports.store_session(&server);
+    ports.fail_next_read_with(SecretStoreError::Other {
+        message: LONG_KEYCHAIN_FAILURE.to_owned(),
+    });
+    let cx = open_app(cx, &ports, server.address());
+    cx.simulate_resize(SMALLEST);
+    wait_for(cx, "button use a password");
+    click(cx, "button use a password");
+    wait_for(cx, "button sign in");
+    let banner = format!("error: couldn't restore your session Your keychain failed: {LONG_KEYCHAIN_FAILURE}. {KEPT}");
     assert_eq!(bounds(cx, "sign-in column").top(), SPACE_3);
-    assert_inside_window(cx, SYNC_SETUP);
+    assert_inside_window(cx, &banner);
 
     let position = bounds(cx, "sign-in column").center();
     cx.simulate_event(ScrollEvent {
@@ -195,4 +216,78 @@ fn a_column_taller_than_the_window_scrolls_to_its_last_button(cx: &mut TestAppCo
     cx.run_until_parked();
     assert_inside_window(cx, "button back");
     assert_eq!(bounds(cx, "sign-in column").bottom(), SMALLEST.height - SPACE_3);
+}
+
+#[gpui::test]
+fn a_refused_password_clears_the_banner(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let server = start_server(&ports);
+    let refused = matrix_error(400, "M_UNKNOWN", json!({}));
+    ports.block_on(server.mount_password_answer("alice", "nope", refused));
+    let cx = open_with_locked_keychain(cx, &ports, &server);
+    click(cx, "button use a password");
+    wait_for(cx, "button sign in");
+    assert!(is_shown(cx, LOCKED));
+    type_into(cx, "username", "alice");
+    type_into(cx, "password", "nope");
+    click(cx, "button sign in");
+    wait_for(
+        cx,
+        &format!(
+            "error: couldn't sign in {} refused the sign-in: no (M_UNKNOWN).",
+            server.name()
+        ),
+    );
+    assert!(!is_shown(cx, LOCKED));
+}
+
+#[gpui::test]
+fn empty_fields_leave_the_banner(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let server = start_server(&ports);
+    let cx = open_with_locked_keychain(cx, &ports, &server);
+    click(cx, "button use a password");
+    wait_for(cx, "button sign in");
+    click(cx, "button sign in");
+    wait_for(cx, "error: Enter your username and password.");
+    assert!(is_shown(cx, LOCKED));
+}
+
+#[gpui::test]
+fn a_cancelled_browser_sign_in_clears_the_banner(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let server = start_server(&ports);
+    ports.browser.hold();
+    let cx = open_with_locked_keychain(cx, &ports, &server);
+    click(cx, "button continue with GitHub");
+    wait_until(cx, |_| ports.browser.pages_opened() == 1);
+    // The attempt wiped the stored session before it opened the browser.
+    wait_until(cx, |cx| !is_shown(cx, LOCKED));
+    click(cx, "button cancel");
+    wait_for(cx, "button continue with GitHub");
+    assert!(!is_shown(cx, LOCKED));
+}
+
+#[gpui::test]
+fn a_closed_browser_clears_the_banner(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let server = start_server(&ports);
+    ports.browser.answer_next(|_| Err(AuthBrowserError::Cancelled));
+    let cx = open_with_locked_keychain(cx, &ports, &server);
+    click(cx, "button continue with GitHub");
+    wait_until(cx, |cx| {
+        ports.browser.pages_opened() == 1 && is_shown(cx, "button continue with GitHub")
+    });
+    assert!(!is_shown(cx, LOCKED));
+}
+
+#[gpui::test]
+fn a_failed_browser_sign_in_clears_the_banner(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let server = start_server(&ports);
+    ports.browser.answer_next(|_| Ok(Url::parse(REDIRECT).unwrap()));
+    let cx = open_with_locked_keychain(cx, &ports, &server);
+    click(cx, "button continue with GitHub");
+    wait_for(cx, "error: couldn't sign in GitHub didn't finish signing you in.");
+    assert!(!is_shown(cx, LOCKED));
 }

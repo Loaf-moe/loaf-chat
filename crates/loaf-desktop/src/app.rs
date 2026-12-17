@@ -2,8 +2,8 @@
 
 use alloc::sync::Arc;
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, Global, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, Styled as _, Subscription, Task, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, Global, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, Styled as _, Subscription, Task, Window, div, px,
 };
 
 use loaf_core::core::AppState;
@@ -74,6 +74,13 @@ impl Page {
                     Self::FirstSync { page: _, _following: _ } | Self::Shell(_)
                 )
         )
+    }
+
+    /// Redraws the sign-in screen; does nothing on the other pages.
+    fn redraw_sign_in(&self, cx: &mut App) {
+        if let Self::SignIn(screen) = self {
+            screen.update(cx, |_, cx| cx.notify());
+        }
     }
 }
 
@@ -250,8 +257,9 @@ impl Root {
         self.show(page, cx);
     }
 
-    /// Swaps the page when the session signs in or out; a page already
-    /// showing its state stays as it is.
+    /// Swaps the page when the session signs in or out. A page already
+    /// showing its state stays; a sign-in screen redraws, since it reads
+    /// the restore error, which a sign-in attempt clears, as it draws.
     fn show_page_for_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Self::Started {
             session,
@@ -263,6 +271,7 @@ impl Root {
         };
         let state = session.read(cx).state().clone();
         if page.is_for(&state) {
+            page.redraw_sign_in(cx);
             return;
         }
         let page = Self::build_page(state, window, cx);
