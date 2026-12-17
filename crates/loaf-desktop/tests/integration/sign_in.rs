@@ -109,3 +109,27 @@ fn a_long_server_name_fits_the_column(cx: &mut gpui::TestAppContext) {
         fits(cx, &line);
     }
 }
+
+#[gpui::test]
+#[expect(clippy::arithmetic_side_effects, reason = "two pixel positions in a small window")]
+fn a_column_that_fits_sits_in_the_middle_of_the_window(cx: &mut gpui::TestAppContext) {
+    let ports = Ports::new();
+    let server = ports.block_on(async {
+        let server = Homeserver::new().await;
+        server.mount_sso_and_password_flows().await;
+        server
+    });
+    let cx = open_app(cx, &ports, server.address());
+    wait_for(cx, "button use another server");
+    let window = cx.update(|window, _| window.viewport_size());
+    let column = cx.debug_bounds("sign-in column").unwrap();
+    let last = cx.debug_bounds("button use another server").unwrap();
+    // The column ends at its last button, as far from the window's bottom
+    // as it starts from its top.
+    assert_eq!(column.bottom(), last.bottom(), "{column:?}");
+    assert_eq!(
+        column.top() + column.bottom(),
+        window.height,
+        "{column:?} in {window:?}"
+    );
+}

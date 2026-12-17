@@ -156,7 +156,10 @@ unrefreshable token) builds a fresh sign-in screen, discovering loaf.moe.
 the cream "l." tile, "your crew is *waiting*" in Lora with the italic word
 in `accent-300`, and "chat for friends & family 🍞"; on the right, cream,
 the form, vertically centred, at most 340 px wide. In dark mode the right
-side is `primary-900` with cream text; the panel stays.
+side is `primary-900` with cream text; the panel stays. A form taller than
+the window (a long restore error above the password form and its own error
+banner) scrolls in its pane with GPUI's own scrolling: it starts `space-3`
+from the top and scrolls to `space-3` past its last button.
 
 **Screen state.** One enum in the sign-in entity; the views render it.
 
@@ -205,6 +208,15 @@ The states are the approved mockups 1–7; the signed-in placeholder is 8.
   screen drops it.
 - **Success** needs no screen of its own: Core publishes `SignedIn` and
   the root view switches.
+- **A stored session that didn't restore.** When the sign-in screen's
+  `SignedOut` has a `restore_error()`, a danger banner sits at the top of
+  the form column, above the page's title, on every page (discovering,
+  choose, browser, password, server entry, unreachable, no way in). It
+  stands outside the page fade, so changing page doesn't fade it again,
+  and it has no dismiss button. The view reads it from `signed_out` at
+  each render. It goes when the person signs in; the `SignedOut` after a
+  sign-out has no restore error, so the next sign-in screen shows none.
+  With no restore error the column is the page alone.
 
 **Signed-in placeholder.** A mono "SIGNED IN" label, the user id in Lora
 with the server part in red, "the rest of your loaf is still rising 🍞",
@@ -242,6 +254,25 @@ too long to answer.", `NotMatrix` "it isn't answering as a Matrix server.",
 | `Declined` | sign-in was declined on <provider> |
 | `RegistrationRefused` | <name> doesn't let loaf sign in through the browser (plus the password link when offered) |
 | `ProviderDidntFinish` | <provider> didn't finish signing you in. try again? |
+
+**Restore error banner.** Titled "couldn't restore your session"; the
+body is the cause, a space, then the ending.
+
+| `RestoreError` | Cause |
+|---|---|
+| `SecretStore(Unavailable)` | Your keychain is locked or not running. |
+| `SecretStore(Denied)` | Keychain access was denied. |
+| `SecretStore(Other { message })` | Your keychain failed: <message>. |
+| `SyncSetup { message }` | <message> as a sentence: core's text already reads "couldn't set up sync on the account's store: …", so the first letter is capitalised and a full stop added |
+| `Unreadable { message }` | The saved session is unreadable: <message>. |
+| `NoPassphrase` | The saved session is missing its store's passphrase. |
+| `WontRestore { message }` | The saved session's store wouldn't restore: <message>. |
+| `KeysMissing` | The saved session's store is missing its encryption keys. |
+
+The ending follows `keeps_local_data()`: true reads "Reopen loaf to try
+again. Signing in now erases this device's data and encryption keys.";
+false reads "Its data was deleted from this device. Sign in again.", "its"
+being the saved session's.
 
 Every error face keeps a way forward: the form or buttons it sits above,
 "try again", or "use another server".
@@ -324,7 +355,16 @@ rediscovers; a server with no methods says so; typing a server looks it up
 once typing pauses; a wrong password keeps the fields, focuses the
 password and shows the error; a rate limit shows the countdown; a browser
 sign-in shows "cancel", which goes back and closes the sheet; success
-shows the placeholder; sign-out returns to sign-in. A found user id
+shows the placeholder; sign-out returns to sign-in; a secret store that
+errors on launch shows the restore banner above the title, and it stays on
+the server entry page and the password form; an unreadable stored session
+shows the deleted ending; a first launch, and a sign-in screen after
+signing in and out, show no banner; at the window's smallest size, with a
+`SyncSetup` error, the banner, title, fields and buttons of the password
+form sit inside the window without scrolling; with a refused password's
+banner added, the column starts `space-3` from the window's top and scrolls
+until "back" ends `space-3` above its bottom; a column that fits sits in
+the middle of the window. A found user id
 filling the username is covered by the prefill unit test only: a user id
 is looked up over https, which the mock homeserver doesn't serve.
 
