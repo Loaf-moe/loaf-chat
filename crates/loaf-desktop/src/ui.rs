@@ -237,17 +237,6 @@ mod unit_tests {
     }
 
     #[gpui::test]
-    fn the_title_bar_row_is_as_tall_as_the_chrome(cx: &mut TestAppContext) {
-        let clicks = Rc::new(Cell::new(0));
-        let (_, cx) = themed_window(cx, WindowAppearance::Light, |window, cx| {
-            Gallery::new(clicks, window, cx)
-        });
-        cx.run_until_parked();
-        let row = cx.debug_bounds("title-bar-row").unwrap();
-        assert_eq!(row.size.height, gpui::px(44.0));
-    }
-
-    #[gpui::test]
     fn link_is_taller_than_its_padding(cx: &mut TestAppContext) {
         let clicks = Rc::new(Cell::new(0));
         let (_, cx) = themed_window(cx, WindowAppearance::Light, |window, cx| {

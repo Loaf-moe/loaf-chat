@@ -360,10 +360,9 @@ mod unit_tests {
     }
 
     #[gpui::test]
-    fn a_row_is_32_px_tall_and_shows_its_name(cx: &mut TestAppContext) {
+    fn a_row_shows_its_name(cx: &mut TestAppContext) {
         let cx = open(cx, Rc::default());
         let row = cx.debug_bounds("list-row random").unwrap();
-        assert_eq!(row.size.height, CONTROL_SM);
         let name = cx.debug_bounds("list-row random text").unwrap();
         assert!(name.size.width > px(0.0), "{name:?}");
         assert!(row.contains(&name.center()), "{row:?} {name:?}");

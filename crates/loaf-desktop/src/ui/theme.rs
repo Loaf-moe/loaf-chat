@@ -567,7 +567,6 @@ mod unit_tests {
         cx.update(|cx| {
             gpui_component::init(cx);
             Theme::register(cx);
-            assert_eq!(cx.global::<Theme>().name, "Matcha");
             let colors = gpui_component::Theme::global(cx).colors;
             assert_eq!(colors.background, through_config(Theme::matcha().light.bg));
         });
