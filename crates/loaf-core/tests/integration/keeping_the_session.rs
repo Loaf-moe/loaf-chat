@@ -94,7 +94,7 @@ async fn an_account_that_was_signed_out_cant_sign_a_later_one_out() {
 }
 
 #[tokio::test]
-async fn failed_secret_write_fails_sign_in_logs_out_and_wipes() {
+async fn a_refused_session_write_fails_sign_in_logs_out_and_leaves_nothing() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
     homeserver.mount_password_login().await;

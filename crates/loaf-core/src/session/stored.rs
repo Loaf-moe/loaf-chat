@@ -19,8 +19,8 @@ pub(crate) const PASSPHRASE_KEY: &str = "store-passphrase";
 /// The store directory of a session that names none, and the start of every
 /// other store directory's name.
 const MATRIX: &str = "matrix";
-/// Letters and digits after `matrix-` in a new store's name: 16 of 62
-/// characters, about 95 random bits.
+/// Letters and digits after `matrix-` in a new store's name: 16 random
+/// characters, about 82 random bits on a file system that ignores case.
 const STORE_NAME_LENGTH: usize = 16;
 
 /// Everything needed to restore a signed-in account without the network.
@@ -48,8 +48,8 @@ pub(crate) struct StoredSession {
 
 /// The name of a Matrix store's directory in the data directory: `matrix`,
 /// or `matrix-` and ASCII letters and digits. It is always one plain path
-/// component, so the path it joins to stays in the data directory, and it
-/// marks the directory as one the core made.
+/// component, so the path it joins to stays in the data directory. The core
+/// deletes directories in the data directory by matching these names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub(crate) struct StoreName(String);
@@ -60,7 +60,7 @@ impl StoreName {
         Self(MATRIX.to_owned())
     }
 
-    /// A name for a new store, random so that no other store has had it.
+    /// A name for a new store, random, so it is not one any store had.
     pub(crate) fn new_random() -> Self {
         let suffix = Alphanumeric.sample_string(&mut rand::rng(), STORE_NAME_LENGTH);
         Self(format!("{MATRIX}-{suffix}"))

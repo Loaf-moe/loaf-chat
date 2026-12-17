@@ -339,9 +339,9 @@ the authorization request uses the port. The shells' redirects: desktop
 ## Keeping the session
 
 **Signing in.** Each sign-in attempt makes its store in a new directory of
-the data directory, `matrix-` and 16 random letters and digits, so no two
-stores ever share a path and an attempt never touches the store the stored
-session names. It signs in on a client with its SQLite store there,
+the data directory, `matrix-` and 16 random letters and digits (about 82
+random bits on a file system that ignores case), so no name is used twice
+and an attempt never touches the store the stored session names. It signs in on a client with its SQLite store there,
 end-to-end encryption on, encrypted with a fresh random passphrase. The
 device's keys are made there at sign-in. Starting an attempt clears the
 restore error, whatever the attempt then does.
@@ -384,19 +384,21 @@ never paired with another store's passphrase, since it holds its own.
 **Store directories.** A store directory is `matrix` (a session stored
 before sessions named their store) or `matrix-` and letters and digits.
 `StoreName` holds only such names, so a name read back from the secret
-store is always one plain path component inside the data directory, and
-the core deletes no directory it didn't make. A launch deletes every store
-directory but the one the stored session names, once it has read the
-session. When the secret store errors or the session is unreadable, it
+store is always one plain path component inside the data directory. The
+core deletes every directory in the data directory named like a store,
+whoever made it. A launch deletes every store directory but the one the
+stored session names, once it has read the session. When the secret store errors or the session is unreadable, it
 deletes none. Sign-out, a lost token and a launch with no session stored
 delete all of them and both secrets.
 
-**Every delete closes the client's stores first** (`Client::pause`, which
-waits for operations in flight). The last SQLite connection closes a moment
-after `pause` returns, and SQLite deletes a database's `-wal` and `-shm`
-files by path as it closes; no directory name is used twice, so such a
-delete never reaches another store. On Windows a delete in that moment
-fails, and the next launch or accepted sign-in deletes what is left.
+**A store the core deletes while its client is held is closed first**
+(`Client::pause`, which waits for operations in flight). A dropped
+attempt's client is never closed this way: its connections close when it
+is dropped, and its directory is deleted later. A connection can outlive
+either, and SQLite deletes a database's `-wal` and `-shm` files by path as
+it closes; no directory name is used twice, so such a delete never reaches
+another store. On Windows a delete while a file is still open fails, and
+the next launch or accepted sign-in deletes what is left.
 
 What `SecretStore` holds: `session` as JSON: the homeserver URL, user id,
 device id, the device's ed25519 key, either the access and refresh tokens
@@ -410,7 +412,8 @@ store it names, restore it and set the sync up on it: `SignedIn` with no
 network.
 With no `session` stored, the core wipes whatever is left and starts
 `SignedOut` with no `restore_error`. With a `session` stored, a launch
-deletes nothing, whatever stops the restore: it starts `SignedOut` with the
+deletes nothing but the store directories other attempts left, whatever
+stops the restore: it starts `SignedOut` with the
 `RestoreError` and logs it, and the next launch tries again. A store that is
 only locked (another copy of the app holding it) fails as `WontRestore` or
 `KeysMissing` and restores once it is free. The outcomes are a secret store
@@ -586,8 +589,9 @@ after `Client::pause` returns, and the tests wait for it.
 error; a stored session
 restores signed in with the server unreachable and keeps the device key
 made at sign-in; an `Account` that was signed out answers `display_name`
-with `SignedOut`, and its `sign_out` leaves a later sign-in alone; a failed `SecretStore` write is
-`CouldntFinish(Secrets(..))`, logs out and wipes; a `/login` the client
+with `SignedOut`, and its `sign_out` leaves a later sign-in alone; a first sign-in whose session
+write the secret store refuses is `CouldntFinish(Secrets(..))`, logs the
+token out and leaves nothing; a `/login` the client
 won't take (its store broken while the server answers) logs that token out
 and is `CouldntFinish(Sdk)`; a `SecretStore` error at start, a corrupt session, a missing passphrase,
 secrets with no store, a store that lost its key database, or a store that
@@ -612,8 +616,12 @@ refused password, a dropped attempt and a failed browser sign-in each leave
 a device the next launch restores with the same device key; the dropped
 attempt's directory is there until that launch, which deletes it; an
 accepted sign-in leaves only its own store; a first sign-in that fails
-leaves nothing; a session stored without a store name restores from
-`matrix` with its passphrase under `store-passphrase`; a `StoreName` is
+leaves nothing; a session write the secret store refuses after a locked
+restore is `CouldntFinish(Secrets(..))` and the next launch restores the
+old session with the same device key; a session stored without a store name restores from
+`matrix` with its passphrase under `store-passphrase`, and again after its
+first refresh; an accepted sign-in after such a session leaves no `matrix`
+directory and no `store-passphrase` secret; a `StoreName` is
 `matrix` or `matrix-` and letters and digits, and nothing else (empty,
 `.`, `..`, separators, absolute paths) parses; new names never repeat.
 
