@@ -167,7 +167,7 @@ pub enum InvalidRoomId {
     HasSpaces,
 }
 
-/// A top-level space the account has joined.
+/// A space: a room that lists rooms and other spaces.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Space {
     /// The space's room.
