@@ -166,6 +166,28 @@ async fn secret_store_error_at_start_signs_out_without_wiping() {
 }
 
 #[tokio::test]
+async fn an_unreadable_session_never_shows_its_tokens() {
+    let homeserver = MockHomeserver::new().await;
+    let device = TestDevice::new();
+    quit(launch_signed_in(&homeserver, &device).await).await;
+    // A token where the session's `auth` object belongs, as a session
+    // written in another shape could hold it.
+    let stored = format!(r#"{{"auth":"{ACCESS}"}}"#);
+    device.secrets.set(SESSION_KEY, &stored).await.unwrap();
+
+    let core = device.launch().await;
+    let error = restore_error(&core).unwrap();
+    assert_eq!(
+        error,
+        RestoreError::Unreadable {
+            message: "the JSON isn't shaped like a session at line 1, column 27".into()
+        }
+    );
+    assert!(!error.to_string().contains(ACCESS), "{error}");
+    assert!(!format!("{error:?}").contains(ACCESS), "{error:?}");
+}
+
+#[tokio::test]
 async fn corrupt_session_wipes() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
@@ -178,7 +200,7 @@ async fn corrupt_session_wipes() {
     assert_eq!(
         error,
         RestoreError::Unreadable {
-            message: "EOF while parsing an object at line 1 column 1".into()
+            message: "the text is cut short at line 1, column 1".into()
         }
     );
     assert!(!error.keeps_local_data());
