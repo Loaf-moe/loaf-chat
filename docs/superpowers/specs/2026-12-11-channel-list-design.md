@@ -271,8 +271,7 @@ The app shows the user id's local part until a name is known.
 ### Errors and MSCs
 
 `docs/mscs.md` gains MSC4186 (Simplified Sliding Sync), required of the
-homeserver, brought in by this feature. The space hierarchy endpoint is
-stable Matrix.
+homeserver, brought in by this feature.
 
 ## Desktop
 
