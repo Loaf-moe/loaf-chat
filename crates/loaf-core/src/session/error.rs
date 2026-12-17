@@ -262,17 +262,6 @@ pub enum RestoreError {
     SyncSetup { message: String },
 }
 
-impl RestoreError {
-    /// Whether this device's data was kept, so a later launch may restore
-    /// the session: true when the secret store errored, or when the sync
-    /// couldn't be set up on a Matrix store that opened. Any sign-in attempt
-    /// wipes that data.
-    #[must_use]
-    pub const fn keeps_local_data(&self) -> bool {
-        matches!(self, Self::SecretStore(_) | Self::SyncSetup { message: _ })
-    }
-}
-
 impl From<SyncSetupError> for RestoreError {
     /// The sync couldn't be set up on the restored store.
     fn from(error: SyncSetupError) -> Self {

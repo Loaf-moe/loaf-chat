@@ -195,7 +195,6 @@ enum RestoreError {
     KeysMissing,                           // the Matrix store lacks the session's keys
     SyncSetup { message: String },         // sync couldn't be set up on the store
 }
-restore_error.keeps_local_data()           // true for SecretStore and SyncSetup
 
 enum ProfileError {
     SignedOut,                             // the account's handle outlived it
@@ -380,21 +379,24 @@ session that won't serialise fails the write like any other
 **Restoring at start.** If `session` is present, build the client on the
 store, restore it and set the sync up on it: `SignedIn` with no network.
 With no `session` stored, the core wipes whatever is left and starts
-`SignedOut` with no `restore_error`. Every other outcome starts `SignedOut`
-with its `RestoreError`, and is logged. A corrupt `session`
-(`Unreadable`, whose message says how and where it failed to parse, or
-the rule its user id breaks, and never quotes a value from the session,
-which holds the tokens), a missing passphrase (`NoPassphrase`), a store that won't
-restore (`WontRestore`), or a store whose device key isn't the one in
-`session` (`KeysMissing`) wipes what's there. A store that is missing, or
-missing its key database, is what a wipe that couldn't delete the secrets,
-or a half-finished delete, leaves behind; matrix-sdk restores onto it as a
-new, empty store and makes new keys under the old device id, which the key
-check catches. Two outcomes keep the local data, so the next launch can
-still restore, and `keeps_local_data` says so: a `SecretStore` that errors
-(`SecretStore`: a keychain not yet unlocked, access denied), and a Matrix
-store that opened but the sync couldn't be set up on (`SyncSetup`). Any
-sign-in attempt wipes that data.
+`SignedOut` with no `restore_error`. With a `session` stored, a launch
+deletes nothing, whatever stops the restore: it starts `SignedOut` with the
+`RestoreError` and logs it, and the next launch tries again. A store that is
+only locked (another copy of the app holding it) fails as `WontRestore` or
+`KeysMissing` and restores once it is free. The outcomes are a secret store
+that errors (`SecretStore`: a keychain not yet unlocked, access denied), a
+corrupt `session` (`Unreadable`, whose message says how and where it failed
+to parse, or the rule its user id breaks, and never quotes a value from the
+session, which holds the tokens), a missing passphrase (`NoPassphrase`), a
+store that won't restore (`WontRestore`), a store whose device key isn't the
+one in `session` (`KeysMissing`), and a store the sync can't be set up on
+(`SyncSetup`). A store that is missing, or missing its key database, is what
+a sign-out that couldn't delete the secrets, or a half-finished delete,
+leaves behind; matrix-sdk restores onto it as a new, empty store and makes
+new keys under the old device id, which the key check catches at this
+launch and every later one, so the core never signs in on keys that aren't
+the session's. Such a launch says `KeysMissing` until a sign-in, which
+starts on a fresh store.
 
 **Token refresh** is matrix-sdk's (`handle_refresh_tokens`). On the client's
 session changes, refreshed tokens are written to `SecretStore` at once.
@@ -557,9 +559,13 @@ made at sign-in; an `Account` that was signed out answers `display_name`
 with `SignedOut`, and its `sign_out` leaves a later sign-in alone; a failed `SecretStore` write is
 `CouldntFinish(Secrets(..))`, logs out and wipes; a `/login` the client
 won't take (its store broken while the server answers) logs that token out
-and is `CouldntFinish(Sdk)`; a `SecretStore` error at start signs out without wiping; a corrupt
-session, a missing passphrase, secrets with no store, a store that lost its key database, or a store that won't restore wipes;
-each failed restore gives its exact `RestoreError` and `keeps_local_data`;
+and is `CouldntFinish(Sdk)`; a `SecretStore` error at start, a corrupt session, a missing passphrase,
+secrets with no store, a store that lost its key database, or a store that
+won't restore each sign out and leave the store and secrets alone; secrets
+with no store, or a store without its key database, say `KeysMissing` at a
+second launch too; a store held locked by another connection restores once
+it is free, with the same device key; each failed restore gives its exact
+`RestoreError`;
 signing in and out after a failed restore clears it, a sign-in the server
 refuses clears it (for the `SignedOut` handed out before it too), and a
 sign-in with an empty field keeps it; logs of a failed restore carry no

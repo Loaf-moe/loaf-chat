@@ -151,7 +151,7 @@ async fn a_login_the_client_wont_take_logs_its_token_out() {
 }
 
 #[tokio::test]
-async fn secret_store_error_at_start_signs_out_without_wiping() {
+async fn secret_store_error_at_start_keeps_store_and_secrets() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
     quit(launch_signed_in(&homeserver, &device).await).await;
@@ -161,10 +161,7 @@ async fn secret_store_error_at_start_signs_out_without_wiping() {
     assert!(is_signed_out(&core));
     let error = restore_error(&core).unwrap();
     assert_eq!(error, RestoreError::SecretStore(SecretStoreError::Unavailable));
-    assert!(error.keeps_local_data());
-    assert!(device.store_dir().exists());
-    assert!(device.secret(SESSION_KEY).await.is_some());
-    assert!(device.secret(PASSPHRASE_KEY).await.is_some());
+    assert!(device.keeps_session_data().await);
 }
 
 #[tokio::test]
@@ -190,7 +187,32 @@ async fn an_unreadable_session_never_shows_its_tokens() {
 }
 
 #[tokio::test]
-async fn corrupt_session_wipes() {
+async fn a_locked_store_keeps_its_data_and_restores_once_free() {
+    let homeserver = MockHomeserver::new().await;
+    let device = TestDevice::new();
+    let first_core = launch_signed_in(&homeserver, &device).await;
+    let key = account(&first_core).unwrap().device_key().to_owned();
+    quit(first_core).await;
+
+    let lock = device.lock_store();
+    let locked_core = device.launch().await;
+    assert_eq!(
+        restore_error(&locked_core),
+        Some(RestoreError::WontRestore {
+            message: "Failed to load database version: database is locked".into()
+        })
+    );
+    assert!(device.keeps_session_data().await);
+    quit(locked_core).await;
+    drop(lock);
+
+    let core = device.launch().await;
+    assert!(is_alice(&core));
+    assert_eq!(account(&core).unwrap().device_key(), key);
+}
+
+#[tokio::test]
+async fn corrupt_session_keeps_store_and_secrets() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
     quit(launch_signed_in(&homeserver, &device).await).await;
@@ -205,12 +227,11 @@ async fn corrupt_session_wipes() {
             message: "the text is cut short at line 1, column 1".into()
         }
     );
-    assert!(!error.keeps_local_data());
-    assert!(device.is_wiped().await);
+    assert!(device.keeps_session_data().await);
 }
 
 #[tokio::test]
-async fn missing_passphrase_wipes() {
+async fn missing_passphrase_keeps_the_store_and_session() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
     quit(launch_signed_in(&homeserver, &device).await).await;
@@ -220,12 +241,12 @@ async fn missing_passphrase_wipes() {
     assert!(is_signed_out(&core));
     let error = restore_error(&core).unwrap();
     assert_eq!(error, RestoreError::NoPassphrase);
-    assert!(!error.keeps_local_data());
-    assert!(device.is_wiped().await);
+    assert!(device.store_dir().exists());
+    assert!(device.secret(SESSION_KEY).await.is_some());
 }
 
 #[tokio::test]
-async fn store_that_wont_restore_wipes() {
+async fn store_that_wont_restore_keeps_store_and_secrets() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
     quit(launch_signed_in(&homeserver, &device).await).await;
@@ -241,8 +262,7 @@ async fn store_that_wont_restore_wipes() {
                 .into()
         }
     );
-    assert!(!error.keeps_local_data());
-    assert!(device.is_wiped().await);
+    assert!(device.keeps_session_data().await);
 }
 
 #[tokio::test]
@@ -279,7 +299,10 @@ async fn launch_with_sync_setup_broken(homeserver: &MockHomeserver, device: &Tes
     break_sync_setup(&account(&core).unwrap()).await.unwrap();
     quit(core).await;
     let core = device.launch().await;
-    assert!(restore_error(&core).is_some_and(|error| error.keeps_local_data()));
+    assert!(matches!(
+        restore_error(&core),
+        Some(RestoreError::SyncSetup { message: _ })
+    ));
     core
 }
 
@@ -319,18 +342,13 @@ async fn a_sign_in_that_sends_nothing_keeps_the_restore_error() {
 }
 
 #[tokio::test]
-async fn secrets_left_without_their_store_are_wiped_at_start() {
+async fn secrets_left_without_their_store_say_keys_missing_at_every_launch() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
     quit(launch_signed_in(&homeserver, &device).await).await;
     remove_dir_all(device.store_dir()).unwrap();
 
-    let core = device.launch().await;
-    assert!(is_signed_out(&core));
-    let error = restore_error(&core).unwrap();
-    assert_eq!(error, RestoreError::KeysMissing);
-    assert!(!error.keeps_local_data());
-    assert!(device.is_wiped().await);
+    assert_keys_missing_at_two_launches(&device).await;
 }
 
 #[tokio::test]
@@ -532,7 +550,7 @@ async fn a_signed_in_core_can_be_dropped_on_a_plain_thread() {
 }
 
 #[tokio::test]
-async fn a_store_that_lost_its_keys_is_wiped_at_start() {
+async fn a_store_that_lost_its_keys_says_keys_missing_at_every_launch() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
     quit(launch_signed_in(&homeserver, &device).await).await;
@@ -549,10 +567,19 @@ async fn a_store_that_lost_its_keys_is_wiped_at_start() {
         }
     }
 
-    let core = device.launch().await;
-    assert!(is_signed_out(&core));
-    let error = restore_error(&core).unwrap();
-    assert_eq!(error, RestoreError::KeysMissing);
-    assert!(!error.keeps_local_data());
-    assert!(device.is_wiped().await);
+    assert_keys_missing_at_two_launches(&device).await;
+}
+
+/// Launches `device` twice, and each launch stays signed out with
+/// [`RestoreError::KeysMissing`]: the empty store matrix-sdk made at the
+/// first, with keys of its own, never signs the session in. The secrets
+/// stay for a sign-in to replace.
+async fn assert_keys_missing_at_two_launches(device: &TestDevice) {
+    for _ in 0_u32..2 {
+        let core = device.launch().await;
+        assert!(is_signed_out(&core));
+        assert_eq!(restore_error(&core), Some(RestoreError::KeysMissing));
+        assert!(device.keeps_session_data().await);
+        quit(core).await;
+    }
 }

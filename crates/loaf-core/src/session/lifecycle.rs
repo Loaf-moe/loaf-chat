@@ -367,29 +367,22 @@ impl Session {
         self.secrets.set(SESSION_KEY, &secret).await
     }
 
-    /// Signs in from the stored session with no network. A missing or
-    /// unreadable session, a store that won't restore, or one that doesn't
-    /// hold the session's device key, wipes local data; a secret store that
-    /// errors, or a store the sync can't be set up on, leaves it alone so
-    /// the next launch can retry. A failure is published in `SignedOut`.
+    /// Signs in from the stored session with no network. With no session
+    /// stored, wipes whatever a sign-out left behind. With one stored, a
+    /// failure deletes nothing, so the next launch tries again; it is logged
+    /// and published in `SignedOut`.
     pub(crate) async fn restore_stored_session(self: &Arc<Self>) {
         match self.restore_stored_client().await {
             Ok(Some((client, rooms, session))) => self.set_signed_in(client, rooms, Login::from(session)).await,
             // The first launch: there is nothing to restore, and nothing to say.
             Ok(None) => self.wipe_store_and_secrets().await,
-            Err(error) => self.report_restore_error(error).await,
+            Err(error) => self.report_restore_error(error),
         }
     }
 
-    /// Logs `error`, wipes local data unless it is worth keeping, and
-    /// publishes `SignedOut` with it.
-    async fn report_restore_error(&self, error: RestoreError) {
-        if error.keeps_local_data() {
-            tracing::warn!(%error, "couldn't restore the stored session; staying signed out");
-        } else {
-            tracing::warn!(%error, "wiping local data");
-            self.wipe_store_and_secrets().await;
-        }
+    /// Logs `error` and publishes `SignedOut` with it.
+    fn report_restore_error(&self, error: RestoreError) {
+        tracing::warn!(%error, "couldn't restore the stored session; staying signed out");
         self.state.set(LoginState::SignedOut(Some(error)));
     }
 
