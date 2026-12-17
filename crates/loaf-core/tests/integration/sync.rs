@@ -15,8 +15,8 @@ use serde_json::json;
 use tokio::time::timeout;
 
 use crate::support::{
-    MockHomeserver, PASSPHRASE_KEY, SESSION_KEY, TestDevice, account, empty_ok, hold_room_list, is_signed_out,
-    launch_signed_in, quit, restore_error, sliding_sync_requests, take_server_down, take_versions_down, wait_until,
+    MockHomeserver, SESSION_KEY, TestDevice, account, empty_ok, hold_room_list, is_signed_out, launch_signed_in, quit,
+    restore_error, sliding_sync_requests, take_server_down, take_versions_down, wait_until,
 };
 
 /// The server name of the account [`launch_signed_in`] signs in.
@@ -323,9 +323,7 @@ async fn a_store_that_wont_set_sync_up_keeps_the_session() {
         matches!(error, RestoreError::SyncSetup(SyncSetupError::Store { message: _ })),
         "{error:?}"
     );
-    assert!(device.secret(SESSION_KEY).await.is_some());
-    assert!(device.secret(PASSPHRASE_KEY).await.is_some());
-    assert!(device.store_dir().exists());
+    assert!(device.keeps_session_data().await);
 }
 
 #[tokio::test]

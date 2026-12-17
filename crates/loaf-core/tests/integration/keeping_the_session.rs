@@ -19,9 +19,9 @@ use wiremock::matchers::{body_partial_json, header, method, path};
 use wiremock::{Mock, ResponseTemplate};
 
 use crate::support::{
-    ACCESS, MockHomeserver, PASSPHRASE_KEY, PASSWORD, REFRESH, SESSION_KEY, TestDevice, account, empty_ok, hold_login,
-    is_alice, is_signed_in, is_signed_out, launch_and_discover_password, launch_and_discover_sso, launch_signed_in,
-    matrix_error, quit, refreshed_tokens, restore_error, signed_out_state, wait_until,
+    ACCESS, MockHomeserver, PASSWORD, REFRESH, SESSION_KEY, TestDevice, account, empty_ok, hold_login, is_alice,
+    is_signed_in, is_signed_out, launch_and_discover_password, launch_and_discover_sso, launch_signed_in, matrix_error,
+    quit, refreshed_tokens, restore_error, signed_out_state, wait_until,
 };
 
 #[tokio::test]
@@ -98,23 +98,20 @@ async fn an_account_that_was_signed_out_cant_sign_a_later_one_out() {
 
 #[tokio::test]
 async fn failed_secret_write_fails_sign_in_logs_out_and_wipes() {
-    for failing_key in [SESSION_KEY, PASSPHRASE_KEY] {
-        let homeserver = MockHomeserver::new().await;
-        let device = TestDevice::new();
-        homeserver.mount_password_login().await;
-        homeserver.mount_logout(empty_ok(), 1).await;
-        let (core, password) = launch_and_discover_password(&homeserver, &device).await;
-        device.secrets.fail_next_set_of(failing_key);
+    let homeserver = MockHomeserver::new().await;
+    let device = TestDevice::new();
+    homeserver.mount_password_login().await;
+    homeserver.mount_logout(empty_ok(), 1).await;
+    let (core, password) = launch_and_discover_password(&homeserver, &device).await;
+    device.secrets.fail_next_set_of(SESSION_KEY);
 
-        let failed = password.sign_in("alice", PASSWORD).await.unwrap_err();
-        assert_eq!(
-            failed,
-            PasswordError::CouldntFinish(FinishError::Secrets(SecretStoreError::Unavailable)),
-            "{failing_key}"
-        );
-        assert!(is_signed_out(&core));
-        assert!(device.is_wiped().await, "{failing_key}");
-    }
+    let failed = password.sign_in("alice", PASSWORD).await.unwrap_err();
+    assert_eq!(
+        failed,
+        PasswordError::CouldntFinish(FinishError::Secrets(SecretStoreError::Unavailable))
+    );
+    assert!(is_signed_out(&core));
+    assert!(device.is_wiped().await);
 }
 
 #[tokio::test]
@@ -242,7 +239,11 @@ async fn missing_passphrase_keeps_the_store_and_session() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
     quit(launch_signed_in(&homeserver, &device).await).await;
-    device.secrets.delete(PASSPHRASE_KEY).await.unwrap();
+    // A session that holds no passphrase, its store's kept under a key
+    // that holds none either.
+    let mut stored = device.stored_session().await.unwrap();
+    stored.as_object_mut().unwrap().remove("passphrase");
+    device.secrets.set(SESSION_KEY, &stored.to_string()).await.unwrap();
 
     let core = device.launch().await;
     assert!(is_signed_out(&core));
@@ -257,7 +258,9 @@ async fn store_that_wont_restore_keeps_store_and_secrets() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
     quit(launch_signed_in(&homeserver, &device).await).await;
-    device.secrets.set(PASSPHRASE_KEY, "not-the-passphrase").await.unwrap();
+    let mut stored = device.stored_session().await.unwrap();
+    stored["passphrase"] = json!("not-the-passphrase");
+    device.secrets.set(SESSION_KEY, &stored.to_string()).await.unwrap();
 
     let core = device.launch().await;
     assert!(is_signed_out(&core));
