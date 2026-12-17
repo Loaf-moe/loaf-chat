@@ -226,8 +226,8 @@ impl TestDevice {
     }
 
     /// The Matrix store's directory: the one store directory on the
-    /// device, or where the stored session's store was when there is none.
-    /// Panics when there are several.
+    /// device, or `matrix` in the data directory, which doesn't exist, when
+    /// there is none. Panics when there are several.
     pub fn store_dir(&self) -> PathBuf {
         let mut dirs = self.store_dirs();
         assert!(dirs.len() <= 1, "several store directories: {dirs:?}");

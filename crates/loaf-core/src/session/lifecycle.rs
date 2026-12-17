@@ -316,8 +316,8 @@ impl Session {
     /// The store is a new directory with a name no store has had, so the
     /// store the stored session names stays as it is until the server has
     /// accepted. A refused or failed sign-in deletes its own store; a dropped
-    /// one leaves it for the next launch or sign-in to delete. Once it has
-    /// started, it clears the restore error, whether the sign-in then
+    /// one leaves it for the next launch or accepted sign-in to delete. Once
+    /// it has started, it clears the restore error, whether the sign-in then
     /// succeeds, fails or is dropped. One that doesn't start keeps it.
     ///
     /// `ask` is everything up to the server's answer, and `finish` signs the
@@ -681,8 +681,9 @@ impl Session {
         }
     }
 
-    /// Deletes every directory in the data directory named as a store,
-    /// except `keep`. Only the core makes directories with such names.
+    /// Deletes every directory in the data directory named like a store
+    /// (a [`StoreName`]), except `keep`. Stops at the first entry the data
+    /// directory can't be read past, and logs it.
     async fn delete_stores_except(&self, keep: Option<&StoreName>) {
         let mut entries = match read_dir(&self.data_dir).await {
             Ok(entries) => entries,
@@ -691,7 +692,15 @@ impl Session {
                 return;
             }
         };
-        while let Ok(Some(entry)) = entries.next_entry().await {
+        loop {
+            let entry = match entries.next_entry().await {
+                Ok(Some(entry)) => entry,
+                Ok(None) => return,
+                Err(error) => {
+                    tracing::warn!(%error, "couldn't read the data directory's next entry");
+                    return;
+                }
+            };
             let name = entry
                 .file_name()
                 .into_string()
