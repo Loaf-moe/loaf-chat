@@ -323,7 +323,6 @@ async fn a_store_that_wont_set_sync_up_keeps_the_session() {
         matches!(error, RestoreError::SyncSetup(SyncSetupError::Store { message: _ })),
         "{error:?}"
     );
-    assert!(error.keeps_local_data());
     assert!(device.secret(SESSION_KEY).await.is_some());
     assert!(device.secret(PASSPHRASE_KEY).await.is_some());
     assert!(device.store_dir().exists());

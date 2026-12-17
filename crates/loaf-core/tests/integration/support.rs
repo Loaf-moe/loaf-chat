@@ -228,6 +228,18 @@ impl TestDevice {
         self.data_dir.path().join("matrix")
     }
 
+    /// Holds the store's crypto database locked, as another copy of the
+    /// app writing to it would, until the returned connection is dropped.
+    /// Exclusive locking mode keeps readers out too, which WAL otherwise
+    /// lets through a write.
+    pub fn lock_store(&self) -> rusqlite::Connection {
+        let connection = rusqlite::Connection::open(self.store_dir().join("matrix-sdk-crypto.sqlite3")).unwrap();
+        connection
+            .execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT;")
+            .unwrap();
+        connection
+    }
+
     /// What the keychain holds under `key`.
     pub async fn secret(&self, key: &str) -> Option<String> {
         self.secrets.get(key).await.unwrap()
@@ -254,6 +266,13 @@ impl TestDevice {
     }
 
     /// Nothing of a session is left on this device.
+    /// The store and both secrets are still on the device.
+    pub async fn keeps_session_data(&self) -> bool {
+        self.store_dir().exists()
+            && self.secret(SESSION_KEY).await.is_some()
+            && self.secret(PASSPHRASE_KEY).await.is_some()
+    }
+
     pub async fn is_wiped(&self) -> bool {
         !self.store_dir().exists()
             && self.secret(SESSION_KEY).await.is_none()

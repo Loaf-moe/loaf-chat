@@ -4697,6 +4697,7 @@ dependencies = [
  "matrix-sdk",
  "matrix-sdk-ui",
  "rand 0.10.4",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
