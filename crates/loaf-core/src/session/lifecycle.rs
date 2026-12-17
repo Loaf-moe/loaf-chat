@@ -665,8 +665,9 @@ impl Session {
     }
 
     /// Deletes every Matrix store and both secrets. A failing step is
-    /// logged and the rest still run; the next launch wipes whichever half
-    /// is left.
+    /// logged and the rest still run. A store left without the session goes
+    /// at the next launch; a session left without its store gives
+    /// [`RestoreError::KeysMissing`] at each launch until a sign-in.
     async fn wipe_store_and_secrets(&self) {
         self.delete_stores_except(None).await;
         for key in [SESSION_KEY, PASSPHRASE_KEY] {
