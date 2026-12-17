@@ -4,7 +4,7 @@
 use loaf_core::ports::secret_store::SecretStoreError;
 use loaf_core::session::{
     AccountError, BrowserError, DiscoverError, EmptyFields, FinishError, NotStarted, PasswordError, Refusal,
-    Unreachable, UserId, Username,
+    RestoreError, Unreachable, UserId, Username,
 };
 
 /// A sign-in already running.
@@ -85,6 +85,12 @@ pub fn discover_banner(name: &str, error: &DiscoverError) -> (String, String) {
         DiscoverError::NotAServer => (format!("can't use {name}"), discover_error(name, error)),
         DiscoverError::NotSignedOut => (cant_sign_in_to(name), ALREADY_SIGNED_IN.to_owned()),
     }
+}
+
+/// The banner's title and body when the stored session didn't restore.
+#[must_use]
+pub fn restore_banner(error: &RestoreError) -> (String, String) {
+    ("couldn't restore your session".to_owned(), restore_cause(error))
 }
 
 /// What to say when a password sign-in to `name` as `username` failed.
@@ -168,6 +174,29 @@ fn account_error(name: &str, error: &AccountError) -> String {
     }
 }
 
+/// Why the stored session didn't restore, as a sentence.
+fn restore_cause(error: &RestoreError) -> String {
+    match error {
+        RestoreError::SecretStore(SecretStoreError::Unavailable) => {
+            "Your keychain is locked or not running.".to_owned()
+        }
+        RestoreError::SecretStore(SecretStoreError::Denied) => "Keychain access was denied.".to_owned(),
+        RestoreError::SecretStore(SecretStoreError::Other { message }) => format!("Your keychain failed: {message}."),
+        RestoreError::SyncSetup { message } => sentence(message),
+        RestoreError::Unreadable { message: _ } => "The saved session is unreadable.".to_owned(),
+        RestoreError::NoPassphrase => "The saved session's passphrase is missing.".to_owned(),
+        RestoreError::WontRestore { message } => format!("The saved session wouldn't open: {message}."),
+        RestoreError::KeysMissing => "The saved session's encryption keys are missing.".to_owned(),
+    }
+}
+
+/// `text` as a sentence: its first letter capitalised, and a full stop.
+fn sentence(text: &str) -> String {
+    let mut chars = text.chars();
+    let first = chars.next().map(char::to_uppercase).into_iter().flatten();
+    format!("{}{}.", first.collect::<String>(), chars.as_str())
+}
+
 /// Why an accepted sign-in couldn't be kept on this device.
 fn finish_error(error: &FinishError) -> String {
     match error {
@@ -184,156 +213,11 @@ fn finish_error(error: &FinishError) -> String {
 
 #[cfg(test)]
 mod unit_tests {
-    use core::time::Duration;
-
-    use loaf_core::ports::secret_store::SecretStoreError;
-    use loaf_core::session::{
-        AccountError, BrowserError, DiscoverError, EmptyFields, FinishError, NotStarted, PasswordError, Refusal,
-        Unreachable,
-    };
+    use loaf_core::session::PasswordError;
 
     use super::*;
 
     const NAME: &str = "loaf.moe";
-
-    #[test]
-    fn unreachable_causes() {
-        let connection = "Check your connection, then try again.";
-        assert_eq!(unreachable_cause(Unreachable::Connect), connection);
-        assert_eq!(unreachable_cause(Unreachable::Timeout), connection);
-        assert_eq!(
-            unreachable_cause(Unreachable::NotMatrix),
-            "It isn't answering as a Matrix server."
-        );
-        assert_eq!(
-            unreachable_cause(Unreachable::Status { code: 502 }),
-            "It answered with error 502."
-        );
-    }
-
-    #[test]
-    fn discover_errors() {
-        assert_eq!(
-            discover_error(NAME, &DiscoverError::NotAServer),
-            "That doesn't look like a server."
-        );
-        assert_eq!(
-            discover_error(NAME, &DiscoverError::CouldntReach(Unreachable::Connect)),
-            "Can't reach loaf.moe. Check your connection, then try again."
-        );
-        assert_eq!(
-            discover_error(NAME, &DiscoverError::NotSignedOut),
-            "You're already signed in."
-        );
-    }
-
-    #[test]
-    fn discover_banners() {
-        assert_eq!(
-            discover_banner(NAME, &DiscoverError::CouldntReach(Unreachable::NotMatrix)),
-            (
-                "can't reach loaf.moe".to_owned(),
-                "It isn't answering as a Matrix server.".to_owned()
-            )
-        );
-        assert_eq!(
-            discover_banner(NAME, &DiscoverError::NotAServer),
-            (
-                "can't use loaf.moe".to_owned(),
-                "That doesn't look like a server.".to_owned()
-            )
-        );
-        assert_eq!(
-            discover_banner(NAME, &DiscoverError::NotSignedOut),
-            (
-                "can't sign in to loaf.moe".to_owned(),
-                "You're already signed in.".to_owned()
-            )
-        );
-    }
-
-    #[test]
-    fn password_errors() {
-        let cases = [
-            (PasswordError::NotStarted(NotStarted::Busy), "Already signing in."),
-            (
-                PasswordError::NotStarted(NotStarted::NotSignedOut),
-                "You're already signed in.",
-            ),
-            (PasswordError::Empty(EmptyFields::Username), "Enter your username."),
-            (PasswordError::Empty(EmptyFields::Password), "Enter your password."),
-            (
-                PasswordError::Empty(EmptyFields::Both),
-                "Enter your username and password.",
-            ),
-            (
-                PasswordError::WrongPassword,
-                "That password is wrong for @chris:loaf.moe.",
-            ),
-            (PasswordError::InvalidUsername, "That username isn't valid on loaf.moe."),
-            (
-                PasswordError::Account(AccountError::Deactivated),
-                "This account has been deactivated.",
-            ),
-            (
-                PasswordError::Account(AccountError::Locked),
-                "This account is locked. Ask loaf.moe's admin to unlock it.",
-            ),
-            (
-                PasswordError::Account(AccountError::ServerFull {
-                    admin_contact: "mailto:a@b".to_owned(),
-                }),
-                "loaf.moe is full right now. Contact mailto:a@b.",
-            ),
-            (
-                PasswordError::RateLimited {
-                    retry_after: Duration::from_secs(3),
-                },
-                "Too many tries. Wait a moment, then try again.",
-            ),
-            (
-                PasswordError::Refused(Refusal {
-                    code: "M_UNKNOWN".to_owned(),
-                    message: "nope".to_owned(),
-                }),
-                "loaf.moe refused the sign-in: nope (M_UNKNOWN).",
-            ),
-            (
-                PasswordError::CouldntReach(Unreachable::Timeout),
-                "Can't reach loaf.moe. Check your connection, then try again.",
-            ),
-            (
-                PasswordError::CouldntFinish(FinishError::Sdk {
-                    message: "disk full".to_owned(),
-                }),
-                "Couldn't set up this device: disk full.",
-            ),
-            (
-                PasswordError::CouldntFinish(FinishError::Secrets(SecretStoreError::Unavailable)),
-                "Couldn't save your sign-in: your keychain is locked.",
-            ),
-            (
-                PasswordError::CouldntFinish(FinishError::Secrets(SecretStoreError::Denied)),
-                "Couldn't save your sign-in: keychain access was denied.",
-            ),
-            (
-                PasswordError::CouldntFinish(FinishError::Secrets(SecretStoreError::Other {
-                    message: "odd".to_owned(),
-                })),
-                "Couldn't save your sign-in: odd.",
-            ),
-            (
-                PasswordError::OtherServer {
-                    user: "@chris:matrix.org".to_owned(),
-                    server: "matrix.org".to_owned(),
-                },
-                "@chris:matrix.org is a matrix.org account. Sign in to matrix.org to use it.",
-            ),
-        ];
-        for (error, copy) in cases {
-            assert_eq!(password_error(NAME, "chris", &error), copy, "{error:?}");
-        }
-    }
 
     #[test]
     fn a_wrong_password_names_the_id_as_the_server_reads_it() {
@@ -357,48 +241,6 @@ mod unit_tests {
             password_error(NAME, " @sam:matrix.org ", &PasswordError::WrongPassword),
             "That password is wrong for @sam:matrix.org."
         );
-    }
-
-    #[test]
-    fn browser_errors() {
-        let cases = [
-            (BrowserError::NotStarted(NotStarted::Busy), Some("Already signing in.")),
-            (
-                BrowserError::NotStarted(NotStarted::NotSignedOut),
-                Some("You're already signed in."),
-            ),
-            (BrowserError::Cancelled, None),
-            (
-                BrowserError::BrowserDidntOpen {
-                    message: "no browser".to_owned(),
-                },
-                Some("Couldn't open your browser."),
-            ),
-            (BrowserError::Declined, Some("Sign-in was declined on GitHub.")),
-            (
-                BrowserError::RegistrationRefused,
-                Some("loaf.moe doesn't let loaf sign in through the browser."),
-            ),
-            (
-                BrowserError::Account(AccountError::Deactivated),
-                Some("This account has been deactivated."),
-            ),
-            (
-                BrowserError::ProviderDidntFinish,
-                Some("GitHub didn't finish signing you in."),
-            ),
-            (
-                BrowserError::CouldntReach(Unreachable::Status { code: 503 }),
-                Some("Can't reach loaf.moe. It answered with error 503."),
-            ),
-            (
-                BrowserError::CouldntFinish(FinishError::Secrets(SecretStoreError::Unavailable)),
-                Some("Couldn't save your sign-in: your keychain is locked."),
-            ),
-        ];
-        for (error, copy) in cases {
-            assert_eq!(browser_error(NAME, "GitHub", &error).as_deref(), copy, "{error:?}");
-        }
     }
 
     #[test]

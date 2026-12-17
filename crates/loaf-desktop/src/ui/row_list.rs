@@ -1,0 +1,601 @@
+//! A scrolling list of sections and rows: the channel column's list. Rows
+//! are virtualised by gpui-component's `v_virtual_list`, scrolled with its
+//! scrollbar, and moved through with the up and down keys gpui-component
+//! binds for lists. What it draws is Loaf's `ListRow` and `ListSection`.
+
+use alloc::rc::Rc;
+
+use gpui::{
+    AnyElement, App, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    Render, RenderOnce, ScrollStrategy, SharedString, Size, Styled as _, Window, div, px, size,
+};
+use gpui_base::actions::{SelectDown, SelectUp};
+use gpui_component::scroll::Scrollbar;
+use gpui_component::{VirtualListScrollHandle, v_virtual_list};
+use gpui_kit_assets::IconName;
+
+use crate::ui::button::Size as ControlSize;
+use crate::ui::icon_button::IconButton;
+use crate::ui::list_row::{Lead, ListRow, ListSection, RowState};
+use crate::ui::theme::{CONTROL_SM, SPACE_2};
+
+/// The key context gpui-component binds the up and down keys in.
+const KEY_CONTEXT: &str = "List";
+
+/// One thing in the list, in the order it shows.
+#[derive(Clone)]
+pub enum ListEntry {
+    /// A section header over the rows after it.
+    Section(SharedString),
+    /// A row that a click or a key selects, unless it is an unjoined channel
+    /// ([`RowAccess::Unjoined`]).
+    Row(RowSpec),
+    /// A row drawn like the others that nothing selects: a person's name
+    /// over their rooms.
+    Label {
+        /// Identifies the row across updates.
+        key: SharedString,
+        /// The name it shows.
+        name: SharedString,
+        /// What leads the name.
+        lead: Lead,
+    },
+}
+
+/// What a row shows that a click or a key selects, unless it is an
+/// unjoined channel ([`RowAccess::Unjoined`]).
+#[derive(Clone)]
+pub struct RowSpec {
+    /// Identifies the row across updates; the selection is kept by it.
+    pub key: SharedString,
+    /// The name it shows.
+    pub name: SharedString,
+    /// What leads the name.
+    pub lead: Lead,
+    /// Indented under the row above.
+    pub nested: bool,
+    /// Whether it can be opened from here.
+    pub access: RowAccess,
+}
+
+impl RowSpec {
+    /// Whether a click or a key can select it.
+    const fn is_pickable(&self) -> bool {
+        matches!(self.access, RowAccess::Open)
+    }
+}
+
+/// Whether a row can be opened from here, and what its end shows when not.
+#[derive(Clone)]
+pub enum RowAccess {
+    /// Openable: a click or a key selects it, and nothing sits at its end.
+    Open,
+    /// A channel not joined yet: muted, never selected, with a disabled join
+    /// plus at its end.
+    Unjoined {
+        /// The plus's tooltip: what it says it does.
+        join_label: SharedString,
+    },
+}
+
+/// Which way a key moves the selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// Toward the top.
+    Up,
+    /// Toward the bottom.
+    Down,
+}
+
+/// The rows a list shows, which one is selected, its focus and its scroll.
+pub struct RowListState {
+    /// What the list shows, in order.
+    entries: Vec<ListEntry>,
+    /// Each entry's height, as the virtual list lays them out.
+    #[expect(
+        clippy::rc_buffer,
+        reason = "gpui-component's v_virtual_list takes its sizes as an Rc<Vec<_>>"
+    )]
+    sizes: Rc<Vec<Size<Pixels>>>,
+    /// The key of the selected row.
+    selected: Option<SharedString>,
+    /// Where the up and down keys land.
+    focus: FocusHandle,
+    /// How far it is scrolled.
+    scroll: VirtualListScrollHandle,
+    /// The room under the last row once scrolled to the end, for what
+    /// floats over the list's foot.
+    room_below: Pixels,
+}
+
+impl RowListState {
+    /// An empty list with nothing selected.
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        Self {
+            entries: Vec::new(),
+            sizes: Rc::default(),
+            selected: None,
+            focus: cx.focus_handle().tab_stop(true),
+            scroll: VirtualListScrollHandle::new(),
+            room_below: SPACE_2,
+        }
+    }
+
+    /// Leaves `room` under the last row once scrolled to the end, for
+    /// something that floats over the list's foot; rows still scroll under
+    /// it. `space-2` until set. A list scrolled to its end stays at its
+    /// end, so its last row clears what floats there. Redraws only when
+    /// `room` changes.
+    pub fn set_room_below(&mut self, room: Pixels, cx: &mut Context<Self>) {
+        if self.room_below != room {
+            if self.is_at_end() {
+                self.scroll.scroll_to_bottom();
+            }
+            self.room_below = room;
+            cx.notify();
+        }
+    }
+
+    /// Whether it is scrolled as far down as it goes, with somewhere to
+    /// scroll. The offset grows negative as it scrolls down.
+    fn is_at_end(&self) -> bool {
+        let furthest = self.scroll.max_offset().y;
+        furthest > px(0.0) && self.scroll.offset().y.abs() >= furthest
+    }
+
+    /// Shows `entries`, keeping the selection when its row is still there
+    /// and can still be picked.
+    pub fn show(&mut self, entries: Vec<ListEntry>, cx: &mut Context<Self>) {
+        self.sizes = Rc::new(sizes_of(&entries));
+        self.entries = entries;
+        self.drop_lost_selection();
+        cx.notify();
+    }
+
+    /// Selects nothing when the selected row is no longer listed or can no
+    /// longer be picked.
+    fn drop_lost_selection(&mut self) {
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|key| self.pickable_position(key).is_none())
+        {
+            self.selected = None;
+        }
+    }
+
+    /// The key of the selected row.
+    #[must_use]
+    pub const fn selection(&self) -> Option<&SharedString> {
+        self.selected.as_ref()
+    }
+
+    /// Selects nothing.
+    pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        self.selected = None;
+        cx.notify();
+    }
+
+    /// Selects the row `key`.
+    fn select(&mut self, key: SharedString, cx: &mut Context<Self>) {
+        self.selected = Some(key);
+        cx.notify();
+    }
+
+    /// The pickable rows, as their entry index and key.
+    fn pickable_rows(&self) -> impl Iterator<Item = (usize, &SharedString)> {
+        self.entries
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| match entry {
+                ListEntry::Row(row) if row.is_pickable() => Some((index, &row.key)),
+                ListEntry::Row(_)
+                | ListEntry::Section(_)
+                | ListEntry::Label {
+                    key: _,
+                    name: _,
+                    lead: _,
+                } => None,
+            })
+    }
+
+    /// Where `key` is among the pickable rows.
+    fn pickable_position(&self, key: &SharedString) -> Option<usize> {
+        self.pickable_rows().position(|(_, pickable)| pickable == key)
+    }
+
+    /// Moves the selection one pickable row by `step`, stopping at the ends,
+    /// and scrolls it into view.
+    fn move_selection(&mut self, step: Step, cx: &mut Context<Self>) {
+        if let Some((index, key)) = self.step_target(step) {
+            self.scroll.scroll_to_item(index, ScrollStrategy::Top);
+            self.select(key, cx);
+        }
+    }
+
+    /// The pickable row one `step` from the selection, as its entry index and
+    /// key: the selection itself at an end, the first or last pickable row
+    /// with nothing selected; `None` when no row can be picked.
+    fn step_target(&self, step: Step) -> Option<(usize, SharedString)> {
+        let rows: Vec<(usize, &SharedString)> = self.pickable_rows().collect();
+        let position = self.selected.as_ref().and_then(|key| self.pickable_position(key));
+        let target = match (step, position) {
+            (Step::Down, None) => rows.first(),
+            (Step::Up, None) => rows.last(),
+            (Step::Down, Some(at)) => at
+                .checked_add(1)
+                .and_then(|next| rows.get(next))
+                .or_else(|| rows.get(at)),
+            (Step::Up, Some(at)) => at
+                .checked_sub(1)
+                .and_then(|next| rows.get(next))
+                .or_else(|| rows.get(at)),
+        };
+        target.map(|&(index, key)| (index, key.clone()))
+    }
+
+    /// Selects the pickable row above the selection.
+    fn select_up(&mut self, _: &SelectUp, _window: &mut Window, cx: &mut Context<Self>) {
+        self.move_selection(Step::Up, cx);
+    }
+
+    /// Selects the pickable row below the selection.
+    fn select_down(&mut self, _: &SelectDown, _window: &mut Window, cx: &mut Context<Self>) {
+        self.move_selection(Step::Down, cx);
+    }
+
+    /// The entry at `index` as it draws; `focused` rings the selected row.
+    fn draw_entry(&self, index: usize, focused: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        Some(match self.entries.get(index)? {
+            ListEntry::Section(label) => ListSection::new(label.clone()).first(index == 0).into_any_element(),
+            ListEntry::Row(spec) => self.draw_row(spec, focused, cx).into_any_element(),
+            ListEntry::Label { key, name, lead } => ListRow::new(key.clone(), name.clone())
+                .lead(lead.clone())
+                .into_any_element(),
+        })
+    }
+
+    /// The state `spec`'s row draws in: muted when it can't be opened,
+    /// focused when it is selected and `focused`, selected, or plain.
+    fn row_state(&self, spec: &RowSpec, focused: bool) -> RowState {
+        if !spec.is_pickable() {
+            RowState::Muted
+        } else if self.selected.as_ref() != Some(&spec.key) {
+            RowState::Plain
+        } else if focused {
+            RowState::Focused
+        } else {
+            RowState::Selected
+        }
+    }
+
+    /// `spec` as a row; picking it selects it and focuses the list.
+    fn draw_row(&self, spec: &RowSpec, focused: bool, cx: &mut Context<Self>) -> ListRow {
+        let mut row = ListRow::new(spec.key.clone(), spec.name.clone())
+            .lead(spec.lead.clone())
+            .state(self.row_state(spec, focused));
+        if spec.nested {
+            row = row.nested();
+        }
+        if let RowAccess::Unjoined { join_label } = &spec.access {
+            let id = SharedString::from(format!("{} join", spec.key));
+            row = row.end(
+                IconButton::new(id, IconName::Plus, join_label.clone())
+                    .size(ControlSize::Sm)
+                    .disabled(true),
+            );
+        }
+        if spec.is_pickable() {
+            let key = spec.key.clone();
+            row = row.on_click(cx.listener(move |state, _, window, cx| {
+                state.select(key.clone(), cx);
+                window.focus(&state.focus, cx);
+            }));
+        }
+        row
+    }
+}
+
+/// Each of `entries`' sizes as the virtual list lays them out: its height,
+/// with the width left to the list.
+fn sizes_of(entries: &[ListEntry]) -> Vec<Size<Pixels>> {
+    entries
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| size(px(0.0), entry_height(index, entry)))
+        .collect()
+}
+
+/// How tall the entry at `index` is.
+fn entry_height(index: usize, entry: &ListEntry) -> Pixels {
+    match entry {
+        ListEntry::Section(_) => ListSection::height(index == 0),
+        ListEntry::Row(_)
+        | ListEntry::Label {
+            key: _,
+            name: _,
+            lead: _,
+        } => CONTROL_SM,
+    }
+}
+
+impl Render for RowListState {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let focused = self.focus.is_focused(window) && window.last_input_was_keyboard();
+        div()
+            .key_context(KEY_CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::select_up))
+            .on_action(cx.listener(Self::select_down))
+            .relative()
+            .size_full()
+            .child(
+                v_virtual_list(
+                    cx.entity(),
+                    "row-list",
+                    Rc::clone(&self.sizes),
+                    move |state: &mut Self, range, _window, cx| {
+                        range
+                            .filter_map(|index| state.draw_entry(index, focused, cx))
+                            .collect::<Vec<_>>()
+                    },
+                )
+                .track_scroll(&self.scroll)
+                .p(SPACE_2)
+                .pb(self.room_below),
+            )
+            .child(Scrollbar::vertical(&self.scroll).viewport_from_layout())
+    }
+}
+
+/// The list over `state`; the selection is read from the state.
+#[derive(IntoElement)]
+pub struct RowList {
+    /// The rows, the selection, the focus and the scroll.
+    state: Entity<RowListState>,
+}
+
+impl RowList {
+    /// The list `state` holds.
+    #[must_use]
+    pub fn new(state: &Entity<RowListState>) -> Self {
+        Self { state: state.clone() }
+    }
+}
+
+impl RenderOnce for RowList {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        div().size_full().min_h_0().child(self.state)
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use gpui::{
+        AppContext as _, Bounds, Context, Entity, Modifiers, Render, TestAppContext, VisualTestContext, Window,
+        WindowAppearance,
+    };
+
+    use super::*;
+    use crate::test_support::themed_window;
+
+    /// A column holding one list.
+    struct Column {
+        list: Entity<RowListState>,
+    }
+
+    impl Render for Column {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .debug_selector(|| "column".into())
+                .w(px(240.0))
+                .h(px(400.0))
+                .child(RowList::new(&self.list))
+        }
+    }
+
+    /// A joined channel named `name`, as a row.
+    fn joined(name: &str) -> RowSpec {
+        RowSpec {
+            key: format!("!{name}:x").into(),
+            name: SharedString::from(name.to_owned()),
+            lead: Lead::Icon(IconName::Hash),
+            nested: false,
+            access: RowAccess::Open,
+        }
+    }
+
+    /// A joined channel named `name`.
+    fn channel(name: &str) -> ListEntry {
+        ListEntry::Row(joined(name))
+    }
+
+    /// A channel named `name` not joined yet.
+    fn unjoined(name: &str) -> ListEntry {
+        ListEntry::Row(RowSpec {
+            access: RowAccess::Unjoined {
+                join_label: "join".into(),
+            },
+            ..joined(name)
+        })
+    }
+
+    /// A label row: a person over their rooms.
+    fn person(name: &str) -> ListEntry {
+        ListEntry::Label {
+            key: format!("!{name}:x").into(),
+            name: SharedString::from(name.to_owned()),
+            lead: Lead::None,
+        }
+    }
+
+    /// A section labelled `label`.
+    fn section(label: &str) -> ListEntry {
+        ListEntry::Section(SharedString::from(label.to_owned()))
+    }
+
+    /// Opens a list showing `entries`, in light.
+    fn open(cx: &mut TestAppContext, entries: Vec<ListEntry>) -> (Entity<RowListState>, &mut VisualTestContext) {
+        let (column, cx) = themed_window(cx, WindowAppearance::Light, |_, cx| Column {
+            list: cx.new(RowListState::new),
+        });
+        let list = column.read_with(cx, |column, _| column.list.clone());
+        list.update(cx, |list, cx| list.show(entries, cx));
+        cx.run_until_parked();
+        (list, cx)
+    }
+
+    /// The usual entries: a channel, then a section with a person, an
+    /// unjoined channel and a joined one.
+    fn usual() -> Vec<ListEntry> {
+        vec![
+            channel("general"),
+            section("Projects"),
+            person("Adalind"),
+            unjoined("infra"),
+            channel("design"),
+        ]
+    }
+
+    /// Where `selector` draws.
+    fn bounds(cx: &mut VisualTestContext, selector: &str) -> Bounds<Pixels> {
+        let selector: &'static str = Box::leak(selector.to_owned().into_boxed_str());
+        cx.debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} isn't drawn"))
+    }
+
+    /// Clicks the middle of what carries `selector`.
+    fn click(cx: &mut VisualTestContext, selector: &str) {
+        let center = bounds(cx, selector).center();
+        cx.simulate_click(center, Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    /// The selected row's key.
+    fn selection(list: &Entity<RowListState>, cx: &mut VisualTestContext) -> Option<String> {
+        list.read_with(cx, |list, _| list.selection().map(ToString::to_string))
+    }
+
+    #[gpui::test]
+    fn sections_and_rows_draw_in_order(cx: &mut TestAppContext) {
+        let (_, cx) = open(cx, usual());
+        let tops: Vec<Pixels> = [
+            "list-row general",
+            "list-section Projects",
+            "list-row Adalind",
+            "list-row infra",
+            "list-row design",
+        ]
+        .into_iter()
+        .map(|selector| bounds(cx, selector).top())
+        .collect();
+        assert!(tops.is_sorted(), "{tops:?}");
+        assert!(tops.windows(2).all(|pair| pair.first() != pair.get(1)), "{tops:?}");
+    }
+
+    #[gpui::test]
+    fn clicking_a_row_selects_it(cx: &mut TestAppContext) {
+        let (list, cx) = open(cx, usual());
+        click(cx, "list-row general");
+        assert_eq!(selection(&list, cx).as_deref(), Some("!general:x"));
+        assert!(cx.debug_bounds("list-row general selected").is_some());
+    }
+
+    #[gpui::test]
+    fn a_muted_row_or_a_label_cant_be_selected(cx: &mut TestAppContext) {
+        let (list, cx) = open(cx, usual());
+        click(cx, "list-row infra");
+        click(cx, "list-row Adalind");
+        assert_eq!(selection(&list, cx), None);
+        assert!(cx.debug_bounds("list-row infra selected").is_none());
+        assert!(cx.debug_bounds("list-row Adalind selected").is_none());
+        assert!(cx.debug_bounds("list-row Adalind muted").is_none());
+    }
+
+    #[gpui::test]
+    fn down_and_up_move_the_selection_past_sections(cx: &mut TestAppContext) {
+        let (list, cx) = open(cx, usual());
+        click(cx, "list-row general");
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        assert_eq!(selection(&list, cx).as_deref(), Some("!design:x"));
+        assert!(cx.debug_bounds("list-row design selected").is_some());
+        cx.simulate_keystrokes("up");
+        cx.run_until_parked();
+        assert_eq!(selection(&list, cx).as_deref(), Some("!general:x"));
+    }
+
+    #[gpui::test]
+    fn showing_new_entries_keeps_a_selection_that_is_still_there(cx: &mut TestAppContext) {
+        let (list, cx) = open(cx, usual());
+        click(cx, "list-row general");
+        list.update(cx, |list, cx| list.show(vec![channel("new"), channel("general")], cx));
+        cx.run_until_parked();
+        assert_eq!(selection(&list, cx).as_deref(), Some("!general:x"));
+        list.update(cx, |list, cx| list.show(vec![channel("new")], cx));
+        cx.run_until_parked();
+        assert_eq!(selection(&list, cx), None);
+    }
+
+    #[gpui::test]
+    #[expect(clippy::arithmetic_side_effects, reason = "two pixel positions in a small window")]
+    fn the_last_row_leaves_the_room_asked_for_below_it(cx: &mut TestAppContext) {
+        let rows = (0_u32..100).map(|number| channel(&format!("row {number}"))).collect();
+        let (list, cx) = open(cx, rows);
+        list.update(cx, |list, cx| {
+            list.set_room_below(px(80.0), cx);
+            list.scroll.scroll_to_item(99, ScrollStrategy::Top);
+        });
+        cx.run_until_parked();
+        list.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        let room = bounds(cx, "column").bottom() - bounds(cx, "list-row row 99").bottom();
+        assert_eq!(room, px(80.0));
+    }
+
+    #[gpui::test]
+    #[expect(clippy::arithmetic_side_effects, reason = "two pixel positions in a small window")]
+    fn a_list_at_its_end_stays_there_as_the_room_grows(cx: &mut TestAppContext) {
+        let rows = (0_u32..100).map(|number| channel(&format!("row {number}"))).collect();
+        let (list, cx) = open(cx, rows);
+        list.update(cx, |list, cx| {
+            list.scroll.scroll_to_item(99, ScrollStrategy::Top);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        list.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+
+        list.update(cx, |list, cx| list.set_room_below(px(80.0), cx));
+        cx.run_until_parked();
+        let room = bounds(cx, "column").bottom() - bounds(cx, "list-row row 99").bottom();
+        assert_eq!(room, px(80.0));
+    }
+
+    #[gpui::test]
+    fn a_list_scrolled_elsewhere_stays_put_as_the_room_grows(cx: &mut TestAppContext) {
+        let rows = (0_u32..100).map(|number| channel(&format!("row {number}"))).collect();
+        let (list, cx) = open(cx, rows);
+        let top = bounds(cx, "list-row row 0");
+        list.update(cx, |list, cx| list.set_room_below(px(80.0), cx));
+        cx.run_until_parked();
+        assert_eq!(bounds(cx, "list-row row 0"), top);
+    }
+
+    #[gpui::test]
+    fn a_thousand_rows_draw_only_what_fits(cx: &mut TestAppContext) {
+        let rows = (0_u32..1000).map(|number| channel(&format!("row {number}"))).collect();
+        let (list, cx) = open(cx, rows);
+        assert!(cx.debug_bounds("list-row row 0").is_some());
+        assert!(cx.debug_bounds("list-row row 900").is_none());
+        list.update(cx, |list, cx| {
+            list.scroll.scroll_to_item(900, ScrollStrategy::Top);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        list.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("list-row row 900").is_some());
+        assert!(cx.debug_bounds("list-row row 0").is_none());
+    }
+}

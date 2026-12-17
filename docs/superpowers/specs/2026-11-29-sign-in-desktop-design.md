@@ -156,7 +156,9 @@ unrefreshable token) builds a fresh sign-in screen, discovering loaf.moe.
 the cream "l." tile, "your crew is *waiting*" in Lora with the italic word
 in `accent-300`, and "chat for friends & family 🍞"; on the right, cream,
 the form, vertically centred, at most 340 px wide. In dark mode the right
-side is `primary-900` with cream text; the panel stays.
+side is `primary-900` with cream text; the panel stays. A form taller than
+the window (a long restore error above the password form) scrolls in its pane with GPUI's own scrolling: it starts `space-3`
+from the top and scrolls to `space-3` past its last button.
 
 **Screen state.** One enum in the sign-in entity; the views render it.
 
@@ -205,6 +207,20 @@ The states are the approved mockups 1–7; the signed-in placeholder is 8.
   screen drops it.
 - **Success** needs no screen of its own: Core publishes `SignedIn` and
   the root view switches.
+- **A stored session that didn't restore.** When the sign-in screen's
+  `SignedOut` has a `restore_error()`, a danger banner sits at the top of
+  the form column, above the page's title, on every page (discovering,
+  choose, browser, password, server entry, unreachable, no way in). It
+  stands outside the page fade, so changing page doesn't fade it again,
+  and it has no dismiss button. The view reads it from `signed_out` at
+  each render. It goes once a sign-in attempt starts, password or browser:
+  the attempt wipes the stored data before asking the server, and core
+  then answers `None` and publishes `SignedOut` again, which redraws the
+  screen. It stays gone whether the attempt is refused, fails, is
+  cancelled or succeeds. An attempt that stops before the wipe (empty
+  fields, another under way) leaves it. The `SignedOut` after a sign-out
+  has no restore error, so the next sign-in screen shows none. With no
+  restore error the column is the page alone.
 
 **Signed-in placeholder.** A mono "SIGNED IN" label, the user id in Lora
 with the server part in red, "the rest of your loaf is still rising 🍞",
@@ -242,6 +258,22 @@ too long to answer.", `NotMatrix` "it isn't answering as a Matrix server.",
 | `Declined` | sign-in was declined on <provider> |
 | `RegistrationRefused` | <name> doesn't let loaf sign in through the browser (plus the password link when offered) |
 | `ProviderDidntFinish` | <provider> didn't finish signing you in. try again? |
+
+**Restore error banner.** Titled "couldn't restore your session"; the
+body is the cause, in one sentence.
+
+| `RestoreError` | Cause |
+|---|---|
+| `SecretStore(Unavailable)` | Your keychain is locked or not running. |
+| `SecretStore(Denied)` | Keychain access was denied. |
+| `SecretStore(Other { message })` | Your keychain failed: <message>. |
+| `SyncSetup { message }` | <message> as a sentence: core's text already reads "couldn't set up sync on the account's store: …", so the first letter is capitalised and a full stop added |
+| `Unreadable { message }` | The saved session is unreadable. |
+| `NoPassphrase` | The saved session's passphrase is missing. |
+| `WontRestore { message }` | The saved session wouldn't open: <message>. |
+| `KeysMissing` | The saved session's encryption keys are missing. |
+
+Core logs the unreadable session's message.
 
 Every error face keeps a way forward: the form or buttons it sits above,
 "try again", or "use another server".
@@ -304,8 +336,8 @@ builds as an empty library and binary. CI's Linux job runs
 
 Unit tests, at the bottom of their modules:
 
-- **Copy:** every error variant above maps to its line; `Unreachable`
-  causes; the lookup line for names, URLs and user ids.
+- **Copy:** the lookup line for names, URLs and user ids; a wrong password
+  names the id as the server reads it.
 - **Prefill:** a user id gives the host for the lookup line and the whole
   id as the username; anything else leaves the username empty.
 - **Countdown:** reads "try again in <n>s", ticks down each second on
@@ -324,7 +356,18 @@ rediscovers; a server with no methods says so; typing a server looks it up
 once typing pauses; a wrong password keeps the fields, focuses the
 password and shows the error; a rate limit shows the countdown; a browser
 sign-in shows "cancel", which goes back and closes the sheet; success
-shows the placeholder; sign-out returns to sign-in. A found user id
+shows the placeholder; sign-out returns to sign-in; a secret store that
+errors on launch shows the restore banner above the title, and it stays on
+the server entry page and the password form; an unreadable stored session
+shows its banner; a first launch, and a sign-in screen after
+signing in and out, show no banner; the banner is there before a refused
+password, a cancelled, closed or failed browser sign-in, and gone after
+it; submitting empty fields leaves it; at the window's smallest size, with
+a `SyncSetup` error, the banner, title, fields and buttons of the password
+form sit inside the window without scrolling; with a long
+`SecretStoreError::Other` message, the column starts `space-3` from the
+window's top and scrolls until "back" ends `space-3` above its bottom; a column that fits sits in
+the middle of the window. A found user id
 filling the username is covered by the prefill unit test only: a user id
 is looked up over https, which the mock homeserver doesn't serve.
 

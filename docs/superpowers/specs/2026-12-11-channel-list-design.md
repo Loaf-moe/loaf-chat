@@ -94,7 +94,10 @@ gpui-component's `Progress` (so its track is `ink` at 20%). Its `List` is
 not used: it gives every section a header slot of one height and lets
 every row be picked, and the column has channels with no header, headers
 of two spacings, and rows that can't be picked. Its `Sidebar` is not used: it draws its
-own rows, and the design system fixes ours. The plan carries the full
+own rows, and the design system fixes ours. A row is gpui-component's `ListItem`,
+whose hover and selected fills the theme sets to the design system's.
+Its `Separator` is not used for the hairlines: it draws its line
+absolutely in a box that takes no space. The plan carries the full
 table.
 
 ## What the user sees
@@ -137,7 +140,9 @@ the wires in the "Loaf Chat wires" canvas are drawn with it.
   (the SDK reads it from your account, so it matches your other clients),
   showing its two initials, lowercase. The selected one has an `ink` pill at the rail's left
   edge; Home also takes the icon button's active fill. A focused tile
-  shows the `focus` ring.
+  shows the `focus` ring. Home and the rule stay put; with more spaces
+  than fit, the tiles scroll, and the last one scrolls clear of the
+  profile card.
 - **Channel column.** The space's name (or "home") as a left-aligned
   `title-lg` heading, then the rows, which are the design system's List
   row. Section labels are left-aligned `eyebrow`. Channels lead with the
@@ -149,11 +154,16 @@ the wires in the "Loaf Chat wires" canvas are drawn with it.
   Selecting a row highlights it and nothing more.
 - **Profile card.** An elevated card floating over the rail and the
   channel column at the bottom left: round avatar, display name, user id. It is
-  not a control. Both lists leave room under their last row for it.
+  not a control. Both lists leave room under their last row for it and
+  the problem banner when that shows, so the last row scrolls clear of them.
+  A column scrolled to its end when the banner shows stays at its end, so
+  its last row moves up clear of the banner.
 - **Problem banner.** Stacked above the profile card, the same width: the
   design system's warning banner. This step has one: "can't reach loaf.moe"
   with "Trying again." beneath. It shows while the server can't be reached and goes when it can.
 - The app opens on Home with nothing selected. Selection is the app's.
+- When the open space leaves the rail (the account left it, here or on
+  another device), the app goes Home.
 
 ### A space's rows
 
@@ -164,6 +174,8 @@ the wires in the "Loaf Chat wires" canvas are drawn with it.
 - Order within a level is the SDK's, which is Matrix's own: the space
   admin's `order` first, then the order rooms were added. Categories
   follow the same rule among themselves, a parent before its children.
+- A category with no channels still shows its label, so the list shows
+  everything the space holds.
 - A channel you haven't joined shows in place, muted, with a disabled join
   icon at the right of its row. A category you haven't joined shows as a
   muted label with its channels muted beneath it.
@@ -276,7 +288,10 @@ homeserver, brought in by this feature.
 ## Desktop
 
 - **`app.rs`** routes: signed out → sign-in; signed in and `Gathering` or
-  `Unsupported` → the first-sync page; `Ready` → the shell.
+  `Unsupported` → the first-sync page; `Ready` → the shell. A first-sync
+  page that is signing out stays until sign-in replaces it, even if the
+  sync finishes meanwhile; it keeps showing the count and bar it last
+  showed.
   `features/signed_in.rs` is deleted.
 - **`bridge.rs`** turns `rooms.sync()` into an entity like `SessionModel`,
   and each live list into an entity holding a `Vec` it applies diffs to.

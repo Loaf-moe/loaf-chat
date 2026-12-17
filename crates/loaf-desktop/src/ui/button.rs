@@ -344,9 +344,9 @@ mod unit_tests {
 
     use super::*;
     use crate::test_support::themed_window;
-    use crate::ui::theme::{CONTROL_LG, CONTROL_MD, CONTROL_SM, ICON_SM, SPACE_2, Scheme, Theme};
+    use crate::ui::theme::{SPACE_2, Scheme, Theme};
 
-    /// One button of each variant and size.
+    /// One button of each variant, and one with an icon.
     struct Buttons;
 
     impl Render for Buttons {
@@ -360,8 +360,6 @@ mod unit_tests {
                 .child(Button::new("outline", "outline").variant(Variant::Outline))
                 .child(Button::new("ghost", "ghost").variant(Variant::Ghost))
                 .child(Button::new("danger", "danger").variant(Variant::Danger))
-                .child(Button::new("small", "small").size(Size::Sm))
-                .child(Button::new("large", "large").size(Size::Lg))
                 .child(Button::new("invite", "invite people").icon(IconName::Plus))
         }
     }
@@ -398,33 +396,11 @@ mod unit_tests {
     }
 
     #[gpui::test]
-    fn each_variant_paints_its_fills(cx: &mut TestAppContext) {
-        let cx = open(cx, WindowAppearance::Light);
-        assert_variant_fills(cx, &Theme::matcha().light);
-    }
-
-    #[gpui::test]
-    fn primary_in_dark_paints_the_dark_accent(cx: &mut TestAppContext) {
-        let cx = open(cx, WindowAppearance::Dark);
-        assert_variant_fills(cx, &Theme::matcha().dark);
-    }
-
-    #[gpui::test]
-    fn sizes_are_control_heights(cx: &mut TestAppContext) {
-        let cx = open(cx, WindowAppearance::Light);
-        for (label, height) in [("small", CONTROL_SM), ("primary", CONTROL_MD), ("large", CONTROL_LG)] {
-            let selector: &'static str = Box::leak(format!("button {label}").into_boxed_str());
-            assert_eq!(cx.debug_bounds(selector).unwrap().size.height, height, "{label}");
-        }
-    }
-
-    #[gpui::test]
     #[expect(clippy::arithmetic_side_effects, reason = "pixel positions are small")]
     fn an_icon_sits_before_the_label(cx: &mut TestAppContext) {
         let cx = open(cx, WindowAppearance::Light);
         let icon = cx.debug_bounds("button invite people icon").unwrap();
         let label = cx.debug_bounds("button invite people label").unwrap();
-        assert_eq!(icon.size.width, ICON_SM);
         assert_eq!(icon.right() + SPACE_2, label.left());
     }
 

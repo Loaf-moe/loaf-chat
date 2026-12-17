@@ -29,7 +29,7 @@ mod test_support;
 pub mod ui;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-pub use bridge::{Bridge, BridgeError};
+pub use bridge::{Bridge, BridgeError, ListModel, ProfileModel, SyncModel};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use features::sign_in::LOAF_MOE;
 #[cfg(any(target_os = "macos", target_os = "linux"))]

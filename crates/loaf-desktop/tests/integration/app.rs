@@ -29,10 +29,13 @@ fn a_stored_session_opens_signed_in(cx: &mut TestAppContext) {
     let server = start_server(&ports);
     ports.store_session(&server);
     let cx = open_app(cx, &ports, server.address());
-    wait_for(cx, "button sign out");
-    assert!(is_shown(cx, "signed in local @alice"));
-    // The mock server signs alice in as @alice:example.org.
-    assert!(is_shown(cx, "signed in server :example.org"));
+    // The mock server signs alice in as @alice:example.org, and has no
+    // sliding sync: the first-sync page says so.
+    wait_for(
+        cx,
+        "error: can't sync with example.org example.org doesn't support Simplified Sliding Sync (MSC4186).",
+    );
+    assert!(is_shown(cx, "button sign out"));
 }
 
 #[gpui::test]

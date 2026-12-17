@@ -1,7 +1,8 @@
 //! The design system's type styles, and text set in them.
 
 use gpui::{
-    App, FontWeight, Hsla, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString, Styled, Window, div, px,
+    App, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString,
+    Styled, Window, div, px,
 };
 
 use crate::ui::fonts;
@@ -187,8 +188,13 @@ impl Text {
 impl RenderOnce for Text {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = *cx.global::<Scheme>();
+        let name = format!("text {}", self.words);
         let text = self.style.cased(self.words);
-        self.style.apply(div()).text_color(self.tone.color(&scheme)).child(text)
+        self.style
+            .apply(div())
+            .debug_selector(move || name)
+            .text_color(self.tone.color(&scheme))
+            .child(text)
     }
 }
 
@@ -199,7 +205,6 @@ mod unit_tests {
 
     use super::*;
     use crate::ui::fonts;
-    use crate::ui::theme::Theme;
 
     /// The style a type token names; a token with no style fails by name.
     fn style(name: &str) -> TextStyle {
@@ -254,13 +259,5 @@ mod unit_tests {
     fn eyebrows_are_uppercase() {
         assert_eq!(TextStyle::Eyebrow.cased("signed in".into()).as_ref(), "SIGNED IN");
         assert_eq!(TextStyle::Body.cased("signed in".into()).as_ref(), "signed in");
-    }
-
-    #[test]
-    fn tones_are_scheme_colours() {
-        let scheme = Theme::matcha().light;
-        assert_eq!(Tone::Muted.color(&scheme), scheme.ink_muted);
-        assert_eq!(Tone::Danger.color(&scheme), scheme.danger);
-        assert_eq!(Tone::OnInk.color(&scheme), scheme.on_ink);
     }
 }

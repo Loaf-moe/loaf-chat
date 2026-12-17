@@ -4,14 +4,22 @@
 use alloc::sync::Arc;
 use core::future::Future;
 use core::net::Ipv4Addr;
+use core::sync::atomic::{AtomicBool, Ordering};
 use core::time::Duration;
+use std::sync::Mutex;
 use std::thread::sleep;
 use std::time::Instant;
 
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
-use loaf_core::core::{CoreConfig, Platform};
+use loaf_core::core::{AppState, CoreConfig, Platform};
 use loaf_core::fakes::{FakeSecretStore, ScriptedAuthBrowser};
-use loaf_core::session::SessionState;
+use loaf_core::ports::secret_store::SecretStore as _;
+use loaf_core::rooms::SyncState;
+use loaf_core::session::{Account, SessionState};
+use loaf_core::test_support::{
+    HeldResponse, RoomListAnswer, SLIDING_SYNC_PATH, SyncedRoom, break_sync_setup, mount_sliding_sync,
+    room_list_answer, room_list_sync,
+};
 use loaf_desktop::{Bridge, init, open_window};
 use matrix_sdk::test_utils::mocks::MatrixMockServer;
 use serde_json::{Value, json};
@@ -21,8 +29,11 @@ use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use tokio::sync::Notify;
 use url::Url;
-use wiremock::matchers::{body_partial_json, method, path};
-use wiremock::{Mock, Respond, ResponseTemplate};
+use wiremock::matchers::{body_partial_json, method, path, path_regex};
+use wiremock::{Match, Mock, Request, Respond, ResponseTemplate};
+
+/// The secret store's key for the session, as the core names it.
+const SESSION_KEY: &str = "session";
 
 /// A server that accepts requests and never answers them, and reports when
 /// a request arrives (its connection is accepted) and when a client gives
@@ -183,6 +194,75 @@ impl Homeserver {
             .await;
     }
 
+    /// Holds the next `/logout` answer until the test releases it. Answers
+    /// once, before any other answer.
+    pub async fn hold_logout(&self) -> HeldResponse {
+        let (held, responder) = HeldResponse::new(ResponseTemplate::new(200).set_body_json(json!({})));
+        Mock::given(method("POST"))
+            .and(path("/_matrix/client/v3/logout"))
+            .respond_with(responder)
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&self.mock)
+            .await;
+        held
+    }
+
+    /// Takes alice by password, lets her sign out, and syncs `rooms` by
+    /// Simplified Sliding Sync, counting `total` rooms. Mount before she
+    /// signs in: signing in keeps the server's `/versions`. Returns the
+    /// room list's answer, for the test to change.
+    pub async fn mount_synced_account(&self, rooms: &[SyncedRoom], total: u32) -> RoomListAnswer {
+        self.mount_password_flow().await;
+        self.mount_password_login("alice", "pw").await;
+        self.mount_logout().await;
+        mount_sliding_sync(&self.mock, rooms, total).await
+    }
+
+    /// Holds the room list's next sync answer, holding `rooms` of `total`,
+    /// until the test releases it. Answers once, before any other answer.
+    pub async fn hold_room_list(&self, rooms: &[SyncedRoom], total: u32) -> HeldResponse {
+        let (held, responder) = HeldResponse::new(room_list_answer(rooms, total));
+        room_list_sync()
+            .respond_with(responder)
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&self.mock)
+            .await;
+        held
+    }
+
+    /// Answers alice's display name with `name` until the test changes it.
+    pub async fn mount_display_name(&self, name: &str) -> DisplayNameAnswer {
+        let answer = DisplayNameAnswer(Arc::new(Mutex::new(display_name_ok(name))));
+        Mock::given(method("GET"))
+            .and(path_regex("^/_matrix/client/v3/profile/[^/]+/displayname$"))
+            .respond_with(answer.clone())
+            .mount(&self.mock)
+            .await;
+        answer
+    }
+
+    /// Takes the server down until the returned value is dropped: sync and
+    /// `/versions` answer a 404 with no Matrix body, as a proxy in front of
+    /// a stopped homeserver does. matrix-sdk doesn't retry a 404, so the
+    /// outage shows at once.
+    pub async fn take_down(&self) -> ServerDown {
+        let down = Arc::new(AtomicBool::new(true));
+        for requests in [
+            Mock::given(method("POST")).and(path(SLIDING_SYNC_PATH)),
+            Mock::given(method("GET")).and(path("/_matrix/client/versions")),
+        ] {
+            requests
+                .and(WhileDown(Arc::clone(&down)))
+                .respond_with(ResponseTemplate::new(404))
+                .with_priority(1)
+                .mount(&self.mock)
+                .await;
+        }
+        ServerDown(down)
+    }
+
     /// How many requests the server received.
     pub async fn request_count(&self) -> usize {
         self.mock.server().received_requests().await.unwrap_or_default().len()
@@ -198,6 +278,47 @@ impl Homeserver {
             .iter()
             .filter(|request| request.method.as_str() == "POST" && request.url.path() == "/_matrix/client/v3/login")
             .count()
+    }
+}
+
+/// What the server answers alice's display name with, which a test changes
+/// while the app runs.
+#[derive(Clone)]
+pub struct DisplayNameAnswer(Arc<Mutex<ResponseTemplate>>);
+
+impl DisplayNameAnswer {
+    /// Answers every later ask with `name`.
+    pub fn set(&self, name: &str) {
+        *self.0.lock().unwrap() = display_name_ok(name);
+    }
+}
+
+impl Respond for DisplayNameAnswer {
+    fn respond(&self, _request: &Request) -> ResponseTemplate {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+/// The server's answer to a display-name ask when the name is `name`.
+fn display_name_ok(name: &str) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({ "displayname": name }))
+}
+
+/// The server is down until this is dropped.
+pub struct ServerDown(Arc<AtomicBool>);
+
+impl Drop for ServerDown {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Matches every request while the server is down.
+struct WhileDown(Arc<AtomicBool>);
+
+impl Match for WhileDown {
+    fn matches(&self, _request: &Request) -> bool {
+        self.0.load(Ordering::SeqCst)
     }
 }
 
@@ -274,6 +395,83 @@ impl Ports {
             server.password_sign_in().unwrap().sign_in("alice", "pw").await.unwrap();
         });
     }
+
+    /// Signs alice in on `server` and quits, leaving her session stored with
+    /// a store that won't set the sync up, so the next launch can't restore
+    /// it.
+    pub fn store_session_that_wont_sync(&self, server: &Homeserver) {
+        let bridge = self.bridge();
+        let session = Arc::clone(bridge.core().session());
+        let address = server.address();
+        self.block_on(async move {
+            let SessionState::SignedOut(signed_out) = session.state().get() else {
+                panic!("already signed in");
+            };
+            let server = signed_out.discover(&address).await.unwrap();
+            server.password_sign_in().unwrap().sign_in("alice", "pw").await.unwrap();
+            let SessionState::SignedIn(account) = session.state().get() else {
+                panic!("not signed in");
+            };
+            break_sync_setup(&account).await.unwrap();
+        });
+    }
+
+    /// Overwrites the stored session with text no version can read.
+    pub fn corrupt_stored_session(&self) {
+        self.block_on(self.secrets.set(SESSION_KEY, "{")).unwrap();
+    }
+
+    /// Signs alice in on `server`, waits for her first sync to finish, and
+    /// quits, leaving a session that has synced for the next launch. Fails
+    /// if the sync ends before it is ready.
+    pub fn store_synced_session(&self, server: &Homeserver) {
+        let bridge = self.bridge();
+        let session = Arc::clone(bridge.core().session());
+        let address = server.address();
+        self.block_on(async move {
+            let SessionState::SignedOut(signed_out) = session.state().get() else {
+                panic!("already signed in");
+            };
+            let server = signed_out.discover(&address).await.unwrap();
+            server.password_sign_in().unwrap().sign_in("alice", "pw").await.unwrap();
+            let SessionState::SignedIn(account) = session.state().get() else {
+                panic!("not signed in");
+            };
+            let mut states = account.rooms().sync();
+            let mut ready = matches!(states.get(), SyncState::Ready { reachable: _ });
+            while !ready {
+                let Some(state) = states.next().await else {
+                    panic!("the sync ended before it was ready");
+                };
+                ready = matches!(state, SyncState::Ready { reachable: _ });
+            }
+            session.set_app_state(AppState::Background).await;
+        });
+    }
+}
+
+/// Signs alice in on `server` from outside the window, as another part of
+/// the app would, and returns her account.
+pub fn sign_in(cx: &mut VisualTestContext, ports: &Ports, server: &Homeserver) -> Account {
+    let session = cx.read(|cx| Arc::clone(cx.global::<Bridge>().core().session()));
+    let SessionState::SignedOut(signed_out) = session.state().get() else {
+        panic!("signed in already");
+    };
+    let address = server.address();
+    ports.block_on(async move {
+        let server = signed_out.discover(&address).await.unwrap();
+        server.password_sign_in().unwrap().sign_in("alice", "pw").await.unwrap();
+    });
+    account(cx)
+}
+
+/// The signed-in account.
+pub fn account(cx: &mut VisualTestContext) -> Account {
+    let session = cx.read(|cx| Arc::clone(cx.global::<Bridge>().core().session()));
+    let SessionState::SignedIn(account) = session.state().get() else {
+        panic!("not signed in");
+    };
+    account
 }
 
 /// Launches the app on `ports` as `run` does, signing in from `home`, and
@@ -298,23 +496,36 @@ pub fn is_shown(cx: &mut VisualTestContext, label: &str) -> bool {
 }
 
 /// Runs the app until `done` holds, waiting in real time for the core's work
-/// on tokio threads the test executor can't see. Fails after 30 s: a debug
-/// build of the core takes seconds to sign in when the suite runs in parallel.
-pub fn wait_until(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
+/// on tokio threads the test executor can't see, and returns whether it held
+/// within 30 s: a debug build of the core takes seconds to sign in when the
+/// suite runs in parallel.
+fn holds_in_time(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext) -> bool) -> bool {
     let start = Instant::now();
     loop {
         cx.run_until_parked();
         if done(cx) {
-            return;
+            return true;
         }
-        assert!(start.elapsed() < Duration::from_secs(30), "timed out waiting");
+        if start.elapsed() >= Duration::from_secs(30) {
+            return false;
+        }
         sleep(Duration::from_millis(20));
     }
 }
 
-/// Runs the app until it shows `label`.
+/// Runs the app until `done` holds; fails when it doesn't in time.
+#[track_caller]
+pub fn wait_until(cx: &mut VisualTestContext, done: impl FnMut(&mut VisualTestContext) -> bool) {
+    assert!(holds_in_time(cx, done), "timed out waiting");
+}
+
+/// Runs the app until it shows `label`; fails when it doesn't in time.
+#[track_caller]
 pub fn wait_for(cx: &mut VisualTestContext, label: &str) {
-    wait_until(cx, |cx| is_shown(cx, label));
+    assert!(
+        holds_in_time(cx, |cx| is_shown(cx, label)),
+        "timed out waiting for {label:?}"
+    );
 }
 
 /// Clicks the middle of the element labelled `label`.
