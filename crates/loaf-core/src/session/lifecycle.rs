@@ -180,6 +180,24 @@ impl Session {
         matches!(*self.state.read(), LoginState::SignedOut(_))
     }
 
+    /// Clears the restore error, publishing `SignedOut` with none; publishes
+    /// nothing when there is none to clear.
+    fn clear_restore_error(&self) {
+        self.state.update_if(|state| match state {
+            LoginState::SignedOut(restore_error) => restore_error.take().is_some(),
+            LoginState::SignedIn(_) => false,
+        });
+    }
+
+    /// Why the stored session didn't restore at start; `None` once a
+    /// sign-in attempt has wiped the store, or while signed in.
+    pub(crate) fn restore_error(&self) -> Option<RestoreError> {
+        match &*self.state.read() {
+            LoginState::SignedOut(restore_error) => restore_error.clone(),
+            LoginState::SignedIn(_) => None,
+        }
+    }
+
     /// The system browser browser sign-ins open their pages in.
     pub(crate) fn auth_browser(&self) -> Arc<dyn AuthBrowser> {
         Arc::clone(&self.auth_browser)
@@ -219,6 +237,10 @@ impl Session {
     /// secrets written, then `SignedIn` published. Runs on the core's
     /// runtime; callers reach it through [`Self::run`].
     ///
+    /// Once it has started, it wipes the store before asking the server,
+    /// and clears the restore error with it, whether the sign-in then
+    /// succeeds, fails or is dropped. One that doesn't start keeps it.
+    ///
     /// `ask` is everything up to the server's answer, and `finish` signs the
     /// client in with that answer. Dropping the returned future stops the
     /// sign-in only while `ask` runs. Once the server has answered, a token
@@ -243,6 +265,7 @@ impl Session {
         }
         // Signed out, so nothing in the store is worth keeping; a sign-in
         // dropped earlier may have left one behind.
+        self.clear_restore_error();
         self.wipe_store().await;
         let passphrase = Alphanumeric.sample_string(&mut rand::rng(), PASSPHRASE_LENGTH);
         let client = match sdk::build_sign_in_client(homeserver, &self.store_dir, &passphrase).await {

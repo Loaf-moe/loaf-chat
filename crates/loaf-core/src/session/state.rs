@@ -58,7 +58,7 @@ pub(crate) enum LoginState {
     /// Signed in as this login.
     SignedIn(Login),
     /// Signed out; holds why the stored session didn't restore at start,
-    /// until a sign-in.
+    /// until a sign-in attempt wipes the store or an account signs in.
     SignedOut(Option<RestoreError>),
 }
 
@@ -74,7 +74,7 @@ impl SessionState {
     /// The state `login` stands for, with its handle on `session`.
     fn new(session: Arc<Session>, login: LoginState) -> Self {
         match login {
-            LoginState::SignedOut(restore_error) => Self::SignedOut(SignedOut { session, restore_error }),
+            LoginState::SignedOut(_) => Self::SignedOut(SignedOut { session }),
             LoginState::SignedIn(login) => Self::SignedIn(Account { session, login }),
         }
     }
@@ -114,8 +114,6 @@ impl SessionStates {
 pub struct SignedOut {
     /// Discovers and signs in.
     session: Arc<Session>,
-    /// Why the stored session didn't restore at start.
-    restore_error: Option<RestoreError>,
 }
 
 impl SignedOut {
@@ -131,19 +129,19 @@ impl SignedOut {
     }
 
     /// Why the session stored on this device didn't sign in when the core
-    /// started; `None` on a first launch, and after any later sign-out.
+    /// started, read from the session's state now. `None` on a first launch,
+    /// once a sign-in attempt has wiped the store, once an account has
+    /// signed in, and after any later sign-out.
     #[must_use]
-    pub const fn restore_error(&self) -> Option<&RestoreError> {
-        self.restore_error.as_ref()
+    pub fn restore_error(&self) -> Option<RestoreError> {
+        self.session.restore_error()
     }
 }
 
-// Shows why the stored session didn't restore, not the core behind it.
+// Has nothing of its own to show.
 impl fmt::Debug for SignedOut {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SignedOut")
-            .field("restore_error", &self.restore_error)
-            .finish_non_exhaustive()
+        f.debug_struct("SignedOut").finish_non_exhaustive()
     }
 }
 
