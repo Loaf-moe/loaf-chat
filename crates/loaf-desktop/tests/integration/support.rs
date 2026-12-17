@@ -466,25 +466,36 @@ pub fn is_shown(cx: &mut VisualTestContext, label: &str) -> bool {
 }
 
 /// Runs the app until `done` holds, waiting in real time for the core's work
-/// on tokio threads the test executor can't see. Fails after 30 s: a debug
-/// build of the core takes seconds to sign in when the suite runs in parallel.
-#[track_caller]
-pub fn wait_until(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
+/// on tokio threads the test executor can't see, and returns whether it held
+/// within 30 s: a debug build of the core takes seconds to sign in when the
+/// suite runs in parallel.
+fn holds_in_time(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext) -> bool) -> bool {
     let start = Instant::now();
     loop {
         cx.run_until_parked();
         if done(cx) {
-            return;
+            return true;
         }
-        assert!(start.elapsed() < Duration::from_secs(30), "timed out waiting");
+        if start.elapsed() >= Duration::from_secs(30) {
+            return false;
+        }
         sleep(Duration::from_millis(20));
     }
 }
 
-/// Runs the app until it shows `label`.
+/// Runs the app until `done` holds; fails when it doesn't in time.
+#[track_caller]
+pub fn wait_until(cx: &mut VisualTestContext, done: impl FnMut(&mut VisualTestContext) -> bool) {
+    assert!(holds_in_time(cx, done), "timed out waiting");
+}
+
+/// Runs the app until it shows `label`; fails when it doesn't in time.
 #[track_caller]
 pub fn wait_for(cx: &mut VisualTestContext, label: &str) {
-    wait_until(cx, |cx| is_shown(cx, label));
+    assert!(
+        holds_in_time(cx, |cx| is_shown(cx, label)),
+        "timed out waiting for {label:?}"
+    );
 }
 
 /// Clicks the middle of the element labelled `label`.

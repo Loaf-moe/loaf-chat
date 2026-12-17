@@ -454,6 +454,8 @@ mod unit_tests {
         let scheme = cx.update(|_, cx| *cx.global::<Scheme>());
         assert!(is_filled(cx, "list-row design", scheme.neutral_soft));
         assert!(cx.debug_bounds("list-row design selected").is_some());
+        // gpui gives tests no way to read a painted shadow, so this checks
+        // the ring the row draws with.
         let ring = ListRow::new("design", "design")
             .state(RowState::Focused)
             .focus_ring(&scheme)
