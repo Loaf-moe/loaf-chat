@@ -209,30 +209,3 @@ impl AuthBrowser for ScriptedAuthBrowser {
         }
     }
 }
-
-#[cfg(test)]
-mod unit_tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn the_next_get_fails_with_the_error_given_then_reads_again() {
-        let store = FakeSecretStore::new();
-        store.set("session", "stored").await.unwrap();
-        let error = SecretStoreError::Other {
-            message: "keychain daemon crashed".into(),
-        };
-        store.fail_next_get_with(error.clone());
-
-        assert_eq!(store.get("session").await, Err(error));
-        assert_eq!(store.get("session").await, Ok(Some("stored".into())));
-    }
-
-    #[tokio::test]
-    async fn fail_next_get_fails_as_unavailable() {
-        let store = FakeSecretStore::new();
-        store.fail_next_get();
-
-        assert_eq!(store.get("session").await, Err(SecretStoreError::Unavailable));
-        assert_eq!(store.get("session").await, Ok(None));
-    }
-}

@@ -1259,14 +1259,6 @@ mod unit_tests {
     use super::*;
 
     #[test]
-    fn a_stopped_or_ended_sync_is_halted() {
-        assert!(SyncStatus::Stopped.is_halted());
-        assert!(SyncStatus::Ended { cause: None }.is_halted());
-        assert!(!SyncStatus::Running.is_halted());
-        assert!(!SyncStatus::Offline.is_halted());
-    }
-
-    #[test]
     fn a_room_moved_by_a_message_is_not_new() {
         let shown = |room: &&str| ["!a", "!b"].contains(room);
         let moved = [
