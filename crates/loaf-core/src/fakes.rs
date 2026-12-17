@@ -3,7 +3,6 @@
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
 use core::future::pending;
-use core::mem::take;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -22,8 +21,8 @@ pub struct FakeSecretStore {
     values: Mutex<HashMap<String, String>>,
     /// The key whose next `set` fails.
     fail_next_set_of: Mutex<Option<String>>,
-    /// Whether the next `get` fails.
-    fail_next_get: Mutex<bool>,
+    /// The error the next `get` fails with; `None` when it reads.
+    next_get_error: Mutex<Option<SecretStoreError>>,
     /// Locked by a test to make every `set` wait.
     holding_sets: AsyncMutex<()>,
     /// Signalled each time a `set` arrives.
@@ -44,9 +43,15 @@ impl FakeSecretStore {
         *lock(&self.fail_next_set_of) = Some(key.to_owned());
     }
 
-    /// The next `get` fails; later ones succeed.
+    /// The next `get` fails with [`SecretStoreError::Unavailable`]; later
+    /// ones succeed.
     pub fn fail_next_get(&self) {
-        *lock(&self.fail_next_get) = true;
+        self.fail_next_get_with(SecretStoreError::Unavailable);
+    }
+
+    /// The next `get` fails with `error`; later ones succeed.
+    pub fn fail_next_get_with(&self, error: SecretStoreError) {
+        *lock(&self.next_get_error) = Some(error);
     }
 
     /// Every `set` waits until the returned guard is dropped.
@@ -74,8 +79,9 @@ impl FakeSecretStore {
 #[async_trait]
 impl SecretStore for FakeSecretStore {
     async fn get(&self, key: &str) -> Result<Option<String>, SecretStoreError> {
-        if take(&mut *lock(&self.fail_next_get)) {
-            return Err(SecretStoreError::Unavailable);
+        let next_error = lock(&self.next_get_error).take();
+        if let Some(error) = next_error {
+            return Err(error);
         }
         Ok(self.values().get(key).cloned())
     }
@@ -201,5 +207,32 @@ impl AuthBrowser for ScriptedAuthBrowser {
             // An unscripted page is a browser the person closed.
             None => Err(AuthBrowserError::Cancelled),
         }
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_next_get_fails_with_the_error_given_then_reads_again() {
+        let store = FakeSecretStore::new();
+        store.set("session", "stored").await.unwrap();
+        let error = SecretStoreError::Other {
+            message: "keychain daemon crashed".into(),
+        };
+        store.fail_next_get_with(error.clone());
+
+        assert_eq!(store.get("session").await, Err(error));
+        assert_eq!(store.get("session").await, Ok(Some("stored".into())));
+    }
+
+    #[tokio::test]
+    async fn fail_next_get_fails_as_unavailable() {
+        let store = FakeSecretStore::new();
+        store.fail_next_get();
+
+        assert_eq!(store.get("session").await, Err(SecretStoreError::Unavailable));
+        assert_eq!(store.get("session").await, Ok(None));
     }
 }
