@@ -69,7 +69,7 @@ ports for what differs per platform only.
 
 ```rust
 let core = Core::start(CoreConfig {
-    data_dir,                // matrix-sdk's store goes in data_dir/matrix
+    data_dir,                // each matrix-sdk store is a directory in it
     device_name,             // shown to other sessions; the shell builds it
     platform: Platform { secrets, auth_browser },
 }).await?;                   // Result<Arc<Core>, StartError>; restore is done
@@ -115,16 +115,15 @@ enum SessionState {
 signed_out.restore_error()   // Option<RestoreError>: why the stored session didn't sign in at start
 ```
 
-`restore_error` is why the session stored on this device didn't sign in
-when the core started, read from the session's state each time it is
-called, so a `SignedOut` handed out earlier gives the current answer. It is
-`None` on a first launch and after any later sign-out. A sign-in attempt
-wipes the store before it asks the server, and clears the restore error
-with it, whether the sign-in then succeeds, fails or is dropped; the
-session publishes `SignedOut` with none, and publishes nothing when there
-was none. An attempt that returns before the wipe (another sign-in under
-way, empty fields) leaves it in place. The session publishes either signed
-in with a login or signed out with an optional `RestoreError`, so a
+`restore_error` is why the session stored on this device didn't sign in when
+the core started, read from the session's state each time it is called, so a
+`SignedOut` handed out earlier gives the current answer. It is `None` on a
+first launch and after any later sign-out. A sign-in attempt clears the
+restore error as it starts, whether it then succeeds, fails or is dropped;
+the session publishes `SignedOut` with none, and publishes nothing when
+there was none. An attempt that returns before it starts (another sign-in
+under way, empty fields) leaves it in place. The session publishes either
+signed in with a login or signed out with an optional `RestoreError`, so a
 signed-in state holds none.
 
 **Each state carries its handle.** `discover` is on `SignedOut`, and
@@ -195,7 +194,6 @@ enum RestoreError {
     KeysMissing,                           // the Matrix store lacks the session's keys
     SyncSetup { message: String },         // sync couldn't be set up on the store
 }
-restore_error.keeps_local_data()           // true for SecretStore and SyncSetup
 
 enum ProfileError {
     SignedOut,                             // the account's handle outlived it
@@ -339,62 +337,99 @@ the authorization request uses the port. The shells' redirects: desktop
 
 ## Keeping the session
 
-**Signing in.** A sign-in first wipes `data_dir/matrix` (the session is
-signed out, so nothing there is kept), then signs in on a client with its
-SQLite store there, end-to-end encryption on, encrypted with a fresh random
-passphrase. The device's keys are made there at sign-in.
+**Signing in.** Each sign-in attempt makes its store in a new directory of
+the data directory, `matrix-` and 16 random letters and digits (about 82
+random bits on a file system that ignores case), so no name is used twice
+and an attempt never touches the store the stored session names. It signs in
+on a client with its SQLite store there, end-to-end encryption on, encrypted
+with a fresh random passphrase. The device's keys are made there at sign-in.
+Starting an attempt clears the restore error, whatever the attempt then
+does.
 
 **The server's answer is the point of no return.** Before it, dropping the
-sign-in stops it: nothing was issued, and the store it leaves has no
-`session` secret, so the next sign-in or start wipes it. From the answer on
+sign-in stops it: nothing was issued, and its store stays in its directory
+until the next launch or accepted sign-in deletes it. From the answer on
 (the `/login` response, or the browser's callback for OAuth) a token may
 exist on the server, so the rest runs in a task of its own to the end, and
 the session is kept even if nobody is waiting any more. That task is spawned
 with no `.await` after the answer arrives, so an abort can't land in
 between. Once the server accepts:
-1. Write the session and the passphrase to `SecretStore`. A failed write
-   logs the token out (best effort, 15 s), wipes the store and is
-   `CouldntFinish(Secrets(..))`, rather than leave a session that can't be
-   restored.
-2. Publish `SignedIn`.
+1. Set the sync up on the new store.
+2. Write `session`, which names the store's directory and holds its
+   passphrase. This one write moves the stored session to the new store:
+   before it, the old session and its store are as they were; after it, no
+   other store is needed.
+3. Delete every other store directory and the `store-passphrase` secret.
+4. Publish `SignedIn`.
+
+A failure in steps 1 or 2 logs the new token out (best effort, 15 s),
+deletes the new store and is `CouldntFinish(..)`. A failed write in step 2
+may still have replaced the old `session` in the secret store, and that one
+can't come back.
 
 A `/login` the server answers but the client won't take (matrix-sdk fails
 to set the session up locally) logs out the token from that answer (best
 effort, 15 s) before `CouldntFinish(Sdk { .. })`, so no token stays valid on
 the server with nothing here to log it out.
 
-Any other failure wipes the store before returning.
+Any other failure (refused, cancelled, the browser failing) closes the
+attempt's client and deletes its store before returning.
 
-**Every wipe closes the client's stores first** (`Client::pause`, which waits
-for operations in flight), so nothing the old client still holds writes a
-file back into the wiped directory. The last SQLite connection closes a
-moment after `pause` returns; on Windows a delete in that moment fails, and
-the next sign-in or start wipes what is left.
+**A crash** at any point leaves a state the next launch handles. Before
+step 2 the old session restores from its store, and the attempt's
+directory is deleted as a leftover. After step 2 the new session restores
+from the new store, and the old directory is the leftover. A session is
+never paired with another store's passphrase, since it holds its own.
 
-What `SecretStore` holds: `session` (homeserver URL, user id, device id,
-the device's ed25519 key, and either the access and refresh tokens or, for
-OAuth, the client id and its tokens) as JSON, and `store-passphrase`. A
-session that won't serialise fails the write like any other
-`SecretStoreError`; nothing empty is stored.
+**Store directories.** A store directory is `matrix` (a session stored
+before sessions named their store) or `matrix-` and letters and digits.
+`StoreName` holds only such names, so a name read back from the secret store
+is always one plain path component inside the data directory. The core
+deletes every directory in the data directory named like a store, whoever
+made it. A launch deletes every store directory but the one the stored
+session names, once it has read the session. When the secret store errors or
+the session is unreadable, it deletes none. Sign-out, a lost token and a
+launch with no session stored delete all of them and both secrets.
+
+**A store the core deletes while its client is held is closed first**
+(`Client::pause`, which waits for operations in flight). A dropped
+attempt's client is never closed this way: its connections close when it
+is dropped, and its directory is deleted later. A connection can outlive
+either, and SQLite deletes a database's `-wal` and `-shm` files by path as
+it closes; no directory name is used twice, so such a delete never reaches
+another store. On Windows a delete while a file is still open fails, and
+the next launch or accepted sign-in deletes what is left.
+
+What `SecretStore` holds: `session` as JSON: the homeserver URL, user id,
+device id, the device's ed25519 key, either the access and refresh tokens
+or, for OAuth, the client id and its tokens, the store's directory name and
+its passphrase. A session stored without the last two names `matrix`, and
+its passphrase is under `store-passphrase`. A session that won't serialise
+fails the write like any other `SecretStoreError`; nothing empty is stored.
 
 **Restoring at start.** If `session` is present, build the client on the
-store, restore it and set the sync up on it: `SignedIn` with no network.
+store it names, restore it and set the sync up on it: `SignedIn` with no
+network.
 With no `session` stored, the core wipes whatever is left and starts
-`SignedOut` with no `restore_error`. Every other outcome starts `SignedOut`
-with its `RestoreError`, and is logged. A corrupt `session`
-(`Unreadable`, whose message says how and where it failed to parse, or
-the rule its user id breaks, and never quotes a value from the session,
-which holds the tokens), a missing passphrase (`NoPassphrase`), a store that won't
-restore (`WontRestore`), or a store whose device key isn't the one in
-`session` (`KeysMissing`) wipes what's there. A store that is missing, or
-missing its key database, is what a wipe that couldn't delete the secrets,
-or a half-finished delete, leaves behind; matrix-sdk restores onto it as a
-new, empty store and makes new keys under the old device id, which the key
-check catches. Two outcomes keep the local data, so the next launch can
-still restore, and `keeps_local_data` says so: a `SecretStore` that errors
-(`SecretStore`: a keychain not yet unlocked, access denied), and a Matrix
-store that opened but the sync couldn't be set up on (`SyncSetup`). Any
-sign-in attempt wipes that data.
+`SignedOut` with no `restore_error`. With a `session` stored, a launch
+deletes nothing but the store directories other attempts left, whatever
+stops the restore: it starts `SignedOut` with the
+`RestoreError` and logs it, and the next launch tries again. A store that is
+only locked (another copy of the app holding it) fails as `WontRestore` or
+`KeysMissing` and restores once it is free. The outcomes are a secret store
+that errors (`SecretStore`: a keychain not yet unlocked, access denied), a
+corrupt `session` (`Unreadable`, whose message says how and where it failed
+to parse, or the rule its user id breaks, and never quotes a value from the
+session, which holds the tokens), a missing passphrase (`NoPassphrase`), a
+store that won't restore (`WontRestore`), a store whose device key isn't the
+one in `session` (`KeysMissing`), and a store the sync can't be set up on
+(`SyncSetup`). A store that is missing, or missing its key database, is what
+a sign-out that couldn't delete the secrets, or a half-finished delete,
+leaves behind; matrix-sdk restores onto it as a new, empty store and makes
+new keys under the old device id, which the key check catches at this
+launch and every later one, so the core never signs in on keys that aren't
+the session's. Such a launch says `KeysMissing` until a sign-in, which
+starts on a fresh store.
 
 **Token refresh** is matrix-sdk's (`handle_refresh_tokens`). On the client's
 session changes, refreshed tokens are written to `SecretStore` at once.
@@ -416,7 +451,7 @@ A refresh in flight never changes `SessionState`.
 one on an `Account` that is already signed out, and a sign-out runs to the
 end even if its caller stops waiting. The core
 logs out on the server (best effort, 15 s timeout), then always deletes
-`data_dir/matrix` and both `SecretStore` entries and publishes `SignedOut`. A
+every store directory and both `SecretStore` entries and publishes `SignedOut`. A
 wipe step that fails is logged and the rest still run.
 
 ## Platform ports
@@ -473,7 +508,7 @@ enum AuthBrowserError { Cancelled, CouldntOpen { message: String } }
   sign-out. It publishes who is signed in; `SessionStates` turns that into
   `SessionState`s with their handles.
   `Core` holds it as `Arc<Session>`; every handle holds the same `Arc`.
-- `session/stored.rs`: the `session` secret.
+- `session/stored.rs`: the `session` secret and `StoreName`.
 - `ports/`: `SecretStore`, `AuthBrowser`.
 
 SDK errors are mapped to the error enums above in one place. The scaffold's
@@ -551,25 +586,43 @@ connection to another thread to close, so the last file closes a moment
 after `Client::pause` returns, and the tests wait for it.
 
 **Keeping the session:** nothing stored starts signed out with no restore
-error; a stored session
-restores signed in with the server unreachable and keeps the device key
-made at sign-in; an `Account` that was signed out answers `display_name`
-with `SignedOut`, and its `sign_out` leaves a later sign-in alone; a failed `SecretStore` write is
-`CouldntFinish(Secrets(..))`, logs out and wipes; a `/login` the client
-won't take (its store broken while the server answers) logs that token out
-and is `CouldntFinish(Sdk)`; a `SecretStore` error at start signs out without wiping; a corrupt
-session, a missing passphrase, secrets with no store, a store that lost its key database, or a store that won't restore wipes;
-each failed restore gives its exact `RestoreError` and `keeps_local_data`;
-signing in and out after a failed restore clears it, a sign-in the server
-refuses clears it (for the `SignedOut` handed out before it too), and a
-sign-in with an empty field keeps it; logs of a failed restore carry no
-token from the stored session; refreshed tokens reach
-`SecretStore` (reached through `display_name`); a refused write of them is
-tried again, and going to the background writes them; a refresh the server
-couldn't answer keeps the session; an unrefreshable token signs out and wipes; signing out wipes
-even when server logout fails; a second sign-out in flight does nothing;
-signing in again after signing out works; a signed-in core, fresh or
-restored, can be dropped on a thread with no runtime.
+error; a stored session restores signed in with the server unreachable and
+keeps the device key made at sign-in; an `Account` that was signed out
+answers `display_name` with `SignedOut`, and its `sign_out` leaves a later
+sign-in alone; a first sign-in whose session write the secret store refuses
+is `CouldntFinish(Secrets(..))`, logs the token out and leaves nothing; a
+`/login` the client won't take (its store broken while the server answers)
+logs that token out and is `CouldntFinish(Sdk)`; a `SecretStore` error at
+start, a corrupt session, a missing passphrase, secrets with no store, a
+store that lost its key database, or a store that won't restore each sign
+out and leave the store and secrets alone; secrets with no store, or a store
+without its key database, say `KeysMissing` at a second launch too; a store
+held locked by another connection restores once it is free, with the same
+device key; each failed restore gives its exact `RestoreError`; signing in
+and out after a failed restore clears it, a sign-in the server refuses
+clears it (for the `SignedOut` handed out before it too), and a sign-in with
+an empty field keeps it; logs of a failed restore carry no token from the
+stored session; refreshed tokens reach `SecretStore` (reached through
+`display_name`); a refused write of them is tried again, and going to the
+background writes them; a refresh the server couldn't answer keeps the
+session; an unrefreshable token signs out and wipes; signing out wipes even
+when server logout fails; a second sign-out in flight does nothing; signing
+in again after signing out works; a signed-in core, fresh or restored, can
+be dropped on a thread with no runtime.
+
+**Store directories:** after a restore that failed on a locked store, a
+refused password, a dropped attempt and a failed browser sign-in each leave
+a device the next launch restores with the same device key; the dropped
+attempt's directory is there until that launch, which deletes it; an
+accepted sign-in leaves only its own store; a first sign-in that fails
+leaves nothing; a session write the secret store refuses after a locked
+restore is `CouldntFinish(Secrets(..))` and the next launch restores the
+old session with the same device key; a session stored without a store name restores from
+`matrix` with its passphrase under `store-passphrase`, and again after its
+first refresh; an accepted sign-in after such a session leaves no `matrix`
+directory and no `store-passphrase` secret; a `StoreName` is
+`matrix` or `matrix-` and letters and digits, and nothing else (empty,
+`.`, `..`, separators, absolute paths) parses; new names never repeat.
 
 **Logs:** the `tracing` output of a password sign-in, refresh and sign-out,
 an SSO sign-in and an OAuth sign-in contains no token, password, login

@@ -10,7 +10,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use eyeball::SharedObservable;
 use rand::distr::{Alphanumeric, SampleString as _};
-use tokio::fs::remove_dir_all;
+use tokio::fs::{read_dir, remove_dir_all};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
@@ -20,7 +20,7 @@ use super::error::{DiscoverError, FinishError, NotStarted, RestoreError};
 use super::sdk::{MatrixClient, TokenChange, TokenChanges};
 use super::sign_in::Server;
 use super::state::{Login, LoginState, SessionStates};
-use super::stored::{PASSPHRASE_KEY, SESSION_KEY, StoredSession};
+use super::stored::{PASSPHRASE_KEY, SESSION_KEY, StoreName, StoredSession};
 use super::{DeviceId, sdk, server};
 use crate::core::{AppState, CoreRuntime, Platform};
 use crate::ports::auth_browser::AuthBrowser;
@@ -44,8 +44,9 @@ pub struct Session {
     auth_browser: Arc<dyn AuthBrowser>,
     /// The name other sessions see for this device.
     device_name: String,
-    /// matrix-sdk's store: `data_dir/matrix`.
-    store_dir: PathBuf,
+    /// The app's data directory. Each Matrix store is a directory in it,
+    /// named by a [`StoreName`].
+    data_dir: PathBuf,
     /// Held for the whole of a sign-in, so a second one finds it taken.
     /// Shared so the guard can move into the task that finishes a sign-in.
     signing_in: Arc<AsyncMutex<()>>,
@@ -61,10 +62,46 @@ pub struct Session {
     signed_in: Mutex<Option<SignedInClient>>,
 }
 
+/// A Matrix store on this device: its directory and the passphrase that
+/// encrypts it.
+#[derive(Clone)]
+struct StoreKey {
+    /// The store's directory in the data directory.
+    name: StoreName,
+    /// Encrypts the store.
+    passphrase: String,
+}
+
+impl StoreKey {
+    /// A store no sign-in has used: a new directory name and a new random
+    /// passphrase.
+    fn new_random() -> Self {
+        Self {
+            name: StoreName::new_random(),
+            passphrase: Alphanumeric.sample_string(&mut rand::rng(), PASSPHRASE_LENGTH),
+        }
+    }
+}
+
+/// A client signed in on its store with its sync set up, ready to be held:
+/// what a restore or an accepted sign-in makes.
+struct ReadyClient {
+    /// Signed in on `store`.
+    client: MatrixClient,
+    /// The account's sync, not started yet.
+    rooms: Arc<RoomsService>,
+    /// The store `client` runs on.
+    store: StoreKey,
+    /// Who it signed in.
+    login: Login,
+}
+
 /// A signed-in client, its sync and the task writing its refreshed tokens.
 struct SignedInClient {
     /// Signed in and refreshing its own tokens.
     client: MatrixClient,
+    /// The store `client` runs on, written with each refreshed session.
+    store: StoreKey,
     /// The account's sync, running while the app is in the foreground.
     rooms: Arc<RoomsService>,
     /// The device this sign-in made, which no other sign-in shares.
@@ -87,14 +124,14 @@ impl Drop for Session {
 impl Session {
     /// A session that starts signed out, before
     /// [`Self::restore_stored_session`] has run.
-    pub(crate) fn new(runtime: Arc<CoreRuntime>, platform: Platform, device_name: String, store_dir: PathBuf) -> Self {
+    pub(crate) fn new(runtime: Arc<CoreRuntime>, platform: Platform, device_name: String, data_dir: PathBuf) -> Self {
         Self {
             runtime,
             state: SharedObservable::new(LoginState::SignedOut(None)),
             secrets: platform.secrets,
             auth_browser: platform.auth_browser,
             device_name,
-            store_dir,
+            data_dir,
             signing_in: Arc::new(AsyncMutex::new(())),
             app_state: AsyncMutex::new(AppState::Foreground),
             signing_out: AtomicBool::new(false),
@@ -180,8 +217,8 @@ impl Session {
         matches!(*self.state.read(), LoginState::SignedOut(_))
     }
 
-    /// Clears the restore error, publishing `SignedOut` with none; publishes
-    /// nothing when there is none to clear.
+    /// Clears the restore error as a sign-in attempt starts, publishing
+    /// `SignedOut` with none; publishes nothing when there is none to clear.
     fn clear_restore_error(&self) {
         self.state.update_if(|state| match state {
             LoginState::SignedOut(restore_error) => restore_error.take().is_some(),
@@ -190,7 +227,7 @@ impl Session {
     }
 
     /// Why the stored session didn't restore at start; `None` once a
-    /// sign-in attempt has wiped the store, or while signed in.
+    /// sign-in attempt has started, or while signed in.
     pub(crate) fn restore_error(&self) -> Option<RestoreError> {
         match &*self.state.read() {
             LoginState::SignedOut(restore_error) => restore_error.clone(),
@@ -206,6 +243,13 @@ impl Session {
     /// The signed-in client.
     fn client(&self) -> Option<MatrixClient> {
         self.lock_signed_in().as_ref().map(|signed_in| signed_in.client.clone())
+    }
+
+    /// The signed-in client and its store.
+    fn client_and_store(&self) -> Option<(MatrixClient, StoreKey)> {
+        self.lock_signed_in()
+            .as_ref()
+            .map(|signed_in| (signed_in.client.clone(), signed_in.store.clone()))
     }
 
     /// The signed-in client and its sync.
@@ -237,8 +281,11 @@ impl Session {
     /// secrets written, then `SignedIn` published. Runs on the core's
     /// runtime; callers reach it through [`Self::run`].
     ///
-    /// Once it has started, it wipes the store before asking the server,
-    /// and clears the restore error with it, whether the sign-in then
+    /// The store is a new directory with a name no store has had, so the
+    /// store the stored session names stays as it is until the server has
+    /// accepted. A refused or failed sign-in deletes its own store; a dropped
+    /// one leaves it for the next launch or accepted sign-in to delete. Once
+    /// it has started, it clears the restore error, whether the sign-in then
     /// succeeds, fails or is dropped. One that doesn't start keeps it.
     ///
     /// `ask` is everything up to the server's answer, and `finish` signs the
@@ -263,16 +310,14 @@ impl Session {
         if !self.is_signed_out() {
             return Err(NotStarted::NotSignedOut.into());
         }
-        // Signed out, so nothing in the store is worth keeping; a sign-in
-        // dropped earlier may have left one behind.
         self.clear_restore_error();
-        self.wipe_store().await;
-        let passphrase = Alphanumeric.sample_string(&mut rand::rng(), PASSPHRASE_LENGTH);
-        let client = match sdk::build_sign_in_client(homeserver, &self.store_dir, &passphrase).await {
+        let store = StoreKey::new_random();
+        let client = match sdk::build_sign_in_client(homeserver, &self.store_path(&store.name), &store.passphrase).await
+        {
             Ok(client) => client,
             Err(error) => {
                 tracing::warn!(%error, "couldn't open a store to sign in on");
-                self.wipe_store().await;
+                self.delete_store(&store.name).await;
                 return Err(error.into());
             }
         };
@@ -280,7 +325,7 @@ impl Session {
             Ok(answer) => answer,
             Err(error) => {
                 client.close_stores().await;
-                self.wipe_store().await;
+                self.delete_store(&store.name).await;
                 return Err(error);
             }
         };
@@ -290,7 +335,7 @@ impl Session {
         let session = Arc::clone(self);
         self.runtime
             .run_to_end(async move {
-                let kept = session.keep_answered_sign_in(client, &passphrase, finish(answer)).await;
+                let kept = session.keep_answered_sign_in(client, store, finish(answer)).await;
                 drop(guard);
                 kept
             })
@@ -298,13 +343,20 @@ impl Session {
     }
 
     /// The rest of a sign-in the server has answered: `finishing` signs
-    /// `client` in, then the session and `passphrase` are written, the sync
-    /// is set up and `SignedIn` is published. Any failure leaves nothing
-    /// behind.
+    /// `client` in on `store`, the sync is set up, the session is written,
+    /// every other store is deleted and `SignedIn` is published.
+    ///
+    /// The session is one secret holding the store's name and passphrase, so
+    /// writing it moves the stored session to `store` in one step: until
+    /// then the old session and its store are as they were, and after it no
+    /// other store is needed. A failure before the write logs out the new
+    /// token where there is one and deletes `store`. A write that fails may
+    /// still have replaced the old session in the secret store; that session
+    /// can't be brought back.
     async fn keep_answered_sign_in<E>(
         self: &Arc<Self>,
         client: MatrixClient,
-        passphrase: &str,
+        store: StoreKey,
         finishing: impl Future<Output = Result<(), E>>,
     ) -> Result<(), E>
     where
@@ -312,50 +364,49 @@ impl Session {
     {
         if let Err(error) = finishing.await {
             client.close_stores().await;
-            self.wipe_store().await;
+            self.delete_store(&store.name).await;
             return Err(error);
         }
-        match self.write_session_and_set_up_sync(&client, passphrase).await {
+        match self.set_up_sync_and_write_session(&client, &store).await {
             Ok((session, rooms)) => {
-                self.set_signed_in(client, rooms, Login::from(session)).await;
+                self.delete_stores_except(Some(&store.name)).await;
+                self.delete_secret(PASSPHRASE_KEY).await;
+                let login = Login::from(session);
+                self.set_signed_in(ReadyClient {
+                    client,
+                    rooms,
+                    store,
+                    login,
+                })
+                .await;
                 Ok(())
             }
             Err(error) => {
                 tracing::warn!(%error, "couldn't keep the signed-in session; logging it out");
                 client.log_out_on_server().await;
                 client.close_stores().await;
-                self.wipe_store_and_secrets().await;
+                self.delete_store(&store.name).await;
                 Err(error.into())
             }
         }
     }
 
-    /// Writes the session `client` holds and `passphrase`, then sets the
-    /// sync up on `client`'s store.
+    /// Sets the sync up on `client`'s store, then writes the session
+    /// `client` holds, naming `store`.
     ///
     /// # Errors
     ///
-    /// The client holds no session, the secret store wouldn't take it, or
-    /// the sync couldn't be set up.
-    async fn write_session_and_set_up_sync(
+    /// The client holds no session, the sync couldn't be set up, or the
+    /// secret store wouldn't take the session.
+    async fn set_up_sync_and_write_session(
         &self,
         client: &MatrixClient,
-        passphrase: &str,
+        store: &StoreKey,
     ) -> Result<(StoredSession, Arc<RoomsService>), FinishError> {
-        let session = client.stored_session().await?;
-        self.write_session_and_passphrase(&session, passphrase).await?;
+        let session = client.stored_session(&store.name, &store.passphrase).await?;
         let rooms = RoomsService::new(client, &session.user, &self.runtime).await?;
+        self.write_session(&session).await?;
         Ok((session, rooms))
-    }
-
-    /// Writes `session`, then the passphrase its store is encrypted with.
-    async fn write_session_and_passphrase(
-        &self,
-        session: &StoredSession,
-        passphrase: &str,
-    ) -> Result<(), SecretStoreError> {
-        self.write_session(session).await?;
-        self.secrets.set(PASSPHRASE_KEY, passphrase).await
     }
 
     /// Writes `session` to the secret store. A session that won't turn into
@@ -367,53 +418,45 @@ impl Session {
         self.secrets.set(SESSION_KEY, &secret).await
     }
 
-    /// Signs in from the stored session with no network. A missing or
-    /// unreadable session, a store that won't restore, or one that doesn't
-    /// hold the session's device key, wipes local data; a secret store that
-    /// errors, or a store the sync can't be set up on, leaves it alone so
-    /// the next launch can retry. A failure is published in `SignedOut`.
+    /// Signs in from the stored session with no network. With no session
+    /// stored, wipes whatever a sign-out left behind. With one stored, a
+    /// failure deletes nothing it may need, so the next launch tries again;
+    /// it is logged and published in `SignedOut`.
     pub(crate) async fn restore_stored_session(self: &Arc<Self>) {
         match self.restore_stored_client().await {
-            Ok(Some((client, rooms, session))) => self.set_signed_in(client, rooms, Login::from(session)).await,
+            Ok(Some(ready)) => self.set_signed_in(ready).await,
             // The first launch: there is nothing to restore, and nothing to say.
             Ok(None) => self.wipe_store_and_secrets().await,
-            Err(error) => self.report_restore_error(error).await,
+            Err(error) => self.report_restore_error(error),
         }
     }
 
-    /// Logs `error`, wipes local data unless it is worth keeping, and
-    /// publishes `SignedOut` with it.
-    async fn report_restore_error(&self, error: RestoreError) {
-        if error.keeps_local_data() {
-            tracing::warn!(%error, "couldn't restore the stored session; staying signed out");
-        } else {
-            tracing::warn!(%error, "wiping local data");
-            self.wipe_store_and_secrets().await;
-        }
+    /// Logs `error` and publishes `SignedOut` with it.
+    fn report_restore_error(&self, error: RestoreError) {
+        tracing::warn!(%error, "couldn't restore the stored session; staying signed out");
         self.state.set(LoginState::SignedOut(Some(error)));
     }
 
-    /// The client the stored session restores to, with its sync and that
-    /// session; `None` when no session is stored.
+    /// The client the stored session restores to, with its sync; `None`
+    /// when no session is stored. Once the session is read, deletes every
+    /// store but the one it names: what dropped sign-ins left.
     ///
     /// # Errors
     ///
     /// The [`RestoreError`] that stopped it; the store is closed again
     /// when it opened without the session's keys or the sync couldn't be
     /// set up on it.
-    async fn restore_stored_client(
-        &self,
-    ) -> Result<Option<(MatrixClient, Arc<RoomsService>, StoredSession)>, RestoreError> {
+    async fn restore_stored_client(&self) -> Result<Option<ReadyClient>, RestoreError> {
         let Some(secret) = self.secrets.get(SESSION_KEY).await? else {
             return Ok(None);
         };
         let session = StoredSession::try_from(secret.as_str())?;
-        let passphrase = self
-            .secrets
-            .get(PASSPHRASE_KEY)
-            .await?
-            .ok_or(RestoreError::NoPassphrase)?;
-        let client = sdk::restore_client(&session, &self.store_dir, &passphrase).await?;
+        self.delete_stores_except(Some(&session.store)).await;
+        let store = StoreKey {
+            name: session.store.clone(),
+            passphrase: self.stored_passphrase(&session).await?,
+        };
+        let client = sdk::restore_client(&session, &self.store_path(&store.name), &store.passphrase).await?;
         // A store that is missing, or missing its keys, restores as a new,
         // empty one with new keys under the old device id: what a wipe that
         // couldn't delete the secrets, or a half-deleted store, leaves.
@@ -422,7 +465,12 @@ impl Session {
             return Err(RestoreError::KeysMissing);
         }
         match RoomsService::new(&client, &session.user, &self.runtime).await {
-            Ok(rooms) => Ok(Some((client, rooms, session))),
+            Ok(rooms) => Ok(Some(ReadyClient {
+                client,
+                rooms,
+                store,
+                login: Login::from(session),
+            })),
             Err(error) => {
                 client.close_stores().await;
                 Err(error.into())
@@ -430,10 +478,33 @@ impl Session {
         }
     }
 
-    /// Holds `client` as the one signed in as `login`, starts writing its
-    /// refreshed tokens, starts `rooms` syncing in the foreground, and
-    /// publishes `SignedIn`.
-    async fn set_signed_in(self: &Arc<Self>, client: MatrixClient, rooms: Arc<RoomsService>, login: Login) {
+    /// The passphrase of `session`'s store: the one it holds, or the one
+    /// kept under [`PASSPHRASE_KEY`].
+    ///
+    /// # Errors
+    ///
+    /// The secret store errored, or it holds no passphrase for the store.
+    async fn stored_passphrase(&self, session: &StoredSession) -> Result<String, RestoreError> {
+        match &session.passphrase {
+            Some(passphrase) => Ok(passphrase.clone()),
+            None => self
+                .secrets
+                .get(PASSPHRASE_KEY)
+                .await?
+                .ok_or(RestoreError::NoPassphrase),
+        }
+    }
+
+    /// Holds `ready`'s client as the one signed in, starts writing its
+    /// refreshed tokens, starts its sync in the foreground, and publishes
+    /// `SignedIn`.
+    async fn set_signed_in(self: &Arc<Self>, ready: ReadyClient) {
+        let ReadyClient {
+            client,
+            rooms,
+            store,
+            login,
+        } = ready;
         // Held until the client is in place, so a state reported meanwhile
         // waits and then reaches it.
         let app_state = self.app_state.lock().await;
@@ -446,6 +517,7 @@ impl Session {
         let change_watcher = self.runtime.spawn(watch_token_changes(Arc::downgrade(self), changes));
         *self.lock_signed_in() = Some(SignedInClient {
             client,
+            store,
             rooms,
             device: login.device().clone(),
             change_watcher,
@@ -459,8 +531,10 @@ impl Session {
     /// then stale, and the write has to be tried again.
     async fn write_refreshed_session(&self) -> bool {
         // Signed out meanwhile: nothing is left to write.
-        let Some(client) = self.client() else { return true };
-        let Ok(session) = client.stored_session().await else {
+        let Some((client, store)) = self.client_and_store() else {
+            return true;
+        };
+        let Ok(session) = client.stored_session(&store.name, &store.passphrase).await else {
             return true;
         };
         let written = self.write_session(&session).await;
@@ -491,6 +565,7 @@ impl Session {
             client,
             rooms,
             device: _,
+            store: _,
             change_watcher: _,
         }) = signed_in
         {
@@ -522,6 +597,7 @@ impl Session {
                     client,
                     rooms,
                     device: _,
+                    store: _,
                     change_watcher,
                 }) = signed_in
                 {
@@ -539,26 +615,69 @@ impl Session {
             .await;
     }
 
-    /// Deletes the Matrix store and both secrets. A failing step is logged
-    /// and the rest still run; the next launch wipes whichever half is left.
+    /// Deletes every Matrix store and both secrets. A failing step is
+    /// logged and the rest still run. A store left without the session goes
+    /// at the next launch; a session left without its store gives
+    /// [`RestoreError::KeysMissing`] at each launch until a sign-in.
     async fn wipe_store_and_secrets(&self) {
-        self.wipe_store().await;
+        self.delete_stores_except(None).await;
         for key in [SESSION_KEY, PASSPHRASE_KEY] {
-            if let Err(error) = self.secrets.delete(key).await {
-                tracing::warn!(%error, key, "couldn't delete a stored secret");
+            self.delete_secret(key).await;
+        }
+    }
+
+    /// Deletes the secret under `key`, logging a failure.
+    async fn delete_secret(&self, key: &str) {
+        if let Err(error) = self.secrets.delete(key).await {
+            tracing::warn!(%error, key, "couldn't delete a stored secret");
+        }
+    }
+
+    /// Deletes every directory in the data directory named like a store
+    /// (a [`StoreName`]), except `keep`. Stops at the first entry the data
+    /// directory can't be read past, and logs it.
+    async fn delete_stores_except(&self, keep: Option<&StoreName>) {
+        let mut entries = match read_dir(&self.data_dir).await {
+            Ok(entries) => entries,
+            Err(error) => {
+                tracing::warn!(%error, "couldn't list the data directory's stores");
+                return;
+            }
+        };
+        loop {
+            let entry = match entries.next_entry().await {
+                Ok(Some(entry)) => entry,
+                Ok(None) => return,
+                Err(error) => {
+                    tracing::warn!(%error, "couldn't read the data directory's next entry");
+                    return;
+                }
+            };
+            let name = entry
+                .file_name()
+                .into_string()
+                .ok()
+                .and_then(|name| StoreName::try_from(name).ok());
+            if let Some(name) = name.filter(|name| Some(name) != keep) {
+                self.delete_store(&name).await;
             }
         }
     }
 
-    /// Deletes matrix-sdk's store; one that isn't there is already deleted.
-    async fn wipe_store(&self) {
+    /// Where the store `name` lives.
+    fn store_path(&self, name: &StoreName) -> PathBuf {
+        self.data_dir.join(name.as_str())
+    }
+
+    /// Deletes the store `name`; one that isn't there is already deleted.
+    async fn delete_store(&self, name: &StoreName) {
         // ponytail: one try. A store closed just before can hold a file
         // open for a moment more, which fails the delete on Windows; the
-        // next start or sign-in wipes what is left. Retry here if Windows
-        // shows it.
-        match remove_dir_all(&self.store_dir).await {
+        // next launch or accepted sign-in deletes what is left. Retry here if
+        // Windows shows it.
+        match remove_dir_all(self.store_path(name)).await {
             Err(error) if error.kind() != ErrorKind::NotFound => {
-                tracing::warn!(%error, "couldn't delete the Matrix store");
+                tracing::warn!(%error, store = name.as_str(), "couldn't delete a Matrix store");
             }
             Ok(()) | Err(_) => {}
         }

@@ -40,7 +40,7 @@ use super::error::{
     AccountError, BrowserError, FinishError, PasswordError, ProfileError, Refusal, RestoreError, Unreachable,
 };
 use super::server::{IdentityProvider, ServerOffer, host_with_port};
-use super::stored::{CorruptSession, StoredAuth, StoredSession};
+use super::stored::{CorruptSession, StoreName, StoredAuth, StoredSession};
 use crate::ports::auth_browser::AuthBrowser;
 
 /// How long a rate limit lasts when the server doesn't say.
@@ -209,8 +209,9 @@ impl MatrixClient {
     }
 
     /// The session the client holds now, in the form the secret store
-    /// keeps, with the key its store holds for the device.
-    pub(crate) async fn stored_session(&self) -> Result<StoredSession, NoSession> {
+    /// keeps, with the key its store holds for the device. `store` is the
+    /// directory of the client's store and `passphrase` encrypts it.
+    pub(crate) async fn stored_session(&self, store: &StoreName, passphrase: &str) -> Result<StoredSession, NoSession> {
         let client = &self.0;
         let device_key = self.device_key().await.ok_or(NoSession)?;
         let (meta, auth) = match client.session().ok_or(NoSession)? {
@@ -243,6 +244,8 @@ impl MatrixClient {
             device: meta.device_id.to_string().into(),
             device_key,
             auth,
+            store: store.clone(),
+            passphrase: Some(passphrase.to_owned()),
         })
     }
 
@@ -332,7 +335,7 @@ pub(crate) async fn restore_client(
             .await?,
     );
     if let Err(error) = client.0.restore_session(auth).await {
-        // Closed before the caller wipes the store it opened.
+        // Closed, so the store holds no connection from a failed restore.
         client.close_stores().await;
         return Err(error.into());
     }

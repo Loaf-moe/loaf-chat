@@ -2,6 +2,7 @@
 
 use core::fmt;
 
+use rand::distr::{Alphanumeric, SampleString as _};
 use serde::{Deserialize, Serialize};
 use serde_json::error::Category;
 use url::Url;
@@ -12,8 +13,15 @@ use super::{DeviceId, UserId};
 
 /// Keychain entry holding the serialised [`StoredSession`].
 pub(crate) const SESSION_KEY: &str = "session";
-/// Keychain entry holding the passphrase that encrypts the SDK store.
+/// Keychain entry holding the passphrase of the store in `matrix`, for a
+/// session that doesn't hold its own.
 pub(crate) const PASSPHRASE_KEY: &str = "store-passphrase";
+/// The store directory of a session that names none, and the start of every
+/// other store directory's name.
+const MATRIX: &str = "matrix";
+/// Letters and digits after `matrix-` in a new store's name: 16 random
+/// characters, about 82 random bits on a file system that ignores case.
+const STORE_NAME_LENGTH: usize = 16;
 
 /// Everything needed to restore a signed-in account without the network.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,7 +37,64 @@ pub(crate) struct StoredSession {
     pub device_key: String,
     /// The tokens, by the kind of login.
     pub auth: StoredAuth,
+    /// The directory in the data directory that holds this session's store.
+    #[serde(default = "StoreName::matrix")]
+    pub store: StoreName,
+    /// The passphrase that encrypts the store; `None` when it is kept under
+    /// [`PASSPHRASE_KEY`].
+    #[serde(default)]
+    pub passphrase: Option<String>,
 }
+
+/// The name of a Matrix store's directory in the data directory: `matrix`,
+/// or `matrix-` and ASCII letters and digits. It is always one plain path
+/// component, so the path it joins to stays in the data directory. The core
+/// deletes directories in the data directory by matching these names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub(crate) struct StoreName(String);
+
+impl StoreName {
+    /// `matrix`: the store of a session that names none.
+    fn matrix() -> Self {
+        Self(MATRIX.to_owned())
+    }
+
+    /// A name for a new store, random, so it is not one any store had.
+    pub(crate) fn new_random() -> Self {
+        let suffix = Alphanumeric.sample_string(&mut rand::rng(), STORE_NAME_LENGTH);
+        Self(format!("{MATRIX}-{suffix}"))
+    }
+
+    /// The directory's name.
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for StoreName {
+    type Error = InvalidStoreName;
+
+    /// `name` as a store name; [`InvalidStoreName`] for anything but `matrix`
+    /// or `matrix-` and letters and digits.
+    fn try_from(name: String) -> Result<Self, InvalidStoreName> {
+        let suffix_is_plain =
+            |suffix: &str| !suffix.is_empty() && suffix.chars().all(|character| character.is_ascii_alphanumeric());
+        let valid = name == MATRIX || name.strip_prefix("matrix-").is_some_and(suffix_is_plain);
+        if valid { Ok(Self(name)) } else { Err(InvalidStoreName) }
+    }
+}
+
+impl From<StoreName> for String {
+    fn from(name: StoreName) -> Self {
+        name.0
+    }
+}
+
+/// Text that isn't a Matrix store's directory name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("not the name of a Matrix store's directory")]
+pub(crate) struct InvalidStoreName;
 
 /// The credentials a login produced, by the kind of login.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -132,6 +197,8 @@ impl fmt::Debug for StoredSession {
             .field("device", &self.device)
             .field("device_key", &self.device_key)
             .field("auth", &self.auth)
+            .field("store", &self.store)
+            .field("passphrase", &self.passphrase.as_ref().map(|_| "<redacted>"))
             .finish()
     }
 }
@@ -173,6 +240,8 @@ mod unit_tests {
             device: DeviceId::from("DEVICE1".to_owned()),
             device_key: "ed25519-key".to_owned(),
             auth,
+            store: StoreName::new_random(),
+            passphrase: Some("store_passphrase_secret".to_owned()),
         }
     }
 
@@ -202,6 +271,50 @@ mod unit_tests {
     }
 
     #[test]
+    fn a_store_name_is_matrix_or_matrix_and_letters_and_digits() {
+        for name in ["matrix", "matrix-a", "matrix-Ab12"] {
+            assert_eq!(StoreName::try_from(name.to_owned()).unwrap().as_str(), name);
+        }
+        for name in [
+            "",
+            ".",
+            "..",
+            "/",
+            "/tmp",
+            "matrix/..",
+            "matrix-",
+            "matrix-..",
+            "matrix-a/b",
+            "matrix-a\\b",
+            "matrix-a.b",
+            "../matrix",
+            "other",
+            "Matrix",
+        ] {
+            assert_eq!(StoreName::try_from(name.to_owned()), Err(InvalidStoreName), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn new_store_names_are_valid_and_never_the_same() {
+        let first = StoreName::new_random();
+        let second = StoreName::new_random();
+        assert_ne!(first, second);
+        assert_eq!(StoreName::try_from(first.as_str().to_owned()), Ok(first));
+    }
+
+    #[test]
+    fn a_session_stored_without_a_store_names_matrix() {
+        let mut stored: serde_json::Value =
+            serde_json::from_str(&String::try_from(&session(matrix())).unwrap()).unwrap();
+        stored.as_object_mut().unwrap().remove("store");
+        stored.as_object_mut().unwrap().remove("passphrase");
+        let read = StoredSession::try_from(stored.to_string().as_str()).unwrap();
+        assert_eq!(read.store.as_str(), "matrix");
+        assert_eq!(read.passphrase, None);
+    }
+
+    #[test]
     fn corrupt_secret_is_an_error() {
         StoredSession::try_from("{").unwrap_err();
         StoredSession::try_from("{}").unwrap_err();
@@ -211,7 +324,7 @@ mod unit_tests {
     fn debug_redacts_tokens() {
         for auth in [matrix(), oauth()] {
             let shown = format!("{:?}", session(auth));
-            for secret in ["access_secret", "refresh_secret"] {
+            for secret in ["access_secret", "refresh_secret", "passphrase_secret"] {
                 assert!(!shown.contains(secret), "{shown}");
             }
             assert!(shown.contains("<redacted>"));
