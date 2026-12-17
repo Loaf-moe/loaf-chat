@@ -268,10 +268,12 @@ body is the cause, in one sentence.
 | `SecretStore(Denied)` | Keychain access was denied. |
 | `SecretStore(Other { message })` | Your keychain failed: <message>. |
 | `SyncSetup { message }` | <message> as a sentence: core's text already reads "couldn't set up sync on the account's store: …", so the first letter is capitalised and a full stop added |
-| `Unreadable { message }` | The saved session is unreadable. (core logs the message) |
+| `Unreadable { message }` | The saved session is unreadable. |
 | `NoPassphrase` | The saved session's passphrase is missing. |
 | `WontRestore { message }` | The saved session wouldn't open: <message>. |
 | `KeysMissing` | The saved session's encryption keys are missing. |
+
+Core logs the unreadable session's message.
 
 Every error face keeps a way forward: the form or buttons it sits above,
 "try again", or "use another server".
