@@ -20,23 +20,3 @@ pub const PICK_A_CONVERSATION: &str = "Pick a conversation.";
 pub fn join_unavailable(name: &str) -> String {
     format!("Join {name} (not available yet)")
 }
-
-#[cfg(test)]
-mod unit_tests {
-    use super::*;
-
-    #[test]
-    fn the_labels_read_as_the_wires_do() {
-        assert_eq!(HOME, "home");
-        assert_eq!(DIRECT_MESSAGES, "Direct messages");
-        assert_eq!(ROOMS, "Rooms");
-        assert_eq!(DIRECT_MESSAGE, "direct message");
-        assert_eq!(PICK_A_CHANNEL, "Pick a channel.");
-        assert_eq!(PICK_A_CONVERSATION, "Pick a conversation.");
-    }
-
-    #[test]
-    fn the_join_plus_names_its_channel() {
-        assert_eq!(join_unavailable("infra"), "Join infra (not available yet)");
-    }
-}

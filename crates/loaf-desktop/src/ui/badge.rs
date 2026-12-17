@@ -267,18 +267,6 @@ mod unit_tests {
         assert_eq!(Count::new(100).map(|count| count.text()), Some("99+".into()));
     }
 
-    #[test]
-    fn offline_is_a_hollow_ring() {
-        assert_eq!(PersonStatus::Offline.dot(), Dot::Ring);
-        assert_eq!(PersonStatus::Online.dot(), Dot::Filled);
-    }
-
-    #[test]
-    fn a_status_badge_says_its_word() {
-        assert_eq!(PersonStatus::Unverified.word(), "unverified");
-        assert_eq!(PersonStatus::Busy.tone(), BadgeTone::Accent);
-    }
-
     /// An accent badge and an unread count.
     struct Badges;
 

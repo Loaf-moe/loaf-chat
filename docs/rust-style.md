@@ -178,6 +178,9 @@ person does: they find buttons, fields and errors by their debug labels
 (`button sign in`, `field username: alice`, `error: …`), never a view's
 fields.
 
+A test checks something the code works out: a branch, a calculation, a change
+of state. A constant's value is stated once, where it is defined.
+
 A test's name says the behaviour it checks: `wrong_password_says_so`.
 `mise run test:unit` and `mise run test:integration` run each kind;
 `mise run test` runs both.
