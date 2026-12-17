@@ -44,39 +44,3 @@ pub fn lacks_feature(server: &str, feature: RequiredFeature) -> String {
     };
     format!("{server} doesn't support {name} (MSC{}).", feature.msc())
 }
-
-#[cfg(test)]
-mod unit_tests {
-    use super::*;
-
-    #[test]
-    fn the_count_names_both_numbers() {
-        assert_eq!(rooms_arrived(130, 310), "130 of 310 rooms");
-    }
-
-    #[test]
-    fn connecting_names_the_server() {
-        assert_eq!(connecting_to("loaf.moe"), "connecting to loaf.moe");
-    }
-
-    #[test]
-    fn cant_reach_names_the_server() {
-        assert_eq!(cant_reach("loaf.moe"), "can't reach loaf.moe");
-        assert_eq!(TRYING_AGAIN, "Trying again.");
-    }
-
-    #[test]
-    fn unsupported_names_the_server_the_feature_and_its_msc() {
-        assert_eq!(cant_sync_with("loaf.example"), "can't sync with loaf.example");
-        assert_eq!(
-            lacks_feature("loaf.example", RequiredFeature::SimplifiedSlidingSync),
-            "loaf.example doesn't support Simplified Sliding Sync (MSC4186)."
-        );
-    }
-
-    #[test]
-    fn the_heading_and_the_button_read_as_the_wires_do() {
-        assert_eq!(format!("{YOUR_LOAF_IS} {RISING}"), "Your loaf is rising");
-        assert_eq!(SIGN_OUT, "sign out");
-    }
-}

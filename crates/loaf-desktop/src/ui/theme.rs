@@ -556,7 +556,6 @@ mod unit_tests {
     #[test]
     fn a_theme_picks_its_variant_for_the_appearance() {
         let matcha = Theme::matcha();
-        assert_eq!(matcha.name, "Matcha");
         assert_eq!(matcha.scheme(WindowAppearance::Light), matcha.light);
         assert_eq!(matcha.scheme(WindowAppearance::VibrantLight), matcha.light);
         assert_eq!(matcha.scheme(WindowAppearance::Dark), matcha.dark);

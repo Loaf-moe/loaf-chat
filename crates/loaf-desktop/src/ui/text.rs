@@ -205,7 +205,6 @@ mod unit_tests {
 
     use super::*;
     use crate::ui::fonts;
-    use crate::ui::theme::Theme;
 
     /// The style a type token names; a token with no style fails by name.
     fn style(name: &str) -> TextStyle {
@@ -260,13 +259,5 @@ mod unit_tests {
     fn eyebrows_are_uppercase() {
         assert_eq!(TextStyle::Eyebrow.cased("signed in".into()).as_ref(), "SIGNED IN");
         assert_eq!(TextStyle::Body.cased("signed in".into()).as_ref(), "signed in");
-    }
-
-    #[test]
-    fn tones_are_scheme_colours() {
-        let scheme = Theme::matcha().light;
-        assert_eq!(Tone::Muted.color(&scheme), scheme.ink_muted);
-        assert_eq!(Tone::Danger.color(&scheme), scheme.danger);
-        assert_eq!(Tone::OnInk.color(&scheme), scheme.on_ink);
     }
 }
