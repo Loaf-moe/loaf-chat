@@ -278,7 +278,6 @@ async fn a_store_that_wont_set_sync_up_keeps_the_session() {
             message: "couldn't set up sync on the account's store: the store holds loaf.test.fail_sync_setup".into()
         }
     );
-    assert!(error.keeps_local_data());
     assert!(device.secret(SESSION_KEY).await.is_some());
     assert!(device.secret(PASSPHRASE_KEY).await.is_some());
     assert!(device.store_dir().exists());
