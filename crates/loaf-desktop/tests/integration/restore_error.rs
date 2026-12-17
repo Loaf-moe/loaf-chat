@@ -195,7 +195,7 @@ fn a_column_taller_than_the_window_scrolls_to_its_last_button(cx: &mut TestAppCo
     let ports = Ports::new();
     let server = start_server(&ports);
     ports.store_session(&server);
-    ports.fail_next_read_with(SecretStoreError::Other {
+    ports.secrets.fail_next_get_with(SecretStoreError::Other {
         message: LONG_KEYCHAIN_FAILURE.to_owned(),
     });
     let cx = open_app(cx, &ports, server.address());
