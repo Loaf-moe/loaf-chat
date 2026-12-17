@@ -53,10 +53,12 @@ The wires are ours.
 ## Approaches
 
 **Components: ours on GPUI, or wrappers around gpui-component.**
-gpui-component has a checkbox, switch, tabs, avatar and badge, but each has its
-own geometry and motion to fight. Chris chose our own components drawn with
-GPUI primitives. gpui-component stays only where rebuilding is unreasonable:
-text editing inside Input, the Linux title bar, and `Root`'s window border.
+The rule: feature work uses Loaf components only, and Loaf components build
+on gpui-component where it makes sense. For this kit, gpui-component's
+checkbox, switch, tabs, avatar and badge each have their own geometry and
+motion to fight, so Chris chose to draw those ourselves with GPUI primitives.
+The kit builds on gpui-component for text editing inside Input, icons, the
+icon button's tooltip, the Linux title bar, and `Root`'s window border.
 
 **Tokens: Rust values checked by a test, a build script, or runtime JSON.**
 A build script guarantees no drift but adds a build step and generated code

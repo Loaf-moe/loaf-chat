@@ -20,9 +20,10 @@ mod username;
 
 pub use error::{
     AccountError, BrowserError, DiscoverError, EmptyFields, FinishError, InvalidUserId, NotStarted, PasswordError,
-    ProfileError, Refusal, Unreachable,
+    ProfileError, Refusal, RestoreError, Unreachable,
 };
 pub use lifecycle::Session;
+pub(crate) use sdk::MatrixClient;
 pub use sign_in::{BrowserSignIn, PasswordSignIn, Server};
 pub use state::{Account, SessionState, SessionStates, SignedOut};
 pub use username::Username;
@@ -44,6 +45,16 @@ impl UserId {
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.id
+    }
+
+    /// The username between the `@` and the colon: `alice` in
+    /// `@alice:example.org`.
+    #[must_use]
+    pub fn local_part(&self) -> &str {
+        self.id
+            .strip_prefix('@')
+            .and_then(|rest| rest.split_once(':'))
+            .map_or(self.id.as_str(), |(local, _)| local)
     }
 
     /// The server the account lives on, such as `example.org`, with any port.

@@ -2,25 +2,29 @@
 //! a device with in-memory platform ports, and the waits and checks they share.
 
 use alloc::sync::Arc;
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use core::time::Duration;
 #[cfg(target_os = "linux")]
 use std::fs::{read_dir, read_link};
 use std::path::PathBuf;
 #[cfg(target_os = "macos")]
 use std::process::{self, Command};
+use std::sync::Mutex;
 
 use loaf_core::core::{AppState, Core, CoreConfig, Platform};
 use loaf_core::fakes::{FakeSecretStore, ScriptedAuthBrowser};
 use loaf_core::ports::secret_store::SecretStore as _;
-use loaf_core::session::{Account, BrowserSignIn, PasswordSignIn, SessionState, SignedOut};
-use loaf_core::test_support::HeldResponse;
+use loaf_core::session::{Account, BrowserSignIn, PasswordSignIn, RestoreError, SessionState, SignedOut};
+use loaf_core::test_support::{
+    HeldResponse, SLIDING_SYNC_PATH, SyncedRoom, hierarchy_answer, room_list_answer, room_list_sync,
+};
 use matrix_sdk::test_utils::mocks::MatrixMockServer;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::time::{sleep, timeout};
 use url::Url;
 use wiremock::matchers::{body_partial_json, header, method, path, path_regex};
-use wiremock::{Mock, Respond, ResponseTemplate};
+use wiremock::{Match, Mock, Request, Respond, ResponseTemplate};
 
 pub const ACCESS: &str = "syt_access_secret";
 pub const REFRESH: &str = "syr_refresh_secret";
@@ -124,6 +128,29 @@ impl MockHomeserver {
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "displayname": "Alice" })))
             .mount(&self.mock)
             .await;
+    }
+
+    /// Answers alice's display name with `name` until the test changes it.
+    pub async fn mount_display_name_answer(&self, name: &str) -> DisplayNameAnswer {
+        let answer = DisplayNameAnswer::new(name);
+        Mock::given(method("GET"))
+            .and(path_regex(DISPLAY_NAME_PATH))
+            .respond_with(answer.clone())
+            .mount(&self.mock)
+            .await;
+        answer
+    }
+
+    /// Holds alice's display name, "Alice", until the test releases it.
+    pub async fn hold_display_name(&self) -> HeldResponse {
+        let (held, responder) =
+            HeldResponse::new(ResponseTemplate::new(200).set_body_json(json!({ "displayname": "Alice" })));
+        Mock::given(method("GET"))
+            .and(path_regex(DISPLAY_NAME_PATH))
+            .respond_with(responder)
+            .mount(&self.mock)
+            .await;
+        held
     }
 
     /// Answers alice's display name with an unknown token for [`ACCESS`],
@@ -340,6 +367,12 @@ pub fn is_signed_out(core: &Core) -> bool {
     signed_out_state(core).is_some()
 }
 
+/// Why the stored session didn't restore at start; `None` when `core` is
+/// signed in, or signed out with no such reason.
+pub fn restore_error(core: &Core) -> Option<RestoreError> {
+    signed_out_state(core)?.restore_error()
+}
+
 /// The real paths of the files this process holds open, from `/proc`.
 #[cfg(target_os = "linux")]
 fn open_files() -> Vec<PathBuf> {
@@ -411,4 +444,134 @@ pub async fn hold_login(homeserver: &MockHomeserver) -> HeldResponse {
 
 pub fn empty_ok() -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(json!({}))
+}
+
+/// Holds the next answer to the room list's sync, holding `rooms` of
+/// `total`, until the test releases it. Answers once, before any answer
+/// mounted earlier or later without a hold.
+pub async fn hold_room_list(homeserver: &MockHomeserver, rooms: &[SyncedRoom], total: u32) -> HeldResponse {
+    let (held, responder) = HeldResponse::new(room_list_answer(rooms, total));
+    room_list_sync()
+        .respond_with(responder)
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&homeserver.mock)
+        .await;
+    held
+}
+
+/// How many sliding sync requests the server has had, for any connection.
+pub async fn sliding_sync_requests(homeserver: &MockHomeserver) -> usize {
+    let requests = homeserver.mock.server().received_requests().await.unwrap();
+    requests
+        .iter()
+        .filter(|request| request.url.path() == SLIDING_SYNC_PATH)
+        .count()
+}
+
+/// What the server answers alice's display name with, which a test
+/// changes while the client runs, and how many times it was asked.
+#[derive(Clone)]
+pub struct DisplayNameAnswer {
+    /// The answer to the next ask.
+    answer: Arc<Mutex<ResponseTemplate>>,
+    /// Asks answered so far.
+    asked: Arc<AtomicUsize>,
+}
+
+impl DisplayNameAnswer {
+    fn new(name: &str) -> Self {
+        Self {
+            answer: Arc::new(Mutex::new(display_name_ok(name))),
+            asked: Arc::default(),
+        }
+    }
+
+    /// Answers every later ask with `name`.
+    pub fn set(&self, name: &str) {
+        *self.answer.lock().unwrap() = display_name_ok(name);
+    }
+
+    /// Answers every later ask with a 404 that has no Matrix body, as a
+    /// proxy in front of a stopped homeserver does; matrix-sdk doesn't
+    /// retry it.
+    pub fn refuse(&self) {
+        *self.answer.lock().unwrap() = ResponseTemplate::new(404);
+    }
+
+    /// How many asks the server has answered.
+    pub fn asked(&self) -> usize {
+        self.asked.load(Ordering::SeqCst)
+    }
+}
+
+impl Respond for DisplayNameAnswer {
+    fn respond(&self, _request: &Request) -> ResponseTemplate {
+        let answer = self.answer.lock().unwrap().clone();
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        answer
+    }
+}
+
+/// The server's answer to a display-name ask when the name is `name`.
+fn display_name_ok(name: &str) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({ "displayname": name }))
+}
+
+/// The server answers sync and `/versions` with a 404 that has no Matrix
+/// body, as a proxy in front of a stopped homeserver does, until this is
+/// dropped. matrix-sdk doesn't retry a 404, so the outage shows at once.
+pub struct ServerDown(Arc<AtomicBool>);
+
+impl Drop for ServerDown {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Matches every request while the server is down.
+struct WhileDown(Arc<AtomicBool>);
+
+impl Match for WhileDown {
+    fn matches(&self, _request: &Request) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// Takes `homeserver` down until the returned value is dropped.
+pub async fn take_server_down(homeserver: &MockHomeserver) -> ServerDown {
+    let down = Arc::new(AtomicBool::new(true));
+    for requests in [
+        Mock::given(method("POST")).and(path(SLIDING_SYNC_PATH)),
+        Mock::given(method("GET")).and(path("/_matrix/client/versions")),
+    ] {
+        requests
+            .and(WhileDown(Arc::clone(&down)))
+            .respond_with(ResponseTemplate::new(404))
+            .with_priority(1)
+            .mount(&homeserver.mock)
+            .await;
+    }
+    ServerDown(down)
+}
+
+/// Holds the next answer to `space`'s hierarchy, holding `children`, until
+/// the test releases it. Answers once, before any answer mounted earlier
+/// or later without a hold.
+pub async fn hold_hierarchy(homeserver: &MockHomeserver, space: &str, children: &[SyncedRoom]) -> HeldResponse {
+    let (held, responder) = HeldResponse::new(hierarchy_answer(space, children));
+    Mock::given(method("GET"))
+        .and(path_regex(format!(
+            "^/_matrix/client/v1/rooms/{}/hierarchy$",
+            space
+                .replace('.', "\\.")
+                .replace(':', "(?::|%3A|%3a)")
+                .replace('!', "(?:!|%21)")
+        )))
+        .respond_with(responder)
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&homeserver.mock)
+        .await;
+    held
 }

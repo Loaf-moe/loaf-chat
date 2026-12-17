@@ -25,7 +25,7 @@ use matrix_sdk::ruma::api::client::session::login::{
 use matrix_sdk::ruma::api::client::uiaa::{MatrixUserIdentifier, UserIdentifier};
 use matrix_sdk::ruma::api::error::{Error as ApiError, ErrorBody, ErrorKind, RetryAfter};
 use matrix_sdk::ruma::serde::Raw;
-use matrix_sdk::ruma::{OwnedDeviceId, OwnedUserId, UserId as SdkUserId};
+use matrix_sdk::ruma::{IdParseError, OwnedDeviceId, OwnedUserId, UserId as SdkUserId};
 use matrix_sdk::store::RoomLoadSettings;
 use matrix_sdk::{
     AuthSession, Client, ClientBuildError, HttpError, RefreshTokenError, SessionChange, SessionMeta, SessionTokens,
@@ -36,7 +36,9 @@ use tokio::time::timeout;
 use url::{Host, Url};
 
 use super::UserId;
-use super::error::{AccountError, BrowserError, FinishError, PasswordError, ProfileError, Refusal, Unreachable};
+use super::error::{
+    AccountError, BrowserError, FinishError, PasswordError, ProfileError, Refusal, RestoreError, Unreachable,
+};
 use super::server::{IdentityProvider, ServerOffer, host_with_port};
 use super::stored::{CorruptSession, StoredAuth, StoredSession};
 use crate::ports::auth_browser::AuthBrowser;
@@ -50,8 +52,8 @@ const LOGIN_TOKEN_PARAM: &str = "loginToken";
 /// How long a server logout may take before local data is wiped anyway.
 const LOGOUT_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Sign-in requests fail at once, so a rate limit reaches the UI instead of
-/// being waited out by the SDK.
+/// Sign-in requests fail at once, with no retry, so a rate limit reaches
+/// the UI as soon as the server answers.
 fn no_retry_requests() -> RequestConfig {
     RequestConfig::new().disable_retry()
 }
@@ -134,6 +136,11 @@ pub(crate) async fn discover_server(address: &str) -> Result<DiscoveredServer, U
 pub(crate) struct MatrixClient(Client);
 
 impl MatrixClient {
+    /// The SDK's client, for the rooms' own SDK adapter.
+    pub(crate) const fn sdk(&self) -> &Client {
+        &self.0
+    }
+
     /// The client's token changes from now on.
     pub(crate) fn token_changes(&self) -> TokenChanges {
         TokenChanges(self.0.subscribe_to_session_changes())
@@ -291,18 +298,22 @@ pub(crate) async fn build_sign_in_client(
     Ok(MatrixClient(client))
 }
 
-/// Why a stored session didn't come back.
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum RestoreError {
-    /// Its ids don't parse.
-    #[error(transparent)]
-    Session(#[from] CorruptSession),
-    /// Its store wouldn't open, for instance with the wrong passphrase.
-    #[error("store wouldn't open: {0}")]
-    Store(#[from] ClientBuildError),
+impl From<ClientBuildError> for RestoreError {
+    /// The store wouldn't open, for instance with the wrong passphrase.
+    fn from(error: ClientBuildError) -> Self {
+        Self::WontRestore {
+            message: error.to_string(),
+        }
+    }
+}
+
+impl From<matrix_sdk::Error> for RestoreError {
     /// The store opened but wouldn't take the session.
-    #[error("session wouldn't restore: {0}")]
-    Restore(#[from] matrix_sdk::Error),
+    fn from(error: matrix_sdk::Error) -> Self {
+        Self::WontRestore {
+            message: error.to_string(),
+        }
+    }
 }
 
 /// Brings `session` back on its store, with no network.
@@ -802,13 +813,32 @@ impl From<NoSession> for FinishError {
     }
 }
 
+/// Why matrix-sdk refused the session's user id, in its words, which name
+/// the rule the id breaks and never quote the id.
+#[derive(Debug, thiserror::Error)]
+#[error("matrix-sdk refused its user id: {reason}")]
+pub(crate) struct UserIdFault {
+    /// matrix-sdk's text.
+    reason: String,
+}
+
+impl From<IdParseError> for UserIdFault {
+    /// The rule `error` says the id breaks.
+    fn from(error: IdParseError) -> Self {
+        Self {
+            reason: error.to_string(),
+        }
+    }
+}
+
 impl TryFrom<&StoredSession> for AuthSession {
     type Error = CorruptSession;
 
     /// The SDK's form of a stored session.
     fn try_from(session: &StoredSession) -> Result<Self, CorruptSession> {
         let meta = SessionMeta {
-            user_id: OwnedUserId::try_from(session.user.as_str()).map_err(|_error| CorruptSession)?,
+            user_id: OwnedUserId::try_from(session.user.as_str())
+                .map_err(|error| CorruptSession::from(UserIdFault::from(error)))?,
             device_id: OwnedDeviceId::from(session.device.as_str()),
         };
         Ok(match &session.auth {
