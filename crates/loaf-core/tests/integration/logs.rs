@@ -12,9 +12,9 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
 
 use crate::support::{
-    ACCESS, MockHomeserver, PASSPHRASE_KEY, PASSWORD, REFRESH, SESSION_KEY, TestDevice, account, callback_from,
-    empty_ok, is_alice, is_signed_in, launch_and_discover_oauth, launch_and_discover_sso, launch_signed_in, login_ok,
-    refreshed_tokens, restore_error, wait_until,
+    ACCESS, MockHomeserver, PASSWORD, REFRESH, SESSION_KEY, TestDevice, account, callback_from, empty_ok, is_alice,
+    is_signed_in, launch_and_discover_oauth, launch_and_discover_sso, launch_signed_in, login_ok, refreshed_tokens,
+    restore_error, wait_until,
 };
 
 #[tokio::test]
@@ -32,7 +32,10 @@ async fn logs_of_every_sign_in_refresh_and_sign_out_carry_no_secrets() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
     let core = launch_signed_in(&homeserver, &device).await;
-    let passphrase = device.secret(PASSPHRASE_KEY).await.unwrap();
+    let passphrase = device.stored_session().await.unwrap()["passphrase"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     homeserver.mount_expired_first_token(refreshed_tokens()).await;
     account(&core).unwrap().display_name().await.unwrap();
     wait_until(async || {
@@ -88,7 +91,10 @@ async fn logs_of_every_sign_in_refresh_and_sign_out_carry_no_secrets() {
         .answer_next(|page| Ok(callback_from(page, &[("code", "authorization_code_secret")])));
     oauth.sign_in().await.unwrap();
     assert!(is_signed_in(&oauth_core));
-    let oauth_passphrase = oauth_device.secret(PASSPHRASE_KEY).await.unwrap();
+    let oauth_passphrase = oauth_device.stored_session().await.unwrap()["passphrase"]
+        .as_str()
+        .unwrap()
+        .to_owned();
 
     // A stored session that won't read, with a token where its `auth`
     // object belongs, so the parser's own text would quote it.
