@@ -370,7 +370,7 @@ pub fn is_signed_out(core: &Core) -> bool {
 /// Why the stored session didn't restore at start; `None` when `core` is
 /// signed in, or signed out with no such reason.
 pub fn restore_error(core: &Core) -> Option<RestoreError> {
-    signed_out_state(core)?.restore_error().cloned()
+    signed_out_state(core)?.restore_error()
 }
 
 /// The real paths of the files this process holds open, from `/proc`.

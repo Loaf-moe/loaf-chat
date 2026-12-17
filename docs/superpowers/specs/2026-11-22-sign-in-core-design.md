@@ -112,13 +112,19 @@ enum SessionState {
     SignedIn(Account),       // the account, and what can be done with it
 }
 
-signed_out.restore_error()   // Option<&RestoreError>: why the stored session didn't sign in at start
+signed_out.restore_error()   // Option<RestoreError>: why the stored session didn't sign in at start
 ```
 
 `restore_error` is why the session stored on this device didn't sign in
-when the core started. It is `None` on a first launch and after any later
-sign-out. A failed sign-in leaves it in place. The session publishes either
-signed in with a login or signed out with an optional `RestoreError`, so a
+when the core started, read from the session's state each time it is
+called, so a `SignedOut` handed out earlier gives the current answer. It is
+`None` on a first launch and after any later sign-out. A sign-in attempt
+wipes the store before it asks the server, and clears the restore error
+with it, whether the sign-in then succeeds, fails or is dropped; the
+session publishes `SignedOut` with none, and publishes nothing when there
+was none. An attempt that returns before the wipe (another sign-in under
+way, empty fields) leaves it in place. The session publishes either signed
+in with a login or signed out with an optional `RestoreError`, so a
 signed-in state holds none.
 
 **Each state carries its handle.** `discover` is on `SignedOut`, and
@@ -384,11 +390,11 @@ restore (`WontRestore`), or a store whose device key isn't the one in
 missing its key database, is what a wipe that couldn't delete the secrets,
 or a half-finished delete, leaves behind; matrix-sdk restores onto it as a
 new, empty store and makes new keys under the old device id, which the key
-check catches. A `SecretStore` that errors (`SecretStore`: a keychain not
-yet unlocked, access denied) or a store the sync can't be set up on
-(`SyncSetup`: busy, held by another copy of the app, or full) keeps the
-local data, so the next launch can still restore; `keeps_local_data` says
-so. Signing in meanwhile wipes that data.
+check catches. Two outcomes keep the local data, so the next launch can
+still restore, and `keeps_local_data` says so: a `SecretStore` that errors
+(`SecretStore`: a keychain not yet unlocked, access denied), and a Matrix
+store that opened but the sync couldn't be set up on (`SyncSetup`). Any
+sign-in attempt wipes that data.
 
 **Token refresh** is matrix-sdk's (`handle_refresh_tokens`). On the client's
 session changes, refreshed tokens are written to `SecretStore` at once.
@@ -554,8 +560,10 @@ won't take (its store broken while the server answers) logs that token out
 and is `CouldntFinish(Sdk)`; a `SecretStore` error at start signs out without wiping; a corrupt
 session, a missing passphrase, secrets with no store, a store that lost its key database, or a store that won't restore wipes;
 each failed restore gives its exact `RestoreError` and `keeps_local_data`;
-signing in and out after a failed restore clears it, and a failed sign-in
-keeps it; refreshed tokens reach
+signing in and out after a failed restore clears it, a sign-in the server
+refuses clears it (for the `SignedOut` handed out before it too), and a
+sign-in with an empty field keeps it; logs of a failed restore carry no
+token from the stored session; refreshed tokens reach
 `SecretStore` (reached through `display_name`); a refused write of them is
 tried again, and going to the background writes them; a refresh the server
 couldn't answer keeps the session; an unrefreshable token signs out and wipes; signing out wipes

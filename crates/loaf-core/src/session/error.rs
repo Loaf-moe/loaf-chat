@@ -263,10 +263,10 @@ pub enum RestoreError {
 }
 
 impl RestoreError {
-    /// Whether this device's data stays, so a later launch may restore the
-    /// session: the secret store may be locked for now, and the Matrix store
-    /// may be busy, held by another copy of the app or out of space. Signing
-    /// in meanwhile wipes that data.
+    /// Whether this device's data was kept, so a later launch may restore
+    /// the session: true when the secret store errored, or when the sync
+    /// couldn't be set up on a Matrix store that opened. Any sign-in attempt
+    /// wipes that data.
     #[must_use]
     pub const fn keeps_local_data(&self) -> bool {
         matches!(self, Self::SecretStore(_) | Self::SyncSetup { message: _ })
