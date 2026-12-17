@@ -120,10 +120,10 @@ fn scrolling_pane(column: impl IntoElement) -> impl IntoElement {
 }
 
 /// Why the stored session didn't restore, if it didn't: it stays on every
-/// page until the person signs in.
+/// page until a sign-in attempt wipes the stored session.
 fn restore_banner(signed_out: &SignedOut) -> Option<Banner> {
     signed_out.restore_error().map(|error| {
-        let (title, body) = copy::restore_banner(error);
+        let (title, body) = copy::restore_banner(&error);
         Banner::new(BannerTone::Danger, title).body(body)
     })
 }

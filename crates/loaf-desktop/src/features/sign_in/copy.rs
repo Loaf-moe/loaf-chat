@@ -197,7 +197,7 @@ fn restore_cause(error: &RestoreError) -> String {
 /// device.
 const fn restore_ending(error: &RestoreError) -> &'static str {
     if error.keeps_local_data() {
-        "Reopen loaf to try again. Signing in now erases this device's data and encryption keys."
+        "Reopen loaf to try again. Any sign-in attempt erases this device's data and encryption keys."
     } else {
         "Its data was deleted from this device. Sign in again."
     }
@@ -445,7 +445,7 @@ mod unit_tests {
 
     #[test]
     fn restore_banners() {
-        let kept = "Reopen loaf to try again. Signing in now erases this device's data and encryption keys.";
+        let kept = "Reopen loaf to try again. Any sign-in attempt erases this device's data and encryption keys.";
         let deleted = "Its data was deleted from this device. Sign in again.";
         let cases = [
             (

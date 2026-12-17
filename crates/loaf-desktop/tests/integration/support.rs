@@ -10,10 +10,11 @@ use std::sync::Mutex;
 use std::thread::sleep;
 use std::time::Instant;
 
+use async_trait::async_trait;
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use loaf_core::core::{AppState, CoreConfig, Platform};
 use loaf_core::fakes::{FakeSecretStore, ScriptedAuthBrowser};
-use loaf_core::ports::secret_store::SecretStore as _;
+use loaf_core::ports::secret_store::{SecretStore, SecretStoreError};
 use loaf_core::rooms::SyncState;
 use loaf_core::session::{Account, SessionState};
 use loaf_core::test_support::{
@@ -345,6 +346,8 @@ pub fn matrix_error(status: u16, errcode: &str, extra: Value) -> ResponseTemplat
 pub struct Ports {
     /// The keychain.
     pub secrets: Arc<FakeSecretStore>,
+    /// The error the keychain's next read gives, if a test set one.
+    pub read_error: Arc<Mutex<Option<SecretStoreError>>>,
     /// The system browser.
     pub browser: Arc<ScriptedAuthBrowser>,
     /// The app's data folder.
@@ -357,6 +360,7 @@ impl Ports {
     pub fn new() -> Self {
         Self {
             secrets: Arc::new(FakeSecretStore::new()),
+            read_error: Arc::default(),
             browser: ScriptedAuthBrowser::new(Url::parse(REDIRECT).unwrap()),
             data_dir: TempDir::new().unwrap(),
             runtime: Runtime::new().unwrap(),
@@ -374,7 +378,10 @@ impl Ports {
             data_dir: self.data_dir.path().to_owned(),
             device_name: "Loaf test".to_owned(),
             platform: Platform {
-                secrets: Arc::<FakeSecretStore>::clone(&self.secrets),
+                secrets: Arc::new(ScriptedSecrets {
+                    store: Arc::clone(&self.secrets),
+                    read_error: Arc::clone(&self.read_error),
+                }),
                 auth_browser: Arc::<ScriptedAuthBrowser>::clone(&self.browser),
             },
         }))
@@ -416,6 +423,11 @@ impl Ports {
         });
     }
 
+    /// The keychain's next read fails with `error`.
+    pub fn fail_next_read_with(&self, error: SecretStoreError) {
+        *self.read_error.lock().unwrap() = Some(error);
+    }
+
     /// Overwrites the stored session with text no version can read.
     pub fn corrupt_stored_session(&self) {
         self.block_on(self.secrets.set(SESSION_KEY, "{")).unwrap();
@@ -447,6 +459,34 @@ impl Ports {
             }
             session.set_app_state(AppState::Background).await;
         });
+    }
+}
+
+/// The keychain the core is given: `store`, with its next read failing with
+/// whatever error a test set.
+struct ScriptedSecrets {
+    /// What is stored.
+    store: Arc<FakeSecretStore>,
+    /// The error the next read gives, if any.
+    read_error: Arc<Mutex<Option<SecretStoreError>>>,
+}
+
+#[async_trait]
+impl SecretStore for ScriptedSecrets {
+    async fn get(&self, key: &str) -> Result<Option<String>, SecretStoreError> {
+        let error = self.read_error.lock().unwrap().take();
+        match error {
+            Some(error) => Err(error),
+            None => self.store.get(key).await,
+        }
+    }
+
+    async fn set(&self, key: &str, value: &str) -> Result<(), SecretStoreError> {
+        self.store.set(key, value).await
+    }
+
+    async fn delete(&self, key: &str) -> Result<(), SecretStoreError> {
+        self.store.delete(key).await
     }
 }
 
