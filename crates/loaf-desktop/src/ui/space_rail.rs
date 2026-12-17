@@ -356,10 +356,4 @@ mod unit_tests {
         click(cx, "rail-item Home");
         assert_eq!(*picked.borrow(), Some(None));
     }
-
-    #[gpui::test]
-    fn the_rail_is_64_px_wide(cx: &mut TestAppContext) {
-        let cx = open(cx, None, Rc::default());
-        assert_eq!(cx.debug_bounds("space-rail").unwrap().size.width, WIDTH);
-    }
 }

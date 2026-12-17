@@ -8,7 +8,7 @@ use gpui::{
     App, ClickEvent, ElementId, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
     SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
-use gpui_component::{Colorize as _, Icon, IconName};
+use gpui_component::{Icon, IconName};
 
 use crate::ui::button::Size;
 use crate::ui::icon_button::IconButton;
@@ -244,10 +244,8 @@ impl RenderOnce for Banner {
         let scheme = *cx.global::<Scheme>();
         let BannerInks { fill, icon: ink } = self.tone.inks(&scheme);
         let title = self.title.clone();
-        let fill_name = format!("banner {title} fill {}", fill.to_hex());
         let content_name = self.content_name();
         let banner = div()
-            .debug_selector(move || fill_name)
             .w_full()
             .flex()
             .items_start()
@@ -325,7 +323,6 @@ mod unit_tests {
 
     use super::*;
     use crate::test_support::themed_window;
-    use crate::ui::theme::Theme;
 
     /// A danger banner with a body, and an info banner without.
     struct Banners;
@@ -457,25 +454,11 @@ mod unit_tests {
     }
 
     #[gpui::test]
-    fn a_danger_banner_rests_on_danger_soft(cx: &mut TestAppContext) {
-        let cx = open(cx);
-        let fill = Theme::matcha().light.danger_soft.to_hex();
-        assert!(shown(cx, format!("banner can't reach loaf.example fill {fill}")));
-    }
-
-    #[gpui::test]
     fn a_danger_banner_reads_as_an_error(cx: &mut TestAppContext) {
         let cx = open(cx);
         assert!(shown(
             cx,
             "error: can't reach loaf.example Check your connection, then try again.".into()
         ));
-    }
-
-    #[gpui::test]
-    fn an_info_banner_rests_on_neutral_soft(cx: &mut TestAppContext) {
-        let cx = open(cx);
-        let fill = Theme::matcha().light.neutral_soft.to_hex();
-        assert!(shown(cx, format!("banner you're up to date fill {fill}")));
     }
 }

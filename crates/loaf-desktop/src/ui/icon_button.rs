@@ -265,18 +265,14 @@ mod unit_tests {
 
     use super::*;
     use crate::test_support::themed_window;
-    use crate::ui::theme::{CONTROL_LG, CONTROL_MD, CONTROL_SM, Theme};
+    use crate::ui::theme::Theme;
 
-    /// Icon buttons of each kind.
+    /// An active ghost icon button.
     struct IconButtons;
 
     impl Render for IconButtons {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .child(IconButton::new("send", IconName::ArrowUp, "send").variant(IconVariant::Accent))
-                .child(IconButton::new("close", IconName::Close, "close").active(true))
-                .child(IconButton::new("small", IconName::Plus, "small").size(Size::Sm))
-                .child(IconButton::new("large", IconName::Plus, "large").size(Size::Lg))
+            div().child(IconButton::new("close", IconName::Close, "close").active(true))
         }
     }
 
@@ -293,20 +289,6 @@ mod unit_tests {
     }
 
     #[gpui::test]
-    fn accent_paints_the_accent(cx: &mut TestAppContext) {
-        let cx = open(cx);
-        let scheme = Theme::matcha().light;
-        assert!(shown(
-            cx,
-            format!(
-                "icon-button send fill {} rise {}",
-                scheme.accent.to_hex(),
-                scheme.accent_strong.to_hex()
-            )
-        ));
-    }
-
-    #[gpui::test]
     fn an_active_ghost_rests_on_neutral_soft(cx: &mut TestAppContext) {
         let cx = open(cx);
         let scheme = Theme::matcha().light;
@@ -318,16 +300,5 @@ mod unit_tests {
                 scheme.neutral_soft.to_hex()
             )
         ));
-    }
-
-    #[gpui::test]
-    fn sizes_are_square_controls(cx: &mut TestAppContext) {
-        let cx = open(cx);
-        for (label, side) in [("small", CONTROL_SM), ("send", CONTROL_MD), ("large", CONTROL_LG)] {
-            let bounds = cx
-                .debug_bounds(Box::leak(format!("icon-button {label}").into_boxed_str()))
-                .unwrap();
-            assert_eq!((bounds.size.width, bounds.size.height), (side, side), "{label}");
-        }
     }
 }

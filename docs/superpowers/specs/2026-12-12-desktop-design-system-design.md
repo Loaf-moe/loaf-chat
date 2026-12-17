@@ -105,8 +105,8 @@ marketing.
 
 `crates/loaf-desktop/design/tokens.json` is a copy of the design system's
 file. A unit test parses it (serde_json as a dev-dependency) and asserts every
-token the Rust side has (Matcha's two schemes and the constants) equals its
-JSON value, and that the Rust side has
+colour, shadow, length and type style the Rust side has equals its JSON
+value, and that the Rust side has
 every JSON token outside the illustration ramps. Updating the design system
 means dropping in the new file and fixing what the test names.
 
