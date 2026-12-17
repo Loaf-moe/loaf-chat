@@ -18,6 +18,8 @@ mod channel_list;
 #[cfg(test)]
 mod password;
 #[cfg(test)]
+mod restore_error;
+#[cfg(test)]
 mod sign_in;
 #[cfg(test)]
 mod support;

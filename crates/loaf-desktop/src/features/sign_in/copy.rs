@@ -4,7 +4,7 @@
 use loaf_core::ports::secret_store::SecretStoreError;
 use loaf_core::session::{
     AccountError, BrowserError, DiscoverError, EmptyFields, FinishError, NotStarted, PasswordError, Refusal,
-    Unreachable, UserId, Username,
+    RestoreError, Unreachable, UserId, Username,
 };
 
 /// A sign-in already running.
@@ -85,6 +85,15 @@ pub fn discover_banner(name: &str, error: &DiscoverError) -> (String, String) {
         DiscoverError::NotAServer => (format!("can't use {name}"), discover_error(name, error)),
         DiscoverError::NotSignedOut => (cant_sign_in_to(name), ALREADY_SIGNED_IN.to_owned()),
     }
+}
+
+/// The banner's title and body when the stored session didn't restore.
+#[must_use]
+pub fn restore_banner(error: &RestoreError) -> (String, String) {
+    (
+        "couldn't restore your session".to_owned(),
+        format!("{} {}", restore_cause(error), restore_ending(error)),
+    )
 }
 
 /// What to say when a password sign-in to `name` as `username` failed.
@@ -168,6 +177,39 @@ fn account_error(name: &str, error: &AccountError) -> String {
     }
 }
 
+/// Why the stored session didn't restore, as a sentence.
+fn restore_cause(error: &RestoreError) -> String {
+    match error {
+        RestoreError::SecretStore(SecretStoreError::Unavailable) => {
+            "Your keychain is locked or not running.".to_owned()
+        }
+        RestoreError::SecretStore(SecretStoreError::Denied) => "Keychain access was denied.".to_owned(),
+        RestoreError::SecretStore(SecretStoreError::Other { message }) => format!("Your keychain failed: {message}."),
+        RestoreError::SyncSetup { message } => sentence(message),
+        RestoreError::Unreadable { message } => format!("The saved session is unreadable: {message}."),
+        RestoreError::NoPassphrase => "The saved session is missing its store's passphrase.".to_owned(),
+        RestoreError::WontRestore { message } => format!("The saved session's store wouldn't restore: {message}."),
+        RestoreError::KeysMissing => "The saved session's store is missing its encryption keys.".to_owned(),
+    }
+}
+
+/// What to do next, by whether the stored session's data is still on this
+/// device.
+const fn restore_ending(error: &RestoreError) -> &'static str {
+    if error.keeps_local_data() {
+        "Reopen loaf to try again. Signing in now erases this device's data and encryption keys."
+    } else {
+        "Its data was deleted from this device. Sign in again."
+    }
+}
+
+/// `text` as a sentence: its first letter capitalised, and a full stop.
+fn sentence(text: &str) -> String {
+    let mut chars = text.chars();
+    let first = chars.next().map(char::to_uppercase).into_iter().flatten();
+    format!("{}{}.", first.collect::<String>(), chars.as_str())
+}
+
 /// Why an accepted sign-in couldn't be kept on this device.
 fn finish_error(error: &FinishError) -> String {
     match error {
@@ -189,7 +231,7 @@ mod unit_tests {
     use loaf_core::ports::secret_store::SecretStoreError;
     use loaf_core::session::{
         AccountError, BrowserError, DiscoverError, EmptyFields, FinishError, NotStarted, PasswordError, Refusal,
-        Unreachable,
+        RestoreError, Unreachable,
     };
 
     use super::*;
@@ -398,6 +440,61 @@ mod unit_tests {
         ];
         for (error, copy) in cases {
             assert_eq!(browser_error(NAME, "GitHub", &error).as_deref(), copy, "{error:?}");
+        }
+    }
+
+    #[test]
+    fn restore_banners() {
+        let kept = "Reopen loaf to try again. Signing in now erases this device's data and encryption keys.";
+        let deleted = "Its data was deleted from this device. Sign in again.";
+        let cases = [
+            (
+                RestoreError::SecretStore(SecretStoreError::Unavailable),
+                format!("Your keychain is locked or not running. {kept}"),
+            ),
+            (
+                RestoreError::SecretStore(SecretStoreError::Denied),
+                format!("Keychain access was denied. {kept}"),
+            ),
+            (
+                RestoreError::SecretStore(SecretStoreError::Other {
+                    message: "odd".to_owned(),
+                }),
+                format!("Your keychain failed: odd. {kept}"),
+            ),
+            (
+                RestoreError::SyncSetup {
+                    message: "couldn't set up sync on the account's store: database is locked".to_owned(),
+                },
+                format!("Couldn't set up sync on the account's store: database is locked. {kept}"),
+            ),
+            (
+                RestoreError::Unreadable {
+                    message: "EOF while parsing".to_owned(),
+                },
+                format!("The saved session is unreadable: EOF while parsing. {deleted}"),
+            ),
+            (
+                RestoreError::NoPassphrase,
+                format!("The saved session is missing its store's passphrase. {deleted}"),
+            ),
+            (
+                RestoreError::WontRestore {
+                    message: "bad cipher".to_owned(),
+                },
+                format!("The saved session's store wouldn't restore: bad cipher. {deleted}"),
+            ),
+            (
+                RestoreError::KeysMissing,
+                format!("The saved session's store is missing its encryption keys. {deleted}"),
+            ),
+        ];
+        for (error, body) in cases {
+            assert_eq!(
+                restore_banner(&error),
+                ("couldn't restore your session".to_owned(), body),
+                "{error:?}"
+            );
         }
     }
 

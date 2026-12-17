@@ -1,13 +1,13 @@
 //! How each sign-in state looks: the brand panel beside a 340px form column.
 
 use gpui::{
-    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Window, div, px,
+    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
-use loaf_core::session::Server;
+use loaf_core::session::{Server, SignedOut};
 
 use super::copy::{
-    ANOTHER_SERVER, COULDNT_SIGN_IN, NO_WAY_IN, USE_A_PASSWORD, cant_sign_in_to, continue_with, finish_on, found,
+    self, ANOTHER_SERVER, COULDNT_SIGN_IN, NO_WAY_IN, USE_A_PASSWORD, cant_sign_in_to, continue_with, finish_on, found,
     looking_for, sign_in_to,
 };
 use super::password::{PasswordField, PasswordForm};
@@ -82,24 +82,50 @@ impl Render for SignInScreen {
             ],
         };
         Surface::new(
-            div().size_full().flex().child(BrandPanel).child(
+            div().size_full().flex().child(BrandPanel).child(scrolling_pane(
                 div()
-                    .flex_1()
-                    .min_w_0()
+                    .debug_selector(|| "sign-in column".into())
+                    .w_full()
+                    .max_w(px(COLUMN))
                     .flex()
-                    .items_center()
-                    .justify_center()
-                    .px(SPACE_8)
-                    .child(
-                        div()
-                            .debug_selector(|| "sign-in column".into())
-                            .w_full()
-                            .max_w(px(COLUMN))
-                            .child(PageFade::new(page, div().flex().flex_col().gap(SPACE_3).children(form))),
-                    ),
-            ),
+                    .flex_col()
+                    .gap(SPACE_3)
+                    .children(restore_banner(&self.signed_out))
+                    .child(PageFade::new(page, div().flex().flex_col().gap(SPACE_3).children(form))),
+            )),
         )
     }
+}
+
+/// The pane beside the brand panel, holding `column` in its middle. A
+/// column taller than the window starts `space-3` from the top and scrolls
+/// to `space-3` past its end.
+fn scrolling_pane(column: impl IntoElement) -> impl IntoElement {
+    div()
+        .id("sign-in pane")
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .overflow_y_scroll()
+        .child(
+            div()
+                .min_h_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .px(SPACE_8)
+                .py(SPACE_3)
+                .child(column),
+        )
+}
+
+/// Why the stored session didn't restore, if it didn't: it stays on every
+/// page until the person signs in.
+fn restore_banner(signed_out: &SignedOut) -> Option<Banner> {
+    signed_out.restore_error().map(|error| {
+        let (title, body) = copy::restore_banner(error);
+        Banner::new(BannerTone::Danger, title).body(body)
+    })
 }
 
 /// A server's ways in: a button per browser method, the password form, and

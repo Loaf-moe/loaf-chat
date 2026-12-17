@@ -13,10 +13,12 @@ use std::time::Instant;
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use loaf_core::core::{AppState, CoreConfig, Platform};
 use loaf_core::fakes::{FakeSecretStore, ScriptedAuthBrowser};
+use loaf_core::ports::secret_store::SecretStore as _;
 use loaf_core::rooms::SyncState;
 use loaf_core::session::{Account, SessionState};
 use loaf_core::test_support::{
-    HeldResponse, RoomListAnswer, SLIDING_SYNC_PATH, SyncedRoom, mount_sliding_sync, room_list_answer, room_list_sync,
+    HeldResponse, RoomListAnswer, SLIDING_SYNC_PATH, SyncedRoom, break_sync_setup, mount_sliding_sync,
+    room_list_answer, room_list_sync,
 };
 use loaf_desktop::{Bridge, init, open_window};
 use matrix_sdk::test_utils::mocks::MatrixMockServer;
@@ -29,6 +31,9 @@ use tokio::sync::Notify;
 use url::Url;
 use wiremock::matchers::{body_partial_json, method, path, path_regex};
 use wiremock::{Match, Mock, Request, Respond, ResponseTemplate};
+
+/// The secret store's key for the session, as the core names it.
+const SESSION_KEY: &str = "session";
 
 /// A server that accepts requests and never answers them, and reports when
 /// a request arrives (its connection is accepted) and when a client gives
@@ -389,6 +394,31 @@ impl Ports {
             let server = signed_out.discover(&address).await.unwrap();
             server.password_sign_in().unwrap().sign_in("alice", "pw").await.unwrap();
         });
+    }
+
+    /// Signs alice in on `server` and quits, leaving her session stored with
+    /// a store that won't set the sync up, so the next launch can't restore
+    /// it.
+    pub fn store_session_that_wont_sync(&self, server: &Homeserver) {
+        let bridge = self.bridge();
+        let session = Arc::clone(bridge.core().session());
+        let address = server.address();
+        self.block_on(async move {
+            let SessionState::SignedOut(signed_out) = session.state().get() else {
+                panic!("already signed in");
+            };
+            let server = signed_out.discover(&address).await.unwrap();
+            server.password_sign_in().unwrap().sign_in("alice", "pw").await.unwrap();
+            let SessionState::SignedIn(account) = session.state().get() else {
+                panic!("not signed in");
+            };
+            break_sync_setup(&account).await.unwrap();
+        });
+    }
+
+    /// Overwrites the stored session with text no version can read.
+    pub fn corrupt_stored_session(&self) {
+        self.block_on(self.secrets.set(SESSION_KEY, "{")).unwrap();
     }
 
     /// Signs alice in on `server`, waits for her first sync to finish, and
