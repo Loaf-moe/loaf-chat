@@ -16,17 +16,17 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use url::Url;
 
-use super::error::{DiscoverError, FinishError, NotStarted};
-use super::sdk::{MatrixClient, RestoreError, TokenChange, TokenChanges};
+use super::error::{DiscoverError, FinishError, NotStarted, RestoreError};
+use super::sdk::{MatrixClient, TokenChange, TokenChanges};
 use super::sign_in::Server;
-use super::state::{Login, SessionStates};
-use super::stored::{CorruptSession, PASSPHRASE_KEY, SESSION_KEY, StoredSession};
+use super::state::{Login, LoginState, SessionStates};
+use super::stored::{PASSPHRASE_KEY, SESSION_KEY, StoredSession};
 use super::{DeviceId, sdk, server};
 use crate::core::{AppState, CoreRuntime, Platform};
 use crate::ports::auth_browser::AuthBrowser;
 use crate::ports::secret_store::{SecretStore, SecretStoreError};
 use crate::retry::next_retry;
-use crate::rooms::{RoomsService, SyncSetupError};
+use crate::rooms::RoomsService;
 
 /// Characters in the passphrase that encrypts the SDK store.
 const PASSPHRASE_LENGTH: usize = 32;
@@ -36,9 +36,8 @@ const PASSPHRASE_LENGTH: usize = 32;
 pub struct Session {
     /// Where every public call does its work.
     runtime: Arc<CoreRuntime>,
-    /// Who is signed in, `None` signed out; the shell observes it as
-    /// [`SessionStates`].
-    state: SharedObservable<Option<Login>>,
+    /// Who is signed in; the shell observes it as [`SessionStates`].
+    state: SharedObservable<LoginState>,
     /// Where the session and the store passphrase are kept.
     secrets: Arc<dyn SecretStore>,
     /// The system browser for browser sign-ins.
@@ -91,7 +90,7 @@ impl Session {
     pub(crate) fn new(runtime: Arc<CoreRuntime>, platform: Platform, device_name: String, store_dir: PathBuf) -> Self {
         Self {
             runtime,
-            state: SharedObservable::new(None),
+            state: SharedObservable::new(LoginState::SignedOut(None)),
             secrets: platform.secrets,
             auth_browser: platform.auth_browser,
             device_name,
@@ -178,7 +177,7 @@ impl Session {
 
     /// No account is signed in.
     pub(crate) fn is_signed_out(&self) -> bool {
-        self.state.get().is_none()
+        matches!(*self.state.read(), LoginState::SignedOut(_))
     }
 
     /// The system browser browser sign-ins open their pages in.
@@ -349,48 +348,58 @@ impl Session {
     /// unreadable session, a store that won't restore, or one that doesn't
     /// hold the session's device key, wipes local data; a secret store that
     /// errors, or a store the sync can't be set up on, leaves it alone so
-    /// the next launch can retry.
+    /// the next launch can retry. A failure is published in `SignedOut`.
     pub(crate) async fn restore_stored_session(self: &Arc<Self>) {
         match self.restore_stored_client().await {
-            Ok((client, rooms, session)) => self.set_signed_in(client, rooms, Login::from(session)).await,
+            Ok(Some((client, rooms, session))) => self.set_signed_in(client, rooms, Login::from(session)).await,
             // The first launch: there is nothing to restore, and nothing to say.
-            Err(RestoreFailure::NoSession) => self.wipe_store_and_secrets().await,
-            Err(failure) if failure.keeps_local_data() => {
-                tracing::warn!(%failure, "couldn't restore the stored session; staying signed out");
-            }
-            Err(failure) => {
-                tracing::warn!(%failure, "wiping local data");
-                self.wipe_store_and_secrets().await;
-            }
+            Ok(None) => self.wipe_store_and_secrets().await,
+            Err(error) => self.report_restore_error(error).await,
         }
     }
 
+    /// Logs `error`, wipes local data unless it is worth keeping, and
+    /// publishes `SignedOut` with it.
+    async fn report_restore_error(&self, error: RestoreError) {
+        if error.keeps_local_data() {
+            tracing::warn!(%error, "couldn't restore the stored session; staying signed out");
+        } else {
+            tracing::warn!(%error, "wiping local data");
+            self.wipe_store_and_secrets().await;
+        }
+        self.state.set(LoginState::SignedOut(Some(error)));
+    }
+
     /// The client the stored session restores to, with its sync and that
-    /// session.
+    /// session; `None` when no session is stored.
     ///
     /// # Errors
     ///
-    /// The [`RestoreFailure`] that stopped it; the store is closed again
+    /// The [`RestoreError`] that stopped it; the store is closed again
     /// when it opened without the session's keys or the sync couldn't be
     /// set up on it.
-    async fn restore_stored_client(&self) -> Result<(MatrixClient, Arc<RoomsService>, StoredSession), RestoreFailure> {
-        let secret = self.secrets.get(SESSION_KEY).await?.ok_or(RestoreFailure::NoSession)?;
+    async fn restore_stored_client(
+        &self,
+    ) -> Result<Option<(MatrixClient, Arc<RoomsService>, StoredSession)>, RestoreError> {
+        let Some(secret) = self.secrets.get(SESSION_KEY).await? else {
+            return Ok(None);
+        };
         let session = StoredSession::try_from(secret.as_str())?;
         let passphrase = self
             .secrets
             .get(PASSPHRASE_KEY)
             .await?
-            .ok_or(RestoreFailure::NoPassphrase)?;
+            .ok_or(RestoreError::NoPassphrase)?;
         let client = sdk::restore_client(&session, &self.store_dir, &passphrase).await?;
         // A store that is missing, or missing its keys, restores as a new,
         // empty one with new keys under the old device id: what a wipe that
         // couldn't delete the secrets, or a half-deleted store, leaves.
         if client.device_key().await.as_deref() != Some(session.device_key.as_str()) {
             client.close_stores().await;
-            return Err(RestoreFailure::KeysMissing);
+            return Err(RestoreError::KeysMissing);
         }
         match RoomsService::new(&client, &session.user, &self.runtime).await {
-            Ok(rooms) => Ok((client, rooms, session)),
+            Ok(rooms) => Ok(Some((client, rooms, session))),
             Err(error) => {
                 client.close_stores().await;
                 Err(error.into())
@@ -419,7 +428,7 @@ impl Session {
             change_watcher,
         });
         self.tokens_unsaved.store(false, Ordering::SeqCst);
-        self.state.set(Some(login));
+        self.state.set(LoginState::SignedIn(login));
     }
 
     /// Writes the session as the client now holds it, after a token refresh.
@@ -467,7 +476,7 @@ impl Session {
             client.close_stores().await;
         }
         self.wipe_store_and_secrets().await;
-        self.state.set(None);
+        self.state.set(LoginState::SignedOut(None));
     }
 
     /// Signs out the sign-in that made `device`: logs out on the server
@@ -500,7 +509,7 @@ impl Session {
                     client.log_out_on_server().await;
                     client.close_stores().await;
                     session.wipe_store_and_secrets().await;
-                    session.state.set(None);
+                    session.state.set(LoginState::SignedOut(None));
                 }
                 session.signing_out.store(false, Ordering::SeqCst);
             })
@@ -565,44 +574,5 @@ async fn watch_token_changes(weak: Weak<Session>, mut changes: TokenChanges) {
             }
             None => return,
         }
-    }
-}
-
-/// Why the stored session didn't restore at start. Every case but
-/// [`RestoreFailure::SecretStore`] and [`RestoreFailure::NoSync`] wipes
-/// local data.
-#[derive(Debug, thiserror::Error)]
-enum RestoreFailure {
-    /// The secret store errored; a later launch may read it.
-    #[error(transparent)]
-    SecretStore(#[from] SecretStoreError),
-    /// No session is stored: the first launch, or after a sign-out.
-    #[error("no session is stored")]
-    NoSession,
-    /// The stored session isn't one this version can read.
-    #[error("the stored session is unreadable: {0}")]
-    Unreadable(#[from] CorruptSession),
-    /// The session is stored but its store's passphrase isn't.
-    #[error("store passphrase is missing")]
-    NoPassphrase,
-    /// The Matrix store wouldn't open or take the session.
-    #[error("the Matrix store wouldn't restore: {0}")]
-    WontRestore(#[from] RestoreError),
-    /// The Matrix store opened without the stored session's keys.
-    #[error("the Matrix store doesn't hold the stored session's keys")]
-    KeysMissing,
-    /// The sync couldn't be set up on the restored store, which may be busy
-    /// or full for now; a later launch may set it up.
-    #[error(transparent)]
-    NoSync(#[from] SyncSetupError),
-}
-
-impl RestoreFailure {
-    /// Whether a later launch may restore the session, so its data stays.
-    /// The secret store may be locked for now; the Matrix store may be
-    /// busy, held by another copy of the app, or out of space, and it holds
-    /// the account's keys.
-    const fn keeps_local_data(&self) -> bool {
-        matches!(self, Self::SecretStore(_) | Self::NoSync(_))
     }
 }

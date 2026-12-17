@@ -231,6 +231,54 @@ pub enum FinishError {
     Secrets(#[from] SecretStoreError),
 }
 
+/// Why the session stored on this device didn't sign in when the core
+/// started.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum RestoreError {
+    /// The platform's secret store errored reading the session or its
+    /// passphrase.
+    #[error("couldn't read the stored session: {0}")]
+    SecretStore(#[from] SecretStoreError),
+    /// The stored session isn't one this version can read; `message` is the
+    /// parser's own text.
+    #[error("the stored session is unreadable: {message}")]
+    Unreadable { message: String },
+    /// The session is stored, but the passphrase of its store isn't.
+    #[error("the stored session's store passphrase is missing")]
+    NoPassphrase,
+    /// The Matrix store wouldn't open or take the session; `message` is
+    /// matrix-sdk's own text.
+    #[error("the Matrix store wouldn't restore the session: {message}")]
+    WontRestore { message: String },
+    /// The Matrix store opened without the stored session's keys.
+    #[error("the Matrix store doesn't hold the stored session's keys")]
+    KeysMissing,
+    /// The sync couldn't be set up on the restored store; `message` is its
+    /// whole text.
+    #[error("{message}")]
+    SyncSetup { message: String },
+}
+
+impl RestoreError {
+    /// Whether this device's data stays, so a later launch may restore the
+    /// session: the secret store may be locked for now, and the Matrix store
+    /// may be busy, held by another copy of the app or out of space. Signing
+    /// in meanwhile wipes that data.
+    #[must_use]
+    pub const fn keeps_local_data(&self) -> bool {
+        matches!(self, Self::SecretStore(_) | Self::SyncSetup { message: _ })
+    }
+}
+
+impl From<SyncSetupError> for RestoreError {
+    /// The sync couldn't be set up on the restored store.
+    fn from(error: SyncSetupError) -> Self {
+        Self::SyncSetup {
+            message: error.to_string(),
+        }
+    }
+}
+
 impl From<SyncSetupError> for FinishError {
     /// The sync couldn't be set up in the session's store.
     fn from(error: SyncSetupError) -> Self {

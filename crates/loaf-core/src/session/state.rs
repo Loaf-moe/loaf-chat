@@ -7,7 +7,7 @@ use core::fmt;
 
 use eyeball::Subscriber;
 
-use super::error::{DiscoverError, ProfileError};
+use super::error::{DiscoverError, ProfileError, RestoreError};
 use super::lifecycle::Session;
 use super::sign_in::Server;
 use super::stored::StoredSession;
@@ -51,6 +51,17 @@ impl From<StoredSession> for Login {
     }
 }
 
+/// Whether an account is signed in on this device, as the session publishes
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LoginState {
+    /// Signed in as this login.
+    SignedIn(Login),
+    /// Signed out; holds why the stored session didn't restore at start,
+    /// until a sign-in.
+    SignedOut(Option<RestoreError>),
+}
+
 /// Whether this device holds a signed-in account, with the handle for what
 /// can be done in that state.
 #[derive(Debug, Clone)]
@@ -60,12 +71,11 @@ pub enum SessionState {
 }
 
 impl SessionState {
-    /// The state for who is `signed_in` (`None` is signed out), with its
-    /// handle on `session`.
-    fn new(session: Arc<Session>, signed_in: Option<Login>) -> Self {
-        match signed_in {
-            None => Self::SignedOut(SignedOut { session }),
-            Some(login) => Self::SignedIn(Account { session, login }),
+    /// The state `login` stands for, with its handle on `session`.
+    fn new(session: Arc<Session>, login: LoginState) -> Self {
+        match login {
+            LoginState::SignedOut(restore_error) => Self::SignedOut(SignedOut { session, restore_error }),
+            LoginState::SignedIn(login) => Self::SignedIn(Account { session, login }),
         }
     }
 }
@@ -75,12 +85,12 @@ pub struct SessionStates {
     /// What the handles in each state act on.
     session: Arc<Session>,
     /// Who is signed in, as the session publishes it.
-    logins: Subscriber<Option<Login>>,
+    logins: Subscriber<LoginState>,
 }
 
 impl SessionStates {
     /// The states of `session`, read from `logins`.
-    pub(crate) const fn new(session: Arc<Session>, logins: Subscriber<Option<Login>>) -> Self {
+    pub(crate) const fn new(session: Arc<Session>, logins: Subscriber<LoginState>) -> Self {
         Self { session, logins }
     }
 
@@ -104,6 +114,8 @@ impl SessionStates {
 pub struct SignedOut {
     /// Discovers and signs in.
     session: Arc<Session>,
+    /// Why the stored session didn't restore at start.
+    restore_error: Option<RestoreError>,
 }
 
 impl SignedOut {
@@ -117,12 +129,21 @@ impl SignedOut {
     pub async fn discover(&self, input: &str) -> Result<Server, DiscoverError> {
         self.session.discover(input).await
     }
+
+    /// Why the session stored on this device didn't sign in when the core
+    /// started; `None` on a first launch, and after any later sign-out.
+    #[must_use]
+    pub const fn restore_error(&self) -> Option<&RestoreError> {
+        self.restore_error.as_ref()
+    }
 }
 
-// Has nothing of its own to show.
+// Shows why the stored session didn't restore, not the core behind it.
 impl fmt::Debug for SignedOut {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SignedOut").finish_non_exhaustive()
+        f.debug_struct("SignedOut")
+            .field("restore_error", &self.restore_error)
+            .finish_non_exhaustive()
     }
 }
 

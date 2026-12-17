@@ -36,7 +36,9 @@ use tokio::time::timeout;
 use url::{Host, Url};
 
 use super::UserId;
-use super::error::{AccountError, BrowserError, FinishError, PasswordError, ProfileError, Refusal, Unreachable};
+use super::error::{
+    AccountError, BrowserError, FinishError, PasswordError, ProfileError, Refusal, RestoreError, Unreachable,
+};
 use super::server::{IdentityProvider, ServerOffer, host_with_port};
 use super::stored::{CorruptSession, StoredAuth, StoredSession};
 use crate::ports::auth_browser::AuthBrowser;
@@ -296,18 +298,22 @@ pub(crate) async fn build_sign_in_client(
     Ok(MatrixClient(client))
 }
 
-/// Why a stored session didn't come back.
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum RestoreError {
-    /// Its ids don't parse.
-    #[error(transparent)]
-    Session(#[from] CorruptSession),
-    /// Its store wouldn't open, for instance with the wrong passphrase.
-    #[error("store wouldn't open: {0}")]
-    Store(#[from] ClientBuildError),
+impl From<ClientBuildError> for RestoreError {
+    /// The store wouldn't open, for instance with the wrong passphrase.
+    fn from(error: ClientBuildError) -> Self {
+        Self::WontRestore {
+            message: error.to_string(),
+        }
+    }
+}
+
+impl From<matrix_sdk::Error> for RestoreError {
     /// The store opened but wouldn't take the session.
-    #[error("session wouldn't restore: {0}")]
-    Restore(#[from] matrix_sdk::Error),
+    fn from(error: matrix_sdk::Error) -> Self {
+        Self::WontRestore {
+            message: error.to_string(),
+        }
+    }
 }
 
 /// Brings `session` back on its store, with no network.
@@ -813,7 +819,7 @@ impl TryFrom<&StoredSession> for AuthSession {
     /// The SDK's form of a stored session.
     fn try_from(session: &StoredSession) -> Result<Self, CorruptSession> {
         let meta = SessionMeta {
-            user_id: OwnedUserId::try_from(session.user.as_str()).map_err(|_error| CorruptSession)?,
+            user_id: OwnedUserId::try_from(session.user.as_str()).map_err(|error| CorruptSession::new(&error))?,
             device_id: OwnedDeviceId::from(session.device.as_str()),
         };
         Ok(match &session.auth {

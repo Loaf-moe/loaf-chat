@@ -5,6 +5,7 @@ use core::fmt;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
+use super::error::RestoreError;
 use super::{DeviceId, UserId};
 
 /// Keychain entry holding the serialised [`StoredSession`].
@@ -52,8 +53,27 @@ pub(crate) enum StoredAuth {
 
 /// The stored secret isn't a session this version can read.
 #[derive(Debug, thiserror::Error)]
-#[error("stored session is unreadable")]
-pub(crate) struct CorruptSession;
+#[error("stored session is unreadable: {message}")]
+pub(crate) struct CorruptSession {
+    /// Why it didn't parse, in the parser's words.
+    message: String,
+}
+
+impl CorruptSession {
+    /// The session didn't parse, failing with `error`.
+    pub(crate) fn new(error: &impl fmt::Display) -> Self {
+        Self {
+            message: error.to_string(),
+        }
+    }
+}
+
+impl From<CorruptSession> for RestoreError {
+    /// The stored session didn't parse.
+    fn from(error: CorruptSession) -> Self {
+        Self::Unreadable { message: error.message }
+    }
+}
 
 impl TryFrom<&StoredSession> for String {
     type Error = serde_json::Error;
@@ -70,7 +90,7 @@ impl TryFrom<&str> for StoredSession {
     /// Reads back the text a session was stored as; [`CorruptSession`] when
     /// `secret` isn't one.
     fn try_from(secret: &str) -> Result<Self, CorruptSession> {
-        serde_json::from_str(secret).map_err(|_error| CorruptSession)
+        serde_json::from_str(secret).map_err(|error| CorruptSession::new(&error))
     }
 }
 
