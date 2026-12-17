@@ -58,7 +58,7 @@ pub(crate) enum LoginState {
     /// Signed in as this login.
     SignedIn(Login),
     /// Signed out; holds why the stored session didn't restore at start,
-    /// until a sign-in attempt wipes the store or an account signs in.
+    /// until a sign-in attempt starts or an account signs in.
     SignedOut(Option<RestoreError>),
 }
 
@@ -130,7 +130,7 @@ impl SignedOut {
 
     /// Why the session stored on this device didn't sign in when the core
     /// started, read from the session's state now. `None` on a first launch,
-    /// once a sign-in attempt has wiped the store, once an account has
+    /// once a sign-in attempt has started, once an account has
     /// signed in, and after any later sign-out.
     #[must_use]
     pub fn restore_error(&self) -> Option<RestoreError> {

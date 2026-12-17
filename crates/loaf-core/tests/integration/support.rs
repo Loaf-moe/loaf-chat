@@ -4,8 +4,9 @@
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use core::time::Duration;
+use std::fs::read_dir;
 #[cfg(target_os = "linux")]
-use std::fs::{read_dir, read_link};
+use std::fs::read_link;
 use std::path::PathBuf;
 #[cfg(target_os = "macos")]
 use std::process::{self, Command};
@@ -222,8 +223,25 @@ impl TestDevice {
         .unwrap()
     }
 
+    /// The Matrix store's directory: the one store directory on the
+    /// device, or where the stored session's store was when there is none.
+    /// Panics when there are several.
     pub fn store_dir(&self) -> PathBuf {
-        self.data_dir.path().join("matrix")
+        let mut dirs = self.store_dirs();
+        assert!(dirs.len() <= 1, "several store directories: {dirs:?}");
+        self.data_dir.path().join(dirs.pop().unwrap_or_else(|| "matrix".into()))
+    }
+
+    /// The names of the store directories in the data directory: `matrix`
+    /// and every `matrix-…`.
+    pub fn store_dirs(&self) -> Vec<String> {
+        let mut names: Vec<String> = read_dir(self.data_dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name == "matrix" || name.starts_with("matrix-"))
+            .collect();
+        names.sort();
+        names
     }
 
     /// Holds the store's crypto database locked, as another copy of the
@@ -259,20 +277,23 @@ impl TestDevice {
     /// is compared through the temp folder's real path (on macOS `/var` is a
     /// link to `/private/var`).
     pub fn has_open_store(&self) -> bool {
-        let store_dir = self.data_dir.path().canonicalize().unwrap().join("matrix");
+        let store_dir = self
+            .data_dir
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join(self.store_dir().file_name().unwrap());
         open_files().iter().any(|open_file| open_file.starts_with(&store_dir))
     }
 
-    /// Nothing of a session is left on this device.
-    /// The store and both secrets are still on the device.
+    /// The store and the session are still on the device.
     pub async fn keeps_session_data(&self) -> bool {
-        self.store_dir().exists()
-            && self.secret(SESSION_KEY).await.is_some()
-            && self.secret(PASSPHRASE_KEY).await.is_some()
+        self.store_dir().exists() && self.secret(SESSION_KEY).await.is_some()
     }
 
+    /// Nothing of a session is left on this device.
     pub async fn is_wiped(&self) -> bool {
-        !self.store_dir().exists()
+        self.store_dirs().is_empty()
             && self.secret(SESSION_KEY).await.is_none()
             && self.secret(PASSPHRASE_KEY).await.is_none()
     }

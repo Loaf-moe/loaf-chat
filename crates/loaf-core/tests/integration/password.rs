@@ -8,7 +8,7 @@ use wiremock::matchers::{body_partial_json, method, path};
 use wiremock::{Mock, ResponseTemplate};
 
 use crate::support::{
-    ACCESS, MockHomeserver, PASSPHRASE_KEY, PASSWORD, REFRESH, RETRY_AFTER_MS, TestDevice, is_alice, is_signed_out,
+    ACCESS, MockHomeserver, PASSWORD, REFRESH, RETRY_AFTER_MS, TestDevice, is_alice, is_signed_out,
     launch_and_discover_password, launch_signed_in, login_ok, matrix_error,
 };
 
@@ -29,9 +29,8 @@ async fn right_credentials_sign_in_and_keep_the_session() {
         homeserver.address()
     );
     assert!(
-        device
-            .secret(PASSPHRASE_KEY)
-            .await
+        stored["passphrase"]
+            .as_str()
             .is_some_and(|passphrase| passphrase.len() >= 32)
     );
     assert!(device.store_dir().exists());
