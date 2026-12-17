@@ -15,7 +15,7 @@ const SYNC_SETUP: &str = "error: couldn't restore your session Couldn't set up s
 /// What the banner ends with when this device's data stays.
 const KEPT: &str = "Reopen loaf to try again. Signing in now erases this device's data and encryption keys.";
 /// The banner's label for an unreadable stored session.
-const UNREADABLE: &str = "error: couldn't restore your session The saved session is unreadable: EOF while parsing an object at line 1 column 1. Its data was deleted from this device. Sign in again.";
+const UNREADABLE: &str = "error: couldn't restore your session The saved session is unreadable: the text is cut short at line 1, column 1. Its data was deleted from this device. Sign in again.";
 
 /// A server with two browser sign-ins and password, which takes alice and
 /// lets her sign out.
