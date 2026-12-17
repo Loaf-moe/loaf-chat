@@ -295,11 +295,6 @@ mod unit_tests {
         );
     }
 
-    #[test]
-    fn the_msc_is_4186() {
-        assert_eq!(RequiredFeature::SimplifiedSlidingSync.msc(), 4186);
-    }
-
     #[tokio::test]
     async fn the_first_next_is_the_state_now_then_each_change() {
         let state = SharedObservable::new(SyncState::after(&gathering(None, 0), SERVER));

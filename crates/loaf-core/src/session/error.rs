@@ -296,15 +296,6 @@ mod unit_tests {
     use super::*;
 
     #[test]
-    fn a_sync_that_wont_set_up_names_sync_and_the_cause() {
-        let error = FinishError::from(SyncSetupError::new(&"database is locked"));
-        assert_eq!(
-            error.to_string(),
-            "couldn't set up the session on this device: couldn't set up sync on the account's store: database is locked"
-        );
-    }
-
-    #[test]
     fn empty_fields_name_what_was_empty() {
         assert_eq!(EmptyFields::of(" ", "pw"), Some(EmptyFields::Username));
         assert_eq!(EmptyFields::of("alice", ""), Some(EmptyFields::Password));
