@@ -3,9 +3,11 @@
 use core::fmt;
 
 use serde::{Deserialize, Serialize};
+use serde_json::error::Category;
 use url::Url;
 
 use super::error::RestoreError;
+use super::sdk::UserIdFault;
 use super::{DeviceId, UserId};
 
 /// Keychain entry holding the serialised [`StoredSession`].
@@ -51,19 +53,44 @@ pub(crate) enum StoredAuth {
     },
 }
 
-/// The stored secret isn't a session this version can read.
+/// The stored secret isn't a session this version can read. Its text never
+/// holds a value from the secret, which carries the tokens.
 #[derive(Debug, thiserror::Error)]
-#[error("stored session is unreadable: {message}")]
-pub(crate) struct CorruptSession {
-    /// Why it didn't parse, in the parser's words.
-    message: String,
+pub(crate) enum CorruptSession {
+    /// The secret isn't the JSON of a session.
+    #[error(transparent)]
+    Json(#[from] JsonFault),
+    /// matrix-sdk refused the session's user id.
+    #[error(transparent)]
+    UserId(#[from] UserIdFault),
 }
 
-impl CorruptSession {
-    /// The session didn't parse, failing with `error`.
-    pub(crate) fn new(error: &impl fmt::Display) -> Self {
+/// Where and how the secret failed to parse as a session, read from
+/// `serde_json`'s error without the values it quotes.
+#[derive(Debug, thiserror::Error)]
+#[error("{problem} at line {line}, column {column}")]
+pub(crate) struct JsonFault {
+    /// What is wrong with the text.
+    problem: &'static str,
+    /// The line it went wrong on, from 1.
+    line: usize,
+    /// The column it went wrong at, from 1.
+    column: usize,
+}
+
+impl From<serde_json::Error> for JsonFault {
+    /// The kind of fault `error` is, with its line and column.
+    fn from(error: serde_json::Error) -> Self {
+        let problem = match error.classify() {
+            Category::Io => "the text couldn't be read",
+            Category::Syntax => "the text isn't JSON",
+            Category::Data => "the JSON isn't shaped like a session",
+            Category::Eof => "the text is cut short",
+        };
         Self {
-            message: error.to_string(),
+            problem,
+            line: error.line(),
+            column: error.column(),
         }
     }
 }
@@ -71,7 +98,9 @@ impl CorruptSession {
 impl From<CorruptSession> for RestoreError {
     /// The stored session didn't parse.
     fn from(error: CorruptSession) -> Self {
-        Self::Unreadable { message: error.message }
+        Self::Unreadable {
+            message: error.to_string(),
+        }
     }
 }
 
@@ -90,7 +119,7 @@ impl TryFrom<&str> for StoredSession {
     /// Reads back the text a session was stored as; [`CorruptSession`] when
     /// `secret` isn't one.
     fn try_from(secret: &str) -> Result<Self, CorruptSession> {
-        serde_json::from_str(secret).map_err(|error| CorruptSession::new(&error))
+        serde_json::from_str(secret).map_err(|error| CorruptSession::from(JsonFault::from(error)))
     }
 }
 

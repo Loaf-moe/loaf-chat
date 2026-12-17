@@ -239,8 +239,11 @@ pub enum RestoreError {
     /// passphrase.
     #[error("couldn't read the stored session: {0}")]
     SecretStore(#[from] SecretStoreError),
-    /// The stored session isn't one this version can read; `message` is the
-    /// parser's own text.
+    /// The stored session isn't one this version can read. `message` says
+    /// how and where it failed to parse (cut short, not JSON, or the wrong
+    /// shape, with line and column) or the rule matrix-sdk says its user id
+    /// breaks. It never holds a value from the session, which carries the
+    /// tokens.
     #[error("the stored session is unreadable: {message}")]
     Unreadable { message: String },
     /// The session is stored, but the passphrase of its store isn't.

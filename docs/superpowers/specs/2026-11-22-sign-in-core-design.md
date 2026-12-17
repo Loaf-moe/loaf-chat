@@ -183,7 +183,7 @@ enum FinishError {
 /// Why the session stored on this device didn't sign in at start.
 enum RestoreError {
     SecretStore(SecretStoreError),         // reading the session or passphrase errored
-    Unreadable { message: String },        // the stored session doesn't parse; the parser's text
+    Unreadable { message: String },        // how and where it doesn't parse; never a stored value
     NoPassphrase,                          // the session is stored, its store's passphrase isn't
     WontRestore { message: String },       // the Matrix store wouldn't open or take the session
     KeysMissing,                           // the Matrix store lacks the session's keys
@@ -376,7 +376,9 @@ store, restore it and set the sync up on it: `SignedIn` with no network.
 With no `session` stored, the core wipes whatever is left and starts
 `SignedOut` with no `restore_error`. Every other outcome starts `SignedOut`
 with its `RestoreError`, and is logged. A corrupt `session`
-(`Unreadable`), a missing passphrase (`NoPassphrase`), a store that won't
+(`Unreadable`, whose message says how and where it failed to parse, or
+the rule its user id breaks, and never quotes a value from the session,
+which holds the tokens), a missing passphrase (`NoPassphrase`), a store that won't
 restore (`WontRestore`), or a store whose device key isn't the one in
 `session` (`KeysMissing`) wipes what's there. A store that is missing, or
 missing its key database, is what a wipe that couldn't delete the secrets,
