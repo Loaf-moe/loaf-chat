@@ -260,7 +260,7 @@ too long to answer.", `NotMatrix` "it isn't answering as a Matrix server.",
 | `ProviderDidntFinish` | <provider> didn't finish signing you in. try again? |
 
 **Restore error banner.** Titled "couldn't restore your session"; the
-body is the cause, a space, then the ending.
+body is the cause, in one sentence.
 
 | `RestoreError` | Cause |
 |---|---|
@@ -268,16 +268,10 @@ body is the cause, a space, then the ending.
 | `SecretStore(Denied)` | Keychain access was denied. |
 | `SecretStore(Other { message })` | Your keychain failed: <message>. |
 | `SyncSetup { message }` | <message> as a sentence: core's text already reads "couldn't set up sync on the account's store: …", so the first letter is capitalised and a full stop added |
-| `Unreadable { message }` | The saved session is unreadable: <message>. |
-| `NoPassphrase` | The saved session is missing its store's passphrase. |
-| `WontRestore { message }` | The saved session's store wouldn't restore: <message>. |
-| `KeysMissing` | The saved session's store is missing its encryption keys. |
-
-The ending follows `keeps_local_data()`: true reads "Reopen loaf to try
-again. Any sign-in attempt erases this device's data and encryption
-keys.";
-false reads "Its data was deleted from this device. Sign in again.", "its"
-being the saved session's.
+| `Unreadable { message }` | The saved session is unreadable. (core logs the message) |
+| `NoPassphrase` | The saved session's passphrase is missing. |
+| `WontRestore { message }` | The saved session wouldn't open: <message>. |
+| `KeysMissing` | The saved session's encryption keys are missing. |
 
 Every error face keeps a way forward: the form or buttons it sits above,
 "try again", or "use another server".
@@ -363,7 +357,7 @@ sign-in shows "cancel", which goes back and closes the sheet; success
 shows the placeholder; sign-out returns to sign-in; a secret store that
 errors on launch shows the restore banner above the title, and it stays on
 the server entry page and the password form; an unreadable stored session
-shows the deleted ending; a first launch, and a sign-in screen after
+shows its banner; a first launch, and a sign-in screen after
 signing in and out, show no banner; the banner is there before a refused
 password, a cancelled, closed or failed browser sign-in, and gone after
 it; submitting empty fields leaves it; at the window's smallest size, with

@@ -15,17 +15,14 @@ const SMALLEST: Size<Pixels> = size(px(760.0), px(520.0));
 /// The room above and below a column taller than the window.
 const SPACE_3: Pixels = px(12.0);
 /// The banner's label for a stored session whose sync won't set up.
-const SYNC_SETUP: &str = "error: couldn't restore your session Couldn't set up sync on the account's store: the store holds loaf.test.fail_sync_setup. Reopen loaf to try again. Any sign-in attempt erases this device's data and encryption keys.";
-
-/// What the banner ends with when this device's data stays.
-const KEPT: &str = "Reopen loaf to try again. Any sign-in attempt erases this device's data and encryption keys.";
+const SYNC_SETUP: &str = "error: couldn't restore your session Couldn't set up sync on the account's store: the store holds loaf.test.fail_sync_setup.";
 /// The banner's label for a keychain that was locked at launch.
-const LOCKED: &str = "error: couldn't restore your session Your keychain is locked or not running. Reopen loaf to try again. Any sign-in attempt erases this device's data and encryption keys.";
+const LOCKED: &str = "error: couldn't restore your session Your keychain is locked or not running.";
 /// A keychain failure long enough that the password form under it is
 /// taller than the smallest window.
 const LONG_KEYCHAIN_FAILURE: &str = "The user name or passphrase you entered is not correct, so the login keychain at ~/Library/Keychains/login.keychain-db stayed locked and loaf couldn't read the saved session";
 /// The banner's label for an unreadable stored session.
-const UNREADABLE: &str = "error: couldn't restore your session The saved session is unreadable: the text is cut short at line 1, column 1. Its data was deleted from this device. Sign in again.";
+const UNREADABLE: &str = "error: couldn't restore your session The saved session is unreadable.";
 
 /// A server with two browser sign-ins and password, which takes alice and
 /// lets her sign out.
@@ -97,7 +94,7 @@ fn a_secret_store_error_stays_on_every_page(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn an_unreadable_session_says_its_data_was_deleted(cx: &mut TestAppContext) {
+fn an_unreadable_session_shows_the_banner(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let server = start_server(&ports);
     ports.store_session(&server);
@@ -203,7 +200,7 @@ fn a_column_taller_than_the_window_scrolls_to_its_last_button(cx: &mut TestAppCo
     wait_for(cx, "button use a password");
     click(cx, "button use a password");
     wait_for(cx, "button sign in");
-    let banner = format!("error: couldn't restore your session Your keychain failed: {LONG_KEYCHAIN_FAILURE}. {KEPT}");
+    let banner = format!("error: couldn't restore your session Your keychain failed: {LONG_KEYCHAIN_FAILURE}.");
     assert_eq!(bounds(cx, "sign-in column").top(), SPACE_3);
     assert_inside_window(cx, &banner);
 

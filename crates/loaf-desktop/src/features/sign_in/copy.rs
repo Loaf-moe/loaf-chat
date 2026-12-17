@@ -90,10 +90,7 @@ pub fn discover_banner(name: &str, error: &DiscoverError) -> (String, String) {
 /// The banner's title and body when the stored session didn't restore.
 #[must_use]
 pub fn restore_banner(error: &RestoreError) -> (String, String) {
-    (
-        "couldn't restore your session".to_owned(),
-        format!("{} {}", restore_cause(error), restore_ending(error)),
-    )
+    ("couldn't restore your session".to_owned(), restore_cause(error))
 }
 
 /// What to say when a password sign-in to `name` as `username` failed.
@@ -186,20 +183,10 @@ fn restore_cause(error: &RestoreError) -> String {
         RestoreError::SecretStore(SecretStoreError::Denied) => "Keychain access was denied.".to_owned(),
         RestoreError::SecretStore(SecretStoreError::Other { message }) => format!("Your keychain failed: {message}."),
         RestoreError::SyncSetup { message } => sentence(message),
-        RestoreError::Unreadable { message } => format!("The saved session is unreadable: {message}."),
-        RestoreError::NoPassphrase => "The saved session is missing its store's passphrase.".to_owned(),
-        RestoreError::WontRestore { message } => format!("The saved session's store wouldn't restore: {message}."),
-        RestoreError::KeysMissing => "The saved session's store is missing its encryption keys.".to_owned(),
-    }
-}
-
-/// What to do next, by whether the stored session's data is still on this
-/// device.
-const fn restore_ending(error: &RestoreError) -> &'static str {
-    if error.keeps_local_data() {
-        "Reopen loaf to try again. Any sign-in attempt erases this device's data and encryption keys."
-    } else {
-        "Its data was deleted from this device. Sign in again."
+        RestoreError::Unreadable { message: _ } => "The saved session is unreadable.".to_owned(),
+        RestoreError::NoPassphrase => "The saved session's passphrase is missing.".to_owned(),
+        RestoreError::WontRestore { message } => format!("The saved session wouldn't open: {message}."),
+        RestoreError::KeysMissing => "The saved session's encryption keys are missing.".to_owned(),
     }
 }
 
@@ -445,54 +432,49 @@ mod unit_tests {
 
     #[test]
     fn restore_banners() {
-        let kept = "Reopen loaf to try again. Any sign-in attempt erases this device's data and encryption keys.";
-        let deleted = "Its data was deleted from this device. Sign in again.";
         let cases = [
             (
                 RestoreError::SecretStore(SecretStoreError::Unavailable),
-                format!("Your keychain is locked or not running. {kept}"),
+                "Your keychain is locked or not running.",
             ),
             (
                 RestoreError::SecretStore(SecretStoreError::Denied),
-                format!("Keychain access was denied. {kept}"),
+                "Keychain access was denied.",
             ),
             (
                 RestoreError::SecretStore(SecretStoreError::Other {
                     message: "odd".to_owned(),
                 }),
-                format!("Your keychain failed: odd. {kept}"),
+                "Your keychain failed: odd.",
             ),
             (
                 RestoreError::SyncSetup {
                     message: "couldn't set up sync on the account's store: database is locked".to_owned(),
                 },
-                format!("Couldn't set up sync on the account's store: database is locked. {kept}"),
+                "Couldn't set up sync on the account's store: database is locked.",
             ),
             (
                 RestoreError::Unreadable {
                     message: "EOF while parsing".to_owned(),
                 },
-                format!("The saved session is unreadable: EOF while parsing. {deleted}"),
+                "The saved session is unreadable.",
             ),
-            (
-                RestoreError::NoPassphrase,
-                format!("The saved session is missing its store's passphrase. {deleted}"),
-            ),
+            (RestoreError::NoPassphrase, "The saved session's passphrase is missing."),
             (
                 RestoreError::WontRestore {
                     message: "bad cipher".to_owned(),
                 },
-                format!("The saved session's store wouldn't restore: bad cipher. {deleted}"),
+                "The saved session wouldn't open: bad cipher.",
             ),
             (
                 RestoreError::KeysMissing,
-                format!("The saved session's store is missing its encryption keys. {deleted}"),
+                "The saved session's encryption keys are missing.",
             ),
         ];
         for (error, body) in cases {
             assert_eq!(
                 restore_banner(&error),
-                ("couldn't restore your session".to_owned(), body),
+                ("couldn't restore your session".to_owned(), body.to_owned()),
                 "{error:?}"
             );
         }
