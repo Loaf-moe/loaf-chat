@@ -14,7 +14,7 @@ use std::sync::Mutex;
 use loaf_core::core::{AppState, Core, CoreConfig, Platform};
 use loaf_core::fakes::{FakeSecretStore, ScriptedAuthBrowser};
 use loaf_core::ports::secret_store::SecretStore as _;
-use loaf_core::session::{Account, BrowserSignIn, PasswordSignIn, SessionState, SignedOut};
+use loaf_core::session::{Account, BrowserSignIn, PasswordSignIn, RestoreError, SessionState, SignedOut};
 use loaf_core::test_support::{
     HeldResponse, SLIDING_SYNC_PATH, SyncedRoom, hierarchy_answer, room_list_answer, room_list_sync,
 };
@@ -365,6 +365,12 @@ pub fn is_signed_in(core: &Core) -> bool {
 
 pub fn is_signed_out(core: &Core) -> bool {
     signed_out_state(core).is_some()
+}
+
+/// Why the stored session didn't restore at start; `None` when `core` is
+/// signed in, or signed out with no such reason.
+pub fn restore_error(core: &Core) -> Option<RestoreError> {
+    signed_out_state(core)?.restore_error().cloned()
 }
 
 /// The real paths of the files this process holds open, from `/proc`.

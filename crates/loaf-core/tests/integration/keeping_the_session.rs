@@ -7,16 +7,16 @@ use std::thread;
 use loaf_core::core::AppState;
 use loaf_core::ports::secret_store::SecretStore as _;
 use loaf_core::ports::secret_store::SecretStoreError;
-use loaf_core::session::{FinishError, PasswordError, ProfileError, SessionState};
+use loaf_core::session::{FinishError, PasswordError, ProfileError, RestoreError, SessionState};
 use loaf_core::test_support::HeldResponse;
 use serde_json::json;
-use wiremock::matchers::{header, method, path};
+use wiremock::matchers::{body_partial_json, header, method, path};
 use wiremock::{Mock, ResponseTemplate};
 
 use crate::support::{
     ACCESS, MockHomeserver, PASSPHRASE_KEY, PASSWORD, REFRESH, SESSION_KEY, TestDevice, account, empty_ok, hold_login,
     is_alice, is_signed_in, is_signed_out, launch_and_discover_password, launch_and_discover_sso, launch_signed_in,
-    matrix_error, quit, refreshed_tokens, signed_out_state, wait_until,
+    matrix_error, quit, refreshed_tokens, restore_error, signed_out_state, wait_until,
 };
 
 #[tokio::test]
@@ -24,6 +24,7 @@ async fn nothing_stored_starts_signed_out() {
     let device = TestDevice::new();
     let core = device.launch().await;
     assert!(is_signed_out(&core));
+    assert_eq!(restore_error(&core), None);
 }
 
 #[tokio::test]
@@ -156,6 +157,9 @@ async fn secret_store_error_at_start_signs_out_without_wiping() {
 
     let core = device.launch().await;
     assert!(is_signed_out(&core));
+    let error = restore_error(&core).unwrap();
+    assert_eq!(error, RestoreError::SecretStore(SecretStoreError::Unavailable));
+    assert!(error.keeps_local_data());
     assert!(device.store_dir().exists());
     assert!(device.secret(SESSION_KEY).await.is_some());
     assert!(device.secret(PASSPHRASE_KEY).await.is_some());
@@ -170,6 +174,29 @@ async fn corrupt_session_wipes() {
 
     let core = device.launch().await;
     assert!(is_signed_out(&core));
+    let error = restore_error(&core).unwrap();
+    assert_eq!(
+        error,
+        RestoreError::Unreadable {
+            message: "EOF while parsing an object at line 1 column 1".into()
+        }
+    );
+    assert!(!error.keeps_local_data());
+    assert!(device.is_wiped().await);
+}
+
+#[tokio::test]
+async fn missing_passphrase_wipes() {
+    let homeserver = MockHomeserver::new().await;
+    let device = TestDevice::new();
+    quit(launch_signed_in(&homeserver, &device).await).await;
+    device.secrets.delete(PASSPHRASE_KEY).await.unwrap();
+
+    let core = device.launch().await;
+    assert!(is_signed_out(&core));
+    let error = restore_error(&core).unwrap();
+    assert_eq!(error, RestoreError::NoPassphrase);
+    assert!(!error.keeps_local_data());
     assert!(device.is_wiped().await);
 }
 
@@ -182,7 +209,68 @@ async fn store_that_wont_restore_wipes() {
 
     let core = device.launch().await;
     assert!(is_signed_out(&core));
+    let error = restore_error(&core).unwrap();
+    assert_eq!(
+        error,
+        RestoreError::WontRestore {
+            message: "Failed to initialize the store cipher: Error encrypting or decrypting a value: `aead::Error`"
+                .into()
+        }
+    );
+    assert!(!error.keeps_local_data());
     assert!(device.is_wiped().await);
+}
+
+#[tokio::test]
+async fn signing_in_and_out_after_a_failed_restore_clears_its_reason() {
+    let homeserver = MockHomeserver::new().await;
+    let device = TestDevice::new();
+    quit(launch_signed_in(&homeserver, &device).await).await;
+    device.secrets.set(SESSION_KEY, "{").await.unwrap();
+    homeserver.mount_logout(empty_ok(), 1).await;
+    let core = device.launch().await;
+    assert!(restore_error(&core).is_some());
+
+    let server = signed_out_state(&core)
+        .unwrap()
+        .discover(&homeserver.address())
+        .await
+        .unwrap();
+    server
+        .password_sign_in()
+        .unwrap()
+        .sign_in("alice", PASSWORD)
+        .await
+        .unwrap();
+    account(&core).unwrap().sign_out().await;
+    assert!(is_signed_out(&core));
+    assert_eq!(restore_error(&core), None);
+}
+
+#[tokio::test]
+async fn a_failed_sign_in_keeps_the_reason_the_restore_failed() {
+    let homeserver = MockHomeserver::new().await;
+    let device = TestDevice::new();
+    quit(launch_signed_in(&homeserver, &device).await).await;
+    device.secrets.set(SESSION_KEY, "{").await.unwrap();
+    Mock::given(method("POST"))
+        .and(path("/_matrix/client/v3/login"))
+        .and(body_partial_json(json!({ "password": "wrong" })))
+        .respond_with(matrix_error(403, "M_FORBIDDEN", "Invalid password"))
+        .mount(&homeserver.mock)
+        .await;
+    let core = device.launch().await;
+    let reason = restore_error(&core);
+    assert!(reason.is_some());
+
+    let server = signed_out_state(&core)
+        .unwrap()
+        .discover(&homeserver.address())
+        .await
+        .unwrap();
+    let refused = server.password_sign_in().unwrap().sign_in("alice", "wrong").await;
+    assert_eq!(refused, Err(PasswordError::WrongPassword));
+    assert_eq!(restore_error(&core), reason);
 }
 
 #[tokio::test]
@@ -194,6 +282,9 @@ async fn secrets_left_without_their_store_are_wiped_at_start() {
 
     let core = device.launch().await;
     assert!(is_signed_out(&core));
+    let error = restore_error(&core).unwrap();
+    assert_eq!(error, RestoreError::KeysMissing);
+    assert!(!error.keeps_local_data());
     assert!(device.is_wiped().await);
 }
 
@@ -415,5 +506,8 @@ async fn a_store_that_lost_its_keys_is_wiped_at_start() {
 
     let core = device.launch().await;
     assert!(is_signed_out(&core));
+    let error = restore_error(&core).unwrap();
+    assert_eq!(error, RestoreError::KeysMissing);
+    assert!(!error.keeps_local_data());
     assert!(device.is_wiped().await);
 }
