@@ -1,14 +1,16 @@
 //! Keeping the session across launches: restore, refresh, wipe and sign-out.
 
+use alloc::sync::Arc;
 use std::fs::{read_dir, remove_dir_all, remove_file, write};
 use std::io::ErrorKind;
 use std::thread;
 
-use loaf_core::core::AppState;
+use loaf_core::core::{AppState, Core};
 use loaf_core::ports::secret_store::SecretStore as _;
 use loaf_core::ports::secret_store::SecretStoreError;
-use loaf_core::session::{FinishError, PasswordError, ProfileError, RestoreError, SessionState};
+use loaf_core::session::{EmptyFields, FinishError, PasswordError, ProfileError, RestoreError, SessionState};
 use loaf_core::test_support::HeldResponse;
+use loaf_core::test_support::break_sync_setup;
 use serde_json::json;
 use wiremock::matchers::{body_partial_json, header, method, path};
 use wiremock::{Mock, ResponseTemplate};
@@ -269,30 +271,51 @@ async fn signing_in_and_out_after_a_failed_restore_clears_its_reason() {
     assert_eq!(restore_error(&core), None);
 }
 
+/// Launches `device` again after its store was made to refuse setting the
+/// sync up, so the stored session stays and the core starts signed out
+/// with [`RestoreError::SyncSetup`].
+async fn launch_with_sync_setup_broken(homeserver: &MockHomeserver, device: &TestDevice) -> Arc<Core> {
+    let core = launch_signed_in(homeserver, device).await;
+    break_sync_setup(&account(&core).unwrap()).await.unwrap();
+    quit(core).await;
+    let core = device.launch().await;
+    assert!(restore_error(&core).is_some_and(|error| error.keeps_local_data()));
+    core
+}
+
 #[tokio::test]
-async fn a_failed_sign_in_keeps_the_reason_the_restore_failed() {
+async fn a_sign_in_the_server_refuses_clears_the_restore_error() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
-    quit(launch_signed_in(&homeserver, &device).await).await;
-    device.secrets.set(SESSION_KEY, "{").await.unwrap();
     Mock::given(method("POST"))
         .and(path("/_matrix/client/v3/login"))
         .and(body_partial_json(json!({ "password": "wrong" })))
         .respond_with(matrix_error(403, "M_FORBIDDEN", "Invalid password"))
         .mount(&homeserver.mock)
         .await;
-    let core = device.launch().await;
-    let reason = restore_error(&core);
-    assert!(reason.is_some());
+    let core = launch_with_sync_setup_broken(&homeserver, &device).await;
+    let signed_out = signed_out_state(&core).unwrap();
 
-    let server = signed_out_state(&core)
-        .unwrap()
-        .discover(&homeserver.address())
-        .await
-        .unwrap();
+    let server = signed_out.discover(&homeserver.address()).await.unwrap();
     let refused = server.password_sign_in().unwrap().sign_in("alice", "wrong").await;
     assert_eq!(refused, Err(PasswordError::WrongPassword));
+    assert_eq!(restore_error(&core), None);
+    assert_eq!(signed_out.restore_error(), None);
+}
+
+#[tokio::test]
+async fn a_sign_in_that_sends_nothing_keeps_the_restore_error() {
+    let homeserver = MockHomeserver::new().await;
+    let device = TestDevice::new();
+    let core = launch_with_sync_setup_broken(&homeserver, &device).await;
+    let reason = restore_error(&core);
+    let signed_out = signed_out_state(&core).unwrap();
+
+    let server = signed_out.discover(&homeserver.address()).await.unwrap();
+    let empty = server.password_sign_in().unwrap().sign_in("alice", "").await;
+    assert_eq!(empty, Err(PasswordError::Empty(EmptyFields::Password)));
     assert_eq!(restore_error(&core), reason);
+    assert_eq!(signed_out.restore_error(), reason);
 }
 
 #[tokio::test]
