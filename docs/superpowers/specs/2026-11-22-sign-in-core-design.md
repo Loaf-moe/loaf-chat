@@ -111,7 +111,15 @@ enum SessionState {
     SignedOut(SignedOut),    // where signing in starts
     SignedIn(Account),       // the account, and what can be done with it
 }
+
+signed_out.restore_error()   // Option<&RestoreError>: why the stored session didn't sign in at start
 ```
+
+`restore_error` is why the session stored on this device didn't sign in
+when the core started. It is `None` on a first launch and after any later
+sign-out. A failed sign-in leaves it in place. The session publishes either
+signed in with a login or signed out with an optional `RestoreError`, so a
+signed-in state holds none.
 
 **Each state carries its handle.** `discover` is on `SignedOut`, and
 `sign_out`, `device_key` and `display_name` are on `Account`, so the only way
@@ -171,6 +179,17 @@ enum FinishError {
     Sdk { message: String },               // matrix-sdk's store or session set-up
     Secrets(SecretStoreError),
 }
+
+/// Why the session stored on this device didn't sign in at start.
+enum RestoreError {
+    SecretStore(SecretStoreError),         // reading the session or passphrase errored
+    Unreadable { message: String },        // the stored session doesn't parse; the parser's text
+    NoPassphrase,                          // the session is stored, its store's passphrase isn't
+    WontRestore { message: String },       // the Matrix store wouldn't open or take the session
+    KeysMissing,                           // the Matrix store lacks the session's keys
+    SyncSetup { message: String },         // sync couldn't be set up on the store
+}
+restore_error.keeps_local_data()           // true for SecretStore and SyncSetup
 
 enum ProfileError {
     SignedOut,                             // the account's handle outlived it
@@ -353,15 +372,21 @@ session that won't serialise fails the write like any other
 `SecretStoreError`; nothing empty is stored.
 
 **Restoring at start.** If `session` is present, build the client on the
-store and restore it: `SignedIn` with no network. A missing or corrupt
-`session` or passphrase, a store that won't restore, or a store whose
-device key isn't the one in `session`, wipes what's there and starts
-`SignedOut`. A store that is missing, or missing its key database, is what a
-wipe that couldn't delete the secrets, or a half-finished delete, leaves
-behind; matrix-sdk restores onto it as a new, empty store and makes new keys
-under the old device id, which the key check catches. A `SecretStore` that errors (any `SecretStoreError`:
-a keychain not yet unlocked, access denied) starts `SignedOut` *without*
-wiping, so the next launch can still restore.
+store, restore it and set the sync up on it: `SignedIn` with no network.
+With no `session` stored, the core wipes whatever is left and starts
+`SignedOut` with no `restore_error`. Every other outcome starts `SignedOut`
+with its `RestoreError`, and is logged. A corrupt `session`
+(`Unreadable`), a missing passphrase (`NoPassphrase`), a store that won't
+restore (`WontRestore`), or a store whose device key isn't the one in
+`session` (`KeysMissing`) wipes what's there. A store that is missing, or
+missing its key database, is what a wipe that couldn't delete the secrets,
+or a half-finished delete, leaves behind; matrix-sdk restores onto it as a
+new, empty store and makes new keys under the old device id, which the key
+check catches. A `SecretStore` that errors (`SecretStore`: a keychain not
+yet unlocked, access denied) or a store the sync can't be set up on
+(`SyncSetup`: busy, held by another copy of the app, or full) keeps the
+local data, so the next launch can still restore; `keeps_local_data` says
+so. Signing in meanwhile wipes that data.
 
 **Token refresh** is matrix-sdk's (`handle_refresh_tokens`). On the client's
 session changes, refreshed tokens are written to `SecretStore` at once.
@@ -517,14 +542,18 @@ file behind after the last connection has closed. matrix-sdk hands each
 connection to another thread to close, so the last file closes a moment
 after `Client::pause` returns, and the tests wait for it.
 
-**Keeping the session:** nothing stored starts signed out; a stored session
+**Keeping the session:** nothing stored starts signed out with no restore
+error; a stored session
 restores signed in with the server unreachable and keeps the device key
 made at sign-in; an `Account` that was signed out answers `display_name`
 with `SignedOut`, and its `sign_out` leaves a later sign-in alone; a failed `SecretStore` write is
 `CouldntFinish(Secrets(..))`, logs out and wipes; a `/login` the client
 won't take (its store broken while the server answers) logs that token out
 and is `CouldntFinish(Sdk)`; a `SecretStore` error at start signs out without wiping; a corrupt
-session, secrets with no store, a store that lost its key database, or a store that won't restore wipes; refreshed tokens reach
+session, a missing passphrase, secrets with no store, a store that lost its key database, or a store that won't restore wipes;
+each failed restore gives its exact `RestoreError` and `keeps_local_data`;
+signing in and out after a failed restore clears it, and a failed sign-in
+keeps it; refreshed tokens reach
 `SecretStore` (reached through `display_name`); a refused write of them is
 tried again, and going to the background writes them; a refresh the server
 couldn't answer keeps the session; an unrefreshable token signs out and wipes; signing out wipes

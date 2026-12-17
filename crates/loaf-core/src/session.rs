@@ -20,7 +20,7 @@ mod username;
 
 pub use error::{
     AccountError, BrowserError, DiscoverError, EmptyFields, FinishError, InvalidUserId, NotStarted, PasswordError,
-    ProfileError, Refusal, Unreachable,
+    ProfileError, Refusal, RestoreError, Unreachable,
 };
 pub use lifecycle::Session;
 pub(crate) use sdk::MatrixClient;
