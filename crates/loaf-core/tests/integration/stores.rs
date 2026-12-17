@@ -7,14 +7,16 @@ use std::fs::rename;
 use loaf_core::core::Core;
 use loaf_core::ports::auth_browser::AuthBrowserError;
 use loaf_core::ports::secret_store::SecretStore as _;
-use loaf_core::session::{BrowserError, PasswordError, RestoreError};
+use loaf_core::ports::secret_store::SecretStoreError;
+use loaf_core::session::{BrowserError, FinishError, PasswordError, RestoreError};
 use serde_json::json;
 use wiremock::Mock;
 use wiremock::matchers::{body_partial_json, method, path};
 
 use crate::support::{
-    MockHomeserver, PASSPHRASE_KEY, PASSWORD, SESSION_KEY, TestDevice, account, hold_login, is_alice,
-    launch_and_discover_password, launch_signed_in, matrix_error, quit, restore_error, signed_out_state,
+    MockHomeserver, PASSPHRASE_KEY, PASSWORD, SESSION_KEY, TestDevice, account, empty_ok, hold_login, is_alice,
+    launch_and_discover_password, launch_signed_in, matrix_error, quit, refreshed_tokens, restore_error,
+    signed_out_state, wait_until,
 };
 
 /// Signs alice in on `device`, then launches it with its store held locked,
@@ -24,6 +26,12 @@ async fn launch_with_store_locked(homeserver: &MockHomeserver, device: &TestDevi
     let signed_in = launch_signed_in(homeserver, device).await;
     let key = account(&signed_in).unwrap().device_key().to_owned();
     quit(signed_in).await;
+    (launch_locked(device).await, key)
+}
+
+/// Launches `device` with its one store held locked, so the restore fails
+/// and the core starts signed out; the lock is gone when this returns.
+async fn launch_locked(device: &TestDevice) -> Arc<Core> {
     let lock = device.lock_store();
     let core = device.launch().await;
     assert!(matches!(
@@ -31,7 +39,31 @@ async fn launch_with_store_locked(homeserver: &MockHomeserver, device: &TestDevi
         Some(RestoreError::WontRestore { message: _ })
     ));
     drop(lock);
-    (core, key)
+    core
+}
+
+/// Discovers `homeserver` on `core` and signs alice in there with the right
+/// password.
+async fn sign_in_on(core: &Core, homeserver: &MockHomeserver) -> Result<(), PasswordError> {
+    let server = signed_out_state(core)
+        .unwrap()
+        .discover(&homeserver.address())
+        .await
+        .unwrap();
+    server.password_sign_in().unwrap().sign_in("alice", PASSWORD).await
+}
+
+/// Turns what `device` keeps into what an earlier version kept: the store
+/// in `matrix`, its passphrase under a key of its own, and a session naming
+/// neither.
+async fn keep_as_before_store_names(device: &TestDevice) {
+    rename(device.store_dir(), device.data_dir.path().join("matrix")).unwrap();
+    let mut stored = device.stored_session().await.unwrap();
+    let passphrase = stored["passphrase"].as_str().unwrap().to_owned();
+    stored.as_object_mut().unwrap().remove("passphrase");
+    stored.as_object_mut().unwrap().remove("store");
+    device.secrets.set(SESSION_KEY, &stored.to_string()).await.unwrap();
+    device.secrets.set(PASSPHRASE_KEY, &passphrase).await.unwrap();
 }
 
 /// Quits `core`, launches `device` again and checks it restores alice with
@@ -145,6 +177,24 @@ async fn an_accepted_sign_in_leaves_only_its_own_store() {
 }
 
 #[tokio::test]
+async fn a_session_write_the_secret_store_refuses_keeps_the_old_store() {
+    let homeserver = MockHomeserver::new().await;
+    let device = TestDevice::new();
+    let (core, key) = launch_with_store_locked(&homeserver, &device).await;
+    homeserver.mount_logout(empty_ok(), 1).await;
+    device.secrets.fail_next_set_of(SESSION_KEY);
+
+    let refused = sign_in_on(&core, &homeserver).await;
+    assert_eq!(
+        refused,
+        Err(PasswordError::CouldntFinish(FinishError::Secrets(
+            SecretStoreError::Unavailable
+        )))
+    );
+    assert_relaunch_restores(core, &device, &key).await;
+}
+
+#[tokio::test]
 async fn a_first_sign_in_that_fails_leaves_nothing() {
     let homeserver = refusing_homeserver().await;
     let device = TestDevice::new();
@@ -156,24 +206,45 @@ async fn a_first_sign_in_that_fails_leaves_nothing() {
 }
 
 #[tokio::test]
-async fn a_session_stored_without_its_store_restores_from_matrix() {
+async fn a_session_stored_without_its_store_restores_from_matrix_before_and_after_a_refresh() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
     let signed_in = launch_signed_in(&homeserver, &device).await;
     let key = account(&signed_in).unwrap().device_key().to_owned();
     quit(signed_in).await;
-    // What an earlier version kept: the store in `matrix`, its passphrase
-    // under a key of its own, and a session naming neither.
-    rename(device.store_dir(), device.data_dir.path().join("matrix")).unwrap();
-    let mut stored = device.stored_session().await.unwrap();
-    let passphrase = stored["passphrase"].as_str().unwrap().to_owned();
-    stored.as_object_mut().unwrap().remove("passphrase");
-    stored.as_object_mut().unwrap().remove("store");
-    device.secrets.set(SESSION_KEY, &stored.to_string()).await.unwrap();
-    device.secrets.set(PASSPHRASE_KEY, &passphrase).await.unwrap();
+    keep_as_before_store_names(&device).await;
 
     let core = device.launch().await;
     assert!(is_alice(&core));
     assert_eq!(account(&core).unwrap().device_key(), key);
+    homeserver.mount_expired_first_token(refreshed_tokens()).await;
+    account(&core).unwrap().display_name().await.unwrap();
+    wait_until(async || {
+        device
+            .stored_session()
+            .await
+            .is_some_and(|stored| stored["auth"]["access_token"] == "syt_refreshed_secret")
+    })
+    .await;
+    quit(core).await;
+
+    let refreshed = device.launch().await;
+    assert!(is_alice(&refreshed));
+    assert_eq!(account(&refreshed).unwrap().device_key(), key);
     assert_eq!(device.store_dirs(), ["matrix"]);
+}
+
+#[tokio::test]
+async fn an_accepted_sign_in_after_a_session_without_its_store_leaves_none_of_it() {
+    let homeserver = MockHomeserver::new().await;
+    let device = TestDevice::new();
+    quit(launch_signed_in(&homeserver, &device).await).await;
+    keep_as_before_store_names(&device).await;
+    let core = launch_locked(&device).await;
+
+    sign_in_on(&core, &homeserver).await.unwrap();
+    assert!(is_alice(&core));
+    assert_eq!(device.store_dirs().len(), 1, "{:?}", device.store_dirs());
+    assert_ne!(device.store_dirs(), ["matrix"]);
+    assert_eq!(device.secret(PASSPHRASE_KEY).await, None);
 }
