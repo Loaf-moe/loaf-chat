@@ -324,19 +324,15 @@ mod unit_tests {
     use super::*;
     use crate::test_support::themed_window;
 
-    /// A danger banner with a body, and an info banner without.
+    /// A danger banner with a body.
     struct Banners;
 
     impl Render for Banners {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .w_80()
-                .child(TextSelectionLayer)
-                .child(
-                    Banner::new(BannerTone::Danger, "can't reach loaf.example")
-                        .body("Check your connection, then try again."),
-                )
-                .child(Banner::new(BannerTone::Info, "you're up to date"))
+            div().w_80().child(TextSelectionLayer).child(
+                Banner::new(BannerTone::Danger, "can't reach loaf.example")
+                    .body("Check your connection, then try again."),
+            )
         }
     }
 

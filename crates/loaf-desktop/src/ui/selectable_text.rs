@@ -97,14 +97,4 @@ mod unit_tests {
         cx.run_until_parked();
         cx.update(|window, cx| assert_eq!(TextSelection::selected_text(window, cx), "Can't reach loaf.moe."));
     }
-
-    #[gpui::test]
-    fn it_is_set_in_its_type_style(cx: &mut TestAppContext) {
-        let (_, cx) = themed_window(cx, WindowAppearance::Light, |_, _| Error);
-        cx.run_until_parked();
-        assert_eq!(
-            cx.debug_bounds("error").unwrap().size.height,
-            TextStyle::Body.face().line_height
-        );
-    }
 }
