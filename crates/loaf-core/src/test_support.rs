@@ -31,6 +31,9 @@ const ENCRYPTION_CONNECTION: &str = "encryption";
 /// tests sign in as.
 const SENDER: &str = "@alice:example.org";
 
+/// The token a synced room gives for the events before its `timeline`.
+const OLDER_EVENTS: &str = "older";
+
 /// The server every room id and user id in the tests names, which joins
 /// and hierarchy answers send as the way to reach a room.
 const VIA: &str = "example.org";
@@ -63,6 +66,44 @@ pub struct SyncedRoom {
     space_order: Option<String>,
     /// The server's recency stamp: the higher, the more recent.
     bump_stamp: u32,
+    /// The people in the room besides the account: user id and display
+    /// name, each sent as a joined `m.room.member` event.
+    members: Vec<(String, String)>,
+    /// The events the room's `timeline` carries, oldest first.
+    events: Vec<SyncedEvent>,
+}
+
+/// An event in a room, as the mock homeserver sends it in a sync's
+/// `timeline` and in a page of `/messages`.
+#[derive(Debug, Clone)]
+pub struct SyncedEvent(Value);
+
+impl SyncedEvent {
+    /// An `m.room.message` of `msgtype` saying `body`, with the event id
+    /// `id`, from `sender`, sent `sent_ms` milliseconds after the Unix
+    /// epoch.
+    #[must_use]
+    pub fn message(id: &str, sender: &str, sent_ms: u64, msgtype: &str, body: &str) -> Self {
+        Self(json!({
+            "type": "m.room.message",
+            "event_id": id,
+            "sender": sender,
+            "origin_server_ts": sent_ms,
+            "content": { "msgtype": msgtype, "body": body },
+        }))
+    }
+
+    /// `event` as written: any event, whole.
+    #[must_use]
+    pub const fn raw(event: Value) -> Self {
+        Self(event)
+    }
+
+    /// The event as the server sends it.
+    #[must_use]
+    pub fn to_json(&self) -> Value {
+        self.0.clone()
+    }
 }
 
 /// The account's own membership event in a room.
@@ -89,6 +130,8 @@ impl SyncedRoom {
             own_member: None,
             space_order: None,
             bump_stamp: 1,
+            members: Vec::new(),
+            events: Vec::new(),
         }
     }
 
@@ -175,6 +218,24 @@ impl SyncedRoom {
         self
     }
 
+    /// The people in the room besides the account, as user id and display
+    /// name: each is sent as a joined `m.room.member` event.
+    #[must_use]
+    pub fn with_members(mut self, members: &[(&str, &str)]) -> Self {
+        self.members = members
+            .iter()
+            .map(|(user, name)| ((*user).to_owned(), (*name).to_owned()))
+            .collect();
+        self
+    }
+
+    /// The events the room's `timeline` carries, oldest first.
+    #[must_use]
+    pub fn with_events(mut self, events: &[SyncedEvent]) -> Self {
+        self.events = events.to_vec();
+        self
+    }
+
     /// The room's state events, as `required_state` carries them.
     fn state_events(&self) -> Vec<Value> {
         let mut create = json!({ "room_version": "11" });
@@ -200,6 +261,14 @@ impl SyncedRoom {
             }
             events.push(state_event(&self.id, "m.room.member", SENDER, &content));
         }
+        for (user, name) in &self.members {
+            let content = json!({ "membership": "join", "displayname": name });
+            let mut member = state_event(&self.id, "m.room.member", user, &content);
+            if let Some(fields) = member.as_object_mut() {
+                fields.insert("sender".to_owned(), json!(user));
+            }
+            events.push(member);
+        }
         events
     }
 
@@ -209,7 +278,8 @@ impl SyncedRoom {
             "name": self.name,
             "initial": true,
             "required_state": self.state_events(),
-            "timeline": [],
+            "timeline": self.events.iter().map(SyncedEvent::to_json).collect::<Vec<_>>(),
+            "prev_batch": OLDER_EVENTS,
             "bump_stamp": self.bump_stamp,
         });
         if !self.heroes.is_empty()
@@ -475,6 +545,100 @@ pub async fn mount_hierarchy(server: &MatrixMockServer, space: &str, children: &
             "^/_matrix/client/v1/rooms/{}/hierarchy$",
             room_id_pattern(space)
         )))
+        .respond_with(answer.clone())
+        .mount(server.server())
+        .await;
+    answer
+}
+
+/// What the mock homeserver answers a room's `/messages` with, which a
+/// test changes while the client runs.
+#[derive(Clone)]
+pub struct MessagesAnswer {
+    /// The room the events are in.
+    room: String,
+    /// The answer every request gets now.
+    answer: Arc<Mutex<ResponseTemplate>>,
+    /// How many requests have been answered.
+    answered: Arc<AtomicUsize>,
+}
+
+impl MessagesAnswer {
+    /// Answers every later request with `events`, oldest first, and `end`
+    /// as the token for the page before them; `None` says the room starts
+    /// here.
+    pub fn set(&self, events: &[SyncedEvent], end: Option<&str>) {
+        *self.answer.lock().unwrap_or_else(PoisonError::into_inner) = messages_answer(&self.room, events, end);
+    }
+
+    /// Refuses every later request with `errcode` and `error`.
+    pub fn refuse(&self, errcode: &str, error: &str) {
+        *self.answer.lock().unwrap_or_else(PoisonError::into_inner) =
+            ResponseTemplate::new(403).set_body_json(json!({ "errcode": errcode, "error": error }));
+    }
+
+    /// How many requests the server has answered.
+    #[must_use]
+    pub fn answered(&self) -> usize {
+        self.answered.load(Ordering::SeqCst)
+    }
+}
+
+impl Respond for MessagesAnswer {
+    fn respond(&self, _request: &Request) -> ResponseTemplate {
+        let answer = self.answer.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        self.answered.fetch_add(1, Ordering::SeqCst);
+        answer
+    }
+}
+
+/// A page of `room`'s `/messages` going backwards: `events`, given oldest
+/// first and sent newest first, and `end` as the token for the page before
+/// them.
+#[must_use]
+pub fn messages_answer(room: &str, events: &[SyncedEvent], end: Option<&str>) -> ResponseTemplate {
+    let chunk: Vec<Value> = events
+        .iter()
+        .rev()
+        .map(|event| {
+            let mut event = event.to_json();
+            if let Some(fields) = event.as_object_mut() {
+                fields.insert("room_id".to_owned(), json!(room));
+            }
+            event
+        })
+        .collect();
+    let mut body = json!({ "start": OLDER_EVENTS, "chunk": chunk });
+    if let (Some(end), Some(fields)) = (end, body.as_object_mut()) {
+        fields.insert("end".to_owned(), json!(end));
+    }
+    ResponseTemplate::new(200).set_body_json(body)
+}
+
+/// The requests for a page of `room`'s `/messages`.
+#[must_use]
+pub fn messages_requests(room: &str) -> MockBuilder {
+    Mock::given(method("GET")).and(path_regex(format!(
+        "^/_matrix/client/v3/rooms/{}/messages$",
+        room_id_pattern(room)
+    )))
+}
+
+/// Mounts the answer to `room`'s `/messages`: `events`, oldest first, and
+/// `end` as the token for the page before them (`None` says the room
+/// starts here). Returns the answer, for the test to change or refuse.
+pub async fn mount_messages(
+    server: &MatrixMockServer,
+    room: &str,
+    events: &[SyncedEvent],
+    end: Option<&str>,
+) -> MessagesAnswer {
+    let answer = MessagesAnswer {
+        room: room.to_owned(),
+        answer: Arc::new(Mutex::new(messages_answer(room, events, end))),
+        answered: Arc::new(AtomicUsize::new(0)),
+    };
+    messages_requests(room)
         .respond_with(answer.clone())
         .mount(server.server())
         .await;
