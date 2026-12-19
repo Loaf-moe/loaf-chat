@@ -4,18 +4,24 @@
 
 use alloc::sync::Arc;
 
-use futures_util::{StreamExt as _, pin_mut};
+use eyeball_im::Vector;
+use futures_util::{Stream, StreamExt as _};
 use matrix_sdk::Room;
+use matrix_sdk::event_cache::EventCacheError;
 use matrix_sdk::ruma::MilliSecondsSinceUnixEpoch;
 use matrix_sdk::ruma::events::room::message::MessageType;
 use matrix_sdk_ui::room_list_service::RoomListService;
 use matrix_sdk_ui::timeline::{
-    self, EventTimelineItem, TimelineBuilder, TimelineDetails, TimelineFocus, TimelineItem, TimelineItemKind,
-    VirtualTimelineItem,
+    self, EventTimelineItem, PaginationError, TimelineBuilder, TimelineDetails, TimelineFocus, TimelineItem,
+    TimelineItemKind, VirtualTimelineItem,
 };
 
+use super::load::{LoadError, OlderLoad};
 use super::rows::{Content, Date, Event, EventId, Item, Notice, Sender, Text, Timestamp, Unknown};
-use crate::session::UserId;
+use crate::session::{Refusal, Unreachable, UserId};
+
+/// How many events a page of older messages asks the server for.
+const PAGE: u16 = 50;
 
 /// A room the account has joined, and the room list whose sync brings
 /// its events.
@@ -47,10 +53,8 @@ impl LiveTimeline {
     /// # Errors
     ///
     /// The timeline couldn't be built on the account's store.
-    pub(crate) async fn build(room: &JoinedRoom) -> Result<Self, timeline::Error> {
-        room.room_list
-            .set_room_subscriptions(&[room.room.room_id()])
-            .await;
+    pub(crate) async fn build(room: &JoinedRoom) -> Result<Self, LoadError> {
+        room.room_list.set_room_subscriptions(&[room.room.room_id()]).await;
         TimelineBuilder::new(&room.room)
             .with_focus(TimelineFocus::Live {
                 hide_threaded_events: false,
@@ -60,21 +64,84 @@ impl LiveTimeline {
             .build()
             .await
             .map(Self)
+            .map_err(|error| LoadError::from(&error))
     }
 
-    /// Calls `publish` with the timeline's items now and after each batch
-    /// of changes, oldest first. Runs until the timeline is gone.
-    pub(crate) async fn follow(&self, mut publish: impl FnMut(Vec<Item>)) {
+    /// The timeline's items now, oldest first, and the items after each
+    /// batch of changes, until the timeline is gone.
+    pub(crate) async fn items(&self) -> (Vec<Item>, impl Stream<Item = Vec<Item>> + Send + use<>) {
         let (mut items, changes) = self.0.subscribe().await;
-        pin_mut!(changes);
-        publish(items.iter().filter_map(|item| item_of(item)).collect());
-        while let Some(batch) = changes.next().await {
+        let now = core_items(&items);
+        let later = changes.map(move |batch| {
             for change in batch {
                 change.apply(&mut items);
             }
-            publish(items.iter().filter_map(|item| item_of(item)).collect());
+            core_items(&items)
+        });
+        (now, later)
+    }
+
+    /// Loads a page of the events before the oldest one held, from the
+    /// store or the server, and says whether older ones may remain.
+    ///
+    /// # Errors
+    ///
+    /// The server didn't answer, refused, or the store failed.
+    pub(crate) async fn load_older(&self) -> Result<OlderLoad, LoadError> {
+        match self.0.paginate_backwards(PAGE).await {
+            Ok(true) => Ok(OlderLoad::Start),
+            Ok(false) => Ok(OlderLoad::More),
+            Err(error) => Err(LoadError::from(&error)),
         }
     }
+}
+
+/// The core's items for the SDK's, oldest first.
+fn core_items(items: &Vector<Arc<TimelineItem>>) -> Vec<Item> {
+    items.iter().filter_map(|item| item_of(item)).collect()
+}
+
+impl From<&timeline::Error> for LoadError {
+    /// Why the timeline failed: the request's own failure when a request
+    /// to the server did, and the SDK's text for anything else.
+    fn from(error: &timeline::Error) -> Self {
+        failed_request(error).map_or_else(
+            || Self::Sdk {
+                message: error.to_string(),
+            },
+            Self::from,
+        )
+    }
+}
+
+impl From<&matrix_sdk::Error> for LoadError {
+    /// Why a request for a room's events failed.
+    fn from(error: &matrix_sdk::Error) -> Self {
+        if let Ok(unreachable) = Unreachable::try_from(error) {
+            return unreachable.into();
+        }
+        error.as_client_api_error().map_or_else(
+            || Self::Sdk {
+                message: error.to_string(),
+            },
+            |refusal| Self::Refused(Refusal::from(refusal)),
+        )
+    }
+}
+
+/// The failed request inside `error`, when a request to the server is
+/// what failed.
+fn failed_request(error: &timeline::Error) -> Option<&matrix_sdk::Error> {
+    if let timeline::Error::Sdk(request) = error {
+        return Some(request);
+    }
+    if let timeline::Error::EventCacheError(EventCacheError::PaginationError(request))
+    | timeline::Error::PaginationError(PaginationError::EventCache(EventCacheError::PaginationError(request))) =
+        error
+    {
+        return Some(request.as_ref());
+    }
+    None
 }
 
 /// The core's item for the SDK's: a day for a date divider, an event for

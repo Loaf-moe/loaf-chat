@@ -312,7 +312,11 @@ mod unit_tests {
 
     #[test]
     fn one_persons_messages_lead_then_continue() {
-        let rows = rows_of(&[text("$1", "@mika:x.org"), text("$2", "@mika:x.org"), text("$3", "@mika:x.org")]);
+        let rows = rows_of(&[
+            text("$1", "@mika:x.org"),
+            text("$2", "@mika:x.org"),
+            text("$3", "@mika:x.org"),
+        ]);
         assert_eq!(shape(&rows), ["lead", "continued", "continued"]);
     }
 

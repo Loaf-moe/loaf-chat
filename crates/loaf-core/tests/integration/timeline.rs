@@ -7,10 +7,17 @@ use core::time::Duration;
 use eyeball_im::VectorDiff;
 use loaf_core::core::Core;
 use loaf_core::rooms::{LiveList, RoomId, SyncState};
-use loaf_core::test_support::{RoomListAnswer, SLIDING_SYNC_PATH, SyncedEvent, SyncedRoom, mount_sliding_sync};
-use loaf_core::timeline::{Date, MessageContent, RunPlace, Timeline, TimelineRow, Timestamp};
+use loaf_core::session::{Refusal, Unreachable};
+use loaf_core::test_support::{
+    HeldResponse, RoomListAnswer, SLIDING_SYNC_PATH, SyncedEvent, SyncedRoom, messages_answer, messages_requests,
+    mount_messages, mount_sliding_sync,
+};
+use loaf_core::timeline::{
+    Date, Load, LoadError, MessageContent, OlderLoad, RunPlace, Timeline, TimelineRow, TimelineState, TimelineStates,
+    Timestamp,
+};
 use serde_json::{Value, json};
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 
 use crate::support::{MockHomeserver, TestDevice, account, empty_ok, launch_signed_in, wait_until};
 
@@ -144,7 +151,11 @@ fn lines(rows: &[TimelineRow]) -> Vec<String> {
 async fn wait_for_lines(list: &mut LiveList<TimelineRow>, wanted: &[String]) {
     let reached = timeout(Duration::from_secs(5), async {
         while lines(list.rows()) != wanted {
-            assert!(list.next().await.is_some(), "the rows ended at {:?}", lines(list.rows()));
+            assert!(
+                list.next().await.is_some(),
+                "the rows ended at {:?}",
+                lines(list.rows())
+            );
         }
     })
     .await;
@@ -170,8 +181,48 @@ async fn wait_for_end(list: &mut LiveList<TimelineRow>) {
         .expect("the rows never ended");
 }
 
-fn owned(lines: &[&str]) -> Vec<String> {
-    lines.iter().map(|line| (*line).to_owned()).collect()
+/// Waits until `states` reports `wanted`.
+async fn wait_for_state(states: &mut TimelineStates, wanted: &TimelineState) {
+    timeout(Duration::from_secs(5), async {
+        loop {
+            match states.next().await {
+                Some(state) if state == *wanted => return,
+                Some(_) => {}
+                None => panic!("the states ended before {wanted:?}"),
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("the timeline never reported {wanted:?}; last {:?}", states.get()));
+}
+
+/// The newest messages loaded, and `older` for the ones before them.
+const fn loaded(older: OlderLoad) -> TimelineState {
+    TimelineState {
+        newest: Load::Loaded,
+        older,
+    }
+}
+
+/// Holds the next answer to [`ROOM`]'s `/messages`, holding `events`,
+/// until the test releases it. Answers once, before any other answer.
+async fn hold_messages(homeserver: &MockHomeserver, events: &[SyncedEvent], end: Option<&str>) -> HeldResponse {
+    let (held, responder) = HeldResponse::new(messages_answer(ROOM, events, end));
+    messages_requests(ROOM)
+        .respond_with(responder)
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(homeserver.mock.server())
+        .await;
+    held
+}
+
+/// The server's refusal of someone who isn't in the room.
+fn not_in_room() -> LoadError {
+    LoadError::Refused(Refusal {
+        code: "M_FORBIDDEN".to_owned(),
+        message: "You are not in this room".to_owned(),
+    })
 }
 
 #[tokio::test]
@@ -214,7 +265,13 @@ async fn an_event_loaf_cant_draw_carries_its_json() {
             &json!({ "topic": "bread" }),
             &json!({ "state_key": "" }),
         ),
-        event("$3", SENT + 2000, "moe.loaf.custom", &json!({ "crumbs": 3_u8 }), &json!({})),
+        event(
+            "$3",
+            SENT + 2000,
+            "moe.loaf.custom",
+            &json!({ "crumbs": 3_u8 }),
+            &json!({}),
+        ),
     ])
     .await;
     let timeline = fixture.timeline();
@@ -379,7 +436,11 @@ async fn a_name_that_arrives_later_updates_the_row() {
     let mut fixture = room_holding(&[text("$1", "nori", SENT, "hello")]).await;
     let timeline = fixture.timeline();
     let mut rows = timeline.rows();
-    wait_for_lines(&mut rows, &[day(SENT), "lead $1 @nori:example.org text: hello".to_owned()]).await;
+    wait_for_lines(
+        &mut rows,
+        &[day(SENT), "lead $1 @nori:example.org text: hello".to_owned()],
+    )
+    .await;
 
     fixture.members.push(("@nori:example.org", "Nori"));
     fixture.sync(&[]);
@@ -398,7 +459,11 @@ async fn opening_a_room_asks_sync_for_the_room() {
             .iter()
             .filter(|request| request.url.path() == SLIDING_SYNC_PATH)
             .filter_map(|request| request.body_json::<Value>().ok())
-            .any(|body| body.pointer("/room_subscriptions").and_then(|rooms| rooms.get(ROOM)).is_some())
+            .any(|body| {
+                body.pointer("/room_subscriptions")
+                    .and_then(|rooms| rooms.get(ROOM))
+                    .is_some()
+            })
     })
     .await;
 }
@@ -410,8 +475,10 @@ async fn a_room_that_isnt_joined_is_ended() {
 
     let timeline = account(&fixture.core).unwrap().rooms().timeline(&nowhere);
 
-    assert_eq!(lines(timeline.rows().rows()), owned(&[]));
+    assert_eq!(timeline.rows().rows(), []);
     wait_for_end(&mut timeline.rows()).await;
+    timeline.load_older();
+    assert_eq!(timeline.states().next().await, None);
 }
 
 #[tokio::test]
@@ -440,4 +507,165 @@ async fn dropping_the_timeline_ends_its_rows() {
     drop(timeline);
 
     wait_for_end(&mut rows).await;
+}
+
+#[tokio::test]
+async fn a_room_with_stored_events_is_loaded() {
+    let fixture = room_holding(&[text("$1", "mika", SENT, "morning")]).await;
+    let timeline = fixture.timeline();
+
+    wait_for_state(&mut timeline.states(), &loaded(OlderLoad::More)).await;
+}
+
+#[tokio::test]
+async fn an_empty_room_loads_one_page_then_is_at_its_start() {
+    let fixture = room_holding(&[]).await;
+    mount_messages(&fixture.homeserver.mock, ROOM, &[], None).await;
+    let timeline = fixture.timeline();
+    let mut states = timeline.states();
+
+    assert_eq!(
+        states.next().await,
+        Some(TimelineState {
+            newest: Load::Loading,
+            older: OlderLoad::More
+        })
+    );
+    wait_for_state(&mut states, &loaded(OlderLoad::Start)).await;
+    assert_eq!(timeline.rows().rows(), []);
+}
+
+#[tokio::test]
+async fn an_empty_room_that_cant_load_says_why_then_loads() {
+    let fixture = room_holding(&[]).await;
+    let page = mount_messages(&fixture.homeserver.mock, ROOM, &[], None).await;
+    page.refuse("M_FORBIDDEN", "You are not in this room");
+    let timeline = fixture.timeline();
+    let mut states = timeline.states();
+    wait_for_state(
+        &mut states,
+        &TimelineState {
+            newest: Load::Failed(not_in_room()),
+            older: OlderLoad::More,
+        },
+    )
+    .await;
+
+    page.set(&[text("$1", "mika", SENT, "morning")], None);
+
+    wait_for_lines(
+        &mut timeline.rows(),
+        &[day(SENT), "lead $1 Mika text: morning".to_owned()],
+    )
+    .await;
+    wait_until(async || states.get().newest == Load::Loaded).await;
+}
+
+#[tokio::test]
+async fn load_older_puts_rows_above() {
+    let fixture = room_holding(&[text("$3", "mika", SENT + 2000, "three")]).await;
+    let held = hold_messages(
+        &fixture.homeserver,
+        &[text("$1", "mika", SENT, "one"), text("$2", "mika", SENT + 1000, "two")],
+        Some("oldest"),
+    )
+    .await;
+    let timeline = fixture.timeline();
+    let mut states = timeline.states();
+    let mut rows = timeline.rows();
+    wait_for_state(&mut states, &loaded(OlderLoad::More)).await;
+    wait_for_lines(&mut rows, &[day(SENT), "lead $3 Mika text: three".to_owned()]).await;
+
+    timeline.load_older();
+    held.wait_for_request().await;
+    assert_eq!(states.get(), loaded(OlderLoad::Loading));
+    held.release();
+
+    wait_for_lines(
+        &mut rows,
+        &[
+            day(SENT),
+            "lead $1 Mika text: one".to_owned(),
+            "continued $2 Mika text: two".to_owned(),
+            "continued $3 Mika text: three".to_owned(),
+        ],
+    )
+    .await;
+    wait_for_state(&mut states, &loaded(OlderLoad::More)).await;
+}
+
+#[tokio::test]
+async fn the_first_event_is_the_start() {
+    let fixture = room_holding(&[text("$2", "mika", SENT + 1000, "two")]).await;
+    let page = mount_messages(&fixture.homeserver.mock, ROOM, &[text("$1", "mika", SENT, "one")], None).await;
+    let timeline = fixture.timeline();
+    let mut states = timeline.states();
+    wait_for_state(&mut states, &loaded(OlderLoad::More)).await;
+
+    timeline.load_older();
+    wait_for_state(&mut states, &loaded(OlderLoad::Start)).await;
+    timeline.load_older();
+    sleep(Duration::from_millis(200)).await;
+
+    assert_eq!(states.get(), loaded(OlderLoad::Start));
+    assert_eq!(page.answered(), 1);
+}
+
+#[tokio::test]
+async fn a_refused_page_is_failed_then_clears() {
+    let fixture = room_holding(&[text("$2", "mika", SENT + 1000, "two")]).await;
+    let page = mount_messages(&fixture.homeserver.mock, ROOM, &[], None).await;
+    page.refuse("M_FORBIDDEN", "You are not in this room");
+    let timeline = fixture.timeline();
+    let mut states = timeline.states();
+    wait_for_state(&mut states, &loaded(OlderLoad::More)).await;
+
+    timeline.load_older();
+    wait_for_state(&mut states, &loaded(OlderLoad::Failed(not_in_room()))).await;
+    page.set(&[text("$1", "mika", SENT, "one")], None);
+
+    wait_for_state(&mut states, &loaded(OlderLoad::Start)).await;
+    wait_for_lines(
+        &mut timeline.rows(),
+        &[
+            day(SENT),
+            "lead $1 Mika text: one".to_owned(),
+            "continued $2 Mika text: two".to_owned(),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_server_that_doesnt_answer_as_matrix_is_couldnt_reach() {
+    let fixture = room_holding(&[text("$2", "mika", SENT + 1000, "two")]).await;
+    let page = mount_messages(&fixture.homeserver.mock, ROOM, &[], None).await;
+    page.fail_with_status(502);
+    let timeline = fixture.timeline();
+    let mut states = timeline.states();
+    wait_for_state(&mut states, &loaded(OlderLoad::More)).await;
+
+    timeline.load_older();
+
+    let unreachable = LoadError::CouldntReach(Unreachable::Status { code: 502 });
+    wait_for_state(&mut states, &loaded(OlderLoad::Failed(unreachable))).await;
+}
+
+#[tokio::test]
+async fn a_second_load_older_while_one_runs_sends_one_request() {
+    let fixture = room_holding(&[text("$2", "mika", SENT + 1000, "two")]).await;
+    let later = mount_messages(&fixture.homeserver.mock, ROOM, &[], None).await;
+    let held = hold_messages(&fixture.homeserver, &[text("$1", "mika", SENT, "one")], Some("oldest")).await;
+    let timeline = fixture.timeline();
+    let mut states = timeline.states();
+    wait_for_state(&mut states, &loaded(OlderLoad::More)).await;
+
+    timeline.load_older();
+    held.wait_for_request().await;
+    timeline.load_older();
+    held.release();
+
+    wait_for_state(&mut states, &loaded(OlderLoad::More)).await;
+    sleep(Duration::from_millis(200)).await;
+    assert_eq!(later.answered(), 0);
 }

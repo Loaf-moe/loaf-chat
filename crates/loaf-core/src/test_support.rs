@@ -577,6 +577,12 @@ impl MessagesAnswer {
             ResponseTemplate::new(403).set_body_json(json!({ "errcode": errcode, "error": error }));
     }
 
+    /// Answers every later request with the bare HTTP status `status`,
+    /// as a proxy in front of a stopped homeserver does.
+    pub fn fail_with_status(&self, status: u16) {
+        *self.answer.lock().unwrap_or_else(PoisonError::into_inner) = ResponseTemplate::new(status);
+    }
+
     /// How many requests the server has answered.
     #[must_use]
     pub fn answered(&self) -> usize {
