@@ -1,8 +1,6 @@
 # Desktop messages module
 
-**Why.** The desktop app's on-screen text is in three `copy.rs` files (sign-in,
-first sync, shell) and typed into a few views. One place to read and change
-everything the app says.
+**Why.** One place to read and change everything the app says.
 
 **Goal.** Every label and sentence the desktop app shows is in
 `crates/loaf-desktop/src/messages.rs`.
@@ -29,21 +27,20 @@ everything the app says.
   returning the `String`.
 - A message chosen by an error is a function taking the error:
   `password_error`, `browser_error`, `discover_error`, `discover_banner`,
-  `restore_banner`, `lacks_feature`. Their matches move from `copy.rs` as
-  they are.
-- The three `copy.rs` files are deleted. `lookup_host` and `username_prefill`
-  read a typed user id and say nothing, so they move to `features/sign_in`.
-- Text typed into views moves in: the sign-in titles and buttons
-  ("finish in your browser", "which server?", "cancel", "back", "continue",
-  "back to <home>", "sign in", "signing in"), the countdown's
-  "try again in <n>s", and the start-failure headings.
+  `restore_banner`, `lacks_feature`. Each holds the match from the
+  error's variants to their sentences.
+- Views, startup and the components in `ui/` that say something (the brand
+  panel, a person's status, the rail's Home tile) read their text from it.
+- `lookup_host` and `username_prefill` read a typed user id and say
+  nothing; they are in `features/sign_in/server_entry.rs`.
 - Names a person never reads stay where they are: element ids, debug
   selectors, log lines.
-- Integration tests name on-screen text through `loaf_desktop::messages`
-  where the text is the app's own. Text a test's mock server supplies stays
-  in the test.
+- Tests name the app's own text through `loaf_desktop::messages`; the
+  integration tests' `support.rs` builds an element's debug label from its
+  kind and the message. Text a test's mock server or fixture supplies is
+  typed in the test.
 
 ## Tests
 
-No new tests: the change moves text. `mise run check` passes with the tests
-there are.
+The module's unit tests cover what it works out: a wrong password names the
+id as the server reads it.

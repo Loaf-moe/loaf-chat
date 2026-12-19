@@ -13,6 +13,7 @@ use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::tooltip::Tooltip;
 use gpui_kit_assets::IconName;
 
+use crate::messages;
 use crate::ui::avatar::{Avatar, AvatarSize};
 use crate::ui::focus_ring::focus_ring;
 use crate::ui::icon_button::IconButton;
@@ -26,8 +27,6 @@ const MARKER_WIDTH: Pixels = px(4.0);
 const MARKER_HEIGHT: Pixels = px(20.0);
 /// The name Home goes by in tests.
 const HOME: &str = "Home";
-/// Home's tooltip.
-const HOME_LABEL: &str = "home";
 
 /// What a pick runs: the space's id, or `None` for Home.
 type OnPick = Rc<dyn Fn(Option<&SharedString>, &mut Window, &mut App)>;
@@ -150,7 +149,7 @@ impl RenderOnce for SpaceRail {
         let scheme = *cx.global::<Scheme>();
         let home_current = self.current.is_none();
         let home_pick = self.on_pick.clone();
-        let home = IconButton::new("rail-home", IconName::House, HOME_LABEL)
+        let home = IconButton::new("rail-home", IconName::House, messages::HOME)
             .active(home_current)
             .when_some(home_pick, |button, on_pick| {
                 button.on_click(move |_, window, cx| on_pick(None, window, cx))

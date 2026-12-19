@@ -330,7 +330,7 @@ pub fn lacks_feature(server: &str, feature: RequiredFeature) -> String {
 
 // The shell.
 
-/// The column's heading on Home.
+/// Home's name: the column's heading and the rail tile's tooltip.
 pub const HOME: &str = "home";
 /// Home's section of direct messages.
 pub const DIRECT_MESSAGES: &str = "Direct messages";
