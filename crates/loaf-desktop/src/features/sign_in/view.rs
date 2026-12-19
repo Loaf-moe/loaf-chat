@@ -6,16 +6,16 @@ use gpui::{
 };
 use loaf_core::session::{RestoreError, Server};
 
-use super::copy::{
-    self, ANOTHER_SERVER, COULDNT_SIGN_IN, NO_WAY_IN, USE_A_PASSWORD, cant_sign_in_to, continue_with, finish_on, found,
-    looking_for, sign_in_to,
-};
 use super::password::{PasswordField, PasswordForm};
 use super::server_entry::{Lookup, ServerEntry};
 use super::{Screen, SignInScreen};
+use crate::messages::{
+    self, ANOTHER_SERVER, COULDNT_SIGN_IN, NO_WAY_IN, TRY_AGAIN, USE_A_PASSWORD, cant_sign_in_to, continue_with,
+    finish_on, found, looking_for, sign_in_to,
+};
 use crate::ui::banner::{Banner, BannerSlot, BannerTone};
 use crate::ui::brand_panel::BrandPanel;
-use crate::ui::button::{Button, TRY_AGAIN, Variant};
+use crate::ui::button::{Button, Variant};
 use crate::ui::input::Input;
 use crate::ui::motion::arrive::PageFade;
 use crate::ui::surface::Surface;
@@ -46,11 +46,11 @@ impl Render for SignInScreen {
                 prefill: _,
                 _task: _,
             } => vec![
-                title("finish in your browser"),
+                title(messages::FINISH_IN_YOUR_BROWSER),
                 Text::new(TextStyle::Body, finish_on(name))
                     .tone(Tone::Body)
                     .into_any_element(),
-                Button::new("cancel", "cancel")
+                Button::new("cancel", messages::CANCEL)
                     .variant(Variant::Outline)
                     .full_width()
                     .on_click(cx.listener(|this, _, _, cx| this.cancel_browser(cx)))
@@ -122,7 +122,7 @@ fn scrolling_pane(column: impl IntoElement) -> impl IntoElement {
 /// Why the stored session didn't restore: it stays on every page until a
 /// sign-in attempt starts.
 fn restore_banner(error: &RestoreError) -> Banner {
-    let (title, body) = copy::restore_banner(error);
+    let (title, body) = messages::restore_banner(error);
     Banner::new(BannerTone::Danger, title).body(body)
 }
 
@@ -174,11 +174,11 @@ fn password(form: &PasswordForm, cx: &Context<SignInScreen>) -> Vec<AnyElement> 
         BannerSlot::new("password error", banner).into_any_element(),
     ];
     elements.extend([
-        Input::new("username", &form.username)
+        Input::new(messages::USERNAME, &form.username)
             .error(field_error(PasswordField::Username))
             .disabled(running)
             .into_any_element(),
-        Input::new("password", &form.password)
+        Input::new(messages::PASSWORD, &form.password)
             .error(field_error(PasswordField::Password))
             .disabled(running)
             .into_any_element(),
@@ -190,7 +190,7 @@ fn password(form: &PasswordForm, cx: &Context<SignInScreen>) -> Vec<AnyElement> 
         if form.server.browser_sign_ins().is_empty() {
             another_server(Variant::Ghost, cx)
         } else {
-            Button::new("back", "back")
+            Button::new("back", messages::BACK)
                 .variant(Variant::Ghost)
                 .full_width()
                 .on_click(cx.listener(|this, _, _, cx| this.back_to_choices(cx)))
@@ -202,7 +202,7 @@ fn password(form: &PasswordForm, cx: &Context<SignInScreen>) -> Vec<AnyElement> 
 
 /// The server field with its lookup as the hint, and "continue".
 fn server_entry(entry: &ServerEntry, home: &str, cx: &Context<SignInScreen>) -> Vec<AnyElement> {
-    let field = Input::new("server", &entry.field);
+    let field = Input::new(messages::SERVER, &entry.field);
     let field = match &entry.lookup {
         Lookup::Idle | Lookup::Waiting { _timer: _ } => field,
         Lookup::Looking { host, _task: _ } => field.hint(looking_for(host)),
@@ -211,14 +211,14 @@ fn server_entry(entry: &ServerEntry, home: &str, cx: &Context<SignInScreen>) -> 
     };
     let found = matches!(entry.lookup, Lookup::Found { server: _, prefill: _ });
     vec![
-        title("which server?"),
+        title(messages::WHICH_SERVER),
         field.into_any_element(),
-        Button::new("continue", "continue")
+        Button::new("continue", messages::CONTINUE)
             .full_width()
             .disabled(!found)
             .on_click(cx.listener(|this, _, _, cx| this.continue_to_server(cx)))
             .into_any_element(),
-        Button::new("home", format!("back to {home}"))
+        Button::new("home", messages::back_to(home))
             .variant(Variant::Ghost)
             .full_width()
             .on_click(cx.listener(|this, _, _, cx| this.back_to_home(cx)))

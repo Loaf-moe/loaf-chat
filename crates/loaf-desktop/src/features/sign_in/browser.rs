@@ -5,7 +5,9 @@ use alloc::rc::Rc;
 use gpui::{Context, Window};
 use loaf_core::session::BrowserError;
 
-use super::{Screen, SignInScreen, copy};
+use super::{Screen, SignInScreen};
+
+use crate::messages;
 
 impl SignInScreen {
     /// Starts the browser sign-in at `index` in the server's list. The
@@ -72,7 +74,7 @@ impl SignInScreen {
         let Err(error) = outcome else {
             return;
         };
-        let error = copy::browser_error(server.name(), name, &error);
+        let error = messages::browser_error(server.name(), name, &error);
         self.screen = Screen::Choose {
             server: Rc::clone(server),
             error,

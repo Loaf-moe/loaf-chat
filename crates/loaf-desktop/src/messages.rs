@@ -1,14 +1,98 @@
-//! What the sign-in screens say for each answer from the core. Labels and
-//! headers are lowercase; sentences are capitalised and punctuated.
+//! Everything the app says on screen, by screen. Labels and headers are
+//! lowercase; sentences are capitalised and punctuated.
+
+use std::path::Path;
 
 use loaf_core::ports::secret_store::SecretStoreError;
+use loaf_core::rooms::RequiredFeature;
 use loaf_core::session::{
     AccountError, BrowserError, DiscoverError, EmptyFields, FinishError, NotStarted, PasswordError, Refusal,
-    RestoreError, Unreachable, UserId, Username,
+    RestoreError, Unreachable, Username,
 };
 
+// Everywhere.
+
+/// The button that tries a failed step again.
+pub const TRY_AGAIN: &str = "try again";
+
+// The brand panel.
+
+/// The product's name beside the logo.
+pub const CHAT: &str = "chat";
+/// The brand panel's heading before its emphasis.
+pub const YOUR_CREW_IS: &str = "your crew is";
+/// The brand panel's emphasised last word.
+pub const WAITING: &str = "waiting";
+/// The line under the brand panel's heading.
+pub const CHAT_FOR_FRIENDS_AND_FAMILY: &str = "Chat for friends and family.";
+
+// A person's status.
+
+/// A person who is here.
+pub const ONLINE: &str = "online";
+/// A person who asked not to be disturbed.
+pub const BUSY: &str = "busy";
+/// A person whose devices aren't verified.
+pub const UNVERIFIED: &str = "unverified";
+/// A person who is away.
+pub const OFFLINE: &str = "offline";
+
+// A start that failed.
+
+/// The heading when the data folder at `folder` couldn't be made.
+#[must_use]
+pub fn couldnt_create_data_folder(folder: &Path) -> String {
+    format!("couldn't create the data folder at {}", folder.display())
+}
+
+/// The heading when the keychain couldn't be opened.
+pub const COULDNT_OPEN_KEYCHAIN: &str = "couldn't open your keychain";
+/// The heading when the app's runtime couldn't start.
+pub const LOAF_COULDNT_START: &str = "loaf couldn't start";
+
+// Sign-in.
+
+/// The title while the browser step runs.
+pub const FINISH_IN_YOUR_BROWSER: &str = "finish in your browser";
+/// The button that stops the browser step.
+pub const CANCEL: &str = "cancel";
+/// The way back to a server's choices.
+pub const BACK: &str = "back";
+/// The server field's title.
+pub const WHICH_SERVER: &str = "which server?";
+/// The button that goes on to the server found.
+pub const CONTINUE: &str = "continue";
+/// The server field's label.
+pub const SERVER: &str = "server";
+/// The username field's label.
+pub const USERNAME: &str = "username";
+/// The password field's label.
+pub const PASSWORD: &str = "password";
+/// The password form's button.
+pub const SIGN_IN: &str = "sign in";
+/// The password form's button while it runs.
+pub const SIGNING_IN: &str = "signing in";
+
+/// What the empty server field shows, with `home` as its first example.
+#[must_use]
+pub fn server_examples(home: &str) -> String {
+    format!("{home}, https://… or @you:server")
+}
+
+/// The way back to `home` from the server field.
+#[must_use]
+pub fn back_to(home: &str) -> String {
+    format!("back to {home}")
+}
+
+/// The password form's button while a rate limit has `seconds` left.
+#[must_use]
+pub fn try_again_in(seconds: u64) -> String {
+    format!("try again in {seconds}s")
+}
+
 /// A sign-in already running.
-const BUSY: &str = "Already signing in.";
+const ALREADY_SIGNING_IN: &str = "Already signing in.";
 /// Signed in already.
 const ALREADY_SIGNED_IN: &str = "You're already signed in.";
 
@@ -81,7 +165,7 @@ pub fn discover_error(name: &str, error: &DiscoverError) -> String {
 #[must_use]
 pub fn discover_banner(name: &str, error: &DiscoverError) -> (String, String) {
     match error {
-        DiscoverError::CouldntReach(cause) => (format!("can't reach {name}"), unreachable_cause(*cause)),
+        DiscoverError::CouldntReach(cause) => (cant_reach(name), unreachable_cause(*cause)),
         DiscoverError::NotAServer => (format!("can't use {name}"), discover_error(name, error)),
         DiscoverError::NotSignedOut => (cant_sign_in_to(name), ALREADY_SIGNED_IN.to_owned()),
     }
@@ -120,7 +204,7 @@ pub fn password_error(name: &str, username: &str, error: &PasswordError) -> Stri
 /// nothing for a browser the person closed.
 #[must_use]
 pub fn browser_error(name: &str, provider: &str, error: &BrowserError) -> Option<String> {
-    let copy = match error {
+    let message = match error {
         BrowserError::Cancelled => return None,
         BrowserError::NotStarted(why) => not_started(*why),
         BrowserError::BrowserDidntOpen { message: _ } => "Couldn't open your browser.".to_owned(),
@@ -131,19 +215,7 @@ pub fn browser_error(name: &str, provider: &str, error: &BrowserError) -> Option
         BrowserError::CouldntReach(cause) => couldnt_reach(name, *cause),
         BrowserError::CouldntFinish(finish) => finish_error(finish),
     };
-    Some(copy)
-}
-
-/// The host the lookup line names: a user id's server, else the text.
-#[must_use]
-pub fn lookup_host(text: &str) -> String {
-    UserId::try_from(text).map_or_else(|_| text.trim().to_owned(), |user| user.server_name().to_owned())
-}
-
-/// The username a typed user id fills in: the whole id.
-#[must_use]
-pub fn username_prefill(text: &str) -> Option<String> {
-    UserId::try_from(text).ok().map(|user| user.as_str().to_owned())
+    Some(message)
 }
 
 /// The full id for `username` on `name`, as the server reads it: the `@` is
@@ -155,7 +227,7 @@ fn user_id(name: &str, username: &str) -> String {
 /// Why a sign-in didn't start.
 fn not_started(why: NotStarted) -> String {
     match why {
-        NotStarted::Busy => BUSY.to_owned(),
+        NotStarted::Busy => ALREADY_SIGNING_IN.to_owned(),
         NotStarted::NotSignedOut => ALREADY_SIGNED_IN.to_owned(),
     }
 }
@@ -212,6 +284,71 @@ fn finish_error(error: &FinishError) -> String {
     }
 }
 
+// First sync.
+
+/// The heading's words before its emphasis.
+pub const YOUR_LOAF_IS: &str = "Your loaf is";
+/// The heading's emphasised last word.
+pub const RISING: &str = "rising";
+/// The line under the can't-reach banner's title.
+pub const TRYING_AGAIN: &str = "Trying again.";
+/// The way off the page.
+pub const SIGN_OUT: &str = "sign out";
+
+/// The count under the bar: `arrived` rooms of `expected`.
+#[must_use]
+pub fn rooms_arrived(arrived: u32, expected: u32) -> String {
+    format!("{arrived} of {expected} rooms")
+}
+
+/// The line under the bar until `server` has said how many rooms there are.
+#[must_use]
+pub fn connecting_to(server: &str) -> String {
+    format!("connecting to {server}")
+}
+
+/// The can't-reach banner's title.
+#[must_use]
+pub fn cant_reach(server: &str) -> String {
+    format!("can't reach {server}")
+}
+
+/// The unsupported banner's title.
+#[must_use]
+pub fn cant_sync_with(server: &str) -> String {
+    format!("can't sync with {server}")
+}
+
+/// The unsupported banner's line: what `server` lacks, by name and MSC.
+#[must_use]
+pub fn lacks_feature(server: &str, feature: RequiredFeature) -> String {
+    let name = match feature {
+        RequiredFeature::SimplifiedSlidingSync => "Simplified Sliding Sync",
+    };
+    format!("{server} doesn't support {name} (MSC{}).", feature.msc())
+}
+
+// The shell.
+
+/// The column's heading on Home.
+pub const HOME: &str = "home";
+/// Home's section of direct messages.
+pub const DIRECT_MESSAGES: &str = "Direct messages";
+/// Home's section of named rooms.
+pub const ROOMS: &str = "Rooms";
+/// A direct room with no name of its own, under its person.
+pub const DIRECT_MESSAGE: &str = "direct message";
+/// The content while a space is open.
+pub const PICK_A_CHANNEL: &str = "Pick a channel.";
+/// The content while Home is open.
+pub const PICK_A_CONVERSATION: &str = "Pick a conversation.";
+
+/// What the disabled plus on the channel `name` says.
+#[must_use]
+pub fn join_unavailable(name: &str) -> String {
+    format!("Join {name} (not available yet)")
+}
+
 #[cfg(test)]
 mod unit_tests {
     use loaf_core::session::PasswordError;
@@ -242,22 +379,5 @@ mod unit_tests {
             password_error(NAME, " @sam:matrix.org ", &PasswordError::WrongPassword),
             "That password is wrong for @sam:matrix.org."
         );
-    }
-
-    #[test]
-    fn lookup_host_reads_user_ids() {
-        assert_eq!(lookup_host(" @sam:matrix.org\n"), "matrix.org");
-        assert_eq!(lookup_host("https://x.org/a"), "https://x.org/a");
-        assert_eq!(lookup_host("  matrix.org "), "matrix.org");
-    }
-
-    #[test]
-    fn username_prefill_keeps_whole_ids() {
-        assert_eq!(
-            username_prefill(" @sam:matrix.org\n").as_deref(),
-            Some("@sam:matrix.org")
-        );
-        assert_eq!(username_prefill("sam"), None);
-        assert_eq!(username_prefill("matrix.org"), None);
     }
 }

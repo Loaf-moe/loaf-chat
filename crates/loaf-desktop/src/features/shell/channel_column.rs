@@ -6,7 +6,7 @@ use alloc::rc::Rc;
 use gpui::{App, Entity, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div, px};
 use loaf_core::rooms::{Channel, ConversationKind, DirectRow, RoomId, SpaceRow};
 
-use super::copy;
+use crate::messages;
 use crate::ui::avatar::Avatar;
 use crate::ui::heading::Heading;
 use crate::ui::inset_panel::Divider;
@@ -112,9 +112,9 @@ fn category_key(id: &RoomId, seen: &[&RoomId]) -> String {
 /// rows, then "Rooms" over the named rooms; a section with no rows isn't
 /// listed.
 pub fn home_entries(direct: &[DirectRow], rooms: &[Channel]) -> Vec<ListEntry> {
-    section(copy::DIRECT_MESSAGES, direct.iter().map(ListEntry::from))
+    section(messages::DIRECT_MESSAGES, direct.iter().map(ListEntry::from))
         .chain(section(
-            copy::ROOMS,
+            messages::ROOMS,
             rooms.iter().map(|room| ListEntry::Row(channel_row(room, None))),
         ))
         .collect()
@@ -139,7 +139,7 @@ fn channel_row(channel: &Channel, category: Option<&str>) -> RowSpec {
     if channel.joined {
         row
     } else {
-        row.unjoined(copy::join_unavailable(&channel.name))
+        row.unjoined(messages::join_unavailable(&channel.name))
     }
 }
 
@@ -163,7 +163,7 @@ impl From<&DirectRow> for ListEntry {
             DirectRow::Nested { room, name } => Self::Row(
                 RowSpec::new(
                     room.as_str().to_owned(),
-                    name.as_deref().unwrap_or(copy::DIRECT_MESSAGE).to_owned(),
+                    name.as_deref().unwrap_or(messages::DIRECT_MESSAGE).to_owned(),
                 )
                 .nested(),
             ),

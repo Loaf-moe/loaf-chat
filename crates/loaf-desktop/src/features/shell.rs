@@ -3,7 +3,6 @@
 //! floating at the bottom left.
 
 mod channel_column;
-pub mod copy;
 mod profile_card;
 
 use alloc::rc::Rc;
@@ -16,7 +15,7 @@ use loaf_core::rooms::{Channel, DirectRow, LiveList, Rooms, Space, SpaceRow, Syn
 use loaf_core::session::{Account, Ended};
 
 use crate::bridge::{Bridge, ListModel, ProfileModel, SyncModel};
-use crate::features::first_sync::copy::{TRYING_AGAIN, cant_reach};
+use crate::messages::{self, TRYING_AGAIN, cant_reach};
 use crate::ui::banner::{Banner, BannerTone};
 use crate::ui::inset_panel::{Divider, InsetPanel};
 use crate::ui::row_list::{ListEntry, RowListState};
@@ -160,12 +159,12 @@ impl ColumnContent {
                 direct: _,
                 rooms: _,
                 _observing: _,
-            } => copy::PICK_A_CONVERSATION,
+            } => messages::PICK_A_CONVERSATION,
             Self::Space {
                 id: _,
                 rows: _,
                 _observing: _,
-            } => copy::PICK_A_CHANNEL,
+            } => messages::PICK_A_CHANNEL,
         }
     }
 }
@@ -286,7 +285,7 @@ impl Shell {
         self.content
             .space_id()
             .and_then(|open| self.rail_items.iter().find(|item| item.id == *open))
-            .map_or_else(|| copy::HOME.into(), |item| item.name.clone())
+            .map_or_else(|| messages::HOME.into(), |item| item.name.clone())
     }
 
     /// The space whose id is `id` as the rail lists it now; `None` when the

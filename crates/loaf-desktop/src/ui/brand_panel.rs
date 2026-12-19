@@ -3,6 +3,7 @@
 
 use gpui::{App, IntoElement, ParentElement as _, RenderOnce, Styled as _, Window, div, px, relative};
 
+use crate::messages;
 use crate::ui::heading::Heading;
 use crate::ui::logo::Logo;
 use crate::ui::text::{Text, TextStyle, Tone};
@@ -29,16 +30,16 @@ impl RenderOnce for BrandPanel {
             .justify_end()
             .gap(SPACE_4)
             .p(SPACE_8)
-            .child(Logo::lockup("chat").size(px(28.0)).on_ink())
+            .child(Logo::lockup(messages::CHAT).size(px(28.0)).on_ink())
             .child(
-                Heading::new(TextStyle::DisplayMd, "your crew is")
-                    .emphasis("waiting")
+                Heading::new(TextStyle::DisplayMd, messages::YOUR_CREW_IS)
+                    .emphasis(messages::WAITING)
                     .on_ink(),
             )
             .child(
                 div()
                     .opacity(LINE_OPACITY)
-                    .child(Text::new(TextStyle::Body, "Chat for friends and family.").tone(Tone::OnInk)),
+                    .child(Text::new(TextStyle::Body, messages::CHAT_FOR_FRIENDS_AND_FAMILY).tone(Tone::OnInk)),
             )
     }
 }

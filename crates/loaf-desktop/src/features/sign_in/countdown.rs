@@ -4,6 +4,8 @@ use core::time::Duration;
 
 use gpui::{Context, Task};
 
+use crate::messages;
+
 /// Seconds left until another try, ticking down once a second; dropping it
 /// stops the timer.
 pub struct Countdown {
@@ -38,7 +40,7 @@ impl Countdown {
     /// "try again in <n>s" while counting, `None` once it reaches zero.
     #[must_use]
     pub fn label(&self) -> Option<String> {
-        (self.left > 0).then(|| format!("try again in {}s", self.left))
+        (self.left > 0).then(|| messages::try_again_in(self.left))
     }
 }
 

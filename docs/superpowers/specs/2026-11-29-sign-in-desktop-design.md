@@ -342,8 +342,8 @@ builds as an empty library and binary. CI's Linux job runs
 
 Unit tests, at the bottom of their modules:
 
-- **Copy:** the lookup line for names, URLs and user ids; a wrong password
-  names the id as the server reads it.
+- **Messages:** a wrong password names the id as the server reads it.
+- **Server entry:** the lookup line for names, URLs and user ids.
 - **Prefill:** a user id gives the host for the lookup line and the whole
   id as the username; anything else leaves the username empty.
 - **Countdown:** reads "try again in <n>s", ticks down each second on

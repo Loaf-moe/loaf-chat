@@ -15,6 +15,8 @@ mod bridge;
 mod features;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod identity;
+/// Everything the app says on screen.
+pub mod messages;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod platform;
 #[cfg(any(target_os = "macos", target_os = "linux"))]

@@ -7,7 +7,9 @@ use gpui_component::input::{InputEvent, InputState};
 use loaf_core::session::{EmptyFields, PasswordError, PasswordSignIn, Server};
 
 use super::countdown::Countdown;
-use super::{Screen, SignInScreen, copy};
+use super::{Screen, SignInScreen};
+
+use crate::messages;
 
 /// The form's state; the screen owns it while it shows.
 pub struct PasswordForm {
@@ -77,7 +79,7 @@ impl FormError {
     fn new(server: &str, username: &str, error: &PasswordError) -> Self {
         Self {
             place: error.into(),
-            text: copy::password_error(server, username, error),
+            text: messages::password_error(server, username, error),
         }
     }
 }
@@ -106,9 +108,9 @@ impl PasswordForm {
         if let Some(label) = self.retry.as_ref().and_then(|retry| retry.read(cx).label()) {
             (label, false)
         } else if self.running.is_some() {
-            ("signing in".to_owned(), false)
+            (messages::SIGNING_IN.to_owned(), false)
         } else {
-            ("sign in".to_owned(), true)
+            (messages::SIGN_IN.to_owned(), true)
         }
     }
 }
