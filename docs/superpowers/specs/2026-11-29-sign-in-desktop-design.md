@@ -214,11 +214,12 @@ The states are the approved mockups 1–7; the signed-in placeholder is 8.
   stands outside the page fade, so changing page doesn't fade it again,
   and it has no dismiss button. The view reads it from `signed_out` at
   each render. It goes once a sign-in attempt starts, password or browser:
-  the attempt wipes the stored data before asking the server, and core
-  then answers `None` and publishes `SignedOut` again, which redraws the
-  screen. It stays gone whether the attempt is refused, fails, is
-  cancelled or succeeds. An attempt that stops before the wipe (empty
-  fields, another under way) leaves it. The `SignedOut` after a sign-out
+  core clears the restore error as the attempt starts, answers `None`
+  and publishes `SignedOut` again, which redraws the screen. The stored
+  session and its store stay as they are. The banner stays gone whether
+  the attempt is refused, fails, is cancelled or succeeds. An attempt
+  that returns before it starts (empty fields, another under way) leaves
+  it. The `SignedOut` after a sign-out
   has no restore error, so the next sign-in screen shows none. With no
   restore error the column is the page alone.
 

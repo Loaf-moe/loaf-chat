@@ -258,7 +258,7 @@ fn a_cancelled_browser_sign_in_clears_the_banner(cx: &mut TestAppContext) {
     let cx = open_with_locked_keychain(cx, &ports, &server);
     click(cx, "button continue with GitHub");
     wait_until(cx, |_| ports.browser.pages_opened() == 1);
-    // The attempt wiped the stored session before it opened the browser.
+    // Core cleared the restore error when the attempt started.
     wait_until(cx, |cx| !is_shown(cx, LOCKED));
     click(cx, "button cancel");
     wait_for(cx, "button continue with GitHub");
