@@ -4717,6 +4717,7 @@ dependencies = [
  "apple-native-keyring-store",
  "ashpd",
  "async-trait",
+ "chrono",
  "frust-auth-session",
  "gpui-base",
  "gpui-component",
