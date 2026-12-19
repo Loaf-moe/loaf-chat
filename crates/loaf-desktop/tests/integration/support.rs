@@ -489,6 +489,67 @@ pub fn open_app(cx: &mut TestAppContext, ports: &Ports, home: String) -> &'stati
     window
 }
 
+/// The debug label of the button labelled `label`.
+pub fn button(label: &str) -> String {
+    format!("button {label}")
+}
+
+/// The debug label of the icon button labelled `label`.
+pub fn icon_button(label: &str) -> String {
+    format!("icon-button {label}")
+}
+
+/// The debug label of the text reading `words`.
+pub fn text(words: &str) -> String {
+    format!("text {words}")
+}
+
+/// The debug label of the heading reading `words`.
+pub fn heading(words: &str) -> String {
+    format!("heading {words}")
+}
+
+/// The debug label of the field named `name`.
+pub fn field(name: &str) -> String {
+    format!("field {name}")
+}
+
+/// The debug label of the field named `name` while it holds `value`.
+pub fn field_holding(name: &str, value: &str) -> String {
+    format!("field {name}: {value}")
+}
+
+/// The debug label of the hint reading `hint` under the field named `name`.
+pub fn field_hint(name: &str, hint: &str) -> String {
+    format!("field {name} hint: {hint}")
+}
+
+/// The debug label of the error reading `words`: under a field, or an error
+/// banner with a title only.
+pub fn error(words: &str) -> String {
+    format!("error: {words}")
+}
+
+/// The debug label of the error banner titled `title` over `body`.
+pub fn error_banner(title: &str, body: &str) -> String {
+    format!("error: {title} {body}")
+}
+
+/// The debug label of the notice banner titled `title` over `body`.
+pub fn banner(title: &str, body: &str) -> String {
+    format!("banner: {title} {body}")
+}
+
+/// The debug label of the list section labelled `label`.
+pub fn list_section(label: &str) -> String {
+    format!("list-section {label}")
+}
+
+/// The debug label of the list row named `name`.
+pub fn list_row(name: &str) -> String {
+    format!("list-row {name}")
+}
+
 /// Whether the window shows the element labelled `label`.
 pub fn is_shown(cx: &mut VisualTestContext, label: &str) -> bool {
     // `debug_bounds` takes a `&'static str`; a test leaks a few labels.
@@ -550,7 +611,7 @@ const CLEAR_FIELD: &str = "ctrl-a backspace";
 /// Replaces the text of the field named `field` the way a person does:
 /// click it, select all, type.
 pub fn type_into(cx: &mut VisualTestContext, field: &str, text: &str) {
-    click(cx, &format!("field {field}"));
+    click(cx, &self::field(field));
     cx.simulate_keystrokes(CLEAR_FIELD);
     cx.simulate_input(text);
 }

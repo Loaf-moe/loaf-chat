@@ -51,16 +51,17 @@ mod unit_tests {
     use gpui::{AppContext as _, TestAppContext};
 
     use super::Countdown;
+    use crate::messages;
 
     #[gpui::test]
     fn countdown_ticks(cx: &mut TestAppContext) {
         let countdown = cx.new(|cx| Countdown::start(3, cx));
         let label = |cx: &mut TestAppContext| cx.read(|cx| countdown.read(cx).label());
-        assert_eq!(label(cx).as_deref(), Some("try again in 3s"));
+        assert_eq!(label(cx).as_deref(), Some(messages::try_again_in(3).as_str()));
         cx.executor().advance_clock(Duration::from_secs(1));
-        assert_eq!(label(cx).as_deref(), Some("try again in 2s"));
+        assert_eq!(label(cx).as_deref(), Some(messages::try_again_in(2).as_str()));
         cx.executor().advance_clock(Duration::from_secs(1));
-        assert_eq!(label(cx).as_deref(), Some("try again in 1s"));
+        assert_eq!(label(cx).as_deref(), Some(messages::try_again_in(1).as_str()));
         cx.executor().advance_clock(Duration::from_secs(1));
         assert_eq!(label(cx), None);
     }

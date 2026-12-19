@@ -4,13 +4,15 @@
 use alloc::sync::Arc;
 
 use gpui::TestAppContext;
+use loaf_core::rooms::RequiredFeature;
 use loaf_core::session::SessionState;
 use loaf_desktop::Bridge;
+use loaf_desktop::messages;
 use loaf_desktop::refocus;
 #[cfg(target_os = "macos")]
 use loaf_desktop::{Failure, init, open_window};
 
-use crate::support::{Homeserver, Ports, click, is_shown, open_app, wait_for};
+use crate::support::{Homeserver, Ports, button, click, error_banner, is_shown, open_app, wait_for};
 
 /// A password server that takes alice and lets her sign out.
 fn start_server(ports: &Ports) -> Homeserver {
@@ -33,9 +35,12 @@ fn a_stored_session_opens_signed_in(cx: &mut TestAppContext) {
     // sliding sync: the first-sync page says so.
     wait_for(
         cx,
-        "error: can't sync with example.org example.org doesn't support Simplified Sliding Sync (MSC4186).",
+        &error_banner(
+            &messages::cant_sync_with("example.org"),
+            &messages::lacks_feature("example.org", RequiredFeature::SimplifiedSlidingSync),
+        ),
     );
-    assert!(is_shown(cx, "button sign out"));
+    assert!(is_shown(cx, &button(messages::SIGN_OUT)));
 }
 
 #[gpui::test]
@@ -44,9 +49,9 @@ fn sign_out_returns_to_sign_in(cx: &mut TestAppContext) {
     let server = start_server(&ports);
     ports.store_session(&server);
     let cx = open_app(cx, &ports, server.address());
-    wait_for(cx, "button sign out");
-    click(cx, "button sign out");
-    wait_for(cx, "button use a password");
+    wait_for(cx, &button(messages::SIGN_OUT));
+    click(cx, &button(messages::SIGN_OUT));
+    wait_for(cx, &button(messages::USE_A_PASSWORD));
 }
 
 #[gpui::test]
@@ -54,7 +59,7 @@ fn the_window_follows_a_session_changed_outside_it(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let server = start_server(&ports);
     let cx = open_app(cx, &ports, server.address());
-    wait_for(cx, "button use a password");
+    wait_for(cx, &button(messages::USE_A_PASSWORD));
 
     let session = cx.read(|cx| Arc::clone(cx.global::<Bridge>().core().session()));
     let SessionState::SignedOut(signed_out) = session.state().get() else {
@@ -65,13 +70,13 @@ fn the_window_follows_a_session_changed_outside_it(cx: &mut TestAppContext) {
         let server = signed_out.discover(&address).await.unwrap();
         server.password_sign_in().unwrap().sign_in("alice", "pw").await.unwrap();
     });
-    wait_for(cx, "button sign out");
+    wait_for(cx, &button(messages::SIGN_OUT));
 
     let SessionState::SignedIn(account) = session.state().get() else {
         panic!("not signed in");
     };
     ports.block_on(account.sign_out());
-    wait_for(cx, "button use a password");
+    wait_for(cx, &button(messages::USE_A_PASSWORD));
 }
 
 #[cfg(target_os = "macos")]
@@ -80,7 +85,7 @@ fn the_sign_in_page_has_the_window_chrome(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let server = start_server(&ports);
     let cx = open_app(cx, &ports, server.address());
-    wait_for(cx, "button use a password");
+    wait_for(cx, &button(messages::USE_A_PASSWORD));
     assert!(is_shown(cx, "window chrome"));
 }
 
@@ -88,7 +93,7 @@ fn the_sign_in_page_has_the_window_chrome(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_failure_face_has_the_window_chrome(cx: &mut TestAppContext) {
     let failure = Failure {
-        heading: "loaf couldn't start".to_owned(),
+        heading: messages::LOAF_COULDNT_START.to_owned(),
         detail: "why".to_owned(),
     };
     cx.update(|cx| {
@@ -97,9 +102,12 @@ fn the_failure_face_has_the_window_chrome(cx: &mut TestAppContext) {
     });
     let window = cx.update(|cx| cx.windows().first().copied()).unwrap();
     let cx = gpui::VisualTestContext::from_window(window, cx).into_mut();
-    wait_for(cx, "button try again");
+    wait_for(cx, &button(messages::TRY_AGAIN));
     assert!(is_shown(cx, "window chrome"));
-    assert!(is_shown(cx, "start failure loaf couldn't start: why"));
+    assert!(is_shown(
+        cx,
+        &format!("start failure {}: why", messages::LOAF_COULDNT_START)
+    ));
 }
 
 #[gpui::test]

@@ -243,7 +243,7 @@ mod unit_tests {
         assert!(!row.is_pickable());
         assert_eq!(
             row.join_label().map(AsRef::as_ref),
-            Some("Join infra (not available yet)")
+            Some(messages::join_unavailable("infra").as_str())
         );
     }
 
@@ -352,7 +352,7 @@ mod unit_tests {
     fn home_lists_only_the_sections_with_rows() {
         assert_eq!(
             shown(&home_entries(&[], &[channel("books", true)])),
-            ["# Rooms", "books"]
+            [format!("# {}", messages::ROOMS).as_str(), "books"]
         );
         assert!(home_entries(&[], &[]).is_empty());
     }
@@ -373,7 +373,14 @@ mod unit_tests {
             ],
             &[],
         );
-        assert_eq!(shown(&entries), ["# Direct messages", "Bob", "direct message"]);
+        assert_eq!(
+            shown(&entries),
+            [
+                format!("# {}", messages::DIRECT_MESSAGES).as_str(),
+                "Bob",
+                messages::DIRECT_MESSAGE
+            ]
+        );
         assert!(matches!(
             entries.as_slice(),
             [

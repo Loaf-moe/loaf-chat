@@ -5,13 +5,15 @@ use gpui::{
     Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent,
     TestAppContext, VisualTestContext, point, px,
 };
-use loaf_core::rooms::SyncState;
+use loaf_core::rooms::{RequiredFeature, SyncState};
 use loaf_core::session::Ended;
 use loaf_core::test_support::{RoomListAnswer, SyncedRoom, mount_hierarchy};
 use loaf_desktop::Bridge;
+use loaf_desktop::messages;
 
 use crate::support::{
-    DisplayNameAnswer, Homeserver, Ports, bounds, click, is_shown, open_app, sign_in, wait_for, wait_until,
+    DisplayNameAnswer, Homeserver, Ports, banner, bounds, button, click, error_banner, heading, icon_button, is_shown,
+    list_row, list_section, open_app, sign_in, text, wait_for, wait_until,
 };
 
 /// A room outside every space, named `name`.
@@ -58,8 +60,15 @@ fn an_account_that_signed_out_has_no_models(cx: &mut TestAppContext) {
 /// The server name of the account the mock homeserver signs in.
 const SERVER: &str = "example.org";
 
-/// The first sync's heading.
-const RISING: &str = "heading Your loaf is rising";
+/// The label of the first sync's heading.
+fn rising() -> String {
+    heading(&format!("{} {}", messages::YOUR_LOAF_IS, messages::RISING))
+}
+
+/// The label of the banner for a server that stopped answering.
+fn cant_reach_banner() -> String {
+    banner(&messages::cant_reach(SERVER), messages::TRYING_AGAIN)
+}
 
 /// Three rooms outside every space.
 fn three_rooms() -> [SyncedRoom; 3] {
@@ -90,10 +99,10 @@ fn signing_in_shows_the_first_sync_page(cx: &mut TestAppContext) {
     let held = ports.block_on(server.hold_room_list(&rooms, 3));
     sign_in(cx, &ports, &server);
 
-    wait_for(cx, RISING);
-    assert!(is_shown(cx, &format!("text connecting to {SERVER}")));
+    wait_for(cx, &rising());
+    assert!(is_shown(cx, &text(&messages::connecting_to(SERVER))));
     assert!(is_shown(cx, "progress 0"));
-    assert!(is_shown(cx, "button sign out"));
+    assert!(is_shown(cx, &button(messages::SIGN_OUT)));
     assert!(is_shown(cx, "title-bar-row"));
     held.release();
 }
@@ -105,11 +114,11 @@ fn the_count_follows_the_rooms(cx: &mut TestAppContext) {
     let (cx, server, answer) = open_on_synced_server(cx, &ports, &rooms[..1], 3);
     sign_in(cx, &ports, &server);
 
-    wait_for(cx, "text 1 of 3 rooms");
+    wait_for(cx, &text(&messages::rooms_arrived(1, 3)));
     assert!(is_shown(cx, "progress 33"));
     answer.set(&rooms, 3);
     wait_for(cx, "space-rail");
-    assert!(!is_shown(cx, RISING));
+    assert!(!is_shown(cx, &rising()));
 }
 
 #[gpui::test]
@@ -118,13 +127,13 @@ fn a_server_that_drops_shows_the_warning_banner(cx: &mut TestAppContext) {
     let rooms = three_rooms();
     let (cx, server, _answer) = open_on_synced_server(cx, &ports, &rooms[..1], 3);
     sign_in(cx, &ports, &server);
-    wait_for(cx, "text 1 of 3 rooms");
+    wait_for(cx, &text(&messages::rooms_arrived(1, 3)));
 
-    let banner = format!("banner: can't reach {SERVER} Trying again.");
+    let banner = cant_reach_banner();
     let outage = ports.block_on(server.take_down());
     wait_for(cx, &banner);
     assert!(is_shown(cx, "progress 33"));
-    assert!(is_shown(cx, "text 1 of 3 rooms"));
+    assert!(is_shown(cx, &text(&messages::rooms_arrived(1, 3))));
     drop(outage);
     wait_until(cx, |cx| !is_shown(cx, &banner));
     assert!(is_shown(cx, "progress 33"));
@@ -145,10 +154,13 @@ fn an_unsupported_server_says_which_feature(cx: &mut TestAppContext) {
 
     wait_for(
         cx,
-        &format!("error: can't sync with {SERVER} {SERVER} doesn't support Simplified Sliding Sync (MSC4186)."),
+        &error_banner(
+            &messages::cant_sync_with(SERVER),
+            &messages::lacks_feature(SERVER, RequiredFeature::SimplifiedSlidingSync),
+        ),
     );
-    assert!(is_shown(cx, "button sign out"));
-    assert!(!is_shown(cx, RISING));
+    assert!(is_shown(cx, &button(messages::SIGN_OUT)));
+    assert!(!is_shown(cx, &rising()));
     assert!(!is_shown(cx, "progress 0"));
 }
 
@@ -158,11 +170,11 @@ fn sign_out_on_the_first_sync_page_returns_to_sign_in(cx: &mut TestAppContext) {
     let rooms = three_rooms();
     let (cx, server, _answer) = open_on_synced_server(cx, &ports, &rooms[..1], 3);
     sign_in(cx, &ports, &server);
-    wait_for(cx, "text 1 of 3 rooms");
+    wait_for(cx, &text(&messages::rooms_arrived(1, 3)));
 
-    click(cx, "button sign out");
-    wait_for(cx, "button use a password");
-    assert!(!is_shown(cx, RISING));
+    click(cx, &button(messages::SIGN_OUT));
+    wait_for(cx, &button(messages::USE_A_PASSWORD));
+    assert!(!is_shown(cx, &rising()));
 }
 
 #[gpui::test]
@@ -171,19 +183,19 @@ fn signing_in_again_after_signing_out_on_the_first_sync_page_starts_afresh(cx: &
     let rooms = three_rooms();
     let (cx, server, answer) = open_on_synced_server(cx, &ports, &rooms[..1], 3);
     sign_in(cx, &ports, &server);
-    wait_for(cx, "text 1 of 3 rooms");
-    click(cx, "button sign out");
-    wait_for(cx, "button use a password");
+    wait_for(cx, &text(&messages::rooms_arrived(1, 3)));
+    click(cx, &button(messages::SIGN_OUT));
+    wait_for(cx, &button(messages::USE_A_PASSWORD));
 
     answer.set(&rooms[..2], 3);
     sign_in(cx, &ports, &server);
-    wait_for(cx, "text 2 of 3 rooms");
-    assert!(is_shown(cx, RISING));
-    assert!(is_shown(cx, "button sign out"));
-    assert!(!is_shown(cx, "text 1 of 3 rooms"));
+    wait_for(cx, &text(&messages::rooms_arrived(2, 3)));
+    assert!(is_shown(cx, &rising()));
+    assert!(is_shown(cx, &button(messages::SIGN_OUT)));
+    assert!(!is_shown(cx, &text(&messages::rooms_arrived(1, 3))));
     // The new page's sign-out works: it isn't the old page's, already spent.
-    click(cx, "button sign out");
-    wait_for(cx, "button use a password");
+    click(cx, &button(messages::SIGN_OUT));
+    wait_for(cx, &button(messages::USE_A_PASSWORD));
 }
 
 #[gpui::test]
@@ -198,7 +210,7 @@ fn a_stored_session_that_synced_opens_the_shell_at_once(cx: &mut TestAppContext)
 
     let cx = open_app(cx, &ports, server.address());
     assert!(is_shown(cx, "space-rail"));
-    assert!(!is_shown(cx, RISING));
+    assert!(!is_shown(cx, &rising()));
 }
 
 /// Loaf's channels, as its hierarchy lists them: two joined channels and
@@ -378,11 +390,11 @@ fn the_app_opens_on_home(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let (cx, _shell) = Shell::open(cx, &ports);
 
-    wait_for(cx, "list-section Rooms");
+    wait_for(cx, &list_section(messages::ROOMS));
     assert!(is_shown(cx, "rail-item Home current"));
-    assert!(is_shown(cx, "heading home"));
-    assert!(is_shown(cx, "list-section Direct messages"));
-    assert!(is_shown(cx, "text Pick a conversation."));
+    assert!(is_shown(cx, &heading(messages::HOME)));
+    assert!(is_shown(cx, &list_section(messages::DIRECT_MESSAGES)));
+    assert!(is_shown(cx, &text(messages::PICK_A_CONVERSATION)));
     for space in ["Family", "Games", "Loaf"] {
         assert!(is_shown(cx, &format!("rail-item {space}")));
         assert!(!is_shown(cx, &format!("rail-item {space} current")));
@@ -397,23 +409,24 @@ fn home_lists_people_and_rooms(cx: &mut TestAppContext) {
     let (cx, _shell) = Shell::open(cx, &ports);
 
     wait_for(cx, "list-row kitchen");
+    let unnamed = list_row(messages::DIRECT_MESSAGE);
     assert_in_order(
         cx,
         &[
-            "list-section Direct messages",
+            &list_section(messages::DIRECT_MESSAGES),
             "list-row Bob",
             "list-row Bob work",
-            "list-row direct message",
+            &unnamed,
             "list-row Carol",
             "list-row Dave, Erin",
-            "list-section Rooms",
+            &list_section(messages::ROOMS),
             "list-row books",
             "list-row kitchen",
         ],
     );
     // Bob's rooms are nested: their names line up under his, past his avatar.
     let bob = bounds(cx, "list-row Bob text").left();
-    assert_eq!(bounds(cx, "list-row direct message text").left(), bob);
+    assert_eq!(bounds(cx, &format!("{unnamed} text")).left(), bob);
     assert_eq!(bounds(cx, "list-row Bob work text").left(), bob);
     assert!(bob > bounds(cx, "list-row Bob").left());
     // His name is a label, not something to pick.
@@ -431,8 +444,8 @@ fn picking_a_space_shows_its_channels(cx: &mut TestAppContext) {
     assert!(is_shown(cx, "rail-item Loaf current"));
     assert!(!is_shown(cx, "rail-item Home current"));
     assert!(is_shown(cx, "heading Loaf"));
-    assert!(is_shown(cx, "text Pick a channel."));
-    assert!(!is_shown(cx, "list-section Direct messages"));
+    assert!(is_shown(cx, &text(messages::PICK_A_CHANNEL)));
+    assert!(!is_shown(cx, &list_section(messages::DIRECT_MESSAGES)));
     assert_in_order(
         cx,
         &[
@@ -455,12 +468,12 @@ fn an_unjoined_channel_is_muted_with_a_disabled_join(cx: &mut TestAppContext) {
 
     assert!(is_shown(cx, "list-row infra muted"));
     assert!(!is_shown(cx, "list-row plans muted"));
-    click(cx, "icon-button Join infra (not available yet)");
+    click(cx, &icon_button(&messages::join_unavailable("infra")));
     click(cx, "list-row infra");
     cx.run_until_parked();
     assert!(!is_shown(cx, "list-row infra selected"));
     assert!(is_shown(cx, "list-row infra muted"));
-    assert!(is_shown(cx, "text Pick a channel."));
+    assert!(is_shown(cx, &text(messages::PICK_A_CHANNEL)));
 }
 
 #[gpui::test]
@@ -472,7 +485,7 @@ fn selecting_a_row_marks_it_and_nothing_more(cx: &mut TestAppContext) {
     click(cx, "list-row general");
     wait_for(cx, "list-row general selected");
     assert!(!is_shown(cx, "list-row welcome selected"));
-    assert!(is_shown(cx, "text Pick a channel."));
+    assert!(is_shown(cx, &text(messages::PICK_A_CHANNEL)));
     assert!(is_shown(cx, "heading Loaf"));
 }
 
@@ -485,7 +498,7 @@ fn switching_space_clears_the_selection(cx: &mut TestAppContext) {
     wait_for(cx, "list-row general selected");
 
     click(cx, "rail-item Home");
-    wait_for(cx, "heading home");
+    wait_for(cx, &heading(messages::HOME));
     wait_for(cx, "list-row kitchen");
     open_loaf(cx);
     assert!(is_shown(cx, "list-row general"));
@@ -524,7 +537,7 @@ fn a_name_changed_elsewhere_updates_the_card(cx: &mut TestAppContext) {
 fn losing_the_server_shows_the_problem_banner_and_back(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let (cx, shell) = Shell::open(cx, &ports);
-    let banner = format!("banner: can't reach {SERVER} Trying again.");
+    let banner = cant_reach_banner();
     assert!(!is_shown(cx, &banner));
 
     let outage = ports.block_on(shell.server.take_down());
@@ -565,7 +578,7 @@ fn the_columns_last_row_scrolls_clear_of_the_problem_banner(cx: &mut TestAppCont
     let ports = Ports::new();
     let (cx, shell) = Shell::open_with(cx, &ports, &forty_rooms());
     wait_for(cx, "list-row room00");
-    let banner = format!("banner: can't reach {SERVER} Trying again.");
+    let banner = cant_reach_banner();
     let _outage = ports.block_on(shell.server.take_down());
     wait_for(cx, &banner);
 
@@ -584,7 +597,7 @@ fn the_problem_banner_lifts_the_columns_last_row_clear(cx: &mut TestAppContext) 
     scroll_to_end(cx, "list-row room00", "list-row room39");
 
     // Nothing scrolls or moves the mouse once the banner shows.
-    let banner = format!("banner: can't reach {SERVER} Trying again.");
+    let banner = cant_reach_banner();
     let _outage = ports.block_on(shell.server.take_down());
     wait_for(cx, &banner);
     let last = bounds(cx, "list-row room39");
@@ -628,10 +641,10 @@ fn leaving_the_open_space_elsewhere_goes_home(cx: &mut TestAppContext) {
     shell.answer.set(&synced, u32::try_from(synced.len()).unwrap());
     wait_until(cx, |cx| !is_shown(cx, "rail-item Loaf"));
     wait_for(cx, "rail-item Home current");
-    assert!(is_shown(cx, "heading home"));
-    assert!(is_shown(cx, "text Pick a conversation."));
+    assert!(is_shown(cx, &heading(messages::HOME)));
+    assert!(is_shown(cx, &text(messages::PICK_A_CONVERSATION)));
     // The column lists Home's rows, which now hold Loaf's channels too.
-    wait_for(cx, "list-section Rooms");
+    wait_for(cx, &list_section(messages::ROOMS));
     assert!(!is_shown(cx, "list-section Projects"));
 }
 
@@ -669,18 +682,18 @@ fn a_sync_that_finishes_while_signing_out_doesnt_open_the_shell(cx: &mut TestApp
     let rooms = three_rooms();
     let (cx, server, answer) = open_on_synced_server(cx, &ports, &rooms[..1], 3);
     let account = sign_in(cx, &ports, &server);
-    wait_for(cx, "text 1 of 3 rooms");
+    wait_for(cx, &text(&messages::rooms_arrived(1, 3)));
 
     // The core finishes the first sync; the window hasn't run since, so the
     // page learns of it only after "sign out" is pressed.
     answer.set(&rooms, 3);
     let mut states = account.rooms().sync().unwrap();
     ports.block_on(async { while !matches!(states.next().await.unwrap(), SyncState::Ready { reachable: _ }) {} });
-    click_before_pending_work(cx, "button sign out");
+    click_before_pending_work(cx, &button(messages::SIGN_OUT));
     cx.run_until_parked();
     assert!(!is_shown(cx, "space-rail"));
 
-    wait_for(cx, "button use a password");
+    wait_for(cx, &button(messages::USE_A_PASSWORD));
     assert!(!is_shown(cx, "space-rail"));
 }
 
@@ -690,24 +703,24 @@ fn a_sync_that_finishes_while_signing_out_keeps_the_count(cx: &mut TestAppContex
     let rooms = three_rooms();
     let (cx, server, answer) = open_on_synced_server(cx, &ports, &rooms[..1], 3);
     let account = sign_in(cx, &ports, &server);
-    wait_for(cx, "text 1 of 3 rooms");
+    wait_for(cx, &text(&messages::rooms_arrived(1, 3)));
     let logout = ports.block_on(server.hold_logout());
 
     // The page learns the sync finished only after "sign out" is pressed.
     answer.set(&rooms, 3);
     let mut states = account.rooms().sync().unwrap();
     ports.block_on(async { while !matches!(states.next().await.unwrap(), SyncState::Ready { reachable: _ }) {} });
-    click_before_pending_work(cx, "button sign out");
+    click_before_pending_work(cx, &button(messages::SIGN_OUT));
     cx.run_until_parked();
     ports.block_on(logout.wait_for_request());
     cx.run_until_parked();
-    assert!(is_shown(cx, RISING));
-    assert!(is_shown(cx, "text 1 of 3 rooms"));
+    assert!(is_shown(cx, &rising()));
+    assert!(is_shown(cx, &text(&messages::rooms_arrived(1, 3))));
     assert!(is_shown(cx, "progress 33"));
-    assert!(!is_shown(cx, &format!("text connecting to {SERVER}")));
+    assert!(!is_shown(cx, &text(&messages::connecting_to(SERVER))));
 
     logout.release();
-    wait_for(cx, "button use a password");
+    wait_for(cx, &button(messages::USE_A_PASSWORD));
 }
 
 #[gpui::test]
