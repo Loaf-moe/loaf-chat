@@ -2,7 +2,8 @@
 //! gpui-component's `MessageScroller`: rows are drawn only near the
 //! viewport, the list stays at its end as rows arrive there, and keeps its
 //! place as rows arrive above. Its first row is a slot over the oldest
-//! message, for what loads the ones before it.
+//! message, for what loads the ones before it, and it reports when it is
+//! scrolled to its top.
 
 use alloc::rc::Rc;
 use core::cell::Cell;
@@ -48,23 +49,15 @@ pub enum ListChange {
     },
 }
 
-/// How far a message list is scrolled, and whether its top is near.
+/// How far a message list is scrolled, and whether it is at its top.
 pub struct MessageListState {
     /// The scroller's rows: the slot, then one per message row.
     scroller: Entity<MessageScrollerState>,
-    /// Whether the slot over the first row was drawn in the last frame.
+    /// Whether the last frame left the slot or the first row at the top
+    /// of the viewport.
     top_in_view: bool,
-    /// What the frame being drawn has drawn so far.
-    frame: Rc<Frame>,
-}
-
-/// What one frame draws of a list, for the state to record once it ends.
-#[derive(Default)]
-struct Frame {
-    /// Whether the slot was drawn.
-    drew_slot: Cell<bool>,
-    /// Whether the state is already due to record this frame.
-    recording: Cell<bool>,
+    /// Whether the state is already due to record the frame being drawn.
+    recording: Rc<Cell<bool>>,
 }
 
 impl MessageListState {
@@ -73,26 +66,27 @@ impl MessageListState {
         Self {
             scroller: cx.new(|cx| MessageScrollerState::new(SLOT, cx)),
             top_in_view: false,
-            frame: Rc::default(),
+            recording: Rc::default(),
         }
     }
 
     /// Applies `change` to the rows. A list at its end stays there, and a
     /// list scrolled elsewhere keeps the row at the top of its viewport in
-    /// place. Rows arriving above a list scrolled to its top leave the row
-    /// that was first at the top of the viewport.
+    /// place. A row arriving under the top of a list scrolled to its top,
+    /// as an older page does, leaves the row it moved down at the top of
+    /// the viewport.
     pub fn apply(&mut self, change: ListChange, cx: &mut Context<Self>) {
         self.scroller.update(cx, |scroller, cx| match change {
             ListChange::Insert { index } => {
                 let at = index.saturating_add(SLOT);
-                // The list's own anchor is the slot, which rows arriving
-                // under it don't move: the first row would be pushed down.
-                let at_the_top = at == SLOT
-                    && scroller.item_count() > SLOT
+                // The scroller keeps the row at the top of the viewport in
+                // place, which at the list's top is the slot or the first
+                // row: a row arriving under it would push the rest down.
+                let under_the_top = at < scroller.item_count()
                     && !scroller.is_following_tail()
-                    && scroller.logical_scroll_top().item_ix < SLOT;
+                    && scroller.logical_scroll_top().item_ix < at.min(SLOT.saturating_add(1));
                 scroller.splice(at..at, 1, cx);
-                if at_the_top {
+                if under_the_top {
                     scroller.scroll_to_item(at.saturating_add(1), cx);
                 }
             }
@@ -108,18 +102,30 @@ impl MessageListState {
         });
     }
 
-    /// Whether the slot over the first row is drawn: the list's top is in
-    /// the viewport or just above it. Observers are notified when this
+    /// Whether the list is scrolled to its top: the slot or the first row
+    /// is at the top of the viewport. Observers are notified when this
     /// changes.
     #[must_use]
     pub const fn is_top_in_view(&self) -> bool {
         self.top_in_view
     }
 
-    /// Records whether the frame that just ended drew the slot.
+    /// Measures what is over the first row afresh, after it changed, and
+    /// brings it into view in a list scrolled to its very top.
+    pub fn redraw_above(&mut self, cx: &mut Context<Self>) {
+        self.scroller.update(cx, |scroller, cx| {
+            scroller.remeasure_items(0..SLOT, cx);
+            let top = scroller.logical_scroll_top();
+            if !scroller.is_following_tail() && top.item_ix <= SLOT && top.offset_in_item == px(0.0) {
+                scroller.scroll_to_item(0, cx);
+            }
+        });
+    }
+
+    /// Records where the frame that just ended left the list scrolled.
     fn record_frame(&mut self, cx: &mut Context<Self>) {
-        self.frame.recording.set(false);
-        let in_view = self.frame.drew_slot.replace(false);
+        self.recording.set(false);
+        let in_view = self.scroller.read(cx).logical_scroll_top().item_ix <= SLOT;
         if self.top_in_view != in_view {
             self.top_in_view = in_view;
             cx.notify();
@@ -165,14 +171,14 @@ impl MessageList {
 
 impl RenderOnce for MessageList {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (scroller, frame) = {
+        let (scroller, recording) = {
             let state = self.state.read(cx);
-            (state.scroller.clone(), Rc::clone(&state.frame))
+            (state.scroller.clone(), Rc::clone(&state.recording))
         };
-        // Rows are drawn mid-frame, where the state can't be updated: what
-        // the frame drew is recorded once it ends, however many times the
-        // frame builds the list.
-        if !frame.recording.replace(true) {
+        // The wheel and the frame's own layout move the list without
+        // telling the state: where the frame left it is recorded once the
+        // frame ends, however many times the frame builds the list.
+        if !recording.replace(true) {
             let state = self.state.downgrade();
             cx.defer(move |cx| {
                 // A list already gone has nothing to record.
@@ -182,7 +188,6 @@ impl RenderOnce for MessageList {
         let (row, above) = (self.row, self.above);
         MessageScroller::new(self.id, scroller, move |index, window, cx| {
             let Some(row_index) = index.checked_sub(SLOT) else {
-                frame.drew_slot.set(true);
                 return above
                     .as_ref()
                     .map_or_else(|| div().into_any_element(), |slot| slot(window, cx));
@@ -215,6 +220,8 @@ mod unit_tests {
         list: Entity<MessageListState>,
         rows: Rc<RefCell<Vec<u16>>>,
         drawn: Rc<RefCell<Vec<usize>>>,
+        /// How tall what is over the first row is.
+        slot: Rc<Cell<Pixels>>,
     }
 
     /// How tall the row numbered `number` is: 20, 30 or 40.
@@ -230,6 +237,7 @@ mod unit_tests {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             let rows = Rc::clone(&self.rows);
             let drawn = Rc::clone(&self.drawn);
+            let slot = Rc::clone(&self.slot);
             div().w(px(VIEWPORT)).h(px(VIEWPORT)).child(
                 MessageList::new("chat", &self.list, move |index, _, _| {
                     drawn.borrow_mut().push(index);
@@ -240,7 +248,7 @@ mod unit_tests {
                         .h(height(number))
                         .into_any_element()
                 })
-                .above(|_, _| div().debug_selector(|| "slot".into()).h(px(10.0)).into_any_element()),
+                .above(move |_, _| div().debug_selector(|| "slot".into()).h(slot.get()).into_any_element()),
             )
         }
     }
@@ -250,6 +258,7 @@ mod unit_tests {
         list: Entity<MessageListState>,
         rows: Rc<RefCell<Vec<u16>>>,
         drawn: Rc<RefCell<Vec<usize>>>,
+        slot: Rc<Cell<Pixels>>,
         cx: &'cx mut VisualTestContext,
     }
 
@@ -312,8 +321,16 @@ mod unit_tests {
         }
     }
 
-    /// Opens a chat of rows numbered from 0 up to `count`.
+    /// Opens a chat of rows numbered from 0 up to `count`, with 10px over
+    /// the first.
     fn open(cx: &mut TestAppContext, count: u16) -> Open<'_> {
+        open_under(cx, count, px(10.0))
+    }
+
+    /// Opens a chat of rows numbered from 0 up to `count`, with `over`
+    /// over the first.
+    fn open_under(cx: &mut TestAppContext, count: u16, over: Pixels) -> Open<'_> {
+        let slot = Rc::new(Cell::new(over));
         let rows = Rc::new(RefCell::new((0..count).collect::<Vec<_>>()));
         let drawn = Rc::new(RefCell::new(Vec::new()));
         let (chat, cx) = themed_window(cx, WindowAppearance::Light, |_, cx| {
@@ -331,10 +348,17 @@ mod unit_tests {
                 list,
                 rows: Rc::clone(&rows),
                 drawn: Rc::clone(&drawn),
+                slot: Rc::clone(&slot),
             }
         });
         let list = chat.read_with(cx, |chat, _| chat.list.clone());
-        let mut open = Open { list, rows, drawn, cx };
+        let mut open = Open {
+            list,
+            rows,
+            drawn,
+            slot,
+            cx,
+        };
         open.draw();
         open
     }
@@ -413,6 +437,42 @@ mod unit_tests {
         chat.list.update(chat.cx, |_, cx| cx.refresh_windows());
         chat.draw();
         assert_eq!(reports.get(), arriving, "a frame that changes nothing reports nothing");
+    }
+
+    #[gpui::test]
+    fn the_top_is_reported_with_nothing_over_the_first_row(cx: &mut TestAppContext) {
+        let mut chat = open_under(cx, 200, px(0.0));
+        chat.scroll_to_top();
+        assert!(chat.top_in_view());
+        chat.scroll_up(-2000.0);
+        assert!(!chat.top_in_view());
+        chat.scroll_to_top();
+        assert!(chat.top_in_view(), "the top came into view a second time");
+    }
+
+    #[gpui::test]
+    fn rows_arriving_under_the_first_row_leave_the_row_they_moved_at_the_top(cx: &mut TestAppContext) {
+        let mut chat = open_under(cx, 200, px(0.0));
+        chat.scroll_to_top();
+        for (index, older) in [(1, 501), (2, 502), (3, 503)] {
+            chat.insert(index, older);
+        }
+        chat.draw();
+        assert_eq!(chat.top_of(1), Some(px(0.0)));
+        assert!(!chat.top_in_view(), "the rows that arrived are above the viewport");
+        chat.scroll_to_top();
+        assert!(chat.top_in_view());
+    }
+
+    #[gpui::test]
+    fn what_is_over_the_first_row_shows_once_it_changes(cx: &mut TestAppContext) {
+        let mut chat = open_under(cx, 200, px(0.0));
+        chat.scroll_to_top();
+        chat.slot.set(px(30.0));
+        chat.list.update(chat.cx, MessageListState::redraw_above);
+        chat.draw();
+        assert_eq!(chat.cx.debug_bounds("slot").map(|bounds| bounds.top()), Some(px(0.0)));
+        assert_eq!(chat.top_of(0), Some(px(30.0)));
     }
 
     #[gpui::test]

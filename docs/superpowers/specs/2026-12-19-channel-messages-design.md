@@ -335,11 +335,14 @@ SDK module.
   the end, keeps its place when rows arrive above, and reports when its
   top comes into view. The slot over the first row, for the loading loaf
   or the error line, is always the scroller's first row and is empty when
-  nothing shows there. "In view" means the last frame drew that slot: the
-  scroller draws rows up to 400px outside the viewport, so an older page
-  is asked for a little before the top shows. Rows that arrive above a
-  list scrolled to its very top leave the row that was first at the top
-  of the viewport, so a loaded page is read by scrolling up.
+  nothing shows there. The top is "in view" when the slot or the first
+  row is at the top of the viewport, read from the scroller's position
+  after each frame. A row that arrives under the top of a list scrolled
+  there, as an older page does, leaves the row it moved down at the top
+  of the viewport, so a loaded page is read by scrolling up and the next
+  page loads when the top is reached again. When what the slot shows
+  changes, the pane has the list measure it afresh, and a list at its
+  very top scrolls it into view.
 - **`loading_loaf`**: the design system's loading loaf at the two sizes
   the wires use, following `motion.md`, reduced motion included. GPUI
   clips only to rectangles, so the rising circle is painted as rows one

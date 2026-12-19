@@ -62,6 +62,8 @@ impl Conversation {
                 });
             }),
             cx.observe(&timeline, |this, _, cx| {
+                // What is over the first row follows the load state.
+                this.list.update(cx, MessageListState::redraw_above);
                 this.load_older_when_due(cx);
                 cx.notify();
             }),

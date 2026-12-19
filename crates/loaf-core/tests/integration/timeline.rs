@@ -445,7 +445,12 @@ async fn a_name_that_arrives_later_updates_the_row() {
     fixture.members.push(("@nori:example.org", "Nori"));
     fixture.sync(&[]);
 
-    wait_for_lines(&mut rows, &[day(SENT), "lead $1 Nori text: hello".to_owned()]).await;
+    let batch = next_batch(&mut rows).await;
+    assert!(
+        matches!(batch.as_slice(), [VectorDiff::Set { index: 1, value: _ }]),
+        "a name is one set: {batch:?}"
+    );
+    assert_eq!(lines(rows.rows()), [day(SENT), "lead $1 Nori text: hello".to_owned()]);
 }
 
 #[tokio::test]
@@ -495,6 +500,28 @@ async fn signing_out_ends_the_rows() {
     wait_for_end(&mut rows).await;
     wait_for_end(&mut timeline.rows()).await;
     wait_for_end(&mut alice.rooms().timeline(&RoomId::try_from(ROOM).unwrap()).rows()).await;
+    let mut states = timeline.states();
+    let ended = timeout(Duration::from_secs(5), async { while states.next().await.is_some() {} }).await;
+    assert_eq!(ended, Ok(()), "the states never ended");
+    let asked = fixture
+        .homeserver
+        .mock
+        .server()
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .len();
+    timeline.load_older();
+    sleep(Duration::from_millis(200)).await;
+    let asked_after = fixture
+        .homeserver
+        .mock
+        .server()
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .len();
+    assert_eq!(asked_after, asked, "an ended timeline asks the server for nothing");
 }
 
 #[tokio::test]
