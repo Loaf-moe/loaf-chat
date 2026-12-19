@@ -72,7 +72,8 @@ A platform's codes (a Keychain `OSStatus`, an errno, an HTTP status) are
 written by the name the platform gives them, taken from the crate that
 binds it: `objc2_security::errSecAuthFailed`, never `-25293`.
 
-Everything the desktop app says on screen is in `messages.rs`: a `const`,
+Everything the desktop app says on screen, except an error's own `Display`
+text, is in `messages.rs`: a `const`,
 or a function for a sentence with a blank in it, `looking_for(name)`. Tests
 name the app's text through it.
 

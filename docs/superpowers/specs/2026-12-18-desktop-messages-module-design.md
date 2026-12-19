@@ -33,8 +33,9 @@ under the heading. The device name the homeserver stores
   `password_error`, `browser_error`, `discover_error`, `discover_banner`,
   `restore_banner`. Each holds the match from the error's variants to
   their sentences. `lacks_feature` does the same for a missing feature.
-- Views, startup and the components in `ui/` that say something (the brand
-  panel, a person's status, the rail's Home tile) read their text from it.
+- Views, startup, the app menu and the components in `ui/` that say
+  something (the brand panel, a person's status, the rail's Home tile, a
+  banner's dismiss button) read their text from it.
 - `lookup_host` and `username_prefill` read a typed user id and say
   nothing; they are in `features/sign_in/server_entry.rs`.
 - Names a person never reads stay where they are: element ids, debug

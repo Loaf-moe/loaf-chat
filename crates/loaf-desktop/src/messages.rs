@@ -1,4 +1,5 @@
-//! Everything the app says on screen, by screen. Labels and headers are
+//! Everything the app says on screen, by where it shows. An error's own
+//! `Display` text, shown whole as a detail, is the error's. Labels and headers are
 //! lowercase; sentences are capitalised and punctuated.
 
 use std::path::Path;
@@ -19,7 +20,7 @@ pub const DISMISS: &str = "dismiss";
 
 /// The app menu's item that quits `app`.
 #[must_use]
-pub fn quit(app: &str) -> String {
+pub fn quit_item(app: &str) -> String {
     format!("Quit {app}")
 }
 
