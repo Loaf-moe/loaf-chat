@@ -41,6 +41,7 @@ use super::rows::{Child, DirectRoom, Person, SpaceTree, given_name, room_name};
 use super::{Channel, RoomId, Space, SpaceRow};
 use crate::retry::next_retry;
 use crate::session::{MatrixClient, Refusal, Unreachable, UserId};
+use crate::timeline::JoinedRoom;
 
 /// The store's custom value that says a sync has finished on this device.
 /// Sign-out deletes the store, and the value with it.
@@ -321,6 +322,15 @@ impl AccountSync {
             .sdk()
             .get_room(space.sdk())
             .is_some_and(|room| room.is_space() && room.state() == RoomState::Joined)
+    }
+
+    /// `room`, when it is a room the account has joined.
+    pub(crate) fn joined_room(&self, room: &RoomId) -> Option<JoinedRoom> {
+        let room = OwnedRoomId::try_from(room)
+            .ok()
+            .and_then(|room| self.client.get_room(&room))
+            .filter(|room| room.state() == RoomState::Joined)?;
+        Some(JoinedRoom::new(room, self.service.room_list_service()))
     }
 
     /// Every space the account has joined, top-level or not.

@@ -217,19 +217,23 @@ pub(crate) enum Content {
     Unknown(Unknown),
 }
 
-/// `items` as rows: each day, each emote on its own line, and each other
-/// event as a message that leads its sender's run or continues it. A run
-/// is one sender's messages in a row; a day, an emote or another sender
-/// ends it.
+/// `items` as rows: each day that has an event under it, each emote on its
+/// own line, and each other event as a message that leads its sender's run
+/// or continues it. A run is one sender's messages in a row; a day, an
+/// emote or another sender ends it.
 pub(crate) fn rows_of(items: &[Item]) -> Vec<TimelineRow> {
     let mut rows: Vec<TimelineRow> = Vec::with_capacity(items.len());
     for item in items {
         let row = match item {
-            Item::Day(day) => TimelineRow::Day(*day),
+            Item::Day(day) => {
+                rows.pop_if(|above| matches!(above, TimelineRow::Day(_)));
+                TimelineRow::Day(*day)
+            }
             Item::Event(event) => event.to_row(rows.last()),
         };
         rows.push(row);
     }
+    rows.pop_if(|last| matches!(last, TimelineRow::Day(_)));
     rows
 }
 
@@ -332,6 +336,18 @@ mod unit_tests {
         ]);
         assert_eq!(shape(&rows), ["lead", "day", "lead"]);
         assert_eq!(rows.get(1), Some(&TimelineRow::Day(Date::new(2026, 12, 19))));
+    }
+
+    #[test]
+    fn a_day_with_nothing_under_it_is_left_out() {
+        let rows = rows_of(&[
+            Item::Day(Date::new(2026, 12, 17)),
+            Item::Day(Date::new(2026, 12, 18)),
+            text("$1", "@mika:x.org"),
+            Item::Day(Date::new(2026, 12, 19)),
+        ]);
+        assert_eq!(shape(&rows), ["day", "lead"]);
+        assert_eq!(rows.first(), Some(&TimelineRow::Day(Date::new(2026, 12, 18))));
     }
 
     #[test]

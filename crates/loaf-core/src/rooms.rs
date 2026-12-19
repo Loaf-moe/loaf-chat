@@ -17,12 +17,13 @@ mod service;
 mod sync;
 
 pub use error::{SyncFailure, SyncSetupError};
+pub(crate) use live_list::reconcile;
 pub use live_list::{Keyed, LiveList};
 pub use room_id::{InvalidRoomId, RoomId};
 pub(crate) use rows::name_or_local_part;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use sdk::kept_space_rows;
-pub(crate) use service::RoomsService;
+pub(crate) use service::{AbortOnDrop, RoomsService};
 pub use sync::{Progress, Reachability, RequiredFeature, SyncState, SyncStates};
 
 use alloc::sync::Arc;
@@ -31,6 +32,7 @@ use core::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::session::{DeviceId, Ended, Session, UserId};
+use crate::timeline::Timeline;
 
 /// The signed-in account's rooms and their sync. Once the account has been
 /// signed out, its calls say so and everything it handed out has ended.
@@ -103,6 +105,16 @@ impl Rooms {
     /// [`Ended`] when the account has already been signed out.
     pub fn home_rooms(&self) -> Result<LiveList<Channel>, Ended> {
         Ok(self.session.rooms_of(&self.device)?.home_rooms())
+    }
+
+    /// The messages of `room`, kept current for as long as the timeline is
+    /// held. A timeline that has ended when `room` isn't a room the account
+    /// has joined.
+    #[must_use]
+    pub fn timeline(&self, room: &RoomId) -> Timeline {
+        self.session
+            .rooms_of(&self.device)
+            .map_or_else(Timeline::ended, |rooms| rooms.timeline(room))
     }
 }
 

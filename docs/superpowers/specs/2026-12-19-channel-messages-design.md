@@ -1,7 +1,7 @@
 # Messages in a channel
 
 Date: 2026-12-19
-Status: awaiting Chris's approval
+Status: approved by Chris, 2026-12-19
 Wires: the "Messages" page of the Loaf Chat wires canvas
 (https://claude.ai/artifact/RNoJvwxyFrXHeyutm3Dgbf#page-messages)
 Component spec: Message, in the Loaf design system
@@ -261,10 +261,14 @@ pub struct Sender {
 - The timeline is built live (`TimelineFocus::Live`), with threaded events
   shown in place as ordinary messages, with events the SDK fails to parse
   added (`add_failed_to_parse(true)`), and with an event filter that lets
-  through everything except the three folded kinds: an edit, a reaction,
-  and a redaction of an existing event. The SDK folds poll responses, poll
-  ends, live-location updates and call declines into their target before
-  the filter is asked.
+  every event through. The SDK folds an edit, a reaction, a redaction of
+  an existing event, poll responses, poll ends, live-location updates and
+  call declines into their target whatever the filter answers: the filter
+  only decides whether an event that would get an item gets one.
+- Opening a timeline subscribes sync to the room
+  (`RoomListService::set_room_subscriptions`), so its events arrive whole
+  and with the member events that name their senders. The subscription
+  stays for the run.
 - Each batch of the SDK's diffs is applied to core's copy of the items,
   the rows are worked out from the whole copy, and `reconcile` turns them
   into inserts, removes and sets, as the space rows do.
@@ -272,7 +276,7 @@ pub struct Sender {
   `m.room.message` of that type. A redacted item becomes no row: the SDK
   drops a message's JSON when it is deleted (`RemoteEventTimelineItem::
   redact`). Every other event item becomes `Unknown` with its
-  `original_json`.
+  `original_json`. A day whose every event is deleted has no row either.
 - The SDK's date dividers become `Day` rows; core converts each to a local
   date with chrono, which the SDK already uses for the split. The read
   marker and the timeline-start item become no row.
