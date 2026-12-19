@@ -1,0 +1,442 @@
+# Messages in a channel
+
+Date: 2026-12-19
+Status: awaiting Chris's approval
+Wires: the "Messages" page of the Loaf Chat wires canvas
+(https://claude.ai/artifact/RNoJvwxyFrXHeyutm3Dgbf#page-messages)
+Component spec: Message, in the Loaf design system
+(https://claude.ai/artifact/VLqWvdRRxLSKTmU7Gy7Bkx)
+
+## Why
+
+Picking a channel leaves the main pane on "Pick a channel." The app lists
+rooms and shows nothing in them. This slice makes picking a row show that
+room's messages, so the desktop app can be read with.
+
+## Goals
+
+- Picking any row the column lets you select (a channel, a Home room, a
+  direct message) shows that room's messages in the main pane.
+- The pane opens at the newest message and loads older ones as you scroll
+  up.
+- Text, notice and emote messages read as text. Every other event shows as
+  its raw JSON.
+- `loaf-core` reports a room's messages as rows ready to draw, with a
+  strong type for each kind it understands and one catch-all for the rest.
+
+## Non-goals
+
+- Sending, editing or deleting messages.
+- Reactions, replies and threads as features: no reaction pills, no quoted
+  reply, no thread view.
+- Images, files, audio, video, stickers, polls and locations as anything
+  but raw JSON.
+- Rendering a message's HTML copy. Links are not clickable.
+- Avatar pictures. Avatars are initials, as in the channel list.
+- Read receipts, the read marker, unread counts, typing notices.
+- A jump-to-latest button, a right-click menu, search.
+- Time and date formats other than the ones in "What the user sees".
+- The iOS app.
+
+## Anti-goals
+
+- An event that is silently missing. Whatever the room holds that is not
+  folded into another message (see "Events that change another message")
+  has a row.
+- A special case per unsupported payload. Anything the slice doesn't draw
+  goes down one path: raw JSON.
+- Run or day rules written in the desktop app. They live in core, once.
+- An SDK type in core's public API.
+
+## Constraints
+
+- `CLAUDE.md`'s design rules: rich typed errors, types that construct
+  themselves, conversions through `From`, features drawn only with `ui/`
+  components, every on-screen string in `messages.rs`.
+- `docs/rust-style.md` and the workspace lints.
+- Only what the wires show is built.
+- matrix-sdk and matrix-sdk-ui stay at 0.19.1, gpui-component at 0.11.0.
+
+## Approaches
+
+1. **Core reports finished rows (picked).** Core turns the SDK's timeline
+   into rows ready to draw (day, message that leads a run, message that
+   continues one, emote) and reports them as a `LiveList`, the shape the
+   channel list uses. The app draws each row and asks for older ones. The
+   run and day rules are written once and iOS reuses them.
+2. **Core reports bare events.** Core reports each event; each app works
+   out runs and days. Core is smaller; the rules are repeated per app.
+3. **Core republishes the whole history on each change.** Least code in
+   core; the app must diff to keep its scroll position, and long channels
+   resend a lot.
+
+Chris picked 1.
+
+### What is already there
+
+- **matrix-sdk-ui's `Timeline`** (`TimelineBuilder`, `subscribe`,
+  `paginate_backwards`, `live_back_pagination_status`): a room's items as
+  batched `VectorDiff`s, edits applied to their message, reactions
+  aggregated onto theirs, date dividers inserted per local day (it uses
+  `chrono::Local`), the sender's profile on each item, each remote event's
+  JSON (`original_json`), and back-pagination with a persistent event
+  cache. Its default event filter drops custom message types and custom
+  event types; `add_failed_to_parse` and `event_filter` change that.
+- **Core's `LiveList` and `reconcile`** (`rooms/live_list.rs`): a list's
+  rows now and each batch of inserts, removes and sets, and a function
+  that turns a freshly computed `Vec` of keyed rows into those diffs.
+- **Core's `Unreachable` and `Refusal`** (`session/error.rs`): why a
+  server gave no answer, and a server's refusal kept whole. `ProfileError`
+  shows the shape a load error takes.
+- **Core's `retry.rs`**: the backoff the sync restart uses.
+- **gpui-component's `MessageScroller` and `MessageScrollerState`**: a
+  virtual list for a transcript built on GPUI's `list`. Rows are measured,
+  so wrapped text works. It follows the tail, keeps the scroll anchor when
+  rows are prepended (`prepend`, `splice`), remeasures rows
+  (`remeasure_items`), and has a scrollbar and an optional jump button.
+- **Desktop `ui/`**: `Avatar` (initials, colour by id, 40px and 24px),
+  `Text` and `SelectableText` in the type styles, `Banner`, `RowListState`
+  with `selection()`. Lora italic is already embedded (`ui/fonts.rs`).
+- **Desktop `bridge.rs`**: `Bridge::list_model` holds a `LiveList` as an
+  entity and `keep_current` applies a core observable to one.
+
+Our code is the gap: the mapping from timeline items to rows, the load
+states, the desktop components for a message, the loading loaf, and the
+pane.
+
+## What the user sees
+
+All of this is drawn on the wires' Messages page, light and dark.
+
+### The pane
+
+- A 52px header: the picked row's lead (a hash for a channel or room, the
+  person's 24px avatar for a direct message) and its name in `title-md`,
+  with a hairline under it.
+- Under it the messages, newest at the bottom. The pane opens scrolled to
+  the newest message and stays there as new messages arrive. Scrolled
+  elsewhere, it stays where it is.
+- Picking another row replaces the pane with that room's. Picking nothing
+  (opening another space or Home) returns to "Pick a channel." or "Pick a
+  conversation."
+
+### Messages
+
+- **No bubbles.** Every message sits on the left, the account's own
+  included: a 40px round avatar, then the name in `title-sm` and the time
+  in `caption`, then the text in `body`. Text wraps and keeps its line
+  breaks. People's text and emoji are shown whole.
+- **Runs.** One person's string of messages shows the avatar, name and
+  time once, on the first. A run ends when someone else speaks, when a day
+  label falls between two messages, or at an emote. Nothing else ends it;
+  there is no time rule.
+- **Time** is the local time on a 12-hour clock: "9:12 AM".
+- **Day labels.** Each day that has messages opens with a label in
+  `eyebrow` with a hairline to its right: "Today", "Yesterday", or the
+  date written "Dec 10, 2026". Days are local days.
+- **Text and notices** (`m.text`, `m.notice`) show their plain-text body.
+  A formatted message shows the plain text it carries, which is usually
+  the markdown the person typed.
+- **Emotes** (`m.emote`) stand on their own line: the sender's name then
+  the action, "Mika waves", in Lora italic and `ink-muted`, with no avatar,
+  name header or time, lined up with the message text.
+- **Everything else** shows as its JSON exactly as the server sent it, in
+  `code` on a `danger-soft` block led by an alert icon, under the sender's
+  avatar and name like any message, and in a run like any message. This
+  covers images, files, stickers, polls, messages that can't be decrypted,
+  membership and other state events, and event types loaf has never heard
+  of.
+- **Hover** fills the row with `surface-sunken` across the pane's width.
+- **Selectable.** Names, text, emotes and JSON can be selected with the
+  pointer and copied.
+
+### Events that change another message
+
+- An edit replaces its message's text in place. Nothing marks it as
+  edited.
+- A reaction has no row and is not drawn.
+- A deletion has no row of its own, and the message it deletes loses its
+  row: the rest of its run closes up. A message that was already deleted
+  when it arrived has no row either.
+- A poll response, a poll end, a live-location update and a call decline
+  have no row. The SDK folds each into the poll, location share or call it
+  belongs to, which shows as that event's raw JSON.
+
+### Loading, empty and failed
+
+- **A channel loading:** the header, with the loading loaf centred in the
+  empty pane and no words.
+- **Older messages loading:** a 32px loading loaf with "loading older
+  messages" to its right in `caption` and `ink-muted`, the pair centred
+  above the oldest message. Older messages are asked for when the top of
+  the list comes into view.
+- **The start of the room's history:** nothing. The oldest day label is
+  the top of the list.
+- **A room with no messages:** "No messages yet." in `body` and
+  `ink-muted`, centred in the pane.
+- **Messages that can't be loaded:** where the loaf was, an alert icon in
+  `danger` and one sentence: "Couldn't load messages: can't reach
+  loaf.moe." centred in the pane, or "Couldn't load older messages: can't
+  reach loaf.moe." above the oldest message. There is no button. Core
+  keeps trying and the line goes when it works. A refusal reads with the
+  server's own code and text: "Couldn't load messages: loaf.moe answered
+  M_FORBIDDEN: You are not in this room."
+
+## Core
+
+A new area beside `rooms`, reached from the account's rooms. Nothing in it
+exposes an SDK type; one module holds every use of matrix-sdk-ui's
+timeline, as `rooms/sdk.rs` does for the room list.
+
+### The handle
+
+`Rooms::timeline(&RoomId) -> Timeline`. Holding the `Timeline` keeps the
+room's messages current; dropping it stops the work. Once the account has
+signed out, or for a room the account hasn't joined, its list is empty and
+ended and its state is ended.
+
+- `rows() -> LiveList<TimelineRow>`: the rows now and each batch of
+  inserts, removes and sets.
+- `states() -> TimelineStates`: the load state now and as it changes, in
+  the shape of `SyncStates` (`get`, `next`).
+- `load_older()`: asks for the next page of older events. It does nothing
+  while a page is already loading or the start has been reached.
+
+### Rows
+
+```rust
+pub enum TimelineRow {
+    /// A local day that has messages, above its first one.
+    Day(Date),
+    /// A text, a notice, or an event shown as JSON.
+    Message(Message),
+    /// An action someone sent with `/me`.
+    Emote(Emote),
+}
+
+pub struct Message {
+    pub id: EventId,
+    pub sender: Sender,
+    pub sent: Timestamp,
+    /// Whether it shows the avatar, name and time.
+    pub place: RunPlace,          // Lead | Continued
+    pub content: MessageContent,
+}
+
+pub enum MessageContent {
+    Text(Text),        // m.text: its plain body
+    Notice(Notice),    // m.notice: its plain body
+    Unknown(Unknown),  // anything else: the event's JSON as sent
+}
+
+pub struct Emote {
+    pub id: EventId,
+    pub sender: Sender,
+    pub sent: Timestamp,
+    /// What follows the name: "waves".
+    pub action: String,
+}
+
+pub struct Sender {
+    pub id: UserId,
+    /// Their display name in this room, when they have one.
+    pub name: Option<String>,
+}
+```
+
+- `Text`, `Notice`, `Emote` and `Unknown` are the strong types: one per
+  kind this slice draws, and one catch-all. A kind gets its own type in
+  the slice that first draws it.
+- `Unknown` holds the event's JSON as the server sent it, unparsed and
+  unformatted.
+- `Date` is a local calendar day (year, month, day). `Timestamp` is
+  milliseconds since the Unix epoch. `EventId` is a Matrix event id.
+- Rows are keyed for `LiveList`: a message or emote by its event id, a day
+  by its date.
+- `place` is worked out by core: `Lead` when the row above is a day, an
+  emote, or a message from someone else; `Continued` otherwise.
+
+### From the SDK's timeline
+
+- The timeline is built live (`TimelineFocus::Live`), with threaded events
+  shown in place as ordinary messages, with events the SDK fails to parse
+  added (`add_failed_to_parse(true)`), and with an event filter that lets
+  through everything except the three folded kinds: an edit, a reaction,
+  and a redaction of an existing event. The SDK folds poll responses, poll
+  ends, live-location updates and call declines into their target before
+  the filter is asked.
+- Each batch of the SDK's diffs is applied to core's copy of the items,
+  the rows are worked out from the whole copy, and `reconcile` turns them
+  into inserts, removes and sets, as the space rows do.
+- An event item becomes `Text`, `Notice` or `Emote` when it is an
+  `m.room.message` of that type. A redacted item becomes no row: the SDK
+  drops a message's JSON when it is deleted (`RemoteEventTimelineItem::
+  redact`). Every other event item becomes `Unknown` with its
+  `original_json`.
+- The SDK's date dividers become `Day` rows; core converts each to a local
+  date with chrono, which the SDK already uses for the split. The read
+  marker and the timeline-start item become no row.
+- A sender's name is the profile's display name once the SDK has it.
+
+### Load states
+
+```rust
+pub struct TimelineState {
+    pub newest: Load,      // the first load of the room
+    pub older: OlderLoad,  // pages before what is shown
+}
+
+pub enum Load { Loading, Loaded, Failed(LoadError) }
+pub enum OlderLoad { More, Loading, Failed(LoadError), Start }
+```
+
+- `newest` is `Loading` from the moment the handle is made. It is `Loaded`
+  once the timeline is built and either holds an event or has finished one
+  page of back-pagination. Events the store already holds show at once,
+  offline too.
+- `older` is `More` until `load_older` runs, `Loading` while a page is in
+  flight, `Start` once the room's first event has been reached.
+- A failure sets `Failed` and core tries again with `retry.rs`'s backoff
+  for as long as the handle is held. The state stays `Failed` between
+  tries and changes when a try works.
+
+### Errors
+
+```rust
+pub enum LoadError {
+    /// The server gave no Matrix answer.
+    CouldntReach(Unreachable),
+    /// The server's answer, kept whole.
+    Refused(Refusal),
+    /// matrix-sdk failed on this device; `message` is its own text.
+    Sdk { message: String },
+}
+```
+
+Built by `From` impls on the SDK's timeline and pagination errors, in the
+SDK module.
+
+## Desktop
+
+### Components (`ui/`)
+
+- **`message`**: the Message component from the design system. It draws a
+  lead message, a continued message, an emote line, a day label, and the
+  raw-JSON block, each from plain inputs (person id and name, the time as
+  text, the words). Text parts are `SelectableText`. The row hover lives
+  here.
+- **`message_list`**: the scrolling list, built on gpui-component's
+  `MessageScroller` and `MessageScrollerState` with the jump button off.
+  It takes rows as inserts, removes and sets, opens at the end, follows
+  the end, keeps its place when rows arrive above, and reports when its
+  top comes into view. It has a slot above the first row for the loading
+  loaf or the error line.
+- **`loading_loaf`**: the design system's loading loaf at the two sizes
+  the wires use, following `motion.md`, reduced motion included.
+
+### The pane (`features/shell/`)
+
+- The shell observes the column's selection. A selected row opens that
+  room's `Timeline` through the bridge; clearing the selection drops it.
+- A bridge model holds the timeline's rows and passes each batch on, so
+  the list can splice; a second holds its `TimelineState`.
+- The pane draws the header, then by state: the centred loaf (`newest` is
+  `Loading` with no rows), the centred error line (`Failed` with no
+  rows), "No messages yet." (`Loaded`, no rows, `older` is `Start`), or
+  the list. Above the list's first row: the small loaf and its label
+  while `older` is `Loading`, the error line while it is `Failed`.
+- When the list's top comes into view and `older` is `More`, the pane
+  calls `load_older`.
+- A sender with no display name shows their user id's local part, as the
+  profile card does.
+
+### Words (`messages.rs`)
+
+- `NO_MESSAGES_YET`, `LOADING_OLDER_MESSAGES`.
+- `clock_time`: a timestamp as "9:12 AM" in the local zone.
+- `day_label`: a date as "Today", "Yesterday" or "Dec 10, 2026", given
+  today's date.
+- `emote`: a name and an action as "Mika waves".
+- `couldnt_load_messages` and `couldnt_load_older_messages`: a server name
+  and a `LoadError` as one sentence.
+
+Desktop takes chrono as a direct dependency for the local clock time and
+today's date. It is already in the build through matrix-sdk-ui.
+
+## Tests
+
+Core, against the mock server the room-list tests use:
+
+- Text, notice and emote events become their rows; an image, a state event
+  and a custom event type each become `Unknown` holding the JSON sent.
+- A run: three messages from one person are `Lead`, `Continued`,
+  `Continued`; another sender, a new day, and an emote each start a new
+  `Lead` after them.
+- An edit changes its message's row with one set; a reaction adds no row;
+  deleting a message removes its row, and the message after it becomes
+  the `Lead` when the deleted one led the run.
+- `load_older` puts older rows above the ones held, as inserts, and
+  `older` reaches `Start` at the room's first event.
+- A failed page sets `Failed` with the typed error, and a later try that
+  works clears it.
+- Dropping the handle ends the list.
+
+Day tests place events more than a day apart so they hold in any zone.
+
+Desktop:
+
+- `day_label` picks today, yesterday or the written date; `clock_time`
+  renders morning, noon and midnight on the 12-hour clock.
+- Selecting a row shows its messages; clearing the selection shows the
+  prompt again.
+- The pane shows the loaf, the error line, the empty line or the list for
+  each state.
+- The list stays at its end as a row arrives, and keeps its place as rows
+  arrive above.
+- Bringing the top into view asks for older messages once.
+
+No test checks a label or a fixed sentence against its own text.
+
+## Order
+
+Core first, then the `ui/` components, then the pane, on one branch based
+on `feat/messages-module`. Whether that goes up as one PR or two is
+Chris's call when it is ready.
+
+## Left to the builder
+
+- The exact Rust names and module layout, within the shapes above and
+  `docs/rust-style.md`.
+- How many events a page asks for.
+- How the selected row's key leads to its room id. A person's row is keyed
+  by user id today; the builder carries the room id where it is needed.
+- How the emote's type (Lora italic, weight 500, 15px on 22px) is set in
+  `ui/`, given the type styles come from the design tokens.
+- Whether `SelectableText` selection can run across rows. Within one row
+  is enough.
+- Confirming from the SDK's source that every remote event item that is
+  not redacted carries `original_json`, and saying so before building if
+  one kind does not.
+- Pixel values not fixed by the wires or the Message spec.
+
+## Calls made while writing this
+
+Marked so Chris can overrule them:
+
+- Poll responses, poll ends, live-location updates and call declines
+  have no row, since the SDK's timeline gives them none.
+- A reply shows as an ordinary message, and a message in a thread shows in
+  the channel in its place, since neither feature is drawn.
+- An edited message shows no "edited" mark.
+- The day label does not change at midnight while a channel stays open; it
+  is right the next time the pane draws.
+- Time and date are English and 12-hour whatever the system's locale.
+- A sender with no display name shows their user id's local part.
+- The failure line names the server by the name the can't-reach banner
+  uses. Both show at once when the server can't be reached.
+- The words "No messages yet." and "Couldn't load messages: …" are the
+  ones drawn on the wires; Chris picked the states, the exact wording is
+  proposed.
+- An emote has the same gap above it as a new person's message, and shows
+  no time.
+- The scrollbar is gpui-component's, as the channel column's is.
