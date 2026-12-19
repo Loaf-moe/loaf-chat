@@ -216,7 +216,8 @@ The states are the approved mockups 1–7; the signed-in placeholder is 8.
   each render. It goes once a sign-in attempt starts, password or browser:
   core clears the restore error as the attempt starts, answers `None`
   and publishes `SignedOut` again, which redraws the screen. The stored
-  session and its store stay as they are. The banner stays gone whether
+  session and its store stay as they are unless the attempt succeeds,
+  which replaces them. The banner stays gone whether
   the attempt is refused, fails, is cancelled or succeeds. An attempt
   that returns before it starts (empty fields, another under way) leaves
   it. The `SignedOut` after a sign-out
