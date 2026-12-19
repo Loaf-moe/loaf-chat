@@ -17,6 +17,7 @@ pub mod icon_button;
 pub mod input;
 pub mod inset_panel;
 pub mod list_row;
+pub mod loading_loaf;
 pub mod logo;
 pub mod motion;
 pub mod progress;
