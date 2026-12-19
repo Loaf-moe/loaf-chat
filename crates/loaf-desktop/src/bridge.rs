@@ -3,11 +3,14 @@
 
 use alloc::sync::Arc;
 
-use gpui::{App, AppContext as _, Context, Entity, Global, Task};
+use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
 use loaf_core::core::{Core, CoreConfig, StartError};
 use loaf_core::ports::secret_store::SecretStoreError;
-use loaf_core::rooms::{LiveList, Rooms, SyncState};
+use loaf_core::rooms::{LiveList, Rooms, SyncState, VectorDiff};
 use loaf_core::session::{Account, Ended, Profile, SessionState};
+use loaf_core::timeline::{Timeline, TimelineRow, TimelineState};
+
+use crate::ui::message_list::ListChange;
 
 /// The running core.
 pub struct Bridge {
@@ -77,6 +80,43 @@ impl Bridge {
                 },
                 |model: &mut ListModel<T>, rows| model.rows = rows,
             ),
+        })
+    }
+
+    /// `timeline` as an entity holding its rows and its load state. Each
+    /// batch of changes to the rows is emitted as a [`TimelineChange`]
+    /// once the rows hold it. Holds the timeline, so the core keeps it
+    /// current, until the entity is dropped.
+    pub fn timeline_model(timeline: Timeline, cx: &mut App) -> Entity<TimelineModel> {
+        let mut list = timeline.rows();
+        let mut states = timeline.states();
+        let rows = list.rows().to_vec();
+        let state = states.get();
+        cx.new(|cx| TimelineModel {
+            timeline,
+            rows,
+            state,
+            _listen: [
+                cx.spawn(async move |model, cx| {
+                    while let Some(batch) = list.next().await {
+                        let rows = list.rows().to_vec();
+                        let changes = TimelineChange::of(&batch, rows.len());
+                        let updated = model.update(cx, |model: &mut TimelineModel, cx| {
+                            model.rows = rows;
+                            cx.emit(changes);
+                            cx.notify();
+                        });
+                        if updated.is_err() {
+                            break;
+                        }
+                    }
+                }),
+                keep_current(
+                    cx,
+                    async move || states.next().await,
+                    |model: &mut TimelineModel, state| model.state = state,
+                ),
+            ],
         })
     }
 
@@ -192,5 +232,66 @@ impl<T> ListModel<T> {
     #[must_use]
     pub fn rows(&self) -> &[T] {
         &self.rows
+    }
+}
+
+/// A room's rows and how far they have loaded, for views to observe.
+pub struct TimelineModel {
+    /// The room's timeline: held so the core keeps it current.
+    timeline: Timeline,
+    /// The rows after the latest batch of changes.
+    rows: Vec<TimelineRow>,
+    /// What the core last published.
+    state: TimelineState,
+    /// Apply the core's rows and states to this entity.
+    _listen: [Task<()>; 2],
+}
+
+impl TimelineModel {
+    /// The rows after the latest batch of changes, oldest first.
+    #[must_use]
+    pub fn rows(&self) -> &[TimelineRow] {
+        &self.rows
+    }
+
+    /// How far the messages have loaded.
+    #[must_use]
+    pub const fn state(&self) -> &TimelineState {
+        &self.state
+    }
+
+    /// Asks the core for a page of older messages; see
+    /// [`Timeline::load_older`] for when it does nothing.
+    pub fn load_older(&self) {
+        self.timeline.load_older();
+    }
+}
+
+impl EventEmitter<TimelineChange> for TimelineModel {}
+
+/// One batch of changes to a timeline's rows, in the order they apply.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TimelineChange(pub Vec<ListChange>);
+
+impl TimelineChange {
+    /// `batch` as a list's changes; `count` is how many rows there are
+    /// after it. A batch holding anything but inserts, removes and sets,
+    /// which the core doesn't send, replaces the rows whole.
+    fn of(batch: &[VectorDiff<TimelineRow>], count: usize) -> Self {
+        let changes: Option<Vec<ListChange>> = batch.iter().map(list_change).collect();
+        Self(changes.unwrap_or_else(|| vec![ListChange::Reset { count }]))
+    }
+}
+
+/// `diff` as a list's change; `None` for a kind the core doesn't send.
+const fn list_change(diff: &VectorDiff<TimelineRow>) -> Option<ListChange> {
+    if let VectorDiff::Insert { index, value: _ } = diff {
+        Some(ListChange::Insert { index: *index })
+    } else if let VectorDiff::Remove { index } = diff {
+        Some(ListChange::Remove { index: *index })
+    } else if let VectorDiff::Set { index, value: _ } = diff {
+        Some(ListChange::Set { index: *index })
+    } else {
+        None
     }
 }

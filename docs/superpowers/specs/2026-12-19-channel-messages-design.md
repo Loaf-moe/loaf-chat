@@ -333,24 +333,47 @@ SDK module.
   `MessageScroller` and `MessageScrollerState` with the jump button off.
   It takes rows as inserts, removes and sets, opens at the end, follows
   the end, keeps its place when rows arrive above, and reports when its
-  top comes into view. It has a slot above the first row for the loading
-  loaf or the error line.
+  top comes into view. The slot over the first row, for the loading loaf
+  or the error line, is always the scroller's first row and is empty when
+  nothing shows there. "In view" means the last frame drew that slot: the
+  scroller draws rows up to 400px outside the viewport, so an older page
+  is asked for a little before the top shows. Rows that arrive above a
+  list scrolled to its very top leave the row that was first at the top
+  of the viewport, so a loaded page is read by scrolling up.
 - **`loading_loaf`**: the design system's loading loaf at the two sizes
-  the wires use, following `motion.md`, reduced motion included.
+  the wires use, following `motion.md`, reduced motion included. GPUI
+  clips only to rectangles, so the rising circle is painted as rows one
+  device pixel tall.
+- **`pane_header`**: the 52px header: a lead (`icon-md` in `ink-muted`,
+  or a 24px avatar), the name in `title-md`, and the hairline under it.
+- **`surface`** mounts gpui-base's `TextSelectionLayer`, which selection
+  needs: every `SelectableText` in the app can be selected, message text
+  and error banners alike.
+- `LoadNotice` has four forms: `loading` and `failed` centred in the
+  pane, `loading_older` and `failed_older` above the oldest message.
 
 ### The pane (`features/shell/`)
 
 - The shell observes the column's selection. A selected row opens that
   room's `Timeline` through the bridge; clearing the selection drops it.
-- A bridge model holds the timeline's rows and passes each batch on, so
-  the list can splice; a second holds its `TimelineState`.
+  A row's key names its room through the lists the column was built
+  from, since a channel's key also carries its category.
+- One bridge model, `TimelineModel`, holds the `Timeline`, its rows and
+  its `TimelineState`, and emits each batch of row changes as a
+  `TimelineChange`, so the list can splice. Core re-exports eyeball-im's
+  `VectorDiff`, the type `LiveList::next` already returns, so the bridge
+  can name it.
 - The pane draws the header, then by state: the centred loaf (`newest` is
   `Loading` with no rows), the centred error line (`Failed` with no
   rows), "No messages yet." (`Loaded`, no rows, `older` is `Start`), or
   the list. Above the list's first row: the small loaf and its label
   while `older` is `Loading`, the error line while it is `Failed`.
 - When the list's top comes into view and `older` is `More`, the pane
-  calls `load_older`.
+  calls `load_older`. A list shorter than the pane keeps its top in view,
+  so pages load until the pane is full or the room's start is held.
+- A room that is loaded with no row to show but more to load (every held
+  event folds into another message) shows the centred loaf and loads the
+  next page.
 - A sender with no display name shows their user id's local part, as the
   profile card does.
 

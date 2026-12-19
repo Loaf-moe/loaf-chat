@@ -1,0 +1,254 @@
+//! A channel's messages: picking a row in the column shows that room's
+//! messages beside it, and older ones load as its top comes into view.
+
+use gpui::{TestAppContext, VisualTestContext};
+use loaf_core::session::Refusal;
+use loaf_core::test_support::{
+    HeldResponse, MessagesAnswer, SyncedEvent, SyncedRoom, messages_answer, messages_requests, mount_hierarchy,
+    mount_messages,
+};
+use loaf_core::timeline::LoadError;
+use loaf_desktop::messages;
+
+use crate::support::{Homeserver, Ports, click, is_shown, open_app, sign_in, text, wait_for, wait_until};
+
+/// The server name of the account the mock homeserver signs in.
+const SERVER: &str = "example.org";
+/// The channel most tests open.
+const GENERAL: &str = "!general:example.org";
+/// When a test's first event was sent.
+const SENT: u64 = 1_797_000_000_000;
+
+/// An `m.room.message` of `msgtype` from `@{sender}:example.org`.
+fn said(id: &str, sender: &str, msgtype: &str, body: &str) -> SyncedEvent {
+    SyncedEvent::message(id, &format!("@{sender}:example.org"), SENT, msgtype, body)
+}
+
+/// An `m.text` from `@{sender}:example.org`.
+fn wrote(id: &str, sender: &str, body: &str) -> SyncedEvent {
+    said(id, sender, "m.text", body)
+}
+
+/// The room `!{name}:example.org` named `name`, with Mika in it, holding
+/// `events`.
+fn room(name: &str, events: &[SyncedEvent]) -> SyncedRoom {
+    SyncedRoom::room(&format!("!{name}:example.org"), name)
+        .with_members(&[("@mika:example.org", "Mika"), ("@nameless:example.org", "  ")])
+        .with_events(events)
+}
+
+/// The debug label of the pane's header for the room named `name`.
+fn header(name: &str) -> String {
+    format!("pane-header {name}")
+}
+
+/// The app open on Home, signed in to an account holding rooms and the
+/// space Loaf.
+struct Chat {
+    /// What `general`'s `/messages` answers.
+    older: MessagesAnswer,
+}
+
+impl Chat {
+    /// Signs in and waits for Home's rooms. Every room's `/messages` says
+    /// the room starts with what sync sent, until a test changes
+    /// `general`'s.
+    fn open<'app>(
+        cx: &'app mut TestAppContext,
+        ports: &Ports,
+        rooms: &[SyncedRoom],
+    ) -> (&'app mut VisualTestContext, Self) {
+        Self::open_before(cx, ports, rooms, async |_| {})
+    }
+
+    /// As [`Self::open`], mounting what `mount` mounts before signing in.
+    fn open_before<'app>(
+        cx: &'app mut TestAppContext,
+        ports: &Ports,
+        rooms: &[SyncedRoom],
+        mount: impl AsyncFnOnce(&Homeserver),
+    ) -> (&'app mut VisualTestContext, Self) {
+        let mut synced = rooms.to_vec();
+        synced.push(SyncedRoom::space("!loaf:example.org", "Loaf"));
+        let (server, older) = ports.block_on(async {
+            let server = Homeserver::new().await;
+            let total = u32::try_from(synced.len()).unwrap();
+            server.mount_synced_account(&synced, total).await;
+            mount_hierarchy(&server.mock, "!loaf:example.org", &[]).await;
+            server.mount_display_name("Alice").await;
+            mount(&server).await;
+            let mut older = None;
+            for room in rooms {
+                let answer = mount_messages(&server.mock, room.id(), &[], None).await;
+                if room.id() == GENERAL {
+                    older = Some(answer);
+                }
+            }
+            (server, older.unwrap())
+        });
+        let cx = open_app(cx, ports, server.address());
+        sign_in(cx, ports, &server);
+        wait_for(cx, "rail-item Loaf");
+        (cx, Self { older })
+    }
+}
+
+/// Holds `general`'s next `/messages` answer, `events` and the room's
+/// start, until the test releases it.
+async fn hold_older(server: &Homeserver, events: &[SyncedEvent]) -> HeldResponse {
+    let (held, responder) = HeldResponse::new(messages_answer(GENERAL, events, None));
+    messages_requests(GENERAL)
+        .respond_with(responder)
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(server.mock.server())
+        .await;
+    held
+}
+
+/// Picks the row named `name` in the column.
+fn pick(cx: &mut VisualTestContext, name: &str) {
+    let row = format!("list-row {name}");
+    wait_for(cx, &row);
+    click(cx, &row);
+}
+
+#[gpui::test]
+fn picking_a_channel_shows_its_messages(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let general = room(
+        "general",
+        &[wrote("$1", "mika", "morning"), wrote("$2", "mika", "anyone up?")],
+    );
+    let (cx, _chat) = Chat::open(cx, &ports, &[general]);
+
+    pick(cx, "general");
+    wait_for(cx, &text("anyone up?"));
+    assert!(is_shown(cx, &header("general")));
+    assert!(is_shown(cx, &text("morning")));
+    assert!(is_shown(cx, &text("Mika")));
+    assert!(!is_shown(cx, &text(messages::PICK_A_CONVERSATION)));
+}
+
+#[gpui::test]
+fn opening_a_space_shows_the_prompt_again(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _chat) = Chat::open(cx, &ports, &[room("general", &[wrote("$1", "mika", "morning")])]);
+    pick(cx, "general");
+    wait_for(cx, &text("morning"));
+
+    click(cx, "rail-item Loaf");
+    wait_for(cx, &text(messages::PICK_A_CHANNEL));
+    assert!(!is_shown(cx, &header("general")));
+    assert!(!is_shown(cx, &text("morning")));
+}
+
+#[gpui::test]
+fn picking_a_direct_message_shows_its_messages(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let bob = SyncedRoom::room("!bob:example.org", "")
+        .direct_with(&["@bob:example.org"])
+        .with_heroes(&[("@bob:example.org", "Bob")])
+        .with_members(&[("@bob:example.org", "Bob")])
+        .with_events(&[wrote("$1", "bob", "lunch?")]);
+    let (cx, _chat) = Chat::open(cx, &ports, &[room("general", &[]), bob]);
+
+    pick(cx, "Bob");
+    wait_for(cx, &text("lunch?"));
+    assert!(is_shown(cx, &header("Bob")));
+}
+
+#[gpui::test]
+fn a_room_with_no_messages_says_so(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _chat) = Chat::open(cx, &ports, &[room("general", &[])]);
+
+    pick(cx, "general");
+    wait_for(cx, &text(messages::NO_MESSAGES_YET));
+}
+
+#[gpui::test]
+fn a_page_that_fails_shows_why_and_recovers(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, chat) = Chat::open(cx, &ports, &[room("general", &[wrote("$2", "mika", "anyone up?")])]);
+    chat.older.refuse("M_FORBIDDEN", "You are not in this room");
+    let refused = LoadError::Refused(Refusal {
+        code: "M_FORBIDDEN".to_owned(),
+        message: "You are not in this room".to_owned(),
+    });
+    let sentence = text(&messages::couldnt_load_older_messages(SERVER, &refused));
+
+    pick(cx, "general");
+    wait_for(cx, &sentence);
+    assert!(is_shown(cx, &text("anyone up?")));
+
+    chat.older.set(&[wrote("$1", "mika", "morning")], None);
+    wait_for(cx, &text("morning"));
+    wait_until(cx, |cx| !is_shown(cx, &sentence));
+}
+
+#[gpui::test]
+fn the_top_coming_into_view_loads_older_messages_once(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let general = room("general", &[wrote("$2", "mika", "anyone up?")]);
+    let mut held = None;
+    let (cx, chat) = Chat::open_before(cx, &ports, &[general], async |server| {
+        held = Some(hold_older(server, &[wrote("$1", "mika", "morning")]).await);
+    });
+    let held = held.unwrap();
+
+    pick(cx, "general");
+    wait_for(cx, &text(messages::LOADING_OLDER_MESSAGES));
+    assert!(is_shown(cx, &text("anyone up?")));
+    held.release();
+    wait_for(cx, &text("morning"));
+    wait_until(cx, |cx| !is_shown(cx, &text(messages::LOADING_OLDER_MESSAGES)));
+    assert_eq!(chat.older.answered(), 0, "the held answer said the room starts there");
+}
+
+#[gpui::test]
+fn switching_rooms_mid_load_shows_only_the_new_room(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let rooms = [
+        room("general", &[wrote("$2", "mika", "anyone up?")]),
+        room("kitchen", &[wrote("$9", "mika", "soup is on")]),
+    ];
+    let mut held = None;
+    let (cx, _chat) = Chat::open_before(cx, &ports, &rooms, async |server| {
+        held = Some(hold_older(server, &[wrote("$1", "mika", "morning")]).await);
+    });
+    let held = held.unwrap();
+    pick(cx, "general");
+    wait_for(cx, &text(messages::LOADING_OLDER_MESSAGES));
+
+    pick(cx, "kitchen");
+    held.release();
+    wait_for(cx, &text("soup is on"));
+    assert!(is_shown(cx, &header("kitchen")));
+    for gone in ["anyone up?", "morning"] {
+        assert!(!is_shown(cx, &text(gone)), "{gone}");
+    }
+}
+
+#[gpui::test]
+fn a_sender_without_a_name_shows_their_local_part(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _chat) = Chat::open(cx, &ports, &[room("general", &[wrote("$1", "nameless", "hello")])]);
+
+    pick(cx, "general");
+    wait_for(cx, &text("hello"));
+    assert!(is_shown(cx, &text("nameless")));
+}
+
+#[gpui::test]
+fn an_emote_reads_name_then_action(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _chat) = Chat::open(
+        cx,
+        &ports,
+        &[room("general", &[said("$1", "mika", "m.emote", "waves")])],
+    );
+
+    pick(cx, "general");
+    wait_for(cx, &text(&messages::emote("Mika", "waves")));
+}

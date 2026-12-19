@@ -22,6 +22,7 @@ pub mod logo;
 pub mod message;
 pub mod message_list;
 pub mod motion;
+pub mod pane_header;
 pub mod progress;
 pub mod row_list;
 pub mod selectable_text;

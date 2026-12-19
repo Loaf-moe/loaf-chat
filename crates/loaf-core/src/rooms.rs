@@ -17,6 +17,7 @@ mod service;
 mod sync;
 
 pub use error::{SyncFailure, SyncSetupError};
+pub use eyeball_im::VectorDiff;
 pub(crate) use live_list::reconcile;
 pub use live_list::{Keyed, LiveList};
 pub use room_id::{InvalidRoomId, RoomId};

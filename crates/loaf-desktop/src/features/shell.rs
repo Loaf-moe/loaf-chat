@@ -3,6 +3,7 @@
 //! floating at the bottom left.
 
 mod channel_column;
+mod conversation;
 mod profile_card;
 
 use alloc::rc::Rc;
@@ -11,7 +12,7 @@ use gpui::{
     App, AppContext as _, Bounds, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
     Render, SharedString, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
-use loaf_core::rooms::{Channel, DirectRow, LiveList, Rooms, Space, SpaceRow, SyncState};
+use loaf_core::rooms::{Channel, DirectRow, LiveList, RoomId, Rooms, Space, SpaceRow, SyncState};
 use loaf_core::session::{Account, Ended};
 
 use crate::bridge::{Bridge, ListModel, ProfileModel, SyncModel};
@@ -24,7 +25,8 @@ use crate::ui::surface::Surface;
 use crate::ui::text::{Text, TextStyle, Tone};
 use crate::ui::theme::SPACE_2;
 use crate::ui::window_chrome::TitleBarRow;
-use channel_column::{ChannelColumn, home_entries, space_entries};
+use channel_column::{ChannelColumn, home_entries, home_room, space_entries, space_room};
+use conversation::Conversation;
 use profile_card::ProfileCard;
 
 /// How far the foot (the profile card and the problem banner) sits in from
@@ -59,13 +61,17 @@ pub struct Shell {
     content: ColumnContent,
     /// The column's rows and the selected one.
     column: Entity<RowListState>,
+    /// The room whose row is selected, by that row's key, and its
+    /// messages.
+    conversation: Option<(SharedString, Entity<Conversation>)>,
     /// The room both lists leave under their last row, so it scrolls clear
     /// of the foot: the foot's height as last drawn, its inset and air.
     /// `None` until the foot is first drawn, while each list keeps its own.
     room_below: Option<Pixels>,
-    /// Redraws the shell as the sync, the profile and the spaces change, and
-    /// goes Home when the open space leaves the rail.
-    _observing: [Subscription; 3],
+    /// Redraws the shell as the sync, the profile and the spaces change,
+    /// goes Home when the open space leaves the rail, and opens the room
+    /// whose row is selected.
+    _observing: [Subscription; 4],
 }
 
 /// What the column lists, with the lists that keep it current.
@@ -151,6 +157,22 @@ impl ColumnContent {
         }
     }
 
+    /// The room the row keyed `key` opens.
+    fn room(&self, key: &str, cx: &App) -> Option<RoomId> {
+        match self {
+            Self::Home {
+                direct,
+                rooms,
+                _observing: _,
+            } => home_room(direct.read(cx).rows(), rooms.read(cx).rows(), key),
+            Self::Space {
+                space: _,
+                rows,
+                _observing: _,
+            } => space_room(rows.read(cx).rows(), key),
+        }
+    }
+
     /// What the content beside the column says: pick a channel in a space,
     /// a conversation on Home.
     const fn prompt(&self) -> &'static str {
@@ -191,6 +213,7 @@ impl Shell {
         let spaces = Bridge::list_model(rooms.spaces()?, cx);
         let (direct, home_rooms) = Self::home_lists(&rooms)?;
         Ok(cx.new(|cx: &mut Context<Self>| {
+            let column = cx.new(RowListState::new);
             let observing = [
                 cx.observe(&sync, |_, _, cx| cx.notify()),
                 cx.observe(&profile, |_, _, cx| cx.notify()),
@@ -199,6 +222,7 @@ impl Shell {
                     this.close_gone_space(cx);
                     cx.notify();
                 }),
+                cx.observe(&column, |this, _, cx| this.open_selected_room(cx)),
             ];
             let mut shell = Self {
                 account,
@@ -208,7 +232,8 @@ impl Shell {
                 rail_items: Self::rail_items(&spaces, cx),
                 spaces,
                 content: ColumnContent::home(direct, home_rooms, cx),
-                column: cx.new(RowListState::new),
+                column,
+                conversation: None,
                 room_below: None,
                 _observing: observing,
             };
@@ -264,6 +289,34 @@ impl Shell {
     fn show_rows(&mut self, cx: &mut Context<Self>) {
         let entries = self.content.entries(cx);
         self.column.update(cx, |column, cx| column.show(entries, cx));
+    }
+
+    /// Opens the room whose row is selected, beside the column; with
+    /// nothing selected, or a row that opens no room, nothing is open.
+    /// The room already open stays as it is.
+    fn open_selected_room(&mut self, cx: &mut Context<Self>) {
+        let selected = self.column.read(cx).selection().cloned();
+        if selected.as_ref() == self.conversation.as_ref().map(|(key, _)| key) {
+            return;
+        }
+        self.conversation = selected.and_then(|key| {
+            let room = self.content.room(&key, cx)?;
+            let row = self.content.entries(cx).into_iter().find_map(|entry| match entry {
+                ListEntry::Row(row) if row.key == key => Some(row),
+                ListEntry::Row(_)
+                | ListEntry::Section(_)
+                | ListEntry::Label {
+                    key: _,
+                    name: _,
+                    lead: _,
+                } => None,
+            })?;
+            let server: SharedString = self.account.user().server_name().to_owned().into();
+            let rooms = self.rooms.clone();
+            let conversation = cx.new(|cx| Conversation::new(&rooms, &room, row.name, row.lead, server, cx));
+            Some((key, conversation))
+        });
+        cx.notify();
     }
 
     /// Leaves room under both lists for a foot `height` tall, redrawing
@@ -348,15 +401,18 @@ impl Render for Shell {
                             .size_full()
                             .child(ChannelColumn::new(self.title(), &self.column))
                             .child(Divider::Down)
-                            .child(
-                                div()
+                            .child(match &self.conversation {
+                                Some((_, conversation)) => {
+                                    div().flex_1().min_w_0().h_full().child(conversation.clone())
+                                }
+                                None => div()
                                     .flex_1()
                                     .min_w_0()
                                     .flex()
                                     .items_center()
                                     .justify_center()
                                     .child(Text::new(TextStyle::Body, self.content.prompt()).tone(Tone::Muted)),
-                            ),
+                            }),
                     )),
                 )
                 .child(

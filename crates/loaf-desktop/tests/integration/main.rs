@@ -16,6 +16,8 @@ mod browser;
 #[cfg(test)]
 mod channel_list;
 #[cfg(test)]
+mod messages;
+#[cfg(test)]
 mod password;
 #[cfg(test)]
 mod restore_error;

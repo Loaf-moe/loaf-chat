@@ -477,7 +477,7 @@ fn an_unjoined_channel_is_muted_with_a_disabled_join(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn selecting_a_row_marks_it_and_nothing_more(cx: &mut TestAppContext) {
+fn selecting_a_row_marks_it_and_opens_its_room(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let (cx, _shell) = Shell::open(cx, &ports);
     open_loaf(cx);
@@ -485,7 +485,8 @@ fn selecting_a_row_marks_it_and_nothing_more(cx: &mut TestAppContext) {
     click(cx, "list-row general");
     wait_for(cx, "list-row general selected");
     assert!(!is_shown(cx, "list-row welcome selected"));
-    assert!(is_shown(cx, &text(messages::PICK_A_CHANNEL)));
+    wait_for(cx, "pane-header general");
+    assert!(!is_shown(cx, &text(messages::PICK_A_CHANNEL)));
     assert!(is_shown(cx, "heading Loaf"));
 }
 

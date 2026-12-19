@@ -203,6 +203,7 @@ impl RenderOnce for EmoteRow {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = *cx.global::<Scheme>();
         let name = format!("message-text {}", self.id);
+        let words = format!("text {}", self.line);
         let key = part_key(&ElementId::Name(self.id), "text");
         let fill = scheme.surface_sunken;
         div().w_full().pt(SPACE_4).child(
@@ -217,7 +218,11 @@ impl RenderOnce for EmoteRow {
                     .text_size(EMOTE_SIZE)
                     .line_height(EMOTE_LINE)
                     .text_color(scheme.ink_muted)
-                    .child(Selectable::new(key, self.line).selection_color(scheme.selection)),
+                    .child(
+                        div()
+                            .debug_selector(move || words)
+                            .child(Selectable::new(key, self.line).selection_color(scheme.selection)),
+                    ),
             ),
         )
     }

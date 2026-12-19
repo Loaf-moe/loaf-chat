@@ -1,6 +1,9 @@
 //! Text that can be selected and copied, set in a type style.
 
-use gpui::{App, ElementId, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div};
+use gpui::{
+    App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _,
+    Window, div,
+};
 use gpui_base::SelectableText as Selectable;
 
 use crate::ui::text::{TextStyle, Tone};
@@ -8,7 +11,8 @@ use crate::ui::theme::Scheme;
 
 /// Words in a type style and tone that can be selected with the pointer and
 /// copied, such as an error people quote when asking for help. It goes
-/// anywhere [`Text`](crate::ui::text::Text) goes.
+/// anywhere [`Text`](crate::ui::text::Text) goes, and tests find it by the
+/// same name: `text {words}`.
 #[derive(IntoElement)]
 pub struct SelectableText {
     /// Names this run in the window's selection.
@@ -43,9 +47,11 @@ impl SelectableText {
 impl RenderOnce for SelectableText {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = *cx.global::<Scheme>();
+        let name = format!("text {}", self.words);
         let text = self.style.cased(self.words);
         self.style
             .apply(div())
+            .debug_selector(move || name)
             .text_color(self.tone.color(&scheme))
             .child(Selectable::new(self.id, text).selection_color(scheme.selection))
     }
@@ -54,8 +60,8 @@ impl RenderOnce for SelectableText {
 #[cfg(test)]
 mod unit_tests {
     use gpui::{
-        Context, InteractiveElement as _, IntoElement, Modifiers, MouseButton, Render, TestAppContext,
-        VisualTestContext, Window, WindowAppearance, div, point, px,
+        Context, IntoElement, Modifiers, MouseButton, Render, TestAppContext, VisualTestContext, Window,
+        WindowAppearance, div, point, px,
     };
     use gpui_base::{TextSelection, TextSelectionLayer};
 
