@@ -5,8 +5,11 @@
 **Goal.** Every label and sentence the desktop app shows is in
 `crates/loaf-desktop/src/messages.rs`.
 
-**Not in this change.** Translations or a locale setting. Core's error
-`Display` text, which goes to logs. Any change to what the app says.
+**Not in this change.** Translations or a locale setting. Any change to
+what the app says. An error's own `Display` text, core's and the bridge's:
+it goes to logs, and the start-failure page shows it whole as the detail
+under the heading. The device name the homeserver stores
+(`startup.rs`), which other clients show.
 
 ## Approaches
 
@@ -19,16 +22,17 @@
 
 ## Design
 
-- `messages.rs` is a public module of `loaf-desktop` with one section per
-  screen, in the order the app shows them: start failure, sign-in, first
-  sync, shell.
+- `messages.rs` is a public module of `loaf-desktop` in sections: text used
+  everywhere (the retry button, a banner's dismiss tooltip, the menu's quit
+  item), the brand panel, a person's status, then one per screen in the
+  order the app shows them: start failure, sign-in, first sync, shell.
 - A message with nothing filled in is a `pub const`. A message that names
   something (a server, a provider, a count) is a `pub fn` taking it and
   returning the `String`.
 - A message chosen by an error is a function taking the error:
   `password_error`, `browser_error`, `discover_error`, `discover_banner`,
-  `restore_banner`, `lacks_feature`. Each holds the match from the
-  error's variants to their sentences.
+  `restore_banner`. Each holds the match from the error's variants to
+  their sentences. `lacks_feature` does the same for a missing feature.
 - Views, startup and the components in `ui/` that say something (the brand
   panel, a person's status, the rail's Home tile) read their text from it.
 - `lookup_host` and `username_prefill` read a typed user id and say
@@ -43,4 +47,4 @@
 ## Tests
 
 The module's unit tests cover what it works out: a wrong password names the
-id as the server reads it.
+id as the server reads it, and a cause from core becomes a sentence.

@@ -25,8 +25,8 @@ pub const WIDTH: Pixels = px(64.0);
 const MARKER_WIDTH: Pixels = px(4.0);
 /// The current marker's height.
 const MARKER_HEIGHT: Pixels = px(20.0);
-/// The name Home goes by in tests.
-const HOME: &str = "Home";
+/// The name Home's tile goes by in tests.
+const HOME_ITEM: &str = "Home";
 
 /// What a pick runs: the space's id, or `None` for Home.
 type OnPick = Rc<dyn Fn(Option<&SharedString>, &mut Window, &mut App)>;
@@ -179,7 +179,7 @@ impl RenderOnce for SpaceRail {
             .h_full()
             .pt(SPACE_1)
             .bg(scheme.bg)
-            .child(item(&HOME.into(), home_current, &scheme, home))
+            .child(item(&HOME_ITEM.into(), home_current, &scheme, home))
             .child(
                 div()
                     .flex_none()

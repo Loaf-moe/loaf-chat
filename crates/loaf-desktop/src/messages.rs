@@ -14,6 +14,14 @@ use loaf_core::session::{
 
 /// The button that tries a failed step again.
 pub const TRY_AGAIN: &str = "try again";
+/// The tooltip of the button that closes a banner.
+pub const DISMISS: &str = "dismiss";
+
+/// The app menu's item that quits `app`.
+#[must_use]
+pub fn quit(app: &str) -> String {
+    format!("Quit {app}")
+}
 
 // The brand panel.
 
@@ -356,6 +364,14 @@ mod unit_tests {
     use super::*;
 
     const NAME: &str = "loaf.moe";
+
+    #[test]
+    fn a_sentence_starts_with_a_capital_and_ends_with_a_full_stop() {
+        assert_eq!(
+            sentence("couldn't set up sync: database is locked"),
+            "Couldn't set up sync: database is locked."
+        );
+    }
 
     #[test]
     fn a_wrong_password_names_the_id_as_the_server_reads_it() {
