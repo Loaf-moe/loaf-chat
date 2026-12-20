@@ -406,14 +406,12 @@ impl RoomsService {
     }
 
     /// The messages of `room`, kept current in a task the service stops
-    /// when it goes and the timeline stops when it is dropped. A timeline
-    /// that has ended when `room` isn't a room the account has joined.
-    pub(crate) fn timeline(&self, room: &RoomId) -> Timeline {
-        let Some(room) = self.sync.joined_room(room) else {
-            return Timeline::ended();
-        };
+    /// when it goes and the timeline stops when it is dropped. `None`
+    /// when `room` isn't a room the account has joined.
+    pub(crate) fn timeline(&self, room: &RoomId) -> Option<Timeline> {
+        let room = self.sync.joined_room(room)?;
         let (timeline, work) = Timeline::following(room);
-        timeline.holding(AbortOnDrop(self.spawn(work)))
+        Some(timeline.holding(AbortOnDrop(self.spawn(work))))
     }
 
     /// Starts the warm-up in a task when it is due: once per start of the

@@ -13,7 +13,9 @@ pub use rows::{
     Date, Emote, EventId, Message, MessageContent, Notice, RowKey, RunPlace, Sender, Text, TimelineRow, Timestamp,
     Unknown,
 };
-pub(crate) use sdk::JoinedRoom;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use sdk::set_timelines_broken;
+pub(crate) use sdk::{JoinedRoom, RecentRooms};
 
 use alloc::sync::{Arc, Weak};
 use core::fmt;
@@ -37,8 +39,7 @@ use sdk::LiveTimeline;
 pub struct Timeline {
     /// What the task that follows the room keeps; gone once the task is.
     shared: Weak<Shared>,
-    /// The task that follows the room; `None` for a timeline that has
-    /// ended.
+    /// The task that follows the room; `None` until it is spawned.
     task: Option<AbortOnDrop>,
 }
 
@@ -53,14 +54,6 @@ struct Shared {
 }
 
 impl Timeline {
-    /// A timeline with no rows, whose lists and states have ended.
-    pub(crate) const fn ended() -> Self {
-        Self {
-            shared: Weak::new(),
-            task: None,
-        }
-    }
-
     /// A timeline of `room` and the work that keeps it current, for the
     /// caller to run in a task and hand back with [`Self::holding`].
     pub(crate) fn following(room: JoinedRoom) -> (Self, impl Future<Output = ()> + Send + 'static) {

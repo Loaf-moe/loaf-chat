@@ -2,14 +2,16 @@
 //! a room's live timeline, built and followed, and its items converted
 //! into the core's own.
 
+use alloc::collections::VecDeque;
 use alloc::sync::Arc;
+use std::sync::{Mutex, PoisonError};
 
 use eyeball_im::Vector;
 use futures_util::{Stream, StreamExt as _};
 use matrix_sdk::Room;
 use matrix_sdk::event_cache::EventCacheError;
-use matrix_sdk::ruma::MilliSecondsSinceUnixEpoch;
 use matrix_sdk::ruma::events::room::message::MessageType;
+use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, OwnedRoomId, RoomId};
 use matrix_sdk_ui::room_list_service::RoomListService;
 use matrix_sdk_ui::timeline::{
     self, EventTimelineItem, PaginationError, TimelineBuilder, TimelineDetails, TimelineFocus, TimelineItem,
@@ -18,10 +20,58 @@ use matrix_sdk_ui::timeline::{
 
 use super::load::{LoadError, OlderLoad};
 use super::rows::{Content, Date, Event, EventId, Item, Notice, Sender, Text, Timestamp, Unknown};
+#[cfg(any(test, feature = "test-support"))]
+use crate::session::MatrixClient;
 use crate::session::{Refusal, Unreachable, UserId};
+#[cfg(any(test, feature = "test-support"))]
+use matrix_sdk::StoreError;
 
 /// How many events a page of older messages asks the server for.
 const PAGE: u16 = 50;
+
+/// The store's custom value that makes opening a timeline fail, as a store
+/// that won't answer does; only test builds read it.
+#[cfg(any(test, feature = "test-support"))]
+const FAIL_TIMELINES: &[u8] = b"loaf.test.fail_timelines";
+
+/// Makes opening a timeline on `client`'s store fail when `broken`, and
+/// work again when not, for tests.
+///
+/// # Errors
+///
+/// The store wouldn't take the change.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) async fn set_timelines_broken(client: &MatrixClient, broken: bool) -> Result<(), StoreError> {
+    let store = client.sdk().state_store();
+    if broken {
+        store
+            .set_custom_value(FAIL_TIMELINES, vec![1])
+            .await
+            .map(|_previous| ())
+    } else {
+        store.remove_custom_value(FAIL_TIMELINES).await.map(|_previous| ())
+    }
+}
+
+/// How many rooms sync brings every event of: the ones opened last.
+const SUBSCRIBED_ROOMS: usize = 5;
+
+/// The rooms an account opened last, newest first, which sync brings
+/// every event of.
+#[derive(Default)]
+pub(crate) struct RecentRooms(Mutex<VecDeque<OwnedRoomId>>);
+
+impl RecentRooms {
+    /// Puts `room` first and gives the rooms to subscribe to: the
+    /// [`SUBSCRIBED_ROOMS`] opened last.
+    fn open(&self, room: &RoomId) -> Vec<OwnedRoomId> {
+        let mut rooms = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        rooms.retain(|opened| opened != room);
+        rooms.push_front(room.to_owned());
+        rooms.truncate(SUBSCRIBED_ROOMS);
+        rooms.iter().cloned().collect()
+    }
+}
 
 /// A room the account has joined, and the room list whose sync brings
 /// its events.
@@ -30,12 +80,19 @@ pub(crate) struct JoinedRoom {
     room: Room,
     /// The room list, which asks sync for all of an open room's events.
     room_list: Arc<RoomListService>,
+    /// The rooms the account opened last.
+    recent: Arc<RecentRooms>,
 }
 
 impl JoinedRoom {
-    /// `room`, synced by `room_list`.
-    pub(crate) const fn new(room: Room, room_list: Arc<RoomListService>) -> Self {
-        Self { room, room_list }
+    /// `room`, synced by `room_list`, on an account that opened `recent`
+    /// last.
+    pub(crate) const fn new(room: Room, room_list: Arc<RoomListService>, recent: Arc<RecentRooms>) -> Self {
+        Self {
+            room,
+            room_list,
+            recent,
+        }
     }
 }
 
@@ -44,8 +101,8 @@ impl JoinedRoom {
 pub(crate) struct LiveTimeline(timeline::Timeline);
 
 impl LiveTimeline {
-    /// The live timeline of `room`, after asking sync for all of the
-    /// room's events. Threaded messages sit in place, events that fail to
+    /// The live timeline of `room`, after asking sync for every event of
+    /// it and of the rooms opened just before it. Threaded messages sit in place, events that fail to
     /// parse are kept, and every event has an item of its own but the ones
     /// the SDK folds into the item they are about: edits, reactions and
     /// deletions among them.
@@ -54,7 +111,15 @@ impl LiveTimeline {
     ///
     /// The timeline couldn't be built on the account's store.
     pub(crate) async fn build(room: &JoinedRoom) -> Result<Self, LoadError> {
-        room.room_list.set_room_subscriptions(&[room.room.room_id()]).await;
+        #[cfg(any(test, feature = "test-support"))]
+        if let Ok(Some(_)) = room.room.client().state_store().get_custom_value(FAIL_TIMELINES).await {
+            return Err(LoadError::Sdk {
+                message: "the store holds loaf.test.fail_timelines".to_owned(),
+            });
+        }
+        let subscribed = room.recent.open(room.room.room_id());
+        let subscribed: Vec<&RoomId> = subscribed.iter().map(AsRef::as_ref).collect();
+        room.room_list.set_room_subscriptions(&subscribed).await;
         TimelineBuilder::new(&room.room)
             .with_focus(TimelineFocus::Live {
                 hide_threaded_events: false,

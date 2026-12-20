@@ -41,7 +41,7 @@ use super::rows::{Child, DirectRoom, Person, SpaceTree, given_name, room_name};
 use super::{Channel, RoomId, Space, SpaceRow};
 use crate::retry::next_retry;
 use crate::session::{MatrixClient, Refusal, Unreachable, UserId};
-use crate::timeline::JoinedRoom;
+use crate::timeline::{JoinedRoom, RecentRooms};
 
 /// The store's custom value that says a sync has finished on this device.
 /// Sign-out deletes the store, and the value with it.
@@ -74,6 +74,8 @@ pub(crate) struct AccountSync {
     all_rooms: RoomList,
     /// The account's joined spaces and the rooms inside them.
     spaces: Arc<SpaceService>,
+    /// The rooms opened last, which sync brings every event of.
+    recent_rooms: Arc<RecentRooms>,
 }
 
 /// What the sync service is doing.
@@ -154,6 +156,7 @@ impl AccountSync {
             service,
             all_rooms,
             spaces,
+            recent_rooms: Arc::default(),
         })
     }
 
@@ -330,7 +333,11 @@ impl AccountSync {
             .ok()
             .and_then(|room| self.client.get_room(&room))
             .filter(|room| room.state() == RoomState::Joined)?;
-        Some(JoinedRoom::new(room, self.service.room_list_service()))
+        Some(JoinedRoom::new(
+            room,
+            self.service.room_list_service(),
+            Arc::clone(&self.recent_rooms),
+        ))
     }
 
     /// Every space the account has joined, top-level or not.

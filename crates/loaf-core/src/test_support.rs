@@ -779,6 +779,25 @@ pub async fn forget_server_versions(account: &Account) -> Result<(), SeamError> 
     account.forget_server_versions().await
 }
 
+/// Makes opening a room's timeline fail on `account`'s store, as a store
+/// that won't answer does, until [`mend_timelines`].
+///
+/// # Errors
+///
+/// The store wouldn't take the value that says so.
+pub async fn break_timelines(account: &Account) -> Result<(), StoreError> {
+    account.set_timelines_broken(true).await
+}
+
+/// Lets timelines open on `account`'s store again.
+///
+/// # Errors
+///
+/// The store wouldn't drop the value that broke them.
+pub async fn mend_timelines(account: &Account) -> Result<(), StoreError> {
+    account.set_timelines_broken(false).await
+}
+
 /// The rows `account`'s store keeps for `space`, read from the store
 /// itself; `None` when it keeps none.
 ///

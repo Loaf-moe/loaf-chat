@@ -76,8 +76,9 @@ impl TimelineStates {
         Self { states }
     }
 
-    /// States whose [`Self::next`] is `None` at once, for a timeline that
-    /// has ended. [`Self::get`] reads a timeline just opened.
+    /// States whose [`Self::next`] is `None` at once, for a timeline
+    /// whose account has signed out. [`Self::get`] reads a timeline just
+    /// opened.
     pub(crate) fn ended() -> Self {
         Self::new(SharedObservable::new(TimelineState::opening()).subscribe_reset())
     }

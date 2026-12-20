@@ -9,8 +9,8 @@ use loaf_core::core::Core;
 use loaf_core::rooms::{LiveList, RoomId, SyncState};
 use loaf_core::session::{Refusal, Unreachable};
 use loaf_core::test_support::{
-    HeldResponse, RoomListAnswer, SLIDING_SYNC_PATH, SyncedEvent, SyncedRoom, messages_answer, messages_requests,
-    mount_messages, mount_sliding_sync,
+    HeldResponse, RoomListAnswer, SLIDING_SYNC_PATH, SyncedEvent, SyncedRoom, break_timelines, mend_timelines,
+    messages_answer, messages_requests, mount_messages, mount_sliding_sync,
 };
 use loaf_core::timeline::{
     Date, Load, LoadError, MessageContent, OlderLoad, RunPlace, Timeline, TimelineRow, TimelineState, TimelineStates,
@@ -81,6 +81,7 @@ impl Fixture {
             .unwrap()
             .rooms()
             .timeline(&RoomId::try_from(ROOM).unwrap())
+            .unwrap()
     }
 }
 
@@ -473,17 +474,62 @@ async fn opening_a_room_asks_sync_for_the_room() {
     .await;
 }
 
+/// The rooms each sliding sync request subscribes to, oldest request
+/// first; a request that names none is left out.
+async fn subscriptions(homeserver: &MockHomeserver) -> Vec<Vec<String>> {
+    let requests = homeserver.mock.server().received_requests().await.unwrap();
+    requests
+        .iter()
+        .filter(|request| request.url.path() == SLIDING_SYNC_PATH)
+        .filter_map(|request| request.body_json::<Value>().ok())
+        .filter_map(|body| {
+            let rooms = body.pointer("/room_subscriptions")?.as_object()?;
+            let mut rooms: Vec<String> = rooms.keys().cloned().collect();
+            rooms.sort();
+            (!rooms.is_empty()).then_some(rooms)
+        })
+        .collect()
+}
+
 #[tokio::test]
-async fn a_room_that_isnt_joined_is_ended() {
+async fn sync_keeps_the_five_rooms_opened_last() {
+    let homeserver = MockHomeserver::new().await;
+    let device = TestDevice::new();
+    let ids: Vec<String> = (1_u8..=6).map(|number| format!("!room{number}:example.org")).collect();
+    let synced: Vec<SyncedRoom> = ids.iter().map(|id| SyncedRoom::room(id, "room")).collect();
+    let _answer = mount_sliding_sync(&homeserver.mock, &synced, 6).await;
+    let core = launch_signed_in(&homeserver, &device).await;
+    let rooms = account(&core).unwrap().rooms();
+    let states = rooms.sync();
+    wait_until(async || matches!(states.get(), SyncState::Ready { reachable: _ })).await;
+
+    // Each room is opened, seen by sync, then closed, the first one twice.
+    for id in ids.iter().take(5).chain(ids.first()) {
+        let _timeline = rooms.timeline(&RoomId::try_from(id.as_str()).unwrap()).unwrap();
+        wait_until(async || {
+            subscriptions(&homeserver)
+                .await
+                .last()
+                .is_some_and(|rooms| rooms.contains(id))
+        })
+        .await;
+    }
+    assert_eq!(subscriptions(&homeserver).await.last(), Some(&ids[..5].to_vec()));
+
+    // A sixth room takes the place of the one opened longest ago.
+    let _timeline = rooms.timeline(&RoomId::try_from(ids[5].as_str()).unwrap()).unwrap();
+    let kept: Vec<String> = [0, 2, 3, 4, 5].into_iter().map(|index| ids[index].clone()).collect();
+    wait_until(async || subscriptions(&homeserver).await.last() == Some(&kept)).await;
+}
+
+#[tokio::test]
+async fn a_room_that_isnt_joined_has_no_timeline() {
     let fixture = room_holding(&[]).await;
     let nowhere = RoomId::try_from("!nowhere:example.org").unwrap();
 
     let timeline = account(&fixture.core).unwrap().rooms().timeline(&nowhere);
 
-    assert_eq!(timeline.rows().rows(), []);
-    wait_for_end(&mut timeline.rows()).await;
-    timeline.load_older();
-    assert_eq!(timeline.states().next().await, None);
+    assert!(timeline.is_none());
 }
 
 #[tokio::test]
@@ -499,7 +545,7 @@ async fn signing_out_ends_the_rows() {
 
     wait_for_end(&mut rows).await;
     wait_for_end(&mut timeline.rows()).await;
-    wait_for_end(&mut alice.rooms().timeline(&RoomId::try_from(ROOM).unwrap()).rows()).await;
+    assert!(alice.rooms().timeline(&RoomId::try_from(ROOM).unwrap()).is_none());
     let mut states = timeline.states();
     let ended = timeout(Duration::from_secs(5), async { while states.next().await.is_some() {} }).await;
     assert_eq!(ended, Ok(()), "the states never ended");
@@ -534,6 +580,31 @@ async fn dropping_the_timeline_ends_its_rows() {
     drop(timeline);
 
     wait_for_end(&mut rows).await;
+}
+
+#[tokio::test]
+async fn a_timeline_that_cant_open_says_why_then_loads() {
+    let fixture = room_holding(&[text("$1", "mika", SENT, "morning")]).await;
+    let alice = account(&fixture.core).unwrap();
+    break_timelines(&alice).await.unwrap();
+
+    let timeline = fixture.timeline();
+    let mut states = timeline.states();
+    let failed = TimelineState {
+        newest: Load::Failed(LoadError::Sdk {
+            message: "the store holds loaf.test.fail_timelines".to_owned(),
+        }),
+        older: OlderLoad::More,
+    };
+    wait_for_state(&mut states, &failed).await;
+    assert_eq!(timeline.rows().rows(), []);
+
+    mend_timelines(&alice).await.unwrap();
+    wait_for_state(&mut states, &loaded(OlderLoad::More)).await;
+    assert_eq!(
+        lines(timeline.rows().rows()),
+        [day(SENT), "lead $1 Mika text: morning".to_owned()]
+    );
 }
 
 #[tokio::test]

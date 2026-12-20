@@ -109,13 +109,11 @@ impl Rooms {
     }
 
     /// The messages of `room`, kept current for as long as the timeline is
-    /// held. A timeline that has ended when `room` isn't a room the account
-    /// has joined.
+    /// held. `None` when `room` isn't a room the account has joined, and
+    /// once the account is signed out.
     #[must_use]
-    pub fn timeline(&self, room: &RoomId) -> Timeline {
-        self.session
-            .rooms_of(&self.device)
-            .map_or_else(Timeline::ended, |rooms| rooms.timeline(room))
+    pub fn timeline(&self, room: &RoomId) -> Option<Timeline> {
+        self.session.rooms_of(&self.device)?.timeline(room)
     }
 }
 
