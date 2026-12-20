@@ -33,10 +33,10 @@ fn a_list_model_follows_its_list(cx: &mut TestAppContext) {
     let cx = open_app(cx, &ports, server.address());
     let account = sign_in(cx, &ports, &server);
 
-    let model = cx.update(|_, cx| Bridge::list_model(account.rooms().home_rooms().unwrap(), cx));
+    let model = cx.update(|_, cx| Bridge::observe_rows(account.rooms().home_rooms().unwrap(), cx));
     wait_until(cx, |cx| model.read_with(cx, |model, _| model.rows().len()) == 2);
     answer.set(&[room("kitchen"), room("books"), room("garden")], 3);
-    wait_until(cx, |cx| model.read_with(cx, |model, _| model.rows().len()) == 3);
+    wait_until(cx, |cx| rows.read_with(cx, |rows, _| rows.rows().len()) == 3);
 }
 
 #[gpui::test]
@@ -52,8 +52,8 @@ fn an_account_that_signed_out_has_no_models(cx: &mut TestAppContext) {
 
     ports.block_on(account.sign_out());
     cx.update(|_, cx| {
-        assert_eq!(Bridge::sync_model(&account.rooms(), cx).err(), Some(Ended));
-        assert_eq!(Bridge::profile_model(&account, cx).err(), Some(Ended));
+        assert_eq!(Bridge::observe_sync(&account.rooms(), cx).err(), Some(Ended));
+        assert_eq!(Bridge::observe_profile(&account, cx).err(), Some(Ended));
     });
 }
 
@@ -651,7 +651,7 @@ fn leaving_the_open_space_elsewhere_goes_home(cx: &mut TestAppContext) {
 
 /// Clicks the middle of what is labelled `label` without running the app
 /// between the press and the release or after them, so work already waiting
-/// (a model's update the core has published) runs only after the click.
+/// (an update the core has published) runs only after the click.
 fn click_before_pending_work(cx: &mut VisualTestContext, label: &str) {
     let position = bounds(cx, label).center();
     cx.update(|window, cx| {

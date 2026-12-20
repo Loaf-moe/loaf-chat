@@ -44,7 +44,7 @@ impl Bridge {
     }
 
     /// The session's state as an entity, updated as the core publishes it.
-    pub fn session_model(&self, cx: &mut App) -> Entity<SessionModel> {
+    pub fn observe_session(&self, cx: &mut App) -> Entity<ObservedSession> {
         let mut states = self.core.session().state();
         Latest::follow(states.get(), async move || states.next().await, cx)
     }
@@ -55,7 +55,7 @@ impl Bridge {
     /// # Errors
     ///
     /// [`Ended`] when the account has already been signed out.
-    pub fn sync_model(rooms: &Rooms, cx: &mut App) -> Result<Entity<SyncModel>, Ended> {
+    pub fn observe_sync(rooms: &Rooms, cx: &mut App) -> Result<Entity<ObservedSync>, Ended> {
         let mut states = rooms.sync()?;
         Ok(Latest::follow(states.get(), async move || states.next().await, cx))
     }
@@ -63,12 +63,12 @@ impl Bridge {
     /// `list` as an entity holding its rows, updated with each batch of
     /// changes. Holds the list, so the core keeps it current, until the
     /// entity is dropped or the list ends.
-    pub fn list_model<T>(mut list: LiveList<T>, cx: &mut App) -> Entity<ListModel<T>>
+    pub fn observe_rows<T>(mut list: LiveList<T>, cx: &mut App) -> Entity<ObservedRows<T>>
     where
         T: Clone + Send + Sync + 'static,
     {
         let rows = list.rows().to_vec();
-        cx.new(|cx| ListModel {
+        cx.new(|cx| ObservedRows {
             rows,
             // A batch of changes is applied to the list, then its rows are
             // read whole.
@@ -78,7 +78,7 @@ impl Bridge {
                     list.next().await?;
                     Some(list.rows().to_vec())
                 },
-                |model: &mut ListModel<T>, rows| model.rows = rows,
+                |observed: &mut ObservedRows<T>, rows| observed.rows = rows,
             ),
         })
     }
@@ -87,25 +87,25 @@ impl Bridge {
     /// batch of changes to the rows is emitted as a [`TimelineChange`]
     /// once the rows hold it. Holds the timeline, so the core keeps it
     /// current, until the entity is dropped.
-    pub fn timeline_model(timeline: Timeline, cx: &mut App) -> Entity<TimelineModel> {
+    pub fn observe_timeline(timeline: Timeline, cx: &mut App) -> Entity<ObservedTimeline> {
         let mut list = timeline.rows();
         let mut states = timeline.states();
         let rows = list.rows().to_vec();
         let state = states.get();
-        cx.new(|cx| TimelineModel {
+        cx.new(|cx| ObservedTimeline {
             timeline,
             rows,
             state,
             _listen: [
-                cx.spawn(async move |model, cx| {
+                cx.spawn(async move |observed, cx| {
                     while let Some(batch) = list.next().await {
-                        let updated = model.update(cx, |model: &mut TimelineModel, cx| {
-                            let changes = TimelineChange::apply(batch, &mut model.rows).unwrap_or_else(|| {
+                        let updated = observed.update(cx, |observed: &mut ObservedTimeline, cx| {
+                            let changes = TimelineChange::apply(batch, &mut observed.rows).unwrap_or_else(|| {
                                 // A kind of change the core doesn't send:
                                 // the rows are taken whole.
-                                model.rows = list.rows().to_vec();
+                                observed.rows = list.rows().to_vec();
                                 TimelineChange(vec![ListChange::Reset {
-                                    count: model.rows.len(),
+                                    count: observed.rows.len(),
                                 }])
                             });
                             cx.emit(changes);
@@ -119,7 +119,7 @@ impl Bridge {
                 keep_current(
                     cx,
                     async move || states.next().await,
-                    |model: &mut TimelineModel, state| model.state = state,
+                    |observed: &mut ObservedTimeline, state| observed.state = state,
                 ),
             ],
         })
@@ -131,7 +131,7 @@ impl Bridge {
     /// # Errors
     ///
     /// [`Ended`] when the account has already been signed out.
-    pub fn profile_model(account: &Account, cx: &mut App) -> Result<Entity<ProfileModel>, Ended> {
+    pub fn observe_profile(account: &Account, cx: &mut App) -> Result<Entity<ObservedProfile>, Ended> {
         let mut profiles = account.profile()?;
         Ok(Latest::follow(profiles.get(), async move || profiles.next().await, cx))
     }
@@ -152,11 +152,11 @@ pub struct Latest<T> {
 }
 
 /// The session's latest state.
-pub type SessionModel = Latest<SessionState>;
+pub type ObservedSession = Latest<SessionState>;
 /// An account's latest sync state.
-pub type SyncModel = Latest<SyncState>;
+pub type ObservedSync = Latest<SyncState>;
 /// The account's latest profile.
-pub type ProfileModel = Latest<Profile>;
+pub type ObservedProfile = Latest<Profile>;
 
 impl<T: 'static> Latest<T> {
     /// An entity holding `first`, then each value `next` yields, until it
@@ -199,8 +199,8 @@ impl Latest<Profile> {
     }
 }
 
-/// Spawns the task that keeps `model` current: it awaits each value `next`
-/// yields, hands it to `apply` and notifies the model's observers. Ends when
+/// Spawns the task that keeps `observed` current: it awaits each value `next`
+/// yields, hands it to `apply` and notifies its observers. Ends when
 /// `next` yields `None` or the entity is dropped.
 fn keep_current<M, V>(
     cx: &mut Context<M>,
@@ -211,10 +211,10 @@ where
     M: 'static,
     V: 'static,
 {
-    cx.spawn(async move |model, cx| {
+    cx.spawn(async move |observed, cx| {
         while let Some(value) = next().await {
-            let updated = model.update(cx, |model, cx| {
-                apply(model, value);
+            let updated = observed.update(cx, |observed, cx| {
+                apply(observed, value);
                 cx.notify();
             });
             if updated.is_err() {
@@ -225,14 +225,14 @@ where
 }
 
 /// A live list's rows, for views to observe.
-pub struct ListModel<T> {
+pub struct ObservedRows<T> {
     /// The rows after the latest batch of changes.
     rows: Vec<T>,
     /// Holds the list and applies its changes to this entity.
     _listen: Task<()>,
 }
 
-impl<T> ListModel<T> {
+impl<T> ObservedRows<T> {
     /// The rows after the latest batch of changes.
     #[must_use]
     pub fn rows(&self) -> &[T] {
@@ -241,7 +241,7 @@ impl<T> ListModel<T> {
 }
 
 /// A room's rows and how far they have loaded, for views to observe.
-pub struct TimelineModel {
+pub struct ObservedTimeline {
     /// The room's timeline: held so the core keeps it current.
     timeline: Timeline,
     /// The rows after the latest batch of changes.
@@ -252,7 +252,7 @@ pub struct TimelineModel {
     _listen: [Task<()>; 2],
 }
 
-impl TimelineModel {
+impl ObservedTimeline {
     /// The rows after the latest batch of changes, oldest first.
     #[must_use]
     pub fn rows(&self) -> &[TimelineRow] {
@@ -272,7 +272,7 @@ impl TimelineModel {
     }
 }
 
-impl EventEmitter<TimelineChange> for TimelineModel {}
+impl EventEmitter<TimelineChange> for ObservedTimeline {}
 
 /// One batch of changes to a timeline's rows, in the order they apply.
 #[derive(Debug, Clone, PartialEq, Eq)]

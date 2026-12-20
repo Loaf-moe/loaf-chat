@@ -97,7 +97,7 @@ Chris picked 1.
 - **Desktop `ui/`**: `Avatar` (initials, colour by id, 40px and 24px),
   `Text` and `SelectableText` in the type styles, `Banner`, `RowListState`
   with `selection()`. Lora italic is already embedded (`ui/fonts.rs`).
-- **Desktop `bridge.rs`**: `Bridge::list_model` holds a `LiveList` as an
+- **Desktop `bridge.rs`**: `Bridge::observe_rows` holds a `LiveList` as an
   entity and `keep_current` applies a core observable to one.
 
 Our code is the gap: the mapping from timeline items to rows, the load
@@ -367,7 +367,7 @@ SDK module.
   room's `Timeline` through the bridge; clearing the selection drops it.
   A row's key names its room through the lists the column was built
   from, since a channel's key also carries its category.
-- One bridge model, `TimelineModel`, holds the `Timeline`, its rows and
+- One bridge entity, `ObservedTimeline`, holds the `Timeline`, its rows and
   its `TimelineState`, and emits each batch of row changes as a
   `TimelineChange`, so the list can splice. It makes each change to the
   rows it holds, in place. Core re-exports eyeball-im's `VectorDiff`, the

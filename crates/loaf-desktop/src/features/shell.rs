@@ -15,7 +15,7 @@ use gpui::{
 use loaf_core::rooms::{Channel, DirectRow, LiveList, RoomId, Rooms, Space, SpaceRow, SyncState};
 use loaf_core::session::{Account, Ended};
 
-use crate::bridge::{Bridge, ListModel, ProfileModel, SyncModel};
+use crate::bridge::{Bridge, ObservedRows, ObservedProfile, ObservedSync};
 use crate::messages;
 use crate::ui::banner::{Banner, BannerTone};
 use crate::ui::inset_panel::{Divider, InsetPanel};
@@ -49,11 +49,11 @@ pub struct Shell {
     /// The account's spaces, channels and conversations.
     rooms: Rooms,
     /// The sync state: the problem banner shows while it can't reach.
-    sync: Entity<SyncModel>,
+    sync: Entity<ObservedSync>,
     /// The account's profile, for the card.
-    profile: Entity<ProfileModel>,
+    profile: Entity<ObservedProfile>,
     /// The rail's spaces.
-    spaces: Entity<ListModel<Space>>,
+    spaces: Entity<ObservedRows<Space>>,
     /// The rail's tiles, one per space in `spaces`, made again as they
     /// change.
     rail_items: Rc<[RailItem]>,
@@ -79,9 +79,9 @@ enum ColumnContent {
     /// Home: direct messages, then rooms outside every space.
     Home {
         /// The direct messages.
-        direct: Entity<ListModel<DirectRow>>,
+        direct: Entity<ObservedRows<DirectRow>>,
         /// The rooms outside every space.
-        rooms: Entity<ListModel<Channel>>,
+        rooms: Entity<ObservedRows<Channel>>,
         /// Shows the column again as either list changes.
         _observing: [Subscription; 2],
     },
@@ -90,7 +90,7 @@ enum ColumnContent {
         /// The space's id, as the rail names it.
         id: SharedString,
         /// Its rows.
-        rows: Entity<ListModel<SpaceRow>>,
+        rows: Entity<ObservedRows<SpaceRow>>,
         /// Shows the column again as the rows change.
         _observing: Subscription,
     },
@@ -100,8 +100,8 @@ impl ColumnContent {
     /// Home, listing `direct` and `rooms` and showing the shell's column
     /// again as either changes.
     fn home(direct: LiveList<DirectRow>, rooms: LiveList<Channel>, cx: &mut Context<Shell>) -> Self {
-        let direct = Bridge::list_model(direct, cx);
-        let rooms = Bridge::list_model(rooms, cx);
+        let direct = Bridge::observe_rows(direct, cx);
+        let rooms = Bridge::observe_rows(rooms, cx);
         let observing = [
             cx.observe(&direct, |shell, _, cx| shell.show_rows(cx)),
             cx.observe(&rooms, |shell, _, cx| shell.show_rows(cx)),
@@ -116,7 +116,7 @@ impl ColumnContent {
     /// The space the rail names `id`, listing `rows` and showing the
     /// shell's column again as they change.
     fn space_rows(id: SharedString, rows: LiveList<SpaceRow>, cx: &mut Context<Shell>) -> Self {
-        let rows = Bridge::list_model(rows, cx);
+        let rows = Bridge::observe_rows(rows, cx);
         let observing = cx.observe(&rows, |shell, _, cx| shell.show_rows(cx));
         Self::Space {
             id,
@@ -221,10 +221,10 @@ impl Shell {
     /// # Errors
     ///
     /// [`Ended`] when the account has already been signed out.
-    pub fn open(account: Account, sync: Entity<SyncModel>, cx: &mut App) -> Result<Entity<Self>, Ended> {
+    pub fn open(account: Account, sync: Entity<ObservedSync>, cx: &mut App) -> Result<Entity<Self>, Ended> {
         let rooms = account.rooms();
-        let profile = Bridge::profile_model(&account, cx)?;
-        let spaces = Bridge::list_model(rooms.spaces()?, cx);
+        let profile = Bridge::observe_profile(&account, cx)?;
+        let spaces = Bridge::observe_rows(rooms.spaces()?, cx);
         let (direct, home_rooms) = Self::home_lists(&rooms)?;
         Ok(cx.new(|cx: &mut Context<Self>| {
             let column = cx.new(RowListState::new);
@@ -358,7 +358,7 @@ impl Shell {
     }
 
     /// The rail's tiles, one per space `spaces` lists.
-    fn rail_items(spaces: &Entity<ListModel<Space>>, cx: &App) -> Rc<[RailItem]> {
+    fn rail_items(spaces: &Entity<ObservedRows<Space>>, cx: &App) -> Rc<[RailItem]> {
         spaces.read(cx).rows().iter().map(RailItem::from).collect()
     }
 

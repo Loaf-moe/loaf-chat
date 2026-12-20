@@ -9,7 +9,7 @@ use loaf_core::timeline::{
     Date, Load, Message, MessageContent, OlderLoad, RunPlace, Sender, Timeline, TimelineRow, TimelineState,
 };
 
-use crate::bridge::{Bridge, TimelineChange, TimelineModel};
+use crate::bridge::{Bridge, ObservedTimeline, TimelineChange};
 use crate::messages::{self, LOADING_OLDER_MESSAGES, NO_MESSAGES_YET};
 use crate::ui::list_row::Lead;
 use crate::ui::message::{DayLabel, EmoteRow, LoadNotice, MessageBody, MessageRow};
@@ -26,7 +26,7 @@ pub struct Conversation {
     /// The server the messages come from, as errors name it.
     server: SharedString,
     /// The room's rows and how far they have loaded.
-    timeline: Entity<TimelineModel>,
+    timeline: Entity<ObservedTimeline>,
     /// How far the rows are scrolled.
     list: Entity<MessageListState>,
     /// Applies the rows' changes to the list, and loads older messages as
@@ -44,7 +44,7 @@ impl Conversation {
         server: SharedString,
         cx: &mut Context<Self>,
     ) -> Self {
-        let timeline = Bridge::timeline_model(timeline, cx);
+        let timeline = Bridge::observe_timeline(timeline, cx);
         let count = timeline.read(cx).rows().len();
         let list = cx.new(|cx| {
             let mut list = MessageListState::new(cx);
