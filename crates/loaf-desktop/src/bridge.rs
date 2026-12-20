@@ -99,10 +99,15 @@ impl Bridge {
             _listen: [
                 cx.spawn(async move |model, cx| {
                     while let Some(batch) = list.next().await {
-                        let rows = list.rows().to_vec();
-                        let changes = TimelineChange::of(&batch, rows.len());
                         let updated = model.update(cx, |model: &mut TimelineModel, cx| {
-                            model.rows = rows;
+                            let changes = TimelineChange::apply(batch, &mut model.rows).unwrap_or_else(|| {
+                                // A kind of change the core doesn't send:
+                                // the rows are taken whole.
+                                model.rows = list.rows().to_vec();
+                                TimelineChange(vec![ListChange::Reset {
+                                    count: model.rows.len(),
+                                }])
+                            });
                             cx.emit(changes);
                             cx.notify();
                         });
@@ -274,24 +279,87 @@ impl EventEmitter<TimelineChange> for TimelineModel {}
 pub struct TimelineChange(pub Vec<ListChange>);
 
 impl TimelineChange {
-    /// `batch` as a list's changes; `count` is how many rows there are
-    /// after it. A batch holding anything but inserts, removes and sets,
-    /// which the core doesn't send, replaces the rows whole.
-    fn of(batch: &[VectorDiff<TimelineRow>], count: usize) -> Self {
-        let changes: Option<Vec<ListChange>> = batch.iter().map(list_change).collect();
-        Self(changes.unwrap_or_else(|| vec![ListChange::Reset { count }]))
+    /// Makes each change of `batch` to `rows`, in order, and gives them
+    /// as a list's changes. `None` at a change that isn't an insert, a
+    /// remove or a set inside `rows`, which the core doesn't send; `rows`
+    /// then holds the changes before it.
+    fn apply(batch: Vec<VectorDiff<TimelineRow>>, rows: &mut Vec<TimelineRow>) -> Option<Self> {
+        batch
+            .into_iter()
+            .map(|diff| apply_diff(diff, rows))
+            .collect::<Option<Vec<ListChange>>>()
+            .map(Self)
     }
 }
 
-/// `diff` as a list's change; `None` for a kind the core doesn't send.
-const fn list_change(diff: &VectorDiff<TimelineRow>) -> Option<ListChange> {
-    if let VectorDiff::Insert { index, value: _ } = diff {
-        Some(ListChange::Insert { index: *index })
+/// Makes the change `diff` to `rows` and gives it as a list's change;
+/// `None` for a kind the core doesn't send or a place `rows` doesn't have.
+fn apply_diff(diff: VectorDiff<TimelineRow>, rows: &mut Vec<TimelineRow>) -> Option<ListChange> {
+    if let VectorDiff::Insert { index, value } = diff {
+        (index <= rows.len()).then(|| {
+            rows.insert(index, value);
+            ListChange::Insert { index }
+        })
     } else if let VectorDiff::Remove { index } = diff {
-        Some(ListChange::Remove { index: *index })
-    } else if let VectorDiff::Set { index, value: _ } = diff {
-        Some(ListChange::Set { index: *index })
+        (index < rows.len()).then(|| {
+            rows.remove(index);
+            ListChange::Remove { index }
+        })
+    } else if let VectorDiff::Set { index, value } = diff {
+        let row = rows.get_mut(index)?;
+        *row = value;
+        Some(ListChange::Set { index })
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use loaf_core::timeline::Date;
+
+    use super::*;
+
+    /// The day label's row for the `day`th of January 2026.
+    const fn day(day: u32) -> TimelineRow {
+        TimelineRow::Day(Date::new(2026, 1, day))
+    }
+
+    #[test]
+    fn a_batch_changes_the_rows_in_order() {
+        let mut rows = vec![day(1), day(2)];
+        let batch = vec![
+            VectorDiff::Insert {
+                index: 1,
+                value: day(5),
+            },
+            VectorDiff::Set {
+                index: 0,
+                value: day(7),
+            },
+            VectorDiff::Remove { index: 2 },
+        ];
+
+        let changes = TimelineChange::apply(batch, &mut rows);
+
+        assert_eq!(rows, [day(7), day(5)]);
+        assert_eq!(
+            changes,
+            Some(TimelineChange(vec![
+                ListChange::Insert { index: 1 },
+                ListChange::Set { index: 0 },
+                ListChange::Remove { index: 2 },
+            ]))
+        );
+    }
+
+    #[test]
+    fn a_change_the_core_doesnt_send_is_no_list_change() {
+        let mut rows = vec![day(1)];
+        assert_eq!(TimelineChange::apply(vec![VectorDiff::Clear], &mut rows), None);
+        assert_eq!(
+            TimelineChange::apply(vec![VectorDiff::Remove { index: 4 }], &mut rows),
+            None
+        );
     }
 }

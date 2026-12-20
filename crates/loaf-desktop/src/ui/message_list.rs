@@ -2,15 +2,16 @@
 //! gpui-component's `MessageScroller`: rows are drawn only near the
 //! viewport, the list stays at its end as rows arrive there, and keeps its
 //! place as rows arrive above. Its first row is a slot over the oldest
-//! message, for what loads the ones before it, and it reports when it is
-//! scrolled to its top.
+//! message, for what loads the ones before it, and it reports when less
+//! than its own height of rows is left above what it shows.
 
 use alloc::rc::Rc;
-use core::cell::Cell;
+use core::cell::{Cell, RefCell};
 
+use gpui::ListOffset;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, ElementId, Entity, IntoElement, RenderOnce, StyleRefinement,
-    Styled as _, Window, div, px,
+    AnyElement, App, AppContext as _, Context, ElementId, Entity, IntoElement, ParentElement as _, Pixels, RenderOnce,
+    StyleRefinement, Styled as _, Window, div, px,
 };
 use gpui_component::message_scroller::{MessageScroller, MessageScrollerState};
 
@@ -49,15 +50,51 @@ pub enum ListChange {
     },
 }
 
-/// How far a message list is scrolled, and whether it is at its top.
+/// How far a message list is scrolled, and whether it is near its top.
 pub struct MessageListState {
     /// The scroller's rows: the slot, then one per message row.
     scroller: Entity<MessageScrollerState>,
-    /// Whether the last frame left the slot or the first row at the top
-    /// of the viewport.
-    top_in_view: bool,
+    /// Whether the last frame left less than the list's height of rows
+    /// above the viewport.
+    near_top: bool,
+    /// What the frames drew, for the state to read once each ends.
+    drawn: Rc<Drawn>,
+}
+
+/// What the frames drew of a list.
+#[derive(Default)]
+struct Drawn {
+    /// How tall each of the scroller's rows was when last drawn; `None`
+    /// for a row not drawn since it arrived or changed.
+    heights: RefCell<Vec<Option<Pixels>>>,
+    /// How tall the list is.
+    height: Cell<Pixels>,
     /// Whether the state is already due to record the frame being drawn.
-    recording: Rc<Cell<bool>>,
+    recording: Cell<bool>,
+}
+
+impl Drawn {
+    /// How much is above a viewport whose top is `top`: the rows before
+    /// it and the part of its own row scrolled past. A row not drawn yet
+    /// counts as the mean of the ones that were.
+    #[expect(
+        clippy::arithmetic_side_effects,
+        clippy::cast_precision_loss,
+        clippy::as_conversions,
+        reason = "pixel lengths and a count of drawn rows are small"
+    )]
+    fn above(&self, top: ListOffset) -> Pixels {
+        let heights = self.heights.borrow();
+        let (sum, count) = heights
+            .iter()
+            .flatten()
+            .fold((px(0.0), 0_usize), |(sum, count), height| (sum + *height, count + 1));
+        let mean = if count == 0 { px(0.0) } else { sum / count as f32 };
+        heights
+            .iter()
+            .take(top.item_ix)
+            .fold(top.offset_in_item, |above, height| above + height.unwrap_or(mean))
+    }
 }
 
 impl MessageListState {
@@ -65,8 +102,12 @@ impl MessageListState {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             scroller: cx.new(|cx| MessageScrollerState::new(SLOT, cx)),
-            top_in_view: false,
-            recording: Rc::default(),
+            near_top: false,
+            drawn: Rc::new(Drawn {
+                heights: RefCell::new(vec![None; SLOT]),
+                height: Cell::default(),
+                recording: Cell::default(),
+            }),
         }
     }
 
@@ -76,6 +117,7 @@ impl MessageListState {
     /// as an older page does, leaves the row it moved down at the top of
     /// the viewport.
     pub fn apply(&mut self, change: ListChange, cx: &mut Context<Self>) {
+        self.forget_heights(change);
         self.scroller.update(cx, |scroller, cx| match change {
             ListChange::Insert { index } => {
                 let at = index.saturating_add(SLOT);
@@ -102,18 +144,45 @@ impl MessageListState {
         });
     }
 
-    /// Whether the list is scrolled to its top: the slot or the first row
-    /// is at the top of the viewport. Observers are notified when this
-    /// changes.
+    /// Keeps the drawn heights in step with `change`: a row that arrived
+    /// or changed has none until it is drawn.
+    fn forget_heights(&self, change: ListChange) {
+        let mut heights = self.drawn.heights.borrow_mut();
+        match change {
+            ListChange::Insert { index } => {
+                let at = index.saturating_add(SLOT).min(heights.len());
+                heights.insert(at, None);
+            }
+            ListChange::Remove { index } => {
+                let at = index.saturating_add(SLOT);
+                if at < heights.len() {
+                    heights.remove(at);
+                }
+            }
+            ListChange::Set { index } => {
+                if let Some(height) = heights.get_mut(index.saturating_add(SLOT)) {
+                    *height = None;
+                }
+            }
+            ListChange::Reset { count } => *heights = vec![None; count.saturating_add(SLOT)],
+        }
+    }
+
+    /// Whether the list is near its top: less than its own height of rows
+    /// is above what it shows. A list no taller than its rows' room is.
+    /// Observers are notified when this changes.
     #[must_use]
-    pub const fn is_top_in_view(&self) -> bool {
-        self.top_in_view
+    pub const fn is_near_top(&self) -> bool {
+        self.near_top
     }
 
     /// Measures what is over the first row afresh, after it changed, and
     /// brings it into view in a list scrolled to its very top.
     pub fn redraw_above(&mut self, cx: &mut Context<Self>) {
         self.scroller.update(cx, |scroller, cx| {
+            if let Some(height) = self.drawn.heights.borrow_mut().first_mut() {
+                *height = None;
+            }
             scroller.remeasure_items(0..SLOT, cx);
             let top = scroller.logical_scroll_top();
             if !scroller.is_following_tail() && top.item_ix <= SLOT && top.offset_in_item == px(0.0) {
@@ -124,10 +193,11 @@ impl MessageListState {
 
     /// Records where the frame that just ended left the list scrolled.
     fn record_frame(&mut self, cx: &mut Context<Self>) {
-        self.recording.set(false);
-        let in_view = self.scroller.read(cx).logical_scroll_top().item_ix <= SLOT;
-        if self.top_in_view != in_view {
-            self.top_in_view = in_view;
+        self.drawn.recording.set(false);
+        let above = self.drawn.above(self.scroller.read(cx).logical_scroll_top());
+        let near = above < self.drawn.height.get();
+        if self.near_top != near {
+            self.near_top = near;
             cx.notify();
         }
     }
@@ -171,14 +241,14 @@ impl MessageList {
 
 impl RenderOnce for MessageList {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (scroller, recording) = {
+        let (scroller, drawn) = {
             let state = self.state.read(cx);
-            (state.scroller.clone(), Rc::clone(&state.recording))
+            (state.scroller.clone(), Rc::clone(&state.drawn))
         };
         // The wheel and the frame's own layout move the list without
         // telling the state: where the frame left it is recorded once the
         // frame ends, however many times the frame builds the list.
-        if !recording.replace(true) {
+        if !drawn.recording.replace(true) {
             let state = self.state.downgrade();
             cx.defer(move |cx| {
                 // A list already gone has nothing to record.
@@ -186,27 +256,45 @@ impl RenderOnce for MessageList {
             });
         }
         let (row, above) = (self.row, self.above);
-        MessageScroller::new(self.id, scroller, move |index, window, cx| {
-            let Some(row_index) = index.checked_sub(SLOT) else {
-                return above
+        let rows = Rc::clone(&drawn);
+        let list = MessageScroller::new(self.id, scroller, move |index, window, cx| {
+            let content = match index.checked_sub(SLOT) {
+                Some(row_index) => row(row_index, window, cx),
+                None => above
                     .as_ref()
-                    .map_or_else(|| div().into_any_element(), |slot| slot(window, cx));
+                    .map_or_else(|| div().into_any_element(), |slot| slot(window, cx)),
             };
-            row(row_index, window, cx)
+            let rows = Rc::clone(&rows);
+            div()
+                .w_full()
+                .on_children_prepainted(move |children, _, _| {
+                    if let (Some(height), Some(content)) = (rows.heights.borrow_mut().get_mut(index), children.first())
+                    {
+                        *height = Some(content.size.height);
+                    }
+                })
+                .child(content)
+                .into_any_element()
         })
         .jump_button(false)
         .with_row_style(StyleRefinement::default().px_0().pb_0())
-        .with_list_style(StyleRefinement::default().pt(px(0.0)).pb(SPACE_4))
+        .with_list_style(StyleRefinement::default().pt(px(0.0)).pb(SPACE_4));
+        div()
+            .size_full()
+            .on_children_prepainted(move |children, _, _| {
+                if let Some(list) = children.first() {
+                    drawn.height.set(list.size.height);
+                }
+            })
+            .child(list)
     }
 }
 
 #[cfg(test)]
 mod unit_tests {
-    use core::cell::RefCell;
-
     use gpui::{
-        InteractiveElement as _, ParentElement as _, Pixels, Render, ScrollDelta, ScrollEvent, TestAppContext,
-        VisualTestContext, WindowAppearance, point,
+        InteractiveElement as _, Render, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, WindowAppearance,
+        point,
     };
 
     use super::*;
@@ -315,9 +403,9 @@ mod unit_tests {
                 .unwrap()
         }
 
-        /// Whether the list reports its top in view.
-        fn top_in_view(&mut self) -> bool {
-            self.list.read_with(self.cx, |list, _| list.is_top_in_view())
+        /// Whether the list reports that it is near its top.
+        fn near_top(&mut self) -> bool {
+            self.list.read_with(self.cx, |list, _| list.is_near_top())
         }
     }
 
@@ -421,9 +509,9 @@ mod unit_tests {
     }
 
     #[gpui::test]
-    fn the_top_coming_into_view_is_reported_as_it_changes(cx: &mut TestAppContext) {
+    fn nearing_the_top_is_reported_as_it_changes(cx: &mut TestAppContext) {
         let mut chat = open(cx, 200);
-        assert!(!chat.top_in_view());
+        assert!(!chat.near_top());
         let reports = Rc::new(Cell::new(0_u8));
         let counted = Rc::clone(&reports);
         let list = chat.list.clone();
@@ -431,7 +519,7 @@ mod unit_tests {
             .cx
             .update(|_, cx| cx.observe(&list, move |_, _| counted.set(counted.get().saturating_add(1))));
         chat.scroll_to_top();
-        assert!(chat.top_in_view());
+        assert!(chat.near_top());
         let arriving = reports.get();
         assert!(arriving > 0, "nothing was reported");
         chat.list.update(chat.cx, |_, cx| cx.refresh_windows());
@@ -440,14 +528,14 @@ mod unit_tests {
     }
 
     #[gpui::test]
-    fn the_top_is_reported_with_nothing_over_the_first_row(cx: &mut TestAppContext) {
+    fn nearing_the_top_is_reported_each_time(cx: &mut TestAppContext) {
         let mut chat = open_under(cx, 200, px(0.0));
         chat.scroll_to_top();
-        assert!(chat.top_in_view());
+        assert!(chat.near_top());
         chat.scroll_up(-2000.0);
-        assert!(!chat.top_in_view());
+        assert!(!chat.near_top());
         chat.scroll_to_top();
-        assert!(chat.top_in_view(), "the top came into view a second time");
+        assert!(chat.near_top(), "the list neared its top a second time");
     }
 
     #[gpui::test]
@@ -459,9 +547,32 @@ mod unit_tests {
         }
         chat.draw();
         assert_eq!(chat.top_of(1), Some(px(0.0)));
-        assert!(!chat.top_in_view(), "the rows that arrived are above the viewport");
+    }
+
+    #[gpui::test]
+    fn it_is_near_its_top_with_less_than_its_height_above(cx: &mut TestAppContext) {
+        let mut chat = open(cx, 200);
         chat.scroll_to_top();
-        assert!(chat.top_in_view());
+        chat.scroll_up(-300.0);
+        assert_eq!(chat.top_of(0), None, "the first row is above the viewport");
+        assert!(chat.near_top(), "300px are above a list 400px tall");
+        chat.scroll_up(-300.0);
+        assert!(!chat.near_top(), "600px are above a list 400px tall");
+        chat.scroll_up(300.0);
+        assert!(chat.near_top());
+    }
+
+    #[gpui::test]
+    fn a_page_of_rows_arriving_above_leaves_it_far_from_its_top(cx: &mut TestAppContext) {
+        let mut chat = open(cx, 200);
+        chat.scroll_to_top();
+        chat.scroll_up(-100.0);
+        assert!(chat.near_top());
+        for older in 500..550 {
+            chat.insert(0, older);
+        }
+        chat.draw();
+        assert!(!chat.near_top(), "fifty rows nobody has drawn are above");
     }
 
     #[gpui::test]
@@ -476,9 +587,9 @@ mod unit_tests {
     }
 
     #[gpui::test]
-    fn a_short_list_has_its_top_in_view(cx: &mut TestAppContext) {
+    fn a_short_list_is_near_its_top(cx: &mut TestAppContext) {
         let mut chat = open(cx, 3);
-        assert!(chat.top_in_view());
+        assert!(chat.near_top());
     }
 
     #[gpui::test]

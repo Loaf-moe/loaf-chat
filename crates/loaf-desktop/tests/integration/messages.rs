@@ -1,14 +1,18 @@
 //! A channel's messages: picking a row in the column shows that room's
 //! messages beside it, and older ones load as its top comes into view.
 
+use core::time::Duration;
+
 use gpui::{ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px};
-use loaf_core::session::Refusal;
+use loaf_core::session::{Account, Refusal};
 use loaf_core::test_support::{
-    HeldResponse, MessagesAnswer, SyncedEvent, SyncedRoom, messages_answer, messages_requests, mount_hierarchy,
-    mount_messages,
+    HeldResponse, MessagesAnswer, RoomListAnswer, SyncedEvent, SyncedRoom, break_timelines, mend_timelines,
+    messages_answer, messages_requests, mount_hierarchy, mount_messages,
 };
 use loaf_core::timeline::LoadError;
 use loaf_desktop::messages;
+use serde_json::json;
+use tokio::time::timeout;
 
 use crate::support::{Homeserver, Ports, bounds, click, is_shown, open_app, sign_in, text, wait_for, wait_until};
 
@@ -47,6 +51,10 @@ fn header(name: &str) -> String {
 struct Chat {
     /// What `general`'s `/messages` answers.
     older: MessagesAnswer,
+    /// What sync answers.
+    synced: RoomListAnswer,
+    /// The account signed in.
+    account: Account,
 }
 
 impl Chat {
@@ -70,10 +78,10 @@ impl Chat {
     ) -> (&'app mut VisualTestContext, Self) {
         let mut synced = rooms.to_vec();
         synced.push(SyncedRoom::space("!loaf:example.org", "Loaf"));
-        let (server, older) = ports.block_on(async {
+        let (server, older, synced) = ports.block_on(async {
             let server = Homeserver::new().await;
             let total = u32::try_from(synced.len()).unwrap();
-            server.mount_synced_account(&synced, total).await;
+            let answer = server.mount_synced_account(&synced, total).await;
             mount_hierarchy(&server.mock, "!loaf:example.org", &[]).await;
             server.mount_display_name("Alice").await;
             mount(&server).await;
@@ -84,12 +92,12 @@ impl Chat {
                     older = Some(answer);
                 }
             }
-            (server, older.unwrap())
+            (server, older.unwrap(), answer)
         });
         let cx = open_app(cx, ports, server.address());
-        sign_in(cx, ports, &server);
+        let account = sign_in(cx, ports, &server);
         wait_for(cx, "rail-item Loaf");
-        (cx, Self { older })
+        (cx, Self { older, synced, account })
     }
 }
 
@@ -327,4 +335,93 @@ fn an_emote_reads_name_then_action(cx: &mut TestAppContext) {
 
     pick(cx, "general");
     wait_for(cx, &text(&messages::emote("Mika", "waves")));
+}
+
+#[gpui::test]
+fn a_room_renamed_while_open_shows_its_new_name(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let events = [wrote("$1", "mika", "morning")];
+    let (cx, chat) = Chat::open(cx, &ports, &[room("general", &events)]);
+    pick(cx, "general");
+    wait_for(cx, &text("morning"));
+
+    let renamed = SyncedRoom::room(GENERAL, "lounge").with_events(&events);
+    chat.synced
+        .set(&[renamed, SyncedRoom::space("!loaf:example.org", "Loaf")], 2);
+    wait_for(cx, &header("lounge"));
+    assert!(is_shown(cx, &text("morning")));
+    assert!(!is_shown(cx, &header("general")));
+}
+
+#[gpui::test]
+#[expect(clippy::arithmetic_side_effects, reason = "pixel positions are small")]
+fn older_messages_load_before_the_top_is_reached(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let general = room("general", &talk("new", SENT));
+    let mut held = None;
+    let (cx, _chat) = Chat::open_before(cx, &ports, &[general], async |server| {
+        held = Some(hold_older(server, &talk("old", SENT - 1000), None).await);
+    });
+    let held = held.unwrap();
+    pick(cx, "general");
+    wait_for(cx, &text("new 39"));
+
+    // Each turn of the wheel is a fraction of the pane, and the page is
+    // asked for with the first message still above it.
+    let header = bounds(cx, &header("general"));
+    let position = point(header.center().x, header.bottom() + px(200.0));
+    wait_until(cx, |cx| {
+        cx.simulate_event(ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.0), px(50.0))),
+            ..ScrollEvent::default()
+        });
+        cx.run_until_parked();
+        ports
+            .block_on(async { timeout(Duration::from_millis(200), held.wait_for_request()).await })
+            .is_ok()
+    });
+    assert!(!is_shown(cx, &text("new 0")), "the first message is above the pane");
+}
+
+#[gpui::test]
+fn a_room_that_cant_open_shows_why_and_recovers(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, chat) = Chat::open(cx, &ports, &[room("general", &[wrote("$1", "mika", "morning")])]);
+    ports.block_on(break_timelines(&chat.account)).unwrap();
+    let failed = LoadError::Sdk {
+        message: "the store holds loaf.test.fail_timelines".to_owned(),
+    };
+    let sentence = text(&messages::couldnt_load_messages(SERVER, &failed));
+
+    pick(cx, "general");
+    wait_for(cx, &sentence);
+    assert!(is_shown(cx, &header("general")));
+    assert!(!is_shown(cx, &text("morning")));
+
+    ports.block_on(mend_timelines(&chat.account)).unwrap();
+    wait_for(cx, &text("morning"));
+    assert!(!is_shown(cx, &sentence));
+}
+
+#[gpui::test]
+fn a_page_holding_no_message_is_followed_by_the_next(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    // A reaction to a message the page doesn't hold has no row.
+    let reaction = SyncedEvent::raw(json!({
+        "type": "m.reaction",
+        "event_id": "$2",
+        "sender": "@mika:example.org",
+        "origin_server_ts": SENT,
+        "content": { "m.relates_to": { "rel_type": "m.annotation", "event_id": "$0", "key": "+1" } },
+    }));
+    let mut held = None;
+    let (cx, chat) = Chat::open_before(cx, &ports, &[room("general", &[])], async |server| {
+        held = Some(hold_older(server, &[reaction], Some("before the reaction")).await);
+    });
+    chat.older.set(&[wrote("$1", "mika", "morning")], None);
+
+    pick(cx, "general");
+    held.unwrap().release();
+    wait_for(cx, &text("morning"));
 }

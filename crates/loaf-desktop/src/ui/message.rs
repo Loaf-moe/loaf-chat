@@ -389,6 +389,13 @@ mod unit_tests {
                     ))
                     .child(MessageRow::continued("next", MessageBody::Text("anyone up?".into())))
                     .child(EmoteRow::new("emote", "Mika waves"))
+                    .child(MessageRow::lead(
+                        "long lead",
+                        "@mika:loaf.moe",
+                        "Mika",
+                        "9:13 AM",
+                        MessageBody::Text(long_word()),
+                    ))
                     .child(MessageRow::continued("long", MessageBody::Text(long_word())))
                     .child(MessageRow::continued("raw", MessageBody::RawJson(long_word()))),
             )
@@ -411,7 +418,7 @@ mod unit_tests {
         cx.run_until_parked();
         let column = cx.debug_bounds("column").unwrap();
         let one_line = cx.debug_bounds("message-text next").unwrap().size.height;
-        for wrapped in ["message-text long", "message-text raw"] {
+        for wrapped in ["message-text long lead", "message-text long", "message-text raw"] {
             let text = cx.debug_bounds(wrapped).unwrap();
             assert!(text.right() <= column.right() - SPACE_4, "{wrapped}: {text:?}");
             assert!(text.size.height > one_line * 2.0, "{wrapped}: {text:?}");

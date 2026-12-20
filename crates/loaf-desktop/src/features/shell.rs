@@ -19,7 +19,7 @@ use crate::bridge::{Bridge, ListModel, ProfileModel, SyncModel};
 use crate::messages;
 use crate::ui::banner::{Banner, BannerTone};
 use crate::ui::inset_panel::{Divider, InsetPanel};
-use crate::ui::row_list::{ListEntry, RowListState};
+use crate::ui::row_list::{ListEntry, RowListState, RowSpec};
 use crate::ui::space_rail::{self, RailItem, SpaceRail};
 use crate::ui::surface::Surface;
 use crate::ui::text::{Text, TextStyle, Tone};
@@ -201,6 +201,20 @@ impl From<&Space> for RailItem {
     }
 }
 
+/// The row keyed `key` among `entries`.
+fn row_keyed(entries: Vec<ListEntry>, key: &str) -> Option<RowSpec> {
+    entries.into_iter().find_map(|entry| match entry {
+        ListEntry::Row(row) if row.key == key => Some(row),
+        ListEntry::Row(_)
+        | ListEntry::Section(_)
+        | ListEntry::Label {
+            key: _,
+            name: _,
+            lead: _,
+        } => None,
+    })
+}
+
 impl Shell {
     /// The app for `account`, whose sync is `sync`, open on Home.
     ///
@@ -285,9 +299,15 @@ impl Shell {
         }
     }
 
-    /// Lists the open lists' rows in the column.
+    /// Lists the open lists' rows in the column, and shows the open room
+    /// under the name and lead its row has now.
     fn show_rows(&mut self, cx: &mut Context<Self>) {
         let entries = self.content.entries(cx);
+        if let Some((key, conversation)) = &self.conversation
+            && let Some(row) = row_keyed(entries.clone(), key)
+        {
+            conversation.update(cx, |conversation, cx| conversation.show_as(row.name, row.lead, cx));
+        }
         self.column.update(cx, |column, cx| column.show(entries, cx));
     }
 
@@ -300,20 +320,10 @@ impl Shell {
             return;
         }
         self.conversation = selected.and_then(|key| {
-            let room = self.content.room(&key, cx)?;
-            let row = self.content.entries(cx).into_iter().find_map(|entry| match entry {
-                ListEntry::Row(row) if row.key == key => Some(row),
-                ListEntry::Row(_)
-                | ListEntry::Section(_)
-                | ListEntry::Label {
-                    key: _,
-                    name: _,
-                    lead: _,
-                } => None,
-            })?;
+            let timeline = self.rooms.timeline(&self.content.room(&key, cx)?)?;
+            let row = row_keyed(self.content.entries(cx), &key)?;
             let server: SharedString = self.account.user().server_name().to_owned().into();
-            let rooms = self.rooms.clone();
-            let conversation = cx.new(|cx| Conversation::new(&rooms, &room, row.name, row.lead, server, cx));
+            let conversation = cx.new(|cx| Conversation::new(timeline, row.name, row.lead, server, cx));
             Some((key, conversation))
         });
         cx.notify();

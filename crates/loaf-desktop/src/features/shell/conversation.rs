@@ -1,13 +1,12 @@
 //! The open room: its header, and its messages under it, newest at the
-//! bottom. Older messages load as the list's top comes into view.
+//! bottom. Older messages load as the list nears its top.
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
     Styled as _, Subscription, Window, div,
 };
-use loaf_core::rooms::{RoomId, Rooms};
 use loaf_core::timeline::{
-    Date, Load, Message, MessageContent, OlderLoad, RunPlace, Sender, TimelineRow, TimelineState,
+    Date, Load, Message, MessageContent, OlderLoad, RunPlace, Sender, Timeline, TimelineRow, TimelineState,
 };
 
 use crate::bridge::{Bridge, TimelineChange, TimelineModel};
@@ -20,7 +19,7 @@ use crate::ui::text::{Text, TextStyle, Tone};
 
 /// One room's messages, beside the column its row was picked in.
 pub struct Conversation {
-    /// The room's name, as its row shows it.
+    /// The room's name, as its row shows it now.
     name: SharedString,
     /// What leads the row: a channel's hash, a person's avatar.
     lead: Lead,
@@ -36,17 +35,16 @@ pub struct Conversation {
 }
 
 impl Conversation {
-    /// The messages of `room`, which the column lists as `name` led by
-    /// `lead`, on `server`.
+    /// The messages `timeline` holds, of the room the column lists as
+    /// `name` led by `lead`, on `server`.
     pub fn new(
-        rooms: &Rooms,
-        room: &RoomId,
+        timeline: Timeline,
         name: SharedString,
         lead: Lead,
         server: SharedString,
         cx: &mut Context<Self>,
     ) -> Self {
-        let timeline = Bridge::timeline_model(rooms.timeline(room), cx);
+        let timeline = Bridge::timeline_model(timeline, cx);
         let count = timeline.read(cx).rows().len();
         let list = cx.new(|cx| {
             let mut list = MessageListState::new(cx);
@@ -79,14 +77,21 @@ impl Conversation {
         }
     }
 
+    /// Shows the room under `name` led by `lead`, as its row now does.
+    pub fn show_as(&mut self, name: SharedString, lead: Lead, cx: &mut Context<Self>) {
+        self.name = name;
+        self.lead = lead;
+        cx.notify();
+    }
+
     /// Asks for a page of older messages when there may be more and the
-    /// top of what is held shows: the list's top, or a room whose held
-    /// events all fold into other messages, which shows no row at all.
+    /// list is near its top, or shows no row at all: a room whose held
+    /// events all fold into other messages.
     fn load_older_when_due(&self, cx: &App) {
         let timeline = self.timeline.read(cx);
         let state = timeline.state();
-        let top_shows = timeline.rows().is_empty() || self.list.read(cx).is_top_in_view();
-        if top_shows && state.newest == Load::Loaded && state.older == OlderLoad::More {
+        let near_top = timeline.rows().is_empty() || self.list.read(cx).is_near_top();
+        if near_top && state.newest == Load::Loaded && state.older == OlderLoad::More {
             timeline.load_older();
         }
     }

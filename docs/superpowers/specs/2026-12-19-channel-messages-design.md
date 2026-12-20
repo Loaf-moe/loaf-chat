@@ -168,8 +168,10 @@ All of this is drawn on the wires' Messages page, light and dark.
   empty pane and no words.
 - **Older messages loading:** a 32px loading loaf with "loading older
   messages" to its right in `caption` and `ink-muted`, the pair centred
-  above the oldest message. Older messages are asked for when the top of
-  the list comes into view.
+  above the oldest message. Older messages are asked for when less
+  than one pane height of messages is left above what the pane shows, so
+  the notice is seen only by scrolling to the top before the page
+  arrives.
 - **The start of the room's history:** nothing. The oldest day label is
   the top of the list.
 - **A room with no messages:** "No messages yet." in `body` and
@@ -190,10 +192,11 @@ timeline, as `rooms/sdk.rs` does for the room list.
 
 ### The handle
 
-`Rooms::timeline(&RoomId) -> Timeline`. Holding the `Timeline` keeps the
-room's messages current; dropping it stops the work. Once the account has
-signed out, or for a room the account hasn't joined, its list is empty and
-ended and its state is ended.
+`Rooms::timeline(&RoomId) -> Option<Timeline>`. Holding the `Timeline`
+keeps the room's messages current; dropping it stops the work. There is
+no timeline (`None`) for a room the account hasn't joined, or once the
+account has signed out. Signing out while a timeline is held ends its
+list and its states.
 
 - `rows() -> LiveList<TimelineRow>`: the rows now and each batch of
   inserts, removes and sets.
@@ -267,8 +270,9 @@ pub struct Sender {
   only decides whether an event that would get an item gets one.
 - Opening a timeline subscribes sync to the room
   (`RoomListService::set_room_subscriptions`), so its events arrive whole
-  and with the member events that name their senders. The subscription
-  stays for the run.
+  and with the member events that name their senders. The call sets the
+  whole set of subscriptions: core keeps the five rooms opened last
+  subscribed, and opening a sixth drops the one opened longest ago.
 - Each batch of the SDK's diffs is applied to core's copy of the items,
   the rows are worked out from the whole copy, and `reconcile` turns them
   into inserts, removes and sets, as the space rows do.
@@ -332,15 +336,16 @@ SDK module.
 - **`message_list`**: the scrolling list, built on gpui-component's
   `MessageScroller` and `MessageScrollerState` with the jump button off.
   It takes rows as inserts, removes and sets, opens at the end, follows
-  the end, keeps its place when rows arrive above, and reports when its
-  top comes into view. The slot over the first row, for the loading loaf
-  or the error line, is always the scroller's first row and is empty when
-  nothing shows there. The top is "in view" when the slot or the first
-  row is at the top of the viewport, read from the scroller's position
-  after each frame. A row that arrives under the top of a list scrolled
-  there, as an older page does, leaves the row it moved down at the top
-  of the viewport, so a loaded page is read by scrolling up and the next
-  page loads when the top is reached again. When what the slot shows
+  the end, keeps its place when rows arrive above, and reports when it
+  is near its top. The slot over the first row, for the loading loaf or
+  the error line, is always the scroller's first row and is empty when
+  nothing shows there. The list is near its top when less than its own
+  height of rows is above its viewport, worked out after each frame from
+  the scroller's position and the heights its rows were drawn at; a row
+  not drawn yet counts as the mean of the ones that were. A row that
+  arrives under the top of a list scrolled there, as an older page does,
+  leaves the row it moved down at the top of the viewport, so a loaded
+  page is read by scrolling up. When what the slot shows
   changes, the pane has the list measure it afresh, and a list at its
   very top scrolls it into view.
 - **`loading_loaf`**: the design system's loading loaf at the two sizes
@@ -350,8 +355,9 @@ SDK module.
 - **`pane_header`**: the 52px header: a lead (`icon-md` in `ink-muted`,
   or a 24px avatar), the name in `title-md`, and the hairline under it.
 - **`surface`** mounts gpui-base's `TextSelectionLayer`, which selection
-  needs: every `SelectableText` in the app can be selected, message text
-  and error banners alike.
+  needs. What is selectable is what draws as `SelectableText`: message
+  text, sender names, emote lines and error text (banners, field errors,
+  load failures).
 - `LoadNotice` has four forms: `loading` and `failed` centred in the
   pane, `loading_older` and `failed_older` above the oldest message.
 
@@ -363,17 +369,19 @@ SDK module.
   from, since a channel's key also carries its category.
 - One bridge model, `TimelineModel`, holds the `Timeline`, its rows and
   its `TimelineState`, and emits each batch of row changes as a
-  `TimelineChange`, so the list can splice. Core re-exports eyeball-im's
-  `VectorDiff`, the type `LiveList::next` already returns, so the bridge
-  can name it.
+  `TimelineChange`, so the list can splice. It makes each change to the
+  rows it holds, in place. Core re-exports eyeball-im's `VectorDiff`, the
+  type `LiveList::next` already returns, so the bridge can name it.
+- The header shows the name and lead the room's row has now: the shell
+  hands them to the open pane each time the column's rows change.
 - The pane draws the header, then by state: the centred loaf (`newest` is
   `Loading` with no rows), the centred error line (`Failed` with no
   rows), "No messages yet." (`Loaded`, no rows, `older` is `Start`), or
   the list. Above the list's first row: the small loaf and its label
   while `older` is `Loading`, the error line while it is `Failed`.
-- When the list's top comes into view and `older` is `More`, the pane
-  calls `load_older`. A list shorter than the pane keeps its top in view,
-  so pages load until the pane is full or the room's start is held.
+- When the list is near its top and `older` is `More`, the pane calls
+  `load_older`. A list shorter than the pane is always near its top, so
+  pages load until the pane is full or the room's start is held.
 - A room that is loaded with no row to show but more to load (every held
   event folds into another message) shows the centred loaf and loads the
   next page.
@@ -423,7 +431,10 @@ Desktop:
   each state.
 - The list stays at its end as a row arrives, and keeps its place as rows
   arrive above.
-- Bringing the top into view asks for older messages once.
+- Nearing the top asks for older messages, before the first message
+  scrolls into the pane.
+- A room whose timeline can't open shows why, then its messages once it
+  can.
 
 No test checks a label or a fixed sentence against its own text.
 
