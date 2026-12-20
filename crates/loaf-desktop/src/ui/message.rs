@@ -5,7 +5,7 @@
 
 use gpui::{
     App, Div, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce,
-    SharedString, Styled as _, Window, div, px,
+    SharedString, Stateful, Styled as _, Window, div, px,
 };
 use gpui_base::SelectableText as Selectable;
 use gpui_component::{Icon, IconName};
@@ -92,9 +92,19 @@ impl MessageRow {
 }
 
 /// A row as wide as the list, `space-4` at each side, with its words
-/// starting `left` in.
-fn row(left: Pixels) -> Div {
-    div().flex().w_full().py(ROW_PAD).pl(left).pr(SPACE_4)
+/// starting `left` in. Under the pointer it fills with `surface-sunken`;
+/// `id` names it, which is what has it draw again as the pointer comes
+/// and goes.
+fn row(id: &SharedString, left: Pixels, scheme: &Scheme) -> Stateful<Div> {
+    let fill = scheme.surface_sunken;
+    div()
+        .id(part_key(&ElementId::Name(id.clone()), "row"))
+        .flex()
+        .w_full()
+        .py(ROW_PAD)
+        .pl(left)
+        .pr(SPACE_4)
+        .hover(move |row| row.bg(fill))
 }
 
 /// `body` as it draws under a name: text, or raw JSON on its block.
@@ -139,19 +149,15 @@ impl RenderOnce for MessageRow {
         let scheme = *cx.global::<Scheme>();
         let row_name = format!("message-row {}", self.id);
         let body = draw_body(&self.id, self.body, &scheme);
-        let fill = scheme.surface_sunken;
+        let hovering =
+            row(&self.id, if self.head.is_some() { SPACE_4 } else { INDENT }, &scheme).debug_selector(move || row_name);
         let Some(head) = self.head else {
-            return row(INDENT)
-                .debug_selector(move || row_name)
-                .hover(move |row| row.bg(fill))
-                .child(body);
+            return div().w_full().child(hovering.child(body));
         };
         let name_key = part_key(&ElementId::Name(self.id), "name");
         div().w_full().pt(SPACE_4).child(
-            row(SPACE_4)
-                .debug_selector(move || row_name)
+            hovering
                 .gap(SPACE_3)
-                .hover(move |row| row.bg(fill))
                 .child(Avatar::person(head.person, head.name.clone()))
                 .child(
                     div()
@@ -204,10 +210,10 @@ impl RenderOnce for EmoteRow {
         let scheme = *cx.global::<Scheme>();
         let name = format!("message-text {}", self.id);
         let words = format!("text {}", self.line);
+        let hovering = row(&self.id, INDENT, &scheme);
         let key = part_key(&ElementId::Name(self.id), "text");
-        let fill = scheme.surface_sunken;
         div().w_full().pt(SPACE_4).child(
-            row(INDENT).hover(move |row| row.bg(fill)).child(
+            hovering.child(
                 div()
                     .debug_selector(move || name)
                     .w_full()
@@ -358,6 +364,9 @@ impl RenderOnce for LoadNotice {
 
 #[cfg(test)]
 mod unit_tests {
+    use alloc::rc::Rc;
+    use core::cell::Cell;
+
     use gpui::{
         Context, IntoElement, Modifiers, MouseButton, Render, TestAppContext, Window, WindowAppearance, div, point, px,
     };
@@ -422,6 +431,41 @@ mod unit_tests {
             let text = cx.debug_bounds(wrapped).unwrap();
             assert!(text.right() <= column.right() - SPACE_4, "{wrapped}: {text:?}");
             assert!(text.size.height > one_line * 2.0, "{wrapped}: {text:?}");
+        }
+    }
+
+    /// One of each row that fills on hover, counting how often it draws.
+    struct CountedRows(Rc<Cell<u32>>);
+
+    impl Render for CountedRows {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            self.0.set(self.0.get().saturating_add(1));
+            div()
+                .w(px(480.0))
+                .child(MessageRow::lead(
+                    "lead",
+                    "@mika:loaf.moe",
+                    "Mika",
+                    "9:12 AM",
+                    MessageBody::Text("morning".into()),
+                ))
+                .child(MessageRow::continued("next", MessageBody::Text("anyone up?".into())))
+                .child(EmoteRow::new("emote", "Mika waves"))
+        }
+    }
+
+    #[gpui::test]
+    fn a_row_draws_again_when_the_pointer_reaches_it(cx: &mut TestAppContext) {
+        let draws = Rc::new(Cell::new(0));
+        let counted = Rc::clone(&draws);
+        let (_, cx) = themed_window(cx, WindowAppearance::Light, move |_, _| CountedRows(counted));
+        cx.run_until_parked();
+        for hovered in ["message-row lead", "message-row next", "message-text emote"] {
+            let before = draws.get();
+            let row = cx.debug_bounds(hovered).unwrap();
+            cx.simulate_mouse_move(row.center(), None, Modifiers::none());
+            cx.run_until_parked();
+            assert!(draws.get() > before, "{hovered}");
         }
     }
 
