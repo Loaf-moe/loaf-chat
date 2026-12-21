@@ -92,11 +92,11 @@ impl MessageRow {
 }
 
 /// A row as wide as the list, `space-4` at each side, with its words
-/// starting `left` in. Under the pointer it fills with `surface-sunken`;
+/// starting `left` in. Under the pointer it fills with `surface-hover`;
 /// `id` names it, which is what has it draw again as the pointer comes
 /// and goes.
 fn row(id: &SharedString, left: Pixels, scheme: &Scheme) -> Stateful<Div> {
-    let fill = scheme.surface_sunken;
+    let fill = scheme.surface_hover;
     div()
         .id(part_key(&ElementId::Name(id.clone()), "row"))
         .flex()

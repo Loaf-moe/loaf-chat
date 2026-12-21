@@ -146,7 +146,7 @@ All of this is drawn on the wires' Messages page, light and dark.
   covers images, files, stickers, polls, messages that can't be decrypted,
   membership and other state events, and event types loaf has never heard
   of.
-- **Hover** fills the row with `surface-sunken` across the pane's width.
+- **Hover** fills the row with `surface-hover` across the pane's width.
 - **Selectable.** Names, text, emotes and JSON can be selected with the
   pointer and copied.
 
