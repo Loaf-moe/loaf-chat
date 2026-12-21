@@ -21,6 +21,10 @@ use crate::ui::theme::{ICON_SM, LINE_HAIRLINE, RADIUS_LG, SPACE_2, SPACE_3, SPAC
 /// The padding above and below every row's words: two continued messages
 /// sit `space-1` apart.
 const ROW_PAD: Pixels = px(2.0);
+/// How far the avatar sits below the top of the row's padding: the name
+/// and one line of text are 42px to its 40px, so this leaves a one-line
+/// message's avatar 3px above and 3px below.
+const AVATAR_DROP: Pixels = px(1.0);
 /// Where a row's words start when no avatar leads it, under a lead's
 /// text: `space-4`, the avatar's 40 and `space-3`.
 const INDENT: Pixels = px(68.0);
@@ -154,11 +158,19 @@ impl RenderOnce for MessageRow {
         let Some(head) = self.head else {
             return div().w_full().child(hovering.child(body));
         };
+        let avatar_name = format!("message-avatar {}", self.id);
         let name_key = part_key(&ElementId::Name(self.id), "name");
         div().w_full().pt(SPACE_4).child(
             hovering
                 .gap(SPACE_3)
-                .child(Avatar::person(head.person, head.name.clone()))
+                .child(
+                    div()
+                        .flex_none()
+                        .self_start()
+                        .mt(AVATAR_DROP)
+                        .debug_selector(move || avatar_name)
+                        .child(Avatar::person(head.person, head.name.clone())),
+                )
                 .child(
                     div()
                         .flex_1()
@@ -467,6 +479,20 @@ mod unit_tests {
             cx.run_until_parked();
             assert!(draws.get() > before, "{hovered}");
         }
+    }
+
+    #[gpui::test]
+    #[expect(clippy::arithmetic_side_effects, reason = "pixel positions are small")]
+    fn a_one_line_messages_avatar_has_the_same_space_above_and_below(cx: &mut TestAppContext) {
+        let (_, cx) = themed_window(cx, WindowAppearance::Light, |_, _| Rows);
+        cx.run_until_parked();
+        let row = cx.debug_bounds("message-row lead").unwrap();
+        let avatar = cx.debug_bounds("message-avatar lead").unwrap();
+        assert_eq!(
+            avatar.top() - row.top(),
+            row.bottom() - avatar.bottom(),
+            "{row:?} {avatar:?}"
+        );
     }
 
     #[gpui::test]

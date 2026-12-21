@@ -146,6 +146,8 @@ All of this is drawn on the wires' Messages page, light and dark.
   covers images, files, stickers, polls, messages that can't be decrypted,
   membership and other state events, and event types loaf has never heard
   of.
+- The avatar sits 1px down in its row, which leaves 3px of the row above
+  and below it on a one-line message.
 - **Hover** fills the row with `surface-hover` across the pane's width.
 - **Selectable.** Names, text, emotes and JSON can be selected with the
   pointer and copied.
