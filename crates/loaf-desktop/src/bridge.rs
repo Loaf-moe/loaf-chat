@@ -2,7 +2,9 @@
 //! and any executor can await them, so views await them on GPUI's.
 
 use alloc::sync::Arc;
+use core::pin::pin;
 
+use futures_util::future::{Either, select};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
 use loaf_core::core::{Core, CoreConfig, StartError};
 use loaf_core::ports::secret_store::SecretStoreError;
@@ -85,8 +87,10 @@ impl Bridge {
 
     /// `timeline` as an entity holding its rows and its load state. Each
     /// batch of changes to the rows is emitted as a [`TimelineChange`]
-    /// once the rows hold it. Holds the timeline, so the core keeps it
-    /// current, until the entity is dropped.
+    /// once the rows hold it. Rows and a state that are both waiting
+    /// arrive rows first, as the core publishes a page. Holds the
+    /// timeline, so the core keeps it current, until the entity is
+    /// dropped.
     pub fn observe_timeline(timeline: Timeline, cx: &mut App) -> Entity<ObservedTimeline> {
         let mut list = timeline.rows();
         let mut states = timeline.states();
@@ -96,32 +100,37 @@ impl Bridge {
             timeline,
             rows,
             state,
-            _listen: [
-                cx.spawn(async move |observed, cx| {
-                    while let Some(batch) = list.next().await {
-                        let updated = observed.update(cx, |observed: &mut ObservedTimeline, cx| {
-                            let changes = TimelineChange::apply(batch, &mut observed.rows).unwrap_or_else(|| {
-                                // A kind of change the core doesn't send:
-                                // the rows are taken whole.
-                                observed.rows = list.rows().to_vec();
-                                TimelineChange(vec![ListChange::Reset {
-                                    count: observed.rows.len(),
-                                }])
-                            });
-                            cx.emit(changes);
-                            cx.notify();
-                        });
-                        if updated.is_err() {
-                            break;
+            _listen: cx.spawn(async move |observed, cx| {
+                loop {
+                    let arrived = match select(pin!(list.next()), pin!(states.next())).await {
+                        Either::Left((batch, _)) => batch.map(Either::Left),
+                        Either::Right((state, _)) => state.map(Either::Right),
+                    };
+                    let Some(arrived) = arrived else {
+                        break;
+                    };
+                    let updated = observed.update(cx, |observed: &mut ObservedTimeline, cx| {
+                        match arrived {
+                            Either::Left(batch) => {
+                                let changes = TimelineChange::apply(batch, &mut observed.rows).unwrap_or_else(|| {
+                                    // A kind of change the core doesn't
+                                    // send: the rows are taken whole.
+                                    observed.rows = list.rows().to_vec();
+                                    TimelineChange(vec![ListChange::Reset {
+                                        count: observed.rows.len(),
+                                    }])
+                                });
+                                cx.emit(changes);
+                            }
+                            Either::Right(state) => observed.state = state,
                         }
+                        cx.notify();
+                    });
+                    if updated.is_err() {
+                        break;
                     }
-                }),
-                keep_current(
-                    cx,
-                    async move || states.next().await,
-                    |observed: &mut ObservedTimeline, state| observed.state = state,
-                ),
-            ],
+                }
+            }),
         })
     }
 
@@ -249,7 +258,7 @@ pub struct ObservedTimeline {
     /// What the core last published.
     state: TimelineState,
     /// Apply the core's rows and states to this entity.
-    _listen: [Task<()>; 2],
+    _listen: Task<()>,
 }
 
 impl ObservedTimeline {

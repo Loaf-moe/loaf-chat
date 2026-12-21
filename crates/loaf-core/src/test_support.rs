@@ -4,6 +4,7 @@
 use alloc::sync::Arc;
 use core::hash::{Hash as _, Hasher as _};
 use core::sync::atomic::{AtomicUsize, Ordering};
+use core::time::Duration;
 use std::hash::DefaultHasher;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, PoisonError};
@@ -345,6 +346,18 @@ pub fn room_list_answer(rooms: &[SyncedRoom], total: u32) -> ResponseTemplate {
 /// server's count of the account's rooms, or no count and no list at all
 /// when it is `None`, and the account data they carry.
 fn room_list_answer_counting(rooms: &[SyncedRoom], total: Option<u32>) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(room_list_body(rooms, total))
+}
+
+/// The body of the room list's sliding sync answer when nothing has
+/// changed since the last one: the count of rooms and no room.
+fn unchanged_room_list_body(total: Option<u32>) -> Value {
+    let lists = total.map_or_else(|| json!({}), |total| json!({ "all_rooms": { "count": total } }));
+    json!({ "pos": "0", "lists": lists, "rooms": {} })
+}
+
+/// The body of [`room_list_answer_counting`].
+fn room_list_body(rooms: &[SyncedRoom], total: Option<u32>) -> Value {
     let mut direct: Map<String, Value> = Map::new();
     for room in rooms {
         for user in &room.direct_with {
@@ -363,7 +376,7 @@ fn room_list_answer_counting(rooms: &[SyncedRoom], total: Option<u32>) -> Respon
         .collect();
     let synced: Map<String, Value> = rooms.iter().map(|room| (room.id.clone(), room.to_json())).collect();
     let lists = total.map_or_else(|| json!({}), |total| json!({ "all_rooms": { "count": total } }));
-    ResponseTemplate::new(200).set_body_json(json!({
+    json!({
         "pos": "0",
         "lists": lists,
         "rooms": synced,
@@ -373,7 +386,7 @@ fn room_list_answer_counting(rooms: &[SyncedRoom], total: Option<u32>) -> Respon
                 "rooms": space_orders,
             },
         },
-    }))
+    })
 }
 
 /// The room list's sliding sync requests, for a test to answer.
@@ -390,35 +403,95 @@ fn sliding_sync_on(connection: &str) -> MockBuilder {
 }
 
 /// What the mock homeserver answers the room list's sync with, which a test
-/// changes while the sync runs.
+/// changes while the sync runs. As a server does, it sends the rooms to a
+/// sync that is starting and after each change, until a request shows
+/// the client has that answer, and no room to the requests after it.
 #[derive(Clone)]
 pub struct RoomListAnswer {
-    /// The answer every request gets now.
-    answer: Arc<Mutex<ResponseTemplate>>,
+    /// The rooms now, and how far the client has synced.
+    answer: Arc<Mutex<RoomList>>,
     /// Whether the answer counts the account's rooms.
     counted: bool,
 }
 
+/// How long the mock homeserver holds a sync request it has nothing new
+/// for: short, so a test's change is sent soon after.
+const UNCHANGED_SYNC_HOLD: Duration = Duration::from_millis(50);
+
+/// The rooms a [`RoomListAnswer`] holds.
+struct RoomList {
+    /// The answer's body when it carries the rooms.
+    rooms: Value,
+    /// The answer's body when it carries none.
+    unchanged: Value,
+    /// The `pos` the next answer gives.
+    next_pos: u64,
+    /// The `pos` of the last answer that carried the rooms.
+    rooms_pos: Option<u64>,
+}
+
+impl RoomList {
+    /// `rooms`, not yet sent, counting `total` rooms or none.
+    fn new(rooms: &[SyncedRoom], total: Option<u32>) -> Self {
+        Self {
+            rooms: room_list_body(rooms, total),
+            unchanged: unchanged_room_list_body(total),
+            next_pos: 1,
+            rooms_pos: None,
+        }
+    }
+
+    /// The answer to a request that synced as far as `pos`: the rooms
+    /// unless the client already has them.
+    fn answer(&mut self, pos: Option<u64>) -> ResponseTemplate {
+        let has_rooms = pos.zip(self.rooms_pos).is_some_and(|(pos, rooms)| pos >= rooms);
+        let mut body = if has_rooms {
+            self.unchanged.clone()
+        } else {
+            self.rooms_pos = Some(self.next_pos);
+            self.rooms.clone()
+        };
+        if let Some(fields) = body.as_object_mut() {
+            fields.insert("pos".to_owned(), json!(self.next_pos.to_string()));
+        }
+        self.next_pos = self.next_pos.saturating_add(1);
+        let answer = ResponseTemplate::new(200).set_body_json(body);
+        if has_rooms {
+            // A server holds a request it has nothing new for.
+            answer.set_delay(UNCHANGED_SYNC_HOLD)
+        } else {
+            answer
+        }
+    }
+}
+
 impl RoomListAnswer {
-    /// Answers every later request with `rooms`, counting `total` rooms
-    /// when the answer was mounted with a count.
+    /// Answers with `rooms` from the next request on, counting `total`
+    /// rooms when the answer was mounted with a count.
     pub fn set(&self, rooms: &[SyncedRoom], total: u32) {
-        *self.answer.lock().unwrap_or_else(PoisonError::into_inner) =
-            room_list_answer_counting(rooms, self.counted.then_some(total));
+        let mut answer = self.answer.lock().unwrap_or_else(PoisonError::into_inner);
+        let next_pos = answer.next_pos;
+        *answer = RoomList::new(rooms, self.counted.then_some(total));
+        answer.next_pos = next_pos;
     }
 }
 
 impl Respond for RoomListAnswer {
-    fn respond(&self, _request: &Request) -> ResponseTemplate {
-        self.answer.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    fn respond(&self, request: &Request) -> ResponseTemplate {
+        let pos = request
+            .url
+            .query_pairs()
+            .find_map(|(name, value)| (name == "pos").then(|| value.parse().ok()).flatten());
+        self.answer.lock().unwrap_or_else(PoisonError::into_inner).answer(pos)
     }
 }
 
 /// Mounts `/versions` with Simplified Sliding Sync (MSC4186) on, an empty
 /// answer to the encryption sync, and an answer to the room list's sync
-/// holding `rooms`, counting `total` rooms. Every request is answered at
-/// once. This `/versions` takes precedence over one mounted without the
-/// feature. Returns the room list's answer, for the test to change.
+/// holding `rooms`, counting `total` rooms. A request with something new
+/// to send is answered at once, and any other after a short hold. This
+/// `/versions` takes precedence over one mounted without the feature.
+/// Returns the room list's answer, for the test to change.
 ///
 /// wiremock 0.6.5 sorts its mocks by priority in place, after which a
 /// scoped mock's guard removes the wrong one; answers here change through
@@ -449,11 +522,15 @@ async fn mount_sliding_sync_counting(
         .mount()
         .await;
     sliding_sync_on(ENCRYPTION_CONNECTION)
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "pos": "0" })))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({ "pos": "0" }))
+                .set_delay(UNCHANGED_SYNC_HOLD),
+        )
         .mount(server.server())
         .await;
     let answer = RoomListAnswer {
-        answer: Arc::new(Mutex::new(room_list_answer_counting(rooms, total))),
+        answer: Arc::new(Mutex::new(RoomList::new(rooms, total))),
         counted: total.is_some(),
     };
     room_list_sync()

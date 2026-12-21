@@ -115,9 +115,13 @@ impl MessageListState {
     /// list scrolled elsewhere keeps the row at the top of its viewport in
     /// place. A row arriving under the top of a list scrolled to its top,
     /// as an older page does, leaves the row it moved down at the top of
-    /// the viewport.
+    /// the viewport. Rows that arrive leave the list not near its top
+    /// until a frame has drawn them and measured what is above.
     pub fn apply(&mut self, change: ListChange, cx: &mut Context<Self>) {
         self.forget_heights(change);
+        if matches!(change, ListChange::Insert { index: _ } | ListChange::Reset { count: _ }) {
+            self.near_top = false;
+        }
         self.scroller.update(cx, |scroller, cx| match change {
             ListChange::Insert { index } => {
                 let at = index.saturating_add(SLOT);

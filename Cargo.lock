@@ -4719,6 +4719,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "frust-auth-session",
+ "futures-util",
  "gpui-base",
  "gpui-component",
  "gpui-kit-assets",

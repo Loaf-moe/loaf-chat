@@ -19,19 +19,24 @@ pub(crate) use sdk::{JoinedRoom, RecentRooms};
 
 use alloc::sync::{Arc, Weak};
 use core::fmt;
+use core::mem;
 use core::time::Duration;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use eyeball::SharedObservable;
 use eyeball_im::ObservableVector;
 use futures_util::{StreamExt as _, future, pin_mut};
-use tokio::sync::Notify;
-use tokio::time::sleep;
+use tokio::sync::{Notify, watch};
+use tokio::time::{sleep, timeout};
 
 use crate::retry::next_retry;
 use crate::rooms::{AbortOnDrop, LiveList, reconcile};
 use rows::{Item, rows_of};
 use sdk::LiveTimeline;
+
+/// How long a page that loaded waits for its rows before its state is
+/// published: a page whose events draw no row brings none.
+const ROWS_WAIT: Duration = Duration::from_secs(2);
 
 /// A room's messages, kept current for as long as this is held. Dropping
 /// it stops the work and ends everything it handed out; so does signing
@@ -51,6 +56,8 @@ struct Shared {
     state: SharedObservable<TimelineState>,
     /// Wakes the task to load a page of older messages.
     older_wanted: Notify,
+    /// How many of the room's events the rows show.
+    shown: watch::Sender<usize>,
 }
 
 impl Timeline {
@@ -61,6 +68,7 @@ impl Timeline {
             rows: Mutex::default(),
             state: SharedObservable::new(TimelineState::opening()),
             older_wanted: Notify::new(),
+            shown: watch::Sender::new(0),
         });
         let timeline = Self {
             shared: Arc::downgrade(&shared),
@@ -156,6 +164,9 @@ impl Shared {
     /// Shows `items` as the room's rows.
     fn show(&self, items: &[Item]) {
         reconcile(&mut lock(&self.rows), rows_of(items));
+        let events = items.iter().filter(|item| matches!(item, Item::Event(_))).count();
+        self.shown
+            .send_if_modified(|shown| mem::replace(shown, events) != events);
     }
 
     /// Loads a page of older messages each time one is asked for, after
@@ -164,7 +175,9 @@ impl Shared {
     /// fails is tried again until it loads.
     async fn load_pages(&self, timeline: &LiveTimeline, first_is_due: bool) -> ! {
         if first_is_due {
-            let older = retried(|| timeline.load_older(), |error| self.set_newest(Load::Failed(error))).await;
+            let older = self
+                .load_page(timeline, |error| self.set_newest(Load::Failed(error)))
+                .await;
             self.state.set(TimelineState {
                 newest: Load::Loaded,
                 older,
@@ -172,13 +185,28 @@ impl Shared {
         }
         loop {
             self.older_wanted.notified().await;
-            let older = retried(
-                || timeline.load_older(),
-                |error| self.set_older(OlderLoad::Failed(error)),
-            )
-            .await;
+            let older = self
+                .load_page(timeline, |error| self.set_older(OlderLoad::Failed(error)))
+                .await;
             self.set_older(older);
         }
+    }
+
+    /// Loads a page of older messages, trying again after each failure,
+    /// which goes to `report`. Gives what the page says of older ones.
+    /// A page with more before it gives that once the rows show a
+    /// different number of events, or after [`ROWS_WAIT`] when the page
+    /// brings none: the SDK answers before its timeline holds the page,
+    /// and a caller told of more may ask for the next page at once.
+    async fn load_page(&self, timeline: &LiveTimeline, report: impl FnMut(LoadError)) -> OlderLoad {
+        let mut shown = self.shown.subscribe();
+        let before = *shown.borrow_and_update();
+        let older = retried(|| timeline.load_older(), report).await;
+        if older == OlderLoad::More {
+            // Both a timeout and a closed channel mean no rows are coming.
+            drop(timeout(ROWS_WAIT, shown.wait_for(|events| *events != before)).await);
+        }
+        older
     }
 
     /// Publishes `newest` as the state of the newest messages.

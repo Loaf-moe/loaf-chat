@@ -12,7 +12,7 @@ use loaf_core::test_support::{
 use loaf_core::timeline::LoadError;
 use loaf_desktop::messages;
 use serde_json::json;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 
 use crate::support::{Homeserver, Ports, bounds, click, is_shown, open_app, sign_in, text, wait_for, wait_until};
 
@@ -248,6 +248,29 @@ fn the_top_coming_into_view_loads_older_messages_once(cx: &mut TestAppContext) {
     wait_for(cx, &text("morning"));
     wait_until(cx, |cx| !is_shown(cx, &text(messages::LOADING_OLDER_MESSAGES)));
     assert_eq!(chat.older.answered(), 0, "the held answer said the room starts there");
+}
+
+#[gpui::test]
+fn a_page_that_arrives_is_not_followed_by_the_next_unasked(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let general = room("general", &talk("new", SENT));
+    let mut held = None;
+    let (cx, chat) = Chat::open_before(cx, &ports, &[general], async |server| {
+        held = Some(hold_older(server, &talk("mid", SENT - 1000), Some("before mid")).await);
+    });
+    let held = held.unwrap();
+    pick(cx, "general");
+    wait_for(cx, &text("new 39"));
+
+    scroll_up_to(cx, &text(messages::LOADING_OLDER_MESSAGES));
+    chat.older.set(&talk("old", SENT - 2000), Some("before old"));
+    held.release();
+    wait_until(cx, |cx| !is_shown(cx, &text(messages::LOADING_OLDER_MESSAGES)));
+    for _ in 0_u8..8 {
+        ports.block_on(async { sleep(Duration::from_millis(50)).await });
+        cx.run_until_parked();
+    }
+    assert_eq!(chat.older.answered(), 0, "the page left a pane of messages above");
 }
 
 #[gpui::test]

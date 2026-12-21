@@ -304,6 +304,11 @@ pub enum OlderLoad { More, Loading, Failed(LoadError), Start }
   offline too.
 - `older` is `More` until `load_older` runs, `Loading` while a page is in
   flight, `Start` once the room's first event has been reached.
+- A page's rows are published before `older` returns to `More`, so a
+  caller that asks for the next page when it sees `More` has the page in
+  hand. The SDK answers a page before its timeline holds it and gives no
+  signal for that, so core waits until the rows show a different number
+  of events, or 2 s for a page that brings none.
 - A failure sets `Failed` and core tries again with `retry.rs`'s backoff
   for as long as the handle is held. The state stays `Failed` between
   tries and changes when a try works.
@@ -342,7 +347,9 @@ SDK module.
   nothing shows there. The list is near its top when less than its own
   height of rows is above its viewport, worked out after each frame from
   the scroller's position and the heights its rows were drawn at; a row
-  not drawn yet counts as the mean of the ones that were. A row that
+  not drawn yet counts as the mean of the ones that were. Rows that
+  arrive leave the list not near its top until a frame has drawn them.
+  A row that
   arrives under the top of a list scrolled there, as an older page does,
   leaves the row it moved down at the top of the viewport, so a loaded
   page is read by scrolling up. When what the slot shows
@@ -370,7 +377,9 @@ SDK module.
 - One bridge entity, `ObservedTimeline`, holds the `Timeline`, its rows and
   its `TimelineState`, and emits each batch of row changes as a
   `TimelineChange`, so the list can splice. It makes each change to the
-  rows it holds, in place. Core re-exports eyeball-im's `VectorDiff`, the
+  rows it holds, in place. One task takes both rows and states, rows
+  first when both wait, so a page's rows reach the pane before the state
+  that follows them. Core re-exports eyeball-im's `VectorDiff`, the
   type `LiveList::next` already returns, so the bridge can name it.
 - The header shows the name and lead the room's row has now: the shell
   hands them to the open pane each time the column's rows change.
