@@ -232,7 +232,7 @@ fn a_page_that_fails_shows_why_and_recovers(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_top_coming_into_view_loads_older_messages_once(cx: &mut TestAppContext) {
+fn a_room_shorter_than_the_pane_loads_older_messages_once(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let general = room("general", &[wrote("$2", "mika", "anyone up?")]);
     let mut held = None;

@@ -22,7 +22,7 @@ fn room(name: &str) -> SyncedRoom {
 }
 
 #[gpui::test]
-fn a_list_model_follows_its_list(cx: &mut TestAppContext) {
+fn observed_rows_follow_their_list(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let two = [room("kitchen"), room("books")];
     let (server, answer) = ports.block_on(async {

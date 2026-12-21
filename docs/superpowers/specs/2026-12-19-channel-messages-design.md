@@ -424,9 +424,15 @@ Core, against the mock server the room-list tests use:
   the `Lead` when the deleted one led the run.
 - `load_older` puts older rows above the ones held, as inserts, and
   `older` reaches `Start` at the room's first event.
+- A page's rows are held by the time `older` is `More` again, and a
+  second `load_older` while one runs sends one request.
 - A failed page sets `Failed` with the typed error, and a later try that
   works clears it.
-- Dropping the handle ends the list.
+- Opening a room asks sync for it, and sync keeps the five rooms opened
+  last.
+- A room that isn't joined has no timeline.
+- A timeline that can't open reports why, then loads once it can.
+- Dropping the handle ends the list, and so does signing out.
 
 Day tests place events more than a day apart so they hold in any zone.
 
