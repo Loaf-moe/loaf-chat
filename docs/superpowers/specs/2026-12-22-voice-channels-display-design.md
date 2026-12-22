@@ -162,12 +162,17 @@ pub struct Participant { pub user: UserId, pub name: String }
   (`Room::get_member_no_sync`). Sync sends a room's member events only for
   people whose events are in the timeline it returns
   (`RoomMember, "$LAZY"`), so someone already in a call when the app starts
-  can be missing. For a person the store doesn't have, core asks the SDK
-  for the member (`Room::get_member`), which loads the room's members from
-  the server once and keeps them in the store. It asks only for a list the
-  app holds, so only for names on screen. While that hasn't answered, or
-  when it fails (logged), the person shows their user id's local part, and
-  the next change to the call asks again.
+  can be missing. For a person the store doesn't have, core has the SDK
+  load the room's members (`Room::sync_members`), which asks the server
+  once and keeps them in the store; a room whose members are loaded
+  (`Room::are_members_synced`) isn't asked again. The load runs beside the
+  list, which keeps following its rooms meanwhile and publishes again when
+  the members arrive. It runs only for a list the app holds, so only for
+  names on screen; one already under way when the list is dropped finishes.
+  While it hasn't answered, or when it fails (logged), the person shows
+  their user id's local part, and the next change to the call asks again.
+- A membership's expiry is read from its call member event; the list looks
+  again 50 ms after the earliest one, when the SDK has dropped it.
 - Only what is on screen is watched.
   - A space's list is followed while the app holds it, and the app holds
     the open space's only. Watching its voice rooms, the expiry timer and
@@ -209,14 +214,18 @@ pub struct Participant { pub user: UserId, pub name: String }
 ## Tests
 
 - **Core, pure:** the people of a call from memberships (one per person,
-  oldest first, the name fallback); kind from room type.
+  oldest first, the name fallback); kind from room type; the wait to the
+  earliest expiry; updates a list fell behind on still count as a change.
 - **Core, on `MatrixMockServer`:** a call room in a space is `Voice`, joined
   and not; a call room on Home is `Voice`; a member event arriving adds the
   person to the published row; one emptied removes them; a person in the call changing their name
   changes the published row; a person whose member event sync delivered asks the server nothing; a
   missing name loads the room's members once, and a second lookup asks
-  nothing; a Home voice room with a missing name asks nothing until Home's
-  rooms list is held; a membership
+  nothing; members that won't load leave the local part and are asked for
+  again; signing out while members load ends the list; a room in two
+  categories holds its people under both; a Home voice room with a missing
+  name asks nothing until Home's rooms list is held, and nothing after it
+  is dropped; a membership
   running out removes them with no sync; cached rows come back with no
   people.
 - **Desktop, unit:** a voice channel's entries (icon, people nested, none
@@ -226,8 +235,8 @@ pub struct Participant { pub user: UserId, pub name: String }
 - **Desktop, `TestAppContext`:** picking a voice row shows the voice pane
   with its people, and the empty line with none; picking a text row still
   shows messages; a person joining shows in the column and the pane; a
-  person's row can't be picked or focused; twelve people are all in the
-  pane.
+  person's row and an unjoined voice channel can't be picked; leaving the
+  open voice channel closes the pane; twelve people are all in the pane.
 - By running the app: a real voice channel on macOS, both appearances.
 
 ## MSCs
