@@ -17,7 +17,8 @@ use core_text::{
     font::CTFont,
     font_collection::CTFontCollectionRef,
     font_descriptor::{
-        CTFontDescriptor, kCTFontSlantTrait, kCTFontSymbolicTrait, kCTFontWeightTrait,
+        CTFontDescriptor, kCTFontColorGlyphsTrait, kCTFontSlantTrait, kCTFontSymbolicTrait,
+        kCTFontWeightTrait,
         kCTFontWidthTrait,
     },
     line::CTLine,
@@ -298,7 +299,7 @@ impl AppleTextSystemState {
         for font in family.fonts() {
             let mut font = font.load()?;
 
-            apply_features_and_fallbacks(&mut font, features, fallbacks)?;
+            apply_features_and_fallbacks(&mut font, features, fallbacks, &self.memory_source)?;
             // This block contains a precautionary fix to guard against loading fonts
             // that might cause panics due to `.unwrap()`s up the chain.
             {
@@ -418,12 +419,12 @@ impl AppleTextSystemState {
         }
     }
 
+    /// Whether `font_id` draws its glyphs in its own colours: Apple Color
+    /// Emoji, or a colour font the app embeds.
     fn is_emoji(&self, font_id: FontId) -> bool {
-        self.postscript_names_by_font_id
-            .get(&font_id)
-            .is_some_and(|postscript_name| {
-                postscript_name == "AppleColorEmoji" || postscript_name == ".AppleColorEmojiUI"
-            })
+        self.fonts.get(font_id.0).is_some_and(|font| {
+            font.native_font().symbolic_traits() & kCTFontColorGlyphsTrait != 0
+        })
     }
 
     fn raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
