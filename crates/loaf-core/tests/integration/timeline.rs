@@ -663,6 +663,76 @@ async fn an_empty_room_that_cant_load_says_why_then_loads() {
 }
 
 #[tokio::test]
+async fn messages_from_sync_load_a_room_whose_first_page_fails() {
+    let fixture = room_holding(&[]).await;
+    let page = mount_messages(&fixture.homeserver.mock, ROOM, &[], None).await;
+    page.refuse("M_FORBIDDEN", "You are not in this room");
+    let timeline = fixture.timeline();
+    let mut states = timeline.states();
+    wait_for_state(
+        &mut states,
+        &TimelineState {
+            newest: Load::Failed(not_in_room()),
+            older: OlderLoad::More,
+        },
+    )
+    .await;
+
+    fixture.sync(&[text("$1", "mika", SENT, "morning")]);
+
+    wait_for_state(&mut states, &loaded(OlderLoad::More)).await;
+    assert_eq!(
+        lines(timeline.rows().rows()),
+        [day(SENT), "lead $1 Mika text: morning".to_owned()]
+    );
+    sleep(Duration::from_millis(1500)).await;
+    assert_eq!(
+        states.get(),
+        loaded(OlderLoad::More),
+        "the failing page is no longer tried"
+    );
+}
+
+#[tokio::test]
+async fn an_empty_room_that_opens_after_failing_is_loading() {
+    let fixture = room_holding(&[]).await;
+    let held = hold_messages(&fixture.homeserver, &[], None).await;
+    let alice = account(&fixture.core).unwrap();
+    break_timelines(&alice).await.unwrap();
+    let timeline = fixture.timeline();
+    let mut states = timeline.states();
+    wait_until(async || matches!(states.get().newest, Load::Failed(_))).await;
+
+    mend_timelines(&alice).await.unwrap();
+    held.wait_for_request().await;
+
+    assert_eq!(states.get().newest, Load::Loading);
+    held.release();
+    wait_for_state(&mut states, &loaded(OlderLoad::Start)).await;
+}
+
+#[tokio::test]
+async fn a_room_whose_one_page_reaches_the_start_is_loaded_with_its_rows() {
+    let fixture = room_holding(&[]).await;
+    mount_messages(
+        &fixture.homeserver.mock,
+        ROOM,
+        &[text("$1", "mika", SENT, "morning")],
+        None,
+    )
+    .await;
+    let timeline = fixture.timeline();
+    let mut states = timeline.states();
+
+    wait_for_state(&mut states, &loaded(OlderLoad::Start)).await;
+
+    assert_eq!(
+        lines(timeline.rows().rows()),
+        [day(SENT), "lead $1 Mika text: morning".to_owned()]
+    );
+}
+
+#[tokio::test]
 async fn load_older_puts_rows_above() {
     let fixture = room_holding(&[text("$3", "mika", SENT + 2000, "three")]).await;
     let held = hold_messages(

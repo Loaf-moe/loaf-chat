@@ -24,7 +24,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use eyeball::SharedObservable;
 use eyeball_im::ObservableVector;
-use futures_util::{StreamExt as _, future, pin_mut};
+use futures_util::future::{self, Either};
+use futures_util::{StreamExt as _, pin_mut};
 use tokio::sync::{Notify, watch};
 use tokio::time::{sleep, timeout};
 
@@ -148,9 +149,7 @@ impl Shared {
         let (items, changes) = timeline.items().await;
         let holds_an_event = items.iter().any(|item| matches!(item, Item::Event(_)));
         self.show(&items);
-        if holds_an_event {
-            self.set_newest(Load::Loaded);
-        }
+        self.set_newest(if holds_an_event { Load::Loaded } else { Load::Loading });
         let show_changes = async {
             pin_mut!(changes);
             while let Some(items) = changes.next().await {
@@ -191,13 +190,19 @@ impl Shared {
 
     /// Loads a page of older messages each time one is asked for, after
     /// loading one unasked when `first_is_due`: a room that holds no
-    /// event has loaded its newest messages once a page has. A page that
-    /// fails is tried again until it loads.
+    /// event has loaded its newest messages once a page has, or once
+    /// sync brings an event, which ends the tries of that page. A page
+    /// that fails is tried again until it loads.
     async fn load_pages(&self, timeline: &LiveTimeline, first_is_due: bool) -> ! {
         if first_is_due {
-            let older = self
-                .load_page(timeline, |error| self.set_newest(Load::Failed(error)))
-                .await;
+            let mut oldest_shown = self.oldest_shown.subscribe();
+            let page = self.load_page(timeline, |error| self.set_newest(Load::Failed(error)));
+            let synced = async { drop(oldest_shown.wait_for(Option::is_some).await) };
+            pin_mut!(page, synced);
+            let older = match future::select(page, synced).await {
+                Either::Left((older, _synced)) => older,
+                Either::Right(((), _page)) => OlderLoad::More,
+            };
             self.state.set(TimelineState {
                 newest: Load::Loaded,
                 older,
@@ -213,19 +218,18 @@ impl Shared {
     }
 
     /// Loads a page of older messages, trying again after each failure,
-    /// which goes to `report`. Gives what the page says of older ones.
-    /// A page with more before it gives that once the rows start at an
-    /// older event, or after [`ROWS_WAIT`] when the page brings none: the
-    /// SDK answers before its timeline holds the page, and a caller told
-    /// of more may ask for the next page at once.
+    /// which goes to `report`. Gives what the page says of older ones,
+    /// once the rows start at an older event, or after [`ROWS_WAIT`]
+    /// when the page brings none: the SDK answers before its timeline
+    /// holds the page, a caller told of more may ask for the next page
+    /// at once, and one told of the start draws the rows as all there
+    /// are.
     async fn load_page(&self, timeline: &LiveTimeline, report: impl FnMut(LoadError)) -> OlderLoad {
         let mut oldest_shown = self.oldest_shown.subscribe();
         let before = oldest_shown.borrow_and_update().clone();
         let older = retried(|| timeline.load_older(), report).await;
-        if older == OlderLoad::More {
-            // A timeout means the page brought no rows.
-            drop(timeout(ROWS_WAIT, oldest_shown.wait_for(|oldest| *oldest != before)).await);
-        }
+        // A timeout means the page brought no rows.
+        drop(timeout(ROWS_WAIT, oldest_shown.wait_for(|oldest| *oldest != before)).await);
         older
     }
 
