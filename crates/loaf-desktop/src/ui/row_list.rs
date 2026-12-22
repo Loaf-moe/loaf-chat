@@ -40,6 +40,16 @@ pub enum ListEntry {
         /// What leads the name.
         lead: Lead,
     },
+    /// A muted row indented under the row above that nothing selects:
+    /// someone in the call of the voice channel above.
+    Nested {
+        /// Identifies the row across updates.
+        key: SharedString,
+        /// The name it shows.
+        name: SharedString,
+        /// What leads the name.
+        lead: Lead,
+    },
 }
 
 /// What a row shows that a click or a key selects, unless it is an
@@ -274,6 +284,11 @@ impl RowListState {
                     key: _,
                     name: _,
                     lead: _,
+                }
+                | ListEntry::Nested {
+                    key: _,
+                    name: _,
+                    lead: _,
                 } => None,
             })
     }
@@ -336,6 +351,11 @@ impl RowListState {
             ListEntry::Label { key, name, lead } => ListRow::new(key.clone(), name.clone())
                 .lead(lead.clone())
                 .into_any_element(),
+            ListEntry::Nested { key, name, lead } => ListRow::new(key.clone(), name.clone())
+                .lead(lead.clone())
+                .nested()
+                .state(RowState::Muted)
+                .into_any_element(),
         })
     }
 
@@ -396,6 +416,11 @@ fn entry_height(index: usize, entry: &ListEntry) -> Pixels {
         ListEntry::Section(_) => ListSection::height(index == 0),
         ListEntry::Row(_)
         | ListEntry::Label {
+            key: _,
+            name: _,
+            lead: _,
+        }
+        | ListEntry::Nested {
             key: _,
             name: _,
             lead: _,
@@ -462,6 +487,7 @@ mod unit_tests {
 
     use super::*;
     use crate::test_support::themed_window;
+    use crate::ui::avatar::Avatar;
 
     /// A column holding one list.
     struct Column {
@@ -700,5 +726,68 @@ mod unit_tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("list-row row 900").is_some());
         assert!(cx.debug_bounds("list-row row 0").is_none());
+    }
+    /// A person in the call of the channel above, as a nested entry led by
+    /// their avatar.
+    fn in_call(name: &str) -> ListEntry {
+        ListEntry::Nested {
+            key: format!("@{name}:x").into(),
+            name: SharedString::from(name.to_owned()),
+            lead: Lead::Avatar(Avatar::person(format!("@{name}:x"), name.to_owned())),
+        }
+    }
+
+    /// A channel, two people in its call, the line counting the rest, and
+    /// a channel after them.
+    fn with_a_call() -> Vec<ListEntry> {
+        vec![
+            channel("hangout"),
+            in_call("Adalind"),
+            in_call("Myra"),
+            ListEntry::Nested {
+                key: "more".into(),
+                name: "4 more".into(),
+                lead: Lead::Blank,
+            },
+            channel("general"),
+        ]
+    }
+
+    #[gpui::test]
+    fn a_nested_entry_cant_be_selected(cx: &mut TestAppContext) {
+        let (list, cx) = open(cx, with_a_call());
+        click(cx, "list-row Adalind");
+        assert_eq!(selection(&list, cx), None);
+        assert!(cx.debug_bounds("list-row Adalind selected").is_none());
+        assert!(cx.debug_bounds("list-row Adalind muted").is_some());
+    }
+
+    #[gpui::test]
+    fn the_keys_step_past_nested_entries(cx: &mut TestAppContext) {
+        let (list, cx) = open(cx, with_a_call());
+        click(cx, "list-row hangout");
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        assert_eq!(selection(&list, cx).as_deref(), Some("!general:x"));
+        cx.simulate_keystrokes("up");
+        cx.run_until_parked();
+        assert_eq!(selection(&list, cx).as_deref(), Some("!hangout:x"));
+    }
+
+    #[gpui::test]
+    fn a_nested_entry_is_indented_under_its_row(cx: &mut TestAppContext) {
+        let (_, cx) = open(cx, with_a_call());
+        let channel = bounds(cx, "list-row hangout text");
+        let person = bounds(cx, "list-row Adalind text");
+        assert!(person.left() > channel.left(), "{channel:?} {person:?}");
+        assert!(person.top() > channel.top(), "{channel:?} {person:?}");
+    }
+
+    #[gpui::test]
+    fn a_blank_lead_starts_the_name_where_an_avatar_would(cx: &mut TestAppContext) {
+        let (_, cx) = open(cx, with_a_call());
+        let person = bounds(cx, "list-row Adalind text");
+        let more = bounds(cx, "list-row 4 more text");
+        assert_eq!(more.left(), person.left());
     }
 }

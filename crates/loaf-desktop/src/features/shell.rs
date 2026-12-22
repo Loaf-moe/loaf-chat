@@ -216,6 +216,11 @@ fn row_keyed<'entries>(entries: &'entries [ListEntry], key: &str) -> Option<&'en
             key: _,
             name: _,
             lead: _,
+        }
+        | ListEntry::Nested {
+            key: _,
+            name: _,
+            lead: _,
         } => None,
     })
 }
