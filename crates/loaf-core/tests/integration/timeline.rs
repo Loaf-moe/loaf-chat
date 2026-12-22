@@ -503,9 +503,10 @@ async fn sync_keeps_the_five_rooms_opened_last() {
     let states = rooms.sync();
     wait_until(async || matches!(states.get(), SyncState::Ready { reachable: _ })).await;
 
-    // Each room is opened, seen by sync, then closed, the first one twice.
+    // Each room is opened, seen by sync and built, then closed, the first
+    // one twice.
     for id in ids.iter().take(5).chain(ids.first()) {
-        let _timeline = rooms.timeline(&RoomId::try_from(id.as_str()).unwrap()).unwrap();
+        let timeline = rooms.timeline(&RoomId::try_from(id.as_str()).unwrap()).unwrap();
         wait_until(async || {
             subscriptions(&homeserver)
                 .await
@@ -513,6 +514,8 @@ async fn sync_keeps_the_five_rooms_opened_last() {
                 .is_some_and(|rooms| rooms.contains(id))
         })
         .await;
+        let states = timeline.states();
+        wait_until(async || states.get().newest != Load::Loading).await;
     }
     assert_eq!(subscriptions(&homeserver).await.last(), Some(&ids[..5].to_vec()));
 
