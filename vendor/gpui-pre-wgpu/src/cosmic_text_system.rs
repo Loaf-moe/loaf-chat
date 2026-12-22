@@ -1154,7 +1154,7 @@ fn pick_covering_slot(
     let covers_grapheme = |id: FontId| {
         grapheme
             .chars()
-            .filter(|ch| !is_joiner_or_variation_selector(*ch))
+            .filter(|ch| !has_no_glyph_of_its_own(*ch))
             .all(|ch| covers(id, ch))
     };
     if covers_grapheme(primary) {
@@ -1172,7 +1172,7 @@ fn pick_covering_slot(
 
 /// Whether `ch` joins or restyles its neighbours and is drawn by no glyph
 /// of its own: a zero-width joiner or non-joiner, or a variation selector.
-fn is_joiner_or_variation_selector(ch: char) -> bool {
+fn has_no_glyph_of_its_own(ch: char) -> bool {
     matches!(
         ch,
         '\u{200c}' | '\u{200d}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}'

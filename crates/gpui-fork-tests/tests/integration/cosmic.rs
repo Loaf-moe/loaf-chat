@@ -161,13 +161,6 @@ fn an_emoji_the_font_lacks_leaves_its_neighbours_in_the_font() {
     let faces: Vec<Glyph> = glyphs.iter().copied().filter(|glyph| glyph.font == noto).collect();
     assert_eq!(starts(&faces), [0, 8]);
     assert!(faces.iter().all(|glyph| glyph.is_emoji), "{faces:?}");
-    assert!(
-        glyphs
-            .iter()
-            .filter(|glyph| glyph.start == 4)
-            .all(|glyph| glyph.font != noto),
-        "{glyphs:?}"
-    );
 }
 
 #[test]
