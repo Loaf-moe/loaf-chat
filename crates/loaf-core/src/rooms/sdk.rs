@@ -37,6 +37,7 @@ use serde::Deserialize;
 use tokio::select;
 use tokio::sync::Mutex;
 use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::watch;
 use tokio::time::{sleep, timeout};
 
 use self::calls::ListedCalls;
@@ -385,13 +386,21 @@ impl AccountSync {
     /// joined spaces, in the SDK's order, most recent first. The direct
     /// messages and rooms without a name come as [`DirectRoom`]s, the rest
     /// as named [`Channel`]s. Rooms whose state hasn't arrived yet are left
-    /// out until it has. Runs until the sync is gone.
-    pub(crate) fn follow_home<F>(&self, mut publish: F) -> impl Future<Output = ()> + Send + 'static
+    /// out until it has. Each named voice room holds the people in its
+    /// call; a person the store has no name for gets one from the room's
+    /// members, loaded only while `held` counts someone holding Home's
+    /// rooms. Runs until the sync is gone.
+    pub(crate) fn follow_home<F>(
+        &self,
+        mut held: watch::Receiver<usize>,
+        mut publish: F,
+    ) -> impl Future<Output = ()> + Send + 'static
     where
         F: FnMut(Vec<DirectRoom>, Vec<Channel>) + Send + 'static,
     {
         let room_list = self.service.room_list_service();
         let spaces = Arc::clone(&self.spaces);
+        let mut calls = ListedCalls::new(self.client.clone());
         async move {
             let all_rooms = match room_list.all_rooms().await {
                 Ok(all_rooms) => all_rooms,
@@ -418,8 +427,6 @@ impl AccountSync {
                         if adds && filter.update(descendants(&spaces.space_filters().await)) {
                             continue;
                         }
-                        let (direct, named) = split_home_rooms(&rooms);
-                        publish(direct, named);
                     }
                     Some(_) = graph_changes.next() => {
                         // The service clears its filters and fills them
@@ -427,8 +434,22 @@ impl AccountSync {
                         // sees both halves at once.
                         let (filters, _) = spaces.subscribe_to_space_filters().await;
                         filter.update(descendants(&filters));
+                        continue;
+                    }
+                    Some(()) = calls.changed() => {}
+                    Ok(()) = held.changed() => {
+                        if *held.borrow() > 0 {
+                            calls.load_missing_names();
+                        }
+                        continue;
                     }
                     else => return,
+                }
+                let (direct, mut named) = split_home_rooms(&rooms);
+                calls.fill(&mut named).await;
+                publish(direct, named);
+                if *held.borrow() > 0 {
+                    calls.load_missing_names();
                 }
             }
         }
