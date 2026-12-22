@@ -12,6 +12,7 @@ use eyeball::SharedObservable;
 use eyeball_im::ObservableVector;
 use futures_util::{StreamExt as _, stream};
 use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::watch;
 use tokio::task::AbortHandle;
 use tokio::time::sleep;
 
@@ -50,6 +51,8 @@ pub(crate) struct RoomsService {
     direct_messages: SharedList<DirectRow>,
     /// Home's named rooms.
     home_rooms: SharedList<Channel>,
+    /// How many of Home's rooms lists are held now.
+    home_rooms_held: watch::Sender<usize>,
     /// The rows each space showed last, kept with the store.
     space_rows: SpaceRows,
     /// The tasks keeping the lists current, stopped with the service.
@@ -122,6 +125,26 @@ impl SpaceRows {
             }
             Err(error) => tracing::warn!(%error, space = space.as_str(), "couldn't keep a space's rows"),
         }
+    }
+}
+
+/// One holder of a list, counted in `held` until dropped.
+struct HeldList {
+    /// How many hold the list.
+    held: watch::Sender<usize>,
+}
+
+impl HeldList {
+    /// Counts one more holder in `held`.
+    fn new(held: watch::Sender<usize>) -> Self {
+        held.send_modify(|count| *count = count.saturating_add(1));
+        Self { held }
+    }
+}
+
+impl Drop for HeldList {
+    fn drop(&mut self) {
+        self.held.send_modify(|count| *count = count.saturating_sub(1));
     }
 }
 
@@ -300,6 +323,7 @@ impl RoomsService {
             spaces: SharedList::default(),
             direct_messages: SharedList::default(),
             home_rooms: SharedList::default(),
+            home_rooms_held: watch::Sender::new(0),
             space_rows,
             tasks: Mutex::new(Vec::new()),
             one_shots: Mutex::new(Vec::new()),
@@ -336,7 +360,8 @@ impl RoomsService {
         }));
         let direct_messages = Arc::clone(&self.direct_messages);
         let home_rooms = Arc::clone(&self.home_rooms);
-        self.spawn(self.sync.follow_home(move |direct, mut named| {
+        let held = self.home_rooms_held.subscribe();
+        self.spawn(self.sync.follow_home(held, move |direct, mut named| {
             reconcile(&mut lock(&direct_messages), group_by_person(&direct));
             sort_by_name(&mut named);
             reconcile(&mut lock(&home_rooms), named);
@@ -367,9 +392,11 @@ impl RoomsService {
         list_of(&self.direct_messages)
     }
 
-    /// Home's named rooms, by name.
+    /// Home's named rooms, by name. While the list is held, a person in a
+    /// voice room's call the store has no name for gets one from the
+    /// room's members.
     pub(crate) fn home_rooms(&self) -> LiveList<Channel> {
-        list_of(&self.home_rooms)
+        list_of(&self.home_rooms).holding(HeldList::new(self.home_rooms_held.clone()))
     }
 
     /// The rows of `space`: the rows it showed last at once, then the

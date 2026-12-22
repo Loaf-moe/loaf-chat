@@ -5,7 +5,7 @@ use alloc::sync::Arc;
 
 use loaf_core::core::Core;
 use loaf_core::ports::secret_store::SecretStore as _;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use eyeball_im::VectorDiff;
 use loaf_core::rooms::{Channel, ChannelKind, ConversationKind, DirectRow, Participant, RoomId, Rooms, SpaceRow};
@@ -15,12 +15,16 @@ use loaf_core::test_support::{
     members_requests, mount_hierarchy, mount_members, mount_sliding_sync,
 };
 use serde_json::json;
+use tokio::time::sleep;
 
 use crate::lists::{next_batch, rooms, wait_for_end, wait_for_rows, wait_until_ready};
 use crate::support::{MockHomeserver, SESSION_KEY, TestDevice, account, empty_ok, launch_signed_in, quit};
 
 /// The voice channel the tests put calls in.
 const HANGOUT: &str = "!hangout:example.org";
+
+/// The voice room on Home.
+const LOUNGE: &str = "!lounge:example.org";
 
 /// The space every test opens.
 const LOAF: &str = "!loaf:example.org";
@@ -38,6 +42,8 @@ struct Fixture {
     synced: Vec<SyncedRoom>,
     /// The hangout's members, as `/members` lists them.
     members: MembersAnswer,
+    /// The lounge's members, as `/members` lists them.
+    lounge_members: MembersAnswer,
 }
 
 /// What Loaf's hierarchy lists: a joined voice channel, a voice channel
@@ -91,6 +97,7 @@ async fn account_with(
         mount_hierarchy(&homeserver.mock, category, listed).await;
     }
     let members = mount_members(&homeserver.mock, HANGOUT, &PEOPLE).await;
+    let lounge_members = mount_members(&homeserver.mock, LOUNGE, &PEOPLE).await;
     let core = launch_signed_in(&homeserver, &device).await;
     wait_until_ready(&rooms(&core).sync()).await;
     Fixture {
@@ -100,6 +107,7 @@ async fn account_with(
         answer,
         synced,
         members,
+        lounge_members,
     }
 }
 
@@ -148,11 +156,11 @@ fn hangout_with_a_stranger() -> SyncedRoom {
         ])
 }
 
-/// [`synced_rooms`] with the hangout as `hangout`.
-fn rooms_with(hangout: SyncedRoom) -> Vec<SyncedRoom> {
+/// [`synced_rooms`] with `room` in place of the room of its id.
+fn rooms_with(room: SyncedRoom) -> Vec<SyncedRoom> {
     let mut synced = synced_rooms();
-    synced.retain(|room| room.id() != hangout.id());
-    synced.push(hangout);
+    synced.retain(|other| other.id() != room.id());
+    synced.push(room);
     synced
 }
 
@@ -180,9 +188,10 @@ async fn synced_account() -> Fixture {
 }
 
 impl Fixture {
-    /// Sliding sync answers with the hangout as `hangout`.
-    fn sync_hangout(&mut self, hangout: SyncedRoom) {
-        self.synced = rooms_with(hangout);
+    /// Sliding sync answers with `room` in place of the room of its id.
+    fn sync_room(&mut self, room: SyncedRoom) {
+        self.synced.retain(|synced| synced.id() != room.id());
+        self.synced.push(room);
         let total = u32::try_from(self.synced.len()).unwrap();
         self.answer.set(&self.synced, total);
     }
@@ -299,7 +308,7 @@ async fn a_person_joining_a_call_arrives_as_an_update() {
     )
     .await;
 
-    fixture.sync_hangout(busy_hangout().in_call(&[device("@juniper:example.org", "JUNIPER", 0)]));
+    fixture.sync_room(busy_hangout().in_call(&[device("@juniper:example.org", "JUNIPER", 0)]));
 
     let batch = next_batch(&mut rows).await;
     assert!(
@@ -326,7 +335,7 @@ async fn a_person_leaving_a_call_leaves_the_channel() {
     )
     .await;
 
-    fixture.sync_hangout(busy_hangout().left_call("@adalind:example.org", "ADALIND"));
+    fixture.sync_room(busy_hangout().left_call("@adalind:example.org", "ADALIND"));
 
     wait_for_rows(&mut rows, &rows_with(vec![participant("myra", "Myra")])).await;
 }
@@ -422,7 +431,7 @@ async fn a_rooms_members_load_once() {
     wait_for_rows(&mut rows, &rows_with_adalind_and("myra", "Myra")).await;
 
     // Juniper's member event never synced either; the loaded list has her.
-    fixture.sync_hangout(hangout_with_a_stranger().in_call(&[device("@juniper:example.org", "JUNIPER", 0)]));
+    fixture.sync_room(hangout_with_a_stranger().in_call(&[device("@juniper:example.org", "JUNIPER", 0)]));
 
     wait_for_rows(
         &mut rows,
@@ -443,13 +452,13 @@ async fn members_that_wont_load_leave_the_local_part_and_are_asked_again() {
     let mut rows = fixture.rooms().space(&id("loaf"));
     wait_for_rows(&mut rows, &quiet_rows()).await;
 
-    fixture.sync_hangout(hangout_with_a_stranger());
+    fixture.sync_room(hangout_with_a_stranger());
     wait_for_rows(&mut rows, &rows_with_adalind_and("myra", "myra")).await;
     crate::support::wait_until(async || fixture.members.answered() == 1).await;
     assert_eq!(rows.rows(), rows_with_adalind_and("myra", "myra"));
 
     fixture.members.set(&PEOPLE);
-    fixture.sync_hangout(hangout_with_a_stranger().in_call(&[device("@juniper:example.org", "JUNIPER", 0)]));
+    fixture.sync_room(hangout_with_a_stranger().in_call(&[device("@juniper:example.org", "JUNIPER", 0)]));
     wait_for_rows(
         &mut rows,
         &rows_with(vec![
@@ -469,7 +478,7 @@ async fn a_person_changing_their_name_changes_the_row() {
     wait_for_rows(&mut rows, &rows_with_adalind_and("myra", "Myra")).await;
 
     let renamed = [PEOPLE[0], ("@myra:example.org", "Myra the Second"), PEOPLE[2]];
-    fixture.sync_hangout(SyncedRoom::voice(HANGOUT, "hangout").with_members(&renamed).in_call(&[
+    fixture.sync_room(SyncedRoom::voice(HANGOUT, "hangout").with_members(&renamed).in_call(&[
         device("@myra:example.org", "MYRA", 1_000),
         device("@adalind:example.org", "ADALIND", 2_000),
     ]));
@@ -522,4 +531,75 @@ async fn a_membership_that_runs_out_leaves_with_no_sync() {
     wait_for_rows(&mut rows, &rows_with_adalind_and("myra", "Myra")).await;
 
     wait_for_rows(&mut rows, &rows_with(vec![participant("adalind", "Adalind")])).await;
+}
+
+/// The lounge with Adalind and then Myra in its call, and only Adalind's
+/// member event synced: the store has no name for Myra.
+fn lounge_with_a_stranger() -> SyncedRoom {
+    SyncedRoom::voice(LOUNGE, "lounge")
+        .with_members(&PEOPLE[..1])
+        .in_call(&[
+            device("@adalind:example.org", "ADALIND", 2_000),
+            device("@myra:example.org", "MYRA", 1_000),
+        ])
+}
+
+/// Home's rooms with Adalind and then a second person in the lounge.
+fn lounge_with_adalind_and(local: &str, name: &str) -> [Channel; 1] {
+    [Channel {
+        kind: ChannelKind::Voice {
+            in_call: vec![participant("adalind", "Adalind"), participant(local, name)],
+        },
+        ..voice("lounge", true)
+    }]
+}
+
+#[tokio::test]
+async fn people_in_a_home_voice_rooms_call_are_on_the_channel() {
+    let lounge = SyncedRoom::voice(LOUNGE, "lounge").with_members(&PEOPLE).in_call(&[
+        device("@myra:example.org", "MYRA", 1_000),
+        device("@adalind:example.org", "ADALIND", 2_000),
+    ]);
+    let fixture = account_holding(rooms_with(lounge), &loaf_children()).await;
+
+    wait_for_rows(
+        &mut fixture.rooms().home_rooms(),
+        &lounge_with_adalind_and("myra", "Myra"),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_home_voice_room_asks_for_no_members_until_its_list_is_held() {
+    let fixture = account_holding(rooms_with(lounge_with_a_stranger()), &loaf_children()).await;
+    // Loaf's rows come from the same sync as the lounge's call.
+    wait_for_rows(&mut fixture.rooms().space(&id("loaf")), &quiet_rows()).await;
+    sleep(Duration::from_millis(300)).await;
+    assert_eq!(fixture.lounge_members.answered(), 0);
+
+    let mut home = fixture.rooms().home_rooms();
+
+    wait_for_rows(&mut home, &lounge_with_adalind_and("myra", "Myra")).await;
+    assert_eq!(fixture.lounge_members.answered(), 1);
+}
+
+#[tokio::test]
+async fn dropping_homes_rooms_stops_the_member_loads() {
+    let mut fixture = synced_account().await;
+    let mut home = fixture.rooms().home_rooms();
+    wait_for_rows(&mut home, &[voice("lounge", true)]).await;
+    drop(home);
+
+    // One sync brings a stranger to the lounge and people to the hangout,
+    // so Loaf's rows say when it has arrived.
+    fixture.sync_room(lounge_with_a_stranger());
+    fixture.sync_room(busy_hangout());
+    wait_for_rows(
+        &mut fixture.rooms().space(&id("loaf")),
+        &rows_with_adalind_and("myra", "Myra"),
+    )
+    .await;
+    sleep(Duration::from_millis(300)).await;
+
+    assert_eq!(fixture.lounge_members.answered(), 0);
 }
