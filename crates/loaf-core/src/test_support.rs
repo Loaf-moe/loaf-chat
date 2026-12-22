@@ -46,8 +46,9 @@ pub struct SyncedRoom {
     id: String,
     /// The room's `m.room.name`; empty for a room with none.
     name: String,
-    /// Whether the room is a space.
-    is_space: bool,
+    /// The room's type in its `m.room.create` event; `None` for a room
+    /// with none.
+    room_type: Option<&'static str>,
     /// The rooms a space lists as its children, in its `m.space.child`
     /// events.
     children: Vec<String>,
@@ -126,7 +127,7 @@ impl SyncedRoom {
         Self {
             id: id.to_owned(),
             name: name.to_owned(),
-            is_space: false,
+            room_type: None,
             children: Vec::new(),
             removed_children: Vec::new(),
             direct_with: Vec::new(),
@@ -144,7 +145,16 @@ impl SyncedRoom {
     #[must_use]
     pub fn space(id: &str, name: &str) -> Self {
         Self {
-            is_space: true,
+            room_type: Some("m.space"),
+            ..Self::room(id, name)
+        }
+    }
+
+    /// A joined voice channel named `name`: a call room (MSC3417).
+    #[must_use]
+    pub fn voice(id: &str, name: &str) -> Self {
+        Self {
+            room_type: Some("org.matrix.msc3417.call"),
             ..Self::room(id, name)
         }
     }
@@ -253,10 +263,8 @@ impl SyncedRoom {
     /// The room's state events, as `required_state` carries them.
     fn state_events(&self) -> Vec<Value> {
         let mut create = json!({ "room_version": "11" });
-        if self.is_space
-            && let Some(content) = create.as_object_mut()
-        {
-            content.insert("type".to_owned(), json!("m.space"));
+        if let (Some(room_type), Some(content)) = (self.room_type, create.as_object_mut()) {
+            content.insert("type".to_owned(), json!(room_type));
         }
         let mut events = vec![state_event(&self.id, "m.room.create", "", &create)];
         if !self.name.is_empty() {
@@ -324,8 +332,8 @@ impl SyncedRoom {
             if !self.name.is_empty() {
                 fields.insert("name".to_owned(), json!(self.name));
             }
-            if self.is_space {
-                fields.insert("room_type".to_owned(), json!("m.space"));
+            if let Some(room_type) = self.room_type {
+                fields.insert("room_type".to_owned(), json!(room_type));
             }
         }
         summary

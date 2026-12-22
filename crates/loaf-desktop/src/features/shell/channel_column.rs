@@ -216,6 +216,7 @@ mod unit_tests {
             id: id(name),
             name: name.to_owned(),
             joined,
+            kind: loaf_core::rooms::ChannelKind::Text,
         }
     }
 

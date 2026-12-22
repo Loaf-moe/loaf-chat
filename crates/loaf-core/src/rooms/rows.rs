@@ -339,6 +339,7 @@ mod unit_tests {
             id: id(name),
             name: name.to_owned(),
             joined: true,
+            kind: crate::rooms::ChannelKind::Text,
         })
     }
 
@@ -379,6 +380,7 @@ mod unit_tests {
             id: id(name),
             name: name.to_owned(),
             joined,
+            kind: crate::rooms::ChannelKind::Text,
         })
     }
 
@@ -695,6 +697,7 @@ mod unit_tests {
     #[test]
     fn rooms_sort_by_name_without_case_then_by_id() {
         let room = |name: &str, joined_id: &str| Channel {
+            kind: crate::rooms::ChannelKind::Text,
             id: id(joined_id),
             name: name.to_owned(),
             joined: true,

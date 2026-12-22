@@ -39,7 +39,7 @@ use tokio::time::{sleep, timeout};
 
 use super::error::{HierarchyError, HierarchyFailure, SyncFailure, SyncSetupError};
 use super::rows::{Child, DirectRoom, Person, SpaceTree, given_name, room_name};
-use super::{Channel, RoomId, Space, SpaceRow};
+use super::{Channel, ChannelKind, RoomId, Space, SpaceRow};
 use crate::retry::next_retry;
 use crate::session::{MatrixClient, Refusal, Unreachable, UserId};
 use crate::timeline::JoinedRoom;
@@ -1013,7 +1013,12 @@ async fn home_room(room: &matrix_sdk::Room) -> HomeRoom {
     let id = RoomId::from(room.room_id());
     let direct_targets = direct_targets(room);
     match shown_name(room) {
-        Some(name) if direct_targets.is_empty() => HomeRoom::Named(Channel { id, name, joined: true }),
+        Some(name) if direct_targets.is_empty() => HomeRoom::Named(Channel {
+            id,
+            name,
+            joined: true,
+            kind: ChannelKind::from(room.room_type().as_ref()),
+        }),
         name => HomeRoom::Direct(direct_room(room, id, name, &direct_targets).await),
     }
 }
@@ -1097,6 +1102,18 @@ impl From<&SpaceRoom> for Channel {
             name: room_name(&id, room.name.as_deref()),
             id,
             joined: is_joined(room),
+            kind: ChannelKind::from(room.room_type.as_ref()),
+        }
+    }
+}
+
+impl From<Option<&RoomType>> for ChannelKind {
+    /// A call room (MSC3417) is a voice channel with nobody in its call
+    /// yet; every other room is a text channel.
+    fn from(room_type: Option<&RoomType>) -> Self {
+        match room_type {
+            Some(RoomType::Call) => Self::Voice { in_call: Vec::new() },
+            _ => Self::Text,
         }
     }
 }
@@ -1398,6 +1415,7 @@ mod unit_tests {
             id: RoomId::from(&*sdk_id(id)),
             name: name.to_owned(),
             joined,
+            kind: ChannelKind::Text,
         })
     }
 
