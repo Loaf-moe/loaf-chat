@@ -3,12 +3,12 @@
 //! stands in for a missing name. Each keeps the order it is given.
 
 use core::iter;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use icu_properties::props::DefaultIgnorableCodePoint;
 use icu_properties::{CodePointSetData, CodePointSetDataBorrowed};
 
-use super::{Channel, ConversationKind, DirectRow, RoomId, Space, SpaceRow};
+use super::{Channel, ChannelKind, ConversationKind, DirectRow, Participant, RoomId, Space, SpaceRow};
 use crate::session::UserId;
 
 /// What joins a group chat's people into its name.
@@ -67,7 +67,27 @@ impl SpaceTree {
     }
 }
 
+impl SpaceTree {
+    /// Every channel in the tree, its own and those of the spaces inside
+    /// it, as deep as they go.
+    pub(crate) fn channels_mut(&mut self) -> Vec<&mut Channel> {
+        self.children.iter_mut().flat_map(Child::channels_mut).collect()
+    }
+}
+
 impl Child {
+    /// The channel itself, or every channel of a space's tree.
+    fn channels_mut(&mut self) -> Vec<&mut Channel> {
+        match self {
+            Self::Channel(channel) => vec![channel],
+            Self::Space {
+                space: _,
+                joined: _,
+                tree,
+            } => tree.iter_mut().flat_map(SpaceTree::channels_mut).collect(),
+        }
+    }
+
     /// The row of a channel; `None` for a space.
     fn channel_row(&self) -> Option<SpaceRow> {
         match self {
@@ -272,6 +292,41 @@ fn person_rows(room: &PersonRoom, rooms_with: &RoomsByPerson<'_>) -> Vec<DirectR
     iter::once(label).chain(nested).collect()
 }
 
+/// The people in a call for `in_call`, its memberships' people in their
+/// order: each person once, at their first membership, named by their own
+/// name or their user id's local part.
+pub(crate) fn participants(in_call: impl IntoIterator<Item = Person>) -> Vec<Participant> {
+    let mut seen = HashSet::new();
+    in_call
+        .into_iter()
+        .filter(|person| seen.insert(person.user.clone()))
+        .map(|person| Participant {
+            name: person_name(&person),
+            user: person.user,
+        })
+        .collect()
+}
+
+/// `rows` with nobody in any voice channel's call, as they are kept for a
+/// later start: who was in a call then isn't who is in it now.
+pub(crate) fn forget_calls(rows: &[SpaceRow]) -> Vec<SpaceRow> {
+    rows.iter().cloned().map(forget_call).collect()
+}
+
+/// `row` with nobody in its call, when it is a voice channel.
+fn forget_call(mut row: SpaceRow) -> SpaceRow {
+    if let SpaceRow::Channel(Channel {
+        id: _,
+        name: _,
+        joined: _,
+        kind: ChannelKind::Voice { in_call },
+    }) = &mut row
+    {
+        in_call.clear();
+    }
+    row
+}
+
 /// Puts Home's named rooms in order of their names, compared without
 /// case, and by id where two names match, so the order is the same every
 /// time.
@@ -339,7 +394,7 @@ mod unit_tests {
             id: id(name),
             name: name.to_owned(),
             joined: true,
-            kind: crate::rooms::ChannelKind::Text,
+            kind: ChannelKind::Text,
         })
     }
 
@@ -380,7 +435,7 @@ mod unit_tests {
             id: id(name),
             name: name.to_owned(),
             joined,
-            kind: crate::rooms::ChannelKind::Text,
+            kind: ChannelKind::Text,
         })
     }
 
@@ -697,7 +752,7 @@ mod unit_tests {
     #[test]
     fn rooms_sort_by_name_without_case_then_by_id() {
         let room = |name: &str, joined_id: &str| Channel {
-            kind: crate::rooms::ChannelKind::Text,
+            kind: ChannelKind::Text,
             id: id(joined_id),
             name: name.to_owned(),
             joined: true,
@@ -711,5 +766,99 @@ mod unit_tests {
         sort_by_name(&mut rooms);
         let ids: Vec<&str> = rooms.iter().map(|room| room.id.as_str()).collect();
         assert_eq!(ids, ["!a:x", "!b1:x", "!b2:x", "!k:x"]);
+    }
+    /// A person named `name`, whose account is `@{name}:x`.
+    fn named(name: &str) -> Person {
+        Person {
+            user: UserId::try_from(format!("@{name}:x")).unwrap(),
+            name: Some(name.to_owned()),
+        }
+    }
+
+    /// A voice channel in a tree: the room `!{name}:x` holding `in_call`.
+    fn voice(name: &str, in_call: Vec<Participant>) -> Channel {
+        Channel {
+            id: id(name),
+            name: name.to_owned(),
+            joined: true,
+            kind: ChannelKind::Voice { in_call },
+        }
+    }
+
+    #[test]
+    fn a_person_on_two_devices_is_in_the_call_once() {
+        let in_call = participants([named("adalind"), named("myra"), named("adalind")]);
+        let names: Vec<&str> = in_call.iter().map(|person| person.name.as_str()).collect();
+        assert_eq!(names, ["adalind", "myra"]);
+    }
+
+    #[test]
+    fn a_person_in_a_call_with_no_name_that_shows_is_their_local_part() {
+        let blank = Person {
+            name: Some("\u{200B}".to_owned()),
+            ..named("myra")
+        };
+        let nameless = Person {
+            name: None,
+            ..named("juniper")
+        };
+        let names: Vec<String> = participants([blank, nameless])
+            .into_iter()
+            .map(|person| person.name)
+            .collect();
+        assert_eq!(names, ["myra", "juniper"]);
+    }
+
+    #[test]
+    fn channels_mut_reaches_channels_inside_categories() {
+        let mut tree = SpaceTree {
+            children: vec![
+                channel("general"),
+                Child::Space {
+                    space: Space {
+                        id: id("projects"),
+                        name: "Projects".to_owned(),
+                    },
+                    joined: true,
+                    tree: Some(SpaceTree {
+                        children: vec![
+                            channel("plans"),
+                            Child::Space {
+                                space: Space {
+                                    id: id("archive"),
+                                    name: "Archive".to_owned(),
+                                },
+                                joined: true,
+                                tree: Some(SpaceTree {
+                                    children: vec![channel("old")],
+                                }),
+                            },
+                        ],
+                    }),
+                },
+            ],
+        };
+        let reached: Vec<RoomId> = tree
+            .channels_mut()
+            .into_iter()
+            .map(|channel| channel.id.clone())
+            .collect();
+        assert_eq!(reached, [id("general"), id("plans"), id("old")]);
+    }
+
+    #[test]
+    fn forgetting_calls_leaves_kinds_and_empties_people() {
+        let in_call = participants([named("adalind")]);
+        let rows = [
+            SpaceRow::Channel(voice("hangout", in_call)),
+            channel_row("general", true),
+        ];
+        assert_eq!(
+            forget_calls(&rows),
+            [
+                SpaceRow::Channel(voice("hangout", Vec::new())),
+                channel_row("general", true)
+            ]
+        );
     }
 }

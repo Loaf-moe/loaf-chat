@@ -17,7 +17,7 @@ use tokio::time::sleep;
 
 use super::error::SyncSetupError;
 use super::live_list::{LiveList, reconcile};
-use super::rows::{group_by_person, sort_by_name};
+use super::rows::{forget_calls, group_by_person, sort_by_name};
 use super::sdk::{AccountSync, SlidingSyncCheck, Spaces, StoredRows, SyncChange, SyncStatus};
 use super::sync::{Reachability, Support, SyncReport, SyncState, SyncStates};
 use super::{Channel, DirectRow, Keyed, RoomId, Space, SpaceRow};
@@ -398,8 +398,9 @@ impl RoomsService {
             let id = id.clone();
             async move {
                 // Kept before it shows, so rows on screen are rows a later
-                // start has.
-                space_rows.keep(&id, &shown).await;
+                // start has; without the people in its calls, who won't
+                // be the people in them then.
+                space_rows.keep(&id, &forget_calls(&shown)).await;
                 reconcile(&mut lock(&rows), shown);
             }
         }))
