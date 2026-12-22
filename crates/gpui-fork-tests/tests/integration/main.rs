@@ -1,0 +1,10 @@
+//! The tests of Loaf's GPUI fork (`vendor/`): each patched text system,
+//! given the fonts the desktop app embeds, through its public API.
+
+extern crate alloc;
+
+#[cfg(test)]
+#[cfg(target_os = "macos")]
+mod apple;
+#[cfg(test)]
+mod cosmic;
