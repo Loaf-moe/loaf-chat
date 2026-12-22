@@ -1,7 +1,7 @@
 //! The fork's Linux text system: an emoji font the app embeds is kept as a
 //! fallback, draws whole sequences, and replaces an earlier font of its name.
 
-use std::borrow::Cow;
+use alloc::borrow::Cow;
 
 use gpui::{Font, FontFallbacks, FontRun, PlatformTextSystem as _, RenderGlyphParams, font, point, px};
 use gpui_fork_tests::{
@@ -29,7 +29,14 @@ fn outfit_falling_back_to(family: &str) -> Font {
 /// The glyphs of [`LINE`] set in `font`.
 fn lay_out(text_system: &CosmicTextSystem, font: &Font) -> Vec<Glyph> {
     let font_id = text_system.font_id(font).unwrap();
-    glyphs(&text_system.layout_line(LINE, px(15.0), &[FontRun { len: LINE.len(), font_id }]))
+    glyphs(&text_system.layout_line(
+        LINE,
+        px(15.0),
+        &[FontRun {
+            len: LINE.len(),
+            font_id,
+        }],
+    ))
 }
 
 /// The pixels `text_system` paints for `glyph` at 32px on a 2x display.
@@ -60,7 +67,10 @@ fn an_embedded_fallback_draws_the_emoji() {
     assert!(emoji.iter().all(|glyph| glyph.font == noto), "{emoji:?}");
     let letters = letters(&glyphs);
     assert_eq!(starts(&letters), [0, 49]);
-    assert!(letters.iter().all(|glyph| glyph.font != noto && !glyph.is_emoji), "{letters:?}");
+    assert!(
+        letters.iter().all(|glyph| glyph.font != noto && !glyph.is_emoji),
+        "{letters:?}"
+    );
 }
 
 #[test]
@@ -69,13 +79,20 @@ fn a_character_neither_font_has_is_not_an_emoji() {
 
     let glyphs = lay_out(&text_system, &outfit_falling_back_to(NOTO_FAMILY));
 
-    assert!(glyphs.iter().filter(|glyph| glyph.start >= 50).all(|glyph| !glyph.is_emoji));
+    assert!(
+        glyphs
+            .iter()
+            .filter(|glyph| glyph.start >= 50)
+            .all(|glyph| !glyph.is_emoji)
+    );
 }
 
 #[test]
 fn an_emoji_rasterises_in_colour() {
     let text_system = text_system();
-    let face = *emoji(&lay_out(&text_system, &outfit_falling_back_to(NOTO_FAMILY))).first().unwrap();
+    let face = *emoji(&lay_out(&text_system, &outfit_falling_back_to(NOTO_FAMILY)))
+        .first()
+        .unwrap();
 
     assert!(has_colour(&rasterise(&text_system, face)));
 }
@@ -98,7 +115,7 @@ fn an_emoji_font_is_refused_as_a_primary_font() {
     let text_system = text_system();
     drop(lay_out(&text_system, &outfit_falling_back_to(NOTO_FAMILY)));
 
-    assert!(text_system.font_id(&font(NOTO_FAMILY)).is_err());
+    text_system.font_id(&font(NOTO_FAMILY)).unwrap_err();
 }
 
 #[test]
@@ -109,7 +126,9 @@ fn fonts_added_later_replace_a_family_of_the_same_name() {
         .add_fonts(vec![Cow::Borrowed(OUTFIT), Cow::Borrowed(NOTO_BITMAPS)])
         .unwrap();
 
-    let face = *emoji(&lay_out(&text_system, &outfit_falling_back_to(NOTO_FAMILY))).first().unwrap();
+    let face = *emoji(&lay_out(&text_system, &outfit_falling_back_to(NOTO_FAMILY)))
+        .first()
+        .unwrap();
 
     // swash paints the bitmap file's glyphs in colour and has no painter
     // for the vector file's.

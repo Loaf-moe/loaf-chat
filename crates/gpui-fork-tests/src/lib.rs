@@ -7,8 +7,10 @@ use gpui::{FontId, GlyphId, LineLayout};
 /// The interface family, which has no emoji.
 pub const OUTFIT: &[u8] = include_bytes!("../../loaf-desktop/assets/fonts/Outfit[wght].ttf");
 /// Noto Color Emoji as vectors, which Core Text draws.
+#[expect(clippy::large_include_file, reason = "the font the app embeds, whole")]
 pub const NOTO_VECTORS: &[u8] = include_bytes!("../../loaf-desktop/assets/fonts/Noto-COLRv1.ttf");
 /// Noto Color Emoji as bitmaps, which swash draws.
+#[expect(clippy::large_include_file, reason = "the font the app embeds, whole")]
 pub const NOTO_BITMAPS: &[u8] = include_bytes!("../../loaf-desktop/assets/fonts/NotoColorEmoji.ttf");
 
 /// The interface family's name.
@@ -58,10 +60,11 @@ pub fn glyphs(layout: &LineLayout) -> Vec<Glyph> {
 /// nor a shade of grey.
 #[must_use]
 pub fn has_colour(pixels: &[u8]) -> bool {
-    pixels.chunks_exact(4).any(|pixel| match pixel {
-        [first, second, third, alpha] => *alpha > 0 && (first != second || second != third),
-        _ => false,
-    })
+    pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|&[first, second, third, alpha]| alpha > 0 && (first != second || second != third))
 }
 
 /// The glyphs of `glyphs` that draw [`LINE`]'s emoji.
@@ -73,7 +76,11 @@ pub fn emoji(glyphs: &[Glyph]) -> Vec<Glyph> {
 /// The glyphs of `glyphs` that draw [`LINE`]'s two Latin letters.
 #[must_use]
 pub fn letters(glyphs: &[Glyph]) -> Vec<Glyph> {
-    glyphs.iter().copied().filter(|glyph| [0, 49].contains(&glyph.start)).collect()
+    glyphs
+        .iter()
+        .copied()
+        .filter(|glyph| [0, 49].contains(&glyph.start))
+        .collect()
 }
 
 /// The byte offset at which each of `glyphs` starts.

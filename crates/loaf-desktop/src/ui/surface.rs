@@ -84,7 +84,7 @@ mod unit_tests {
                         move |_, window, _| {
                             let fallbacks = window.text_style().font_fallbacks;
                             *display_fallbacks.borrow_mut() =
-                                fallbacks.map(|fallbacks| fallbacks.fallback_list().to_vec()).unwrap_or_default();
+                                fallbacks.map_or_else(Vec::new, |fallbacks| fallbacks.fallback_list().to_vec());
                         },
                         |_, (), _, _| {},
                     ))),

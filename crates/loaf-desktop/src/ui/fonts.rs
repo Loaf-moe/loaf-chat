@@ -26,9 +26,11 @@ const FILES: [&[u8]; 7] = [
 
 /// Noto Color Emoji as vectors, the form Core Text draws.
 #[cfg(target_os = "macos")]
+#[expect(clippy::large_include_file, reason = "every emoji is in the one file")]
 const EMOJI_FILE: &[u8] = include_bytes!("../../assets/fonts/Noto-COLRv1.ttf");
 /// Noto Color Emoji as bitmaps, the form swash draws.
 #[cfg(not(target_os = "macos"))]
+#[expect(clippy::large_include_file, reason = "every emoji is in the one file")]
 const EMOJI_FILE: &[u8] = include_bytes!("../../assets/fonts/NotoColorEmoji.ttf");
 
 /// The platform text system refused a font file.
@@ -46,14 +48,7 @@ pub struct FontError {
 /// [`FontError`] when the text system can't read one of the files.
 pub fn register(cx: &App) -> Result<(), FontError> {
     cx.text_system()
-        .add_fonts(
-            FILES
-                .iter()
-                .copied()
-                .chain([EMOJI_FILE])
-                .map(Cow::Borrowed)
-                .collect(),
-        )
+        .add_fonts(FILES.iter().copied().chain([EMOJI_FILE]).map(Cow::Borrowed).collect())
         .map_err(|error| FontError {
             message: error.to_string(),
         })
@@ -61,6 +56,7 @@ pub fn register(cx: &App) -> Result<(), FontError> {
 
 /// The fonts that draw what a family lacks, in order: the emoji family, so
 /// an emoji looks the same on every platform.
+#[must_use]
 pub fn emoji_fallbacks() -> FontFallbacks {
     FontFallbacks::from_fonts(vec![EMOJI.to_owned()])
 }

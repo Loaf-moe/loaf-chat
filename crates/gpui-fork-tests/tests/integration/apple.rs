@@ -1,8 +1,7 @@
 //! The fork's macOS text system: a font the app embeds is a fallback, and a
 //! colour font is painted in its colours.
-#![cfg(target_os = "macos")]
 
-use std::borrow::Cow;
+use alloc::borrow::Cow;
 
 use gpui::{Font, FontFallbacks, FontRun, PlatformTextSystem as _, RenderGlyphParams, font, point, px};
 use gpui_apple::AppleTextSystem;
@@ -30,7 +29,14 @@ fn outfit_falling_back_to(family: &str) -> Font {
 /// The glyphs of [`LINE`] set in `font`.
 fn lay_out(text_system: &AppleTextSystem, font: &Font) -> Vec<Glyph> {
     let font_id = text_system.font_id(font).unwrap();
-    glyphs(&text_system.layout_line(LINE, px(15.0), &[FontRun { len: LINE.len(), font_id }]))
+    glyphs(&text_system.layout_line(
+        LINE,
+        px(15.0),
+        &[FontRun {
+            len: LINE.len(),
+            font_id,
+        }],
+    ))
 }
 
 #[test]
@@ -44,7 +50,10 @@ fn an_embedded_fallback_draws_the_emoji() {
     let noto = emoji.first().unwrap().font;
     assert_eq!(starts(&emoji), EMOJI_STARTS);
     assert!(emoji.iter().all(|glyph| glyph.font == noto), "{emoji:?}");
-    assert!(by_the_system.iter().all(|glyph| glyph.font != noto), "{by_the_system:?}");
+    assert!(
+        by_the_system.iter().all(|glyph| glyph.font != noto),
+        "{by_the_system:?}"
+    );
     let letters = letters(&glyphs);
     assert_eq!(starts(&letters), [0, 49]);
     assert!(letters.iter().all(|glyph| glyph.font != noto), "{letters:?}");
@@ -57,7 +66,11 @@ fn a_character_neither_font_has_gets_a_system_font() {
     let glyphs = lay_out(&text_system, &outfit_falling_back_to(NOTO_FAMILY));
 
     let cyrillic = glyphs.iter().find(|glyph| glyph.start == 50).unwrap();
-    let taken: Vec<_> = glyphs.iter().filter(|glyph| glyph.start < 50).map(|glyph| glyph.font).collect();
+    let taken: Vec<_> = glyphs
+        .iter()
+        .filter(|glyph| glyph.start < 50)
+        .map(|glyph| glyph.font)
+        .collect();
     assert!(!cyrillic.is_emoji && !taken.contains(&cyrillic.font), "{cyrillic:?}");
 }
 
@@ -65,7 +78,9 @@ fn a_character_neither_font_has_gets_a_system_font() {
 fn an_emoji_rasterises_in_colour() {
     let text_system = text_system();
     let by_the_system = emoji(&lay_out(&text_system, &font(OUTFIT_FAMILY)));
-    let face = *emoji(&lay_out(&text_system, &outfit_falling_back_to(NOTO_FAMILY))).first().unwrap();
+    let face = *emoji(&lay_out(&text_system, &outfit_falling_back_to(NOTO_FAMILY)))
+        .first()
+        .unwrap();
     assert!(by_the_system.iter().all(|glyph| glyph.font != face.font), "{face:?}");
     let params = RenderGlyphParams {
         font_id: face.font,
