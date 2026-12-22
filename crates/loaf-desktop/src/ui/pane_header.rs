@@ -48,7 +48,7 @@ impl RenderOnce for PaneHeader {
         let scheme = *cx.global::<Scheme>();
         let name = self.name.clone();
         let lead = match self.lead {
-            Lead::None => None,
+            Lead::None | Lead::Blank => None,
             Lead::Icon(icon) => Some(
                 Icon::new(icon)
                     .size(ICON_MD)

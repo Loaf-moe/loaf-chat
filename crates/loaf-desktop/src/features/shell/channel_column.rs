@@ -228,6 +228,7 @@ mod unit_tests {
                 ListEntry::Section(label) => format!("# {label}"),
                 ListEntry::Row(row) => row.name().to_string(),
                 ListEntry::Label { key: _, name, lead: _ } => name.to_string(),
+                ListEntry::Nested { key: _, name, lead: _ } => format!("- {name}"),
             })
             .collect()
     }
@@ -240,6 +241,11 @@ mod unit_tests {
                 ListEntry::Row(row) => Some(row.key().to_string()),
                 ListEntry::Section(_)
                 | ListEntry::Label {
+                    key: _,
+                    name: _,
+                    lead: _,
+                }
+                | ListEntry::Nested {
                     key: _,
                     name: _,
                     lead: _,

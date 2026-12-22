@@ -25,6 +25,7 @@ pub mod message_box;
 pub mod message_list;
 pub mod motion;
 pub mod pane_header;
+pub mod people_grid;
 pub mod progress;
 pub mod row_list;
 pub mod selectable_text;
