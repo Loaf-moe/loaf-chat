@@ -2,7 +2,7 @@
 //! its platform ports faked in memory, against a mock homeserver. They see
 //! only the library's public API and find what is on screen by its debug
 //! labels: `button <label>`, `field <name>: <text>`, `error: <words>`,
-//! `text <words>`, `list-row <name>`.
+//! `text <words>`, `list-row <name>`, `person <name>`.
 #![cfg(any(target_os = "macos", target_os = "linux"))]
 
 extern crate alloc;
@@ -25,3 +25,5 @@ mod restore_error;
 mod sign_in;
 #[cfg(test)]
 mod support;
+#[cfg(test)]
+mod voice;

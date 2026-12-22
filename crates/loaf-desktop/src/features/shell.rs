@@ -6,13 +6,14 @@ mod channel_column;
 mod conversation;
 mod profile_card;
 mod room;
+mod voice_pane;
 
 use alloc::rc::Rc;
 use std::collections::HashMap;
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    Render, SharedString, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
+    App, AppContext as _, Bounds, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+    Pixels, Render, SharedString, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use loaf_core::rooms::{Channel, DirectRow, LiveList, RoomId, Rooms, Space, SpaceRow, SyncState};
 use loaf_core::session::{Account, Ended};
@@ -27,10 +28,13 @@ use crate::ui::surface::Surface;
 use crate::ui::text::{Text, TextStyle, Tone};
 use crate::ui::theme::SPACE_2;
 use crate::ui::window_chrome::TitleBarRow;
-use channel_column::{ChannelColumn, home_entries, home_room, space_entries, space_room};
+use channel_column::{
+    ChannelColumn, home_entries, home_room, home_voice_channel, space_entries, space_room, space_voice_channel,
+};
 use conversation::Conversation;
 use profile_card::ProfileCard;
 use room::{Room, RoomKind};
+use voice_pane::VoicePane;
 
 /// How far the foot (the profile card and the problem banner) sits in from
 /// the window's left and bottom edges.
@@ -64,9 +68,9 @@ pub struct Shell {
     content: ColumnContent,
     /// The column's rows and the selected one.
     column: Entity<RowListState>,
-    /// The room whose row is selected, by that row's key, and its
-    /// messages.
-    conversation: Option<(SharedString, Entity<Conversation>)>,
+    /// The room whose row is selected, by that row's key, and what the
+    /// pane shows of it.
+    open: Option<(SharedString, OpenRoom)>,
     /// What was written and not sent in each room opened since launch.
     drafts: HashMap<RoomId, String>,
     /// The room both lists leave under their last row, so it scrolls clear
@@ -77,6 +81,15 @@ pub struct Shell {
     /// goes Home when the open space leaves the rail, and opens the room
     /// whose row is selected.
     _observing: [Subscription; 4],
+}
+
+/// What the pane shows of the open room.
+enum OpenRoom {
+    /// Its messages.
+    Messages(Entity<Conversation>),
+    /// The people in its call, read from the column's lists as it draws: a
+    /// voice channel.
+    Voice,
 }
 
 /// What the column lists, with the lists that keep it current.
@@ -178,6 +191,23 @@ impl ColumnContent {
         }
     }
 
+    /// The joined voice channel the row keyed `key` is for, as its list
+    /// holds it now.
+    fn voice_channel(&self, key: &str, cx: &App) -> Option<Channel> {
+        match self {
+            Self::Home {
+                direct: _,
+                rooms,
+                _observing: _,
+            } => home_voice_channel(rooms.read(cx).rows(), key),
+            Self::Space {
+                space: _,
+                rows,
+                _observing: _,
+            } => space_voice_channel(rows.read(cx).rows(), key),
+        }
+    }
+
     /// What the content beside the column says: pick a channel in a space,
     /// a conversation on Home.
     const fn prompt(&self) -> &'static str {
@@ -264,7 +294,7 @@ impl Shell {
                 spaces,
                 content: ColumnContent::home(direct, home_rooms, cx),
                 column,
-                conversation: None,
+                open: None,
                 drafts: HashMap::new(),
                 room_below: None,
                 _observing: observing,
@@ -321,7 +351,7 @@ impl Shell {
     /// under the name and lead its row has now.
     fn show_rows(&mut self, cx: &mut Context<Self>) {
         let entries = self.content.entries(cx);
-        if let Some((key, conversation)) = &self.conversation
+        if let Some((key, OpenRoom::Messages(conversation))) = &self.open
             && let Some(row) = row_keyed(&entries, key)
         {
             let (name, lead) = (row.name().clone(), row.leading().clone());
@@ -337,27 +367,55 @@ impl Shell {
     /// that opens has what was written in it before.
     fn open_selected_room(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let selected = self.column.read(cx).selection().cloned();
-        if selected.as_ref() == self.conversation.as_ref().map(|(key, _)| key) {
+        if selected.as_ref() == self.open.as_ref().map(|(key, _)| key) {
             return;
         }
-        if let Some((_, closing)) = &self.conversation {
+        if let Some((_, OpenRoom::Messages(closing))) = &self.open {
             let closing = closing.read(cx);
             let draft = closing.draft(cx);
             if !draft.is_empty() {
                 self.drafts.insert(closing.room().clone(), draft);
             }
         }
-        self.conversation = selected.and_then(|key| {
-            let (id, kind) = self.content.room(&key, cx)?;
-            let timeline = self.rooms.timeline(&id).ok().flatten()?;
-            let entries = self.content.entries(cx);
-            let room = Room::new(id.clone(), kind, row_keyed(&entries, &key)?);
-            let server: SharedString = self.account.user().server_name().to_owned().into();
-            let draft = self.drafts.remove(&id).unwrap_or_default();
-            let conversation = cx.new(|cx| Conversation::new(room, timeline, server, draft, window, cx));
-            Some((key, conversation))
+        self.open = selected.and_then(|key| {
+            let room = self.open_room(&key, window, cx)?;
+            Some((key, room))
         });
         cx.notify();
+    }
+
+    /// What the pane shows of the room the row keyed `key` is for: the
+    /// people in a voice channel's call, any other room's messages. `None`
+    /// when the row opens no room.
+    fn open_room(&mut self, key: &SharedString, window: &mut Window, cx: &mut Context<Self>) -> Option<OpenRoom> {
+        if self.content.voice_channel(key, cx).is_some() {
+            return Some(OpenRoom::Voice);
+        }
+        let (id, kind) = self.content.room(key, cx)?;
+        let timeline = self.rooms.timeline(&id).ok().flatten()?;
+        let entries = self.content.entries(cx);
+        let room = Room::new(id.clone(), kind, row_keyed(&entries, key)?);
+        let server: SharedString = self.account.user().server_name().to_owned().into();
+        let draft = self.drafts.remove(&id).unwrap_or_default();
+        Some(OpenRoom::Messages(
+            cx.new(|cx| Conversation::new(room, timeline, server, draft, window, cx)),
+        ))
+    }
+
+    /// The pane beside the column: the open room's messages, the people in
+    /// the open voice channel's call, or the prompt to pick a room.
+    fn draw_pane(&self, cx: &App) -> Div {
+        let pane = div().flex_1().min_w_0().h_full();
+        let voice = |key: &SharedString| self.content.voice_channel(key, cx);
+        match &self.open {
+            Some((_, OpenRoom::Messages(conversation))) => pane.child(conversation.clone()),
+            Some((key, OpenRoom::Voice)) if let Some(channel) = voice(key) => pane.child(VoicePane::new(&channel)),
+            Some((_, OpenRoom::Voice)) | None => pane
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(Text::new(TextStyle::Body, self.content.prompt()).tone(Tone::Muted)),
+        }
     }
 
     /// Leaves room under both lists for a foot `height` tall, redrawing
@@ -442,18 +500,7 @@ impl Render for Shell {
                             .size_full()
                             .child(ChannelColumn::new(self.title(), &self.column))
                             .child(Divider::Down)
-                            .child(match &self.conversation {
-                                Some((_, conversation)) => {
-                                    div().flex_1().min_w_0().h_full().child(conversation.clone())
-                                }
-                                None => div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(Text::new(TextStyle::Body, self.content.prompt()).tone(Tone::Muted)),
-                            }),
+                            .child(self.draw_pane(cx)),
                     )),
                 )
                 .child(
