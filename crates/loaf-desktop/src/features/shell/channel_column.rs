@@ -2,6 +2,7 @@
 //! direct messages and rooms.
 
 use alloc::rc::Rc;
+use core::iter;
 
 use gpui::{App, Entity, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div, px};
 use loaf_core::rooms::{Channel, ChannelKind, ConversationKind, DirectRow, Participant, RoomId, SpaceRow};
@@ -162,7 +163,7 @@ fn channel_entries(channel: &Channel, category: Option<&str>) -> Vec<ListEntry> 
         ChannelKind::Voice { in_call } if channel.joined => people_entries(&row.key, in_call),
         ChannelKind::Voice { in_call: _ } | ChannelKind::Text => Vec::new(),
     };
-    core::iter::once(ListEntry::Row(row)).chain(people).collect()
+    iter::once(ListEntry::Row(row)).chain(people).collect()
 }
 
 /// The people `in_call` as they are listed under the row keyed `row`: the
@@ -265,6 +266,8 @@ impl From<&DirectRow> for ListEntry {
 
 #[cfg(test)]
 mod unit_tests {
+    use std::collections::HashSet;
+
     use loaf_core::rooms::{ChannelKind, Participant};
     use loaf_core::session::UserId;
 
@@ -621,7 +624,7 @@ mod unit_tests {
             SpaceRow::Channel(voice("shared", true, people(12))),
         ]);
         let keys = every_key(&entries);
-        let distinct: std::collections::HashSet<&String> = keys.iter().collect();
+        let distinct: HashSet<&String> = keys.iter().collect();
         assert_eq!(distinct.len(), keys.len(), "{keys:?}");
     }
 }

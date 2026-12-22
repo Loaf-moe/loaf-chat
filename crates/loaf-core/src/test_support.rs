@@ -32,7 +32,7 @@ const ENCRYPTION_CONNECTION: &str = "encryption";
 /// tests sign in as.
 const SENDER: &str = "@alice:example.org";
 
-/// The type of a MatrixRTC call member event, under MSC3401's name.
+/// The type of a call member event, under MSC3401's name.
 const CALL_MEMBER: &str = "org.matrix.msc3401.call.member";
 
 /// The token a synced room gives for the events before its `timeline`.
@@ -280,8 +280,8 @@ impl SyncedRoom {
         self
     }
 
-    /// `devices` are in the room's call: each holds a MatrixRTC call
-    /// membership (MSC4143, MSC3401's member event) for the room's call.
+    /// `devices` are in the room's call: each holds a call membership
+    /// (MSC4143, with MSC3401's member event) for the room's call.
     #[must_use]
     pub fn in_call(mut self, devices: &[CallDevice<'_>]) -> Self {
         self.call_members
@@ -294,10 +294,10 @@ impl SyncedRoom {
     #[must_use]
     pub fn left_call(mut self, user: &str, device: &str) -> Self {
         let state_key = call_member_key(user, device);
-        self.call_members.retain(|event| event["state_key"] != state_key);
-        let mut event = state_event(&self.id, CALL_MEMBER, &state_key, &json!({}));
-        event["sender"] = json!(user);
-        self.call_members.push(event);
+        self.call_members
+            .retain(|event| event.get("state_key") != Some(&json!(state_key)));
+        self.call_members
+            .push(sent_state_event(&self.id, CALL_MEMBER, &state_key, &json!({}), user, 0));
         self
     }
 
@@ -403,21 +403,20 @@ fn call_member_event(room: &str, device: &CallDevice<'_>) -> Value {
             "livekit_service_url": "https://livekit.example.org",
         }],
     });
-    let mut event = state_event(
-        room,
-        CALL_MEMBER,
-        &call_member_key(device.user, device.device),
-        &content,
-    );
-    event["sender"] = json!(device.user);
-    event["origin_server_ts"] = json!(device.joined_ms);
-    event
+    let state_key = call_member_key(device.user, device.device);
+    sent_state_event(room, CALL_MEMBER, &state_key, &content, device.user, device.joined_ms)
 }
 
 /// A state event in `room`, sent by the account. Its id is a hash of the
 /// room, the type, the state key and the content, so a changed event is a
 /// new event and an unchanged one keeps its id.
 fn state_event(room: &str, kind: &str, state_key: &str, content: &Value) -> Value {
+    sent_state_event(room, kind, state_key, content, SENDER, 0)
+}
+
+/// A state event in `room`, sent by `sender` at `sent_ms` milliseconds
+/// after the Unix epoch, with its id as [`state_event`] makes it.
+fn sent_state_event(room: &str, kind: &str, state_key: &str, content: &Value, sender: &str, sent_ms: u64) -> Value {
     let mut hasher = DefaultHasher::new();
     (room, kind, state_key, content.to_string()).hash(&mut hasher);
     json!({
@@ -425,8 +424,8 @@ fn state_event(room: &str, kind: &str, state_key: &str, content: &Value) -> Valu
         "state_key": state_key,
         "event_id": format!("${:016x}", hasher.finish()),
         "content": content,
-        "sender": SENDER,
-        "origin_server_ts": 0,
+        "sender": sender,
+        "origin_server_ts": sent_ms,
     })
 }
 
@@ -775,9 +774,10 @@ pub fn members_answer(room: &str, members: &[(&str, &str)]) -> ResponseTemplate 
         .iter()
         .map(|(user, name)| {
             let content = json!({ "membership": "join", "displayname": name });
-            let mut member = state_event(room, "m.room.member", user, &content);
-            member["sender"] = json!(user);
-            member["room_id"] = json!(room);
+            let mut member = sent_state_event(room, "m.room.member", user, &content, user, 0);
+            if let Some(fields) = member.as_object_mut() {
+                fields.insert("room_id".to_owned(), json!(room));
+            }
             member
         })
         .collect();

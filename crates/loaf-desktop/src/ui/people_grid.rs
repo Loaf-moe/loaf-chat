@@ -137,7 +137,9 @@ mod unit_tests {
     #[gpui::test]
     fn everyone_is_drawn_in_order(cx: &mut TestAppContext) {
         let cx = open(cx, 4, 800.0, 600.0);
-        let people: Vec<Bounds<Pixels>> = (0..4).map(|number| bounds(cx, &format!("person p{number}"))).collect();
+        let people: Vec<Bounds<Pixels>> = (0_u32..4)
+            .map(|number| bounds(cx, &format!("person p{number}")))
+            .collect();
         assert!(
             people.is_sorted_by(|left, right| left.right() < right.left()),
             "{people:?}"

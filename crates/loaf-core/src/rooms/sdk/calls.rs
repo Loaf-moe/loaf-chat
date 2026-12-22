@@ -1,7 +1,8 @@
 //! Who is in the calls of the voice channels one list shows, read from
-//! the MatrixRTC memberships (MSC4143, MSC3401's member event) sync keeps
+//! the call memberships (MSC4143, with MSC3401's member event) sync keeps
 //! in the store.
 
+use core::mem;
 use core::time::Duration;
 use std::collections::HashSet;
 use std::time::SystemTime;
@@ -12,7 +13,7 @@ use futures_util::{FutureExt as _, StreamExt as _, future, stream};
 use matrix_sdk::deserialized_responses::{RawSyncOrStrippedState, SyncOrStrippedState};
 use matrix_sdk::ruma::events::SyncStateEvent;
 use matrix_sdk::ruma::events::call::member::{CallMemberEventContent, MembershipData};
-use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, OwnedRoomId, OwnedUserId};
+use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, OwnedRoomId, OwnedUserId, RoomId as SdkRoomId};
 use matrix_sdk::{Client, Room};
 use tokio::select;
 use tokio::sync::broadcast::Receiver;
@@ -73,7 +74,7 @@ impl ListedCalls {
             };
             // Watched before it is read, so no change after is missed.
             if watched.insert(room.room_id().to_owned()) {
-                self.watch(room.room_id().to_owned());
+                self.watch(room.room_id());
             }
             let people = people_in_call(&room).await;
             if !room.are_members_synced() && people.iter().any(|person| person.name.is_none()) {
@@ -82,7 +83,8 @@ impl ListedCalls {
             *in_call = participants(people);
             expiries.extend(membership_expiries(&room).await);
         }
-        self.expiry = earliest(expiries, SystemTime::now()).map(|wait| Instant::now() + wait + EXPIRY_MARGIN);
+        self.expiry = earliest(expiries, SystemTime::now())
+            .and_then(|wait| Instant::now().checked_add(wait.saturating_add(EXPIRY_MARGIN)));
     }
 
     /// Starts loading the members of each watched room that has someone in
@@ -93,13 +95,13 @@ impl ListedCalls {
         if self.loading.is_some() || self.unnamed.is_empty() {
             return;
         }
-        let rooms = core::mem::take(&mut self.unnamed);
+        let rooms = mem::take(&mut self.unnamed);
         self.loading = Some(load_members(rooms).boxed());
     }
 
     /// Makes [`Self::changed`] resolve each time sync touches `room`.
-    fn watch(&mut self, room: OwnedRoomId) {
-        let updates = self.client.subscribe_to_room_updates(&room);
+    fn watch(&mut self, room: &SdkRoomId) {
+        let updates = self.client.subscribe_to_room_updates(room);
         self.updates.push(changes_of(updates).boxed());
     }
 
@@ -213,7 +215,10 @@ fn joined_room(client: &Client, channel: &Channel) -> Option<Room> {
 /// Yields once for each message `updates` receives, and once for a run of
 /// messages it fell too far behind to keep, since those changed something
 /// too. Ends when the sender is gone.
-fn changes_of<T: Clone + Send + 'static>(updates: Receiver<T>) -> impl stream::Stream<Item = ()> + Send + 'static {
+fn changes_of<T>(updates: Receiver<T>) -> impl stream::Stream<Item = ()> + Send + 'static
+where
+    T: Clone + Send + 'static,
+{
     stream::unfold(updates, |mut updates| async move {
         match updates.recv().await {
             Ok(_) | Err(RecvError::Lagged(_)) => Some(((), updates)),
@@ -276,7 +281,7 @@ mod unit_tests {
         let (sender, receiver) = broadcast::channel(2);
         let changes = changes_of(receiver);
         futures_util::pin_mut!(changes);
-        for update in 0..5 {
+        for update in 0_u8..5 {
             sender.send(update).unwrap();
         }
 
