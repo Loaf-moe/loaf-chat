@@ -23,8 +23,35 @@ pub const NOTO_FAMILY: &str = "Noto Color Emoji";
 /// neither font has.
 pub const LINE: &str = "a😀👨\u{200d}👩\u{200d}👧👍🏽🇯🇵1\u{fe0f}\u{20e3}☺bЖ";
 
+/// A face, a character no font has (a private-use one, standing for an
+/// emoji newer than the font), then a face.
+pub const LINE_WITH_AN_UNKNOWN_EMOJI: &str = "😀\u{f0000}😀";
+
+/// A face joined by ZWJ to a loaf: a sequence no font has a glyph for.
+pub const UNKNOWN_SEQUENCE: &str = "😀\u{200d}🍞";
+
+/// England's flag: a black flag, five tag characters and a cancel tag.
+pub const TAG_FLAG: &str = "🏴\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}";
+
 /// The byte offset in [`LINE`] at which each of its six emoji starts.
 pub const EMOJI_STARTS: [usize; 6] = [1, 5, 23, 31, 39, 46];
+
+/// Every byte offset in [`LINE`] at which a letter or a whole emoji starts
+/// or ends: where a selection may begin and end.
+pub const LINE_EDGES: [usize; 10] = [0, 1, 5, 23, 31, 39, 46, 49, 50, 52];
+
+/// The offsets in a line laid out as `layout` that the pointer can reach,
+/// trying every pixel across it.
+#[must_use]
+pub fn reachable_offsets(layout: &LineLayout) -> Vec<usize> {
+    let mut offsets: Vec<usize> = (0_u16..1000)
+        .map(|pixel| gpui::px(f32::from(pixel)))
+        .take_while(|x| *x <= layout.width)
+        .map(|x| layout.closest_index_for_x(x))
+        .collect();
+    offsets.dedup();
+    offsets
+}
 
 /// One glyph of a laid-out line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

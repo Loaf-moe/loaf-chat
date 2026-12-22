@@ -1,5 +1,5 @@
 use anyhow::{Context as _, Ok, Result};
-use collections::HashMap;
+use collections::{HashMap, HashSet};
 use cosmic_text::{
     Attrs, AttrsList, Ellipsize, Family, Font as CosmicTextFont,
     FontFeatures as CosmicFontFeatures, FontSystem, ShapeBuffer, ShapeLine, Stretch, Style, Weight,
@@ -351,11 +351,13 @@ impl CosmicTextSystemState {
     fn add_fonts(&mut self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
         self.font_ids_by_family_cache.clear();
         let db = self.font_system.db_mut();
-        let earlier: Vec<cosmic_text::fontdb::ID> = db.faces().map(|face| face.id).collect();
+        let earlier: HashSet<cosmic_text::fontdb::ID> = db.faces().map(|face| face.id).collect();
         for bytes in fonts {
             db.load_font_source(cosmic_text::fontdb::Source::Binary(Arc::new(bytes)));
         }
-        remove_faces_of_added_families(db, &earlier);
+        let removed = remove_faces_of_added_families(db, &earlier);
+        self.loaded_font_ids_by_key
+            .retain(|key, _| !removed.contains(&key.database_id));
         Ok(())
     }
 
@@ -1169,24 +1171,28 @@ fn pick_covering_slot(
 }
 
 /// Whether `ch` joins or restyles its neighbours and is drawn by no glyph
-/// of its own: the zero-width joiner, or a variation selector.
+/// of its own: a zero-width joiner or non-joiner, or a variation selector.
 fn is_joiner_or_variation_selector(ch: char) -> bool {
-    matches!(ch, '\u{200d}' | '\u{fe00}'..='\u{fe0f}')
+    matches!(
+        ch,
+        '\u{200c}' | '\u{200d}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}'
+    )
 }
 
 /// Removes each face in `earlier` whose family a face added since also
-/// carries, so a font the app adds is the only one of its name: an installed
-/// copy of another version never draws in its place.
+/// carries, and returns the removed faces. A font the app adds is then the
+/// only one of its name: an installed copy of another version never draws in
+/// its place.
 fn remove_faces_of_added_families(
     db: &mut cosmic_text::fontdb::Database,
-    earlier: &[cosmic_text::fontdb::ID],
-) {
-    let added_families: Vec<String> = db
+    earlier: &HashSet<cosmic_text::fontdb::ID>,
+) -> HashSet<cosmic_text::fontdb::ID> {
+    let added_families: HashSet<String> = db
         .faces()
         .filter(|face| !earlier.contains(&face.id))
         .flat_map(|face| face.families.iter().map(|family| family.0.clone()))
         .collect();
-    let replaced: Vec<cosmic_text::fontdb::ID> = db
+    let replaced: HashSet<cosmic_text::fontdb::ID> = db
         .faces()
         .filter(|face| earlier.contains(&face.id))
         .filter(|face| {
@@ -1196,9 +1202,10 @@ fn remove_faces_of_added_families(
         })
         .map(|face| face.id)
         .collect();
-    for id in replaced {
-        db.remove_face(id);
+    for id in &replaced {
+        db.remove_face(*id);
     }
+    replaced
 }
 
 fn charmap_covers(loaded_fonts: &[LoadedFont], id: FontId, ch: char) -> bool {

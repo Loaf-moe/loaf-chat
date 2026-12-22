@@ -40,6 +40,7 @@ pub mod switch;
 pub mod tabs;
 pub mod text;
 pub mod theme;
+pub mod tooltip;
 pub mod window_chrome;
 
 /// The UI kit renders in both appearances, and buttons honour `disabled`.

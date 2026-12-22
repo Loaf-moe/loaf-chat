@@ -98,8 +98,9 @@ Both carry the PostScript name `NotoColorEmoji` and the family name
 
 `Surface`, which every screen sits on, sets the emoji family as the font
 fallback of all the text it holds: every Loaf type style, in any family,
-and text drawn by gpui-component (a field's contents). Feature code
-changes nowhere.
+and text drawn by gpui-component (a field's contents). GPUI draws a
+tooltip outside the surface, so `ui/tooltip.rs` builds Loaf's tooltips
+with the same fallback. Feature code changes nowhere.
 
 A character the style's own font has (a digit, `©`, `#`) stays in that
 font. A character it lacks and Noto has is Noto's, which includes
@@ -135,7 +136,8 @@ rasterises to coloured pixels.
 ### When something is missing
 
 - **An emoji newer than the embedded Noto** falls to the system's own
-  fallback, as any uncovered character does today.
+  fallback, as any uncovered character does today. On Linux an installed
+  Noto Color Emoji is not among those fonts: the embedded one replaces it.
 - **A sequence Noto has no single glyph for** shows as its parts side by
   side, which is how Unicode defines the fallback.
 - **The font file fails to load**: `fonts::register` already returns
@@ -143,16 +145,18 @@ rasterises to coloured pixels.
 
 ### Updates
 
-A new Noto release is two new font files and the version in the licence
-note. The fork moves only when gpui-component moves, by re-vendoring and
+A new Noto release is two new font files. The fork moves only when gpui-component moves, by re-vendoring and
 replaying the patch, gated on the fork's tests.
 
 ## Testing
 
 - Fork tests, as above. The Linux text system is plain Rust and its tests
   run on macOS and in CI (the job is Linux); the macOS ones run on macOS.
+- Fork tests also cover what a font lacks (an unknown emoji between two
+  known ones, a ZWJ sequence with no glyph, a flag made of tags) and that
+  the pointer reaches only the edges of whole emoji in a laid-out line.
 - Desktop: text in another family on a `Surface` falls back to the emoji
-  family, and an emoji sequence selects and copies as its Unicode.
+  family, and a line of emoji sequences copies as its Unicode.
 - Screenshots of the running macOS app: a message with a ZWJ sequence, a
   skin tone and a flag.
 
