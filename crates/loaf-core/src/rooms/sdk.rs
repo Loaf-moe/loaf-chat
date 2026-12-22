@@ -1050,8 +1050,7 @@ async fn home_room(room: &matrix_sdk::Room) -> HomeRoom {
         Some(name) if direct_targets.is_empty() => HomeRoom::Named(Channel {
             id,
             name,
-            joined: true,
-            kind: ChannelKind::from(room.room_type().as_ref()),
+            kind: ChannelKind::new(room.room_type().as_ref(), true),
         }),
         name => HomeRoom::Direct(direct_room(room, id, name, &direct_targets).await),
     }
@@ -1135,19 +1134,20 @@ impl From<&SpaceRoom> for Channel {
         Self {
             name: room_name(&id, room.name.as_deref()),
             id,
-            joined: is_joined(room),
-            kind: ChannelKind::from(room.room_type.as_ref()),
+            kind: ChannelKind::new(room.room_type.as_ref(), is_joined(room)),
         }
     }
 }
 
-impl From<Option<&RoomType>> for ChannelKind {
-    /// A call room (MSC3417) is a voice channel with nobody in its call
-    /// yet; every other room is a text channel.
-    fn from(room_type: Option<&RoomType>) -> Self {
+impl ChannelKind {
+    /// The kind of a room of `room_type` that the account is in when
+    /// `joined`: a call room (MSC3417) is a voice channel, with nobody in
+    /// its call yet; every other room is a text channel.
+    fn new(room_type: Option<&RoomType>, joined: bool) -> Self {
         match room_type {
-            Some(RoomType::Call) => Self::Voice { in_call: Vec::new() },
-            _ => Self::Text,
+            Some(RoomType::Call) if joined => Self::Voice { in_call: Vec::new() },
+            Some(RoomType::Call) => Self::UnjoinedVoice,
+            _ => Self::Text { joined },
         }
     }
 }
@@ -1448,8 +1448,7 @@ mod unit_tests {
         SpaceRow::Channel(Channel {
             id: RoomId::from(&*sdk_id(id)),
             name: name.to_owned(),
-            joined,
-            kind: ChannelKind::Text,
+            kind: ChannelKind::Text { joined },
         })
     }
 

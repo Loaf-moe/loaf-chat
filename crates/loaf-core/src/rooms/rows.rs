@@ -318,7 +318,6 @@ fn forget_call(mut row: SpaceRow) -> SpaceRow {
     if let SpaceRow::Channel(Channel {
         id: _,
         name: _,
-        joined: _,
         kind: ChannelKind::Voice { in_call },
     }) = &mut row
     {
@@ -393,8 +392,7 @@ mod unit_tests {
         Child::Channel(Channel {
             id: id(name),
             name: name.to_owned(),
-            joined: true,
-            kind: ChannelKind::Text,
+            kind: ChannelKind::Text { joined: true },
         })
     }
 
@@ -414,7 +412,7 @@ mod unit_tests {
     /// `child` as one the account isn't in.
     fn unjoined(mut child: Child) -> Child {
         match &mut child {
-            Child::Channel(channel) => channel.joined = false,
+            Child::Channel(channel) => channel.kind = ChannelKind::Text { joined: false },
             Child::Space {
                 joined,
                 space: _,
@@ -434,8 +432,7 @@ mod unit_tests {
         SpaceRow::Channel(Channel {
             id: id(name),
             name: name.to_owned(),
-            joined,
-            kind: ChannelKind::Text,
+            kind: ChannelKind::Text { joined },
         })
     }
 
@@ -752,10 +749,9 @@ mod unit_tests {
     #[test]
     fn rooms_sort_by_name_without_case_then_by_id() {
         let room = |name: &str, joined_id: &str| Channel {
-            kind: ChannelKind::Text,
+            kind: ChannelKind::Text { joined: true },
             id: id(joined_id),
             name: name.to_owned(),
-            joined: true,
         };
         let mut rooms = vec![
             room("kitchen", "k"),
@@ -780,7 +776,6 @@ mod unit_tests {
         Channel {
             id: id(name),
             name: name.to_owned(),
-            joined: true,
             kind: ChannelKind::Voice { in_call },
         }
     }

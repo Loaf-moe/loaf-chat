@@ -4,7 +4,6 @@
 use gpui::{App, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div};
 use loaf_core::rooms::{Channel, Participant};
 
-use super::channel_column::people_in_call;
 use crate::messages;
 use crate::ui::list_row::{IconName, Lead};
 use crate::ui::pane_header::PaneHeader;
@@ -25,7 +24,7 @@ impl VoicePane {
     pub fn of(channel: &Channel) -> Option<Self> {
         Some(Self {
             name: channel.name.clone().into(),
-            people: people_in_call(channel)?.iter().map(GridPerson::from).collect(),
+            people: channel.in_call()?.iter().map(GridPerson::from).collect(),
         })
     }
 }

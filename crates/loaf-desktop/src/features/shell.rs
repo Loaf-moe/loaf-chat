@@ -28,9 +28,7 @@ use crate::ui::surface::Surface;
 use crate::ui::text::{Text, TextStyle, Tone};
 use crate::ui::theme::SPACE_2;
 use crate::ui::window_chrome::TitleBarRow;
-use channel_column::{
-    ChannelColumn, home_channel, home_entries, home_room, people_in_call, space_channel, space_entries, space_room,
-};
+use channel_column::{ChannelColumn, home_channel, home_entries, home_room, space_channel, space_entries, space_room};
 use conversation::Conversation;
 use profile_card::ProfileCard;
 use room::{Room, RoomKind};
@@ -384,7 +382,7 @@ impl Shell {
     /// people in a voice channel's call, any other room's messages. `None`
     /// when the row opens no room.
     fn open_room(&mut self, key: &SharedString, window: &mut Window, cx: &mut Context<Self>) -> Option<OpenRoom> {
-        if self.content.channel(key, cx).and_then(people_in_call).is_some() {
+        if self.content.channel(key, cx).and_then(Channel::in_call).is_some() {
             return Some(OpenRoom::Voice);
         }
         let (id, kind) = self.content.room(key, cx)?;

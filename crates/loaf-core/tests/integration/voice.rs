@@ -196,8 +196,11 @@ fn voice(name: &str, joined: bool) -> Channel {
     Channel {
         id: id(name),
         name: name.to_owned(),
-        joined,
-        kind: ChannelKind::Voice { in_call: Vec::new() },
+        kind: if joined {
+            ChannelKind::Voice { in_call: Vec::new() }
+        } else {
+            ChannelKind::UnjoinedVoice
+        },
     }
 }
 
@@ -206,8 +209,7 @@ fn text(name: &str) -> Channel {
     Channel {
         id: id(name),
         name: name.to_owned(),
-        joined: true,
-        kind: ChannelKind::Text,
+        kind: ChannelKind::Text { joined: true },
     }
 }
 
