@@ -309,8 +309,8 @@ pub enum OlderLoad { More, Loading, Failed(LoadError), Start }
 - A page's rows are published before `older` returns to `More`, so a
   caller that asks for the next page when it sees `More` has the page in
   hand. The SDK answers a page before its timeline holds it and gives no
-  signal for that, so core waits until the rows show a different number
-  of events, or 2 s for a page that brings none.
+  signal for that, so core waits until the rows start at an older event,
+  or 2 s for a page that brings none.
 - A failure sets `Failed` and core tries again with `retry.rs`'s backoff
   for as long as the handle is held. The state stays `Failed` between
   tries and changes when a try works.

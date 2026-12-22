@@ -19,7 +19,6 @@ pub(crate) use sdk::{JoinedRoom, RecentRooms};
 
 use alloc::sync::{Arc, Weak};
 use core::fmt;
-use core::mem;
 use core::time::Duration;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -56,8 +55,8 @@ struct Shared {
     state: SharedObservable<TimelineState>,
     /// Wakes the task to load a page of older messages.
     older_wanted: Notify,
-    /// How many of the room's events the rows show.
-    shown: watch::Sender<usize>,
+    /// The oldest event the rows show.
+    oldest_shown: watch::Sender<Option<EventId>>,
 }
 
 impl Timeline {
@@ -68,7 +67,7 @@ impl Timeline {
             rows: Mutex::default(),
             state: SharedObservable::new(TimelineState::opening()),
             older_wanted: Notify::new(),
-            shown: watch::Sender::new(0),
+            oldest_shown: watch::Sender::new(None),
         });
         let timeline = Self {
             shared: Arc::downgrade(&shared),
@@ -164,9 +163,15 @@ impl Shared {
     /// Shows `items` as the room's rows.
     fn show(&self, items: &[Item]) {
         reconcile(&mut lock(&self.rows), rows_of(items));
-        let events = items.iter().filter(|item| matches!(item, Item::Event(_))).count();
-        self.shown
-            .send_if_modified(|shown| mem::replace(shown, events) != events);
+        let oldest = items.iter().find_map(|item| match item {
+            Item::Event(event) => Some(event.id.clone()),
+            Item::Day(_) => None,
+        });
+        self.oldest_shown.send_if_modified(|shown| {
+            let changed = *shown != oldest;
+            *shown = oldest;
+            changed
+        });
     }
 
     /// Loads a page of older messages each time one is asked for, after
@@ -194,17 +199,17 @@ impl Shared {
 
     /// Loads a page of older messages, trying again after each failure,
     /// which goes to `report`. Gives what the page says of older ones.
-    /// A page with more before it gives that once the rows show a
-    /// different number of events, or after [`ROWS_WAIT`] when the page
-    /// brings none: the SDK answers before its timeline holds the page,
-    /// and a caller told of more may ask for the next page at once.
+    /// A page with more before it gives that once the rows start at an
+    /// older event, or after [`ROWS_WAIT`] when the page brings none: the
+    /// SDK answers before its timeline holds the page, and a caller told
+    /// of more may ask for the next page at once.
     async fn load_page(&self, timeline: &LiveTimeline, report: impl FnMut(LoadError)) -> OlderLoad {
-        let mut shown = self.shown.subscribe();
-        let before = *shown.borrow_and_update();
+        let mut oldest_shown = self.oldest_shown.subscribe();
+        let before = oldest_shown.borrow_and_update().clone();
         let older = retried(|| timeline.load_older(), report).await;
         if older == OlderLoad::More {
-            // Both a timeout and a closed channel mean no rows are coming.
-            drop(timeout(ROWS_WAIT, shown.wait_for(|events| *events != before)).await);
+            // A timeout means the page brought no rows.
+            drop(timeout(ROWS_WAIT, oldest_shown.wait_for(|oldest| *oldest != before)).await);
         }
         older
     }

@@ -65,8 +65,8 @@ pub(crate) struct RecentRooms(Mutex<VecDeque<OwnedRoomId>>);
 impl RecentRooms {
     /// Puts `room` first and asks `room_list` to sync every event of the
     /// [`SUBSCRIBED_ROOMS`] opened last. Rooms opened at once are asked
-    /// for one after the other, so the last one asked for is the last
-    /// one opened.
+    /// for one after the other, so what sync is asked for last holds
+    /// every one of them.
     async fn open(&self, room: &RoomId, room_list: &RoomListService) {
         let mut rooms = self.0.lock().await;
         rooms.retain(|opened| opened != room);

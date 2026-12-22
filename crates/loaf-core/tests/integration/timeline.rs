@@ -714,6 +714,33 @@ async fn a_pages_rows_are_there_once_more_can_be_asked_for() {
 }
 
 #[tokio::test]
+async fn a_message_that_arrives_as_a_page_loads_doesnt_stand_in_for_the_page() {
+    let fixture = room_holding(&[text("$3", "mika", SENT + 2000, "three")]).await;
+    let held = hold_messages(
+        &fixture.homeserver,
+        &[text("$1", "mika", SENT, "one"), text("$2", "mika", SENT + 1000, "two")],
+        Some("oldest"),
+    )
+    .await;
+    let timeline = fixture.timeline();
+    let mut states = timeline.states();
+    wait_for_state(&mut states, &loaded(OlderLoad::More)).await;
+
+    timeline.load_older();
+    held.wait_for_request().await;
+    fixture.sync(&[text("$4", "mika", SENT + 3000, "four")]);
+    sleep(Duration::from_millis(200)).await;
+    held.release();
+    wait_for_state(&mut states, &loaded(OlderLoad::More)).await;
+
+    let held_rows = lines(timeline.rows().rows());
+    assert!(
+        held_rows.contains(&"lead $1 Mika text: one".to_owned()),
+        "the page's rows are held: {held_rows:#?}"
+    );
+}
+
+#[tokio::test]
 async fn the_first_event_is_the_start() {
     let fixture = room_holding(&[text("$2", "mika", SENT + 1000, "two")]).await;
     let page = mount_messages(&fixture.homeserver.mock, ROOM, &[text("$1", "mika", SENT, "one")], None).await;
