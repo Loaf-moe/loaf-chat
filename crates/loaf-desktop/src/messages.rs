@@ -379,6 +379,18 @@ pub fn join_unavailable(name: &str) -> String {
     format!("Join {name} (not available yet)")
 }
 
+// A voice channel.
+
+/// A voice channel's pane with nobody in its call.
+pub const NOBODY_IN_CALL: &str = "Nobody is in this call.";
+
+/// Under the first people in a voice channel's call: how many more are in
+/// it.
+#[must_use]
+pub fn more_in_call(count: usize) -> String {
+    format!("{count} more")
+}
+
 // A channel's messages.
 
 /// A channel that holds no messages.

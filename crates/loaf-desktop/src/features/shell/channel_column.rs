@@ -4,7 +4,7 @@
 use alloc::rc::Rc;
 
 use gpui::{App, Entity, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div, px};
-use loaf_core::rooms::{Channel, ConversationKind, DirectRow, RoomId, SpaceRow};
+use loaf_core::rooms::{Channel, ChannelKind, ConversationKind, DirectRow, Participant, RoomId, SpaceRow};
 
 use super::room::RoomKind;
 use crate::messages;
@@ -18,6 +18,9 @@ use crate::ui::theme::{SPACE_3, SPACE_4};
 
 /// How wide the column is.
 pub const WIDTH: f32 = 260.0;
+/// How many of the people in a voice channel's call are listed under its
+/// row; the rest are counted.
+const PEOPLE_SHOWN: usize = 8;
 /// What a category's path is joined with in its label.
 const PATH_SEPARATOR: &str = " / ";
 
@@ -89,13 +92,40 @@ pub fn home_room(direct: &[DirectRow], rooms: &[Channel], key: &str) -> Option<(
         .map(|(room, kind)| (room.clone(), kind))
 }
 
+/// The joined voice channel the row keyed `key` is for, among a space's
+/// `rows`, as the list holds it now.
+pub fn space_voice_channel(rows: &[SpaceRow], key: &str) -> Option<Channel> {
+    rows.iter().zip(category_keys(rows)).find_map(|(row, category)| {
+        let SpaceRow::Channel(channel) = row else {
+            return None;
+        };
+        (is_joined_voice(channel) && channel_row(channel, category.as_deref()).key.as_ref() == key)
+            .then(|| channel.clone())
+    })
+}
+
+/// The joined voice room the row keyed `key` is for, among Home's `rooms`,
+/// as the list holds it now.
+pub fn home_voice_channel(rooms: &[Channel], key: &str) -> Option<Channel> {
+    rooms
+        .iter()
+        .find(|room| is_joined_voice(room) && channel_row(room, None).key.as_ref() == key)
+        .cloned()
+}
+
+/// Whether `channel` is a voice channel the account is in.
+const fn is_joined_voice(channel: &Channel) -> bool {
+    channel.joined && matches!(channel.kind, ChannelKind::Voice { in_call: _ })
+}
+
 /// A space's rows as the column lists them: each category a section
-/// labelled with its path, each channel a row with the hash, muted with a
-/// disabled join when the account isn't in it.
+/// labelled with its path, each channel a row with the hash or, for a
+/// voice channel, the speaker, muted with a disabled join when the account
+/// isn't in it; under a voice channel, the people in its call.
 pub fn space_entries(rows: &[SpaceRow]) -> Vec<ListEntry> {
     rows.iter()
         .zip(category_keys(rows))
-        .map(|(row, category)| space_entry(row, category.as_deref()))
+        .flat_map(|(row, category)| space_entry(row, category.as_deref()))
         .collect()
 }
 
@@ -115,12 +145,43 @@ fn category_keys<'rows>(rows: &'rows [SpaceRow]) -> impl Iterator<Item = Option<
 }
 
 /// `row` as the column lists it: a category as a section labelled with its
-/// path, a channel as a row under the category keyed `category`.
-fn space_entry(row: &SpaceRow, category: Option<&str>) -> ListEntry {
+/// path, a channel as its entries under the category keyed `category`.
+fn space_entry(row: &SpaceRow, category: Option<&str>) -> Vec<ListEntry> {
     match row {
-        SpaceRow::Category { id: _, path, joined: _ } => ListEntry::Section(path.join(PATH_SEPARATOR).into()),
-        SpaceRow::Channel(channel) => ListEntry::Row(channel_row(channel, category)),
+        SpaceRow::Category { id: _, path, joined: _ } => vec![ListEntry::Section(path.join(PATH_SEPARATOR).into())],
+        SpaceRow::Channel(channel) => channel_entries(channel, category),
     }
+}
+
+/// `channel` as the column lists it under the category keyed `category`:
+/// its row and, for a voice channel the account is in, the people in its
+/// call under it.
+fn channel_entries(channel: &Channel, category: Option<&str>) -> Vec<ListEntry> {
+    let row = channel_row(channel, category);
+    let people = match &channel.kind {
+        ChannelKind::Voice { in_call } if channel.joined => people_entries(&row.key, in_call),
+        ChannelKind::Voice { in_call: _ } | ChannelKind::Text => Vec::new(),
+    };
+    core::iter::once(ListEntry::Row(row)).chain(people).collect()
+}
+
+/// The people `in_call` as they are listed under the row keyed `row`: the
+/// first [`PEOPLE_SHOWN`] each a nested row led by their avatar, then one
+/// nested row counting the rest when there are more. Each is keyed by the
+/// row and the person, since a room can be listed twice.
+fn people_entries(row: &str, in_call: &[Participant]) -> Vec<ListEntry> {
+    let shown = in_call.iter().take(PEOPLE_SHOWN).map(|person| ListEntry::Nested {
+        key: format!("{row} {}", person.user.as_str()).into(),
+        name: person.name.clone().into(),
+        lead: Lead::Avatar(Avatar::person(person.user.as_str().to_owned(), person.name.clone())),
+    });
+    let more = in_call.len().checked_sub(PEOPLE_SHOWN).filter(|rest| *rest > 0);
+    let more = more.map(|rest| ListEntry::Nested {
+        key: format!("{row} more").into(),
+        name: messages::more_in_call(rest).into(),
+        lead: Lead::Blank,
+    });
+    shown.chain(more).collect()
 }
 
 /// The key of the category `id`, which `seen` lists the categories above:
@@ -136,13 +197,13 @@ fn category_key(id: &RoomId, seen: &[&RoomId]) -> String {
 }
 
 /// Home's rows as the column lists them: "Direct messages" over the direct
-/// rows, then "Rooms" over the named rooms; a section with no rows isn't
-/// listed.
+/// rows, then "Rooms" over the named rooms, a voice room with the people in
+/// its call under it; a section with no rows isn't listed.
 pub fn home_entries(direct: &[DirectRow], rooms: &[Channel]) -> Vec<ListEntry> {
     section(messages::DIRECT_MESSAGES, direct.iter().map(ListEntry::from))
         .chain(section(
             messages::ROOMS,
-            rooms.iter().map(|room| ListEntry::Row(channel_row(room, None))),
+            rooms.iter().flat_map(|room| channel_entries(room, None)),
         ))
         .collect()
 }
@@ -162,7 +223,11 @@ fn channel_row(channel: &Channel, category: Option<&str>) -> RowSpec {
         || channel.id.as_str().to_owned(),
         |category| format!("{category} {}", channel.id.as_str()),
     );
-    let row = RowSpec::new(key, channel.name.clone()).lead(Lead::Icon(IconName::Hash));
+    let lead = Lead::Icon(match channel.kind {
+        ChannelKind::Text => IconName::Hash,
+        ChannelKind::Voice { in_call: _ } => IconName::Volume2,
+    });
+    let row = RowSpec::new(key, channel.name.clone()).lead(lead);
     if channel.joined {
         row
     } else {
@@ -200,6 +265,7 @@ impl From<&DirectRow> for ListEntry {
 
 #[cfg(test)]
 mod unit_tests {
+    use loaf_core::rooms::{ChannelKind, Participant};
     use loaf_core::session::UserId;
 
     use super::*;
@@ -216,7 +282,7 @@ mod unit_tests {
             id: id(name),
             name: name.to_owned(),
             joined,
-            kind: loaf_core::rooms::ChannelKind::Text,
+            kind: ChannelKind::Text,
         }
     }
 
@@ -423,5 +489,139 @@ mod unit_tests {
                 ListEntry::Row(nested),
             ] if nested.is_nested() && nested.is_pickable()
         ));
+    }
+    /// The people `@p0:x` to `@p{count - 1}:x`, named `p0` and on.
+    fn people(count: usize) -> Vec<Participant> {
+        (0..count)
+            .map(|number| Participant {
+                user: UserId::try_from(format!("@p{number}:x")).unwrap(),
+                name: format!("p{number}"),
+            })
+            .collect()
+    }
+
+    /// A voice channel named `name` with `in_call` in its call.
+    fn voice(name: &str, joined: bool, in_call: Vec<Participant>) -> Channel {
+        Channel {
+            kind: ChannelKind::Voice { in_call },
+            ..channel(name, joined)
+        }
+    }
+
+    /// The nested entries' names in `entries`.
+    fn nested(entries: &[ListEntry]) -> Vec<String> {
+        entries
+            .iter()
+            .filter_map(|entry| match entry {
+                ListEntry::Nested { key: _, name, lead: _ } => Some(name.to_string()),
+                ListEntry::Row(_)
+                | ListEntry::Section(_)
+                | ListEntry::Label {
+                    key: _,
+                    name: _,
+                    lead: _,
+                } => None,
+            })
+            .collect()
+    }
+
+    /// Every entry's key in `entries`, a section's being its label.
+    fn every_key(entries: &[ListEntry]) -> Vec<String> {
+        entries
+            .iter()
+            .map(|entry| match entry {
+                ListEntry::Section(label) => label.to_string(),
+                ListEntry::Row(row) => row.key().to_string(),
+                ListEntry::Label { key, name: _, lead: _ } | ListEntry::Nested { key, name: _, lead: _ } => {
+                    key.to_string()
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_voice_channels_people_follow_its_row() {
+        let entries = space_entries(&[
+            SpaceRow::Channel(voice("hangout", true, people(2))),
+            SpaceRow::Channel(channel("general", true)),
+        ]);
+        assert_eq!(shown(&entries), ["hangout", "- p0", "- p1", "general"]);
+    }
+
+    #[test]
+    fn a_home_voice_rooms_people_follow_its_row() {
+        let entries = home_entries(&[], &[voice("lounge", true, people(1))]);
+        assert_eq!(shown(&entries), [&format!("# {}", messages::ROOMS), "lounge", "- p0"]);
+    }
+
+    #[test]
+    fn eight_people_show_eight() {
+        let entries = space_entries(&[SpaceRow::Channel(voice("hangout", true, people(8)))]);
+        let names: Vec<String> = people(8).into_iter().map(|person| person.name).collect();
+        assert_eq!(nested(&entries), names);
+    }
+
+    #[test]
+    fn twelve_people_show_eight_and_the_rest_counted() {
+        let entries = space_entries(&[SpaceRow::Channel(voice("hangout", true, people(12)))]);
+        let mut names: Vec<String> = people(8).into_iter().map(|person| person.name).collect();
+        names.push(messages::more_in_call(4));
+        assert_eq!(nested(&entries), names);
+    }
+
+    #[test]
+    fn an_unjoined_voice_channel_lists_nobody() {
+        let entries = space_entries(&[SpaceRow::Channel(voice("stage", false, people(2)))]);
+        assert_eq!(shown(&entries), ["stage"]);
+        assert!(matches!(entries.first(), Some(ListEntry::Row(row)) if !row.is_pickable()));
+    }
+
+    #[test]
+    fn a_persons_row_opens_no_room() {
+        let rows = [SpaceRow::Channel(voice("hangout", true, people(1)))];
+        let keys = every_key(&space_entries(&rows));
+        assert_eq!(keys.len(), 2);
+        assert_eq!(space_room(&rows, &keys[0]), Some(id("hangout")));
+        assert_eq!(space_room(&rows, &keys[1]), None);
+        assert_eq!(space_voice_channel(&rows, &keys[1]), None);
+    }
+
+    #[test]
+    fn the_voice_channel_of_a_row_is_found_by_its_key() {
+        let hangout = voice("hangout", true, people(1));
+        let rows = [
+            SpaceRow::Channel(hangout.clone()),
+            SpaceRow::Channel(channel("general", true)),
+            SpaceRow::Channel(voice("stage", false, Vec::new())),
+        ];
+        assert_eq!(space_voice_channel(&rows, "!hangout:x"), Some(hangout));
+        assert_eq!(space_voice_channel(&rows, "!general:x"), None);
+        assert_eq!(space_voice_channel(&rows, "!stage:x"), None);
+    }
+
+    #[test]
+    fn the_voice_room_of_a_home_row_is_found_by_its_key() {
+        let lounge = voice("lounge", true, Vec::new());
+        let rooms = [channel("general", true), lounge.clone()];
+        assert_eq!(home_voice_channel(&rooms, "!lounge:x"), Some(lounge));
+        assert_eq!(home_voice_channel(&rooms, "!general:x"), None);
+    }
+
+    #[test]
+    fn a_room_under_two_categories_keys_its_people_apart() {
+        let category = |name: &str| SpaceRow::Category {
+            id: id(name),
+            path: vec![name.to_owned()],
+            joined: true,
+        };
+        let entries = space_entries(&[
+            category("a"),
+            SpaceRow::Channel(voice("shared", true, people(12))),
+            category("b"),
+            SpaceRow::Channel(voice("shared", true, people(12))),
+        ]);
+        let keys = every_key(&entries);
+        let distinct: std::collections::HashSet<&String> = keys.iter().collect();
+        assert_eq!(distinct.len(), keys.len(), "{keys:?}");
     }
 }

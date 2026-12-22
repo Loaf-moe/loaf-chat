@@ -550,6 +550,16 @@ pub fn list_row(name: &str) -> String {
     format!("list-row {name}")
 }
 
+/// The debug label of the person named `name` in a people grid.
+pub fn person(name: &str) -> String {
+    format!("person {name}")
+}
+
+/// The debug label of the pane's header for the room named `name`.
+pub fn pane_header(name: &str) -> String {
+    format!("pane-header {name}")
+}
+
 /// Whether the window shows the element labelled `label`.
 pub fn is_shown(cx: &mut VisualTestContext, label: &str) -> bool {
     // `debug_bounds` takes a `&'static str`; a test leaks a few labels.
