@@ -11,12 +11,16 @@ use eyeball_im::VectorDiff;
 use loaf_core::rooms::{Channel, ChannelKind, ConversationKind, DirectRow, Participant, RoomId, Rooms, SpaceRow};
 use loaf_core::session::UserId;
 use loaf_core::test_support::{
-    CallDevice, HierarchyAnswer, RoomListAnswer, SyncedRoom, kept_space_rows, mount_hierarchy, mount_sliding_sync,
+    CallDevice, HeldResponse, MembersAnswer, RoomListAnswer, SyncedRoom, kept_space_rows, members_answer,
+    members_requests, mount_hierarchy, mount_members, mount_sliding_sync,
 };
 use serde_json::json;
 
-use crate::lists::{next_batch, rooms, wait_for_rows, wait_until_ready};
-use crate::support::{MockHomeserver, SESSION_KEY, TestDevice, account, launch_signed_in, quit};
+use crate::lists::{next_batch, rooms, wait_for_end, wait_for_rows, wait_until_ready};
+use crate::support::{MockHomeserver, SESSION_KEY, TestDevice, account, empty_ok, launch_signed_in, quit};
+
+/// The voice channel the tests put calls in.
+const HANGOUT: &str = "!hangout:example.org";
 
 /// The space every test opens.
 const LOAF: &str = "!loaf:example.org";
@@ -24,15 +28,16 @@ const LOAF: &str = "!loaf:example.org";
 /// An account in the Loaf space, with voice and text channels in it and
 /// on Home.
 struct Fixture {
-    homeserver: MockHomeserver,
+    /// The server, which answers for as long as the fixture lives.
+    _homeserver: MockHomeserver,
     device: TestDevice,
     core: Arc<Core>,
     /// What sliding sync answers.
     answer: RoomListAnswer,
     /// What sliding sync holds now.
     synced: Vec<SyncedRoom>,
-    /// Loaf's hierarchy.
-    hierarchy: HierarchyAnswer,
+    /// The hangout's members, as `/members` lists them.
+    members: MembersAnswer,
 }
 
 /// What Loaf's hierarchy lists: a joined voice channel, a voice channel
@@ -81,19 +86,20 @@ async fn account_with(
     let device = TestDevice::new();
     let total = u32::try_from(synced.len()).unwrap();
     let answer = mount_sliding_sync(&homeserver.mock, &synced, total).await;
-    let hierarchy = mount_hierarchy(&homeserver.mock, LOAF, children).await;
+    mount_hierarchy(&homeserver.mock, LOAF, children).await;
     for (category, listed) in categories {
         mount_hierarchy(&homeserver.mock, category, listed).await;
     }
+    let members = mount_members(&homeserver.mock, HANGOUT, &PEOPLE).await;
     let core = launch_signed_in(&homeserver, &device).await;
     wait_until_ready(&rooms(&core).sync()).await;
     Fixture {
-        homeserver,
+        _homeserver: homeserver,
         device,
         core,
         answer,
         synced,
-        hierarchy,
+        members,
     }
 }
 
@@ -128,6 +134,17 @@ fn busy_hangout() -> SyncedRoom {
         .in_call(&[
             device("@myra:example.org", "MYRA", 1_000),
             device("@adalind:example.org", "ADALIND", 2_000),
+        ])
+}
+
+/// The hangout with Adalind and then Myra in its call, and only Adalind's
+/// member event synced: the store has no name for Myra.
+fn hangout_with_a_stranger() -> SyncedRoom {
+    SyncedRoom::voice(HANGOUT, "hangout")
+        .with_members(&PEOPLE[..1])
+        .in_call(&[
+            device("@adalind:example.org", "ADALIND", 2_000),
+            device("@myra:example.org", "MYRA", 1_000),
         ])
 }
 
@@ -356,4 +373,135 @@ async fn kept_rows_hold_nobody() {
 
     let kept = kept_space_rows(&account(&fixture.core).unwrap(), &id("loaf")).await;
     assert_eq!(kept, Some(quiet_rows()));
+}
+
+/// Loaf's rows with Adalind and then a second person in the hangout.
+fn rows_with_adalind_and(local: &str, name: &str) -> Vec<SpaceRow> {
+    rows_with(vec![participant("adalind", "Adalind"), participant(local, name)])
+}
+
+#[tokio::test]
+async fn a_person_sync_named_asks_the_server_nothing() {
+    let fixture = account_holding(rooms_with(busy_hangout()), &loaf_children()).await;
+
+    wait_for_rows(
+        &mut fixture.rooms().space(&id("loaf")),
+        &rows_with_adalind_and("myra", "Myra"),
+    )
+    .await;
+    assert_eq!(fixture.members.answered(), 0);
+}
+
+#[tokio::test]
+async fn a_person_the_store_lacks_shows_their_local_part_then_their_name() {
+    let homeserver = MockHomeserver::new().await;
+    let device = TestDevice::new();
+    let synced = rooms_with(hangout_with_a_stranger());
+    mount_sliding_sync(&homeserver.mock, &synced, u32::try_from(synced.len()).unwrap()).await;
+    mount_hierarchy(&homeserver.mock, LOAF, &loaf_children()).await;
+    let (held, responder) = HeldResponse::new(members_answer(HANGOUT, &PEOPLE));
+    members_requests(HANGOUT)
+        .respond_with(responder)
+        .mount(homeserver.mock.server())
+        .await;
+    let core = launch_signed_in(&homeserver, &device).await;
+    wait_until_ready(&rooms(&core).sync()).await;
+    let mut rows = rooms(&core).space(&id("loaf"));
+
+    held.wait_for_request().await;
+    wait_for_rows(&mut rows, &rows_with_adalind_and("myra", "myra")).await;
+
+    held.release();
+    wait_for_rows(&mut rows, &rows_with_adalind_and("myra", "Myra")).await;
+}
+
+#[tokio::test]
+async fn a_rooms_members_load_once() {
+    let mut fixture = account_holding(rooms_with(hangout_with_a_stranger()), &loaf_children()).await;
+    let mut rows = fixture.rooms().space(&id("loaf"));
+    wait_for_rows(&mut rows, &rows_with_adalind_and("myra", "Myra")).await;
+
+    // Juniper's member event never synced either; the loaded list has her.
+    fixture.sync_hangout(hangout_with_a_stranger().in_call(&[device("@juniper:example.org", "JUNIPER", 0)]));
+
+    wait_for_rows(
+        &mut rows,
+        &rows_with(vec![
+            participant("adalind", "Adalind"),
+            participant("myra", "Myra"),
+            participant("juniper", "Juniper"),
+        ]),
+    )
+    .await;
+    assert_eq!(fixture.members.answered(), 1);
+}
+
+#[tokio::test]
+async fn members_that_wont_load_leave_the_local_part_and_are_asked_again() {
+    let mut fixture = account_holding(rooms_with(SyncedRoom::voice(HANGOUT, "hangout")), &loaf_children()).await;
+    fixture.members.refuse();
+    let mut rows = fixture.rooms().space(&id("loaf"));
+    wait_for_rows(&mut rows, &quiet_rows()).await;
+
+    fixture.sync_hangout(hangout_with_a_stranger());
+    wait_for_rows(&mut rows, &rows_with_adalind_and("myra", "myra")).await;
+    crate::support::wait_until(async || fixture.members.answered() == 1).await;
+    assert_eq!(rows.rows(), rows_with_adalind_and("myra", "myra"));
+
+    fixture.members.set(&PEOPLE);
+    fixture.sync_hangout(hangout_with_a_stranger().in_call(&[device("@juniper:example.org", "JUNIPER", 0)]));
+    wait_for_rows(
+        &mut rows,
+        &rows_with(vec![
+            participant("adalind", "Adalind"),
+            participant("myra", "Myra"),
+            participant("juniper", "Juniper"),
+        ]),
+    )
+    .await;
+    assert_eq!(fixture.members.answered(), 2);
+}
+
+#[tokio::test]
+async fn a_person_changing_their_name_changes_the_row() {
+    let mut fixture = account_holding(rooms_with(busy_hangout()), &loaf_children()).await;
+    let mut rows = fixture.rooms().space(&id("loaf"));
+    wait_for_rows(&mut rows, &rows_with_adalind_and("myra", "Myra")).await;
+
+    let renamed = [PEOPLE[0], ("@myra:example.org", "Myra the Second"), PEOPLE[2]];
+    fixture.sync_hangout(SyncedRoom::voice(HANGOUT, "hangout").with_members(&renamed).in_call(&[
+        device("@myra:example.org", "MYRA", 1_000),
+        device("@adalind:example.org", "ADALIND", 2_000),
+    ]));
+
+    wait_for_rows(&mut rows, &rows_with_adalind_and("myra", "Myra the Second")).await;
+    assert_eq!(fixture.members.answered(), 0);
+}
+
+#[tokio::test]
+async fn signing_out_while_members_load_ends_the_list() {
+    let homeserver = MockHomeserver::new().await;
+    let device = TestDevice::new();
+    let synced = rooms_with(hangout_with_a_stranger());
+    mount_sliding_sync(&homeserver.mock, &synced, u32::try_from(synced.len()).unwrap()).await;
+    mount_hierarchy(&homeserver.mock, LOAF, &loaf_children()).await;
+    let (held, responder) = HeldResponse::new(members_answer(HANGOUT, &PEOPLE));
+    members_requests(HANGOUT)
+        .respond_with(responder)
+        .mount(homeserver.mock.server())
+        .await;
+    homeserver.mount_logout(empty_ok(), 1).await;
+    let core = launch_signed_in(&homeserver, &device).await;
+    wait_until_ready(&rooms(&core).sync()).await;
+    let alice = account(&core).unwrap();
+    let mut rows = alice.rooms().space(&id("loaf"));
+    held.wait_for_request().await;
+
+    // The held answer holds the mock server's every answer, the sign-out's
+    // too, so it is let go once the sign-out is under way.
+    let signing_out = tokio::spawn(async move { alice.sign_out().await });
+    held.release();
+    signing_out.await.unwrap();
+
+    wait_for_end(&mut rows).await;
 }
