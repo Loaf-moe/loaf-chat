@@ -505,3 +505,21 @@ async fn signing_out_while_members_load_ends_the_list() {
 
     wait_for_end(&mut rows).await;
 }
+
+#[tokio::test]
+async fn a_membership_that_runs_out_leaves_with_no_sync() {
+    let brief = CallDevice {
+        user: "@myra:example.org",
+        device: "MYRA",
+        joined_ms: now_ms(),
+        expires_ms: 1_500,
+    };
+    let hangout = SyncedRoom::voice(HANGOUT, "hangout")
+        .with_members(&PEOPLE)
+        .in_call(&[device("@adalind:example.org", "ADALIND", 2_000), brief]);
+    let fixture = account_holding(rooms_with(hangout), &loaf_children()).await;
+    let mut rows = fixture.rooms().space(&id("loaf"));
+    wait_for_rows(&mut rows, &rows_with_adalind_and("myra", "Myra")).await;
+
+    wait_for_rows(&mut rows, &rows_with(vec![participant("adalind", "Adalind")])).await;
+}
