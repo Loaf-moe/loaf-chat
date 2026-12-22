@@ -2,7 +2,7 @@
 //! desktop app embeds, a line that mixes letters with emoji, and a reading
 //! of how a text system laid that line out.
 
-use gpui::{FontId, LineLayout};
+use gpui::{FontId, GlyphId, LineLayout};
 
 /// The interface family, which has no emoji.
 pub const OUTFIT: &[u8] = include_bytes!("../../loaf-desktop/assets/fonts/Outfit[wght].ttf");
@@ -29,6 +29,8 @@ pub const EMOJI_STARTS: [usize; 6] = [1, 5, 23, 31, 39, 46];
 pub struct Glyph {
     /// The font that draws it.
     pub font: FontId,
+    /// Which of the font's glyphs it is.
+    pub id: GlyphId,
     /// The byte offset of the text it draws.
     pub start: usize,
     /// Whether the text system paints it in the font's own colours.
@@ -44,6 +46,7 @@ pub fn glyphs(layout: &LineLayout) -> Vec<Glyph> {
         .flat_map(|run| {
             run.glyphs.iter().map(|glyph| Glyph {
                 font: run.font_id,
+                id: glyph.id,
                 start: glyph.index,
                 is_emoji: glyph.is_emoji,
             })
@@ -59,4 +62,22 @@ pub fn has_colour(pixels: &[u8]) -> bool {
         [first, second, third, alpha] => *alpha > 0 && (first != second || second != third),
         _ => false,
     })
+}
+
+/// The glyphs of `glyphs` that draw [`LINE`]'s emoji.
+#[must_use]
+pub fn emoji(glyphs: &[Glyph]) -> Vec<Glyph> {
+    glyphs.iter().copied().filter(|glyph| glyph.is_emoji).collect()
+}
+
+/// The glyphs of `glyphs` that draw [`LINE`]'s two Latin letters.
+#[must_use]
+pub fn letters(glyphs: &[Glyph]) -> Vec<Glyph> {
+    glyphs.iter().copied().filter(|glyph| [0, 49].contains(&glyph.start)).collect()
+}
+
+/// The byte offset at which each of `glyphs` starts.
+#[must_use]
+pub fn starts(glyphs: &[Glyph]) -> Vec<usize> {
+    glyphs.iter().map(|glyph| glyph.start).collect()
 }

@@ -21,7 +21,7 @@ use core_text::{
         kCTFontFeatureSettingsAttribute,
     },
 };
-use font_kit::font::Font as FontKitFont;
+use font_kit::{font::Font as FontKitFont, sources::mem::MemSource};
 use gpui::{FontFallbacks, FontFeatures};
 use objc2_core_text::{kCTFontOpenTypeFeatureTag, kCTFontOpenTypeFeatureValue};
 
@@ -29,6 +29,7 @@ pub fn apply_features_and_fallbacks(
     font: &mut FontKitFont,
     features: &FontFeatures,
     fallbacks: Option<&FontFallbacks>,
+    embedded_fonts: &MemSource,
 ) -> anyhow::Result<()> {
     unsafe {
         let mut keys = vec![kCTFontFeatureSettingsAttribute];
@@ -37,7 +38,7 @@ pub fn apply_features_and_fallbacks(
             && !fallbacks.fallback_list().is_empty()
         {
             keys.push(kCTFontCascadeListAttribute);
-            values.push(generate_fallback_array(fallbacks, font));
+            values.push(generate_fallback_array(fallbacks, font, embedded_fonts));
         }
         let attrs = CFDictionaryCreate(
             kCFAllocatorDefault,
@@ -102,13 +103,30 @@ fn generate_feature_array(features: &FontFeatures) -> CFMutableArrayRef {
     }
 }
 
-fn generate_fallback_array(fallbacks: &FontFallbacks, font: &mut FontKitFont) -> CFMutableArrayRef {
+/// The descriptor of the first font of `family` among the fonts the app
+/// embeds. Core Text finds no embedded font by its family name, so a fallback
+/// that names one goes into the cascade list by this descriptor.
+fn embedded_font_descriptor(embedded_fonts: &MemSource, family: &str) -> Option<CTFontDescriptor> {
+    let family = embedded_fonts.select_family_by_name(family).ok()?;
+    let font = family.fonts().first()?.load().ok()?;
+    Some(font.native_font().copy_descriptor())
+}
+
+fn generate_fallback_array(
+    fallbacks: &FontFallbacks,
+    font: &mut FontKitFont,
+    embedded_fonts: &MemSource,
+) -> CFMutableArrayRef {
     unsafe {
         let symbolic_traits = font.native_font().symbolic_traits();
         let all_traits = font.native_font().all_traits();
 
         let fallback_array = CFArrayCreateMutable(kCFAllocatorDefault, 0, &kCFTypeArrayCallBacks);
         for user_fallback in fallbacks.fallback_list() {
+            if let Some(embedded) = embedded_font_descriptor(embedded_fonts, user_fallback) {
+                CFArrayAppendValue(fallback_array, embedded.as_concrete_TypeRef() as _);
+                continue;
+            }
             let name = CFString::from(user_fallback.as_str());
 
             let traits_keys = [kCTFontWeightTrait, kCTFontSlantTrait];
