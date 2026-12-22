@@ -4,6 +4,8 @@
 //! rows kept with the store, and converting the SDK's states, rows and
 //! errors into the core's own. A room's id alone is converted in `room_id`.
 
+mod calls;
+
 use alloc::borrow::Cow;
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::sync::Arc;
@@ -37,6 +39,7 @@ use tokio::sync::Mutex;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{sleep, timeout};
 
+use self::calls::ListedCalls;
 use super::error::{HierarchyError, HierarchyFailure, SyncFailure, SyncSetupError};
 use super::rows::{Child, DirectRoom, Person, SpaceTree, given_name, room_name};
 use super::{Channel, ChannelKind, RoomId, Space, SpaceRow};
@@ -648,6 +651,7 @@ impl Spaces {
             SpaceTreeWatcher {
                 tree: HashSet::from([root.clone()]),
                 spaces,
+                calls: ListedCalls::new(client.clone()),
                 client,
                 root,
                 graph_changes,
@@ -673,6 +677,8 @@ struct SpaceTreeWatcher<F> {
     client: Client,
     /// The space followed.
     root: OwnedRoomId,
+    /// The calls of the tree's voice channels.
+    calls: ListedCalls,
     /// Yields whenever a joined space's children change.
     graph_changes: VectorSubscriberBatchedStream<SpaceFilter>,
     /// Takes each tree.
@@ -718,12 +724,11 @@ where
     ) -> ControlFlow<()> {
         self.retry = None;
         self.tree = loaded.spaces();
-        (self.publish)(space_tree(&self.root, &loaded.lists).await).await;
+        self.publish_tree(&loaded.lists).await;
         loop {
             select! {
-                Some(()) = loaded.changes.next() => {
-                    (self.publish)(space_tree(&self.root, &loaded.lists).await).await;
-                }
+                Some(()) = loaded.changes.next() => self.publish_tree(&loaded.lists).await,
+                Some(()) = self.calls.changed() => self.publish_tree(&loaded.lists).await,
                 Some(_) = self.graph_changes.next() => {
                     if has_changes_within(&self.tree, before, &space_children(&self.client).await) {
                         return ControlFlow::Continue(());
@@ -732,6 +737,14 @@ where
                 else => return ControlFlow::Break(()),
             }
         }
+    }
+
+    /// Publishes the tree `lists` hold now, with the people in the call
+    /// of each of its voice channels.
+    async fn publish_tree(&mut self, lists: &BTreeMap<OwnedRoomId, SpaceRoomList>) {
+        let mut tree = space_tree(&self.root, lists).await;
+        self.calls.fill(tree.channels_mut()).await;
+        (self.publish)(tree).await;
     }
 
     /// Logs `error` and waits the next doubling wait, or less when a space

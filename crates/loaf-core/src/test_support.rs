@@ -32,6 +32,9 @@ const ENCRYPTION_CONNECTION: &str = "encryption";
 /// tests sign in as.
 const SENDER: &str = "@alice:example.org";
 
+/// The type of a MatrixRTC call member event, under MSC3401's name.
+const CALL_MEMBER: &str = "org.matrix.msc3401.call.member";
+
 /// The token a synced room gives for the events before its `timeline`.
 const OLDER_EVENTS: &str = "older";
 
@@ -76,6 +79,22 @@ pub struct SyncedRoom {
     /// Whether the sync says events came between the ones the client
     /// has and the ones `timeline` carries.
     limited: bool,
+    /// The room's call member events (MSC3401), one per device that is in
+    /// its call or has left it.
+    call_members: Vec<Value>,
+}
+
+/// A device in a room's call.
+#[derive(Debug, Clone, Copy)]
+pub struct CallDevice<'names> {
+    /// Whose device it is.
+    pub user: &'names str,
+    /// The device's id.
+    pub device: &'names str,
+    /// When it joined, in milliseconds after the Unix epoch.
+    pub joined_ms: u64,
+    /// How long after joining its membership runs out, in milliseconds.
+    pub expires_ms: u64,
 }
 
 /// An event in a room, as the mock homeserver sends it in a sync's
@@ -138,6 +157,7 @@ impl SyncedRoom {
             members: Vec::new(),
             events: Vec::new(),
             limited: false,
+            call_members: Vec::new(),
         }
     }
 
@@ -260,6 +280,27 @@ impl SyncedRoom {
         self
     }
 
+    /// `devices` are in the room's call: each holds a MatrixRTC call
+    /// membership (MSC4143, MSC3401's member event) for the room's call.
+    #[must_use]
+    pub fn in_call(mut self, devices: &[CallDevice<'_>]) -> Self {
+        self.call_members
+            .extend(devices.iter().map(|device| call_member_event(&self.id, device)));
+        self
+    }
+
+    /// `user`'s `device` has left the room's call: its call member event
+    /// is empty.
+    #[must_use]
+    pub fn left_call(mut self, user: &str, device: &str) -> Self {
+        let state_key = call_member_key(user, device);
+        self.call_members.retain(|event| event["state_key"] != state_key);
+        let mut event = state_event(&self.id, CALL_MEMBER, &state_key, &json!({}));
+        event["sender"] = json!(user);
+        self.call_members.push(event);
+        self
+    }
+
     /// The room's state events, as `required_state` carries them.
     fn state_events(&self) -> Vec<Value> {
         let mut create = json!({ "room_version": "11" });
@@ -291,6 +332,7 @@ impl SyncedRoom {
             }
             events.push(member);
         }
+        events.extend(self.call_members.iter().cloned());
         events
     }
 
@@ -338,6 +380,38 @@ impl SyncedRoom {
         }
         summary
     }
+}
+
+/// The state key of `user`'s `device`'s call member event.
+fn call_member_key(user: &str, device: &str) -> String {
+    format!("_{user}_{device}")
+}
+
+/// The call member event that puts `device` in `room`'s call, sent by its
+/// user when it joined.
+fn call_member_event(room: &str, device: &CallDevice<'_>) -> Value {
+    let content = json!({
+        "application": "m.call",
+        "call_id": "",
+        "scope": "m.room",
+        "device_id": device.device,
+        "expires": device.expires_ms,
+        "focus_active": { "type": "livekit", "focus_selection": "oldest_membership" },
+        "foci_preferred": [{
+            "type": "livekit",
+            "livekit_alias": room,
+            "livekit_service_url": "https://livekit.example.org",
+        }],
+    });
+    let mut event = state_event(
+        room,
+        CALL_MEMBER,
+        &call_member_key(device.user, device.device),
+        &content,
+    );
+    event["sender"] = json!(device.user);
+    event["origin_server_ts"] = json!(device.joined_ms);
+    event
 }
 
 /// A state event in `room`, sent by the account. Its id is a hash of the
