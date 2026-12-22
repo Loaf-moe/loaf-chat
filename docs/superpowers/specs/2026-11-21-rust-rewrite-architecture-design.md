@@ -218,7 +218,8 @@ It also has the text systems draw emoji with a colour font the app embeds
 `gpui-pre-apple`, an embedded font can be a fallback and any colour font is
 painted in its colours; in `gpui-pre-wgpu`, an emoji font is kept as a
 fallback, draws whole keycaps, and replaces an installed font of its name.
-This part is in the tree; the video part is not yet.
+This part is in the tree; the video part, and `vendor/gpui-pre` with it,
+is not yet.
 
 It lives in `vendor/gpui-pre`, `vendor/gpui-pre-apple` and
 `vendor/gpui-pre-wgpu`, applied with

@@ -92,12 +92,12 @@ mod unit_tests {
         }
     }
 
-    /// Drags the pointer from the line's left edge to its right.
+    /// Drags the pointer from the line's left edge to `reach` pixels in.
     #[expect(clippy::arithmetic_side_effects, reason = "pixel positions are small")]
-    fn select_the_line(cx: &mut gpui::VisualTestContext) {
+    fn select_from_the_left(cx: &mut gpui::VisualTestContext, reach: gpui::Pixels) {
         let line = cx.debug_bounds("line").unwrap();
         let from = point(line.left() + px(1.0), line.top() + px(4.0));
-        let to = point(line.right(), line.top() + px(4.0));
+        let to = point(line.left() + reach, line.top() + px(4.0));
         cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
@@ -113,11 +113,11 @@ mod unit_tests {
     }
 
     #[gpui::test]
-    fn an_emoji_sequence_is_copied_whole(cx: &mut TestAppContext) {
+    fn a_line_of_emoji_sequences_is_copied_as_its_unicode(cx: &mut TestAppContext) {
         let line = "tea \u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467} \u{1f44d}\u{1f3fd} \u{1f1ef}\u{1f1f5}";
         let (_, cx) = themed_window(cx, WindowAppearance::Light, |_, _| Page::new(line));
         cx.run_until_parked();
-        select_the_line(cx);
+        select_from_the_left(cx, px(400.0));
         cx.update(|window, cx| assert_eq!(TextSelection::selected_text(window, cx), line));
     }
 
