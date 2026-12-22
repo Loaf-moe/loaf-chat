@@ -168,7 +168,8 @@ pub struct Participant { pub user: UserId, pub name: String }
   (`Room::are_members_synced`) isn't asked again. The load runs beside the
   list, which keeps following its rooms meanwhile and publishes again when
   the members arrive. It runs only for a list the app holds, so only for
-  names on screen; one already under way when the list is dropped finishes.
+  names on screen. Dropping a space's list stops a load under way; one
+  for Home, whose lists are followed all session, finishes.
   While it hasn't answered, or when it fails (logged), the person shows
   their user id's local part, and the next change to the call asks again.
 - A membership's expiry is read from its call member event; the list looks

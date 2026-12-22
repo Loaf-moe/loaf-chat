@@ -389,7 +389,7 @@ impl AccountSync {
     /// out until it has. Each named voice room holds the people in its
     /// call; a person the store has no name for gets one from the room's
     /// members, loaded only while `held` counts someone holding Home's
-    /// rooms. Runs until the sync is gone.
+    /// rooms. Runs until the service stops it.
     pub(crate) fn follow_home<F>(
         &self,
         mut held: watch::Receiver<usize>,
@@ -737,7 +737,9 @@ where
 
     /// Publishes the tree `loaded` holds now and on each change to its
     /// lists, until a space in it lists other children in sync than
-    /// `before`. Breaks once neither can change any more.
+    /// `before`. Breaks once none of them can change any more, which a
+    /// tree with a voice room in it never reaches: the list's holder
+    /// stops it.
     async fn publish_until_children_change(
         &mut self,
         mut loaded: SpaceLists,
