@@ -740,11 +740,13 @@ where
     }
 
     /// Publishes the tree `lists` hold now, with the people in the call
-    /// of each of its voice channels.
+    /// of each of its voice channels, and starts loading the members of a
+    /// room whose people the store can't all name.
     async fn publish_tree(&mut self, lists: &BTreeMap<OwnedRoomId, SpaceRoomList>) {
         let mut tree = space_tree(&self.root, lists).await;
         self.calls.fill(tree.channels_mut()).await;
         (self.publish)(tree).await;
+        self.calls.load_missing_names();
     }
 
     /// Logs `error` and waits the next doubling wait, or less when a space

@@ -727,6 +727,87 @@ pub async fn mount_hierarchy(server: &MatrixMockServer, space: &str, children: &
     answer
 }
 
+/// What the mock homeserver answers a room's `/members` with, which a test
+/// changes while the client runs.
+#[derive(Clone)]
+pub struct MembersAnswer {
+    /// The room whose members it lists.
+    room: String,
+    /// The answer every request gets now.
+    answer: Arc<Mutex<ResponseTemplate>>,
+    /// How many requests have been answered.
+    answered: Arc<AtomicUsize>,
+}
+
+impl MembersAnswer {
+    /// Answers every later request with `members`: user id and display
+    /// name, each joined.
+    pub fn set(&self, members: &[(&str, &str)]) {
+        *self.answer.lock().unwrap_or_else(PoisonError::into_inner) = members_answer(&self.room, members);
+    }
+
+    /// Refuses every later request with `M_FORBIDDEN`.
+    pub fn refuse(&self) {
+        *self.answer.lock().unwrap_or_else(PoisonError::into_inner) = ResponseTemplate::new(403)
+            .set_body_json(json!({ "errcode": "M_FORBIDDEN", "error": "You may not list this room's members" }));
+    }
+
+    /// How many requests the server has answered.
+    #[must_use]
+    pub fn answered(&self) -> usize {
+        self.answered.load(Ordering::SeqCst)
+    }
+}
+
+impl Respond for MembersAnswer {
+    fn respond(&self, _request: &Request) -> ResponseTemplate {
+        let answer = self.answer.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        self.answered.fetch_add(1, Ordering::SeqCst);
+        answer
+    }
+}
+
+/// The `/members` answer for `room` listing `members`: user id and display
+/// name, each joined.
+#[must_use]
+pub fn members_answer(room: &str, members: &[(&str, &str)]) -> ResponseTemplate {
+    let chunk: Vec<Value> = members
+        .iter()
+        .map(|(user, name)| {
+            let content = json!({ "membership": "join", "displayname": name });
+            let mut member = state_event(room, "m.room.member", user, &content);
+            member["sender"] = json!(user);
+            member["room_id"] = json!(room);
+            member
+        })
+        .collect();
+    ResponseTemplate::new(200).set_body_json(json!({ "chunk": chunk }))
+}
+
+/// Every request for the members of `room`.
+#[must_use]
+pub fn members_requests(room: &str) -> MockBuilder {
+    Mock::given(method("GET")).and(path_regex(format!(
+        "^/_matrix/client/v3/rooms/{}/members$",
+        room_id_pattern(room)
+    )))
+}
+
+/// Mounts the `/members` answer for `room` listing `members`. Returns the
+/// answer, for the test to change or refuse later.
+pub async fn mount_members(server: &MatrixMockServer, room: &str, members: &[(&str, &str)]) -> MembersAnswer {
+    let answer = MembersAnswer {
+        room: room.to_owned(),
+        answer: Arc::new(Mutex::new(members_answer(room, members))),
+        answered: Arc::new(AtomicUsize::new(0)),
+    };
+    members_requests(room)
+        .respond_with(answer.clone())
+        .mount(server.server())
+        .await;
+    answer
+}
+
 /// What the mock homeserver answers a room's `/messages` with, which a
 /// test changes while the client runs.
 #[derive(Clone)]
