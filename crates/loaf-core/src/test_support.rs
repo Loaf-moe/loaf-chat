@@ -72,6 +72,9 @@ pub struct SyncedRoom {
     members: Vec<(String, String)>,
     /// The events the room's `timeline` carries, oldest first.
     events: Vec<SyncedEvent>,
+    /// Whether the sync says events came between the ones the client
+    /// has and the ones `timeline` carries.
+    limited: bool,
 }
 
 /// An event in a room, as the mock homeserver sends it in a sync's
@@ -133,6 +136,7 @@ impl SyncedRoom {
             bump_stamp: 1,
             members: Vec::new(),
             events: Vec::new(),
+            limited: false,
         }
     }
 
@@ -237,6 +241,15 @@ impl SyncedRoom {
         self
     }
 
+    /// The sync says events came between the ones the client has and
+    /// the ones the room's `timeline` carries, as a server does after
+    /// the client was away for more events than a sync holds.
+    #[must_use]
+    pub const fn limited(mut self) -> Self {
+        self.limited = true;
+        self
+    }
+
     /// The room's state events, as `required_state` carries them.
     fn state_events(&self) -> Vec<Value> {
         let mut create = json!({ "room_version": "11" });
@@ -281,6 +294,7 @@ impl SyncedRoom {
             "required_state": self.state_events(),
             "timeline": self.events.iter().map(SyncedEvent::to_json).collect::<Vec<_>>(),
             "prev_batch": OLDER_EVENTS,
+            "limited": self.limited,
             "bump_stamp": self.bump_stamp,
         });
         if !self.heroes.is_empty()

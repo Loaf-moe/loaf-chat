@@ -6,9 +6,9 @@ use alloc::collections::VecDeque;
 use alloc::sync::Arc;
 
 use eyeball_im::Vector;
-use futures_util::{Stream, StreamExt as _};
+use futures_util::{Stream, StreamExt as _, future, stream};
 use matrix_sdk::Room;
-use matrix_sdk::event_cache::EventCacheError;
+use matrix_sdk::event_cache::{EventCacheError, PaginationStatus};
 use matrix_sdk::ruma::events::room::message::MessageType;
 use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, OwnedRoomId, RoomId};
 use matrix_sdk_ui::room_list_service::RoomListService;
@@ -160,6 +160,27 @@ impl LiveTimeline {
             Ok(false) => Ok(OlderLoad::More),
             Err(error) => Err(LoadError::from(&error)),
         }
+    }
+
+    /// Yields each time the timeline is short of the room's first event
+    /// with no page loading: after a page that has older events before
+    /// it, and after a sync that skipped events, which makes the SDK
+    /// keep only the newest ones. Yields nothing for a timeline with no
+    /// pages to follow.
+    pub(crate) async fn short_of_start(&self) -> impl Stream<Item = ()> + Send + use<> {
+        let statuses = match self.0.live_back_pagination_status().await {
+            Some((_now, later)) => later.left_stream(),
+            None => stream::empty().right_stream(),
+        };
+        statuses.filter_map(|status| {
+            future::ready(
+                (status
+                    == PaginationStatus::Idle {
+                        hit_timeline_start: false,
+                    })
+                .then_some(()),
+            )
+        })
     }
 }
 

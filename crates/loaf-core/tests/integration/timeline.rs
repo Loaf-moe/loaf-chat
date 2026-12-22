@@ -761,6 +761,22 @@ async fn the_first_event_is_the_start() {
 }
 
 #[tokio::test]
+async fn events_missed_after_the_start_can_be_loaded() {
+    let fixture = room_holding(&[text("$2", "mika", SENT + 1000, "two")]).await;
+    mount_messages(&fixture.homeserver.mock, ROOM, &[text("$1", "mika", SENT, "one")], None).await;
+    let timeline = fixture.timeline();
+    let mut states = timeline.states();
+    wait_for_state(&mut states, &loaded(OlderLoad::More)).await;
+    timeline.load_older();
+    wait_for_state(&mut states, &loaded(OlderLoad::Start)).await;
+
+    let newest = room(&fixture.members, &[text("$9", "mika", SENT + 9000, "nine")]).limited();
+    fixture.answer.set(&[newest], 1);
+
+    wait_for_state(&mut states, &loaded(OlderLoad::More)).await;
+}
+
+#[tokio::test]
 async fn a_refused_page_is_failed_then_clears() {
     let fixture = room_holding(&[text("$2", "mika", SENT + 1000, "two")]).await;
     let page = mount_messages(&fixture.homeserver.mock, ROOM, &[], None).await;

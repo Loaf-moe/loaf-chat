@@ -157,7 +157,22 @@ impl Shared {
                 self.show(&items);
             }
         };
-        future::join(show_changes, self.load_pages(&timeline, !holds_an_event)).await;
+        // Runs after `load_pages` on each wake, so a page that reached the
+        // start is published before a later loss of it is.
+        let reopen_older = async {
+            let short_of_start = timeline.short_of_start().await;
+            pin_mut!(short_of_start);
+            while short_of_start.next().await.is_some() {
+                self.state.update_if(|state| {
+                    let at_start = state.older == OlderLoad::Start;
+                    if at_start {
+                        state.older = OlderLoad::More;
+                    }
+                    at_start
+                });
+            }
+        };
+        future::join3(show_changes, self.load_pages(&timeline, !holds_an_event), reopen_older).await;
     }
 
     /// Shows `items` as the room's rows.

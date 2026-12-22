@@ -306,6 +306,10 @@ pub enum OlderLoad { More, Loading, Failed(LoadError), Start }
   offline too.
 - `older` is `More` until `load_older` runs, `Loading` while a page is in
   flight, `Start` once the room's first event has been reached.
+- `Start` returns to `More` when the SDK's pagination status goes idle
+  short of the room's first event. A sync that skipped events (`limited`,
+  after the client was away for more than a sync holds) makes the SDK
+  keep only the newest events, so the ones before them load again.
 - A page's rows are published before `older` returns to `More`, so a
   caller that asks for the next page when it sees `More` has the page in
   hand. The SDK answers a page before its timeline holds it and gives no
@@ -426,6 +430,7 @@ Core, against the mock server the room-list tests use:
   the `Lead` when the deleted one led the run.
 - `load_older` puts older rows above the ones held, as inserts, and
   `older` reaches `Start` at the room's first event.
+- After `Start`, a sync that skipped events sets `older` to `More`.
 - A page's rows are held by the time `older` is `More` again, and a
   second `load_older` while one runs sends one request.
 - A failed page sets `Failed` with the typed error, and a later try that
