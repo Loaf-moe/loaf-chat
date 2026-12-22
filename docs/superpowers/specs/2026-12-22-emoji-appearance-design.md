@@ -1,6 +1,6 @@
 # One emoji appearance: design
 
-Status: draft, awaiting approval.
+Status: approved 2026-12-22.
 Card: https://app.basecamp.com/6302925/buckets/49261264/card_tables/cards/10629366359
 
 ## Intent
