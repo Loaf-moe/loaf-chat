@@ -1,8 +1,6 @@
 //! Voice channels: a call room is listed with the speaker and the people
 //! in its call under it, and picking it shows those people in the pane.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use gpui::{TestAppContext, VisualTestContext};
 use loaf_core::test_support::{CallDevice, RoomListAnswer, SyncedEvent, SyncedRoom, mount_hierarchy, mount_messages};
 use loaf_desktop::messages;
@@ -26,13 +24,7 @@ const PEOPLE: [(&str, &str); 3] = [
 /// `user`'s device, which joined a call `ago_ms` milliseconds ago on a
 /// membership that lasts an hour.
 fn device(user: &str, ago_ms: u64) -> CallDevice<'_> {
-    let now = u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis()).unwrap();
-    CallDevice {
-        user,
-        device: "DEVICE",
-        joined_ms: now.saturating_sub(ago_ms),
-        expires_ms: 3_600_000,
-    }
+    CallDevice::joined_ago(user, "DEVICE", ago_ms)
 }
 
 /// The hangout with Adalind and then Myra in its call.

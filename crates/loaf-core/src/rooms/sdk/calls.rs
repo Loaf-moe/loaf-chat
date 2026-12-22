@@ -80,8 +80,11 @@ impl ListedCalls {
             if !room.are_members_synced() && people.iter().any(|person| person.name.is_none()) {
                 self.unnamed.push(room.clone());
             }
+            // A call with nobody in it has no membership left to run out.
+            if !people.is_empty() {
+                expiries.extend(membership_expiries(&room).await);
+            }
             *in_call = participants(people);
-            expiries.extend(membership_expiries(&room).await);
         }
         self.expiry = earliest(expiries, SystemTime::now())
             .and_then(|wait| Instant::now().checked_add(wait.saturating_add(EXPIRY_MARGIN)));
@@ -117,13 +120,13 @@ impl ListedCalls {
             }
             select! {
                 update = self.updates.next(), if is_watching => return update,
-                loaded = finish(&mut self.loading) => {
+                loaded = or_pending(self.loading.as_mut()) => {
                     self.loading = None;
                     if loaded {
                         return Some(());
                     }
                 }
-                () = wait_until(self.expiry) => {
+                () = or_pending(self.expiry.map(sleep_until)) => {
                     self.expiry = None;
                     return Some(());
                 }
@@ -132,26 +135,20 @@ impl ListedCalls {
     }
 }
 
-/// Resolves to what `loading` resolves to; never while nothing is loading.
-async fn finish(loading: &mut Option<BoxFuture<'static, bool>>) -> bool {
-    match loading {
-        Some(loading) => loading.await,
+/// Resolves to what `future` resolves to; never when there is none.
+async fn or_pending<F>(future: Option<F>) -> F::Output
+where
+    F: Future,
+{
+    match future {
+        Some(future) => future.await,
         None => future::pending().await,
     }
 }
 
-/// Resolves at `time`; never when there is none.
-async fn wait_until(time: Option<Instant>) {
-    match time {
-        Some(time) => sleep_until(time).await,
-        None => future::pending().await,
-    }
-}
-
-/// When each call membership in `room`'s call runs out; `None` for one
-/// that doesn't say. A room whose memberships can't be read (logged) has
-/// none.
-async fn membership_expiries(room: &Room) -> Vec<Option<SystemTime>> {
+/// When each call membership in `room`'s call that says so runs out. A
+/// room whose memberships can't be read (logged) has none.
+async fn membership_expiries(room: &Room) -> Vec<SystemTime> {
     match room.get_state_events_static::<CallMemberEventContent>().await {
         Ok(events) => events.iter().flat_map(expiries_of).collect(),
         Err(error) => {
@@ -161,9 +158,9 @@ async fn membership_expiries(room: &Room) -> Vec<Option<SystemTime>> {
     }
 }
 
-/// When each membership `event` holds for the room's call runs out; none
-/// for an event that is redacted or doesn't read.
-fn expiries_of(event: &RawSyncOrStrippedState<CallMemberEventContent>) -> Vec<Option<SystemTime>> {
+/// When each membership `event` holds for the room's call runs out, for
+/// those that say; none for an event that is redacted or doesn't read.
+fn expiries_of(event: &RawSyncOrStrippedState<CallMemberEventContent>) -> Vec<SystemTime> {
     let Ok(SyncOrStrippedState::Sync(SyncStateEvent::Original(event))) = event.deserialize() else {
         return Vec::new();
     };
@@ -172,7 +169,7 @@ fn expiries_of(event: &RawSyncOrStrippedState<CallMemberEventContent>) -> Vec<Op
         .memberships()
         .into_iter()
         .filter(MembershipData::is_room_call)
-        .map(|membership| {
+        .filter_map(|membership| {
             membership
                 .expires_ts(Some(event.origin_server_ts))
                 .and_then(MilliSecondsSinceUnixEpoch::to_system_time)
@@ -182,25 +179,21 @@ fn expiries_of(event: &RawSyncOrStrippedState<CallMemberEventContent>) -> Vec<Op
 
 /// The wait from `now` to the earliest of `times` that is still ahead;
 /// `None` when none is.
-fn earliest(times: impl IntoIterator<Item = Option<SystemTime>>, now: SystemTime) -> Option<Duration> {
-    times
-        .into_iter()
-        .flatten()
-        .filter_map(|time| time.duration_since(now).ok())
-        .min()
+fn earliest(times: impl IntoIterator<Item = SystemTime>, now: SystemTime) -> Option<Duration> {
+    times.into_iter().filter_map(|time| time.duration_since(now).ok()).min()
 }
 
 /// Loads the members of each of `rooms` from the server into the store;
-/// returns whether any loaded. One that won't load is logged.
+/// all at once; returns whether any loaded. One that won't load is logged.
 async fn load_members(rooms: Vec<Room>) -> bool {
-    let mut any_loaded = false;
-    for room in rooms {
-        match room.sync_members().await {
-            Ok(()) => any_loaded = true,
-            Err(error) => tracing::warn!(%error, room = %room.room_id(), "couldn't load a room's members"),
-        }
-    }
-    any_loaded
+    let loaded = future::join_all(rooms.iter().map(|room| async move {
+        room.sync_members()
+            .await
+            .inspect_err(|error| tracing::warn!(%error, room = %room.room_id(), "couldn't load a room's members"))
+            .is_ok()
+    }))
+    .await;
+    loaded.contains(&true)
 }
 
 /// The room of `channel` when the account is in it.
@@ -208,7 +201,7 @@ fn joined_room(client: &Client, channel: &Channel) -> Option<Room> {
     if !channel.joined {
         return None;
     }
-    let id = OwnedRoomId::try_from(channel.id.as_str()).ok()?;
+    let id = OwnedRoomId::try_from(&channel.id).ok()?;
     client.get_room(&id)
 }
 
@@ -262,10 +255,9 @@ mod unit_tests {
     fn the_wait_is_to_the_earliest_time_still_ahead() {
         let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
         let times = [
-            Some(now + Duration::from_secs(5)),
-            Some(now + Duration::from_secs(2)),
-            Some(now - Duration::from_secs(1)),
-            None,
+            now + Duration::from_secs(5),
+            now + Duration::from_secs(2),
+            now - Duration::from_secs(1),
         ];
         assert_eq!(earliest(times, now), Some(Duration::from_secs(2)));
     }
@@ -273,7 +265,7 @@ mod unit_tests {
     #[test]
     fn no_time_ahead_is_no_wait() {
         let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
-        assert_eq!(earliest([None, Some(now - Duration::from_secs(1))], now), None);
+        assert_eq!(earliest([now - Duration::from_secs(1)], now), None);
     }
 
     #[test]

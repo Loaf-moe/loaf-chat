@@ -415,6 +415,10 @@ impl AccountSync {
             let mut filter = HomeFilter::new(controller, descendants(&filters));
             let mut rooms: Vector<HomeRoom> = Vector::new();
             loop {
+                // Only a held list has names on screen to load.
+                if *held.borrow() > 0 {
+                    calls.load_missing_names();
+                }
                 select! {
                     Some(batch) = entries.next() => {
                         let adds = has_new_rooms(&rooms, &batch);
@@ -437,20 +441,12 @@ impl AccountSync {
                         continue;
                     }
                     Some(()) = calls.changed() => {}
-                    Ok(()) = held.changed() => {
-                        if *held.borrow() > 0 {
-                            calls.load_missing_names();
-                        }
-                        continue;
-                    }
+                    Ok(()) = held.changed() => continue,
                     else => return,
                 }
                 let (direct, mut named) = split_home_rooms(&rooms);
                 calls.fill(&mut named).await;
                 publish(direct, named);
-                if *held.borrow() > 0 {
-                    calls.load_missing_names();
-                }
             }
         }
     }

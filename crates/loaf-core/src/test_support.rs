@@ -8,6 +8,7 @@ use core::time::Duration;
 use std::hash::DefaultHasher;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use matrix_sdk::StoreError;
 use matrix_sdk::test_utils::mocks::MatrixMockServer;
@@ -95,6 +96,29 @@ pub struct CallDevice<'names> {
     pub joined_ms: u64,
     /// How long after joining its membership runs out, in milliseconds.
     pub expires_ms: u64,
+}
+
+impl<'names> CallDevice<'names> {
+    /// `user`'s device `device`, in a call since `ago_ms` milliseconds ago
+    /// on a membership that lasts an hour.
+    #[must_use]
+    pub fn joined_ago(user: &'names str, device: &'names str, ago_ms: u64) -> Self {
+        Self {
+            user,
+            device,
+            joined_ms: now_ms().saturating_sub(ago_ms),
+            expires_ms: 3_600_000,
+        }
+    }
+}
+
+/// Now, in milliseconds after the Unix epoch; 0 on a clock that reads
+/// before it.
+#[must_use]
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// An event in a room, as the mock homeserver sends it in a sync's

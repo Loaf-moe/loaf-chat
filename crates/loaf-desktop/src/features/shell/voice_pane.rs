@@ -2,8 +2,9 @@
 //! the people in its call.
 
 use gpui::{App, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div};
-use loaf_core::rooms::{Channel, ChannelKind, Participant};
+use loaf_core::rooms::{Channel, Participant};
 
+use super::channel_column::people_in_call;
 use crate::messages;
 use crate::ui::list_row::{IconName, Lead};
 use crate::ui::pane_header::PaneHeader;
@@ -19,17 +20,13 @@ pub struct VoicePane {
 }
 
 impl VoicePane {
-    /// The pane of `channel`, showing the people in its call; nobody for a
-    /// text channel, which has no call.
-    pub fn new(channel: &Channel) -> Self {
-        let in_call: &[Participant] = match &channel.kind {
-            ChannelKind::Voice { in_call } => in_call,
-            ChannelKind::Text => &[],
-        };
-        Self {
+    /// The pane of `channel`, showing the people in its call; `None` for a
+    /// channel with no call the account is in.
+    pub fn of(channel: &Channel) -> Option<Self> {
+        Some(Self {
             name: channel.name.clone().into(),
-            people: in_call.iter().map(GridPerson::from).collect(),
-        }
+            people: people_in_call(channel)?.iter().map(GridPerson::from).collect(),
+        })
     }
 }
 
