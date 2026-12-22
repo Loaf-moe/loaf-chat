@@ -166,7 +166,9 @@ pub struct Participant { pub user: UserId, pub name: String }
   shows their user id's local part, and the next change to the call asks
   again.
 - A space's list and Home's list publish again when a listed voice room's
-  call changes, and when the earliest membership among them runs out.
+  call changes, when the earliest membership among them runs out, and when
+  sync delivers a member event for a listed voice room, so a person who
+  changes their name mid-call shows the new one.
 - The rows a space keeps for an offline start keep each channel's kind and
   no people: who was in a call when the app last ran is not shown as now.
 - Direct messages stay as they are: a `DirectRow` has no kind, so a call
@@ -196,7 +198,9 @@ pub struct Participant { pub user: UserId, pub name: String }
   oldest first, the name fallback); kind from room type.
 - **Core, on `MatrixMockServer`:** a call room in a space is `Voice`, joined
   and not; a call room on Home is `Voice`; a member event arriving adds the
-  person to the published row; one emptied removes them; a membership
+  person to the published row; one emptied removes them; a person in the call changing their name
+  changes the published row; a second lookup of a name asks the server
+  nothing; a membership
   running out removes them with no sync; cached rows come back with no
   people.
 - **Desktop, unit:** a voice channel's entries (icon, people nested, none
