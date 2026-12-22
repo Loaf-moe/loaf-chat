@@ -148,6 +148,33 @@ pub struct Channel {
     /// Whether the account is in the room; a space also lists rooms it
     /// isn't in.
     pub joined: bool,
+    /// Whether people write in it or talk in it. Rows kept before channels
+    /// had a kind read as text.
+    #[serde(default)]
+    pub kind: ChannelKind,
+}
+
+/// What a channel is for.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ChannelKind {
+    /// A room people write in.
+    #[default]
+    Text,
+    /// A room people talk in (MSC3417), with the people in its call.
+    Voice {
+        /// The people in the call, who joined first first. Empty for a
+        /// room the account isn't in, whose call it can't see.
+        in_call: Vec<Participant>,
+    },
+}
+
+/// Someone in a voice channel's call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Participant {
+    /// Their account.
+    pub user: UserId,
+    /// Their display name in the room, or their user id's local part.
+    pub name: String,
 }
 
 /// One row of a space: a category's heading or a channel.
@@ -256,5 +283,19 @@ impl Keyed for DirectRow {
             }
             Self::Person { user, name: _ } => DirectKey::Person(user.clone()),
         }
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_channel_kept_without_a_kind_reads_as_text() {
+        let kept = json!({ "id": "!a:x", "name": "a", "joined": true });
+        let channel: Channel = serde_json::from_value(kept).unwrap();
+        assert_eq!(channel.kind, ChannelKind::Text);
     }
 }
