@@ -385,6 +385,14 @@ async fn kept_rows_hold_nobody() {
     assert_eq!(kept, Some(quiet_rows()));
 }
 
+/// Fails unless `members` has been asked for `times` times, and still has
+/// 300 ms later: a load starts after the rows that want it are published.
+async fn assert_asked_and_no_more(members: &MembersAnswer, times: usize) {
+    assert_eq!(members.answered(), times);
+    sleep(Duration::from_millis(300)).await;
+    assert_eq!(members.answered(), times);
+}
+
 /// Loaf's rows with Adalind and then a second person in the hangout.
 fn rows_with_adalind_and(local: &str, name: &str) -> Vec<SpaceRow> {
     rows_with(vec![participant("adalind", "Adalind"), participant(local, name)])
@@ -399,7 +407,7 @@ async fn a_person_sync_named_asks_the_server_nothing() {
         &rows_with_adalind_and("myra", "Myra"),
     )
     .await;
-    assert_eq!(fixture.members.answered(), 0);
+    assert_asked_and_no_more(&fixture.members, 0).await;
 }
 
 #[tokio::test]
@@ -443,7 +451,7 @@ async fn a_rooms_members_load_once() {
         ]),
     )
     .await;
-    assert_eq!(fixture.members.answered(), 1);
+    assert_asked_and_no_more(&fixture.members, 1).await;
 }
 
 #[tokio::test]
@@ -469,7 +477,7 @@ async fn members_that_wont_load_leave_the_local_part_and_are_asked_again() {
         ]),
     )
     .await;
-    assert_eq!(fixture.members.answered(), 2);
+    assert_asked_and_no_more(&fixture.members, 2).await;
 }
 
 #[tokio::test]
@@ -485,7 +493,7 @@ async fn a_person_changing_their_name_changes_the_row() {
     ]));
 
     wait_for_rows(&mut rows, &rows_with_adalind_and("myra", "Myra the Second")).await;
-    assert_eq!(fixture.members.answered(), 0);
+    assert_asked_and_no_more(&fixture.members, 0).await;
 }
 
 #[tokio::test]
@@ -581,7 +589,7 @@ async fn a_home_voice_room_asks_for_no_members_until_its_list_is_held() {
     let mut home = fixture.rooms().home_rooms();
 
     wait_for_rows(&mut home, &lounge_with_adalind_and("myra", "Myra")).await;
-    assert_eq!(fixture.lounge_members.answered(), 1);
+    assert_asked_and_no_more(&fixture.lounge_members, 1).await;
 }
 
 #[tokio::test]
