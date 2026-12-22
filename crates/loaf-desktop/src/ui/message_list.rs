@@ -127,10 +127,12 @@ impl MessageListState {
                 let at = index.saturating_add(SLOT);
                 // The scroller keeps the row at the top of the viewport in
                 // place, which at the list's top is the slot or the first
-                // row: a row arriving under it would push the rest down.
-                let under_the_top = at < scroller.item_count()
+                // row: a row arriving right under it would push the rest
+                // down.
+                let under_the_top = at <= SLOT.saturating_add(1)
+                    && at < scroller.item_count()
                     && !scroller.is_following_tail()
-                    && scroller.logical_scroll_top().item_ix < at.min(SLOT.saturating_add(1));
+                    && scroller.logical_scroll_top().item_ix < at;
                 scroller.splice(at..at, 1, cx);
                 if under_the_top {
                     scroller.scroll_to_item(at.saturating_add(1), cx);
@@ -540,6 +542,15 @@ mod unit_tests {
         assert!(!chat.near_top());
         chat.scroll_to_top();
         assert!(chat.near_top(), "the list neared its top a second time");
+    }
+
+    #[gpui::test]
+    fn at_its_top_it_stays_put_as_a_row_arrives_further_down(cx: &mut TestAppContext) {
+        let mut chat = open(cx, 200);
+        chat.scroll_to_top();
+        chat.insert(100, 501);
+        chat.draw();
+        assert_eq!(chat.top_of(0), Some(px(10.0)), "under the slot");
     }
 
     #[gpui::test]
