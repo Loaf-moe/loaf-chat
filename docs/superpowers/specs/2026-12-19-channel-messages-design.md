@@ -303,18 +303,22 @@ pub enum OlderLoad { More, Loading, Failed(LoadError), Start }
 - `newest` is `Loading` from the moment the handle is made. It is `Loaded`
   once the timeline is built and either holds an event or has finished one
   page of back-pagination. Events the store already holds show at once,
-  offline too.
+  offline too. An event that sync brings while that first page is loading
+  or failing makes the room `Loaded` with `older` at `More`, and the page
+  is tried no further. A timeline that builds after failing to is
+  `Loading` again until then.
 - `older` is `More` until `load_older` runs, `Loading` while a page is in
   flight, `Start` once the room's first event has been reached.
 - `Start` returns to `More` when the SDK's pagination status goes idle
   short of the room's first event. A sync that skipped events (`limited`,
   after the client was away for more than a sync holds) makes the SDK
   keep only the newest events, so the ones before them load again.
-- A page's rows are published before `older` returns to `More`, so a
-  caller that asks for the next page when it sees `More` has the page in
-  hand. The SDK answers a page before its timeline holds it and gives no
-  signal for that, so core waits until the rows start at an older event,
-  or 2 s for a page that brings none.
+- A page's rows are published before `older` returns to `More` or
+  reaches `Start`, so a caller that asks for the next page when it sees
+  `More` has the page in hand, and one that sees `Start` with no rows
+  has an empty room. The SDK answers a page before its timeline holds it
+  and gives no signal for that, so core waits until the rows start at an
+  older event, or 2 s for a page that brings none.
 - A failure sets `Failed` and core tries again with `retry.rs`'s backoff
   for as long as the handle is held. The state stays `Failed` between
   tries and changes when a try works.
@@ -356,9 +360,10 @@ SDK module.
   not drawn yet counts as the mean of the ones that were. Rows that
   arrive leave the list not near its top until a frame has drawn them.
   A row that
-  arrives under the top of a list scrolled there, as an older page does,
-  leaves the row it moved down at the top of the viewport, so a loaded
-  page is read by scrolling up. When what the slot shows
+  arrives right under the top of a list scrolled there, as an older page
+  does, leaves the row it moved down at the top of the viewport, so a loaded
+  page is read by scrolling up; a row that arrives further down leaves
+  the list where it is. When what the slot shows
   changes, the pane has the list measure it afresh, and a list at its
   very top scrolls it into view.
 - **`loading_loaf`**: the design system's loading loaf at the two sizes
@@ -438,7 +443,11 @@ Core, against the mock server the room-list tests use:
 - Opening a room asks sync for it, and sync keeps the five rooms opened
   last.
 - A room that isn't joined has no timeline.
-- A timeline that can't open reports why, then loads once it can.
+- A timeline that can't open reports why, then loads once it can; an
+  empty room is `Loading` again once it opens.
+- An event from sync loads a room whose first page keeps failing.
+- A room whose one page reaches the start holds its rows once it is
+  `Loaded`.
 - Dropping the handle ends the list, and so does signing out.
 
 Day tests place events more than a day apart so they hold in any zone.
@@ -452,7 +461,7 @@ Desktop:
 - The pane shows the loaf, the error line, the empty line or the list for
   each state.
 - The list stays at its end as a row arrives, and keeps its place as rows
-  arrive above.
+  arrive above; at its top it stays put as a row arrives further down.
 - Nearing the top asks for older messages, before the first message
   scrolls into the pane.
 - A room whose timeline can't open shows why, then its messages once it
