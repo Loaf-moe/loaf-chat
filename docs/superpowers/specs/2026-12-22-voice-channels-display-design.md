@@ -137,27 +137,36 @@ Decided by Chris, in his answers and on the wires:
 
 ## Core
 
-`Channel` gains `kind`:
+`Channel` holds a kind in place of its `joined` flag:
 
 ```rust
-pub struct Channel { pub id: RoomId, pub name: String, pub joined: bool, pub kind: ChannelKind }
+pub struct Channel { pub id: RoomId, pub name: String, pub kind: ChannelKind }
 
 pub enum ChannelKind {
     /// A room people write in.
-    Text,
-    /// A room people talk in (MSC3417), with the people in its call.
+    Text { joined: bool },
+    /// A room people talk in (MSC3417) that the account is in, with the
+    /// people in its call.
     Voice { in_call: Vec<Participant> },
+    /// A room people talk in that the account isn't in, whose call it
+    /// can't see.
+    UnjoinedVoice,
 }
 
 pub struct Participant { pub user: UserId, pub name: String }
 ```
 
 - The kind is decided once, where the SDK's room becomes a `Channel`:
-  `RoomType::Call` is `Voice`, everything else `Text`.
+  `RoomType::Call` is `Voice` when the account is in it and `UnjoinedVoice`
+  when it isn't, everything else `Text`.
+- `Channel::is_joined` says whether the account is in the room, and
+  `Channel::in_call` gives the people in its call, `None` for a text
+  channel and for a voice channel the account isn't in. Only a voice
+  channel the account is in can hold people.
 - `in_call` is the SDK's participants with each person kept at their first
-  membership. It is empty for a room the account isn't in: `joined` alone
-  says a channel can't be opened, and an empty `in_call` there means the
-  call isn't known, which the apps show the same way as nobody.
+  membership.
+- Rows kept by a build from before the kind don't read; a space shows no
+  rows from the last start until its first load, which keeps them again.
 - A person's name is their display name in the room, read from the store
   (`Room::get_member_no_sync`). Sync sends a room's member events only for
   people whose events are in the timeline it returns

@@ -102,15 +102,6 @@ pub fn home_channel<'rooms>(rooms: &'rooms [Channel], key: &str) -> Option<&'roo
     rooms.iter().find(|room| room.id.as_str() == key)
 }
 
-/// The people in `channel`'s call; `None` for a channel with no call the
-/// account is in: a text channel, or a voice channel it hasn't joined.
-pub fn people_in_call(channel: &Channel) -> Option<&[Participant]> {
-    match &channel.kind {
-        ChannelKind::Voice { in_call } if channel.joined => Some(in_call),
-        ChannelKind::Voice { in_call: _ } | ChannelKind::Text => None,
-    }
-}
-
 /// A space's rows as the column lists them: each category a section
 /// labelled with its path, each channel a row with the hash or, for a
 /// voice channel, the speaker, muted with a disabled join when the account
@@ -151,7 +142,7 @@ fn space_entry(row: &SpaceRow, category: Option<&str>) -> Vec<ListEntry> {
 /// call under it.
 fn channel_entries(channel: &Channel, category: Option<&str>) -> Vec<ListEntry> {
     let row = channel_row(channel, category);
-    let people = people_in_call(channel).map(|in_call| people_entries(&row.key, in_call));
+    let people = channel.in_call().map(|in_call| people_entries(&row.key, in_call));
     iter::once(ListEntry::Row(row))
         .chain(people.unwrap_or_default())
         .collect()
@@ -218,11 +209,11 @@ fn channel_row(channel: &Channel, category: Option<&str>) -> RowSpec {
         |category| format!("{category} {}", channel.id.as_str()),
     );
     let lead = Lead::Icon(match channel.kind {
-        ChannelKind::Text => IconName::Hash,
-        ChannelKind::Voice { in_call: _ } => IconName::Volume2,
+        ChannelKind::Text { joined: _ } => IconName::Hash,
+        ChannelKind::Voice { in_call: _ } | ChannelKind::UnjoinedVoice => IconName::Volume2,
     });
     let row = RowSpec::new(key, channel.name.clone()).lead(lead);
-    if channel.joined {
+    if channel.is_joined() {
         row
     } else {
         row.unjoined(messages::join_unavailable(&channel.name))
@@ -278,8 +269,7 @@ mod unit_tests {
         Channel {
             id: id(name),
             name: name.to_owned(),
-            joined,
-            kind: ChannelKind::Text,
+            kind: ChannelKind::Text { joined },
         }
     }
 
@@ -503,11 +493,20 @@ mod unit_tests {
             .collect()
     }
 
-    /// A voice channel named `name` with `in_call` in its call.
-    fn voice(name: &str, joined: bool, in_call: Vec<Participant>) -> Channel {
+    /// A voice channel the account is in, named `name`, with `in_call` in
+    /// its call.
+    fn voice(name: &str, in_call: Vec<Participant>) -> Channel {
         Channel {
             kind: ChannelKind::Voice { in_call },
-            ..channel(name, joined)
+            ..channel(name, true)
+        }
+    }
+
+    /// A voice channel the account isn't in, named `name`.
+    fn unjoined_voice(name: &str) -> Channel {
+        Channel {
+            kind: ChannelKind::UnjoinedVoice,
+            ..channel(name, false)
         }
     }
 
@@ -554,7 +553,7 @@ mod unit_tests {
     #[test]
     fn a_voice_channels_people_follow_its_row() {
         let entries = space_entries(&[
-            SpaceRow::Channel(voice("hangout", true, people(2))),
+            SpaceRow::Channel(voice("hangout", people(2))),
             SpaceRow::Channel(channel("general", true)),
         ]);
         assert_eq!(shown(&entries), ["hangout", "- p0", "- p1", "general"]);
@@ -562,35 +561,35 @@ mod unit_tests {
 
     #[test]
     fn a_home_voice_rooms_people_follow_its_row() {
-        let entries = home_entries(&[], &[voice("lounge", true, people(1))]);
+        let entries = home_entries(&[], &[voice("lounge", people(1))]);
         assert_eq!(shown(&entries), [&format!("# {}", messages::ROOMS), "lounge", "- p0"]);
     }
 
     #[test]
     fn eight_people_show_eight() {
-        let entries = space_entries(&[SpaceRow::Channel(voice("hangout", true, people(8)))]);
+        let entries = space_entries(&[SpaceRow::Channel(voice("hangout", people(8)))]);
         let names: Vec<String> = people(8).into_iter().map(|person| person.name).collect();
         assert_eq!(nested(&entries), names);
     }
 
     #[test]
     fn twelve_people_show_eight_and_the_rest_counted() {
-        let entries = space_entries(&[SpaceRow::Channel(voice("hangout", true, people(12)))]);
+        let entries = space_entries(&[SpaceRow::Channel(voice("hangout", people(12)))]);
         let mut names: Vec<String> = people(8).into_iter().map(|person| person.name).collect();
         names.push(messages::more_in_call(4));
         assert_eq!(nested(&entries), names);
     }
 
     #[test]
-    fn an_unjoined_voice_channel_lists_nobody() {
-        let entries = space_entries(&[SpaceRow::Channel(voice("stage", false, people(2)))]);
+    fn an_unjoined_voice_channel_is_a_muted_row_alone() {
+        let entries = space_entries(&[SpaceRow::Channel(unjoined_voice("stage"))]);
         assert_eq!(shown(&entries), ["stage"]);
         assert!(matches!(entries.first(), Some(ListEntry::Row(row)) if !row.is_pickable()));
     }
 
     #[test]
     fn a_persons_row_opens_no_room() {
-        let rows = [SpaceRow::Channel(voice("hangout", true, people(1)))];
+        let rows = [SpaceRow::Channel(voice("hangout", people(1)))];
         let keys = every_key(&space_entries(&rows));
         assert_eq!(keys.len(), 2);
         assert_eq!(space_room(&rows, &keys[0]), Some(id("hangout")));
@@ -599,23 +598,12 @@ mod unit_tests {
     }
 
     #[test]
-    fn only_a_joined_voice_channel_has_people_in_a_call() {
-        let in_call = people(2);
-        assert_eq!(
-            people_in_call(&voice("hangout", true, in_call.clone())),
-            Some(in_call.as_slice())
-        );
-        assert_eq!(people_in_call(&voice("stage", false, people(1))), None);
-        assert_eq!(people_in_call(&channel("general", true)), None);
-    }
-
-    #[test]
     fn the_channel_of_a_row_is_found_by_its_key() {
-        let hangout = voice("hangout", true, people(1));
+        let hangout = voice("hangout", people(1));
         let rows = [
             SpaceRow::Channel(hangout.clone()),
             SpaceRow::Channel(channel("general", true)),
-            SpaceRow::Channel(voice("stage", false, Vec::new())),
+            SpaceRow::Channel(unjoined_voice("stage")),
         ];
         assert_eq!(space_channel(&rows, "!hangout:x"), Some(&hangout));
         assert_eq!(space_channel(&rows, "!nowhere:x"), None);
@@ -623,7 +611,7 @@ mod unit_tests {
 
     #[test]
     fn the_room_of_a_home_row_is_found_by_its_key() {
-        let lounge = voice("lounge", true, Vec::new());
+        let lounge = voice("lounge", Vec::new());
         let rooms = [channel("general", true), lounge.clone()];
         assert_eq!(home_channel(&rooms, "!lounge:x"), Some(&lounge));
         assert_eq!(home_channel(&rooms, "!nowhere:x"), None);
@@ -638,9 +626,9 @@ mod unit_tests {
         };
         let entries = space_entries(&[
             category("a"),
-            SpaceRow::Channel(voice("shared", true, people(12))),
+            SpaceRow::Channel(voice("shared", people(12))),
             category("b"),
-            SpaceRow::Channel(voice("shared", true, people(12))),
+            SpaceRow::Channel(voice("shared", people(12))),
         ]);
         let keys = every_key(&entries);
         let distinct: HashSet<&String> = keys.iter().collect();

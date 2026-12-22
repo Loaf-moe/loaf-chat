@@ -188,8 +188,7 @@ fn channel(name: &str, joined: bool) -> Channel {
     Channel {
         id: id(name),
         name: name.to_owned(),
-        joined,
-        kind: ChannelKind::Text,
+        kind: ChannelKind::Text { joined },
     }
 }
 
@@ -729,8 +728,7 @@ async fn a_space_or_channel_with_no_name_that_shows_is_its_id() {
         SpaceRow::Channel(Channel {
             id: id(name),
             name: id(name).as_str().to_owned(),
-            joined,
-            kind: ChannelKind::Text,
+            kind: ChannelKind::Text { joined },
         })
     };
     wait_for_rows(

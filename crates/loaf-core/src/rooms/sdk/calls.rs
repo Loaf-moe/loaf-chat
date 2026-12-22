@@ -21,7 +21,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{Instant, sleep_until};
 
 use super::super::rows::{Person, participants};
-use super::super::{Channel, ChannelKind};
+use super::super::{Channel, ChannelKind, RoomId};
 use crate::session::UserId;
 
 /// How long after a membership's last moment the list looks again, so the
@@ -66,10 +66,10 @@ impl ListedCalls {
         let mut expiries = Vec::new();
         let mut watched = HashSet::new();
         for channel in channels {
-            let Some(room) = joined_room(&self.client, channel) else {
+            let ChannelKind::Voice { in_call } = &mut channel.kind else {
                 continue;
             };
-            let ChannelKind::Voice { in_call } = &mut channel.kind else {
+            let Some(room) = room_of(&self.client, &channel.id) else {
                 continue;
             };
             // Watched before it is read, so no change after is missed.
@@ -196,13 +196,9 @@ async fn load_members(rooms: Vec<Room>) -> bool {
     loaded.contains(&true)
 }
 
-/// The room of `channel` when the account is in it.
-fn joined_room(client: &Client, channel: &Channel) -> Option<Room> {
-    if !channel.joined {
-        return None;
-    }
-    let id = OwnedRoomId::try_from(&channel.id).ok()?;
-    client.get_room(&id)
+/// The room `id` names, when the client knows it.
+fn room_of(client: &Client, id: &RoomId) -> Option<Room> {
+    client.get_room(&OwnedRoomId::try_from(id).ok()?)
 }
 
 /// Yields once for each message `updates` receives, and once for a run of
