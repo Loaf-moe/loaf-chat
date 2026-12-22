@@ -8,7 +8,7 @@ use eyeball_im::VectorDiff;
 use loaf_core::core::Core;
 use loaf_core::ports::secret_store::SecretStore as _;
 use loaf_core::rooms::{
-    Channel, ConversationKind, DirectRow, LiveList, RoomId, Rooms, Space, SpaceRow, SyncState, SyncStates,
+    Channel, ChannelKind, ConversationKind, DirectRow, LiveList, RoomId, Rooms, Space, SpaceRow, SyncState, SyncStates,
 };
 use loaf_core::session::UserId;
 use loaf_core::test_support::{
@@ -189,7 +189,7 @@ fn channel(name: &str, joined: bool) -> Channel {
         id: id(name),
         name: name.to_owned(),
         joined,
-        kind: loaf_core::rooms::ChannelKind::Text,
+        kind: ChannelKind::Text,
     }
 }
 
@@ -730,7 +730,7 @@ async fn a_space_or_channel_with_no_name_that_shows_is_its_id() {
             id: id(name),
             name: id(name).as_str().to_owned(),
             joined,
-            kind: loaf_core::rooms::ChannelKind::Text,
+            kind: ChannelKind::Text,
         })
     };
     wait_for_rows(

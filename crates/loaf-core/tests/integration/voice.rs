@@ -3,9 +3,10 @@
 
 use alloc::sync::Arc;
 
+use core::time::Duration;
 use loaf_core::core::Core;
 use loaf_core::ports::secret_store::SecretStore as _;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use eyeball_im::VectorDiff;
 use loaf_core::rooms::{Channel, ChannelKind, ConversationKind, DirectRow, Participant, RoomId, Rooms, SpaceRow};
@@ -18,7 +19,7 @@ use serde_json::json;
 use tokio::time::sleep;
 
 use crate::lists::{next_batch, rooms, wait_for_end, wait_for_rows, wait_until_ready};
-use crate::support::{MockHomeserver, SESSION_KEY, TestDevice, account, empty_ok, launch_signed_in, quit};
+use crate::support::{MockHomeserver, SESSION_KEY, TestDevice, account, empty_ok, launch_signed_in, quit, wait_until};
 
 /// The voice channel the tests put calls in.
 const HANGOUT: &str = "!hangout:example.org";
@@ -129,7 +130,7 @@ fn device<'names>(user: &'names str, device: &'names str, ago_ms: u64) -> CallDe
     CallDevice {
         user,
         device,
-        joined_ms: now_ms() - ago_ms,
+        joined_ms: now_ms().saturating_sub(ago_ms),
         expires_ms: 3_600_000,
     }
 }
@@ -454,7 +455,7 @@ async fn members_that_wont_load_leave_the_local_part_and_are_asked_again() {
 
     fixture.sync_room(hangout_with_a_stranger());
     wait_for_rows(&mut rows, &rows_with_adalind_and("myra", "myra")).await;
-    crate::support::wait_until(async || fixture.members.answered() == 1).await;
+    wait_until(async || fixture.members.answered() == 1).await;
     assert_eq!(rows.rows(), rows_with_adalind_and("myra", "myra"));
 
     fixture.members.set(&PEOPLE);

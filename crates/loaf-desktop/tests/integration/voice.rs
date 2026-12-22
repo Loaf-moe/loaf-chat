@@ -232,8 +232,8 @@ fn leaving_the_open_voice_channel_closes_the_pane(cx: &mut TestAppContext) {
 #[gpui::test]
 fn twelve_people_are_all_in_the_pane(cx: &mut TestAppContext) {
     let ports = Ports::new();
-    let users: Vec<String> = (0..12).map(|number| format!("@p{number:02}:example.org")).collect();
-    let names: Vec<String> = (0..12).map(|number| format!("Person {number:02}")).collect();
+    let users: Vec<String> = (0_u32..12).map(|number| format!("@p{number:02}:example.org")).collect();
+    let names: Vec<String> = (0_u32..12).map(|number| format!("Person {number:02}")).collect();
     let members: Vec<(&str, &str)> = users
         .iter()
         .map(String::as_str)
