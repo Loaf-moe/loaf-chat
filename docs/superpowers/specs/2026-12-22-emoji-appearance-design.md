@@ -96,11 +96,10 @@ Both carry the PostScript name `NotoColorEmoji` and the family name
 
 ### Where it applies
 
-Every Loaf type style carries the emoji family as its first font
-fallback. `TextStyle::apply` in `ui/text.rs` is the one place that sets a
-family, so it sets the fallback there too, and the root of each window
-sets it for text drawn by gpui-component (a field's contents). Feature
-code changes nowhere.
+`Surface`, which every screen sits on, sets the emoji family as the font
+fallback of all the text it holds: every Loaf type style, in any family,
+and text drawn by gpui-component (a field's contents). Feature code
+changes nowhere.
 
 A character the style's own font has (a digit, `©`, `#`) stays in that
 font. A character it lacks and Noto has is Noto's, which includes
@@ -116,9 +115,14 @@ describes. The patch:
   memory is put in the cascade list by that font's own descriptor.
 - **macOS, colour.** A glyph is an emoji when its font has Core Text's
   colour-glyphs trait.
-- **Linux, fallbacks.** A fallback family is kept whether or not it has a
-  letter `m`, and a face loaded from memory is picked ahead of an
-  installed face of the same family.
+- **Linux, fallbacks.** A family loaded as a fallback is kept whether or
+  not it has a letter `m`; as a primary font it is still refused.
+- **Linux, sequences.** A grapheme goes to the first font that has every
+  character of it, so a keycap (a digit, a variation selector and an
+  enclosing mark) is drawn whole by the emoji font.
+- **Linux, one font per name.** Fonts the app adds replace earlier faces
+  of the same family, so an installed Noto of another version never draws
+  in place of the embedded one.
 
 Linux needs no colour change: the embedded font's name is the one GPUI
 already paints in colour.
@@ -145,17 +149,18 @@ replaying the patch, gated on the fork's tests.
 
 ## Testing
 
-- Fork tests, as above. The Linux ones run in CI (the job is Linux); on
-  the Mac they run if `gpui-pre-wgpu`'s text system compiles there.
-- Desktop: a Loaf text holding an emoji sequence is drawn by the emoji
-  family and still selects and copies as its Unicode.
+- Fork tests, as above. The Linux text system is plain Rust and its tests
+  run on macOS and in CI (the job is Linux); the macOS ones run on macOS.
+- Desktop: text in another family on a `Surface` falls back to the emoji
+  family, and an emoji sequence selects and copies as its Unicode.
 - Screenshots of the running macOS app: a message with a ZWJ sequence, a
   skin tone and a flag.
 
 ## Not verified from this Mac
 
-- The Linux app on screen. The Linux patch is covered by tests, and seen
-  only when someone runs the Linux build.
+- The Linux app on screen. The Linux text system's tests pass on this
+  Mac, colour included; the Linux window is seen only when someone runs
+  the Linux build.
 - macOS versions before 27. Core Text draws COLRv1 on 27.0.1; which
   release first did is not established, and the app declares no minimum.
 
