@@ -23,11 +23,23 @@ use unicode_segmentation::UnicodeSegmentation;
 
 pub struct CosmicTextSystem(RwLock<CosmicTextSystemState>);
 
+/// What a family is loaded to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum FamilyRole {
+    /// Set text itself. It must have the letter `m`, which text is measured
+    /// with.
+    Primary,
+    /// Draw what a primary font lacks. An emoji or symbol font has no
+    /// letters and still serves.
+    Fallback,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct FontKey {
     family: SharedString,
     features: FontFeatures,
     fallbacks: Option<FontFallbacks>,
+    role: FamilyRole,
 }
 
 impl FontKey {
@@ -36,6 +48,16 @@ impl FontKey {
             family,
             features,
             fallbacks,
+            role: FamilyRole::Primary,
+        }
+    }
+
+    fn fallback(family: SharedString, features: FontFeatures) -> Self {
+        Self {
+            family,
+            features,
+            fallbacks: None,
+            role: FamilyRole::Fallback,
         }
     }
 }
@@ -198,7 +220,7 @@ impl PlatformTextSystem for CosmicTextSystem {
             font_ids.as_slice()
         } else {
             let font_ids =
-                state.load_family(&font.family, &font.features, font.fallbacks.as_ref())?;
+                state.load_family(&key)?;
             state.font_ids_by_family_cache.insert(key.clone(), font_ids);
             state.font_ids_by_family_cache[&key].as_ref()
         };
@@ -329,24 +351,19 @@ impl CosmicTextSystemState {
     fn add_fonts(&mut self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
         self.font_ids_by_family_cache.clear();
         let db = self.font_system.db_mut();
+        let earlier: Vec<cosmic_text::fontdb::ID> = db.faces().map(|face| face.id).collect();
         for bytes in fonts {
             db.load_font_source(cosmic_text::fontdb::Source::Binary(Arc::new(bytes)));
         }
+        remove_faces_of_added_families(db, &earlier);
         Ok(())
     }
 
     #[profiling::function]
-    fn load_family(
-        &mut self,
-        name: &str,
-        features: &FontFeatures,
-        fallbacks: Option<&FontFallbacks>,
-    ) -> Result<SmallVec<[FontId; 4]>> {
-        let loaded_font_key = FontKey::new(
-            SharedString::from(name.to_owned()),
-            features.clone(),
-            fallbacks.cloned(),
-        );
+    fn load_family(&mut self, loaded_font_key: &FontKey) -> Result<SmallVec<[FontId; 4]>> {
+        let name: &str = &loaded_font_key.family;
+        let features = &loaded_font_key.features;
+        let fallbacks = loaded_font_key.fallbacks.as_ref();
 
         // recurse with `fallbacks = None` so a fallback family cannot pull in
         // another chain. missing fallback families are dropped so a typo in
@@ -355,15 +372,14 @@ impl CosmicTextSystemState {
             Some(fallbacks) if !fallbacks.fallback_list().is_empty() => {
                 let mut chain: Vec<(FontId, SharedString)> = Vec::new();
                 for fallback_name in fallbacks.fallback_list() {
-                    let fb_key = FontKey::new(
+                    let fb_key = FontKey::fallback(
                         SharedString::from(fallback_name.clone()),
                         features.clone(),
-                        None,
                     );
                     let fb_ids = if let Some(cached) = self.font_ids_by_family_cache.get(&fb_key) {
                         cached.clone()
                     } else {
-                        let loaded = self.load_family(fallback_name, features, None)?;
+                        let loaded = self.load_family(&fb_key)?;
                         self.font_ids_by_family_cache.insert(fb_key, loaded.clone());
                         loaded
                     };
@@ -425,7 +441,8 @@ impl CosmicTextSystemState {
             // and emoji fonts often have no Latin glyphs, and they are exactly
             // what cosmic-text falls back to when the primary font lacks a
             // glyph.
-            if font.as_swash().charmap().map('m') == 0
+            if loaded_font_key.role == FamilyRole::Primary
+                && font.as_swash().charmap().map('m') == 0
                 && !allowed_bad_font_names.contains(&postscript_name.as_str())
             {
                 continue;
@@ -1079,8 +1096,7 @@ fn compute_run_spans(
     let mut span_font_id = primary;
     for (grapheme_idx, grapheme) in run_text.grapheme_indices(true) {
         let abs = run_offset + grapheme_idx;
-        let ch = grapheme.chars().next().unwrap_or('\0');
-        let next_slot = pick_covering_slot(ch, span_slot, primary, fallback_chain, covers);
+        let next_slot = pick_covering_slot(grapheme, span_slot, primary, fallback_chain, covers);
         if next_slot == span_slot {
             continue;
         }
@@ -1118,27 +1134,71 @@ fn slot_font_id(
     }
 }
 
+/// The font that draws `grapheme`: the primary font, else the current one,
+/// else the first fallback, whichever first has every character of it. A
+/// keycap is a digit, a variation selector and an enclosing mark; the primary
+/// font has the digit and only an emoji font has the mark, so the whole
+/// keycap goes to the emoji font.
 fn pick_covering_slot(
-    ch: char,
+    grapheme: &str,
     current: Option<usize>,
     primary: FontId,
     fallback_chain: &[(FontId, SharedString)],
     covers: &impl Fn(FontId, char) -> bool,
 ) -> Option<usize> {
-    if (ch as u32) <= 0x7F {
+    if grapheme.len() == 1 && grapheme.is_ascii() {
         return None;
     }
-    if covers(primary, ch) {
+    let covers_grapheme = |id: FontId| {
+        grapheme
+            .chars()
+            .filter(|ch| !is_joiner_or_variation_selector(*ch))
+            .all(|ch| covers(id, ch))
+    };
+    if covers_grapheme(primary) {
         return None;
     }
     let current_id = slot_font_id(current, primary, fallback_chain);
-    if covers(current_id, ch) {
+    if covers_grapheme(current_id) {
         return current;
     }
 
     fallback_chain
         .iter()
-        .position(|(fb_id, _)| covers(*fb_id, ch))
+        .position(|(fb_id, _)| covers_grapheme(*fb_id))
+}
+
+/// Whether `ch` joins or restyles its neighbours and is drawn by no glyph
+/// of its own: the zero-width joiner, or a variation selector.
+fn is_joiner_or_variation_selector(ch: char) -> bool {
+    matches!(ch, '\u{200d}' | '\u{fe00}'..='\u{fe0f}')
+}
+
+/// Removes each face in `earlier` whose family a face added since also
+/// carries, so a font the app adds is the only one of its name: an installed
+/// copy of another version never draws in its place.
+fn remove_faces_of_added_families(
+    db: &mut cosmic_text::fontdb::Database,
+    earlier: &[cosmic_text::fontdb::ID],
+) {
+    let added_families: Vec<String> = db
+        .faces()
+        .filter(|face| !earlier.contains(&face.id))
+        .flat_map(|face| face.families.iter().map(|family| family.0.clone()))
+        .collect();
+    let replaced: Vec<cosmic_text::fontdb::ID> = db
+        .faces()
+        .filter(|face| earlier.contains(&face.id))
+        .filter(|face| {
+            face.families
+                .iter()
+                .any(|family| added_families.contains(&family.0))
+        })
+        .map(|face| face.id)
+        .collect();
+    for id in replaced {
+        db.remove_face(id);
+    }
 }
 
 fn charmap_covers(loaded_fonts: &[LoadedFont], id: FontId, ch: char) -> bool {
@@ -1729,7 +1789,7 @@ mod tests {
         let fb = chain(&[1, 2]);
         let covers = |id: FontId, _: char| id == fid(0) || id == fid(1);
         assert_eq!(
-            pick_covering_slot('a', Some(0), primary, &fb, &covers),
+            pick_covering_slot("a", Some(0), primary, &fb, &covers),
             None
         );
     }
@@ -1739,7 +1799,7 @@ mod tests {
         let primary = fid(0);
         let fb = chain(&[1]);
         let covers = |_: FontId, _: char| true;
-        assert_eq!(pick_covering_slot('a', None, primary, &fb, &covers), None);
+        assert_eq!(pick_covering_slot("a", None, primary, &fb, &covers), None);
     }
 
     #[test]
@@ -1749,7 +1809,7 @@ mod tests {
         // only fallback 2 at index 1 covers.
         let covers = |id: FontId, _: char| id == fid(2);
         assert_eq!(
-            pick_covering_slot('字', None, primary, &fb, &covers),
+            pick_covering_slot("字", None, primary, &fb, &covers),
             Some(1)
         );
     }
@@ -1762,7 +1822,7 @@ mod tests {
         // nothing covers. return `None` so the `cosmic-text` built in script
         // fallback can take over during shaping.
         assert_eq!(
-            pick_covering_slot('\u{1F600}', Some(1), primary, &fb, &covers),
+            pick_covering_slot("\u{1F600}", Some(1), primary, &fb, &covers),
             None
         );
     }
@@ -1772,7 +1832,7 @@ mod tests {
         let primary = fid(0);
         let fb: SmallVec<[(FontId, SharedString); 4]> = SmallVec::new();
         let covers = |_: FontId, _: char| false;
-        assert_eq!(pick_covering_slot('a', None, primary, &fb, &covers), None);
+        assert_eq!(pick_covering_slot("a", None, primary, &fb, &covers), None);
     }
 
     #[test]
