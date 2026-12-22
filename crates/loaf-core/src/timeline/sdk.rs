@@ -4,7 +4,6 @@
 
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
-use std::sync::{Mutex, PoisonError};
 
 use eyeball_im::Vector;
 use futures_util::{Stream, StreamExt as _};
@@ -17,6 +16,8 @@ use matrix_sdk_ui::timeline::{
     self, EventTimelineItem, PaginationError, TimelineBuilder, TimelineDetails, TimelineFocus, TimelineItem,
     TimelineItemKind, VirtualTimelineItem,
 };
+
+use tokio::sync::Mutex;
 
 use super::load::{LoadError, OlderLoad};
 use super::rows::{Content, Date, Event, EventId, Item, Notice, Sender, Text, Timestamp, Unknown};
@@ -62,14 +63,17 @@ const SUBSCRIBED_ROOMS: usize = 5;
 pub(crate) struct RecentRooms(Mutex<VecDeque<OwnedRoomId>>);
 
 impl RecentRooms {
-    /// Puts `room` first and gives the rooms to subscribe to: the
-    /// [`SUBSCRIBED_ROOMS`] opened last.
-    fn open(&self, room: &RoomId) -> Vec<OwnedRoomId> {
-        let mut rooms = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+    /// Puts `room` first and asks `room_list` to sync every event of the
+    /// [`SUBSCRIBED_ROOMS`] opened last. Rooms opened at once are asked
+    /// for one after the other, so the last one asked for is the last
+    /// one opened.
+    async fn open(&self, room: &RoomId, room_list: &RoomListService) {
+        let mut rooms = self.0.lock().await;
         rooms.retain(|opened| opened != room);
         rooms.push_front(room.to_owned());
         rooms.truncate(SUBSCRIBED_ROOMS);
-        rooms.iter().cloned().collect()
+        let subscribed: Vec<&RoomId> = rooms.iter().map(AsRef::as_ref).collect();
+        room_list.set_room_subscriptions(&subscribed).await;
     }
 }
 
@@ -117,9 +121,7 @@ impl LiveTimeline {
                 message: "the store holds loaf.test.fail_timelines".to_owned(),
             });
         }
-        let subscribed = room.recent.open(room.room.room_id());
-        let subscribed: Vec<&RoomId> = subscribed.iter().map(AsRef::as_ref).collect();
-        room.room_list.set_room_subscriptions(&subscribed).await;
+        room.recent.open(room.room.room_id(), &room.room_list).await;
         TimelineBuilder::new(&room.room)
             .with_focus(TimelineFocus::Live {
                 hide_threaded_events: false,
