@@ -158,13 +158,27 @@ pub struct Participant { pub user: UserId, pub name: String }
   membership. It is empty for a room the account isn't in: `joined` alone
   says a channel can't be opened, and an empty `in_call` there means the
   call isn't known, which the apps show the same way as nobody.
-- A person's name is their display name in the room. Sync sends a room's
-  member events only for people who have written there
-  (`RoomMember, "$LAZY"`), so core asks the SDK for the member
-  (`Room::get_member`), which loads the room's members from the server
-  once. While that hasn't answered, or when it fails (logged), the person
-  shows their user id's local part, and the next change to the call asks
-  again.
+- A person's name is their display name in the room, read from the store
+  (`Room::get_member_no_sync`). Sync sends a room's member events only for
+  people whose events are in the timeline it returns
+  (`RoomMember, "$LAZY"`), so someone already in a call when the app starts
+  can be missing. For a person the store doesn't have, core asks the SDK
+  for the member (`Room::get_member`), which loads the room's members from
+  the server once and keeps them in the store. It asks only for a list the
+  app holds, so only for names on screen. While that hasn't answered, or
+  when it fails (logged), the person shows their user id's local part, and
+  the next change to the call asks again.
+- Only what is on screen is watched.
+  - A space's list is followed while the app holds it, and the app holds
+    the open space's only. Watching its voice rooms, the expiry timer and
+    the name lookups run inside that, and stop with it.
+  - The pass that keeps every space's rows for an offline start reads each
+    channel's kind and nothing about its call.
+  - Home's lists are followed for the whole session, as the channel list
+    built them. Who is in a Home voice room's call is read from the store
+    as it changes, which costs no request. Loading a room's members for a
+    missing name happens only while the app holds Home's rooms list, which
+    it does while Home is open; a list taken up later asks then.
 - A space's list and Home's list publish again when a listed voice room's
   call changes, when the earliest membership among them runs out, and when
   sync delivers a member event for a listed voice room, so a person who
@@ -199,8 +213,10 @@ pub struct Participant { pub user: UserId, pub name: String }
 - **Core, on `MatrixMockServer`:** a call room in a space is `Voice`, joined
   and not; a call room on Home is `Voice`; a member event arriving adds the
   person to the published row; one emptied removes them; a person in the call changing their name
-  changes the published row; a second lookup of a name asks the server
-  nothing; a membership
+  changes the published row; a person whose member event sync delivered asks the server nothing; a
+  missing name loads the room's members once, and a second lookup asks
+  nothing; a Home voice room with a missing name asks nothing until Home's
+  rooms list is held; a membership
   running out removes them with no sync; cached rows come back with no
   people.
 - **Desktop, unit:** a voice channel's entries (icon, people nested, none
@@ -239,8 +255,9 @@ Marked so Chris can overrule them:
 - The voice pane closes as the message pane does when its row leaves the
   column, and also when the row stays and the account is no longer in the
   room.
-- Names come from the room's member list, fetched once per voice room with
-  someone in its call; until it answers a person shows their local part.
+- Names come from the store; the room's member list is loaded only for a
+  name the store lacks, in a list on screen. Until it answers a person
+  shows their local part.
 - A membership running out is caught by one timer per list, set to the
   earliest expiry among its voice rooms.
 - A call room that is a direct message shows as a direct message.
