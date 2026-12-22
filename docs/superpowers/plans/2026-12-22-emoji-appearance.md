@@ -76,10 +76,10 @@
 
 **Files:**
 - Modify: `crates/loaf-desktop/src/ui/fonts.rs` (`pub const EMOJI: &str = "Noto Color Emoji"`, one more embedded file per platform, `pub fn emoji_fallbacks() -> FontFallbacks`)
-- Modify: `crates/loaf-desktop/src/ui/text.rs` (`TextStyle::apply` sets the fallbacks), the window root in `ui/` (sets them for inherited text)
-- Test: unit tests in `ui/text.rs` and `ui/selectable_text.rs`
+- Modify: `crates/loaf-desktop/src/ui/surface.rs` (`Surface` sets the fallbacks for all the text it holds)
+- Test: unit tests in `ui/surface.rs`
 
-- [ ] Failing tests: `a_type_style_falls_back_to_the_emoji_family` (an element styled by `TextStyle::Body.apply` resolves a text style whose fallbacks hold `fonts::EMOJI`); `an_emoji_sequence_copies_as_its_unicode` (select all of `"hi 👨‍👩‍👧"` in a `SelectableText`, selected text equals the input).
+- [ ] Failing tests: `another_family_on_a_surface_falls_back_to_the_emoji_family` (an element in the display family inside a `Surface` sees a text style whose fallbacks are `fonts::EMOJI`); `an_emoji_sequence_is_copied_whole` (select a line of sequences in a `SelectableText`, selected text equals the input).
 - [ ] Implement; pass. Commit: `feat(desktop): every type style draws emoji in Noto Color Emoji`.
 
 ### Task 5: Records and the gate
