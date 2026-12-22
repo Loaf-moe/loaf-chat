@@ -114,15 +114,16 @@ fn row(id: &SharedString, left: Pixels, scheme: &Scheme) -> Stateful<Div> {
 /// `body` as it draws under a name: text, or raw JSON on its block.
 fn draw_body(id: &SharedString, body: MessageBody, scheme: &Scheme) -> Div {
     let key = part_key(&ElementId::Name(id.clone()), "text");
-    let name = format!("message-text {id}");
+    let named = id.clone();
+    let name = move || format!("message-text {named}");
     match body {
         MessageBody::Text(text) => div()
-            .debug_selector(move || name)
+            .debug_selector(name)
             .w_full()
             .min_w_0()
             .child(SelectableText::new(key, TextStyle::Body, text).tone(Tone::Body)),
         MessageBody::RawJson(json) => div()
-            .debug_selector(move || name)
+            .debug_selector(name)
             .flex()
             .items_start()
             .gap(SPACE_2)
@@ -151,14 +152,14 @@ fn draw_body(id: &SharedString, body: MessageBody, scheme: &Scheme) -> Div {
 impl RenderOnce for MessageRow {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = *cx.global::<Scheme>();
-        let row_name = format!("message-row {}", self.id);
+        let named = self.id.clone();
         let body = draw_body(&self.id, self.body, &scheme);
-        let hovering =
-            row(&self.id, if self.head.is_some() { SPACE_4 } else { INDENT }, &scheme).debug_selector(move || row_name);
+        let hovering = row(&self.id, if self.head.is_some() { SPACE_4 } else { INDENT }, &scheme)
+            .debug_selector(move || format!("message-row {named}"));
         let Some(head) = self.head else {
             return div().w_full().child(hovering.child(body));
         };
-        let avatar_name = format!("message-avatar {}", self.id);
+        let named = self.id.clone();
         let name_key = part_key(&ElementId::Name(self.id), "name");
         div().w_full().pt(SPACE_4).child(
             hovering
@@ -168,7 +169,7 @@ impl RenderOnce for MessageRow {
                         .flex_none()
                         .self_start()
                         .mt(AVATAR_DROP)
-                        .debug_selector(move || avatar_name)
+                        .debug_selector(move || format!("message-avatar {named}"))
                         .child(Avatar::person(head.person, head.name.clone())),
                 )
                 .child(
@@ -220,14 +221,14 @@ impl EmoteRow {
 impl RenderOnce for EmoteRow {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = *cx.global::<Scheme>();
-        let name = format!("message-text {}", self.id);
-        let words = format!("text {}", self.line);
+        let named = self.id.clone();
+        let words = self.line.clone();
         let hovering = row(&self.id, INDENT, &scheme);
         let key = part_key(&ElementId::Name(self.id), "text");
         div().w_full().pt(SPACE_4).child(
             hovering.child(
                 div()
-                    .debug_selector(move || name)
+                    .debug_selector(move || format!("message-text {named}"))
                     .w_full()
                     .min_w_0()
                     .font_family(fonts::DISPLAY)
@@ -238,7 +239,7 @@ impl RenderOnce for EmoteRow {
                     .text_color(scheme.ink_muted)
                     .child(
                         div()
-                            .debug_selector(move || words)
+                            .debug_selector(move || format!("text {words}"))
                             .child(Selectable::new(key, self.line).selection_color(scheme.selection)),
                     ),
             ),

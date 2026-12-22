@@ -47,11 +47,11 @@ impl SelectableText {
 impl RenderOnce for SelectableText {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = *cx.global::<Scheme>();
-        let name = format!("text {}", self.words);
+        let words = self.words.clone();
         let text = self.style.cased(self.words);
         self.style
             .apply(div())
-            .debug_selector(move || name)
+            .debug_selector(move || format!("text {words}"))
             .text_color(self.tone.color(&scheme))
             .child(Selectable::new(self.id, text).selection_color(scheme.selection))
     }
