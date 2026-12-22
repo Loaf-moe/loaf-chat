@@ -69,12 +69,16 @@ impl RenderOnce for ChannelColumn {
 
 /// The room the row keyed `key` opens, among a space's `rows`: a channel.
 pub fn space_room(rows: &[SpaceRow], key: &str) -> Option<(RoomId, RoomKind)> {
+    space_channel(rows, key).map(|channel| (channel.id.clone(), RoomKind::Channel))
+}
+
+/// The channel the row keyed `key` is for, among a space's `rows`.
+pub fn space_channel<'rows>(rows: &'rows [SpaceRow], key: &str) -> Option<&'rows Channel> {
     rows.iter().zip(category_keys(rows)).find_map(|(row, category)| {
         let SpaceRow::Channel(channel) = row else {
             return None;
         };
-        (channel_row(channel, category.as_deref()).key().as_ref() == key)
-            .then(|| (channel.id.clone(), RoomKind::Channel))
+        (channel_row(channel, category.as_deref()).key().as_ref() == key).then_some(channel)
     })
 }
 
@@ -93,30 +97,18 @@ pub fn home_room(direct: &[DirectRow], rooms: &[Channel], key: &str) -> Option<(
         .map(|(room, kind)| (room.clone(), kind))
 }
 
-/// The joined voice channel the row keyed `key` is for, among a space's
-/// `rows`, as the list holds it now.
-pub fn space_voice_channel(rows: &[SpaceRow], key: &str) -> Option<Channel> {
-    rows.iter().zip(category_keys(rows)).find_map(|(row, category)| {
-        let SpaceRow::Channel(channel) = row else {
-            return None;
-        };
-        (is_joined_voice(channel) && channel_row(channel, category.as_deref()).key.as_ref() == key)
-            .then(|| channel.clone())
-    })
+/// The room the row keyed `key` is for, among Home's `rooms`.
+pub fn home_channel<'rooms>(rooms: &'rooms [Channel], key: &str) -> Option<&'rooms Channel> {
+    rooms.iter().find(|room| room.id.as_str() == key)
 }
 
-/// The joined voice room the row keyed `key` is for, among Home's `rooms`,
-/// as the list holds it now.
-pub fn home_voice_channel(rooms: &[Channel], key: &str) -> Option<Channel> {
-    rooms
-        .iter()
-        .find(|room| is_joined_voice(room) && channel_row(room, None).key.as_ref() == key)
-        .cloned()
-}
-
-/// Whether `channel` is a voice channel the account is in.
-const fn is_joined_voice(channel: &Channel) -> bool {
-    channel.joined && matches!(channel.kind, ChannelKind::Voice { in_call: _ })
+/// The people in `channel`'s call; `None` for a channel with no call the
+/// account is in: a text channel, or a voice channel it hasn't joined.
+pub fn people_in_call(channel: &Channel) -> Option<&[Participant]> {
+    match &channel.kind {
+        ChannelKind::Voice { in_call } if channel.joined => Some(in_call),
+        ChannelKind::Voice { in_call: _ } | ChannelKind::Text => None,
+    }
 }
 
 /// A space's rows as the column lists them: each category a section
@@ -159,11 +151,10 @@ fn space_entry(row: &SpaceRow, category: Option<&str>) -> Vec<ListEntry> {
 /// call under it.
 fn channel_entries(channel: &Channel, category: Option<&str>) -> Vec<ListEntry> {
     let row = channel_row(channel, category);
-    let people = match &channel.kind {
-        ChannelKind::Voice { in_call } if channel.joined => people_entries(&row.key, in_call),
-        ChannelKind::Voice { in_call: _ } | ChannelKind::Text => Vec::new(),
-    };
-    iter::once(ListEntry::Row(row)).chain(people).collect()
+    let people = people_in_call(channel).map(|in_call| people_entries(&row.key, in_call));
+    iter::once(ListEntry::Row(row))
+        .chain(people.unwrap_or_default())
+        .collect()
 }
 
 /// The people `in_call` as they are listed under the row keyed `row`: the
@@ -171,16 +162,18 @@ fn channel_entries(channel: &Channel, category: Option<&str>) -> Vec<ListEntry> 
 /// nested row counting the rest when there are more. Each is keyed by the
 /// row and the person, since a room can be listed twice.
 fn people_entries(row: &str, in_call: &[Participant]) -> Vec<ListEntry> {
-    let shown = in_call.iter().take(PEOPLE_SHOWN).map(|person| ListEntry::Nested {
+    let shown = in_call.iter().take(PEOPLE_SHOWN).map(|person| ListEntry::Label {
         key: format!("{row} {}", person.user.as_str()).into(),
         name: person.name.clone().into(),
         lead: Lead::Avatar(Avatar::person(person.user.as_str().to_owned(), person.name.clone())),
+        nested: true,
     });
     let more = in_call.len().checked_sub(PEOPLE_SHOWN).filter(|rest| *rest > 0);
-    let more = more.map(|rest| ListEntry::Nested {
+    let more = more.map(|rest| ListEntry::Label {
         key: format!("{row} more").into(),
         name: messages::more_in_call(rest).into(),
         lead: Lead::Blank,
+        nested: true,
     });
     shown.chain(more).collect()
 }
@@ -252,6 +245,7 @@ impl From<&DirectRow> for ListEntry {
                 key: user.as_str().to_owned().into(),
                 name: name.clone().into(),
                 lead: Lead::Avatar(Avatar::person(user.as_str().to_owned(), name.clone())),
+                nested: false,
             },
             DirectRow::Nested { room, name } => Self::Row(
                 RowSpec::new(
@@ -296,8 +290,18 @@ mod unit_tests {
             .map(|entry| match entry {
                 ListEntry::Section(label) => format!("# {label}"),
                 ListEntry::Row(row) => row.name().to_string(),
-                ListEntry::Label { key: _, name, lead: _ } => name.to_string(),
-                ListEntry::Nested { key: _, name, lead: _ } => format!("- {name}"),
+                ListEntry::Label {
+                    key: _,
+                    name,
+                    lead: _,
+                    nested: true,
+                } => format!("- {name}"),
+                ListEntry::Label {
+                    key: _,
+                    name,
+                    lead: _,
+                    nested: false,
+                } => name.to_string(),
             })
             .collect()
     }
@@ -313,11 +317,7 @@ mod unit_tests {
                     key: _,
                     name: _,
                     lead: _,
-                }
-                | ListEntry::Nested {
-                    key: _,
-                    name: _,
-                    lead: _,
+                    nested: _,
                 } => None,
             })
             .collect()
@@ -488,7 +488,7 @@ mod unit_tests {
             entries.as_slice(),
             [
                 ListEntry::Section(_),
-                ListEntry::Label { key: _, name: _, lead: _ },
+                ListEntry::Label { key: _, name: _, lead: _, nested: false },
                 ListEntry::Row(nested),
             ] if nested.is_nested() && nested.is_pickable()
         ));
@@ -516,13 +516,19 @@ mod unit_tests {
         entries
             .iter()
             .filter_map(|entry| match entry {
-                ListEntry::Nested { key: _, name, lead: _ } => Some(name.to_string()),
+                ListEntry::Label {
+                    key: _,
+                    name,
+                    lead: _,
+                    nested: true,
+                } => Some(name.to_string()),
                 ListEntry::Row(_)
                 | ListEntry::Section(_)
                 | ListEntry::Label {
                     key: _,
                     name: _,
                     lead: _,
+                    nested: false,
                 } => None,
             })
             .collect()
@@ -535,9 +541,12 @@ mod unit_tests {
             .map(|entry| match entry {
                 ListEntry::Section(label) => label.to_string(),
                 ListEntry::Row(row) => row.key().to_string(),
-                ListEntry::Label { key, name: _, lead: _ } | ListEntry::Nested { key, name: _, lead: _ } => {
-                    key.to_string()
-                }
+                ListEntry::Label {
+                    key,
+                    name: _,
+                    lead: _,
+                    nested: _,
+                } => key.to_string(),
             })
             .collect()
     }
@@ -586,28 +595,38 @@ mod unit_tests {
         assert_eq!(keys.len(), 2);
         assert_eq!(space_room(&rows, &keys[0]), Some(id("hangout")));
         assert_eq!(space_room(&rows, &keys[1]), None);
-        assert_eq!(space_voice_channel(&rows, &keys[1]), None);
+        assert_eq!(space_channel(&rows, &keys[1]), None);
     }
 
     #[test]
-    fn the_voice_channel_of_a_row_is_found_by_its_key() {
+    fn only_a_joined_voice_channel_has_people_in_a_call() {
+        let in_call = people(2);
+        assert_eq!(
+            people_in_call(&voice("hangout", true, in_call.clone())),
+            Some(in_call.as_slice())
+        );
+        assert_eq!(people_in_call(&voice("stage", false, people(1))), None);
+        assert_eq!(people_in_call(&channel("general", true)), None);
+    }
+
+    #[test]
+    fn the_channel_of_a_row_is_found_by_its_key() {
         let hangout = voice("hangout", true, people(1));
         let rows = [
             SpaceRow::Channel(hangout.clone()),
             SpaceRow::Channel(channel("general", true)),
             SpaceRow::Channel(voice("stage", false, Vec::new())),
         ];
-        assert_eq!(space_voice_channel(&rows, "!hangout:x"), Some(hangout));
-        assert_eq!(space_voice_channel(&rows, "!general:x"), None);
-        assert_eq!(space_voice_channel(&rows, "!stage:x"), None);
+        assert_eq!(space_channel(&rows, "!hangout:x"), Some(&hangout));
+        assert_eq!(space_channel(&rows, "!nowhere:x"), None);
     }
 
     #[test]
-    fn the_voice_room_of_a_home_row_is_found_by_its_key() {
+    fn the_room_of_a_home_row_is_found_by_its_key() {
         let lounge = voice("lounge", true, Vec::new());
         let rooms = [channel("general", true), lounge.clone()];
-        assert_eq!(home_voice_channel(&rooms, "!lounge:x"), Some(lounge));
-        assert_eq!(home_voice_channel(&rooms, "!general:x"), None);
+        assert_eq!(home_channel(&rooms, "!lounge:x"), Some(&lounge));
+        assert_eq!(home_channel(&rooms, "!nowhere:x"), None);
     }
 
     #[test]

@@ -30,8 +30,7 @@ pub enum ListEntry {
     /// A row that a click or a key selects, unless it is an unjoined channel
     /// ([`RowSpec::unjoined`]).
     Row(RowSpec),
-    /// A row drawn like the others that nothing selects: a person's name
-    /// over their rooms.
+    /// A row drawn like the others that nothing selects.
     Label {
         /// Identifies the row across updates.
         key: SharedString,
@@ -39,16 +38,8 @@ pub enum ListEntry {
         name: SharedString,
         /// What leads the name.
         lead: Lead,
-    },
-    /// A muted row indented under the row above that nothing selects:
-    /// someone in the call of the voice channel above.
-    Nested {
-        /// Identifies the row across updates.
-        key: SharedString,
-        /// The name it shows.
-        name: SharedString,
-        /// What leads the name.
-        lead: Lead,
+        /// Muted and indented under the row above.
+        nested: bool,
     },
 }
 
@@ -284,11 +275,7 @@ impl RowListState {
                     key: _,
                     name: _,
                     lead: _,
-                }
-                | ListEntry::Nested {
-                    key: _,
-                    name: _,
-                    lead: _,
+                    nested: _,
                 } => None,
             })
     }
@@ -348,14 +335,20 @@ impl RowListState {
         Some(match self.entries.get(index)? {
             ListEntry::Section(label) => ListSection::new(label.clone()).first(index == 0).into_any_element(),
             ListEntry::Row(spec) => self.draw_row(spec, focused, cx).into_any_element(),
-            ListEntry::Label { key, name, lead } => ListRow::new(key.clone(), name.clone())
-                .lead(lead.clone())
-                .into_any_element(),
-            ListEntry::Nested { key, name, lead } => ListRow::new(key.clone(), name.clone())
-                .lead(lead.clone())
-                .nested()
-                .state(RowState::Muted)
-                .into_any_element(),
+            ListEntry::Label {
+                key,
+                name,
+                lead,
+                nested,
+            } => {
+                let row = ListRow::new(key.clone(), name.clone()).lead(lead.clone());
+                let row = if *nested {
+                    row.nested().state(RowState::Muted)
+                } else {
+                    row
+                };
+                row.into_any_element()
+            }
         })
     }
 
@@ -419,11 +412,7 @@ fn entry_height(index: usize, entry: &ListEntry) -> Pixels {
             key: _,
             name: _,
             lead: _,
-        }
-        | ListEntry::Nested {
-            key: _,
-            name: _,
-            lead: _,
+            nested: _,
         } => CONTROL_SM,
     }
 }
@@ -481,12 +470,12 @@ impl RenderOnce for RowList {
 #[cfg(test)]
 mod unit_tests {
     use gpui::{
-        AppContext as _, Bounds, Context, Entity, Modifiers, Render, TestAppContext, VisualTestContext, Window,
+        AppContext as _, Context, Entity, Modifiers, Render, TestAppContext, VisualTestContext, Window,
         WindowAppearance,
     };
 
     use super::*;
-    use crate::test_support::themed_window;
+    use crate::test_support::{bounds, themed_window};
     use crate::ui::avatar::Avatar;
 
     /// A column holding one list.
@@ -525,6 +514,7 @@ mod unit_tests {
             key: format!("!{name}:x").into(),
             name: SharedString::from(name.to_owned()),
             lead: Lead::None,
+            nested: false,
         }
     }
 
@@ -554,13 +544,6 @@ mod unit_tests {
             unjoined("infra"),
             channel("design"),
         ]
-    }
-
-    /// Where `selector` draws.
-    fn bounds(cx: &mut VisualTestContext, selector: &str) -> Bounds<Pixels> {
-        let selector: &'static str = Box::leak(selector.to_owned().into_boxed_str());
-        cx.debug_bounds(selector)
-            .unwrap_or_else(|| panic!("{selector} isn't drawn"))
     }
 
     /// Clicks the middle of what carries `selector`.
@@ -730,10 +713,11 @@ mod unit_tests {
     /// A person in the call of the channel above, as a nested entry led by
     /// their avatar.
     fn in_call(name: &str) -> ListEntry {
-        ListEntry::Nested {
+        ListEntry::Label {
             key: format!("@{name}:x").into(),
             name: SharedString::from(name.to_owned()),
             lead: Lead::Avatar(Avatar::person(format!("@{name}:x"), name.to_owned())),
+            nested: true,
         }
     }
 
@@ -744,10 +728,11 @@ mod unit_tests {
             channel("hangout"),
             in_call("Adalind"),
             in_call("Myra"),
-            ListEntry::Nested {
+            ListEntry::Label {
                 key: "more".into(),
                 name: "4 more".into(),
                 lead: Lead::Blank,
+                nested: true,
             },
             channel("general"),
         ]

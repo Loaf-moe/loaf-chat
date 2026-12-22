@@ -6,14 +6,13 @@ use alloc::sync::Arc;
 use core::time::Duration;
 use loaf_core::core::Core;
 use loaf_core::ports::secret_store::SecretStore as _;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use eyeball_im::VectorDiff;
 use loaf_core::rooms::{Channel, ChannelKind, ConversationKind, DirectRow, Participant, RoomId, Rooms, SpaceRow};
 use loaf_core::session::UserId;
 use loaf_core::test_support::{
     CallDevice, HeldResponse, MembersAnswer, RoomListAnswer, SyncedRoom, kept_space_rows, members_answer,
-    members_requests, mount_hierarchy, mount_members, mount_sliding_sync,
+    members_requests, mount_hierarchy, mount_members, mount_sliding_sync, now_ms,
 };
 use serde_json::json;
 use tokio::time::sleep;
@@ -119,30 +118,14 @@ const PEOPLE: [(&str, &str); 3] = [
     ("@juniper:example.org", "Juniper"),
 ];
 
-/// Now, in milliseconds after the Unix epoch.
-fn now_ms() -> u64 {
-    u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis()).unwrap()
-}
-
-/// `user`'s device `device`, in a call since `ago_ms` milliseconds ago on
-/// a membership that lasts an hour.
-fn device<'names>(user: &'names str, device: &'names str, ago_ms: u64) -> CallDevice<'names> {
-    CallDevice {
-        user,
-        device,
-        joined_ms: now_ms().saturating_sub(ago_ms),
-        expires_ms: 3_600_000,
-    }
-}
-
 /// The hangout with Adalind and then Myra in its call, and everyone's
 /// member event synced.
 fn busy_hangout() -> SyncedRoom {
     SyncedRoom::voice("!hangout:example.org", "hangout")
         .with_members(&PEOPLE)
         .in_call(&[
-            device("@myra:example.org", "MYRA", 1_000),
-            device("@adalind:example.org", "ADALIND", 2_000),
+            CallDevice::joined_ago("@myra:example.org", "MYRA", 1_000),
+            CallDevice::joined_ago("@adalind:example.org", "ADALIND", 2_000),
         ])
 }
 
@@ -152,8 +135,8 @@ fn hangout_with_a_stranger() -> SyncedRoom {
     SyncedRoom::voice(HANGOUT, "hangout")
         .with_members(&PEOPLE[..1])
         .in_call(&[
-            device("@adalind:example.org", "ADALIND", 2_000),
-            device("@myra:example.org", "MYRA", 1_000),
+            CallDevice::joined_ago("@adalind:example.org", "ADALIND", 2_000),
+            CallDevice::joined_ago("@myra:example.org", "MYRA", 1_000),
         ])
 }
 
@@ -309,7 +292,7 @@ async fn a_person_joining_a_call_arrives_as_an_update() {
     )
     .await;
 
-    fixture.sync_room(busy_hangout().in_call(&[device("@juniper:example.org", "JUNIPER", 0)]));
+    fixture.sync_room(busy_hangout().in_call(&[CallDevice::joined_ago("@juniper:example.org", "JUNIPER", 0)]));
 
     let batch = next_batch(&mut rows).await;
     assert!(
@@ -343,7 +326,7 @@ async fn a_person_leaving_a_call_leaves_the_channel() {
 
 #[tokio::test]
 async fn a_person_on_two_devices_is_on_the_channel_once() {
-    let hangout = busy_hangout().in_call(&[device("@adalind:example.org", "PHONE", 0)]);
+    let hangout = busy_hangout().in_call(&[CallDevice::joined_ago("@adalind:example.org", "PHONE", 0)]);
     let fixture = account_holding(rooms_with(hangout), &loaf_children()).await;
 
     wait_for_rows(
@@ -440,7 +423,11 @@ async fn a_rooms_members_load_once() {
     wait_for_rows(&mut rows, &rows_with_adalind_and("myra", "Myra")).await;
 
     // Juniper's member event never synced either; the loaded list has her.
-    fixture.sync_room(hangout_with_a_stranger().in_call(&[device("@juniper:example.org", "JUNIPER", 0)]));
+    fixture.sync_room(hangout_with_a_stranger().in_call(&[CallDevice::joined_ago(
+        "@juniper:example.org",
+        "JUNIPER",
+        0,
+    )]));
 
     wait_for_rows(
         &mut rows,
@@ -467,7 +454,11 @@ async fn members_that_wont_load_leave_the_local_part_and_are_asked_again() {
     assert_eq!(rows.rows(), rows_with_adalind_and("myra", "myra"));
 
     fixture.members.set(&PEOPLE);
-    fixture.sync_room(hangout_with_a_stranger().in_call(&[device("@juniper:example.org", "JUNIPER", 0)]));
+    fixture.sync_room(hangout_with_a_stranger().in_call(&[CallDevice::joined_ago(
+        "@juniper:example.org",
+        "JUNIPER",
+        0,
+    )]));
     wait_for_rows(
         &mut rows,
         &rows_with(vec![
@@ -488,8 +479,8 @@ async fn a_person_changing_their_name_changes_the_row() {
 
     let renamed = [PEOPLE[0], ("@myra:example.org", "Myra the Second"), PEOPLE[2]];
     fixture.sync_room(SyncedRoom::voice(HANGOUT, "hangout").with_members(&renamed).in_call(&[
-        device("@myra:example.org", "MYRA", 1_000),
-        device("@adalind:example.org", "ADALIND", 2_000),
+        CallDevice::joined_ago("@myra:example.org", "MYRA", 1_000),
+        CallDevice::joined_ago("@adalind:example.org", "ADALIND", 2_000),
     ]));
 
     wait_for_rows(&mut rows, &rows_with_adalind_and("myra", "Myra the Second")).await;
@@ -534,7 +525,7 @@ async fn a_membership_that_runs_out_leaves_with_no_sync() {
     };
     let hangout = SyncedRoom::voice(HANGOUT, "hangout")
         .with_members(&PEOPLE)
-        .in_call(&[device("@adalind:example.org", "ADALIND", 2_000), brief]);
+        .in_call(&[CallDevice::joined_ago("@adalind:example.org", "ADALIND", 2_000), brief]);
     let fixture = account_holding(rooms_with(hangout), &loaf_children()).await;
     let mut rows = fixture.rooms().space(&id("loaf"));
     wait_for_rows(&mut rows, &rows_with_adalind_and("myra", "Myra")).await;
@@ -548,8 +539,8 @@ fn lounge_with_a_stranger() -> SyncedRoom {
     SyncedRoom::voice(LOUNGE, "lounge")
         .with_members(&PEOPLE[..1])
         .in_call(&[
-            device("@adalind:example.org", "ADALIND", 2_000),
-            device("@myra:example.org", "MYRA", 1_000),
+            CallDevice::joined_ago("@adalind:example.org", "ADALIND", 2_000),
+            CallDevice::joined_ago("@myra:example.org", "MYRA", 1_000),
         ])
 }
 
@@ -566,8 +557,8 @@ fn lounge_with_adalind_and(local: &str, name: &str) -> [Channel; 1] {
 #[tokio::test]
 async fn people_in_a_home_voice_rooms_call_are_on_the_channel() {
     let lounge = SyncedRoom::voice(LOUNGE, "lounge").with_members(&PEOPLE).in_call(&[
-        device("@myra:example.org", "MYRA", 1_000),
-        device("@adalind:example.org", "ADALIND", 2_000),
+        CallDevice::joined_ago("@myra:example.org", "MYRA", 1_000),
+        CallDevice::joined_ago("@adalind:example.org", "ADALIND", 2_000),
     ]);
     let fixture = account_holding(rooms_with(lounge), &loaf_children()).await;
 

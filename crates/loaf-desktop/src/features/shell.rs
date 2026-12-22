@@ -29,7 +29,7 @@ use crate::ui::text::{Text, TextStyle, Tone};
 use crate::ui::theme::SPACE_2;
 use crate::ui::window_chrome::TitleBarRow;
 use channel_column::{
-    ChannelColumn, home_entries, home_room, home_voice_channel, space_entries, space_room, space_voice_channel,
+    ChannelColumn, home_channel, home_entries, home_room, people_in_call, space_channel, space_entries, space_room,
 };
 use conversation::Conversation;
 use profile_card::ProfileCard;
@@ -191,20 +191,20 @@ impl ColumnContent {
         }
     }
 
-    /// The joined voice channel the row keyed `key` is for, as its list
-    /// holds it now.
-    fn voice_channel(&self, key: &str, cx: &App) -> Option<Channel> {
+    /// The channel or room the row keyed `key` is for, as its list holds
+    /// it now.
+    fn channel<'app>(&self, key: &str, cx: &'app App) -> Option<&'app Channel> {
         match self {
             Self::Home {
                 direct: _,
                 rooms,
                 _observing: _,
-            } => home_voice_channel(rooms.read(cx).rows(), key),
+            } => home_channel(rooms.read(cx).rows(), key),
             Self::Space {
                 space: _,
                 rows,
                 _observing: _,
-            } => space_voice_channel(rows.read(cx).rows(), key),
+            } => space_channel(rows.read(cx).rows(), key),
         }
     }
 
@@ -246,11 +246,7 @@ fn row_keyed<'entries>(entries: &'entries [ListEntry], key: &str) -> Option<&'en
             key: _,
             name: _,
             lead: _,
-        }
-        | ListEntry::Nested {
-            key: _,
-            name: _,
-            lead: _,
+            nested: _,
         } => None,
     })
 }
@@ -388,7 +384,7 @@ impl Shell {
     /// people in a voice channel's call, any other room's messages. `None`
     /// when the row opens no room.
     fn open_room(&mut self, key: &SharedString, window: &mut Window, cx: &mut Context<Self>) -> Option<OpenRoom> {
-        if self.content.voice_channel(key, cx).is_some() {
+        if self.content.channel(key, cx).and_then(people_in_call).is_some() {
             return Some(OpenRoom::Voice);
         }
         let (id, kind) = self.content.room(key, cx)?;
@@ -406,10 +402,10 @@ impl Shell {
     /// the open voice channel's call, or the prompt to pick a room.
     fn draw_pane(&self, cx: &App) -> Div {
         let pane = div().flex_1().min_w_0().h_full();
-        let voice = |key: &SharedString| self.content.voice_channel(key, cx);
+        let voice = |key: &SharedString| self.content.channel(key, cx).and_then(VoicePane::of);
         match &self.open {
             Some((_, OpenRoom::Messages(conversation))) => pane.child(conversation.clone()),
-            Some((key, OpenRoom::Voice)) if let Some(channel) = voice(key) => pane.child(VoicePane::new(&channel)),
+            Some((key, OpenRoom::Voice)) if let Some(voice) = voice(key) => pane.child(voice),
             Some((_, OpenRoom::Voice)) | None => pane
                 .flex()
                 .items_center()

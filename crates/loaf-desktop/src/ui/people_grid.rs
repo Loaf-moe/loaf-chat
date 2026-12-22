@@ -90,7 +90,7 @@ mod unit_tests {
     use gpui::{Bounds, Context, Render, TestAppContext, VisualTestContext, WindowAppearance};
 
     use super::*;
-    use crate::test_support::themed_window;
+    use crate::test_support::{bounds, themed_window};
     use crate::ui::theme::SPACE_8;
 
     /// A pane of a set size holding a grid of a number of people.
@@ -125,13 +125,6 @@ mod unit_tests {
         });
         cx.run_until_parked();
         cx
-    }
-
-    /// Where `selector` draws.
-    fn bounds(cx: &mut VisualTestContext, selector: &str) -> Bounds<Pixels> {
-        let selector: &'static str = Box::leak(selector.to_owned().into_boxed_str());
-        cx.debug_bounds(selector)
-            .unwrap_or_else(|| panic!("{selector} isn't drawn"))
     }
 
     #[gpui::test]
