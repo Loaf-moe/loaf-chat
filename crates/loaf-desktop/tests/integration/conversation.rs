@@ -1,20 +1,24 @@
 //! A channel's messages: picking a row in the column shows that room's
 //! messages beside it, and older ones load as its top comes into view.
 
+use core::cell::RefCell;
 use core::time::Duration;
 
 use gpui::{ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px};
 use loaf_core::session::{Account, Refusal};
 use loaf_core::test_support::{
-    HeldResponse, MessagesAnswer, RoomListAnswer, SyncedEvent, SyncedRoom, break_timelines, mend_timelines,
-    messages_answer, messages_requests, mount_hierarchy, mount_messages,
+    HeldResponse, MessagesAnswer, RoomListAnswer, SendAnswer, SyncedEvent, SyncedRoom, break_sends, break_timelines,
+    mend_sends, mend_timelines, messages_answer, messages_requests, mount_hierarchy, mount_messages, mount_sends,
 };
-use loaf_core::timeline::{Date, LoadError, Timestamp};
+use loaf_core::timeline::{Date, LoadError, SendError, Timestamp};
 use loaf_desktop::messages;
 use serde_json::json;
 use tokio::time::{sleep, timeout};
 
-use crate::support::{Homeserver, Ports, bounds, click, is_shown, open_app, sign_in, text, wait_for, wait_until};
+use crate::support::{
+    Homeserver, Ports, bounds, button, click, error, icon_button, is_shown, open_app, sign_in, text, wait_for,
+    wait_until,
+};
 
 /// The server name of the account the mock homeserver signs in.
 const SERVER: &str = "example.org";
@@ -516,4 +520,215 @@ fn a_page_holding_no_message_is_followed_by_the_next(cx: &mut TestAppContext) {
     pick(cx, "general");
     held.unwrap().release();
     wait_for(cx, &text("morning"));
+}
+
+/// `general` open with Mika's "morning" in it, what the server answers
+/// a message sent into it, and the chat.
+fn open_general<'app>(cx: &'app mut TestAppContext, ports: &Ports) -> (&'app mut VisualTestContext, SendAnswer, Chat) {
+    let sends = RefCell::new(None);
+    let general = room("general", &[wrote("$1", "mika", "morning")]);
+    let (cx, chat) = Chat::open_before(cx, ports, &[general, room("kitchen", &[])], async |server| {
+        *sends.borrow_mut() = Some(mount_sends(&server.mock, GENERAL, "$sent").await);
+    });
+    pick(cx, "general");
+    wait_for(cx, &text("morning"));
+    (cx, sends.into_inner().unwrap(), chat)
+}
+
+/// The debug label of the message box holding `typed`.
+fn box_holding(typed: &str) -> String {
+    format!("message box: {typed}")
+}
+
+/// Types `words` into the message box.
+fn type_message(cx: &mut VisualTestContext, words: &str) {
+    click(cx, "message box");
+    cx.simulate_input(words);
+}
+
+/// The sentence a failed message shows when the server refused it.
+fn refused_sentence() -> String {
+    messages::couldnt_send(
+        SERVER,
+        &SendError::Refused(Refusal {
+            code: "M_FORBIDDEN".to_owned(),
+            message: "You can't post here".to_owned(),
+        }),
+    )
+}
+
+#[gpui::test]
+fn typing_and_pressing_enter_sends_the_message(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, sends, _chat) = open_general(cx, &ports);
+
+    type_message(cx, "hello");
+    cx.simulate_keystrokes("enter");
+
+    wait_for(cx, &text("hello"));
+    wait_until(cx, |_| sends.bodies() == ["hello"]);
+    assert!(is_shown(cx, &box_holding("")));
+}
+
+#[gpui::test]
+fn the_send_button_sends_the_message(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, sends, _chat) = open_general(cx, &ports);
+
+    type_message(cx, "hello");
+    click(cx, &icon_button(messages::SEND));
+
+    wait_until(cx, |_| sends.bodies() == ["hello"]);
+    assert!(is_shown(cx, &box_holding("")));
+}
+
+#[gpui::test]
+fn shift_enter_adds_a_line(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, sends, _chat) = open_general(cx, &ports);
+
+    type_message(cx, "one");
+    cx.simulate_keystrokes("shift-enter");
+    cx.simulate_input("two");
+    cx.run_until_parked();
+
+    assert!(is_shown(cx, &box_holding("one\ntwo")));
+    assert!(sends.bodies().is_empty(), "{:?}", sends.bodies());
+}
+
+#[gpui::test]
+fn enter_on_an_empty_box_sends_nothing(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, sends, _chat) = open_general(cx, &ports);
+
+    click(cx, "message box");
+    cx.simulate_keystrokes("enter");
+    ports.block_on(async { sleep(Duration::from_millis(300)).await });
+    cx.run_until_parked();
+
+    assert!(sends.bodies().is_empty(), "{:?}", sends.bodies());
+    assert!(is_shown(cx, &text("morning")));
+}
+
+#[gpui::test]
+fn a_refused_message_says_why_and_try_again_sends_it(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, sends, _chat) = open_general(cx, &ports);
+    sends.refuse("M_FORBIDDEN", "You can't post here");
+
+    type_message(cx, "hello");
+    cx.simulate_keystrokes("enter");
+    wait_for(cx, &text(&refused_sentence()));
+    assert!(is_shown(cx, &text("hello")));
+
+    sends.accept("$sent");
+    click(cx, &button(messages::TRY_AGAIN));
+
+    wait_until(cx, |_| sends.bodies() == ["hello", "hello"]);
+    wait_until(cx, |cx| !is_shown(cx, &text(&refused_sentence())));
+    assert!(is_shown(cx, &text("hello")));
+}
+
+#[gpui::test]
+fn deleting_a_refused_message_takes_its_row_away(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, sends, _chat) = open_general(cx, &ports);
+    sends.refuse("M_FORBIDDEN", "You can't post here");
+
+    type_message(cx, "hello");
+    cx.simulate_keystrokes("enter");
+    wait_for(cx, &text(&refused_sentence()));
+
+    click(cx, &button(messages::DELETE));
+
+    wait_until(cx, |cx| !is_shown(cx, &text("hello")));
+    assert_eq!(sends.bodies(), ["hello"]);
+    assert!(is_shown(cx, &text("morning")));
+}
+
+#[gpui::test]
+fn a_draft_is_kept_per_room(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, sends, _chat) = open_general(cx, &ports);
+    type_message(cx, "half a thought");
+
+    pick(cx, "kitchen");
+    wait_for(cx, &header("kitchen"));
+    wait_for(cx, &box_holding(""));
+
+    pick(cx, "general");
+    wait_for(cx, &box_holding("half a thought"));
+    cx.simulate_input(", finished");
+    cx.run_until_parked();
+    assert!(is_shown(cx, &box_holding("half a thought, finished")));
+    assert!(sends.bodies().is_empty(), "{:?}", sends.bodies());
+}
+
+#[gpui::test]
+fn a_message_the_queue_cant_store_stays_in_the_box_with_why(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, sends, chat) = open_general(cx, &ports);
+    ports.block_on(break_sends(&chat.account)).unwrap();
+
+    type_message(cx, "hello");
+    cx.simulate_keystrokes("enter");
+
+    wait_for(cx, &error(&messages::couldnt_queue(STORE_REFUSED)));
+    assert!(is_shown(cx, &box_holding("hello")));
+    assert!(sends.bodies().is_empty(), "{:?}", sends.bodies());
+}
+
+/// What the box says under it when the test store refuses the queue.
+const STORE_REFUSED: &str = "the store holds loaf.test.fail_sends";
+
+#[gpui::test]
+fn the_reason_under_the_box_goes_at_the_next_send(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, sends, chat) = open_general(cx, &ports);
+    ports.block_on(break_sends(&chat.account)).unwrap();
+    type_message(cx, "hello");
+    cx.simulate_keystrokes("enter");
+    wait_for(cx, &error(&messages::couldnt_queue(STORE_REFUSED)));
+
+    ports.block_on(mend_sends(&chat.account)).unwrap();
+    cx.simulate_keystrokes("enter");
+
+    wait_until(cx, |_| sends.bodies() == ["hello"]);
+    wait_until(cx, |cx| !is_shown(cx, &error(&messages::couldnt_queue(STORE_REFUSED))));
+    assert!(is_shown(cx, &box_holding("")));
+}
+
+#[gpui::test]
+fn a_failed_message_the_store_wont_delete_or_send_again_says_why(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, sends, chat) = open_general(cx, &ports);
+    sends.refuse("M_FORBIDDEN", "You can't post here");
+    type_message(cx, "hello");
+    cx.simulate_keystrokes("enter");
+    wait_for(cx, &text(&refused_sentence()));
+    ports.block_on(break_sends(&chat.account)).unwrap();
+
+    click(cx, &button(messages::DELETE));
+    wait_for(cx, &error(&messages::couldnt_delete(STORE_REFUSED)));
+    assert!(is_shown(cx, &text("hello")));
+
+    click(cx, &button(messages::TRY_AGAIN));
+    wait_for(cx, &error(&messages::couldnt_queue(STORE_REFUSED)));
+    assert_eq!(sends.bodies(), ["hello"]);
+}
+
+#[gpui::test]
+fn a_room_still_opening_keeps_what_is_typed(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let general = room("general", &[wrote("$1", "mika", "morning")]);
+    let (cx, chat) = Chat::open(cx, &ports, &[general]);
+    ports.block_on(break_timelines(&chat.account)).unwrap();
+    pick(cx, "general");
+    wait_for(cx, &header("general"));
+
+    type_message(cx, "hello");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+
+    assert!(is_shown(cx, &box_holding("hello")));
 }

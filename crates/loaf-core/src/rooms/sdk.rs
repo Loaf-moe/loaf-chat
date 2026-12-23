@@ -173,6 +173,8 @@ impl AccountSync {
     pub(crate) async fn new(client: &MatrixClient) -> Result<Self, SyncSetupError> {
         let sdk = client.sdk().clone();
         let service = SyncService::builder(sdk.clone()).with_offline_mode().build().await?;
+        // Sends the messages an earlier run left unsent.
+        sdk.send_queue().respawn_tasks_for_rooms_with_unsent_requests().await;
         let all_rooms = service.room_list_service().all_rooms().await?;
         let spaces = Arc::new(SpaceService::new(sdk).await);
         Ok(Self {

@@ -6,6 +6,8 @@ use chrono::{DateTime, Local, NaiveDate, TimeZone as _};
 use crate::rooms::Keyed;
 use crate::session::UserId;
 
+use super::send::{Delivery, SendError, Unsent};
+
 /// One row of a room's messages, in the order they show.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TimelineRow {
@@ -24,6 +26,8 @@ pub enum RowKey {
     Day(Date),
     /// An event's row.
     Event(EventId),
+    /// The row of a message the server doesn't hold yet.
+    Unsent(Unsent),
 }
 
 impl Keyed for TimelineRow {
@@ -32,7 +36,10 @@ impl Keyed for TimelineRow {
     fn key(&self) -> RowKey {
         match self {
             Self::Day(day) => RowKey::Day(*day),
-            Self::Message(message) => RowKey::Event(message.id.clone()),
+            Self::Message(message) => match &message.delivery {
+                Delivery::Sent(id) => RowKey::Event(id.clone()),
+                Delivery::Sending(unsent) | Delivery::Failed(unsent, _) => RowKey::Unsent(unsent.clone()),
+            },
             Self::Emote(emote) => RowKey::Event(emote.id.clone()),
         }
     }
@@ -42,16 +49,29 @@ impl Keyed for TimelineRow {
 /// their message above.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message {
-    /// The event.
-    pub id: EventId,
+    /// Whether the server holds it, and as which event.
+    pub delivery: Delivery,
     /// Who sent it.
     pub sender: Sender,
-    /// When the server says it was sent.
+    /// When it was sent: the server's time, or this device's until the
+    /// server holds it.
     pub sent: Timestamp,
     /// Whether it shows the avatar, name and time.
     pub place: RunPlace,
     /// What it shows.
     pub content: MessageContent,
+}
+
+impl Message {
+    /// What names the message: its event id, or the transaction id it is
+    /// queued under until the server holds it.
+    #[must_use]
+    pub fn id(&self) -> &str {
+        match &self.delivery {
+            Delivery::Sent(id) => id.as_str(),
+            Delivery::Sending(unsent) | Delivery::Failed(unsent, _) => unsent.as_str(),
+        }
+    }
 }
 
 /// Where a message sits in its sender's run of messages.
@@ -207,6 +227,23 @@ pub(crate) enum Item {
     Day(Date),
     /// An event.
     Event(Event),
+    /// A text the account sent that the server doesn't hold yet.
+    Unsent(UnsentText),
+}
+
+/// A text the account sent that the server doesn't hold yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UnsentText {
+    /// The message in the queue.
+    pub unsent: Unsent,
+    /// The account.
+    pub sender: Sender,
+    /// When it was queued, by this device's clock.
+    pub sent: Timestamp,
+    /// What it says.
+    pub body: String,
+    /// Why the last try at sending it failed, when it did.
+    pub failure: Option<SendError>,
 }
 
 /// An event a room's timeline holds.
@@ -244,6 +281,7 @@ pub(crate) fn rows_of(items: Vec<Item>) -> Vec<TimelineRow> {
                 TimelineRow::Day(day)
             }
             Item::Event(event) => event.into_row(rows.last()),
+            Item::Unsent(text) => TimelineRow::Message(text.into_message(rows.last())),
         };
         rows.push(row);
     }
@@ -254,7 +292,7 @@ pub(crate) fn rows_of(items: Vec<Item>) -> Vec<TimelineRow> {
 impl Event {
     /// This event as the row under `above`.
     fn into_row(self, above: Option<&TimelineRow>) -> TimelineRow {
-        let place = self.place_under(above);
+        let place = place_under(&self.sender, above);
         match self.content {
             Content::Emote(action) => TimelineRow::Emote(Emote {
                 id: self.id,
@@ -263,7 +301,7 @@ impl Event {
                 action,
             }),
             Content::Message(content) => TimelineRow::Message(Message {
-                id: self.id,
+                delivery: Delivery::Sent(self.id),
                 sender: self.sender,
                 sent: self.sent,
                 place,
@@ -271,14 +309,31 @@ impl Event {
             }),
         }
     }
+}
 
-    /// Where this event's message sits under `above`: it continues a run
-    /// only under a message from the same sender.
-    fn place_under(&self, above: Option<&TimelineRow>) -> RunPlace {
-        match above {
-            Some(TimelineRow::Message(message)) if message.sender.id == self.sender.id => RunPlace::Continued,
-            Some(TimelineRow::Message(_) | TimelineRow::Day(_) | TimelineRow::Emote(_)) | None => RunPlace::Lead,
+impl UnsentText {
+    /// This text as the message under `above`.
+    fn into_message(self, above: Option<&TimelineRow>) -> Message {
+        let place = place_under(&self.sender, above);
+        Message {
+            delivery: match self.failure {
+                None => Delivery::Sending(self.unsent),
+                Some(error) => Delivery::Failed(self.unsent, error),
+            },
+            sender: self.sender,
+            sent: self.sent,
+            place,
+            content: MessageContent::Text(Text { body: self.body }),
         }
+    }
+}
+
+/// Where a message from `sender` sits under `above`: it continues a run
+/// only under a message from the same sender.
+fn place_under(sender: &Sender, above: Option<&TimelineRow>) -> RunPlace {
+    match above {
+        Some(TimelineRow::Message(message)) if message.sender.id == sender.id => RunPlace::Continued,
+        Some(TimelineRow::Message(_) | TimelineRow::Day(_) | TimelineRow::Emote(_)) | None => RunPlace::Lead,
     }
 }
 

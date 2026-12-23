@@ -12,7 +12,7 @@ use loaf_core::session::{
     AccountError, BrowserError, DiscoverError, EmptyFields, FinishError, NotStarted, PasswordError, Refusal,
     RestoreError, Unreachable,
 };
-use loaf_core::timeline::{Date, LoadError, Timestamp};
+use loaf_core::timeline::{Date, LoadError, SendError, Timestamp};
 
 // Everywhere.
 
@@ -445,6 +445,53 @@ pub fn couldnt_load_older_messages(server: &str, error: &LoadError) -> String {
     format!("Couldn't load older messages: {}", load_cause(server, error))
 }
 
+/// The send button's label.
+pub const SEND: &str = "Send";
+/// The button that takes a failed message out of the queue.
+pub const DELETE: &str = "delete";
+
+/// What an empty message box reads in the channel named `name`.
+#[must_use]
+pub fn channel_placeholder(name: &str) -> String {
+    format!("write to #{name}")
+}
+
+/// What an empty message box reads in the conversation shown as `name`.
+#[must_use]
+pub fn conversation_placeholder(name: &str) -> String {
+    format!("write to {name}")
+}
+
+/// Why a message didn't reach `server`.
+#[must_use]
+pub fn couldnt_send(server: &str, error: &SendError) -> String {
+    let cause = match error {
+        SendError::CouldntReach(_) => cant_reach(server),
+        SendError::Refused(refusal) => {
+            format!(
+                "{server} answered {}: {}",
+                refusal.code,
+                refusal.message.trim_end_matches('.')
+            )
+        }
+        SendError::Sdk { message } => message.trim_end_matches('.').to_owned(),
+    };
+    format!("Couldn't send: {cause}.")
+}
+
+/// Why a message wasn't put in the room's queue: its store's `cause`.
+#[must_use]
+pub fn couldnt_queue(cause: &str) -> String {
+    format!("Couldn't send: {}.", cause.trim_end_matches('.'))
+}
+
+/// Why a failed message wasn't taken out of the room's queue: its
+/// store's `cause`.
+#[must_use]
+pub fn couldnt_delete(cause: &str) -> String {
+    format!("Couldn't delete: {}.", cause.trim_end_matches('.'))
+}
+
 /// Why messages from `server` didn't load, ending in a full stop.
 fn load_cause(server: &str, error: &LoadError) -> String {
     match error {
@@ -491,6 +538,23 @@ mod unit_tests {
         assert_eq!(near_day_label(date(2026, 11, 30), date(2026, 12, 1)), Some("Yesterday"));
         assert_eq!(near_day_label(date(2026, 12, 31), date(2027, 1, 1)), Some("Yesterday"));
         assert_eq!(written_date(date(2026, 12, 10)), "Dec 10, 2026");
+    }
+
+    #[test]
+    fn a_send_error_names_the_server_and_its_answer() {
+        let refused = couldnt_send(
+            NAME,
+            &SendError::Refused(Refusal {
+                code: "M_FORBIDDEN".to_owned(),
+                message: "You can't post here.".to_owned(),
+            }),
+        );
+        let unreachable = couldnt_send(NAME, &SendError::CouldntReach(Unreachable::Timeout));
+        assert_eq!(
+            refused,
+            "Couldn't send: loaf.moe answered M_FORBIDDEN: You can't post here."
+        );
+        assert_eq!(unreachable, "Couldn't send: can't reach loaf.moe.");
     }
 
     #[test]
