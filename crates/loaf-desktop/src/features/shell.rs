@@ -7,6 +7,7 @@ mod conversation;
 mod profile_card;
 
 use alloc::rc::Rc;
+use std::collections::HashMap;
 
 use gpui::{
     App, AppContext as _, Bounds, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
@@ -26,7 +27,7 @@ use crate::ui::text::{Text, TextStyle, Tone};
 use crate::ui::theme::SPACE_2;
 use crate::ui::window_chrome::TitleBarRow;
 use channel_column::{ChannelColumn, home_entries, home_room, space_entries, space_room};
-use conversation::Conversation;
+use conversation::{Conversation, Room, RoomKind};
 use profile_card::ProfileCard;
 
 /// How far the foot (the profile card and the problem banner) sits in from
@@ -64,6 +65,8 @@ pub struct Shell {
     /// The room whose row is selected, by that row's key, and its
     /// messages.
     conversation: Option<(SharedString, Entity<Conversation>)>,
+    /// What was written and not sent in each room opened since launch.
+    drafts: HashMap<RoomId, String>,
     /// The room both lists leave under their last row, so it scrolls clear
     /// of the foot: the foot's height as last drawn, its inset and air.
     /// `None` until the foot is first drawn, while each list keeps its own.
@@ -157,8 +160,8 @@ impl ColumnContent {
         }
     }
 
-    /// The room the row keyed `key` opens.
-    fn room(&self, key: &str, cx: &App) -> Option<RoomId> {
+    /// The room the row keyed `key` opens, and its kind.
+    fn room(&self, key: &str, cx: &App) -> Option<(RoomId, RoomKind)> {
         match self {
             Self::Home {
                 direct,
@@ -169,7 +172,7 @@ impl ColumnContent {
                 id: _,
                 rows,
                 _observing: _,
-            } => space_room(rows.read(cx).rows(), key),
+            } => space_room(rows.read(cx).rows(), key).map(|room| (room, RoomKind::Channel)),
         }
     }
 
@@ -221,7 +224,7 @@ impl Shell {
     /// # Errors
     ///
     /// [`Ended`] when the account has already been signed out.
-    pub fn open(account: Account, sync: Entity<ObservedSync>, cx: &mut App) -> Result<Entity<Self>, Ended> {
+    pub fn open(account: Account, sync: Entity<ObservedSync>, window: &Window, cx: &mut App) -> Result<Entity<Self>, Ended> {
         let rooms = account.rooms();
         let profile = Bridge::observe_profile(&account, cx)?;
         let spaces = Bridge::observe_rows(rooms.spaces()?, cx);
@@ -236,7 +239,9 @@ impl Shell {
                     this.close_gone_space(cx);
                     cx.notify();
                 }),
-                cx.observe(&column, |this, _, cx| this.open_selected_room(cx)),
+                cx.observe_in(&column, window, |this, _, window, cx| {
+                    this.open_selected_room(window, cx);
+                }),
             ];
             let mut shell = Self {
                 account,
@@ -248,6 +253,7 @@ impl Shell {
                 content: ColumnContent::home(direct, home_rooms, cx),
                 column,
                 conversation: None,
+                drafts: HashMap::new(),
                 room_below: None,
                 _observing: observing,
             };
@@ -315,20 +321,27 @@ impl Shell {
     /// Opens the room whose row is selected, beside the column; with
     /// nothing selected, a row that opens no room, or an account that has
     /// been signed out, nothing is open. The room already open stays as it
-    /// is.
-    fn open_selected_room(&mut self, cx: &mut Context<Self>) {
+    /// is. What was written in the room that closes is kept, and the room
+    /// that opens has what was written in it before.
+    fn open_selected_room(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let selected = self.column.read(cx).selection().cloned();
         if selected.as_ref() == self.conversation.as_ref().map(|(key, _)| key) {
             return;
         }
+        if let Some((_, closing)) = &self.conversation {
+            let (room, draft) = closing.read(cx).draft(cx);
+            if !draft.is_empty() {
+                self.drafts.insert(room, draft);
+            }
+        }
         self.conversation = selected.and_then(|key| {
-            let room = self.content.room(&key, cx)?;
-            let timeline = self.rooms.timeline(&room).ok().flatten()?;
+            let (id, kind) = self.content.room(&key, cx)?;
+            let timeline = self.rooms.timeline(&id).ok().flatten()?;
             let entries = self.content.entries(cx);
-            let row = row_keyed(&entries, &key)?;
-            let (name, lead) = (row.name().clone(), row.leading().clone());
+            let room = Room::new(id.clone(), kind, row_keyed(&entries, &key)?);
             let server: SharedString = self.account.user().server_name().to_owned().into();
-            let conversation = cx.new(|cx| Conversation::new(timeline, name, lead, server, cx));
+            let draft = self.drafts.remove(&id).unwrap_or_default();
+            let conversation = cx.new(|cx| Conversation::new(room, timeline, server, draft, window, cx));
             Some((key, conversation))
         });
         cx.notify();

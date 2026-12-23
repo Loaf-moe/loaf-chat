@@ -8,16 +8,20 @@ use eyeball_im::Vector;
 use futures_util::{Stream, StreamExt as _, future, stream};
 use matrix_sdk::Room;
 use matrix_sdk::event_cache::{EventCacheError, PaginationStatus};
-use matrix_sdk::ruma::MilliSecondsSinceUnixEpoch;
-use matrix_sdk::ruma::events::room::message::MessageType;
+use matrix_sdk::ruma::events::room::message::{MessageType, RoomMessageEventContent};
+use matrix_sdk::ruma::{self, MilliSecondsSinceUnixEpoch, TransactionId};
+use matrix_sdk::send_queue::{RoomSendQueueError, RoomSendQueueStorageError, SendHandle};
 use matrix_sdk_ui::room_list_service::RoomListService;
 use matrix_sdk_ui::timeline::{
-    self, EventTimelineItem, PaginationError, TimelineBuilder, TimelineDetails, TimelineFocus, TimelineItem,
-    TimelineItemKind, VirtualTimelineItem,
+    self, EventSendState, EventTimelineItem, PaginationError, TimelineBuilder, TimelineDetails, TimelineFocus,
+    TimelineItem, TimelineItemKind, VirtualTimelineItem,
 };
 
 use super::load::{LoadError, OlderLoad};
-use super::rows::{Content, Date, Event, EventId, Item, MessageContent, Notice, Sender, Text, Timestamp, Unknown};
+use super::rows::{
+    Content, Date, Event, EventId, Item, MessageContent, Notice, Sender, Text, Timestamp, Unknown, UnsentText,
+};
+use super::send::{QueueError, SendError, Unsent};
 use crate::rooms::RecentRooms;
 #[cfg(any(test, feature = "test-support"))]
 use crate::session::Seam;
@@ -142,6 +146,91 @@ impl LiveTimeline {
         };
         statuses.filter_map(|status| future::ready(is_short_of_start(status).then_some(())))
     }
+
+    /// Queues `text` to be sent into the room as a plain-text message.
+    ///
+    /// # Errors
+    ///
+    /// The message couldn't be stored in the queue.
+    pub(crate) async fn send(&self, text: &str) -> Result<(), QueueError> {
+        #[cfg(any(test, feature = "test-support"))]
+        self.fail_when_sends_are_broken().await?;
+        let content = RoomMessageEventContent::text_plain(text);
+        self.0.send(content.into()).await?;
+        Ok(())
+    }
+
+    /// Has the room's queue send again after a failure stopped it.
+    pub(crate) fn resume_sending(&self) {
+        self.0.room().send_queue().set_enabled(true);
+    }
+
+    /// Tries `unsent` again.
+    ///
+    /// # Errors
+    ///
+    /// [`QueueError::Gone`] when the message was sent or deleted;
+    /// [`QueueError::Sdk`] when the store failed. A message still unsent
+    /// is tried again however often this is called, and sent once.
+    pub(crate) async fn send_again(&self, unsent: &Unsent) -> Result<(), QueueError> {
+        let queued = self.queued(unsent).await?;
+        queued.unwedge().await?;
+        self.resume_sending();
+        Ok(())
+    }
+
+    /// Takes `unsent` out of the queue, which then sends the messages
+    /// behind it.
+    ///
+    /// # Errors
+    ///
+    /// [`QueueError::Gone`] when the message was sent or deleted;
+    /// [`QueueError::Sdk`] when the store failed.
+    pub(crate) async fn delete(&self, unsent: &Unsent) -> Result<(), QueueError> {
+        let queued = self.queued(unsent).await?;
+        if !queued.abort().await? {
+            return Err(QueueError::Gone);
+        }
+        self.resume_sending();
+        Ok(())
+    }
+
+    /// The queue's handle on `unsent`.
+    ///
+    /// # Errors
+    ///
+    /// [`QueueError::Gone`] when the timeline holds no unsent message of
+    /// that name: it was sent or deleted.
+    async fn queued(&self, unsent: &Unsent) -> Result<SendHandle, QueueError> {
+        #[cfg(any(test, feature = "test-support"))]
+        self.fail_when_sends_are_broken().await?;
+        self.0
+            .items()
+            .await
+            .iter()
+            .filter_map(|item| item.as_event())
+            .find(|event| {
+                event.event_id().is_none()
+                    && event
+                        .transaction_id()
+                        .is_some_and(|transaction| transaction.as_str() == unsent.as_str())
+            })
+            .and_then(EventTimelineItem::local_echo_send_handle)
+            .ok_or(QueueError::Gone)
+    }
+
+    /// Fails as a store that won't answer does, while a test has broken
+    /// [`Seam::Sends`].
+    #[cfg(any(test, feature = "test-support"))]
+    async fn fail_when_sends_are_broken(&self) -> Result<(), QueueError> {
+        let client = self.0.room().client();
+        match client.state_store().get_custom_value(Seam::Sends.key()).await {
+            Ok(Some(_)) => Err(QueueError::Sdk {
+                message: "the store holds loaf.test.fail_sends".to_owned(),
+            }),
+            Ok(None) | Err(_) => Ok(()),
+        }
+    }
 }
 
 /// Whether `status` is a timeline short of the room's first event with
@@ -203,41 +292,74 @@ fn failed_request(error: &timeline::Error) -> Option<&matrix_sdk::Error> {
 
 impl Item {
     /// The core's item for the SDK's: a day for a date divider, an event
-    /// for an event that still has its content. The read marker, the
-    /// start of the room and a deleted event have none.
+    /// or an unsent text for an event that still has its content. The
+    /// read marker, the start of the room and a deleted event have none.
     fn from_sdk(item: &TimelineItem) -> Option<Self> {
         match item.kind() {
             TimelineItemKind::Virtual(VirtualTimelineItem::DateDivider(start)) => {
                 Some(Self::Day(Date::local(Timestamp::from(*start))))
             }
             TimelineItemKind::Virtual(VirtualTimelineItem::ReadMarker | VirtualTimelineItem::TimelineStart) => None,
-            TimelineItemKind::Event(event) => Event::from_sdk(event).map(Self::Event),
+            TimelineItemKind::Event(event) => Self::from_sdk_event(event),
+        }
+    }
+
+    /// The core's item for the SDK's event item: an unsent text while the
+    /// server doesn't hold it, an event once it does. `None` for a deleted
+    /// event.
+    fn from_sdk_event(item: &EventTimelineItem) -> Option<Self> {
+        if item.content().is_redacted() {
+            return None;
+        }
+        match (item.event_id(), item.transaction_id()) {
+            (None, Some(transaction)) => UnsentText::from_sdk(item, transaction).map(Self::Unsent),
+            (Some(id), _) => Event::from_sdk(item, id).map(Self::Event),
+            (None, None) => {
+                tracing::warn!(item = ?item.identifier(), "skipping a timeline item with no id");
+                None
+            }
         }
     }
 }
 
-impl Event {
-    /// The core's event for the SDK's item; `None` for a deleted event,
-    /// and for an item with no event id or no content to show, which a
-    /// synced event always has.
-    fn from_sdk(item: &EventTimelineItem) -> Option<Self> {
-        if item.content().is_redacted() {
-            return None;
-        }
-        let (Some(id), Some(content)) = (item.event_id(), Content::from_sdk(item)) else {
-            tracing::warn!(item = ?item.identifier(), "skipping a timeline item with no event id or no JSON");
+impl UnsentText {
+    /// The core's unsent text for the SDK's local item queued as
+    /// `transaction`; `None` for anything but a text, which is all the
+    /// core queues.
+    fn from_sdk(item: &EventTimelineItem, transaction: &TransactionId) -> Option<Self> {
+        let Some(MessageType::Text(text)) = item.content().as_message().map(timeline::Message::msgtype) else {
+            tracing::warn!(item = ?item.identifier(), "skipping a queued event that is no text");
             return None;
         };
-        let name = match item.sender_profile() {
-            TimelineDetails::Ready(profile) => profile.display_name.clone(),
-            TimelineDetails::Unavailable | TimelineDetails::Pending | TimelineDetails::Error(_) => None,
+        let failure = match item.send_state() {
+            Some(EventSendState::SendingFailed {
+                error,
+                is_recoverable: _,
+            }) => Some(SendError::from(&**error)),
+            Some(EventSendState::NotSentYet { progress: _ } | EventSendState::Sent { event_id: _ }) | None => None,
+        };
+        Some(Self {
+            unsent: Unsent::new(transaction.as_str()),
+            sender: Sender::from_sdk(item),
+            sent: Timestamp::from(item.timestamp()),
+            body: text.body.clone(),
+            failure,
+        })
+    }
+}
+
+impl Event {
+    /// The core's event for the SDK's item the server holds as `id`.
+    /// `None` for an item with no content to show, which a synced event
+    /// always has.
+    fn from_sdk(item: &EventTimelineItem, id: &ruma::EventId) -> Option<Self> {
+        let Some(content) = Content::from_sdk(item) else {
+            tracing::warn!(item = ?item.identifier(), "skipping a timeline item with no JSON");
+            return None;
         };
         Some(Self {
             id: EventId::new(id.as_str()),
-            sender: Sender {
-                id: UserId::from(item.sender()),
-                name,
-            },
+            sender: Sender::from_sdk(item),
             sent: Timestamp::from(item.timestamp()),
             content,
         })
@@ -261,6 +383,62 @@ impl Content {
                 json: item.original_json()?.json().get().to_owned(),
             })),
         })
+    }
+}
+
+impl Sender {
+    /// Who sent `item`, with their display name once the SDK has it.
+    fn from_sdk(item: &EventTimelineItem) -> Self {
+        let name = match item.sender_profile() {
+            TimelineDetails::Ready(profile) => profile.display_name.clone(),
+            TimelineDetails::Unavailable | TimelineDetails::Pending | TimelineDetails::Error(_) => None,
+        };
+        Self {
+            id: UserId::from(item.sender()),
+            name,
+        }
+    }
+}
+
+impl From<timeline::Error> for QueueError {
+    /// Why the timeline didn't queue a message.
+    fn from(error: timeline::Error) -> Self {
+        Self::Sdk {
+            message: error.to_string(),
+        }
+    }
+}
+
+impl From<RoomSendQueueError> for QueueError {
+    /// Why the room's queue didn't take a message back.
+    fn from(error: RoomSendQueueError) -> Self {
+        Self::Sdk {
+            message: error.to_string(),
+        }
+    }
+}
+
+impl From<RoomSendQueueStorageError> for QueueError {
+    /// Why the queue's store didn't drop a message.
+    fn from(error: RoomSendQueueStorageError) -> Self {
+        Self::Sdk {
+            message: error.to_string(),
+        }
+    }
+}
+
+impl From<&matrix_sdk::Error> for SendError {
+    /// Why a message wasn't sent.
+    fn from(error: &matrix_sdk::Error) -> Self {
+        if let Ok(unreachable) = Unreachable::try_from(error) {
+            return unreachable.into();
+        }
+        error.as_client_api_error().map_or_else(
+            || Self::Sdk {
+                message: error.to_string(),
+            },
+            |refusal| Self::Refused(Refusal::from(refusal)),
+        )
     }
 }
 

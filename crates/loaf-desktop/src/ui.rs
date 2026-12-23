@@ -20,6 +20,7 @@ pub mod list_row;
 pub mod loading_loaf;
 pub mod logo;
 pub mod message;
+pub mod message_box;
 pub mod message_list;
 pub mod motion;
 pub mod pane_header;

@@ -6,10 +6,11 @@ use gpui::{AssetSource, Result, SharedString};
 
 /// Loaf's own files, by the path they're served at: the logo, and the
 /// Lucide icons gpui-component's default set leaves out.
-const LOAF: [(&str, &[u8]); 3] = [
+const LOAF: [(&str, &[u8]); 4] = [
     ("logo/cat.svg", include_bytes!("../../assets/logo/cat.svg")),
     ("icons/hash.svg", include_bytes!("../../assets/icons/hash.svg")),
     ("icons/house.svg", include_bytes!("../../assets/icons/house.svg")),
+    ("icons/send.svg", include_bytes!("../../assets/icons/send.svg")),
 ];
 
 /// Serves Loaf's own files, then everything else from gpui-component's icon
@@ -48,6 +49,7 @@ mod unit_tests {
         assert!(Assets.load("icons/check.svg").unwrap().is_some());
         assert!(Assets.load("icons/house.svg").unwrap().is_some());
         assert!(Assets.load("icons/hash.svg").unwrap().is_some());
+        assert!(Assets.load("icons/send.svg").unwrap().is_some());
         assert!(Assets.load("logo/nothing.svg").unwrap().is_none());
     }
 }
