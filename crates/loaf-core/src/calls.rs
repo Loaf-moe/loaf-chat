@@ -145,6 +145,13 @@ impl Calls {
             .map_or_else(AudioSettingsChanges::ended, |rooms| rooms.calls().audio())
     }
 
+    /// Publishes the microphone again in a call where the operating system
+    /// refused it or the machine had no input: the app calls this when
+    /// either may have changed, as when its window becomes active again.
+    pub fn retry_microphone(&self) {
+        self.change_audio(CallsService::retry_microphone);
+    }
+
     /// Has the account's calls make `change`; nothing once the account has
     /// been signed out.
     fn change_audio(&self, change: impl FnOnce(&CallsService)) {
@@ -237,6 +244,9 @@ pub struct Call {
     /// backend that reads. A backend being connected to for people it hasn't
     /// failed for isn't here until that fails.
     pub unheard: Vec<CallError>,
+    /// Why this device isn't heard, while the call goes on: its microphone
+    /// couldn't be published, or its own backend can't be connected.
+    pub unsent: Vec<CallError>,
 }
 
 impl Call {
@@ -247,6 +257,7 @@ impl Call {
             encryption,
             connection: CallConnection::Joining,
             unheard: Vec::new(),
+            unsent: Vec::new(),
         }
     }
 }
@@ -393,6 +404,14 @@ pub enum CallError {
     /// This machine has no audio input, or it couldn't be opened.
     #[error("the audio input couldn't be opened: {text}")]
     NoAudioInput {
+        /// The media engine's own text.
+        text: String,
+    },
+    /// The backend at `code` didn't take this device's microphone.
+    #[error("{code} didn't take the microphone: {text}")]
+    MicrophoneNotSent {
+        /// The host of the backend's `LiveKit` server.
+        code: String,
         /// The media engine's own text.
         text: String,
     },

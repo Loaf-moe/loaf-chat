@@ -29,6 +29,9 @@ rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs
 async-trait = "0.1.92"
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 futures-util = { version = "0.3.34", default-features = false }
+# Lets the connection, which is shared between threads, hold the future
+# that publishes its microphone; in the build already through reqwest.
+sync_wrapper = { version = "1.0.2", default-features = false }
 tokio = { version = "1.54.1", features = ["rt", "sync"] }
 frust-auth-session = "=0.6.8"
 keyring-core = "1.1"

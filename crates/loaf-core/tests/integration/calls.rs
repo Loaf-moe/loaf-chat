@@ -5,7 +5,7 @@ use core::slice::from_ref;
 use core::time::Duration;
 
 use loaf_core::calls::{
-    AudioDevice, AudioDeviceId, AudioDevices, AudioSettings, CallConnection, CallError, CallStage, CallStatus,
+    AudioDevice, AudioDeviceId, AudioDevices, AudioSettings, Call, CallConnection, CallError, CallStage, CallStatus,
     CallStatuses, Calls, DeviceChoice, PersonVolume, Volume,
 };
 use loaf_core::core::Core;
@@ -215,6 +215,40 @@ impl Fixture {
                 CallStatus::None | CallStatus::Active(_) => {}
             }
         }
+    }
+
+    /// Reads the statuses until a connected call has `unsent`, and returns
+    /// the call.
+    async fn wait_for_unsent(&self, unsent: &[CallError]) -> Call {
+        let mut statuses = self.calls().status();
+        loop {
+            match next(&mut statuses).await.unwrap() {
+                CallStatus::Active(call) if call.connection == CallConnection::Connected && call.unsent == unsent => {
+                    return call;
+                }
+                CallStatus::Ended {
+                    room: _,
+                    error,
+                    during: _,
+                } => panic!("the call ended: {error}"),
+                CallStatus::None | CallStatus::Active(_) => {}
+            }
+        }
+    }
+
+    /// The latest connection to the homeserver's own backend.
+    fn own_connection(&self) -> FakeConnection {
+        self.connection_to(&self.tokens).unwrap()
+    }
+
+    /// Waits until the microphone was published on the own backend as
+    /// `published` says: muted or not at each publish, oldest first.
+    async fn wait_for_published(&self, published: &[bool]) {
+        wait_until(async || {
+            self.connection_to(&self.tokens)
+                .is_some_and(|connection| connection.published == published)
+        })
+        .await;
     }
 
     /// Reads the statuses until the call the account had joined has ended,
@@ -591,14 +625,13 @@ async fn a_membership_this_device_left_behind_is_replaced() {
 }
 
 #[tokio::test]
-async fn another_persons_backend_is_the_one_connected_to() {
+async fn another_persons_backend_is_connected_beside_the_own() {
     let theirs = start_token_service().await;
     let fixture = account_in(lounge_room().in_call_on(&theirs.url(), &[myra()])).await;
     fixture.join_lounge().await;
 
-    assert_eq!(theirs.requests().len(), 1);
-    assert_eq!(fixture.tokens.requests(), NONE);
-    // The membership still names the account's own homeserver's backend.
+    wait_until(async || theirs.requests().len() == 1 && fixture.tokens.requests().len() == 1).await;
+    // The membership names the account's own homeserver's backend.
     assert_eq!(
         fixture.memberships()[0]["foci_preferred"][0]["livekit_service_url"],
         json!(fixture.tokens.url())
@@ -1176,8 +1209,8 @@ async fn the_call_is_back_once_every_connection_is() {
         .in_call_on(&second.url(), &[carol()]);
     let fixture = account_in(room).await;
     fixture.join_lounge().await;
-    wait_until(async || fixture.device.media.connections().len() == 2).await;
-    let mut statuses = fixture.calls().status().unwrap();
+    wait_until(async || fixture.device.media.connections().len() == 3).await;
+    let mut statuses = fixture.calls().status();
     fixture.emit(&second, MediaEvent::Reconnecting);
     wait_for_connection(&mut statuses, CallConnection::Reconnecting).await;
     // The first connection's events are read before the second's.
@@ -1259,7 +1292,7 @@ async fn a_person_on_another_backend_gets_a_connection_and_loses_it() {
     let joined = room.in_call_on(&second.url(), &[carol()]);
     fixture.sync.set(from_ref(&joined), 1);
     wait_until(async || fixture.connection_to(&second).is_some()).await;
-    assert_eq!(fixture.device.media.connections().len(), 2);
+    assert_eq!(fixture.device.media.connections().len(), 3);
 
     fixture.sync.set(&[joined.left_call("@carol:example.org", "CAROL")], 1);
     wait_until(async || fixture.connection_to(&second).unwrap().disconnected).await;
@@ -1368,15 +1401,17 @@ async fn every_backend_failing_at_join_ends_the_call() {
         .in_call_on(&first.url(), &[myra()])
         .in_call_on(&second.url(), &[carol()]);
     let fixture = account_in(room).await;
-    for service in [&first, &second] {
+    for service in [&fixture.tokens, &first, &second] {
         fixture
             .device
             .media
             .fail_connects_to(&service.sfu_host(), MediaError::Unreachable);
     }
 
-    // The error is that of the backend whose people joined first.
-    let unreachable = CallError::BackendUnreachable { host: first.sfu_host() };
+    // The error is the own backend's.
+    let unreachable = CallError::BackendUnreachable {
+        host: fixture.sfu_host(),
+    };
     assert_eq!(fixture.fail_to_join_lounge().await, unreachable);
     fixture.calls().leave().await;
     assert_eq!(fixture.memberships(), NONE);
@@ -1582,7 +1617,8 @@ async fn a_call_is_connected_while_another_backend_is_still_tried() {
 
     let status = next(&mut fixture.calls().status().unwrap()).await.unwrap();
     assert!(matches!(status, CallStatus::Active(call) if call.unheard.is_empty()));
-    assert_eq!(fixture.device.media.connections().len(), 1);
+    // The own backend's and the first's.
+    wait_until(async || fixture.device.media.connections().len() == 2).await;
     fixture.to_device.send(key_of(&carol(), LOUNGE, 0));
     fixture.wait_for_key_on(&first).await;
     held.release();
@@ -1609,9 +1645,10 @@ async fn leaving_while_a_backend_still_connects_leaves_nothing_connected() {
     fixture.calls().leave().await;
     fixture.device.media.release_connects();
 
+    // The own backend's and the first's; the slow one's was given up on.
     let connections = fixture.device.media.connections();
-    assert_eq!(connections.len(), 1);
-    assert!(connections[0].disconnected);
+    assert_eq!(connections.len(), 2);
+    assert!(connections.iter().all(|made| made.disconnected));
     assert_eq!(fixture.memberships().last(), Some(&json!({})));
 }
 
@@ -1687,8 +1724,8 @@ async fn a_connection_that_ends_is_reported_while_another_still_closes() {
         .in_call_on(&second.url(), &[carol()]);
     let fixture = account_in(room).await;
     fixture.join_lounge().await;
-    wait_until(async || fixture.device.media.connections().len() == 2).await;
-    fixture.device.media.hang_disconnects_from(&second.sfu_host());
+    wait_until(async || fixture.device.media.connections().len() == 3).await;
+    fixture.device.media.hang_disconnects_from(&sfu_host(&second));
 
     fixture.emit(&first, MediaEvent::Ended(MediaEnd::Removed));
 
@@ -1946,4 +1983,171 @@ async fn the_machines_devices_are_the_engines() {
     fixture.device.media.set_devices(devices.clone());
 
     assert_eq!(fixture.calls().audio_devices(), Ok(devices));
+}
+
+#[tokio::test]
+async fn joining_publishes_the_microphone_on_the_own_backend() {
+    let theirs = start_token_service().await;
+    let fixture = account_in(lounge_room().in_call_on(&theirs.url(), &[myra()])).await;
+
+    fixture.join_lounge().await;
+
+    fixture.wait_for_published(&[false]).await;
+    assert_eq!(fixture.connection_to(&theirs).unwrap().published, [false; 0]);
+    fixture.wait_for_unsent(&[]).await;
+}
+
+#[tokio::test]
+async fn muting_reaches_the_connection() {
+    let fixture = account_in_lounge().await;
+    fixture.join_lounge().await;
+    fixture.wait_for_published(&[false]).await;
+
+    fixture.calls().set_muted(true);
+
+    wait_until(async || fixture.own_connection().muted == Some(true)).await;
+    fixture.calls().set_muted(false);
+    wait_until(async || fixture.own_connection().muted == Some(false)).await;
+}
+
+#[tokio::test]
+async fn mute_before_the_call_connects_publishes_muted() {
+    let fixture = account_in_lounge().await;
+    fixture.device.media.hold_connects();
+    fixture.calls().join(&lounge());
+    fixture.device.media.wait_for_connect().await;
+
+    fixture.calls().set_muted(true);
+    fixture.device.media.release_connects();
+
+    // The microphone is never live for a moment.
+    fixture.wait_for_published(&[true]).await;
+}
+
+#[tokio::test]
+async fn a_second_call_is_joined_as_muted_as_the_first() {
+    let fixture = account_in_lounge().await;
+    fixture.join_lounge().await;
+    fixture.calls().set_muted(true);
+    fixture.calls().leave().await;
+
+    fixture.join_lounge().await;
+
+    fixture.wait_for_published(&[true]).await;
+}
+
+#[tokio::test]
+async fn a_microphone_that_cant_be_sent_leaves_the_call_listening() {
+    let no_input = "no input device was found".to_owned();
+    let refusals = [
+        (MediaError::MicrophoneRefused, CallError::MicrophoneRefused),
+        (
+            MediaError::NoAudioInput {
+                message: no_input.clone(),
+            },
+            CallError::NoAudioInput { text: no_input },
+        ),
+    ];
+    for (refusal, unsent) in refusals {
+        let fixture = account_in_lounge().await;
+        fixture.device.media.refuse_microphone(refusal);
+
+        fixture.join_lounge().await;
+
+        let call = fixture.wait_for_unsent(&[unsent]).await;
+        assert_eq!(call.unheard, []);
+        assert_eq!(fixture.own_connection().published, [false; 0]);
+    }
+}
+
+#[tokio::test]
+async fn the_own_backend_failing_leaves_the_others_heard() {
+    let theirs = start_token_service().await;
+    let fixture = account_in(lounge_room().in_call_on(&theirs.url(), &[myra()])).await;
+    fixture
+        .device
+        .media
+        .fail_connects_to(&fixture.sfu_host(), MediaError::Unreachable);
+
+    fixture.join_lounge().await;
+
+    let unreachable = CallError::BackendUnreachable {
+        host: fixture.sfu_host(),
+    };
+    let call = fixture.wait_for_unsent(&[unreachable]).await;
+    // Nobody is on the own backend, so nobody goes unheard.
+    assert_eq!(call.unheard, []);
+    assert!(fixture.connection_to(&theirs).is_some());
+}
+
+#[tokio::test]
+async fn allowing_the_microphone_publishes_it() {
+    let fixture = account_in_lounge().await;
+    fixture.device.media.refuse_microphone(MediaError::MicrophoneRefused);
+    fixture.join_lounge().await;
+    fixture.wait_for_unsent(&[CallError::MicrophoneRefused]).await;
+
+    fixture.device.media.allow_microphone();
+    fixture.calls().retry_microphone();
+
+    fixture.wait_for_published(&[false]).await;
+    fixture.wait_for_unsent(&[]).await;
+}
+
+#[tokio::test]
+async fn retrying_a_microphone_that_is_still_refused_changes_nothing() {
+    let fixture = account_in_lounge().await;
+    fixture.device.media.refuse_microphone(MediaError::MicrophoneRefused);
+    fixture.join_lounge().await;
+    fixture.wait_for_unsent(&[CallError::MicrophoneRefused]).await;
+
+    fixture.calls().retry_microphone();
+    fixture.calls().retry_microphone();
+
+    fixture.device.media.allow_microphone();
+    fixture.calls().retry_microphone();
+    fixture.wait_for_published(&[false]).await;
+}
+
+#[tokio::test]
+async fn choosing_an_input_publishes_again() {
+    let fixture = account_in_lounge().await;
+    let no_input = "no input device was found".to_owned();
+    fixture.device.media.refuse_microphone(MediaError::NoAudioInput {
+        message: no_input.clone(),
+    });
+    fixture.join_lounge().await;
+    fixture
+        .wait_for_unsent(&[CallError::NoAudioInput { text: no_input }])
+        .await;
+
+    fixture.device.media.allow_microphone();
+    fixture.calls().choose_input(device_named("Yeti Nano"));
+
+    fixture.wait_for_published(&[false]).await;
+    fixture.wait_for_unsent(&[]).await;
+}
+
+#[tokio::test]
+async fn a_track_the_backend_refused_is_not_published_again() {
+    let fixture = account_in_lounge().await;
+    fixture.device.media.refuse_microphone(MediaError::Other {
+        message: "track refused".to_owned(),
+    });
+    fixture.join_lounge().await;
+    let refused = CallError::MicrophoneNotSent {
+        code: fixture.sfu_host(),
+        text: "track refused".to_owned(),
+    };
+    fixture.wait_for_unsent(from_ref(&refused)).await;
+    fixture.device.media.allow_microphone();
+
+    fixture.calls().retry_microphone();
+    fixture.calls().choose_input(device_named("Yeti Nano"));
+
+    // The mute reaches the call after both, and nothing was published.
+    fixture.calls().set_muted(true);
+    wait_until(async || audio_of(&fixture.calls()).await.muted).await;
+    fixture.wait_for_unsent(&[refused]).await;
+    assert_eq!(fixture.own_connection().published, [false; 0]);
 }

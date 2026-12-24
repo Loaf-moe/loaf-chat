@@ -284,7 +284,13 @@ pub struct PersonVolume(/* percent, 0..=200 */);
 
 pub enum DeviceChoice { SystemDefault, Device(AudioDeviceId) }
 
-pub struct AudioDevices { pub inputs: Vec<AudioDevice>, pub outputs: Vec<AudioDevice> }
+pub struct AudioDevices {
+    pub inputs: Vec<AudioDevice>,
+    /// The name of the device behind "System default"; `None` with no input.
+    pub default_input: Option<String>,
+    pub outputs: Vec<AudioDevice>,
+    pub default_output: Option<String>,
+}
 pub struct AudioDevice { pub id: AudioDeviceId, pub name: String }
 
 pub struct AudioSettings {
@@ -304,6 +310,13 @@ pub struct Level(/* 0..=100 */);
 
 - `Volume` can only hold 0 to 100 and `PersonVolume` 0 to 200; each
   builds itself from a percent (`TryFrom<u8>`).
+- A device is known by its name (`AudioDeviceId` holds it): the ids WebRTC
+  gives on macOS are CoreAudio object ids, which change when a device is
+  plugged in again, so a name is what can be remembered between runs. Two
+  devices with one name can't be told apart.
+- `Calls::retry_microphone()` publishes again in a call whose microphone
+  the operating system refused or that had no input; the shell calls it
+  when its window becomes active.
 - The settings can be set with no call on: they apply to the next one.
 - `voices` reports a person once, speaking when any of their devices is,
   muted when all of them are. It is empty outside a call. It is separate
@@ -429,8 +442,9 @@ pub trait MediaEngine: Send + Sync {
 #[async_trait]
 pub trait MediaConnection: Send + Sync {
     fn set_key(&self, identity: &str, index: u8, key: Vec<u8>);
-    /// Publishes this device's microphone on the connection.
-    async fn publish_microphone(&self, muted: bool) -> Result<(), MediaError>;
+    /// Starts publishing this device's microphone on the connection; how
+    /// it went comes as `MicrophoneSent` or `MicrophoneNotSent`.
+    fn publish_microphone(&mut self, muted: bool);
     /// Stops or resumes sending the microphone.
     fn set_muted(&self, muted: bool);
     /// Plays `identity` at `percent` of how it is sent: playback times the
@@ -444,10 +458,24 @@ pub enum MediaEvent {
     Reconnecting, Reconnected, Ended(MediaEnd),
     /// Who on the connection is speaking and who is muted.
     Voices(Vec<MediaVoice>),
+    /// This device's microphone is published, or couldn't be.
+    MicrophoneSent,
+    MicrophoneNotSent(MediaError),
     /// The device in use went away and the system default took over.
     DeviceFellBack { direction: AudioDirection, gone: String, now: String },
+    /// The machine's audio inputs changed.
+    InputsChanged,
 }
 ```
+
+Publishing is started and reported by event, not awaited: on first use
+macOS's prompt can stay open for any length of time, and the connection's
+other events (keys, people, reconnects) must go on meanwhile.
+
+The engine is told the microphone volume and the chosen devices at
+sign-in and at each change; the adapter applies them when a call's audio
+starts, since WebRTC's audio device and processing exist only while a
+connection is open.
 
 `MediaError` gains `MicrophoneRefused` and `NoAudioInput { message }`.
 `FakeMediaEngine` gains the same: scripted devices, refusals and voices,
