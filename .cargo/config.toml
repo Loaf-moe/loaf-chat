@@ -2,9 +2,3 @@
 # Build aws-lc-sys's own AWS-LC. Some distros (Arch, CachyOS) ship one under
 # /usr whose symbols the crate's bindings don't match, which fails the link.
 AWS_LC_SYS_USE_SYSTEM = "0"
-# LiveKit's C++ bridge builds with clang 21 on Linux (`mise run linux-deps`
-# installs it). Every C and C++ build for a Linux target uses these.
-CC_x86_64_unknown_linux_gnu = "clang-21"
-CXX_x86_64_unknown_linux_gnu = "clang++-21"
-CC_aarch64_unknown_linux_gnu = "clang-21"
-CXX_aarch64_unknown_linux_gnu = "clang++-21"

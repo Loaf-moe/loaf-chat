@@ -506,7 +506,8 @@ connections and timers and ends with the call or the session.
   that came with a text has it before the code: "… refused the call token:
   Not on the list (M_FORBIDDEN)."
 - `mise.toml`: `linux-deps` gains what `webrtc-sys` needs on Ubuntu (clang
-  21 from apt.llvm.org, `libglib2.0-dev`, `libclang-dev`,
+  21 from apt.llvm.org, with `clang` and `clang++` made to mean it, since
+  `webrtc-sys` calls `clang++` by that name; `libglib2.0-dev`, `libclang-dev`,
   `libjpeg-turbo8-dev`) and what PulseAudio/ALSA playout links. CI's time
   with it is measured on the PR's first run and reported to Chris before
   anything else is asked of CI.

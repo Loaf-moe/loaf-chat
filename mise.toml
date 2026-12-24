@@ -20,13 +20,15 @@ run = "cargo fetch --locked"
 [tasks.linux-deps]
 description = "Install the system libraries GPUI and LiveKit link on Linux (Ubuntu, as CI runs)"
 # clang 21 comes from apt.llvm.org: LiveKit's prebuilt libwebrtc and its C++
-# bridge build with it.
+# bridge build with it. webrtc-sys calls `clang++` by that name, so the last
+# line makes `clang` and `clang++` mean version 21.
 run = """
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libfreetype-dev libglib2.0-dev libclang-dev libjpeg-turbo8-dev libasound2-dev libpulse-dev lsb-release wget gnupg
 llvm_sh="$(mktemp)"
 wget -qO "$llvm_sh" https://apt.llvm.org/llvm.sh
 sudo bash "$llvm_sh" 21
+sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-21 210 --slave /usr/bin/clang++ clang++ /usr/bin/clang++-21
 """
 
 [tasks.build]
