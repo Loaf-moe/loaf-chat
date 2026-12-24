@@ -563,8 +563,10 @@ Marked so Chris can overrule them:
   confirmation.
 - A key that reached only some devices (`KeysNotSent`, or a failed key
   request) leaves the mute control enabled: the microphone is live to
-  everyone who has the key. Its banner is awaiting Chris: the board's
-  "you can't be heard" is drawn for a microphone nobody hears.
+  everyone who has the key. Its banner's words are settled with the
+  design system session (Chris, 2026-12-24: "Tell the design agent and
+  sort it out."); proposed to it: Danger, 5 seconds, "not everyone can
+  hear you" / a sentence naming whose devices couldn't be given the key.
 - A remembered device that is absent when a call is joined shows no
   banner; the picker shows the system default in use.
 - The media key goes to unverified devices in the call too.
