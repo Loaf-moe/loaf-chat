@@ -21,6 +21,8 @@ mod membership;
 mod run;
 /// Where `calls` talks to matrix-sdk's client and rooms.
 mod sdk;
+/// The audio settings, observed and kept between runs.
+mod settings;
 /// The token exchange with a backend's token service.
 mod token;
 
@@ -35,11 +37,12 @@ pub use audio::{
     PlayedVolume, Voice, Volume, VolumeOutOfRange,
 };
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use sdk::{extend_call_membership, forget_encryption, restart_delayed_leave};
+pub(crate) use sdk::{extend_call_membership, keep_call_audio, restart_delayed_leave};
+pub use settings::AudioSettingsChanges;
 
 use crate::ports::media_engine::MediaEncryption;
 use crate::rooms::RoomId;
-use crate::session::{DeviceId, Ended, Session, UserId};
+use crate::session::{DeviceId, Session, UserId};
 
 /// The signed-in account's call: the one it is in, and joining and
 /// leaving. An account is in one call at a time. Once the account has been
@@ -89,6 +92,65 @@ impl Calls {
     /// [`Ended`] when the account has already been signed out.
     pub fn status(&self) -> Result<CallStatuses, Ended> {
         Ok(self.session.rooms_of(&self.device)?.calls().statuses())
+    }
+
+    /// Mutes or unmutes this device's microphone, now and for the calls
+    /// joined after, until the app quits.
+    pub fn set_muted(&self, muted: bool) {
+        self.change_audio(|calls| calls.set_muted(muted));
+    }
+
+    /// Sets how loud the microphone is sent.
+    pub fn set_microphone_volume(&self, volume: Volume) {
+        self.change_audio(|calls| calls.set_microphone_volume(volume));
+    }
+
+    /// Sets how loud every call is heard.
+    pub fn set_playback_volume(&self, volume: Volume) {
+        self.change_audio(|calls| calls.set_playback_volume(volume));
+    }
+
+    /// Sets how loud `person` is heard, in every call.
+    pub fn set_volume_of(&self, person: &UserId, volume: PersonVolume) {
+        self.change_audio(|calls| calls.set_volume_of(person, volume));
+    }
+
+    /// Uses `choice` as the microphone, now and in later calls.
+    pub fn choose_input(&self, choice: DeviceChoice) {
+        self.change_audio(|calls| calls.choose_input(choice));
+    }
+
+    /// Uses `choice` to play calls on, now and in later calls.
+    pub fn choose_output(&self, choice: DeviceChoice) {
+        self.change_audio(|calls| calls.choose_output(choice));
+    }
+
+    /// The machine's audio devices as they are now; none once the account
+    /// has been signed out.
+    ///
+    /// # Errors
+    ///
+    /// The machine's audio couldn't be asked.
+    pub fn audio_devices(&self) -> Result<AudioDevices, CallError> {
+        self.session
+            .rooms_of(&self.device)
+            .map_or_else(|| Ok(AudioDevices::default()), |rooms| rooms.calls().audio_devices())
+    }
+
+    /// The audio settings now and as they change.
+    #[must_use]
+    pub fn audio(&self) -> AudioSettingsChanges {
+        self.session
+            .rooms_of(&self.device)
+            .map_or_else(AudioSettingsChanges::ended, |rooms| rooms.calls().audio())
+    }
+
+    /// Has the account's calls make `change`; nothing once the account has
+    /// been signed out.
+    fn change_audio(&self, change: impl FnOnce(&CallsService)) {
+        if let Some(rooms) = self.session.rooms_of(&self.device) {
+            change(rooms.calls());
+        }
     }
 }
 

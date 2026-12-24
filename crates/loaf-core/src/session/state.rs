@@ -16,8 +16,8 @@ use super::sign_in::Server;
 use super::stored::StoredSession;
 use super::{DeviceId, UserId};
 #[cfg(any(test, feature = "test-support"))]
-use crate::calls::{CallError, extend_call_membership, forget_encryption, restart_delayed_leave};
-use crate::rooms::Rooms;
+use crate::calls::{CallError, extend_call_membership, keep_call_audio, restart_delayed_leave};
+use crate::rooms::{Profiles, Rooms};
 #[cfg(any(test, feature = "test-support"))]
 use crate::rooms::{RoomId, SpaceRow, kept_space_rows};
 #[cfg(any(test, feature = "test-support"))]
@@ -296,6 +296,32 @@ impl Account {
         let (room, service_url) = (room.clone(), service_url.to_owned());
         self.session
             .run(async move { extend_call_membership(&client, &room, &service_url, lifetimes).await })
+            .await
+    }
+
+    /// Has this sign-in's store hold `value` as its audio settings, for
+    /// tests; does nothing once it has been signed out.
+    ///
+    /// # Errors
+    ///
+    /// The store wouldn't take it.
+    pub(crate) async fn keep_call_audio(&self, value: Vec<u8>) -> Result<(), matrix_sdk::StoreError> {
+        let Some(client) = self.session.client_of(&self.login.device) else {
+            return Ok(());
+        };
+        self.session
+            .run(async move { keep_call_audio(&client, value).await })
+            .await
+    }
+
+    /// Whether this sign-in's store holds the audio settings as they are
+    /// now; false once it has been signed out.
+    pub(crate) async fn is_call_audio_kept(&self) -> bool {
+        let Some(rooms) = self.session.rooms_of(&self.login.device) else {
+            return false;
+        };
+        self.session
+            .run(async move { rooms.calls().is_audio_kept().await })
             .await
     }
 

@@ -316,7 +316,18 @@ impl RoomsService {
         let finished_before = has_finished_before(&sync).await;
         let server = user.server_name().to_owned();
         let space_rows = SpaceRows::load(&sync).await;
-        let report = SyncReport::new(&sync, finished_before, Support::Unchecked);
+        let stored = sync.stored_values();
+        let profile = SharedObservable::new(Profile {
+            display_name: stored.display_name().await,
+        });
+        let arrived = sync.room_count();
+        let report = SyncReport {
+            finished_before,
+            expected: sync.server_room_count(arrived),
+            arrived,
+            running: true,
+        };
+        let calls = CallsService::new(client, media, Arc::clone(runtime)).await;
         let service = Arc::new(Self {
             runtime: Arc::clone(runtime),
             state: SharedObservable::new(SyncState::after(&report, &server)),
@@ -334,7 +345,8 @@ impl RoomsService {
             tasks: Mutex::new(Vec::new()),
             one_shots: Mutex::new(Vec::new()),
             warm_up: Arc::new(Mutex::new(WarmUp::Due)),
-            calls: CallsService::new(client, media, Arc::clone(runtime)),
+            calls,
+            profile_asker: ProfileAsker::new(client.clone(), stored, profile.clone()),
             profile,
         });
         service.watch_sync();
