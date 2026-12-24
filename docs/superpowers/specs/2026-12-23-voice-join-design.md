@@ -469,10 +469,12 @@ connections and timers and ends with the call or the session.
 - `ui/row_list.rs` and the column: the arrow keys move a highlight and
   Enter opens the highlighted row through the same path a click takes,
   which emits `RowOpening`. The highlight starts from the open row.
-- `quit.rs`: every way to quit (the last window closing, the shortcut, the
-  menu) awaits `calls.leave()` and then calls `cx.quit()`. gpui's own quit
-  on the last window closing, its default on Linux, is turned off, so the
-  leave isn't cut short.
+- `quit.rs`: the last window closing, the shortcut and the menu each await
+  `calls.leave()` and then call `cx.quit()`. gpui's own quit on the last
+  window closing, its default on Linux, is turned off, so the leave isn't
+  cut short. A quit the system runs (the Dock's Quit, logging out) gets
+  gpui's 200 ms shutdown, and the homeserver's delayed leave takes the
+  device out of the call within 8 s.
 - `ui/`: whatever components the wires name (the call section, the
   5-second error), built on gpui-component where one fits.
 - `messages.rs`: the call section's words, the reconnecting line, and one
