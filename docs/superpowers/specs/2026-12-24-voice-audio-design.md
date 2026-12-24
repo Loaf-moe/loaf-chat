@@ -340,6 +340,17 @@ person can hear is never ended because they can't be heard.
   in `unsent`.
 - The own backend failing leaves the call listen-only, with its error in
   `unsent`; the rest of the call goes on as `unheard` does today.
+- **macOS has not been asked yet** (first use): the adapter asks for
+  access through AVFoundation, which shows macOS's prompt, and publishes
+  when the person allows it; the call is joined and heard meanwhile. A
+  refusal there is `MicrophoneRefused`. Capture is never started while the
+  status is undetermined, so a microphone is never shown live while macOS
+  sends silence.
+- **Being heard again** after something in `unsent` (awaiting Chris):
+  choosing an input device publishes again, and so does unmuting where the
+  mute control is enabled; nothing else retries during the call, and the
+  next join starts fresh. Access granted in System Settings during a call
+  is picked up by the next of those.
 
 ### Media keys, sending
 
@@ -359,7 +370,20 @@ As matrix-js-sdk's `RTCEncryptionManager` does over to-device:
   to everyone left, and used 5 s later.
 - The 5 s and 10 s are the protocol's, as the delayed leave's restart is:
   no dependency has them.
-- Devices the key couldn't be encrypted for are `KeysNotSent`.
+- The key goes to every device with a membership in the call, verified or
+  not (`CollectStrategy::AllDevices`), as Element Call sends it.
+- Devices the key couldn't be encrypted for are `KeysNotSent`. A key
+  request the homeserver didn't take (after matrix-sdk's own retry) is
+  `HomeserverUnreachable` in `unsent`; the devices that didn't get the
+  current key are sent it at the next change of the call's people, the
+  moment keys go out anyway. Nothing of ours retries between.
+- The microphone is published whether or not the key reached anyone: those
+  who have the key hear it.
+- A rotated key is put into use 5 s after it was sent through the
+  connection's frame cryptors (`Room::e2ee_manager().frame_cryptors()`,
+  `FrameCryptor::set_key_index`); `livekit` never switches index by
+  itself. The port's `set_key` for this device's identity carries the
+  index to use.
 
 ### Remembering
 
@@ -481,7 +505,11 @@ One plan. The patch comes first, with a throwaway check that the volume
 and the gain do what this doc assumes and of what the device module does
 when the chosen device is unplugged. If the gain can't be reached, or an
 unplugged device is neither replaced nor reported, the work stops and goes
-back to Chris with what was found. Then core against the fake engine, the
+back to Chris with what was found; so does a device module that replaces
+an unplugged device and says nothing, since the "disconnected" banner
+would then have no source but a timer of ours. Whether AVFoundation's
+access request is reachable without `unsafe` of ours is checked here too.
+Then core against the fake engine, the
 adapter, and a real call with the microphone before the controls are
 drawn. The components and the controls come last, from the published
 wires.
@@ -519,5 +547,10 @@ Marked so Chris can overrule them:
 - "This Mac has no input device." is the board's sentence; on Linux the
   app says "This computer has no input device." Awaiting Chris's
   confirmation.
-- `KeysNotSent` shows as the "you can't be heard" banner, with the
-  sentence naming the people whose devices couldn't be given the key.
+- A key that reached only some devices (`KeysNotSent`, or a failed key
+  request) leaves the mute control enabled: the microphone is live to
+  everyone who has the key. Its banner is awaiting Chris: the board's
+  "you can't be heard" is drawn for a microphone nobody hears.
+- A remembered device that is absent when a call is joined shows no
+  banner; the picker shows the system default in use.
+- The media key goes to unverified devices in the call too.
