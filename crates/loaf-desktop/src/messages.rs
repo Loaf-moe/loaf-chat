@@ -5,8 +5,8 @@
 
 use std::path::Path;
 
-use chrono::{NaiveDate, Timelike as _};
-use loaf_core::calls::CallError;
+use chrono::{Datelike as _, Local, NaiveDate, TimeZone as _, Timelike as _};
+use loaf_core::calls::{AudioDirection, CallError};
 use loaf_core::ports::secret_store::SecretStoreError;
 use loaf_core::rooms::RequiredFeature;
 use loaf_core::session::{
@@ -402,8 +402,15 @@ pub const LEAVE_CALL: &str = "leave call";
 pub const LOST_CONNECTION: &str = "lost connection";
 /// The line under [`LOST_CONNECTION`].
 pub const RECONNECTING: &str = "Reconnecting.";
-/// Why the audio output of a machine with nothing to play on can't be opened.
-pub const NO_OUTPUT_DEVICE: &str = "no output device was found";
+/// Why the audio of a machine with nothing to play on, or nothing to
+/// capture from, can't be opened.
+#[must_use]
+pub fn no_device_found(direction: AudioDirection) -> String {
+    match direction {
+        AudioDirection::Input => "no input device was found".to_owned(),
+        AudioDirection::Output => "no output device was found".to_owned(),
+    }
+}
 /// The banner's title when an error ends a call the account was in.
 pub const CALL_ENDED: &str = "call ended";
 /// The banner's title when the people on one call backend can't be heard.
@@ -455,6 +462,11 @@ pub fn call_error(channel: &str, error: &CallError) -> String {
         CallError::NoAudioOutput { text } => match text.trim_end_matches('.') {
             "" => "Couldn't open the audio output.".to_owned(),
             text => format!("Couldn't open the audio output: {text}."),
+        },
+        CallError::MicrophoneRefused => "macOS denied loaf access to the microphone.".to_owned(),
+        CallError::NoAudioInput { text } => match text.trim_end_matches('.') {
+            "" => "Couldn't open the audio input.".to_owned(),
+            text => format!("Couldn't open the audio input: {text}."),
         },
         CallError::NotAVoiceChannel => "It isn't a voice channel you've joined.".to_owned(),
         CallError::LeftRoom => format!("You're no longer in {channel}."),

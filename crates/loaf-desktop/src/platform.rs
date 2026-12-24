@@ -13,6 +13,7 @@ pub mod auth_browser;
 #[cfg(target_os = "linux")]
 pub mod loopback;
 pub mod media_engine;
+pub mod microphone_access;
 pub mod secret_store;
 
 /// The ports for this platform.
@@ -27,7 +28,7 @@ pub fn ports() -> Result<Platform, SecretStoreError> {
         auth_browser: Arc::new(auth_browser::WebAuthSheet),
         #[cfg(target_os = "linux")]
         auth_browser: Arc::new(loopback::Loopback::default()),
-        media: Arc::new(media_engine::LiveKitEngine),
+        media: Arc::new(media_engine::LiveKitEngine::default()),
     })
 }
 

@@ -108,7 +108,7 @@ impl PlayedVolume {
 }
 
 /// How loud someone is speaking, from 0 to 100.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Level(u8);
 
 impl Level {
@@ -160,24 +160,42 @@ pub struct AudioDevice {
     pub name: String,
 }
 
-/// The machine's audio devices. The first of each is the one the system
-/// uses by default.
+/// The machine's audio devices.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AudioDevices {
     /// What can be captured from.
     pub inputs: Vec<AudioDevice>,
+    /// The name of the input the system uses by default; `None` when the
+    /// machine has no input.
+    pub default_input: Option<String>,
     /// What can be played on.
     pub outputs: Vec<AudioDevice>,
+    /// The name of the output the system uses by default; `None` when the
+    /// machine has no output.
+    pub default_output: Option<String>,
 }
 
 impl AudioDevices {
-    /// The devices of `direction`.
+    /// Whether `choice` can be captured from: the system default always,
+    /// a device when the machine has it.
     #[must_use]
-    pub fn of(&self, direction: AudioDirection) -> &[AudioDevice] {
-        match direction {
-            AudioDirection::Input => &self.inputs,
-            AudioDirection::Output => &self.outputs,
-        }
+    pub fn has_input(&self, choice: &DeviceChoice) -> bool {
+        has(&self.inputs, choice)
+    }
+
+    /// Whether `choice` can be played on: the system default always, a
+    /// device when the machine has it.
+    #[must_use]
+    pub fn has_output(&self, choice: &DeviceChoice) -> bool {
+        has(&self.outputs, choice)
+    }
+}
+
+/// Whether `choice` is the system default or one of `devices`.
+fn has(devices: &[AudioDevice], choice: &DeviceChoice) -> bool {
+    match choice {
+        DeviceChoice::SystemDefault => true,
+        DeviceChoice::Device(id) => devices.iter().any(|device| device.id == *id),
     }
 }
 
