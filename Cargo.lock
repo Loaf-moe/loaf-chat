@@ -5142,6 +5142,7 @@ dependencies = [
  "gpui-kit-assets",
  "gpui-pre",
  "gpui-pre-platform",
+ "http",
  "keyring-core",
  "livekit",
  "livekit-signaling",

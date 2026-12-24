@@ -1,16 +1,16 @@
-//! A call's media over LiveKit: connects to an SFU, plays what its
-//! participants send through WebRTC's own audio device, and decrypts with
+//! A call's media over `LiveKit`: connects to an SFU, plays what its
+//! participants send through `WebRTC`'s own audio device, and decrypts with
 //! the keys the core hands over.
 
 use async_trait::async_trait;
 use livekit::e2ee::key_provider::{KeyProvider, KeyProviderOptions};
 use livekit::e2ee::{E2eeOptions, EncryptionType};
 use livekit::id::ParticipantIdentity;
+use livekit::rtc_engine::EngineError;
 use livekit::webrtc::native::frame_cryptor::KeyDerivationAlgorithm;
 use livekit::{DisconnectReason, PlatformAudio, Room, RoomError, RoomEvent, RoomOptions};
-use livekit::rtc_engine::EngineError;
 use livekit_signaling::SignalError;
-use loaf_core::ports::media_engine::{MediaConnection, MediaEngine, MediaEnd, MediaError, MediaEvent};
+use loaf_core::ports::media_engine::{MediaConnection, MediaEnd, MediaEngine, MediaError, MediaEvent};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 /// How many of a sender's ratcheted keys are tried for a frame; Element
@@ -20,17 +20,12 @@ const RATCHET_WINDOW: i32 = 10;
 /// How many keys a sender's ring holds: every index a media key can have.
 const KEY_RING_SIZE: i32 = 256;
 
-/// The media engine over LiveKit's Rust SDK.
+/// The media engine over `LiveKit`'s Rust SDK.
 pub struct LiveKitEngine;
 
 #[async_trait]
 impl MediaEngine for LiveKitEngine {
     async fn connect(&self, url: &str, token: &str, encrypted: bool) -> Result<Box<dyn MediaConnection>, MediaError> {
-        // Turns WebRTC's audio device on, which plays every subscribed
-        // track; LiveKit turns it off with the last one dropped.
-        let audio = PlatformAudio::new().map_err(|error| MediaError::Other {
-            message: error.to_string(),
-        })?;
         let keys = encrypted.then(build_key_provider);
         let mut options = RoomOptions::default();
         options.encryption = keys.clone().map(|key_provider| E2eeOptions {
@@ -40,6 +35,19 @@ impl MediaEngine for LiveKitEngine {
         let (room, events) = Room::connect(url, token, options)
             .await
             .map_err(|error| media_error(&error))?;
+        // Turns WebRTC's audio device on, which plays every subscribed
+        // track; LiveKit turns it off with the last one dropped.
+        let audio = match PlatformAudio::new() {
+            Ok(audio) => audio,
+            Err(error) => {
+                if let Err(error) = room.close().await {
+                    tracing::warn!(%error, "closing the LiveKit room failed");
+                }
+                return Err(MediaError::NoAudioOutput {
+                    message: error.to_string(),
+                });
+            }
+        };
         Ok(Box::new(LiveKitConnection {
             room,
             events,
@@ -60,7 +68,7 @@ fn build_key_provider() -> KeyProvider {
     })
 }
 
-/// A LiveKit room this device listens in.
+/// A `LiveKit` room this device listens in.
 struct LiveKitConnection {
     /// The room.
     room: Room,
@@ -68,7 +76,7 @@ struct LiveKitConnection {
     events: UnboundedReceiver<RoomEvent>,
     /// The senders' keys; `None` for an unencrypted call.
     keys: Option<KeyProvider>,
-    /// Keeps WebRTC's audio device on while the room is held.
+    /// Keeps `WebRTC`'s audio device on while the room is held.
     _audio: PlatformAudio,
 }
 
@@ -84,16 +92,18 @@ impl MediaConnection for LiveKitConnection {
     }
 
     async fn next_event(&mut self) -> Option<MediaEvent> {
+        // Who is in the room and what they publish is passed over.
         loop {
-            match self.events.recv().await? {
-                RoomEvent::Reconnecting => return Some(MediaEvent::Reconnecting),
-                RoomEvent::Reconnected => return Some(MediaEvent::Reconnected),
+            let event = self.events.recv().await?;
+            if matches!(event, RoomEvent::Reconnecting) {
+                return Some(MediaEvent::Reconnecting);
+            }
+            if matches!(event, RoomEvent::Reconnected) {
+                return Some(MediaEvent::Reconnected);
+            }
+            if let RoomEvent::Disconnected { reason } = event {
                 // Our own disconnect is no event of the connection's.
-                RoomEvent::Disconnected {
-                    reason: DisconnectReason::ClientInitiated,
-                } => return None,
-                RoomEvent::Disconnected { reason } => return Some(MediaEvent::Ended(media_end(reason))),
-                _ => {}
+                return (reason != DisconnectReason::ClientInitiated).then(|| MediaEvent::Ended(media_end(reason)));
             }
         }
     }
@@ -105,7 +115,7 @@ impl MediaConnection for LiveKitConnection {
     }
 }
 
-/// Why LiveKit says a room ended, as the core names it. (A function, since
+/// Why `LiveKit` says a room ended, as the core names it. (A function, since
 /// both types belong to other crates.)
 fn media_end(reason: DisconnectReason) -> MediaEnd {
     match reason {
@@ -119,35 +129,40 @@ fn media_end(reason: DisconnectReason) -> MediaEnd {
         | DisconnectReason::SignalClose
         | DisconnectReason::ConnectionTimeout
         | DisconnectReason::MediaFailure => MediaEnd::Unreachable,
-        other => MediaEnd::Other(format!("{other:?}")),
+        other @ (DisconnectReason::ClientInitiated
+        | DisconnectReason::DuplicateIdentity
+        | DisconnectReason::UserUnavailable
+        | DisconnectReason::UserRejected
+        | DisconnectReason::SipTrunkFailure
+        | DisconnectReason::AgentError) => MediaEnd::Other(format!("{other:?}")),
     }
 }
 
-/// Why LiveKit couldn't connect, as the core names it: a backend that
-/// gave no usable answer is unreachable, and one that answered with a
-/// refusal is kept in LiveKit's words.
+/// Why `LiveKit` couldn't connect, as the core names it: a backend that
+/// gave no answer is unreachable, and one that answered, with any HTTP
+/// status, is kept in `LiveKit`'s words.
 fn media_error(error: &RoomError) -> MediaError {
     match error {
-        RoomError::Engine(EngineError::Connection(_))
-        | RoomError::Engine(EngineError::Signal(
-            SignalError::Connection(_)
-            | SignalError::Timeout(_)
-            | SignalError::Handshake { .. }
-            | SignalError::Server(..)
-            | SignalError::Closed,
-        )) => MediaError::Unreachable,
-        other => MediaError::Other {
+        RoomError::Engine(
+            EngineError::Connection(_)
+            | EngineError::Signal(SignalError::Connection(_) | SignalError::Timeout(_) | SignalError::Closed),
+        ) => MediaError::Unreachable,
+        other @ (RoomError::Engine(_)
+        | RoomError::Internal(_)
+        | RoomError::Rtc(_)
+        | RoomError::TrackAlreadyPublished
+        | RoomError::AlreadyClosed
+        | RoomError::Request { reason: _, message: _ }) => MediaError::Other {
             message: other.to_string(),
         },
     }
 }
 
-
 #[cfg(test)]
 mod unit_tests {
     use livekit::rtc_engine::EngineError;
-    use livekit_signaling::SignalError;
     use livekit::{DisconnectReason, RoomError};
+    use livekit_signaling::SignalError;
     use loaf_core::ports::media_engine::{MediaEnd, MediaEngine as _, MediaError};
 
     use super::{LiveKitEngine, media_end, media_error};
@@ -160,13 +175,26 @@ mod unit_tests {
         assert_eq!(media_end(DisconnectReason::SignalClose), MediaEnd::Unreachable);
         assert_eq!(media_end(DisconnectReason::JoinFailure), MediaEnd::Unreachable);
         assert_eq!(media_end(DisconnectReason::UnknownReason), MediaEnd::Unreachable);
-        assert!(matches!(media_end(DisconnectReason::DuplicateIdentity), MediaEnd::Other(_)));
+        assert!(matches!(
+            media_end(DisconnectReason::DuplicateIdentity),
+            MediaEnd::Other(_)
+        ));
     }
 
     #[test]
     fn a_backend_that_refuses_is_kept_in_its_own_words() {
         let refused = RoomError::Engine(EngineError::Signal(SignalError::TokenFormat));
-        assert!(matches!(media_error(&refused), MediaError::Other { .. }));
+        assert!(matches!(media_error(&refused), MediaError::Other { message: _ }));
+        let failing = RoomError::Engine(EngineError::Signal(SignalError::Server(
+            http::StatusCode::SERVICE_UNAVAILABLE,
+            "draining".to_owned(),
+        )));
+        assert_eq!(
+            media_error(&failing),
+            MediaError::Other {
+                message: "engine: signal failure: server error: 503 Service Unavailable - draining".to_owned()
+            }
+        );
         let silent = RoomError::Engine(EngineError::Signal(SignalError::Closed));
         assert_eq!(media_error(&silent), MediaError::Unreachable);
     }

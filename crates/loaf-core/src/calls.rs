@@ -6,6 +6,7 @@ mod active;
 /// Call backends and which of them a call's people are on.
 mod backends;
 /// The keys an encrypted call's senders encrypt with.
+#[expect(dead_code, reason = "read once the call hands keys to its connections")]
 mod keys;
 /// The only place in `calls` that touches matrix-sdk's types.
 mod sdk;
@@ -215,6 +216,12 @@ pub enum CallError {
     BackendUnreachable {
         /// The backend's host.
         host: String,
+    },
+    /// This machine's audio output couldn't be opened.
+    #[error("the audio output couldn't be opened: {text}")]
+    NoAudioOutput {
+        /// The media engine's own text.
+        text: String,
     },
     /// The room is no voice channel the account has joined.
     #[error("not a voice channel the account is in")]

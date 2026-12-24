@@ -54,9 +54,12 @@ struct IndexedKey {
 impl MediaKey {
     /// Reads the key in `content`, the content of a media key event that
     /// `sender` sent. `None` for content that isn't a key: a field
-    /// missing, an index past 255, a key that isn't base64.
+    /// missing, an empty device id, an index past 255, a key that isn't base64.
     pub(crate) fn read(sender: &UserId, content: &Value) -> Option<Self> {
         let content = KeyContent::deserialize(content).ok()?;
+        if content.member.claimed_device_id.is_empty() {
+            return None;
+        }
         Some(Self {
             room: RoomId::try_from(content.room_id).ok()?,
             identity: format!("{}:{}", sender.as_str(), content.member.claimed_device_id),
@@ -107,6 +110,8 @@ mod unit_tests {
     fn a_key_with_no_claimed_device_is_no_key() {
         let mut content = content(0, "AAECAw");
         content["member"] = json!({});
+        assert!(MediaKey::read(&sender(), &content).is_none());
+        content["member"] = json!({ "claimed_device_id": "" });
         assert!(MediaKey::read(&sender(), &content).is_none());
     }
 }
