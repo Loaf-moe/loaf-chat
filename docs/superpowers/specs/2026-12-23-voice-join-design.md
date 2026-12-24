@@ -285,7 +285,7 @@ holding the real terms; SDK and port errors convert with `From`:
 | `MembershipRefused { code, text }` | the homeserver refuses the member event | no |
 | `Removed` | the backend removed this device | no |
 | `CallClosed` | the backend closed the call's room | no |
-| `HomeserverUnreachable { server }` | the OpenID or membership request can't reach the homeserver | by matrix-sdk's own request retry |
+| `HomeserverUnreachable { server }` | a request of the join can't reach the homeserver, or gets a 5xx that isn't Matrix's | by matrix-sdk's short retry, 3 tries; the encryption lookup as step 2 below says |
 | `TokenServiceUnreachable { service }` | `/sfu/get` can't be reached | see below |
 | `BackendUnreachable { host }` | LiveKit gave up connecting or reconnecting | by LiveKit, 3 tries / about 60 s |
 | `NoAudioOutput { text }` | this machine's audio output can't be opened | no |
@@ -305,27 +305,43 @@ is the smallest retry that does the first.)
 2. Discover the homeserver's transports; none that is LiveKit ends with
    `NoBackend`. Ask the homeserver whether the room is encrypted when the
    store doesn't know (sliding sync leaves it open for a room with no
-   encryption event).
+   encryption event). matrix-sdk sends the transports request with its
+   short retry. Its encryption lookup takes no request config and follows
+   the client's: one try on a client that signed in this run, and on a
+   restored one 5xx and 429 are tried again for up to 15 minutes and a
+   network failure isn't.
 3. Read the room's active memberships from the store. The backends to
    connect to are the distinct first `foci_preferred` of every other
    member, plus the homeserver's own when nobody else is in the call. (This
    also covers older clients that all use the oldest member's backend.)
 4. For each backend: OpenID token, `/sfu/get`, then `MediaEngine::connect`.
+   The OpenID, delayed leave and membership requests are each sent with
+   matrix-sdk's short retry (`RequestConfig::short_retry`).
 5. Schedule the delayed leave, then send the membership, with the
    homeserver's own transport as `foci_preferred`, its URL spelled as
    advertised. In this order a homeserver that knows nothing of MSC4140 and
    takes the delayed leave for one to send now has it replaced by the
-   membership. A delayed leave that fails, for whatever reason (Synapse
-   answers `M_UNKNOWN` when delayed events are off), is logged after
-   the SDK's short retry and the membership sent alone: the call is joined, and a crash shows the person
-   in it until the membership's expiry (decided by Chris for a homeserver
-   without MSC4140). When this account's last call in the same room is still
-   being left, this step waits for that to finish, so the old leave can't
-   undo the new membership.
+   membership.
+   - A homeserver that refuses the delayed leave (any 4xx but 429, with or
+     without an error code), or accepts the request and names no delayed
+     event, has no delayed events: that is logged and the membership sent
+     alone. The call is joined, and a crash shows the person in it until
+     the membership's expiry (decided by Chris for a homeserver without
+     MSC4140).
+   - A delayed leave that gets no usable answer (the homeserver can't be
+     reached, or still answers 5xx or 429 on the last try) ends the join
+     with `HomeserverUnreachable`, or `Other` with the homeserver's error.
+   - When this account's last call in the same room is still being left,
+     this step waits for that to finish, and when that call's delayed leave
+     wasn't cancelled, until it has been sent (8 s after it was last
+     scheduled), so the old leave can't undo the new membership. Joining
+     another room, leaving and quitting don't wait for it.
 6. Status becomes `Active { Connected }` once every connection is up.
 
 Leaving mid-join stops at whichever step is running, disconnects what
-connected, and sends the empty membership if the membership was sent.
+connected, and sends the empty membership if the membership was sent. The
+one step that is finished first is scheduling the delayed leave, so that
+its id is known and it can be cancelled.
 
 ### While in the call
 
@@ -352,8 +368,8 @@ connected, and sends the empty membership if the membership was sent.
   `Reconnecting`; `Connected` again when all are back. A connection that
   gives up ends the call with `BackendUnreachable`; `Removed` and
   `CallClosed` come from the disconnect reason.
-- **Ending by itself:** every connection is dropped, the empty membership
-  is sent, the delayed leave cancelled, status `Ended`.
+- **Ending by itself:** every connection is dropped, status `Ended`, then
+  the empty membership is sent and the delayed leave cancelled.
 
 ### Leaving
 
@@ -363,9 +379,9 @@ membership and, once the homeserver has taken it, cancel the delayed leave;
 any left just before it. The app going to the background (quitting) and
 signing out leave the call the same way. The requests are sent with
 matrix-sdk's own short retry (`RequestConfig::short_retry`), so quitting
-waits no longer than the SDK gives up in. If the homeserver can't be reached the delayed leave fires by
-itself within 8 s (with MSC4140); without MSC4140 the person shows in the
-call until the membership's expiry.
+waits no longer than the SDK gives up in. If the homeserver can't be
+reached the delayed leave fires by itself within 8 s (with MSC4140);
+without MSC4140 the person shows in the call until the membership's expiry.
 
 A switch disconnects the first call and starts joining the second without
 waiting for the first call's leave requests: they are two rooms.
