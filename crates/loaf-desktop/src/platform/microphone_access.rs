@@ -3,6 +3,10 @@
 
 /// Whether this app may use the microphone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    target_os = "linux",
+    expect(dead_code, reason = "Linux asks nothing, so it only ever allows")
+)]
 pub enum MicrophoneAccess {
     /// It may.
     Allowed,
@@ -58,7 +62,6 @@ pub async fn request_microphone_access() -> MicrophoneAccess {
 
 /// Whether this app may use the microphone: always, on Linux.
 #[cfg(target_os = "linux")]
-#[expect(clippy::unused_async, reason = "macOS waits for the person's answer here")]
 pub async fn request_microphone_access() -> MicrophoneAccess {
     MicrophoneAccess::Allowed
 }
