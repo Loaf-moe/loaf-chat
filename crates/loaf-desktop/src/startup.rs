@@ -15,10 +15,14 @@ use gpui::{App, AppContext as _, Bounds, TitlebarOptions, Window, WindowBounds, 
 use loaf_core::core::{CoreConfig, StartError};
 #[cfg(target_os = "linux")]
 use tokio::sync::mpsc::UnboundedReceiver;
+use tracing::Level;
 use tracing_appender::non_blocking::NonBlocking;
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
-use tracing_subscriber::EnvFilter;
+use tracing_subscriber::filter::filter_fn;
+use tracing_subscriber::layer::SubscriberExt as _;
+use tracing_subscriber::util::SubscriberInitExt as _;
+use tracing_subscriber::{EnvFilter, fmt};
 
 use crate::app::{Home, Root};
 use crate::bridge::{Bridge, BridgeError};
@@ -128,13 +132,30 @@ fn log_writer(dir: &Path) -> Option<(NonBlocking, WorkerGuard)> {
         .map(tracing_appender::non_blocking)
 }
 
-/// Logs to `data_dir/logs` when it can. The guard flushes on drop.
+/// Whether a line of `target` at `level` stays out of the log whatever
+/// `RUST_LOG` asks for:
+///
+/// - `LiveKit`'s engine at every level: its lines hold the call token, TURN
+///   credentials and ICE passwords;
+/// - a websocket's handshake below info: at trace it is the whole request,
+///   with the call token in it;
+/// - `WebRTC` below error: it warns about every frame whose key doesn't
+///   fit, and its debug lines can hold media keys.
+fn is_withheld(target: &str, level: Level) -> bool {
+    target.starts_with("livekit::rtc_engine")
+        || (target.starts_with("tungstenite") && level > Level::INFO)
+        || (target.starts_with("libwebrtc") && level > Level::ERROR)
+}
+
+/// Logs to `data_dir/logs` when it can: what `RUST_LOG` asks for, info
+/// without it, less what [`is_withheld`]. The guard flushes on drop.
 fn start_logging() -> Option<WorkerGuard> {
     let (writer, guard) = log_writer(&data_dir().join("logs"))?;
-    tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
-        .with_writer(writer)
-        .with_ansi(false)
+    let asked = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    tracing_subscriber::registry()
+        .with(filter_fn(|line| !is_withheld(line.target(), *line.level())))
+        .with(asked)
+        .with(fmt::layer().with_writer(writer).with_ansi(false))
         .init();
     Some(guard)
 }
@@ -296,7 +317,9 @@ mod unit_tests {
 
     use tempfile::TempDir;
 
-    use super::log_writer;
+    use tracing::Level;
+
+    use super::{is_withheld, log_writer};
 
     #[cfg(target_os = "linux")]
     #[test]
@@ -333,6 +356,38 @@ mod unit_tests {
             let path = super::socket_path(runtime_dir, Path::new("/data"));
             assert_eq!(path, PathBuf::from("/data/instance.sock"));
         }
+    }
+
+    #[test]
+    fn the_calls_engine_is_never_logged() {
+        // Its lines hold the call token, TURN credentials and ICE passwords.
+        for level in [Level::ERROR, Level::INFO, Level::TRACE] {
+            assert!(is_withheld("livekit::rtc_engine", level));
+            assert!(is_withheld("livekit::rtc_engine::rtc_session", level));
+        }
+        assert!(!is_withheld("livekit::room", Level::DEBUG));
+        assert!(!is_withheld("livekit_signaling::signal_stream", Level::INFO));
+    }
+
+    #[test]
+    fn a_websocket_handshake_is_logged_without_its_request() {
+        // The request, with the call token in it, is logged at trace.
+        assert!(is_withheld("tungstenite::handshake::client", Level::TRACE));
+        assert!(is_withheld("tungstenite::handshake::client", Level::DEBUG));
+        assert!(!is_withheld("tungstenite::handshake::client", Level::WARN));
+    }
+
+    #[test]
+    fn webrtc_logs_its_errors_alone() {
+        assert!(is_withheld("libwebrtc", Level::WARN));
+        assert!(is_withheld("libwebrtc", Level::DEBUG));
+        assert!(!is_withheld("libwebrtc", Level::ERROR));
+    }
+
+    #[test]
+    fn the_apps_own_lines_are_logged_at_any_level() {
+        assert!(!is_withheld("loaf_core::calls::connections", Level::TRACE));
+        assert!(!is_withheld("matrix_sdk::http_client", Level::DEBUG));
     }
 
     #[test]

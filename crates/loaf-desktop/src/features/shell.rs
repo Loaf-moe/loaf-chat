@@ -669,8 +669,9 @@ impl Render for Shell {
                         .flex()
                         .flex_col()
                         // The lists scroll behind the foot: a click on it
-                        // reaches no row there.
-                        .occlude()
+                        // reaches no row there, and the wheel still scrolls
+                        // them.
+                        .block_mouse_except_scroll()
                         .child(self.toasts.clone())
                         .child(
                             ProfileCard::new(user.as_str().to_owned(), self.display_name(cx)).call(self.draw_call(cx)),
