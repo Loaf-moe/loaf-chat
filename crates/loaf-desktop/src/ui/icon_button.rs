@@ -30,8 +30,9 @@ pub enum IconVariant {
     Solid,
     /// Terracotta: send, and the one primary icon action per view.
     Accent,
-    /// No fill, the icon in `danger`; `danger-soft` on hover: the action
-    /// that ends something, such as leaving a call.
+    /// No fill, the icon in `danger`; `danger-soft` on hover and while a
+    /// toggle is on: the action that ends something, such as leaving a
+    /// call, or a muted microphone.
     Danger,
 }
 
@@ -50,7 +51,8 @@ struct Paint {
 }
 
 impl Paint {
-    /// `variant`'s colours in `scheme`; an active ghost rests on its hover fill.
+    /// `variant`'s colours in `scheme`; an active ghost or danger button
+    /// rests on its hover fill.
     fn new(variant: IconVariant, active: bool, scheme: &Scheme) -> Self {
         match variant {
             IconVariant::Ghost => Self {
@@ -86,7 +88,11 @@ impl Paint {
                 shadow: Some(scheme.shadow_accent),
             },
             IconVariant::Danger => Self {
-                rest: Hsla::transparent_black(),
+                rest: if active {
+                    scheme.danger_soft
+                } else {
+                    Hsla::transparent_black()
+                },
                 rise: scheme.danger_soft,
                 ink: scheme.danger,
                 edge: None,
@@ -118,7 +124,7 @@ pub struct IconButton {
     variant: IconVariant,
     /// How big it is.
     size: Size,
-    /// Showing as on: a ghost rests on its hover fill.
+    /// Showing as on: a ghost or danger button rests on its hover fill.
     active: bool,
     /// Faded and ignoring clicks.
     disabled: bool,
@@ -287,6 +293,11 @@ mod unit_tests {
             div()
                 .child(IconButton::new("close", IconName::Close, "close").active(true))
                 .child(IconButton::new("leave", IconName::Close, "leave").variant(IconVariant::Danger))
+                .child(
+                    IconButton::new("unmute", IconName::Close, "unmute")
+                        .variant(IconVariant::Danger)
+                        .active(true),
+                )
         }
     }
 
@@ -312,6 +323,20 @@ mod unit_tests {
                 "icon-button close fill {} rise {}",
                 scheme.neutral_soft.to_hex(),
                 scheme.neutral_soft.to_hex()
+            )
+        ));
+    }
+
+    #[gpui::test]
+    fn a_danger_toggle_that_is_on_holds_danger_soft(cx: &mut TestAppContext) {
+        let cx = open(cx);
+        let scheme = Theme::matcha().light;
+        assert!(shown(
+            cx,
+            format!(
+                "icon-button unmute fill {} rise {}",
+                scheme.danger_soft.to_hex(),
+                scheme.danger_soft.to_hex()
             )
         ));
     }

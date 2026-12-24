@@ -55,7 +55,7 @@ mod unit_tests {
     use super::avatar::Avatar;
     use super::brand_panel::BrandPanel;
     use super::button::{Button, Variant};
-    use super::call_section::{CallSection, CallStage};
+    use super::call_section::{CallControls, CallSection, CallStage, MicrophoneControl};
     use super::heading::Heading;
     use super::input::Input;
     use super::inset_panel::{Divider, InsetPanel};
@@ -182,7 +182,14 @@ mod unit_tests {
                                         .on_click(move |_, _, _| dead.set(dead.get().saturating_add(1))),
                                 )
                                 .child(Button::new("back", "back").variant(Variant::Ghost))
-                                .child(CallSection::new("hangout", CallStage::Joined, |_, _| {}).encrypted(true)),
+                                .child(
+                                    CallSection::new(
+                                        "hangout",
+                                        CallStage::Joined,
+                                        CallControls::new(MicrophoneControl::Muted, |_, _| {}, |_, _| {}, |_, _| {}),
+                                    )
+                                    .encrypted(true),
+                                ),
                         ),
                     ),
             )

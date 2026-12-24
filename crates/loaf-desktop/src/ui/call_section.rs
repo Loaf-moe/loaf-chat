@@ -26,11 +26,99 @@ pub enum CallStage {
     Joined,
 }
 
-/// What pressing leave runs.
-type OnLeave = Box<dyn Fn(&mut Window, &mut App)>;
+/// What pressing a control runs.
+type OnPress = Box<dyn Fn(&mut Window, &mut App)>;
 
-/// The call's row: the channel's name, how far along the call is, and the
-/// control that leaves it.
+/// How the microphone stands, as the mute control shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MicrophoneControl {
+    /// Sent: the control mutes it.
+    Live,
+    /// Muted: the control unmutes it.
+    Muted,
+    /// It can't be used: the control is disabled.
+    Unusable,
+}
+
+/// The call's three controls: mute, audio settings and leave.
+#[derive(IntoElement)]
+pub struct CallControls {
+    /// How the microphone stands.
+    microphone: MicrophoneControl,
+    /// Whether the audio panel is open.
+    audio_open: bool,
+    /// What mutes or unmutes.
+    on_mute: OnPress,
+    /// What opens or closes the audio panel.
+    on_audio: OnPress,
+    /// What leaves the call.
+    on_leave: OnPress,
+}
+
+impl CallControls {
+    /// The controls of a call whose microphone stands as `microphone`
+    /// says, with the audio panel closed.
+    pub fn new(
+        microphone: MicrophoneControl,
+        mute: impl Fn(&mut Window, &mut App) + 'static,
+        audio: impl Fn(&mut Window, &mut App) + 'static,
+        leave: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            microphone,
+            audio_open: false,
+            on_mute: Box::new(mute),
+            on_audio: Box::new(audio),
+            on_leave: Box::new(leave),
+        }
+    }
+
+    /// Shows the audio settings control as on while the panel is `open`.
+    #[must_use]
+    pub const fn audio_open(mut self, open: bool) -> Self {
+        self.audio_open = open;
+        self
+    }
+
+    /// The mute control.
+    fn draw_mute(microphone: MicrophoneControl, mute: OnPress) -> IconButton {
+        let control = match microphone {
+            MicrophoneControl::Live => IconButton::new("mute", IconName::Mic, messages::MUTE),
+            MicrophoneControl::Muted => IconButton::new("mute", IconName::MicOff, messages::UNMUTE)
+                .variant(IconVariant::Danger)
+                .active(true),
+            MicrophoneControl::Unusable => IconButton::new("mute", IconName::MicOff, messages::MUTE).disabled(true),
+        };
+        control.size(Size::Sm).on_click(move |_, window, cx| mute(window, cx))
+    }
+}
+
+impl RenderOnce for CallControls {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let (audio, leave) = (self.on_audio, self.on_leave);
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(SPACE_2)
+            .child(Self::draw_mute(self.microphone, self.on_mute))
+            .child(
+                IconButton::new("audio settings", IconName::SlidersHorizontal, messages::AUDIO_SETTINGS)
+                    .size(Size::Sm)
+                    .active(self.audio_open)
+                    .on_click(move |_, window, cx| audio(window, cx)),
+            )
+            .child(
+                IconButton::new("leave call", IconName::PhoneOff, messages::LEAVE_CALL)
+                    .variant(IconVariant::Danger)
+                    .size(Size::Sm)
+                    .on_click(move |_, window, cx| leave(window, cx)),
+            )
+    }
+}
+
+/// The call's row: the channel's name, how far along the call is, and its
+/// controls.
 #[derive(IntoElement)]
 pub struct CallSection {
     /// The voice channel's name.
@@ -39,23 +127,19 @@ pub struct CallSection {
     stage: CallStage,
     /// Whether the call is encrypted.
     encrypted: bool,
-    /// What leaves the call.
-    on_leave: OnLeave,
+    /// The controls at its end.
+    controls: CallControls,
 }
 
 impl CallSection {
     /// The unencrypted call of the voice channel `channel`, at `stage`,
-    /// which `leave` leaves.
-    pub fn new(
-        channel: impl Into<SharedString>,
-        stage: CallStage,
-        leave: impl Fn(&mut Window, &mut App) + 'static,
-    ) -> Self {
+    /// with `controls` at its end.
+    pub fn new(channel: impl Into<SharedString>, stage: CallStage, controls: CallControls) -> Self {
         Self {
             channel: channel.into(),
             stage,
             encrypted: false,
-            on_leave: Box::new(leave),
+            controls,
         }
     }
 
@@ -77,7 +161,6 @@ impl RenderOnce for CallSection {
             CallStage::Joined => draw_icon(IconName::Volume2, "call-section speaker", scheme.ink).into_any_element(),
         };
         let name = Text::new(TextStyle::TitleSm, self.channel).tone(if joining { Tone::Muted } else { Tone::Ink });
-        let leave = self.on_leave;
         div()
             .debug_selector(move || label)
             .w_full()
@@ -108,12 +191,7 @@ impl RenderOnce for CallSection {
                         words.child(Text::new(TextStyle::Caption, messages::JOINING).tone(Tone::Muted))
                     }),
             )
-            .child(
-                IconButton::new("leave call", IconName::PhoneOff, messages::LEAVE_CALL)
-                    .variant(IconVariant::Danger)
-                    .size(Size::Sm)
-                    .on_click(move |_, window, cx| leave(window, cx)),
-            )
+            .child(self.controls)
     }
 }
 
@@ -134,10 +212,33 @@ mod unit_tests {
 
     use gpui::{Context, Modifiers, Render, TestAppContext, VisualTestContext, WindowAppearance};
 
+    use gpui_component::Colorize as _;
+
     use super::*;
     use crate::test_support::{bounds, themed_window};
+    use crate::ui::theme::Theme;
 
-    /// A call section as wide as the profile card, counting leaves.
+    /// How many times each control was pressed.
+    #[derive(Default)]
+    struct Presses {
+        /// Mute.
+        mute: Cell<u32>,
+        /// Audio settings.
+        audio: Cell<u32>,
+        /// Leave.
+        leave: Cell<u32>,
+    }
+
+    /// Counts a press in what `count` picks of `presses`.
+    fn counting(presses: &Rc<Presses>, count: fn(&Presses) -> &Cell<u32>) -> impl Fn(&mut Window, &mut App) + 'static {
+        let presses = Rc::clone(presses);
+        move |_, _| {
+            let presses = count(&presses);
+            presses.set(presses.get().saturating_add(1));
+        }
+    }
+
+    /// A call section as wide as the profile card, counting presses.
     struct Section {
         /// The channel's name.
         channel: &'static str,
@@ -145,40 +246,135 @@ mod unit_tests {
         stage: CallStage,
         /// Whether it is encrypted.
         encrypted: bool,
-        /// How many times leave was pressed.
-        leaves: Rc<Cell<u32>>,
+        /// How the microphone stands.
+        microphone: MicrophoneControl,
+        /// Whether the audio panel is open.
+        audio_open: bool,
+        /// How many times each control was pressed.
+        presses: Rc<Presses>,
     }
 
     impl Render for Section {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-            let leaves = Rc::clone(&self.leaves);
-            div().w(px(306.0)).child(
-                CallSection::new(self.channel, self.stage, move |_, _| {
-                    leaves.set(leaves.get().saturating_add(1));
-                })
-                .encrypted(self.encrypted),
+            let controls = CallControls::new(
+                self.microphone,
+                counting(&self.presses, |presses| &presses.mute),
+                counting(&self.presses, |presses| &presses.audio),
+                counting(&self.presses, |presses| &presses.leave),
             )
+            .audio_open(self.audio_open);
+            div()
+                .w(px(306.0))
+                .child(CallSection::new(self.channel, self.stage, controls).encrypted(self.encrypted))
+        }
+    }
+
+    /// Opens `section`, and returns its count of presses.
+    fn open_section(cx: &mut TestAppContext, section: Section) -> (Rc<Presses>, &mut VisualTestContext) {
+        let presses = Rc::clone(&section.presses);
+        let (_, cx) = themed_window(cx, WindowAppearance::Light, |_, _| section);
+        cx.run_until_parked();
+        (presses, cx)
+    }
+
+    /// The section of `channel` at `stage` with a live microphone.
+    fn section(channel: &'static str, stage: CallStage, encrypted: bool) -> Section {
+        Section {
+            channel,
+            stage,
+            encrypted,
+            microphone: MicrophoneControl::Live,
+            audio_open: false,
+            presses: Rc::default(),
         }
     }
 
     /// Opens the section of `channel` at `stage`, and returns its count of
-    /// leaves.
+    /// presses.
     fn open<'app>(
         cx: &'app mut TestAppContext,
         channel: &'static str,
         stage: CallStage,
         encrypted: bool,
-    ) -> (Rc<Cell<u32>>, &'app mut VisualTestContext) {
-        let leaves = Rc::new(Cell::new(0));
-        let section = Section {
-            channel,
-            stage,
-            encrypted,
-            leaves: Rc::clone(&leaves),
+    ) -> (Rc<Presses>, &'app mut VisualTestContext) {
+        open_section(cx, section(channel, stage, encrypted))
+    }
+
+    /// Whether an element carries `selector`.
+    fn shown(cx: &mut VisualTestContext, selector: String) -> bool {
+        cx.debug_bounds(Box::leak(selector.into_boxed_str())).is_some()
+    }
+
+    #[gpui::test]
+    #[expect(clippy::arithmetic_side_effects, reason = "pixel positions are small")]
+    fn the_call_section_has_mute_audio_and_leave_in_order(cx: &mut TestAppContext) {
+        for stage in [CallStage::Joining, CallStage::Joined] {
+            let (_, cx) = open(cx, "hangout", stage, false);
+            let mute = bounds(cx, "icon-button mute");
+            let audio = bounds(cx, "icon-button audio settings");
+            let leave = bounds(cx, "icon-button leave call");
+            assert_eq!(audio.left() - mute.right(), SPACE_2, "{stage:?}");
+            assert_eq!(leave.left() - audio.right(), SPACE_2, "{stage:?}");
+            assert_eq!((mute.size.width, audio.size.width), (px(32.0), px(32.0)));
+        }
+    }
+
+    #[gpui::test]
+    fn each_control_runs_its_own_action(cx: &mut TestAppContext) {
+        let (presses, cx) = open(cx, "hangout", CallStage::Joined, false);
+        let tally = |counts: &Presses| (counts.mute.get(), counts.audio.get(), counts.leave.get());
+
+        let point = bounds(cx, "icon-button mute").center();
+        cx.simulate_click(point, Modifiers::none());
+        assert_eq!(tally(&presses), (1, 0, 0));
+        let point = bounds(cx, "icon-button audio settings").center();
+        cx.simulate_click(point, Modifiers::none());
+        assert_eq!(tally(&presses), (1, 1, 0));
+    }
+
+    #[gpui::test]
+    fn a_muted_microphone_reads_unmute_on_a_held_danger_fill(cx: &mut TestAppContext) {
+        let scheme = Theme::matcha().light;
+        let muted = Section {
+            microphone: MicrophoneControl::Muted,
+            ..section("hangout", CallStage::Joined, false)
         };
-        let (_, cx) = themed_window(cx, WindowAppearance::Light, |_, _| section);
-        cx.run_until_parked();
-        (leaves, cx)
+        let (presses, cx) = open_section(cx, muted);
+
+        let held = scheme.danger_soft.to_hex();
+        assert!(shown(cx, format!("icon-button unmute fill {held} rise {held}")));
+        assert!(cx.debug_bounds("icon-button mute").is_none());
+        let point = bounds(cx, "icon-button unmute").center();
+        cx.simulate_click(point, Modifiers::none());
+        assert_eq!(presses.mute.get(), 1);
+    }
+
+    #[gpui::test]
+    fn an_unusable_microphone_disables_mute(cx: &mut TestAppContext) {
+        let unusable = Section {
+            microphone: MicrophoneControl::Unusable,
+            ..section("hangout", CallStage::Joined, false)
+        };
+        let (presses, cx) = open_section(cx, unusable);
+
+        let clear = Hsla::transparent_black().to_hex();
+        let rise = Theme::matcha().light.neutral_soft.to_hex();
+        assert!(shown(cx, format!("icon-button mute fill {clear} rise {rise}")));
+        let point = bounds(cx, "icon-button mute").center();
+        cx.simulate_click(point, Modifiers::none());
+        assert_eq!(presses.mute.get(), 0);
+    }
+
+    #[gpui::test]
+    fn the_audio_control_rests_on_its_fill_while_the_panel_is_open(cx: &mut TestAppContext) {
+        let open_panel = Section {
+            audio_open: true,
+            ..section("hangout", CallStage::Joined, false)
+        };
+        let (_, cx) = open_section(cx, open_panel);
+
+        let fill = Theme::matcha().light.neutral_soft.to_hex();
+        assert!(shown(cx, format!("icon-button audio settings fill {fill} rise {fill}")));
     }
 
     #[gpui::test]
@@ -223,10 +419,10 @@ mod unit_tests {
     #[gpui::test]
     fn leave_can_be_pressed_at_every_stage(cx: &mut TestAppContext) {
         for stage in [CallStage::Joining, CallStage::Joined] {
-            let (leaves, cx) = open(cx, "hangout", stage, false);
+            let (presses, cx) = open(cx, "hangout", stage, false);
             let leave = bounds(cx, "icon-button leave call").center();
             cx.simulate_click(leave, Modifiers::none());
-            assert_eq!(leaves.get(), 1, "{stage:?}");
+            assert_eq!(presses.leave.get(), 1, "{stage:?}");
         }
     }
 }

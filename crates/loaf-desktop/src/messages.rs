@@ -396,6 +396,12 @@ pub fn more_in_call(count: usize) -> String {
 
 /// Under the channel's name while its call is being joined.
 pub const JOINING: &str = "joining";
+/// The label and tooltip of the control that mutes the microphone.
+pub const MUTE: &str = "mute";
+/// The label and tooltip of the control that unmutes the microphone.
+pub const UNMUTE: &str = "unmute";
+/// The label and tooltip of the control that opens the audio panel.
+pub const AUDIO_SETTINGS: &str = "audio settings";
 /// The label and tooltip of the control that leaves the call.
 pub const LEAVE_CALL: &str = "leave call";
 /// The banner's title while the call's connection is being made again.
