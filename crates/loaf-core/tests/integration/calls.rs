@@ -1418,3 +1418,21 @@ async fn a_held_key_outlasts_a_member_list_that_cant_be_read() {
     let expected = [("@carol:example.org:CAROL".to_owned(), 0, KEY.to_vec())];
     wait_until(async || fixture.connection_to(&second).unwrap().keys == expected).await;
 }
+
+#[tokio::test]
+async fn leaving_the_room_ends_its_call() {
+    let fixture = account_in_lounge().await;
+    fixture.join_lounge().await;
+    // As for an account that was kicked.
+    fixture
+        .call_homeserver
+        .refuse_membership("M_FORBIDDEN", "not in the room");
+
+    fixture.sync.set(&[lounge_room().left()], 1);
+
+    assert_eq!(fixture.wait_for_end().await, CallError::NotAVoiceChannel);
+    assert!(fixture.device.media.connections()[0].disconnected);
+    // Resolves once the homeserver has refused the ended call's leave.
+    fixture.calls().leave().await;
+    assert_eq!(fixture.memberships().last(), Some(&json!({})));
+}

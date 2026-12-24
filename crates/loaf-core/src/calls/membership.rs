@@ -194,11 +194,11 @@ impl<H: MembershipRequests> Membership<H> {
     }
 
     /// Keeps this device in the call, on `backend`, until the homeserver
-    /// refuses its membership, and returns that refusal: puts the delayed leave off every [`LEAVE_RESTART`], sends
-    /// the membership and a new delayed leave when the homeserver has sent
-    /// the old one, and extends the membership before it runs out. What
-    /// fails any other way is logged and tried again [`LEAVE_RESTART`]
-    /// later.
+    /// refuses its membership, and returns that refusal: puts the delayed
+    /// leave off every [`LEAVE_RESTART`], sends the membership and a new
+    /// delayed leave when the homeserver has sent the old one, and extends
+    /// the membership before it runs out. What fails any other way is logged
+    /// and tried again [`LEAVE_RESTART`] later.
     pub(crate) async fn keep(&mut self, backend: &Backend) -> CallError {
         loop {
             self.restarts.tick().await;

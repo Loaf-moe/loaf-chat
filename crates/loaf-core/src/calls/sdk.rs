@@ -118,13 +118,18 @@ impl CallRoom {
         let client = client.sdk();
         let room = client
             .get_room(&OwnedRoomId::try_from(id).ok()?)
-            .filter(|room| room.state() == RoomState::Joined && room.room_type() == Some(RoomType::Call))?;
+            .filter(is_joined_voice_channel)?;
         let meta = client.session_meta()?;
         Some(Self {
             room,
             user: meta.user_id.clone(),
             device: meta.device_id.clone(),
         })
+    }
+
+    /// Whether the room is still a voice channel the account has joined.
+    pub(crate) fn is_joined(&self) -> bool {
+        is_joined_voice_channel(&self.room)
     }
 
     /// Whether the store knows the room to be encrypted.
@@ -435,6 +440,11 @@ impl MembershipRequests for CallRoom {
             Err(DelayError::Failed(error)) => Err(error),
         }
     }
+}
+
+/// Whether `room` is a voice channel the account has joined.
+fn is_joined_voice_channel(room: &Room) -> bool {
+    room.state() == RoomState::Joined && room.room_type() == Some(RoomType::Call)
 }
 
 /// The media key `event` holds; `None` for any other event, or a key that
