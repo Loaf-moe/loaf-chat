@@ -12,16 +12,18 @@ use gpui::{
 use gpui_component::{Icon, IconName};
 
 use crate::messages;
-use crate::ui::button::Size;
+use crate::ui::button::{Button, Size, Variant};
 use crate::ui::icon_button::IconButton;
 use crate::ui::motion::arrive::Arrive;
 use crate::ui::motion::{Curve, DURATION_BASE, Timing, Transition};
 use crate::ui::selectable_text::SelectableText;
 use crate::ui::text::{TextStyle, Tone};
-use crate::ui::theme::{ICON_MD, RADIUS_LG, SPACE_3, SPACE_4, Scheme};
+use crate::ui::theme::{ICON_MD, RADIUS_LG, SPACE_2, SPACE_3, SPACE_4, Scheme};
 
 /// What a dismissal runs.
 type OnDismiss = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+/// What a banner's action runs.
+type OnAction = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// What a banner says about the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,6 +80,9 @@ pub struct Banner {
     body: Option<SharedString>,
     /// An icon in place of the tone's, if any.
     icon: Option<IconName>,
+    /// The one button under its words, and what it runs: the way forward
+    /// the banner offers.
+    action: Option<(SharedString, OnAction)>,
     /// What dismissing it runs; without one it can't be dismissed.
     on_dismiss: Option<OnDismiss>,
 }
@@ -90,8 +95,17 @@ impl Banner {
             title: title.into(),
             body: None,
             icon: None,
+            action: None,
             on_dismiss: None,
         }
+    }
+
+    /// Puts one button labelled `label` under its words, which runs
+    /// `handler`.
+    #[must_use]
+    pub fn action(mut self, label: impl Into<SharedString>, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.action = Some((label.into(), Rc::new(handler)));
+        self
     }
 
     /// Adds a line under the title.
@@ -255,6 +269,16 @@ impl RenderOnce for Banner {
                                 .tone(Tone::Body),
                             ),
                         )
+                    })
+                    .when_some(self.action, |content, (label, handler)| {
+                        content.child(
+                            div().flex().pt(SPACE_2).child(
+                                Button::new(SharedString::from(format!("action {title}")), label)
+                                    .variant(Variant::Secondary)
+                                    .size(Size::Sm)
+                                    .on_click(move |_, window, cx| handler(window, cx)),
+                            ),
+                        )
                     }),
             )
             .when_some(self.on_dismiss, |banner, handler| {
@@ -411,6 +435,41 @@ mod unit_tests {
                 "Check your connection, then try again."
             );
         });
+    }
+
+    /// A warning whose button counts its presses.
+    struct Blocked {
+        /// How many times its button was pressed.
+        presses: u32,
+    }
+
+    impl Render for Blocked {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let blocked = cx.entity();
+            div().w_80().child(
+                Banner::new(BannerTone::Warning, "microphone blocked")
+                    .body("macOS denied loaf access to the microphone.")
+                    .action("open settings", move |_, cx| {
+                        blocked.update(cx, |blocked, _| blocked.presses = blocked.presses.saturating_add(1));
+                    }),
+            )
+        }
+    }
+
+    #[gpui::test]
+    #[expect(clippy::arithmetic_side_effects, reason = "pixel positions are small")]
+    fn its_action_is_one_button_under_the_body_that_runs_it(cx: &mut TestAppContext) {
+        let (blocked, cx) = themed_window(cx, WindowAppearance::Light, |_, _| Blocked { presses: 0 });
+        cx.run_until_parked();
+        let button = cx.debug_bounds("button open settings").unwrap();
+        let body = cx
+            .debug_bounds("banner body: macOS denied loaf access to the microphone.")
+            .unwrap();
+        assert_eq!(button.top(), body.bottom() + SPACE_2);
+        assert_eq!(button.left(), body.left());
+
+        cx.simulate_click(button.center(), Modifiers::none());
+        assert_eq!(blocked.read_with(cx, |blocked, _| blocked.presses), 1);
     }
 
     #[gpui::test]

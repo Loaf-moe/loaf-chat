@@ -8,8 +8,9 @@ use alloc::rc::Rc;
 use core::mem;
 
 use gpui::{
-    Anchor, AnyElement, App, ElementId, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement as _, Pixels, RenderOnce, SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    Anchor, AnyElement, App, ElementId, FocusHandle, Global, InteractiveElement as _, IntoElement, KeyDownEvent,
+    MouseButton, ParentElement as _, Pixels, RenderOnce, SharedString, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_base::Popup;
 
@@ -23,6 +24,15 @@ const WIDTH: Pixels = px(288.0);
 type OnClose = Rc<dyn Fn(&mut Window, &mut App)>;
 /// What a key pressed in it runs.
 type OnKey = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App)>;
+
+/// Where the pointer was last pressed.
+#[derive(Default)]
+struct LastPress {
+    /// Whether it landed in a popover.
+    in_a_popover: bool,
+}
+
+impl Global for LastPress {}
 
 /// What makes the element it is given the anchor of something that floats
 /// by it, and returns the two together.
@@ -155,6 +165,13 @@ impl Popover {
             anchor_fills: true,
             ..Self::new(name, anchor)
         }
+    }
+
+    /// Has the anchor fill the width it is given.
+    #[must_use]
+    pub const fn fill_width(mut self) -> Self {
+        self.anchor_fills = true;
+        self
     }
 
     /// Opens it, or closes it.
@@ -290,7 +307,10 @@ impl RenderOnce for Popover {
                 let closes = |on_close: Option<OnClose>, held: gpui::Entity<Held>| {
                     move |_: &gpui::MouseUpEvent, window: &mut Window, cx: &mut App| {
                         let was_pressed = held.update(cx, |held, _| mem::take(&mut held.pressed_outside));
-                        if let Some(close) = on_close.clone().filter(|_| was_pressed) {
+                        // A press in a popover in front of this one, as a
+                        // Select's menu in a panel is, is no press outside.
+                        let outside = was_pressed && !cx.default_global::<LastPress>().in_a_popover;
+                        if let Some(close) = on_close.clone().filter(|_| outside) {
                             // After the click this release ends, so a click
                             // on the control that toggles it closes it once.
                             window.defer(cx, move |window, cx| close(window, cx));
@@ -299,7 +319,13 @@ impl RenderOnce for Popover {
                 };
                 let escape = on_close.clone();
                 surface
-                    .on_mouse_down_out(move |_, _, cx| pressed.update(cx, |held, _| held.pressed_outside = true))
+                    // Popovers hear a press from the back one to the front
+                    // one: the last to answer says where it landed.
+                    .capture_any_mouse_down(|_, _, cx| cx.default_global::<LastPress>().in_a_popover = true)
+                    .on_mouse_down_out(move |_, _, cx| {
+                        cx.default_global::<LastPress>().in_a_popover = false;
+                        pressed.update(cx, |held, _| held.pressed_outside = true);
+                    })
                     .on_mouse_up_out(MouseButton::Left, closes(on_close.clone(), released.clone()))
                     .on_mouse_up_out(MouseButton::Right, closes(on_close, released))
                     .capture_any_mouse_up(move |_, _, cx| kept.update(cx, |held, _| held.pressed_outside = false))
@@ -413,6 +439,47 @@ mod unit_tests {
 
         assert_eq!(popover.bottom(), anchor.top() - SPACE_2);
         assert_eq!(popover.center().x, anchor.center().x);
+    }
+
+    /// An open popover holding another whose part hangs under the outer
+    /// one's edge.
+    struct Nested {
+        /// How many times the outer one asked to close.
+        closes: u32,
+    }
+
+    impl Render for Nested {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let page = cx.entity();
+            let inner = Popover::new("inner", div().debug_selector(|| "inner anchor".to_owned()).h(px(20.0)))
+                .open(true)
+                .child(div().debug_selector(|| "inner part".to_owned()).h(px(120.0)));
+            div().size_full().flex().items_start().justify_center().child(
+                Popover::new("outer", div().w(px(100.0)).h(px(20.0)))
+                    .open(true)
+                    .on_close(move |_, cx| page.update(cx, |page, _| page.closes = page.closes.saturating_add(1)))
+                    .child(inner),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_click_in_a_popover_it_holds_doesnt_close_it(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (page, cx) = themed_window(cx, WindowAppearance::Light, |_, _| Nested { closes: 0 });
+        cx.run_until_parked();
+        // Each is placed a frame after its anchor is measured.
+        for _ in 0_u8..3 {
+            draw_frame(cx);
+        }
+        let (outer, part) = (bounds(cx, "popover outer"), bounds(cx, "inner part"));
+        let under = point(part.center().x, part.bottom() - px(4.0));
+        assert!(under.y > outer.bottom(), "the inner part hangs under the outer popover");
+
+        cx.simulate_click(under, Modifiers::none());
+        cx.run_until_parked();
+
+        assert_eq!(page.read_with(cx, |page, _| page.closes), 0);
     }
 
     #[gpui::test]

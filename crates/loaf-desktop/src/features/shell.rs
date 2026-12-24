@@ -2,10 +2,12 @@
 //! and the content beside it, with the profile card, which carries the
 //! account's call, and the toasts floating at the bottom left.
 
+mod audio_panel;
 mod call_section;
 mod call_toasts;
 mod channel_column;
 mod conversation;
+mod person_volume;
 mod profile_card;
 mod room;
 mod toasts;
@@ -19,27 +21,31 @@ use gpui::{
     App, AppContext as _, Bounds, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
     Pixels, Render, SharedString, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
-use loaf_core::calls::CallStatus;
-use loaf_core::rooms::{Channel, DirectRow, LiveList, RoomId, Rooms, Space, SpaceRow, SyncState};
-use loaf_core::session::{Account, Ended};
+use loaf_core::calls::{AudioDevices, CallConnection, CallStatus, DeviceFallback, Voice};
+use loaf_core::rooms::{Channel, DirectRow, Reachability, RoomId, Rooms, Space, SpaceRow, SyncState};
+use loaf_core::session::{Account, UserId};
 
 use crate::bridge::{Bridge, ObservedCall, ObservedProfile, ObservedRows, ObservedSync};
 use crate::messages;
 use crate::ui::banner::{Banner, BannerTone};
-use crate::ui::call_section::CallSection;
+use crate::ui::call_section::{CallSection, MicrophoneControl};
 use crate::ui::inset_panel::{Divider, InsetPanel};
-use crate::ui::row_list::{ListEntry, RowListState, RowOpening, RowSpec};
-use crate::ui::space_rail::{self, RailItem, SpaceRail};
+use crate::ui::popover::{Anchoring, Popover, Side};
+use crate::ui::row_list::{LabelSecondaryClick, ListEntry, RowListState, RowOpening, RowSpec};
+use crate::ui::space_rail::{RailItem, SpaceRail};
 use crate::ui::surface::Surface;
 use crate::ui::text::{Text, TextStyle, Tone};
 use crate::ui::theme::SPACE_2;
 use crate::ui::window_chrome::TitleBarRow;
+use audio_panel::AudioPanel;
 use call_section::draw_call_section;
-use call_toasts::{CallFailure, lost_connection_banner};
+use call_toasts::{CallFailure, KeysMissed, MicrophoneTrouble, fallback_banner};
 use channel_column::{
-    ChannelColumn, home_channel, home_entries, home_room, space_channel, space_channels, space_entries, space_room,
+    ChannelColumn, home_channel, home_entries, home_room, person_keyed, show_voices, space_channel, space_channels,
+    space_entries, space_room,
 };
-use conversation::Conversation;
+use conversation::{Conversation, Room, RoomKind};
+use person_volume::{VolumePlace, VolumeTarget};
 use profile_card::ProfileCard;
 use room::{Room, RoomKind};
 use toasts::{ToastCause, Toasts};
@@ -50,13 +56,12 @@ use voice_pane::VoicePane;
 const FOOT_INSET: Pixels = SPACE_2;
 /// The air between a list's last row, scrolled to the end, and the foot.
 const FOOT_AIR: Pixels = SPACE_2;
-
-/// How wide the profile card and the toasts are: the rail and the column,
-/// less the foot's inset on each side.
-#[expect(clippy::arithmetic_side_effects, reason = "four small pixel lengths")]
-fn foot_width() -> Pixels {
-    space_rail::WIDTH + px(channel_column::WIDTH) - FOOT_INSET - FOOT_INSET
-}
+/// The cause of the toast for a server that can't be reached.
+const SYNC: &str = "sync";
+/// The cause of the toast for a call whose connection dropped.
+const CALL_CONNECTION: &str = "call connection";
+/// The cause of the toast for a call whose microphone can't be used.
+const MICROPHONE: &str = "microphone";
 
 /// The signed-in app. It opens on Home with nothing selected.
 pub struct Shell {
@@ -77,6 +82,15 @@ pub struct Shell {
     call_channels: HashMap<RoomId, SharedString>,
     /// What went wrong, above the profile card.
     toasts: Entity<Toasts>,
+    /// How many timed toasts have been shown: each has a key of its own.
+    timed_shown: u64,
+    /// The audio panel while it is open: the machine's devices as last
+    /// read.
+    audio_panel: Option<AudioDevices>,
+    /// The person whose volume is open.
+    volume_open: Option<VolumeTarget>,
+    /// Who speaks and who is muted, as the column last listed it.
+    voices_shown: Vec<Voice>,
     /// The rail's spaces.
     spaces: Entity<ObservedRows<Space>>,
     /// The rail's tiles, one per space in `spaces`, made again as they
@@ -98,8 +112,11 @@ pub struct Shell {
     /// Redraws the shell as the profile, the spaces and the call change,
     /// shows what goes wrong with the sync and the call, goes Home when
     /// the open space leaves the rail, opens the room whose row is
-    /// selected, and joins the call of a voice channel whose row is opened.
-    _observing: [Subscription; 6],
+    /// selected, joins the call of a voice channel whose row is opened,
+    /// says which device took over from one that went away, opens the
+    /// volume of a person whose row is right-clicked, and tries the
+    /// microphone again when the window becomes active.
+    _observing: [Subscription; 9],
 }
 
 /// What the pane shows of the open room.
@@ -302,51 +319,64 @@ impl Shell {
         cx: &mut App,
     ) -> Result<Entity<Self>, Ended> {
         let rooms = account.rooms();
-        let profile = Bridge::observe_profile(&account, cx)?;
-        let call = Bridge::observe_call(&rooms, cx)?;
-        let spaces = Bridge::observe_rows(rooms.spaces()?, cx);
-        let (direct, home_rooms) = Self::home_lists(&rooms)?;
-        Ok(cx.new(|cx: &mut Context<Self>| {
-            let column = cx.new(RowListState::new);
-            let observing = [
-                cx.observe(&sync, |this, _, cx| this.show_reachability(cx)),
-                cx.observe(&call, |this, _, cx| this.show_call_change(cx)),
-                cx.observe(&profile, |_, _, cx| cx.notify()),
-                cx.observe(&spaces, |this, _, cx| {
-                    this.rail_items = Self::rail_items(&this.spaces, cx);
-                    this.close_gone_space(cx);
-                    cx.notify();
-                }),
-                cx.observe_in(&column, window, |this, _, window, cx| {
-                    this.open_selected_room(window, cx);
-                }),
-                cx.subscribe(&column, |this, _, opened: &RowOpening, cx| {
-                    this.join_call(&opened.key, cx);
-                }),
-            ];
-            let call_shown = call.read(cx).status().clone();
-            let mut shell = Self {
-                account,
-                rooms,
-                sync,
-                profile,
-                call,
-                call_shown,
-                call_channels: HashMap::new(),
-                toasts: cx.new(|_| Toasts::default()),
-                rail_items: Self::rail_items(&spaces, cx),
-                spaces,
-                content: ColumnContent::home(direct, home_rooms, cx),
-                column,
-                open: None,
-                drafts: HashMap::new(),
-                room_below: None,
-                _observing: observing,
-            };
-            shell.show_rows(cx);
-            shell.show_reachability(cx);
-            shell
-        }))
+        let profile = Bridge::observe_profile(&account, cx);
+        let call = Bridge::observe_call(&rooms, cx);
+        let spaces = Bridge::observe_rows(rooms.spaces(), cx);
+        let column = cx.new(RowListState::new);
+        let observing = [
+            cx.observe(&sync, |this, _, cx| this.show_reachability(cx)),
+            cx.observe(&call, |this, _, cx| this.show_call_change(cx)),
+            cx.observe(&profile, |_, _, cx| cx.notify()),
+            cx.observe(&spaces, |this, _, cx| {
+                this.close_gone_space(cx);
+                cx.notify();
+            }),
+            cx.observe_in(&column, window, |this, _, window, cx| {
+                this.open_selected_room(window, cx);
+            }),
+            cx.subscribe(&column, |this, _, opened: &RowOpening, cx| {
+                this.join_call(&opened.key, cx);
+            }),
+            cx.subscribe(&call, |this, _, fallback: &DeviceFallback, cx| {
+                this.show_timed(fallback_banner(fallback), cx);
+            }),
+            cx.subscribe(&column, |this, _, clicked: &LabelSecondaryClick, cx| {
+                this.open_volume_in_row(&clicked.key, cx);
+            }),
+            // Access to the microphone is granted in the system's settings,
+            // away from this window.
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.call.read(cx).retry_microphone();
+                }
+            }),
+        ];
+        let content = Self::home_content(&rooms, cx);
+        let call_shown = call.read(cx).status().clone();
+        let mut shell = Self {
+            account,
+            rooms,
+            sync,
+            profile,
+            call,
+            call_shown,
+            call_channels: HashMap::new(),
+            toasts: cx.new(|_| Toasts::default()),
+            timed_shown: 0,
+            audio_panel: None,
+            volume_open: None,
+            voices_shown: Vec::new(),
+            spaces,
+            content,
+            column,
+            open: None,
+            drafts: HashMap::new(),
+            room_below: None,
+            _observing: observing,
+        };
+        shell.show_rows(cx);
+        shell.show_reachability(cx);
+        shell
     }
 
     /// Home's direct messages and its rooms.
@@ -396,7 +426,13 @@ impl Shell {
     /// and the call's channel as their rows are named now.
     fn show_rows(&mut self, cx: &mut Context<Self>) {
         self.update_call_channels(cx);
-        let entries = self.content.entries(cx);
+        let mut entries = self.content.entries(cx);
+        if let CallStatus::Active(call) = self.call.read(cx).status() {
+            show_voices(&mut entries, &self.voices_shown, |key| {
+                self.content.room(key, cx).is_some_and(|(room, _)| room == call.room)
+            });
+        }
+        self.close_gone_volume(&entries, cx);
         if let Some((key, OpenRoom::Messages(conversation))) = &self.open
             && let Some(row) = row_keyed(&entries, key)
         {
@@ -469,13 +505,30 @@ impl Shell {
     }
 
     /// The call section of the call the account is in or is joining.
-    fn draw_call(&self, cx: &App) -> Option<CallSection> {
-        match self.call.read(cx).status() {
-            CallStatus::Active(call) => Some(draw_call_section(
-                call,
-                self.call_channel(&call.room),
-                self.call.clone(),
-            )),
+    fn draw_call(&self, cx: &Context<Self>) -> Option<CallSection> {
+        let observed = self.call.read(cx);
+        match observed.status() {
+            CallStatus::Active(call) => {
+                let microphone = if MicrophoneTrouble::of(observed.status()).is_some() {
+                    MicrophoneControl::Unusable
+                } else if observed.audio().muted {
+                    MicrophoneControl::Muted
+                } else {
+                    MicrophoneControl::Live
+                };
+                let shell = cx.entity().downgrade();
+                Some(draw_call_section(
+                    call,
+                    self.call_channel(&call.room),
+                    microphone,
+                    self.call.clone(),
+                    self.audio_panel.is_some(),
+                    move |_, cx| {
+                        // A shell already gone has no panel to open.
+                        drop(shell.update(cx, Self::toggle_audio_panel));
+                    },
+                ))
+            }
             CallStatus::None
             | CallStatus::Ended {
                 room: _,
@@ -493,22 +546,250 @@ impl Shell {
         self.show_while(ToastCause::Sync, banner, cx);
     }
 
-    /// Draws the call as it is now, says that its connection dropped for as
-    /// long as it is being made again, and shows each error that is new.
+    /// Draws the call as it is now; says that its connection dropped for as
+    /// long as it is being made again, and why its microphone can't be
+    /// used for as long as it can't; shows each error that is new; lists
+    /// who speaks and who is muted; and closes the audio panel with the
+    /// call.
     fn show_call_change(&mut self, cx: &mut Context<Self>) {
         let now = self.call.read(cx).status().clone();
-        self.show_while(ToastCause::CallConnection, lost_connection_banner(&now), cx);
+        let banner = is_reconnecting(&now)
+            .then(|| Banner::new(BannerTone::Warning, messages::LOST_CONNECTION).body(messages::RECONNECTING));
+        self.show_while(CALL_CONNECTION, banner, cx);
+        let server = self.account.user().server_name().to_owned();
+        let server = server.as_str();
+        let trouble = match (&now, MicrophoneTrouble::of(&now)) {
+            (CallStatus::Active(call), Some(trouble)) => Some(trouble.banner(server, &self.call_channel(&call.room))),
+            (
+                CallStatus::None
+                | CallStatus::Active(_)
+                | CallStatus::Ended {
+                    room: _,
+                    error: _,
+                    during: _,
+                },
+                _,
+            ) => None,
+        };
+        self.show_while(MICROPHONE, trouble, cx);
         let before = mem::replace(&mut self.call_shown, now);
         for failure in CallFailure::between(&before, &self.call_shown) {
-            self.show_call_failure(&failure, cx);
+            let banner = failure.banner(server, |room| self.call_channel(room));
+            self.show_timed(banner, cx);
+        }
+        for missed in KeysMissed::between(&before, &self.call_shown) {
+            let banner = missed.banner(|user| self.person_name(user, cx));
+            self.show_timed(banner, cx);
+        }
+        if !matches!(self.call_shown, CallStatus::Active(_)) {
+            self.audio_panel = None;
+        }
+        if self.voices_shown != self.call.read(cx).voices() {
+            self.voices_shown = self.call.read(cx).voices().to_vec();
+            self.show_rows(cx);
         }
         cx.notify();
     }
 
-    /// Shows `failure` for five seconds, beside any shown before it.
-    fn show_call_failure(&mut self, failure: &CallFailure, cx: &mut Context<Self>) {
-        let banner = failure.banner(&self.call_channel(failure.room()));
-        self.toasts.update(cx, |toasts, cx| toasts.show_timed(banner, cx));
+    /// Shows `banner` for five seconds, beside any shown before it.
+    fn show_timed(&mut self, banner: Banner, cx: &mut Context<Self>) {
+        let key = ToastKey::from(format!("timed {}", self.timed_shown));
+        self.timed_shown = self.timed_shown.saturating_add(1);
+        self.toasts
+            .update(cx, |toasts, cx| toasts.show(key, ToastLife::Timed, banner, cx));
+    }
+
+    /// The name of `user` as a voice channel the open lists hold has them
+    /// in its call; the local part of their id when none does.
+    fn person_name(&self, user: &UserId, cx: &App) -> String {
+        self.content
+            .channels(cx)
+            .into_iter()
+            .filter_map(Channel::in_call)
+            .flatten()
+            .find(|person| person.user == *user)
+            .map_or_else(|| user.local_part().to_owned(), |person| person.name.clone())
+    }
+
+    /// Opens the audio panel over the machine's devices as they are now,
+    /// or closes it.
+    fn toggle_audio_panel(&mut self, cx: &mut Context<Self>) {
+        self.audio_panel = match self.audio_panel {
+            Some(_) => None,
+            None => Some(self.list_devices(cx)),
+        };
+        cx.notify();
+    }
+
+    /// Closes the audio panel.
+    fn close_audio_panel(&mut self, cx: &mut Context<Self>) {
+        if self.audio_panel.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Has the open audio panel list the machine's devices as they are
+    /// now.
+    fn list_devices_again(&mut self, cx: &mut Context<Self>) {
+        if self.audio_panel.is_some() {
+            self.audio_panel = Some(self.list_devices(cx));
+            cx.notify();
+        }
+    }
+
+    /// The machine's audio devices as they are now; none, with what failed
+    /// shown for five seconds, when they can't be listed.
+    fn list_devices(&mut self, cx: &mut Context<Self>) -> AudioDevices {
+        let listed = self.call.read(cx).audio_devices();
+        listed.unwrap_or_else(|error| {
+            let sentence = messages::call_error(self.account.user().server_name(), "", &error);
+            let banner = Banner::new(BannerTone::Danger, messages::COULDNT_LIST_DEVICES).body(sentence);
+            self.show_timed(banner, cx);
+            AudioDevices::default()
+        })
+    }
+
+    /// Opens the volume of the person with the user id `id` in the open
+    /// voice channel's call, under their tile in the grid.
+    fn open_volume_in_grid(&mut self, id: &str, cx: &mut Context<Self>) {
+        let person = self
+            .open_voice_channel(cx)
+            .and_then(Channel::in_call)
+            .and_then(|in_call| in_call.iter().find(|person| person.user.as_str() == id));
+        if let Some(person) = person {
+            let target = VolumeTarget {
+                user: person.user.clone(),
+                name: person.name.clone().into(),
+                place: VolumePlace::Grid,
+            };
+            self.open_volume(target, cx);
+        }
+    }
+
+    /// Opens the volume of the person the column's row keyed `key` lists
+    /// under a voice channel, under that row; a row for anything else
+    /// opens nothing.
+    fn open_volume_in_row(&mut self, key: &SharedString, cx: &mut Context<Self>) {
+        let name = self.content.entries(cx).into_iter().find_map(|entry| match entry {
+            ListEntry::Label {
+                key: listed,
+                name,
+                lead: _,
+                nested: _,
+            } if listed == *key => Some(name),
+            ListEntry::Label {
+                key: _,
+                name: _,
+                lead: _,
+                nested: _,
+            }
+            | ListEntry::Row(_)
+            | ListEntry::Section(_) => None,
+        });
+        if let (Some(user), Some(name)) = (person_keyed(key), name) {
+            let target = VolumeTarget {
+                user,
+                name,
+                place: VolumePlace::Row(key.clone()),
+            };
+            self.open_volume(target, cx);
+        }
+    }
+
+    /// Opens the volume of the person `target` names where it says; the
+    /// account's own opens nothing.
+    fn open_volume(&mut self, target: VolumeTarget, cx: &mut Context<Self>) {
+        if target.user == *self.account.user() {
+            return;
+        }
+        let anchoring = self.volume_anchoring(&target, cx);
+        self.column.update(cx, |column, cx| match &target.place {
+            VolumePlace::Grid => column.clear_anchor(cx),
+            VolumePlace::Row(key) => column.anchor(key.clone(), anchoring, cx),
+        });
+        self.volume_open = Some(target);
+        cx.notify();
+    }
+
+    /// Closes the open volume.
+    fn close_volume(&mut self, cx: &mut Context<Self>) {
+        if self.volume_open.take().is_some() {
+            self.column.update(cx, RowListState::clear_anchor);
+            cx.notify();
+        }
+    }
+
+    /// Closes the open volume when the person it is for is no longer where
+    /// it floats: under a row `entries` no longer lists, or in the grid of
+    /// a call they left.
+    fn close_gone_volume(&mut self, entries: &[ListEntry], cx: &mut Context<Self>) {
+        let is_there = self.volume_open.as_ref().is_none_or(|target| match &target.place {
+            VolumePlace::Grid => self
+                .open_voice_channel(cx)
+                .and_then(Channel::in_call)
+                .is_some_and(|in_call| in_call.iter().any(|person| person.user == target.user)),
+            VolumePlace::Row(key) => entries.iter().any(|entry| match entry {
+                ListEntry::Label {
+                    key: listed,
+                    name: _,
+                    lead: _,
+                    nested: _,
+                } => listed == key,
+                ListEntry::Row(_) | ListEntry::Section(_) => false,
+            }),
+        });
+        if !is_there {
+            self.close_volume(cx);
+        }
+    }
+
+    /// What floats the volume of the person `target` names by their tile or
+    /// row.
+    fn volume_anchoring(&self, target: &VolumeTarget, cx: &Context<Self>) -> Anchoring {
+        let shell = cx.entity().downgrade();
+        target.anchoring(self.call.clone(), move |_, cx| {
+            // A shell already gone has no volume to close.
+            drop(shell.update(cx, Self::close_volume));
+        })
+    }
+
+    /// The voice channel whose people the pane shows.
+    fn open_voice_channel<'app>(&self, cx: &'app App) -> Option<&'app Channel> {
+        match &self.open {
+            Some((key, OpenRoom::Voice)) => self.content.channel(key, cx),
+            Some((_, OpenRoom::Messages(_))) | None => None,
+        }
+    }
+
+    /// The pane of the open voice channel: the people in its call, with who
+    /// speaks and who is muted in the call the account is in, each opening
+    /// their volume on a right-click.
+    fn draw_voice_pane(&self, cx: &Context<Self>) -> Option<VoicePane> {
+        let channel = self.open_voice_channel(cx)?;
+        let in_this_call = match self.call.read(cx).status() {
+            CallStatus::Active(call) => call.room == channel.id,
+            CallStatus::None
+            | CallStatus::Ended {
+                room: _,
+                error: _,
+                during: _,
+            } => false,
+        };
+        let voices = if in_this_call { self.call.read(cx).voices() } else { &[] };
+        let shell = cx.entity().downgrade();
+        let pane = VoicePane::of(channel)?
+            .voices(voices)
+            .on_secondary_click(move |id, _, cx| {
+                // A shell already gone has no volume to open.
+                drop(shell.update(cx, |shell, cx| shell.open_volume_in_grid(id, cx)));
+            });
+        Some(match &self.volume_open {
+            Some(target) if target.place == VolumePlace::Grid => pane.anchor(
+                target.user.as_str().to_owned().into(),
+                self.volume_anchoring(target, cx),
+            ),
+            Some(_) | None => pane,
+        })
     }
 
     /// Shows the toast for `cause` with `banner`, or clears it when there is
@@ -540,12 +821,11 @@ impl Shell {
 
     /// The pane beside the column: the open room's messages, the people in
     /// the open voice channel's call, or the prompt to pick a room.
-    fn draw_pane(&self, cx: &App) -> Div {
+    fn draw_pane(&self, cx: &Context<Self>) -> Div {
         let pane = div().flex_1().min_w_0().h_full();
-        let voice = |key: &SharedString| self.content.channel(key, cx).and_then(VoicePane::of);
         match &self.open {
             Some((_, OpenRoom::Messages(conversation))) => pane.child(conversation.clone()),
-            Some((key, OpenRoom::Voice)) if let Some(voice) = voice(key) => pane.child(voice),
+            Some((_, OpenRoom::Voice)) if let Some(voice) = self.draw_voice_pane(cx) => pane.child(voice),
             Some((_, OpenRoom::Voice)) | None => pane
                 .flex()
                 .items_center()
@@ -613,9 +893,25 @@ impl Render for Shell {
         let user = self.account.user();
         let shell = cx.entity().downgrade();
         let measured = shell.clone();
-        let name = self.profile.read(cx).profile().shown_name(user).to_owned();
-        let rail = SpaceRail::new(Rc::clone(&self.rail_items))
-            .current(self.content.space_id().cloned())
+        let (closing, listing) = (shell.clone(), shell.clone());
+        let card = ProfileCard::new(user.as_str().to_owned(), self.display_name(cx)).call(self.draw_call(cx));
+        let audio = Popover::new("audio", card)
+            .side(Side::Above)
+            .width(px(FOOT_WIDTH))
+            .fill_width()
+            .open(self.audio_panel.is_some())
+            .on_close(move |_, cx| {
+                // A shell already gone has no panel to close.
+                drop(closing.update(cx, Self::close_audio_panel));
+            })
+            .when_some(self.audio_panel.clone(), |audio, devices| {
+                audio.child(AudioPanel::new(devices, self.call.clone(), move |_, cx| {
+                    // A shell already gone has no devices to list.
+                    drop(listing.update(cx, Self::list_devices_again));
+                }))
+            });
+        let rail = SpaceRail::new(self.rail_items(cx))
+            .current(self.open_space_id())
             .when_some(self.room_below, SpaceRail::room_below)
             .on_pick(move |id, _, cx| {
                 // A shell already gone has nothing to open.
@@ -652,7 +948,7 @@ impl Render for Shell {
                         // them.
                         .block_mouse_except_scroll()
                         .child(self.toasts.clone())
-                        .child(ProfileCard::new(user.as_str().to_owned(), name).call(self.draw_call(cx)))
+                        .child(audio)
                         .on_children_prepainted(move |children, _, cx| {
                             // This runs mid-draw, where a redraw request is
                             // dropped: fitting the foot waits for the draw to

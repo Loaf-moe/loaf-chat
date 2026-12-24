@@ -229,7 +229,15 @@ impl RenderOnce for Select {
                     measured.update(cx, |held, _| held.width = width);
                 }
             })
-            .child(div().flex_1().min_w_0().truncate().child(self.label))
+            .child({
+                let reads = format!("select {name} reads {}", self.label);
+                div()
+                    .debug_selector(move || reads)
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(self.label)
+            })
             .child(
                 div().flex_none().size(ICON_SM).child(
                     Icon::new(IconName::ChevronsUpDown)

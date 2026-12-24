@@ -222,6 +222,34 @@ The component specs are the standard for every value.
   microphone or sound sliders, and anything for a disappearing output
   device beyond the same Info banner.
 
+### As the shell builds it
+
+- The audio panel closes on Escape, a click outside it, a second press of
+  its control, and when the call ends. A click in a Select's menu that
+  hangs under the panel's edge is not a click outside the panel.
+- A person's volume can be opened and set whether or not the account is in
+  a call: the setting is kept and used in the next one. It closes on
+  Escape and a click outside, and when the person leaves the call it was
+  opened in.
+- A chosen device the machine doesn't have now is what the Select reads,
+  with no row ticked.
+- With no output device the output Select is disabled and reads "No output
+  device" (the wires draw the input's case only).
+- The "open settings" button is a `control-sm` secondary Button under the
+  banner's body, `space-2` away. It opens
+  `x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone`.
+  Linux has no such page, so the banner has no button there.
+- "you can't be heard" also shows while the homeserver's own call backend
+  is being connected to again, with that error's sentence: nothing is sent
+  then either.
+- "not everyone can hear you" names people as the open lists name them,
+  and by the local part of their id when no open list holds the call.
+- When the machine's audio devices can't be listed, the panel opens with
+  both Selects disabled and a Danger banner shows for 5 seconds:
+  "couldn't list audio devices" over the error's sentence.
+- Who speaks and who is muted shows only on the people of the call the
+  account is in.
+
 ## The patch
 
 In `Loaf-moe/rust-sdks`, on a branch from `3e9c6ef`:

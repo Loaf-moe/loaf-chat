@@ -7,10 +7,10 @@ use alloc::rc::Rc;
 use core::cell::RefCell;
 use core::time::Duration;
 
-use gpui::{TestAppContext, VisualTestContext, px, size};
-use loaf_core::calls::CallError;
+use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, size};
+use loaf_core::calls::{AudioDevice, AudioDeviceId, AudioDevices, AudioDirection, CallError, DeviceChoice, Level};
 use loaf_core::fakes::FakeConnection;
-use loaf_core::ports::media_engine::{MediaEnd, MediaEvent};
+use loaf_core::ports::media_engine::{MediaEnd, MediaError, MediaEvent, MediaVoice};
 use loaf_core::test_support::{
     CallDevice, CallHomeserver, RoomListAnswer, SyncedEvent, SyncedRoom, TokenService, mount_call_backend,
     mount_hierarchy, mount_messages, start_token_service,
@@ -19,8 +19,8 @@ use loaf_desktop::{QUIT_KEYSTROKE, install_quit, messages};
 use serde_json::{Value, json};
 
 use crate::support::{
-    Homeserver, Ports, banner, bounds, click, error_banner, icon_button, is_shown, list_row, open_app, pane_header,
-    person, scroll_to_end, sign_in, text, wait_for, wait_until, wait_until_gone,
+    Homeserver, Ports, banner, bounds, button, click, error_banner, icon_button, is_shown, list_row, open_app,
+    pane_header, person, scroll_to_end, sign_in, text, wait_for, wait_until, wait_until_gone,
 };
 
 /// The space the voice channels are in.
@@ -781,4 +781,579 @@ fn cant_reach_still_shows_while_sync_is_down(cx: &mut TestAppContext) {
     drop(outage);
     wait_until_gone(cx, &cant_reach);
     assert!(is_shown(cx, &lost_connection()));
+}
+
+/// The signed-in account, and what it is called on a call backend.
+const ALICE: &str = "@alice:example.org";
+/// The account's device on a call backend.
+const ALICE_IDENTITY: &str = "@alice:example.org:DEVICE1";
+/// Myra's device on a call backend.
+const MYRA_IDENTITY: &str = "@myra:example.org:DEVICE";
+/// Adalind's device on a call backend.
+const ADALIND_IDENTITY: &str = "@adalind:example.org:DEVICE";
+
+/// Signs in to an account whose hangout has Adalind, Myra and the account
+/// itself in its call, and waits for the rail.
+fn open_with_everyone<'app>(cx: &'app mut TestAppContext, ports: &Ports) -> (&'app mut VisualTestContext, Voice) {
+    let tokens = ports.block_on(start_token_service());
+    let members: Vec<(&str, &str)> = PEOPLE.iter().copied().chain([(ALICE, "Alice")]).collect();
+    let hangout = SyncedRoom::voice(HANGOUT, "hangout").with_members(&members).in_call_on(
+        &tokens.url(),
+        &[
+            device("@adalind:example.org", 3_000),
+            device("@myra:example.org", 2_000),
+            CallDevice::joined_ago(ALICE, "DEVICE1", 1_000),
+        ],
+    );
+    let (cx, voice) = Voice::open_with(cx, ports, hangout, tokens);
+    // A person's volume arrives and leaves at once: the test window draws
+    // no frames for it to move in.
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    (cx, voice)
+}
+
+/// How the device `identity` sounds: speaking at `speaking` percent, and
+/// muted or not.
+fn sounding(identity: &str, speaking: Option<u8>, muted: bool) -> MediaVoice {
+    MediaVoice {
+        identity: identity.to_owned(),
+        speaking: speaking.map(|percent| Level::try_from(percent).unwrap()),
+        muted,
+    }
+}
+
+/// The device named `name`.
+fn audio_device(name: &str) -> AudioDevice {
+    AudioDevice {
+        id: AudioDeviceId::from(name.to_owned()),
+        name: name.to_owned(),
+    }
+}
+
+/// A machine with the inputs named `inputs`, the first the system's
+/// default, and one output.
+fn machine(inputs: &[&str]) -> AudioDevices {
+    AudioDevices {
+        inputs: inputs.iter().copied().map(audio_device).collect(),
+        default_input: inputs.first().map(|name| (*name).to_owned()),
+        outputs: vec![audio_device("MacBook Pro Speakers")],
+        default_output: Some("MacBook Pro Speakers".to_owned()),
+    }
+}
+
+/// Right-clicks the middle of the element labelled `label`.
+fn right_click(cx: &mut VisualTestContext, label: &str) {
+    let middle = bounds(cx, label).center();
+    cx.simulate_mouse_down(middle, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(middle, MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+}
+
+/// Clicks the track of the slider named `name` at `share` of its width.
+#[expect(clippy::arithmetic_side_effects, reason = "pixel positions are small")]
+fn set_slider(cx: &mut VisualTestContext, name: &str, share: f32) {
+    let track = bounds(cx, &format!("slider {name} track"));
+    let place = point(track.left() + track.size.width * share, track.center().y);
+    cx.simulate_click(place, Modifiers::none());
+    cx.run_until_parked();
+}
+
+/// What the first media connection plays the device `identity` at, in
+/// percent.
+fn played(ports: &Ports, identity: &str) -> Option<u8> {
+    let connection = ports.media.connections().into_iter().next()?;
+    let volume = connection.volumes.iter().find(|(known, _)| known == identity)?;
+    Some(volume.1.percent())
+}
+
+/// Opens the audio panel and waits for it.
+fn open_audio_panel(cx: &mut VisualTestContext) {
+    // The panel and its menus arrive and leave at once: the test window
+    // draws no frames for them to move in.
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    click(cx, &icon_button(messages::AUDIO_SETTINGS));
+    wait_for(cx, "popover audio");
+}
+
+/// The debug label of the menu row reading `label`.
+fn menu_row(label: &str) -> String {
+    format!("menu-row {label}")
+}
+
+#[gpui::test]
+fn mute_toggles_and_shows_on_the_own_person(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, voice) = open_with_everyone(cx, &ports);
+    join_hangout(cx, &ports, &voice);
+    wait_for(cx, &person("Alice"));
+    wait_until(cx, |_| ports.media.connections()[0].published == [false]);
+
+    click(cx, &icon_button(messages::MUTE));
+    wait_for(cx, &icon_button(messages::UNMUTE));
+    wait_until(cx, |_| ports.media.connections()[0].muted == Some(true));
+    ports
+        .media
+        .emit("sfu.", MediaEvent::Voices(vec![sounding(ALICE_IDENTITY, None, true)]));
+    wait_for(cx, &format!("avatar {ALICE} muted"));
+    assert!(is_shown(cx, &format!("{} mic-off", list_row("Alice"))));
+
+    click(cx, &icon_button(messages::UNMUTE));
+    wait_for(cx, &icon_button(messages::MUTE));
+    wait_until(cx, |_| ports.media.connections()[0].muted == Some(false));
+}
+
+#[gpui::test]
+#[expect(clippy::arithmetic_side_effects, reason = "pixel positions are small")]
+fn the_audio_button_opens_the_panel_above_the_card(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, voice) = Voice::open_joinable(cx, &ports);
+    join_hangout(cx, &ports, &voice);
+    assert!(!is_shown(cx, "popover audio"));
+
+    open_audio_panel(cx);
+    // It rises into place.
+    wait_until(cx, |cx| {
+        bounds(cx, "popover audio").bottom() == bounds(cx, "card profile").top() - px(8.0)
+    });
+    let (panel, card) = (bounds(cx, "popover audio"), bounds(cx, "card profile"));
+    assert_eq!((panel.left(), panel.size.width), (card.left(), card.size.width));
+    assert!(is_shown(cx, &text(messages::MICROPHONE)));
+    assert!(is_shown(cx, &text(messages::SOUND)));
+
+    click(cx, &icon_button(messages::AUDIO_SETTINGS));
+    wait_until_gone(cx, "popover audio");
+}
+
+#[gpui::test]
+fn leaving_the_call_closes_the_audio_panel(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, voice) = Voice::open_joinable(cx, &ports);
+    join_hangout(cx, &ports, &voice);
+    open_audio_panel(cx);
+
+    ports.media.emit("sfu.", MediaEvent::Ended(MediaEnd::Removed));
+    wait_until_gone(cx, "popover audio");
+    join_hangout(cx, &ports, &voice);
+    assert!(!is_shown(cx, "popover audio"));
+}
+
+#[gpui::test]
+fn the_panel_lists_the_devices_when_a_menu_opens_and_ticks_the_chosen(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    ports
+        .media
+        .set_devices(machine(&["MacBook Pro Microphone", "Yeti Nano"]));
+    let (cx, voice) = Voice::open_joinable(cx, &ports);
+    join_hangout(cx, &ports, &voice);
+    open_audio_panel(cx);
+    let default = messages::system_default(Some("MacBook Pro Microphone"));
+    assert!(is_shown(cx, &format!("select input reads {default}")));
+    let speakers = messages::system_default(Some("MacBook Pro Speakers"));
+    assert!(is_shown(cx, &format!("select output reads {speakers}")));
+
+    click(cx, "select input");
+    wait_for(cx, &menu_row("Yeti Nano"));
+    assert!(is_shown(cx, &format!("{} chosen", menu_row(&default))));
+    assert!(!is_shown(cx, &menu_row("MacBook Pro Speakers")));
+    cx.simulate_keystrokes("escape");
+    wait_until_gone(cx, &menu_row("Yeti Nano"));
+    assert!(is_shown(cx, "popover audio"), "closing the menu leaves the panel open");
+
+    // A device plugged in while the panel is open is there when the menu
+    // next opens.
+    ports
+        .media
+        .set_devices(machine(&["MacBook Pro Microphone", "Yeti Nano", "AirPods"]));
+    click(cx, "select input");
+    wait_for(cx, &menu_row("AirPods"));
+    click(cx, &menu_row("Yeti Nano"));
+    let yeti = DeviceChoice::Device(AudioDeviceId::from("Yeti Nano".to_owned()));
+    wait_until(cx, |_| ports.media.chosen().0 == yeti);
+    assert_eq!(ports.media.chosen().1, DeviceChoice::SystemDefault);
+    wait_until_gone(cx, &menu_row("AirPods"));
+    assert!(is_shown(cx, "popover audio"), "choosing leaves the panel open");
+    assert!(is_shown(cx, "select input reads Yeti Nano"));
+
+    click(cx, "select input");
+    wait_for(cx, &format!("{} chosen", menu_row("Yeti Nano")));
+}
+
+#[gpui::test]
+fn choosing_an_output_under_the_panels_edge_keeps_the_panel_open(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let mut devices = machine(&["MacBook Pro Microphone"]);
+    devices
+        .outputs
+        .extend(["AirPods", "Display", "HomePod"].map(audio_device));
+    ports.media.set_devices(devices);
+    let (cx, voice) = Voice::open_joinable(cx, &ports);
+    join_hangout(cx, &ports, &voice);
+    open_audio_panel(cx);
+
+    click(cx, "select output");
+    wait_for(cx, &menu_row("HomePod"));
+    assert!(bounds(cx, &menu_row("HomePod")).top() > bounds(cx, "popover audio").bottom());
+    click(cx, &menu_row("HomePod"));
+
+    let homepod = DeviceChoice::Device(AudioDeviceId::from("HomePod".to_owned()));
+    wait_until(cx, |_| ports.media.chosen().1 == homepod);
+    wait_until_gone(cx, &menu_row("HomePod"));
+    assert!(is_shown(cx, "popover audio"));
+}
+
+#[gpui::test]
+fn each_slider_sets_its_volume(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    ports.media.set_devices(machine(&["MacBook Pro Microphone"]));
+    let (cx, voice) = Voice::open_joinable(cx, &ports);
+    join_hangout(cx, &ports, &voice);
+    open_audio_panel(cx);
+    assert_eq!(ports.media.microphone_volume().percent(), 100);
+
+    set_slider(cx, messages::MICROPHONE_VOLUME, 0.25);
+    wait_until(cx, |_| (24..=26).contains(&ports.media.microphone_volume().percent()));
+    assert_eq!(
+        played(&ports, MYRA_IDENTITY),
+        Some(100),
+        "the microphone's volume changes nothing heard"
+    );
+
+    set_slider(cx, messages::SOUND_VOLUME, 0.5);
+    wait_until(cx, |_| {
+        played(&ports, MYRA_IDENTITY).is_some_and(|percent| (49..=51).contains(&percent))
+    });
+    assert_eq!(played(&ports, MYRA_IDENTITY), played(&ports, ADALIND_IDENTITY));
+    assert!((24..=26).contains(&ports.media.microphone_volume().percent()));
+}
+
+#[gpui::test]
+fn no_input_device_disables_the_input_select_and_slider(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    ports.media.set_devices(machine(&[]));
+    let (cx, voice) = Voice::open_joinable(cx, &ports);
+    join_hangout(cx, &ports, &voice);
+    open_audio_panel(cx);
+    assert!(is_shown(
+        cx,
+        &format!("select input reads {}", messages::NO_INPUT_DEVICE)
+    ));
+
+    click(cx, "select input");
+    cx.run_until_parked();
+    assert!(!is_shown(cx, "popover input"));
+    set_slider(cx, messages::MICROPHONE_VOLUME, 0.25);
+    assert_eq!(ports.media.microphone_volume().percent(), 100);
+
+    // The output still works.
+    click(cx, "select output");
+    wait_for(cx, &menu_row("MacBook Pro Speakers"));
+}
+
+#[gpui::test]
+#[expect(clippy::arithmetic_side_effects, reason = "pixel positions are small")]
+fn a_right_click_on_a_person_opens_their_volume_and_a_left_click_opens_nothing(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, voice) = open_with_everyone(cx, &ports);
+    join_hangout(cx, &ports, &voice);
+    wait_for(cx, &person("Myra"));
+
+    let in_grid = "popover volume of @myra:example.org";
+    let in_row = "popover row volume of @myra:example.org";
+    click(cx, &person("Myra"));
+    cx.run_until_parked();
+    assert!(!is_shown(cx, in_grid));
+
+    right_click(cx, &person("Myra"));
+    wait_for(cx, in_grid);
+    // It rises into place.
+    wait_until(cx, |cx| {
+        bounds(cx, in_grid).top() == bounds(cx, &person("Myra")).bottom() + px(8.0)
+    });
+    let (popover, tile) = (bounds(cx, in_grid), bounds(cx, &person("Myra")));
+    assert_eq!(popover.center().x, tile.center().x);
+    assert_eq!(popover.size.width, px(240.0));
+
+    set_slider(cx, &messages::volume_of("Myra"), 0.75);
+    wait_until(cx, |_| {
+        played(&ports, MYRA_IDENTITY).is_some_and(|percent| (148..=152).contains(&percent))
+    });
+    assert_eq!(played(&ports, ADALIND_IDENTITY), Some(100));
+    cx.simulate_keystrokes("escape");
+    wait_until_gone(cx, in_grid);
+
+    // Under the voice channel's row, with the grid away.
+    pick(cx, "general");
+    wait_for(cx, &text("morning"));
+    click(cx, &list_row("Myra"));
+    cx.run_until_parked();
+    assert!(!is_shown(cx, in_row));
+    right_click(cx, &list_row("Myra"));
+    wait_for(cx, in_row);
+    wait_until(cx, |cx| {
+        bounds(cx, in_row).top() == bounds(cx, &list_row("Myra")).bottom() + px(8.0)
+    });
+    // The ring of someone speaking sits 2px outside their avatar's edge.
+    ports.media.emit(
+        "sfu.",
+        MediaEvent::Voices(vec![sounding(MYRA_IDENTITY, Some(40), false)]),
+    );
+    wait_for(cx, "avatar @myra:example.org ring");
+    let avatar_left = bounds(cx, "avatar @myra:example.org ring").left() + px(2.0);
+    assert_eq!(bounds(cx, in_row).left(), avatar_left);
+    // It opens on the volume set in the grid.
+    let thumb = bounds(cx, &format!("slider {} thumb", messages::volume_of("Myra")));
+    let track = bounds(cx, &format!("slider {} track", messages::volume_of("Myra")));
+    assert!(thumb.center().x > track.center().x);
+    right_click(cx, &list_row("Adalind"));
+    wait_for(cx, &format!("slider {}", messages::volume_of("Adalind")));
+    assert!(!is_shown(cx, &format!("slider {}", messages::volume_of("Myra"))));
+}
+
+#[gpui::test]
+fn the_own_tile_opens_nothing(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, voice) = open_with_everyone(cx, &ports);
+    join_hangout(cx, &ports, &voice);
+    wait_for(cx, &person("Alice"));
+
+    right_click(cx, &person("Alice"));
+    assert!(!is_shown(cx, "popover volume of @alice:example.org"));
+    right_click(cx, &list_row("Alice"));
+    assert!(!is_shown(cx, "popover row volume of @alice:example.org"));
+    // Another person's does open.
+    right_click(cx, &person("Myra"));
+    wait_for(cx, "popover volume of @myra:example.org");
+}
+
+#[gpui::test]
+fn a_person_who_leaves_takes_their_volume_away(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, voice) = open_with_everyone(cx, &ports);
+    join_hangout(cx, &ports, &voice);
+    wait_for(cx, &person("Myra"));
+    right_click(cx, &person("Myra"));
+    wait_for(cx, "popover volume of @myra:example.org");
+
+    voice.sync_hangout(
+        hangout_on(&voice.tokens, &[device("@adalind:example.org", 3_000)]).left_call("@myra:example.org", "DEVICE"),
+    );
+    wait_until_gone(cx, &person("Myra"));
+    wait_until_gone(cx, "popover volume of @myra:example.org");
+
+    // It stays closed when she is back.
+    voice.sync_hangout(hangout_on(
+        &voice.tokens,
+        &[device("@adalind:example.org", 3_000), device("@myra:example.org", 0)],
+    ));
+    wait_for(cx, &person("Myra"));
+    // A popover is placed the frame after its anchor is drawn.
+    for _ in 0_u8..3 {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+    assert!(!is_shown(cx, "popover volume of @myra:example.org"));
+}
+
+#[gpui::test]
+fn a_speaking_person_is_ringed_in_the_grid_and_under_the_row(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, voice) = open_with_everyone(cx, &ports);
+    join_hangout(cx, &ports, &voice);
+    wait_for(cx, &person("Myra"));
+    let ring = "avatar @myra:example.org ring";
+    assert!(!is_shown(cx, ring));
+
+    let speaking = |speaking| MediaEvent::Voices(vec![sounding(MYRA_IDENTITY, speaking, false)]);
+    ports.media.emit("sfu.", speaking(Some(40)));
+    wait_for(cx, ring);
+    // The pane is drawn after the column, so its ring is the one found.
+    let around = |cx: &mut VisualTestContext, label: &str| bounds(cx, label).contains(&bounds(cx, ring).center());
+    assert!(around(cx, &person("Myra")));
+    assert!(!is_shown(cx, "avatar @adalind:example.org ring"));
+
+    pick(cx, "general");
+    wait_for(cx, &text("morning"));
+    assert!(around(cx, &list_row("Myra")));
+
+    ports.media.emit("sfu.", speaking(None));
+    wait_until_gone(cx, ring);
+}
+
+#[gpui::test]
+fn a_muted_person_is_marked_in_both(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, voice) = open_with_everyone(cx, &ports);
+    join_hangout(cx, &ports, &voice);
+    wait_for(cx, &person("Myra"));
+    let mic_off = format!("{} mic-off", list_row("Myra"));
+    assert!(!is_shown(cx, &mic_off));
+
+    ports
+        .media
+        .emit("sfu.", MediaEvent::Voices(vec![sounding(MYRA_IDENTITY, None, true)]));
+    wait_for(cx, "avatar @myra:example.org muted");
+    assert!(is_shown(cx, &mic_off));
+    assert!(!is_shown(cx, &format!("{} mic-off", list_row("Adalind"))));
+
+    // Leaving the call takes the marks away.
+    click(cx, &icon_button(messages::LEAVE_CALL));
+    wait_until_gone(cx, &mic_off);
+    assert!(!is_shown(cx, "avatar @myra:example.org muted"));
+}
+
+/// The debug label of the banner for a microphone macOS refused.
+fn microphone_blocked() -> String {
+    banner(messages::MICROPHONE_BLOCKED, messages::MICROPHONE_REFUSED)
+}
+
+#[gpui::test]
+fn a_refused_microphone_shows_its_banner_until_the_call_ends_and_open_settings_is_there(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    ports.media.refuse_microphone(MediaError::MicrophoneRefused);
+    let (cx, voice) = Voice::open_joinable(cx, &ports);
+    join_hangout(cx, &ports, &voice);
+
+    wait_for(cx, &microphone_blocked());
+    assert!(bounds(cx, &microphone_blocked()).bottom() < bounds(cx, &call_section("hangout")).top());
+    cx.executor().advance_clock(ERROR_SHOWS.saturating_mul(2));
+    cx.run_until_parked();
+    assert!(is_shown(cx, &microphone_blocked()), "it stays while in the call");
+
+    // The mute control does nothing.
+    click(cx, &icon_button(messages::MUTE));
+    cx.run_until_parked();
+    assert!(is_shown(cx, &icon_button(messages::MUTE)));
+    assert!(!is_shown(cx, &icon_button(messages::UNMUTE)));
+
+    #[cfg(target_os = "macos")]
+    {
+        click(cx, &button(messages::OPEN_SETTINGS));
+        assert_eq!(
+            cx.opened_url().as_deref(),
+            Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
+        );
+    }
+
+    click(cx, &icon_button(messages::LEAVE_CALL));
+    wait_until_gone(cx, &microphone_blocked());
+}
+
+#[gpui::test]
+fn no_microphone_shows_its_banner_while_there_is_none(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    ports.media.refuse_microphone(MediaError::NoAudioInput {
+        message: "no device".to_owned(),
+    });
+    let (cx, voice) = Voice::open_joinable(cx, &ports);
+    join_hangout(cx, &ports, &voice);
+
+    let no_microphone = banner(messages::NO_MICROPHONE, messages::NO_INPUT_DEVICE_HERE);
+    wait_for(cx, &no_microphone);
+    assert!(!is_shown(cx, &button(messages::OPEN_SETTINGS)));
+    cx.executor().advance_clock(ERROR_SHOWS.saturating_mul(2));
+    cx.run_until_parked();
+    assert!(is_shown(cx, &no_microphone));
+
+    ports.media.allow_microphone();
+    ports.media.emit("sfu.", MediaEvent::InputsChanged);
+    wait_until_gone(cx, &no_microphone);
+    wait_until(cx, |_| ports.media.connections()[0].published == [false]);
+}
+
+#[gpui::test]
+fn a_microphone_not_sent_shows_what_failed(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    ports.media.refuse_microphone(MediaError::Other {
+        message: "track refused".to_owned(),
+    });
+    let (cx, voice) = Voice::open_joinable(cx, &ports);
+    join_hangout(cx, &ports, &voice);
+
+    let address = voice.tokens.url();
+    let host = format!("sfu.{}.test", address.rsplit(':').next().unwrap());
+    let not_sent = error_banner(
+        messages::CANT_BE_HEARD,
+        &format!("{host} didn't take the microphone: track refused."),
+    );
+    wait_for(cx, &not_sent);
+    assert!(is_shown(cx, &call_section("hangout")));
+    cx.executor().advance_clock(ERROR_SHOWS.saturating_mul(2));
+    cx.run_until_parked();
+    assert!(is_shown(cx, &not_sent));
+    click(cx, &icon_button(messages::LEAVE_CALL));
+    wait_until_gone(cx, &not_sent);
+}
+
+#[gpui::test]
+fn a_key_that_missed_someone_names_them_for_five_seconds(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let tokens = ports.block_on(start_token_service());
+    // Myra's device has no keys on the homeserver, so the call's key can't
+    // be encrypted for it.
+    let hangout = hangout_on(&tokens, &[device("@myra:example.org", 1_000)]).encrypted();
+    let (cx, voice) = Voice::open_with(cx, &ports, hangout, tokens);
+    // The banner names her as the lists do when the key misses her.
+    open_loaf(cx);
+    wait_for(cx, &list_row("Myra"));
+    join_hangout(cx, &ports, &voice);
+
+    let missed = error_banner(
+        messages::NOT_EVERYONE_HEARS,
+        &messages::keys_missed(&["Myra".to_owned()]),
+    );
+    wait_for(cx, &missed);
+    assert!(
+        is_shown(cx, &icon_button(messages::MUTE)),
+        "the mute control is unchanged"
+    );
+    cx.executor()
+        .advance_clock(ERROR_SHOWS.saturating_sub(Duration::from_millis(1)));
+    cx.run_until_parked();
+    assert!(is_shown(cx, &missed));
+    wait_until_gone(cx, &missed);
+}
+
+#[gpui::test]
+fn a_device_that_fell_back_names_both_for_five_seconds(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, voice) = Voice::open_joinable(cx, &ports);
+    join_hangout(cx, &ports, &voice);
+
+    ports.media.emit(
+        "sfu.",
+        MediaEvent::DeviceFellBack {
+            direction: AudioDirection::Input,
+            gone: "Yeti Nano".to_owned(),
+            now: "MacBook Pro Microphone".to_owned(),
+        },
+    );
+    let fell_back = banner("Yeti Nano disconnected", "Using MacBook Pro Microphone.");
+    wait_for(cx, &fell_back);
+    assert!(is_shown(cx, &icon_button(messages::MUTE)));
+    cx.executor()
+        .advance_clock(ERROR_SHOWS.saturating_sub(Duration::from_millis(1)));
+    cx.run_until_parked();
+    assert!(is_shown(cx, &fell_back));
+    wait_until_gone(cx, &fell_back);
+}
+
+#[gpui::test]
+fn the_window_becoming_active_retries_the_microphone(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    ports.media.refuse_microphone(MediaError::MicrophoneRefused);
+    let (cx, voice) = Voice::open_joinable(cx, &ports);
+    join_hangout(cx, &ports, &voice);
+    wait_for(cx, &microphone_blocked());
+
+    // Access is granted in System Settings, and the person comes back.
+    cx.deactivate_window();
+    ports.media.allow_microphone();
+    cx.run_until_parked();
+    assert!(is_shown(cx, &microphone_blocked()));
+    cx.update(|window, _| window.activate_window());
+
+    wait_until_gone(cx, &microphone_blocked());
+    wait_until(cx, |_| ports.media.connections()[0].published == [false]);
+    click(cx, &icon_button(messages::MUTE));
+    wait_for(cx, &icon_button(messages::UNMUTE));
 }
