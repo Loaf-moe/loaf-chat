@@ -38,9 +38,12 @@ pub enum Lead {
 pub enum RowState {
     /// Listed and openable: `ink-body`, the lead icon `ink-muted`.
     Plain,
-    /// The one row the list has picked: `neutral-soft`, `ink` at weight 600.
+    /// The row the up and down keys are at, not open: as a hovered
+    /// [`RowState::Plain`] row, with the focus ring inside its edge.
+    Highlighted,
+    /// The one row the list has open: `neutral-soft`, `ink` at weight 600.
     Selected,
-    /// The picked row while the list has the keyboard's focus: as
+    /// The open row while the keyboard is at it: as
     /// [`RowState::Selected`], with the focus ring inside its edge.
     Focused,
     /// Listed, but not openable from here: `ink-muted`, no hover, no press.
@@ -48,7 +51,7 @@ pub enum RowState {
 }
 
 impl RowState {
-    /// Whether it is the list's picked row, with the focus ring or without.
+    /// Whether it is the list's open row, with the focus ring or without.
     const fn is_selected(self) -> bool {
         matches!(self, Self::Selected | Self::Focused)
     }
@@ -71,7 +74,7 @@ pub struct ListRow {
     name: SharedString,
     /// What sits before the name.
     lead: Lead,
-    /// Its state: plain, selected, focused or muted.
+    /// Its state: plain, highlighted, selected, focused or muted.
     state: RowState,
     /// Belongs to the row above: `space-10` in from the start.
     nested: bool,
@@ -135,7 +138,7 @@ impl ListRow {
     /// and `ink-muted`.
     const fn inks(&self, scheme: &Scheme) -> RowInks {
         match self.state {
-            RowState::Plain => RowInks {
+            RowState::Plain | RowState::Highlighted => RowInks {
                 name: scheme.ink_body,
                 icon: scheme.ink_muted,
             },
@@ -150,11 +153,11 @@ impl ListRow {
         }
     }
 
-    /// The focus ring a focused row draws inside its edge: `line-focus` in
-    /// `focus`; `None` in any other state.
+    /// The focus ring a highlighted or focused row draws inside its edge:
+    /// `line-focus` in `focus`; `None` in any other state.
     const fn focus_ring(&self, scheme: &Scheme) -> Option<BoxShadow> {
         match self.state {
-            RowState::Focused => Some(BoxShadow {
+            RowState::Highlighted | RowState::Focused => Some(BoxShadow {
                 color: scheme.focus,
                 offset: point(px(0.0), px(0.0)),
                 blur_radius: px(0.0),
@@ -166,15 +169,17 @@ impl ListRow {
     }
 }
 
-impl RowState {
-    /// What tests find a row in this state by, after `list-row {name} `:
-    /// `selected` or `muted`; `None` for a plain row.
-    const fn selector_word(self) -> Option<&'static str> {
-        match self {
-            Self::Plain => None,
-            Self::Selected | Self::Focused => Some("selected"),
-            Self::Muted => Some("muted"),
-        }
+    /// What tests find its state by: `list-row {name} highlighted`,
+    /// `list-row {name} selected` or `list-row {name} muted`; `None` for a
+    /// plain row.
+    fn state_name(&self) -> Option<String> {
+        let state = match self.state {
+            RowState::Plain => return None,
+            RowState::Highlighted => "highlighted",
+            RowState::Selected | RowState::Focused => "selected",
+            RowState::Muted => "muted",
+        };
+        Some(format!("list-row {} {state}", self.name))
     }
 }
 
@@ -183,7 +188,8 @@ impl RenderOnce for ListRow {
         let scheme = *cx.global::<Scheme>();
         let inks = self.inks(&scheme);
         let selected = self.state.is_selected();
-        let state_word = self.state.selector_word();
+        let highlighted = self.state == RowState::Highlighted;
+        let state_name = self.state_name();
         let ring = self.focus_ring(&scheme);
         let on_click = self.on_click.filter(|_| self.state != RowState::Muted);
         let pressable = on_click.is_some();
@@ -213,6 +219,7 @@ impl RenderOnce for ListRow {
             .pl(if self.nested { SPACE_10 } else { SPACE_2 })
             .pr(SPACE_2)
             .rounded(RADIUS_MD)
+            .when(highlighted, |row| row.bg(scheme.surface_sunken))
             .when_some(ring, |row, ring| row.shadow(vec![ring]))
             .when(pressable, gpui::Styled::cursor_pointer)
             .child(
@@ -307,6 +314,8 @@ mod unit_tests {
     use core::cell::Cell;
 
     use gpui::{Context, Hsla, Modifiers, Render, TestAppContext, VisualTestContext, WindowAppearance};
+
+    use gpui_component::ActiveTheme as _;
 
     use super::*;
     use crate::test_support::themed_window;
@@ -437,25 +446,41 @@ mod unit_tests {
         assert!(first.size.height < later.size.height, "{first:?} {later:?}");
     }
 
-    /// One focused row in a column.
-    struct FocusedRow;
+    /// One row in a column, in the state given.
+    struct RowIn(RowState);
 
-    impl Render for FocusedRow {
+    impl Render for RowIn {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             div()
                 .flex()
                 .flex_col()
                 .w(COLUMN)
-                .child(ListRow::new("design", "design").state(RowState::Focused))
+                .child(ListRow::new("design", "design").state(self.0))
         }
     }
 
     #[gpui::test]
-    fn a_focused_row_is_filled_as_selected(cx: &mut TestAppContext) {
-        let (_, cx) = themed_window(cx, WindowAppearance::Light, |_, _| FocusedRow);
+    fn a_focused_row_is_filled_and_ringed(cx: &mut TestAppContext) {
+        let (_, cx) = themed_window(cx, WindowAppearance::Light, |_, _| RowIn(RowState::Focused));
         cx.run_until_parked();
         let scheme = cx.update(|_, cx| *cx.global::<Scheme>());
         assert!(is_filled(cx, "list-row design", scheme.neutral_soft));
         assert!(cx.debug_bounds("list-row design selected").is_some());
+    }
+
+    #[gpui::test]
+    fn a_highlighted_row_is_filled_as_hovered_and_ringed(cx: &mut TestAppContext) {
+        let (_, cx) = themed_window(cx, WindowAppearance::Light, |_, _| RowIn(RowState::Highlighted));
+        cx.run_until_parked();
+        let scheme = cx.update(|_, cx| *cx.global::<Scheme>());
+        let hover = cx.update(|_, cx| cx.theme().tokens.list_hover.color);
+        assert!(is_filled(cx, "list-row design", hover));
+        assert!(cx.debug_bounds("list-row design highlighted").is_some());
+        assert!(cx.debug_bounds("list-row design selected").is_none());
+        let ring = ListRow::new("design", "design")
+            .state(RowState::Highlighted)
+            .focus_ring(&scheme)
+            .map(|ring| (ring.color, ring.spread_radius, ring.inset));
+        assert_eq!(ring, Some((scheme.focus, LINE_FOCUS, true)));
     }
 }
