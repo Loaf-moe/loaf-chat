@@ -16,8 +16,8 @@ pub trait MediaEngine: Send + Sync {
     /// # Errors
     ///
     /// [`MediaError::Unreachable`] when the backend can't be reached;
-    /// [`MediaError::NoAudioOutput`] when this machine's audio output can't
-    /// be opened;
+    /// [`MediaError::NoAudioOutput`] when this machine has no audio output
+    /// or it can't be opened;
     /// [`MediaError::Other`] for anything else the engine reports.
     async fn connect(&self, url: &str, token: &str, encrypted: bool) -> Result<Box<dyn MediaConnection>, MediaError>;
 }
@@ -31,7 +31,8 @@ pub trait MediaConnection: Send + Sync {
     /// What happens to the connection next; `None` once it has ended. No
     /// event is lost when the future is dropped before it resolves.
     async fn next_event(&mut self) -> Option<MediaEvent>;
-    /// Leaves the backend and stops playing its audio.
+    /// Stops playing the backend's audio at once, then leaves the backend,
+    /// which can take any length of time.
     async fn disconnect(self: Box<Self>);
 }
 
@@ -65,7 +66,7 @@ pub enum MediaError {
     /// The backend gave no answer.
     #[error("can't reach the call backend")]
     Unreachable,
-    /// This machine's audio output couldn't be opened.
+    /// This machine has no audio output, or it couldn't be opened.
     #[error("the audio output couldn't be opened: {message}")]
     NoAudioOutput { message: String },
     /// Anything else, in the engine's own words.

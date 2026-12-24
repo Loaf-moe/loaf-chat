@@ -63,6 +63,10 @@ slice lets a person join a voice channel's call, hear the others, and leave.
   prebuilt libwebrtc and compiles a C++ bridge. Measured on macOS arm64:
   about 90 s once per clean build directory, 887 MB of build output, the
   debug app 165.0 MB to 186.7 MB, 48 crates added to the lockfile.
+- With it, in `loaf-desktop` only: `livekit-signaling` =0.4.3, the crate
+  `livekit` 0.15.0 itself links, named for its error type `SignalError`,
+  which `livekit` returns and doesn't re-export; and `http` 1.5 for the
+  tests alone, which build LiveKit's errors with its status codes.
 - macOS and Linux both. The Linux paths can't be built on the Mac this is
   written on: CI's build checks them and Chris checks the audio.
 - Only what the wires show is built.
@@ -254,6 +258,8 @@ pub enum CallStatus {
     Ended { room: RoomId, error: CallError, during: CallStage },
 }
 
+pub enum CallStage { Joining, Joined }
+
 pub struct Call {
     pub room: RoomId,
     /// Whether the call's media is encrypted (the room is).
@@ -438,8 +444,8 @@ requests have answered, for this call and any left just before it. Closing
 a LiveKit room can take LiveKit any length of time (10 s or more while its
 connection is being resumed), so nothing waits for it: not the homeserver
 requests, `leave()`, quitting, signing out, joining the room again, nor the
-report of an error on one connection while others close. The app going to the background (quitting) and
-signing out leave the call the same way. The requests are sent with
+report of an error on one connection while others close. The app going to
+the background (quitting) and signing out leave the call the same way. The requests are sent with
 matrix-sdk's own short retry (`RequestConfig::short_retry`), so quitting
 waits no longer than the SDK gives up in. If the homeserver can't be
 reached the delayed leave fires by itself within 8 s (with MSC4140);
@@ -489,8 +495,10 @@ connections and timers and ends with the call or the session.
 
 - `platform/`: `LiveKitEngine`, the `MediaEngine` over `livekit`. It
   creates `PlatformAudio` for playout when the first connection is made and
-  releases it with the last; maps `RoomEvent::Reconnecting`, `Reconnected`
-  and `Disconnected { reason }` to `MediaEvent`; builds the `KeyProvider`
+  releases it as the last starts to disconnect; ends the connect with
+  `NoAudioOutput` when that fails or lists no output device; takes a room
+  LiveKit has already closed as closed; maps `RoomEvent::Reconnecting`,
+  `Reconnected` and `Disconnected { reason }` to `MediaEvent`; builds the `KeyProvider`
   with Element Call's settings. Nothing else in the app names `livekit`.
 - `features/shell/`: the call section in the foot, drawn from the call's
   status and the channel's name; the toasts (`features/shell/toasts.rs`):
@@ -611,8 +619,8 @@ Element Call publisher is heard through `/sfu/get` (its `room` is the
 Matrix room id) is checked with Chris and a second client before the rest
 is built. If nobody is heard, the work stops and the token endpoint goes
 back to Chris as a decision. The call section and the red error are built
-last, once the wires are published; until then a joined call is left by
-quitting.
+last, from the published wires; a joined call is left with the call
+section's leave control, by opening another voice channel, or by quitting.
 
 ## Left to the builder
 

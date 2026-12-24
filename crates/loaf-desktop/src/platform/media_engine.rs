@@ -20,6 +20,10 @@ const RATCHET_WINDOW: i32 = 10;
 /// How many keys a sender's ring holds: every index a media key can have.
 const KEY_RING_SIZE: i32 = 256;
 
+/// Why the audio output of a machine with nothing to play on can't be
+/// opened, where `LiveKit` gives no words of its own.
+const NO_OUTPUT_DEVICE: &str = "no output device was found";
+
 /// The media engine over `LiveKit`'s Rust SDK.
 pub struct LiveKitEngine;
 
@@ -35,25 +39,47 @@ impl MediaEngine for LiveKitEngine {
         let (room, events) = Room::connect(url, token, options)
             .await
             .map_err(|error| media_error(&error))?;
-        // Turns WebRTC's audio device on, which plays every subscribed
-        // track; LiveKit turns it off with the last one dropped.
-        let audio = match PlatformAudio::new() {
+        let audio = match open_audio_output() {
             Ok(audio) => audio,
             Err(error) => {
-                if let Err(error) = room.close().await {
-                    tracing::warn!(%error, "closing the LiveKit room failed");
-                }
-                return Err(MediaError::NoAudioOutput {
-                    message: error.to_string(),
-                });
+                close(&room).await;
+                return Err(error);
             }
         };
         Ok(Box::new(LiveKitConnection {
             room,
             events,
             keys,
-            _audio: audio,
+            audio,
         }))
+    }
+}
+
+/// Turns `WebRTC`'s audio device on, which plays every subscribed track;
+/// `LiveKit` turns it off with the last one dropped.
+///
+/// # Errors
+///
+/// [`MediaError::NoAudioOutput`] when the device can't be initialised, or
+/// lists no output.
+fn open_audio_output() -> Result<PlatformAudio, MediaError> {
+    let audio = PlatformAudio::new().map_err(|error| MediaError::NoAudioOutput {
+        message: error.to_string(),
+    })?;
+    if audio.playout_devices().next().is_none() {
+        return Err(MediaError::NoAudioOutput {
+            message: NO_OUTPUT_DEVICE.to_owned(),
+        });
+    }
+    Ok(audio)
+}
+
+/// Closes `room`; a room `LiveKit` has closed by itself, as it does when a
+/// call ends, is closed already.
+async fn close(room: &Room) {
+    match room.close().await {
+        Ok(()) | Err(RoomError::AlreadyClosed) => {}
+        Err(error) => tracing::warn!(%error, "closing the LiveKit room failed"),
     }
 }
 
@@ -76,8 +102,8 @@ struct LiveKitConnection {
     events: UnboundedReceiver<RoomEvent>,
     /// The senders' keys; `None` for an unencrypted call.
     keys: Option<KeyProvider>,
-    /// Keeps `WebRTC`'s audio device on while the room is held.
-    _audio: PlatformAudio,
+    /// Keeps `WebRTC`'s audio device on until the connection is left.
+    audio: PlatformAudio,
 }
 
 #[async_trait]
@@ -109,9 +135,9 @@ impl MediaConnection for LiveKitConnection {
     }
 
     async fn disconnect(self: Box<Self>) {
-        if let Err(error) = self.room.close().await {
-            tracing::warn!(%error, "closing the LiveKit room failed");
-        }
+        // LiveKit can take a while to close a room; its audio stops now.
+        drop(self.audio);
+        close(&self.room).await;
     }
 }
 
