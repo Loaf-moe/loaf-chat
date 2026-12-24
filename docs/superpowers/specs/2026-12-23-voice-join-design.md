@@ -72,9 +72,15 @@ slice lets a person join a voice channel's call, hear the others, and leave.
   LiveKit connects. The build holds both of rustls's backends (AWS-LC and
   ring), and rustls panics when asked to pick between them, which is what
   LiveKit's websocket does. `tracing-subscriber` gains `tracing-log`, so
-  LiveKit's and libwebrtc's log lines land in the app's log.
+  LiveKit's and libwebrtc's log lines land in the app's log. Kept out of
+  it whatever `RUST_LOG` asks for: LiveKit's engine (`livekit::rtc_engine`)
+  at every level, whose lines hold the call token, TURN credentials and ICE
+  passwords; `tungstenite` below info, whose trace line is the handshake
+  request with the call token; `libwebrtc` below error, which warns about
+  every frame whose key doesn't fit.
 - The foot (toasts, call section, profile card) takes the clicks made on
-  it: the lists scroll behind it, and a click on leave reaches no row there.
+  it: the lists scroll behind it, and a click on leave reaches no row
+  there. The wheel over the foot still scrolls them.
 - macOS and Linux both. The Linux paths can't be built on the Mac this is
   written on: CI's build checks them and Chris checks the audio.
 - Only what the wires show is built.

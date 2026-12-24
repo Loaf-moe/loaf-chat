@@ -412,14 +412,14 @@ impl Connector {
         let backend = backend.clone();
         let encrypted = self.encrypted;
         async move {
-            tracing::debug!(service = backend.service_url(), "asking for a call token");
+            tracing::debug!(service = backend.host(), "asking for a call token");
             let token = room.request_token(&backend).await?;
-            tracing::debug!(url = token.url, "connecting to the call backend");
+            tracing::debug!(host = host_with_port(&token.url), "connecting to the call backend");
             let connection = media
                 .connect(&token.url, &token.jwt, encrypted)
                 .await
                 .map_err(|error| CallError::from_media(error, &token.url))?;
-            tracing::debug!(url = token.url, "connected to the call backend");
+            tracing::debug!(host = host_with_port(&token.url), "connected to the call backend");
             Ok(Connected {
                 connection,
                 host: host_with_port(&token.url),

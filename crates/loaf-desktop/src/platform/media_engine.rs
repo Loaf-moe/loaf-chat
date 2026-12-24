@@ -59,7 +59,7 @@ impl MediaEngine for LiveKitEngine {
 /// `LiveKit`'s websocket among them. The build holds two backends (AWS-LC
 /// and ring), and rustls panics when asked to pick between them.
 fn choose_tls_backend() {
-    // An earlier connect has chosen it already.
+    // Fails when a backend is chosen already, which then stays.
     drop(aws_lc_rs::default_provider().install_default());
 }
 
