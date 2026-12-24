@@ -8,7 +8,8 @@ use loaf_core::core::Core;
 use loaf_core::ports::media_engine::MediaError;
 use loaf_core::rooms::RoomId;
 use loaf_core::test_support::{
-    CallDevice, CallHomeserver, SyncedRoom, TokenService, mount_call_backend, mount_sliding_sync, start_token_service,
+    CallDevice, CallHomeserver, HeldResponse, SyncedRoom, TokenService, mount_call_backend, mount_sliding_sync,
+    start_token_service,
 };
 use serde_json::{Value, json};
 use tokio::time::timeout;
@@ -481,6 +482,26 @@ async fn leaving_while_the_delayed_leave_is_scheduled_cancels_it() {
     wait_until(async || fixture.requests_to("call.member").await == 1).await;
 
     fixture.calls().leave().await;
+
+    assert_eq!(fixture.requests_to("/delayed_events/late").await, 1);
+    assert_eq!(fixture.memberships(), NONE);
+}
+
+#[tokio::test]
+async fn leaving_disconnects_while_the_delayed_leave_is_scheduled() {
+    let fixture = account_in_lounge().await;
+    let scheduled = ResponseTemplate::new(200).set_body_json(json!({ "delay_id": "late" }));
+    let (held, answer) = HeldResponse::new(scheduled);
+    fixture.answer(delayed_leave().respond_with(answer)).await;
+    fixture.calls().join(&lounge());
+    held.wait_for_request().await;
+    assert!(!fixture.device.media.connections()[0].disconnected);
+
+    let left = fixture.calls().leave();
+    // The homeserver answers only once it is released below.
+    wait_until(async || fixture.device.media.connections()[0].disconnected).await;
+    held.release();
+    left.await;
 
     assert_eq!(fixture.requests_to("/delayed_events/late").await, 1);
     assert_eq!(fixture.memberships(), NONE);

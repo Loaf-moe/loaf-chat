@@ -342,8 +342,9 @@ is the smallest retry that does the first.)
 
 Leaving mid-join stops at whichever step is running, disconnects what
 connected, and sends the empty membership if the membership was sent. The
-one step that is finished first is scheduling the delayed leave, so that
-its id is known and it can be cancelled.
+one step that is finished is scheduling the delayed leave, so that its id
+is known and it can be cancelled; the connections are dropped at once, while
+its answer is still awaited.
 
 ### While in the call
 

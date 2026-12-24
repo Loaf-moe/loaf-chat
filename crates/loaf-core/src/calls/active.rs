@@ -4,10 +4,11 @@
 use alloc::sync::Arc;
 use core::convert::Infallible;
 use core::future::pending;
+use core::pin::pin;
 use core::time::Duration;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use futures_util::future::join_all;
+use futures_util::future::{join, join_all};
 use tokio::select;
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
@@ -339,8 +340,8 @@ impl CallTask {
 
     /// Joins the call, recording in `held` what it takes, and stays in it
     /// until the account leaves. Leaving stops whichever step is running,
-    /// but for the scheduling of the delayed leave: that one finishes, so
-    /// there is an id to cancel it by.
+    /// but for the scheduling of the delayed leave: that one finishes, with
+    /// the connections already down, so there is an id to cancel it by.
     ///
     /// # Errors
     ///
@@ -352,7 +353,7 @@ impl CallTask {
             () = released.wait() => return Ok(()),
             own = self.connect_backends(held) => own?,
         };
-        held.schedule_leave(&self.room, &self.run).await?;
+        held.schedule_leave(&self.room, &self.run, &mut released).await?;
         select! {
             biased;
             () = released.wait() => Ok(()),
@@ -409,7 +410,9 @@ impl CallTask {
 impl Held {
     /// Has the homeserver take this device out of `room`'s call by itself
     /// should the app die, recording in `run` how long that leave may still
-    /// be sent. A homeserver without delayed events schedules none.
+    /// be sent. A homeserver without delayed events schedules none. Drops
+    /// every connection as soon as the account leaves, told by `released`,
+    /// and still waits for the homeserver's answer.
     ///
     /// This comes before the membership: a homeserver without delayed
     /// events can take it for a leave to send now, which the membership
@@ -419,8 +422,18 @@ impl Held {
     ///
     /// The homeserver gave no usable answer. It may hold the leave all the
     /// same.
-    async fn schedule_leave(&mut self, room: &CallRoom, run: &CallRun) -> Result<(), CallError> {
-        let scheduled = room.schedule_leave().await;
+    async fn schedule_leave(
+        &mut self,
+        room: &CallRoom,
+        run: &CallRun,
+        released: &mut Released,
+    ) -> Result<(), CallError> {
+        let mut scheduling = pin!(room.schedule_leave());
+        let scheduled = select! {
+            biased;
+            () = released.wait() => join(self.disconnect(), scheduling).await.1,
+            scheduled = &mut scheduling => scheduled,
+        };
         if !matches!(scheduled, Ok(None)) {
             run.expect_leave_within(LEAVE_DELAY);
         }
@@ -488,6 +501,7 @@ mod unit_tests {
         (calls, run)
     }
 
+    /// The room id `id`.
     fn room(id: &str) -> RoomId {
         RoomId::try_from(id).unwrap()
     }
