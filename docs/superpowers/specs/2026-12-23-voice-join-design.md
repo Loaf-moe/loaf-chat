@@ -259,8 +259,8 @@ pub struct Call {
     pub encrypted: bool,
     pub connection: CallConnection,
     /// Why each backend that can't be connected now can't: the people on
-    /// those aren't heard. One still being connected to for the first time
-    /// isn't here until that fails.
+    /// those aren't heard. One being connected to for people it hasn't failed
+    /// for isn't here until that fails.
     pub unheard: Vec<CallError>,
 }
 
@@ -408,7 +408,9 @@ its answer is still awaited.
   a backend that refuses or can't be reached is added to the call's
   `unheard` and the call goes on with the rest; it is tried again only
   when the people on it change, and leaves `unheard` when it connects or
-  nobody is on it any more. A backend still being connected to for the first
+  nobody it failed for is on it any more: while it is tried again for people
+  who came after the failure alone, nothing is reported until that try gives
+  up. A backend still being connected to for the first
   time isn't in `unheard`; its error is added when it gives up, which may
   be after the call is `Connected`. The call ends only when no backend at all
   could be connected at join (with the error of the one whose people
@@ -558,8 +560,10 @@ connections and timers and ends with the call or the session.
   with that backend in `unheard`; two failing are both in it; every backend
   failing at join ends the call; one up and one whose token service gives no
   answer is connected at once, with `unheard` empty until that one gives up;
-  leaving meanwhile leaves nothing connected; a refused repeat or extension
-  of the membership ends the call (paused clock), and a 429 isn't a refusal;
+  leaving meanwhile leaves nothing connected; a failed backend tried again
+  is in `unheard` meanwhile only for people it failed for; a refused repeat
+  or extension of the membership ends the call (paused clock), and a 429
+  isn't a refusal;
   a kept key outlasts a member list that can't be read.
 - **Desktop, the column:** the arrow keys move the highlight and open
   nothing; Enter opens the highlighted row, text or voice, as a click does.
