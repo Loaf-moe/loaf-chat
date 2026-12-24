@@ -4,16 +4,15 @@
 use alloc::sync::Arc;
 use core::convert::Infallible;
 use core::pin::pin;
-use core::time::Duration;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use tokio::select;
 use tokio::sync::watch;
-use tokio::time::{Instant, sleep_until};
 
 use super::backends::Backend;
 use super::connections::{Connections, MediaHealth};
 use super::membership::Membership;
+use super::run::{CallEnd, CallRun};
 use super::sdk::CallRoom;
 use super::{Call, CallError, CallStatus, CallStatuses};
 use crate::core::CoreRuntime;
@@ -79,66 +78,6 @@ impl RunningCalls {
             .filter(|call| call.room == *room)
             .map(|call| call.end.clone())
             .collect()
-    }
-}
-
-/// A call's running task, as the task holds it: dropping it ends the task
-/// for every [`CallEnd`] made with it. It carries the time by which the
-/// homeserver has sent any delayed leave it may still hold.
-pub(crate) struct CallRun(watch::Sender<Option<Instant>>);
-
-/// Says when a call's task has ended, and when the call can no longer be
-/// taken out of its room by the homeserver.
-#[derive(Clone)]
-pub(crate) struct CallEnd(watch::Receiver<Option<Instant>>);
-
-impl CallRun {
-    /// A running task with no delayed leave, and what says when it ends.
-    pub(crate) fn new() -> (Self, CallEnd) {
-        let (run, end) = watch::channel(None);
-        (Self(run), CallEnd(end))
-    }
-
-    /// Records that the homeserver may send a delayed leave until `delay`
-    /// from now.
-    pub(crate) fn expect_leave_within(&self, delay: Duration) {
-        self.0.send_replace(Instant::now().checked_add(delay));
-    }
-
-    /// Records that a delayed leave the homeserver may hold may still be
-    /// sent until `delay` from now.
-    pub(crate) fn renew_expected_leave(&self, delay: Duration) {
-        if self.0.borrow().is_some() {
-            self.expect_leave_within(delay);
-        }
-    }
-
-    /// Records that the homeserver holds no delayed leave.
-    pub(crate) fn expect_no_leave(&self) {
-        self.0.send_replace(None);
-    }
-}
-
-impl CallEnd {
-    /// Whether the task has ended and any delayed leave it left has been
-    /// sent.
-    fn is_settled(&self) -> bool {
-        self.0.has_changed().is_err() && self.0.borrow().is_none_or(|sent_by| sent_by <= Instant::now())
-    }
-
-    /// Resolves once the task has ended.
-    async fn wait(&mut self) {
-        while self.0.changed().await.is_ok() {}
-    }
-
-    /// Resolves once the task has ended and any delayed leave it left has
-    /// been sent.
-    pub(crate) async fn wait_until_settled(&mut self) {
-        self.wait().await;
-        let sent_by = *self.0.borrow();
-        if let Some(sent_by) = sent_by {
-            sleep_until(sent_by).await;
-        }
     }
 }
 
@@ -434,6 +373,10 @@ async fn stay_joined(
 
 #[cfg(test)]
 mod unit_tests {
+    use core::time::Duration;
+
+    use tokio::time::Instant;
+
     use super::*;
 
     /// A call in `room` that was joined, and its task.

@@ -16,6 +16,8 @@ pub(crate) const MEDIA_KEY_EVENT: &str = "io.element.call.encryption_keys";
 pub(crate) struct MediaKey {
     /// The room whose call the key is for.
     pub room: RoomId,
+    /// Who sent it.
+    pub sender: UserId,
     /// The sender's identity on the backend: `{user_id}:{device_id}`.
     pub identity: String,
     /// Which of the sender's keys this is.
@@ -62,6 +64,7 @@ impl MediaKey {
         }
         Some(Self {
             room: RoomId::try_from(content.room_id).ok()?,
+            sender: sender.clone(),
             identity: format!("{}:{}", sender.as_str(), content.member.claimed_device_id),
             index: content.keys.index,
             key: content.keys.key.into_inner(),

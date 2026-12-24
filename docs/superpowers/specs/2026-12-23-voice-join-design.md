@@ -361,8 +361,11 @@ its answer is still awaited.
   would extend nothing; `created_ts` also keeps the person's place in the
   order people joined.
 - **A restart, extension or repeated membership that fails** (after
-  matrix-sdk's short retry), refused or unreachable, is logged and sent
-  again at the next 5 s restart; the call goes on.
+  matrix-sdk's short retry) is logged, and what failed is sent again at the
+  next 5 s restart. Today a homeserver that refuses the membership during
+  the call is treated like one that can't be reached: the call goes on, with
+  this device not shown in it. Awaiting Chris's decision: whether a refused
+  membership ends the call.
 - **People coming and going:** a member whose backend has no connection
   yet gets one (token, connect); a connection nobody is on any more is
   dropped.
@@ -371,11 +374,14 @@ its answer is still awaited.
   identity `{sender}:{claimed_device_id}`, on every connection: an older
   client sends its media to the oldest member's backend, not its own. A key
   that arrives before its sender's connection exists is kept and handed
-  over when it does. So is one from a device not in the call (logged):
-  to-device events and memberships come on two sync connections, so the key
-  of someone who just joined can arrive before their membership. It reaches
-  the engine only once they are in the call. Keys for other rooms, and keys
-  that came in the clear to an encrypted call, are dropped (logged). This
+  over when it does. So is one from a device not in the call, when its
+  sender is a joined member of the room (the homeserver is asked when the
+  store doesn't have every member): to-device events and memberships come
+  on two sync connections, so the key of someone who just joined can arrive
+  before their membership. It reaches the engine only once they are in the
+  call. A device's keys are dropped when it leaves the call. Keys for other
+  rooms, from people not in the room, and in the clear to an encrypted call
+  are dropped (logged). This
   device sends no key: it publishes nothing.
 - **One backend of several failing:** at join or when a person arrives,
   a backend that refuses or can't be reached is added to the call's
@@ -501,8 +507,9 @@ connections and timers and ends with the call or the session.
     can't be paused);
   - a key for the call reaches the engine under the sender's identity; one
     that arrives early is handed over at connect, or once its sender is in
-    the call; one for another room, or in the clear to an encrypted call,
-    is dropped; one from a device outside the call never reaches the
+    the call; one for another room, from someone not in the room, or in the
+    clear to an encrypted call, is dropped, and so are a device's keys when
+    it leaves; one from a device outside the call never reaches the
     engine;
   - reconnecting and back; a connection that gives up, a removal and a
     closed room each end the call with their error and send the leave;
