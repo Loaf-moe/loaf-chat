@@ -379,10 +379,11 @@ its answer is still awaited.
   store doesn't have every member): to-device events and memberships come
   on two sync connections, so the key of someone who just joined can arrive
   before their membership. It reaches the engine only once they are in the
-  call. A device's keys are dropped when it leaves the call. Keys for other
-  rooms, from people not in the room, and in the clear to an encrypted call
-  are dropped (logged). This
-  device sends no key: it publishes nothing.
+  call. Keys stay until the call ends, also when their device leaves it: one
+  whose delayed leave fired sends its membership again, and may not send its
+  key again. Keys for other rooms, from people not in the room, and in the
+  clear to an encrypted call are dropped (logged). This device sends no key:
+  it publishes nothing.
 - **One backend of several failing:** at join or when a person arrives,
   a backend that refuses or can't be reached is added to the call's
   `unheard` and the call goes on with the rest; it is tried again only
@@ -508,9 +509,9 @@ connections and timers and ends with the call or the session.
   - a key for the call reaches the engine under the sender's identity; one
     that arrives early is handed over at connect, or once its sender is in
     the call; one for another room, from someone not in the room, or in the
-    clear to an encrypted call, is dropped, and so are a device's keys when
-    it leaves; one from a device outside the call never reaches the
-    engine;
+    clear to an encrypted call, is dropped; one whose device leaves the call
+    and is back is on its new connection; one from a device outside the
+    call never reaches the engine;
   - reconnecting and back; a connection that gives up, a removal and a
     closed room each end the call with their error and send the leave;
   - a second person on another backend gets a connection, and it goes when

@@ -1262,7 +1262,7 @@ async fn a_key_from_someone_who_isnt_in_the_room_is_dropped() {
 }
 
 #[tokio::test]
-async fn a_key_goes_when_its_device_leaves_the_call() {
+async fn a_key_outlasts_its_device_leaving_the_call() {
     let first = start_token_service().await;
     let second = start_token_service().await;
     let alone = lounge_room().in_call_on(&first.url(), &[myra()]);
@@ -1276,11 +1276,10 @@ async fn a_key_goes_when_its_device_leaves_the_call() {
 
     fixture.sync.set(&[both], 1);
 
+    // The connection they are on now is a new one.
     wait_until(async || !fixture.connection_to(&second).unwrap().disconnected).await;
-    // Reconnecting comes after the key would have been handed over.
-    fixture.emit(&second, MediaEvent::Reconnecting);
-    wait_for_connection(&mut fixture.calls().status(), CallConnection::Reconnecting).await;
-    assert_eq!(fixture.connection_to(&second).unwrap().keys, []);
+    let expected = [("@carol:example.org:CAROL".to_owned(), 0, KEY.to_vec())];
+    wait_until(async || fixture.connection_to(&second).unwrap().keys == expected).await;
 }
 
 #[tokio::test]
