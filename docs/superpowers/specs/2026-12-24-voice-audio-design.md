@@ -1,10 +1,18 @@
 # Speaking in a call: microphone, volume, devices
 
 Date: 2026-12-24
-Status: draft. The wires are being drawn by the Loaf Design System session;
-"As the wires draw it" is filled in when they are published, and the doc
-goes to Chris for approval then.
-Wires: not published yet
+Status: waiting on Chris's approval
+Wires: the "Voice channels" page of the Loaf Chat wires canvas
+(https://claude.ai/artifact/RNoJvwxyFrXHeyutm3Dgbf), version
+1798100419-61c8, boards approved by Chris 2026-12-24: AudioMuted,
+AudioSpeaking, AudioSpeakingText, AudioPersonVolume, AudioPersonVolumeRow,
+AudioPanel, AudioPicker, AudioMicBlocked, AudioNoMic, AudioNotSent,
+AudioDeviceGone, and CallJoining, CallJoined, CallEncrypted,
+CallReconnecting and CallText redrawn, each light and dark
+Component specs: Slider, Select and Menu (new), Popover, Avatar, People
+grid, List row, IconButton and CallSection (changed) in the Loaf design
+system (https://claude.ai/artifact/VLqWvdRRxLSKTmU7Gy7Bkx), version
+1798100390-c2a5
 Card: https://app.basecamp.com/6302925/buckets/49261264/card_tables/cards/10635663313
 Builds on: [joining a voice channel's call](2026-12-23-voice-join-design.md)
 
@@ -168,29 +176,47 @@ it looks is the Loaf Design System session's.
 
 ### As the wires draw it
 
-Chris's picks from the design system's option pictures, 2026-12-24, as
-that session reported them. The boards aren't published yet; board names,
-versions and component specs are added here when they are.
+Chris's picks on the boards, as the design system session reported them.
+The component specs are the standard for every value.
 
-- **Mute**: in the call section, beside leave.
-- **Microphone volume, playback volume and both device pickers**: one
-  panel, opened from a sliders button in the call section, above the card.
-- **Per-person volume**: a right-click on a person opens a volume popover,
-  0 to 200% with a notch at 100%. A left click does nothing.
-- **Speaking**: a green (`success`) ring on the avatar with a halo that
-  grows with the level; the ring alone under reduced motion.
-- **Muted**: a mic-off badge on the avatar in the People grid, and a
-  mic-off icon at the end of the person's row under the voice channel; the
-  person's own the same way.
-- **macOS refused the microphone**: a Warning Banner with an "open
-  settings" button, which opens System Settings at Privacy, Microphone.
-- **The chosen device disappeared**: an Info Banner for 5 seconds naming
-  the device and the one now in use.
-
-Not approved yet, so not to be built on: the wording of the four states
-with words, the panel's headings, whether the mute and sliders buttons show
-while joining, and a disabled mute control when the microphone can't be
-used.
+- **Call section controls**, in order, all three from the start of a
+  join: mute (ghost `mic`, "mute"; muted is danger `mic-off` with the
+  danger-soft fill held, "unmute"), audio settings (ghost
+  `sliders-horizontal`, with the active fill while its panel is open),
+  leave.
+- **Audio panel**: a popover above the profile card, as wide as the card.
+  "microphone": the input Select and a Slider, 0 to 100%. "sound": the
+  output Select and a Slider, 0 to 100%. A change applies at once.
+- **Select**: "System default (<device name>)" is the first row; its Menu
+  ticks the current choice; the list is read when the Menu opens. With no
+  devices the Select is disabled and reads "No input device", and the
+  Slider is disabled.
+- **A person's volume**: a right-click on another person in the People
+  grid, or on their row under a voice channel, opens a 240px popover: a
+  24px avatar, the name, a Slider from 0 to 200% with a notch at 100%. A
+  left click does nothing. The person's own tile and row open nothing.
+- **Speaking**: a `success` ring touching the avatar (3px on the 72px
+  avatar, 2px on the 24px one) and a 30% halo that grows with the level (0
+  to 6px; 0 to 2px on 24px); under the voice row the name turns `ink`. The
+  person's own avatar included. The ring alone under reduced motion.
+- **Muted**, others and the person themself: a 22px mic-off badge on the
+  72px avatar in the grid; an `icon-sm` `mic-off` in `ink-muted` at the end
+  of the row under the voice channel.
+- **States**, each a Banner in the slot above the card; in the first three
+  the mute control is a disabled ghost `mic-off`:
+  - macOS refused the microphone: Warning, "microphone blocked" / "macOS
+    denied loaf access to the microphone." with a button "open settings"
+    (System Settings, Privacy, Microphone). It stays while in the call.
+  - No input device: Warning, "no microphone" / "This Mac has no input
+    device."
+  - The microphone isn't sent and the call goes on: Danger, "you can't be
+    heard" / the app's one sentence naming what failed (drawn: "The call
+    server refused the microphone track.").
+  - The chosen device disappeared: Info, 5 seconds, "<device>
+    disconnected" / "Using <device now in use>."
+- Not drawn, so not built: any left-click action on a person, boost on the
+  microphone or sound sliders, and anything for a disappearing output
+  device beyond the same Info banner.
 
 ## The patch
 
@@ -488,3 +514,10 @@ Marked so Chris can overrule them:
   it; whether Element Call 0.30.2 does is checked in the real call.
 - A remembered device that is absent is replaced by the system default
   for that call and kept for the next.
+- An output device that disappears shows the same Info banner as an input
+  does.
+- "This Mac has no input device." is the board's sentence; on Linux the
+  app says "This computer has no input device." Awaiting Chris's
+  confirmation.
+- `KeysNotSent` shows as the "you can't be heard" banner, with the
+  sentence naming the people whose devices couldn't be given the key.
