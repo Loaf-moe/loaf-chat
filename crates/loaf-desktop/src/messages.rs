@@ -11,7 +11,7 @@ use loaf_core::ports::secret_store::SecretStoreError;
 use loaf_core::rooms::RequiredFeature;
 use loaf_core::session::{
     AccountError, BrowserError, DiscoverError, EmptyFields, FinishError, NotStarted, PasswordError, Refusal,
-    RestoreError, Unreachable,
+    RestoreError, Unreachable, UserId, Username,
 };
 use loaf_core::timeline::{Date, LoadError, SendError, Timestamp};
 
@@ -465,6 +465,10 @@ pub fn call_error(channel: &str, error: &CallError) -> String {
         },
         CallError::MicrophoneRefused => "macOS denied loaf access to the microphone.".to_owned(),
         CallError::MicrophoneNotSent { code, text } => format!("{code} didn't take the microphone: {text}."),
+        CallError::KeysNotSent { people } => format!(
+            "The call's key couldn't be sent to {}.",
+            people.iter().map(UserId::as_str).collect::<Vec<_>>().join(", ")
+        ),
         CallError::NoAudioInput { text } => match text.trim_end_matches('.') {
             "" => "Couldn't open the audio input.".to_owned(),
             text => format!("Couldn't open the audio input: {text}."),

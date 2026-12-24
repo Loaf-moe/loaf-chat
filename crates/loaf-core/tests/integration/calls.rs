@@ -3,6 +3,7 @@
 use alloc::sync::Arc;
 use core::slice::from_ref;
 use core::time::Duration;
+use std::time::Instant;
 
 use loaf_core::calls::{
     AudioDevice, AudioDeviceId, AudioDevices, AudioSettings, Call, CallConnection, CallError, CallStage, CallStatus,
@@ -18,6 +19,8 @@ use loaf_core::test_support::{
     ToDeviceAnswer, TokenService, extend_call_membership, is_call_audio_kept, keep_call_audio, mount_call_backend,
     mount_members, mount_sliding_sync, mount_to_device, restart_delayed_leave, start_token_service,
 };
+use matrix_sdk::ruma::serde::Base64;
+use matrix_sdk::ruma::serde::base64::Standard;
 use serde_json::{Value, json};
 use tokio::time::timeout;
 use wiremock::http::Method;
@@ -26,6 +29,9 @@ use wiremock::{Mock, MockBuilder, MockServer, ResponseTemplate};
 
 use crate::lists::{rooms, wait_until_ready};
 use crate::support::{MockHomeserver, TestDevice, account, empty_ok, launch_signed_in, quit, wait_until};
+
+/// This device's key in an encrypted call.
+mod own_key;
 
 /// The voice channel the tests join.
 const LOUNGE: &str = "!v:x";
@@ -61,7 +67,12 @@ async fn account_in(room: SyncedRoom) -> Fixture {
 
 /// Signs in to an account in `rooms` and waits for the first sync.
 async fn account_in_rooms(synced: &[SyncedRoom]) -> Fixture {
-    let homeserver = MockHomeserver::new().await;
+    account_on(MockHomeserver::new().await, synced).await
+}
+
+/// Signs in to an account in `rooms` on `homeserver` and waits for the
+/// first sync.
+async fn account_on(homeserver: MockHomeserver, synced: &[SyncedRoom]) -> Fixture {
     let device = TestDevice::new();
     let tokens = start_token_service().await;
     let call_homeserver = mount_call_backend(&homeserver.mock, &tokens.url()).await;

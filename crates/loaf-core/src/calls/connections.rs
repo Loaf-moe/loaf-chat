@@ -6,16 +6,15 @@ use alloc::sync::Arc;
 use core::mem;
 use core::pin::pin;
 
-use futures_util::future::{BoxFuture, join_all};
+use futures_util::future::{BoxFuture, OptionFuture, join_all, select_all};
 use futures_util::stream::FuturesUnordered;
 use futures_util::{FutureExt as _, StreamExt as _};
 use tokio::select;
 use tokio::sync::watch;
 
-use super::backends::{Backend, backends_to_connect};
-use super::identity::MediaIdentity;
-use super::keys::{KeyRing, MediaKey};
-use super::link::{BackendConnection, Connector, Link, LinkChange, advance_first};
+use super::backends::{Backend, backends_to_connect, host_with_port};
+use super::keys::MediaKey;
+use super::own_key::{Distributed, OwnKey, OwnKeys, Recipient};
 use super::sdk::{CallRoom, MediaKeys, OtherMember, RoomChanges, Standing};
 use super::voices::voices_of;
 use super::{AudioSettings, CallConnection, CallError, Voice};
@@ -51,6 +50,46 @@ pub(crate) struct Connections {
     is_outdated: bool,
     /// Receives the call's keys.
     received_keys: MediaKeys,
+    /// This device's key, in an encrypted call.
+    own_key: Option<SentKey>,
+}
+
+/// This device's media key and how far handing it out is.
+struct SentKey {
+    /// The keys made in this call, and who has the newest.
+    keys: OwnKeys,
+    /// The key this device encrypts with.
+    in_use: OwnKey,
+    /// The key on its way to the call's devices.
+    distribution: Option<BoxFuture<'static, Distributed>>,
+    /// Whether the people in the call changed while a key was on its way.
+    is_outdated: bool,
+    /// Whether the first key was sent, or nobody was there to send it to.
+    /// The microphone is published from then on, so that nobody gets
+    /// media before its key.
+    is_out: bool,
+}
+
+impl SentKey {
+    /// The key of a call just joined, sent to nobody yet.
+    fn new() -> Self {
+        let keys = OwnKeys::new();
+        Self {
+            in_use: keys.newest().clone(),
+            keys,
+            distribution: None,
+            is_outdated: false,
+            is_out: false,
+        }
+    }
+
+    /// Resolves when the key on its way is to be used; never while none is.
+    async fn distributed(&mut self) -> Distributed {
+        match &mut self.distribution {
+            Some(distribution) => distribution.await,
+            None => pending().await,
+        }
+    }
 }
 
 /// The media of a call that is going on.
@@ -219,6 +258,7 @@ impl Connections {
             changes,
             is_outdated: false,
             received_keys,
+            own_key: encrypted.then(SentKey::new),
         };
         connections.follow(others);
         Ok(connections)
@@ -279,6 +319,8 @@ impl Connections {
                     self.hand_keys_to(index);
                     self.set_volumes();
                     if self.own_index() == Some(index) {
+                        self.set_own_key();
+                        self.microphone = Microphone::Unpublished;
                         self.publish_microphone();
                     }
                 }
@@ -289,6 +331,9 @@ impl Connections {
             Ok(()) = self.audio.microphone_retries.changed() => self.retry_microphone(),
             Some((sender, standing)) = self.sender_checks.next() => self.settle_keys_of(&sender, &standing),
             Some(()) = self.closing.next() => {}
+            Some(distributed) = OptionFuture::from(self.own_key.as_mut().map(SentKey::distributed)) => {
+                self.use_key(&distributed);
+            }
         }
         Ok(())
     }
@@ -343,8 +388,9 @@ impl Connections {
         }
     }
 
-    /// Why this device isn't heard: its own backend can't be connected, or
-    /// its microphone couldn't be published there.
+    /// Why this device isn't heard: its own backend can't be connected,
+    /// its microphone couldn't be published there, or its key didn't reach
+    /// someone.
     fn unsent(&self) -> Vec<CallError> {
         // Also while the own backend is tried again: nothing is sent yet.
         let own_failure = self.own_link().and_then(|link| link.last_error.as_ref());
@@ -352,7 +398,64 @@ impl Connections {
             Microphone::NotSent(error) => Some(error),
             Microphone::Unpublished | Microphone::Publishing | Microphone::Sent => None,
         };
-        own_failure.into_iter().chain(not_sent).cloned().collect()
+        let keyless = self.own_key.iter().flat_map(|own| own.keys.unsent(&self.recipients()));
+        own_failure
+            .into_iter()
+            .chain(not_sent)
+            .cloned()
+            .chain(keyless)
+            .collect()
+    }
+
+    /// The devices this device's key goes to: everyone else in the call.
+    fn recipients(&self) -> Vec<Recipient> {
+        self.others.iter().map(Recipient::from).collect()
+    }
+
+    /// Sends this device's key to whoever in the call needs it, once the
+    /// key on its way is out.
+    fn distribute_key(&mut self) {
+        let recipients = self.recipients();
+        let room = self.connector.room.clone();
+        let Some(own) = &mut self.own_key else { return };
+        if own.distribution.is_some() {
+            own.is_outdated = true;
+            return;
+        }
+        match own.keys.distribution_for(&recipients) {
+            Some(distribution) => own.distribution = Some(distribution.run(room).boxed()),
+            None => own.is_out = true,
+        }
+    }
+
+    /// Takes in a key that was sent: this device encrypts with it from now
+    /// on, and the microphone waits for it no longer.
+    fn use_key(&mut self, distributed: &Distributed) {
+        let Some(own) = &mut self.own_key else { return };
+        own.distribution = None;
+        own.keys.take_in(distributed);
+        own.is_out = true;
+        let is_outdated = mem::take(&mut own.is_outdated);
+        if own.in_use != distributed.distribution.key {
+            own.in_use = distributed.distribution.key.clone();
+            self.set_own_key();
+        }
+        if is_outdated {
+            self.distribute_key();
+        }
+        if matches!(self.microphone, Microphone::Unpublished) {
+            self.publish_microphone();
+        }
+    }
+
+    /// Sets the key this device encrypts with on the own connection, when
+    /// it is up.
+    fn set_own_key(&self) {
+        if let Some(own) = &self.own_key
+            && let Some(connected) = self.own_link().and_then(Link::connected)
+        {
+            connected.set_key(&self.connector.room.own_media_key(&own.in_use));
+        }
     }
 
     /// Where the link to the own backend is among the links.
@@ -367,8 +470,12 @@ impl Connections {
 
     /// Asks the own connection, when it is up, to publish the microphone,
     /// muted as the settings say right now: a mute not taken in yet counts,
-    /// so the microphone is never live for a moment.
+    /// so the microphone is never live for a moment. In an encrypted call
+    /// it waits for the first key to be sent.
     fn publish_microphone(&mut self) {
+        if self.own_key.as_ref().is_some_and(|own| !own.is_out) {
+            return;
+        }
         let muted = self.audio.settings.borrow().muted;
         let own = &self.own;
         let connected = self
@@ -495,6 +602,7 @@ impl Connections {
         }
         self.closing.extend(links.into_iter().filter_map(Link::disconnect));
         self.set_volumes();
+        self.distribute_key();
     }
 
     /// The identities of the people on `backend`.
