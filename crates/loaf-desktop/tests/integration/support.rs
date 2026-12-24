@@ -603,7 +603,20 @@ pub fn wait_for(cx: &mut VisualTestContext, label: &str) {
     );
 }
 
-/// Where the element labelled `label` is drawn.
+/// Runs the app until it no longer shows `label`, letting the app's own
+/// timers run too, so what fades out can go; fails when it still shows it.
+#[track_caller]
+pub fn wait_until_gone(cx: &mut VisualTestContext, label: &str) {
+    let gone = holds_in_time(cx, |cx| {
+        cx.executor().advance_clock(Duration::from_millis(20));
+        cx.run_until_parked();
+        !is_shown(cx, label)
+    });
+    assert!(gone, "timed out waiting for {label:?} to go");
+}
+
+/// The bounds of the element labelled `label`; fails when nothing is.
+#[track_caller]
 pub fn bounds(cx: &mut VisualTestContext, label: &str) -> Bounds<Pixels> {
     cx.debug_bounds(Box::leak(label.to_owned().into_boxed_str()))
         .unwrap_or_else(|| panic!("nothing labelled {label:?}"))

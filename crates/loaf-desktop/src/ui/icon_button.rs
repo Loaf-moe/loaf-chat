@@ -30,6 +30,9 @@ pub enum IconVariant {
     Solid,
     /// Terracotta: send, and the one primary icon action per view.
     Accent,
+    /// No fill, the icon in `danger`; `danger-soft` on hover: the action
+    /// that ends something, such as leaving a call.
+    Danger,
 }
 
 /// An icon button's colours in a scheme.
@@ -81,6 +84,13 @@ impl Paint {
                 ink: scheme.on_accent,
                 edge: None,
                 shadow: Some(scheme.shadow_accent),
+            },
+            IconVariant::Danger => Self {
+                rest: Hsla::transparent_black(),
+                rise: scheme.danger_soft,
+                ink: scheme.danger,
+                edge: None,
+                shadow: None,
             },
         }
     }
@@ -269,12 +279,14 @@ mod unit_tests {
     use crate::test_support::themed_window;
     use crate::ui::theme::Theme;
 
-    /// An active ghost icon button.
+    /// An active ghost icon button and a danger one.
     struct IconButtons;
 
     impl Render for IconButtons {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-            div().child(IconButton::new("close", IconName::Close, "close").active(true))
+            div()
+                .child(IconButton::new("close", IconName::Close, "close").active(true))
+                .child(IconButton::new("leave", IconName::Close, "leave").variant(IconVariant::Danger))
         }
     }
 
@@ -302,5 +314,20 @@ mod unit_tests {
                 scheme.neutral_soft.to_hex()
             )
         ));
+    }
+
+    #[gpui::test]
+    fn a_danger_button_has_no_fill_until_hovered(cx: &mut TestAppContext) {
+        let cx = open(cx);
+        let scheme = Theme::matcha().light;
+        assert!(shown(
+            cx,
+            format!(
+                "icon-button leave fill {} rise {}",
+                Hsla::transparent_black().to_hex(),
+                scheme.danger_soft.to_hex()
+            )
+        ));
+        assert_eq!(Paint::new(IconVariant::Danger, false, &scheme).ink, scheme.danger);
     }
 }

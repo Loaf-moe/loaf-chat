@@ -2,6 +2,7 @@
 //! screen it sits on. It arrives by fading in while rising, and a
 //! [`BannerSlot`] fades it out when it leaves.
 
+use alloc::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
@@ -20,7 +21,7 @@ use crate::ui::text::{TextStyle, Tone};
 use crate::ui::theme::{ICON_MD, RADIUS_LG, SPACE_3, SPACE_4, Scheme};
 
 /// What a dismissal runs.
-type OnDismiss = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+type OnDismiss = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// What a banner says about the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,7 +68,7 @@ impl BannerTone {
 }
 
 /// An inline message: an icon, a title, and an optional body line.
-#[derive(IntoElement)]
+#[derive(Clone, IntoElement)]
 pub struct Banner {
     /// What it says about the screen.
     tone: BannerTone,
@@ -111,7 +112,7 @@ impl Banner {
     /// dismissing is safe.
     #[must_use]
     pub fn on_dismiss(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
-        self.on_dismiss = Some(Box::new(handler));
+        self.on_dismiss = Some(Rc::new(handler));
         self
     }
 
@@ -127,63 +128,28 @@ impl Banner {
     }
 }
 
-/// What a banner shows, kept so it can be drawn while it leaves.
-#[derive(Clone)]
-struct BannerContent {
-    /// What it says about the screen.
-    tone: BannerTone,
-    /// Its title.
-    title: SharedString,
-    /// The line under the title, if any.
-    body: Option<SharedString>,
-    /// An icon in place of the tone's, if any.
-    icon: Option<IconName>,
-}
-
-impl From<&Banner> for BannerContent {
-    fn from(banner: &Banner) -> Self {
-        Self {
-            tone: banner.tone,
-            title: banner.title.clone(),
-            body: banner.body.clone(),
-            icon: banner.icon.clone(),
-        }
-    }
-}
-
-impl From<BannerContent> for Banner {
-    fn from(content: BannerContent) -> Self {
-        Self {
-            tone: content.tone,
-            title: content.title,
-            body: content.body,
-            icon: content.icon,
-            on_dismiss: None,
-        }
-    }
-}
-
 /// What a slot remembers across frames: the banner it last showed, and its
 /// leave once it's gone.
 #[derive(Default)]
 struct SlotMemory {
     /// The banner last shown.
-    shown: Option<BannerContent>,
+    shown: Option<Banner>,
     /// Its fade out, once the slot is emptied.
     leaving: Option<Transition>,
 }
 
 impl SlotMemory {
-    /// Shows `content`, calling off any leave.
-    fn show(&mut self, content: BannerContent) {
-        self.shown = Some(content);
+    /// Shows `banner`, calling off any leave.
+    fn show(&mut self, banner: Banner) {
+        self.shown = Some(banner);
         self.leaving = None;
     }
 
-    /// The banner still leaving and how solid it is, if one is; forgets it
-    /// once its fade is over.
-    fn leave(&mut self, now: Instant, reduce_motion: bool) -> Option<(BannerContent, f32)> {
-        let content = self.shown.clone()?;
+    /// The banner still leaving, with no dismiss button, and how solid it
+    /// is, if one is; forgets it once its fade is over.
+    fn leave(&mut self, now: Instant, reduce_motion: bool) -> Option<(Banner, f32)> {
+        let mut banner = self.shown.clone()?;
+        banner.on_dismiss = None;
         let leaving = self.leaving.get_or_insert_with(|| {
             let fading = Timing::new(DURATION_BASE, Curve::In);
             let mut leaving = Transition::at(1.0);
@@ -191,7 +157,7 @@ impl SlotMemory {
             leaving
         });
         if leaving.running(now, reduce_motion) {
-            Some((content, leaving.value(now, reduce_motion)))
+            Some((banner, leaving.value(now, reduce_motion)))
         } else {
             *self = Self::default();
             None
@@ -219,17 +185,18 @@ impl BannerSlot {
 
 impl RenderOnce for BannerSlot {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let memory = window.use_keyed_state(self.id, cx, |_, _| SlotMemory::default());
-        let slot = div().w_full();
+        let memory = window.use_keyed_state(self.id.clone(), cx, |_, _| SlotMemory::default());
+        // The id keeps two slots' banners apart when their titles match.
+        let slot = div().id(self.id).w_full();
         if let Some(banner) = self.banner {
-            memory.update(cx, |memory, _| memory.show(BannerContent::from(&banner)));
+            memory.update(cx, |memory, _| memory.show(banner.clone()));
             return slot.child(banner);
         }
         let reduce = cx.reduce_motion();
         match memory.update(cx, |memory, _| memory.leave(Instant::now(), reduce)) {
-            Some((content, opacity)) => {
+            Some((banner, opacity)) => {
                 window.request_animation_frame();
-                slot.opacity(opacity).child(Banner::from(content))
+                slot.opacity(opacity).child(banner)
             }
             None => slot.hidden(),
         }
@@ -298,7 +265,7 @@ impl RenderOnce for Banner {
                         messages::DISMISS,
                     )
                     .size(Size::Sm)
-                    .on_click(handler),
+                    .on_click(move |event, window, cx| handler(event, window, cx)),
                 )
             });
         Arrive::new(SharedString::from(format!("banner {title}")), banner)

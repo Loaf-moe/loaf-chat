@@ -1,11 +1,14 @@
 //! Voice channels: a call room is listed with the speaker and the people
 //! in its call under it; opening it shows those people in the pane and
-//! joins the call, and quitting leaves it.
+//! joins the call, which the call section by the profile card shows;
+//! quitting leaves it.
 
 use alloc::rc::Rc;
 use core::cell::RefCell;
+use core::time::Duration;
 
 use gpui::{TestAppContext, VisualTestContext};
+use loaf_core::calls::CallError;
 use loaf_core::fakes::FakeConnection;
 use loaf_core::ports::media_engine::{MediaEnd, MediaEvent};
 use loaf_core::test_support::{
@@ -16,8 +19,8 @@ use loaf_desktop::{QUIT_KEYSTROKE, install_quit, messages};
 use serde_json::{Value, json};
 
 use crate::support::{
-    Homeserver, Ports, bounds, click, is_shown, list_row, open_app, pane_header, person, sign_in, text, wait_for,
-    wait_until,
+    Homeserver, Ports, banner, bounds, click, error_banner, icon_button, is_shown, list_row, open_app, pane_header,
+    person, sign_in, text, wait_for, wait_until, wait_until_gone,
 };
 
 /// The space the voice channels are in.
@@ -26,6 +29,11 @@ const LOAF: &str = "!loaf:example.org";
 const HANGOUT: &str = "!hangout:example.org";
 /// The voice room on Home.
 const LOUNGE: &str = "!lounge:example.org";
+
+/// The account's homeserver.
+const SERVER: &str = "example.org";
+/// How long a call's error shows.
+const ERROR_SHOWS: Duration = Duration::from_secs(5);
 
 /// The people the tests put in calls: user id and display name.
 const PEOPLE: [(&str, &str); 3] = [
@@ -93,7 +101,7 @@ struct Voice {
     /// The token service of the homeserver's call backend.
     tokens: TokenService,
     /// The homeserver, which answers for as long as this is held.
-    _server: Homeserver,
+    server: Homeserver,
 }
 
 impl Voice {
@@ -147,7 +155,7 @@ impl Voice {
             synced,
             calls,
             tokens,
-            _server: server,
+            server,
         };
         (cx, voice)
     }
@@ -455,4 +463,262 @@ fn quitting_in_a_call_leaves_it(cx: &mut TestAppContext) {
         }]
     );
     assert_eq!(connected(&ports), 0);
+}
+
+/// The debug label of the call section showing the call of `channel`.
+fn call_section(channel: &str) -> String {
+    format!("call-section {channel}")
+}
+
+/// The debug label of the red banner titled `title` for `error`.
+fn call_error_banner(title: &str, error: &CallError) -> String {
+    error_banner(title, &messages::call_error(SERVER, error))
+}
+
+/// The debug label of the banner for a call whose connection dropped.
+fn lost_connection() -> String {
+    banner(messages::LOST_CONNECTION, messages::RECONNECTING)
+}
+
+/// Opens Loaf, joins the hangout's call and waits until its media plays.
+#[track_caller]
+fn join_hangout(cx: &mut VisualTestContext, ports: &Ports, voice: &Voice) {
+    open_loaf(cx);
+    pick(cx, "hangout");
+    wait_until_in_call(cx, ports, voice, HANGOUT);
+    wait_for(cx, "call-section speaker");
+}
+
+#[gpui::test]
+fn the_call_section_loads_then_shows_the_call(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    ports.media.hold_connects();
+    let (cx, _voice) = Voice::open_joinable(cx, &ports);
+    open_loaf(cx);
+    wait_for(cx, &text("Alice"));
+    let profile_name = bounds(cx, &text("Alice"));
+    let foot = bounds(cx, "shell foot");
+    assert!(!is_shown(cx, &call_section("hangout")));
+
+    pick(cx, "hangout");
+    wait_for(cx, &call_section("hangout"));
+    assert!(is_shown(cx, "loading-loaf"));
+    assert!(is_shown(cx, &text(messages::JOINING)));
+    assert!(bounds(cx, &call_section("hangout")).bottom() < profile_name.top());
+    assert_eq!(bounds(cx, &text("Alice")), profile_name, "the profile stays as it was");
+    // The lists leave as much room below as the foot is tall.
+    assert!(bounds(cx, "shell foot").top() < foot.top());
+
+    ports.media.release_connects();
+    wait_for(cx, "call-section speaker");
+    assert!(is_shown(cx, &call_section("hangout")));
+    assert!(!is_shown(cx, "loading-loaf"));
+    assert!(!is_shown(cx, &text(messages::JOINING)));
+}
+
+#[gpui::test]
+fn the_call_section_stays_with_a_text_channel_open(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, voice) = Voice::open_joinable(cx, &ports);
+    join_hangout(cx, &ports, &voice);
+
+    pick(cx, "general");
+    wait_for(cx, &text("morning"));
+    assert!(is_shown(cx, &call_section("hangout")));
+
+    click(cx, "rail-item Home");
+    wait_for(cx, &list_row("lounge"));
+    assert!(is_shown(cx, &call_section("hangout")));
+}
+
+#[gpui::test]
+fn the_call_section_follows_the_channels_name(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, voice) = Voice::open_joinable(cx, &ports);
+    join_hangout(cx, &ports, &voice);
+
+    voice.sync_hangout(SyncedRoom::voice(HANGOUT, "den"));
+    wait_for(cx, &call_section("den"));
+}
+
+#[gpui::test]
+fn an_encrypted_call_shows_the_lock(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let tokens = ports.block_on(start_token_service());
+    let hangout = hangout_on(&tokens, &[device("@myra:example.org", 1_000)]).encrypted();
+    let (cx, voice) = Voice::open_with(cx, &ports, hangout, tokens);
+    join_hangout(cx, &ports, &voice);
+    assert!(is_shown(cx, "call-section lock"));
+
+    // The lounge's call isn't encrypted.
+    click(cx, "rail-item Home");
+    pick(cx, "lounge");
+    wait_until_in_call(cx, &ports, &voice, LOUNGE);
+    wait_for(cx, &call_section("lounge"));
+    wait_for(cx, "call-section speaker");
+    assert!(!is_shown(cx, "call-section lock"));
+}
+
+#[gpui::test]
+fn leave_takes_the_section_away(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, voice) = Voice::open_joinable(cx, &ports);
+    join_hangout(cx, &ports, &voice);
+
+    click(cx, &icon_button(messages::LEAVE_CALL));
+    wait_until(cx, |cx| !is_shown(cx, &call_section("hangout")));
+    wait_until(cx, |_| connected(&ports) == 0);
+    wait_until(cx, |_| voice.calls.memberships_sent(HANGOUT).last() == Some(&left()));
+    assert!(is_shown(cx, "card profile"));
+    assert!(is_shown(cx, &pane_header("hangout")));
+}
+
+#[gpui::test]
+fn leave_works_while_joining(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    ports.media.hold_connects();
+    let (cx, _voice) = Voice::open_joinable(cx, &ports);
+    open_loaf(cx);
+    pick(cx, "hangout");
+    wait_for(cx, &call_section("hangout"));
+    ports.block_on(ports.media.wait_for_connect());
+
+    click(cx, &icon_button(messages::LEAVE_CALL));
+    wait_until(cx, |cx| !is_shown(cx, &call_section("hangout")));
+    ports.media.release_connects();
+    cx.run_until_parked();
+    assert_eq!(connected(&ports), 0);
+    assert!(!is_shown(cx, &call_section("hangout")));
+}
+
+#[gpui::test]
+fn a_lost_connection_says_it_is_reconnecting(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, voice) = Voice::open_joinable(cx, &ports);
+    join_hangout(cx, &ports, &voice);
+    assert!(!is_shown(cx, &lost_connection()));
+
+    ports.media.emit("sfu.", MediaEvent::Reconnecting);
+    wait_for(cx, &lost_connection());
+    let section = bounds(cx, &call_section("hangout"));
+    assert!(bounds(cx, &lost_connection()).bottom() < section.top());
+    assert!(is_shown(cx, "call-section speaker"));
+    cx.executor().advance_clock(ERROR_SHOWS.saturating_mul(2));
+    cx.run_until_parked();
+    assert!(is_shown(cx, &lost_connection()), "it stays until the call is back");
+
+    ports.media.emit("sfu.", MediaEvent::Reconnected);
+    wait_until_gone(cx, &lost_connection());
+    assert!(is_shown(cx, &call_section("hangout")));
+}
+
+#[gpui::test]
+fn leaving_while_reconnecting_clears_the_lost_connection(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, voice) = Voice::open_joinable(cx, &ports);
+    join_hangout(cx, &ports, &voice);
+    ports.media.emit("sfu.", MediaEvent::Reconnecting);
+    wait_for(cx, &lost_connection());
+
+    click(cx, &icon_button(messages::LEAVE_CALL));
+    wait_until_gone(cx, &lost_connection());
+}
+
+#[gpui::test]
+fn a_call_that_ends_with_an_error_shows_it_for_five_seconds(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, voice) = Voice::open_joinable(cx, &ports);
+    join_hangout(cx, &ports, &voice);
+
+    ports.media.emit("sfu.", MediaEvent::Ended(MediaEnd::Removed));
+    let ended = call_error_banner(messages::CALL_ENDED, &CallError::Removed);
+    wait_for(cx, &ended);
+    assert!(!is_shown(cx, &call_section("hangout")));
+    assert!(!is_shown(cx, &icon_button(messages::DISMISS)));
+
+    cx.executor()
+        .advance_clock(ERROR_SHOWS.saturating_sub(Duration::from_millis(1)));
+    cx.run_until_parked();
+    assert!(is_shown(cx, &ended));
+    wait_until_gone(cx, &ended);
+}
+
+#[gpui::test]
+fn a_join_that_fails_names_the_channel_and_the_cause(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, voice) = Voice::open_joinable(cx, &ports);
+    voice.tokens.refuse(403, "M_FORBIDDEN", "Not on the list");
+    open_loaf(cx);
+    pick(cx, "hangout");
+
+    let refused = refused_by(&voice.tokens);
+    wait_for(cx, &call_error_banner(&messages::couldnt_join("hangout"), &refused));
+    assert!(!is_shown(cx, &call_section("hangout")));
+}
+
+#[gpui::test]
+fn a_membership_refused_at_the_join_is_a_failed_join(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, voice) = Voice::open_joinable(cx, &ports);
+    voice.calls.refuse_membership("M_FORBIDDEN", "Not in this room");
+    open_loaf(cx);
+    pick(cx, "hangout");
+
+    let refused = CallError::MembershipRefused {
+        code: "M_FORBIDDEN".to_owned(),
+        text: "Not in this room".to_owned(),
+    };
+    wait_for(cx, &call_error_banner(&messages::couldnt_join("hangout"), &refused));
+    assert!(!is_shown(cx, &call_section("hangout")));
+}
+
+/// The error of a call token `tokens` refused with `M_FORBIDDEN`.
+fn refused_by(tokens: &TokenService) -> CallError {
+    CallError::TokenRefused {
+        service: tokens.url().trim_start_matches("http://").to_owned(),
+        code: "M_FORBIDDEN".to_owned(),
+        text: "Not on the list".to_owned(),
+    }
+}
+
+#[gpui::test]
+fn one_persons_backend_failing_shows_the_error_and_keeps_the_call(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (tokens, refusing) = ports.block_on(async { (start_token_service().await, start_token_service().await) });
+    refusing.refuse(403, "M_FORBIDDEN", "Not on the list");
+    let hangout = hangout_on(&tokens, &[device("@myra:example.org", 2_000)])
+        .in_call_on(&refusing.url(), &[device("@juniper:example.org", 1_000)]);
+    let (cx, voice) = Voice::open_with(cx, &ports, hangout, tokens);
+    join_hangout(cx, &ports, &voice);
+
+    let unheard = call_error_banner(messages::CANT_HEAR_EVERYONE, &refused_by(&refusing));
+    wait_for(cx, &unheard);
+    assert!(is_shown(cx, &call_section("hangout")));
+
+    cx.executor().advance_clock(ERROR_SHOWS);
+    wait_until_gone(cx, &unheard);
+    // What changes in the call afterwards doesn't show it again.
+    ports.media.emit("sfu.", MediaEvent::Reconnecting);
+    wait_for(cx, &lost_connection());
+    assert!(!is_shown(cx, &unheard));
+    assert!(is_shown(cx, &call_section("hangout")));
+}
+
+#[gpui::test]
+fn cant_reach_still_shows_while_sync_is_down(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, voice) = Voice::open_joinable(cx, &ports);
+    join_hangout(cx, &ports, &voice);
+    ports.media.emit("sfu.", MediaEvent::Reconnecting);
+    wait_for(cx, &lost_connection());
+
+    let cant_reach = banner(&messages::cant_reach(SERVER), messages::TRYING_AGAIN);
+    let outage = ports.block_on(voice.server.take_down());
+    wait_for(cx, &cant_reach);
+    // Both show, the newest on top.
+    assert!(bounds(cx, &cant_reach).bottom() < bounds(cx, &lost_connection()).top());
+
+    drop(outage);
+    wait_until_gone(cx, &cant_reach);
+    assert!(is_shown(cx, &lost_connection()));
 }
