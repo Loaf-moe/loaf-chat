@@ -11,7 +11,7 @@ use alloc::collections::VecDeque;
 use alloc::sync::Arc;
 use core::future::pending;
 use core::pin::pin;
-use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicUsize, Ordering};
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -254,7 +254,7 @@ impl MediaEngine for LiveKitEngine {
             open: OpenConnection::new(&self.audio),
             microphone: None,
             publishing: None,
-            muted: AtomicBool::new(false),
+            mute: Arc::new(MicrophoneMute::default()),
             volumes: Mutex::new(HashMap::new()),
             own_key_index: Mutex::new(None),
             voices: Vec::new(),
@@ -411,8 +411,8 @@ struct LiveKitConnection {
     microphone: Option<LocalAudioTrack>,
     /// The microphone being published; `None` while none is.
     publishing: Option<SyncWrapper<BoxFuture<'static, Result<LocalAudioTrack, MediaError>>>>,
-    /// Whether the microphone is to be muted.
-    muted: AtomicBool,
+    /// Whether the microphone is muted, and its track once there is one.
+    mute: Arc<MicrophoneMute>,
     /// What each identity is played at, when it was set.
     volumes: Mutex<HashMap<String, PlayedVolume>>,
     /// Which of this device's keys its frames are encrypted with, once one
@@ -453,25 +453,23 @@ impl MediaConnection for LiveKitConnection {
     }
 
     fn publish_microphone(&mut self, muted: bool) {
-        self.muted.store(muted, Ordering::SeqCst);
-        // One whose answer is still awaited is muted as asked when it comes.
+        self.mute.set(muted);
+        // One still being published is muted as asked from when its track
+        // is made.
         if self.publishing.is_none() {
             let publishing = publish_microphone(
                 self.room.local_participant(),
                 self.audio.clone(),
                 Arc::clone(&self.open.0),
                 self.microphone.clone(),
-                muted,
+                Arc::clone(&self.mute),
             );
             self.publishing = Some(SyncWrapper::new(publishing.boxed()));
         }
     }
 
     fn set_muted(&self, muted: bool) {
-        self.muted.store(muted, Ordering::SeqCst);
-        if let Some(track) = &self.microphone {
-            set_track_muted(track, muted);
-        }
+        self.mute.set(muted);
     }
 
     fn set_volume(&self, identity: &str, volume: PlayedVolume) {
@@ -506,8 +504,6 @@ impl MediaConnection for LiveKitConnection {
                     self.publishing = None;
                     self.pending.push_back(match published {
                         Ok(track) => {
-                            // The mute may have changed while it was published.
-                            set_track_muted(&track, self.muted.load(Ordering::SeqCst));
                             self.microphone = Some(track);
                             MediaEvent::MicrophoneSent
                         }
@@ -599,8 +595,8 @@ impl LiveKitConnection {
     }
 }
 
-/// Publishes this device's microphone through `participant`, muted or
-/// live, captured from the input `engine` has chosen at the volume it has
+/// Publishes this device's microphone through `participant`, muted as
+/// `mute` says when its track is made, captured from the input `engine` has chosen at the volume it has
 /// set; `published` is the track when it is published already, which is
 /// then captured anew. macOS is asked for the microphone first when it
 /// hasn't been, and this waits for the person's answer.
@@ -616,7 +612,7 @@ async fn publish_microphone(
     audio: PlatformAudio,
     engine: Arc<EngineAudio>,
     published: Option<LocalAudioTrack>,
-    muted: bool,
+    mute: Arc<MicrophoneMute>,
 ) -> Result<LocalAudioTrack, MediaError> {
     let access = match microphone_access() {
         MicrophoneAccess::NotAsked => request_microphone_access().await,
@@ -632,8 +628,9 @@ async fn publish_microphone(
         return Ok(track);
     }
     let track = LocalAudioTrack::create_audio_track(MICROPHONE_TRACK, audio.rtc_source());
-    // Muted before it is published, so it is never live for a moment.
-    set_track_muted(&track, muted);
+    // Muted as it is asked to be now, before it is published, so it is
+    // never live for a moment; a mute set from here on reaches it.
+    mute.follow(track.clone());
     let options = TrackPublishOptions {
         source: TrackSource::Microphone,
         ..TrackPublishOptions::default()
@@ -653,12 +650,53 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
     value.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Stops or resumes sending `track`; capture goes on either way.
-fn set_track_muted(track: &LocalAudioTrack, muted: bool) {
-    if muted {
-        track.mute();
-    } else {
-        track.unmute();
+/// A track that can stop and resume being sent.
+trait Mutable {
+    /// Stops or resumes sending it; capture goes on either way.
+    fn set_muted(&self, muted: bool);
+}
+
+impl Mutable for LocalAudioTrack {
+    fn set_muted(&self, muted: bool) {
+        if muted {
+            self.mute();
+        } else {
+            self.unmute();
+        }
+    }
+}
+
+/// Whether the microphone is muted, and its track from the moment it is
+/// made: the two change together, so the track is never in the other state.
+struct MicrophoneMute<Track = LocalAudioTrack> {
+    /// Whether it is muted, and the track that follows that.
+    state: Mutex<(bool, Option<Track>)>,
+}
+
+impl<Track> Default for MicrophoneMute<Track> {
+    fn default() -> Self {
+        Self {
+            state: Mutex::new((false, None)),
+        }
+    }
+}
+
+impl<Track: Mutable> MicrophoneMute<Track> {
+    /// Mutes or unmutes the microphone: its track now when there is one,
+    /// and one made later as it is made.
+    fn set(&self, muted: bool) {
+        let mut state = lock(&self.state);
+        state.0 = muted;
+        if let Some(track) = &state.1 {
+            track.set_muted(muted);
+        }
+    }
+
+    /// Makes `track` the microphone's, muted as the microphone is now.
+    fn follow(&self, track: Track) {
+        let mut state = lock(&self.state);
+        track.set_muted(state.0);
+        state.1 = Some(track);
     }
 }
 
@@ -759,13 +797,58 @@ fn media_error(error: &RoomError) -> MediaError {
 
 #[cfg(test)]
 mod unit_tests {
+    use alloc::sync::Arc;
+    use std::sync::Mutex;
+
     use livekit::rtc_engine::EngineError;
     use livekit::{DisconnectReason, RoomError, RoomEvent};
     use livekit_signaling::SignalError;
     use loaf_core::ports::media_engine::{MediaEnd, MediaError, MediaEvent};
     use tokio::net::TcpListener;
 
-    use super::{connect_room, media_end, media_error, media_event, room_options};
+    use super::{LiveKitEngine, MicrophoneMute, Mutable, lock, media_end, media_error};
+
+    /// A track that keeps whether it was muted last.
+    #[derive(Clone, Default)]
+    struct FakeTrack(Arc<Mutex<Option<bool>>>);
+
+    impl Mutable for FakeTrack {
+        fn set_muted(&self, muted: bool) {
+            *lock(&self.0) = Some(muted);
+        }
+    }
+
+    impl FakeTrack {
+        /// Whether it was muted last; `None` when it never was told.
+        fn muted(&self) -> Option<bool> {
+            *lock(&self.0)
+        }
+    }
+
+    #[test]
+    fn a_track_made_after_a_mute_starts_muted() {
+        let mute = MicrophoneMute::<FakeTrack>::default();
+        let track = FakeTrack::default();
+
+        // Muted while macOS still asks for the microphone.
+        mute.set(true);
+        mute.follow(track.clone());
+
+        assert_eq!(track.muted(), Some(true));
+    }
+
+    #[test]
+    fn a_mute_reaches_a_track_that_isnt_published_yet() {
+        let mute = MicrophoneMute::<FakeTrack>::default();
+        let track = FakeTrack::default();
+        mute.follow(track.clone());
+        assert_eq!(track.muted(), Some(false));
+
+        mute.set(true);
+        assert_eq!(track.muted(), Some(true));
+        mute.set(false);
+        assert_eq!(track.muted(), Some(false));
+    }
 
     #[test]
     fn a_removal_a_closed_room_and_a_lost_signal_end_differently() {

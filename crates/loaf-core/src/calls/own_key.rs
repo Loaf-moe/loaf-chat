@@ -3,6 +3,7 @@
 //! matrix-js-sdk's `RTCEncryptionManager`, which every Element Call client
 //! in a call follows.
 
+use core::fmt;
 use core::time::Duration;
 
 use rand::RngExt as _;
@@ -23,12 +24,22 @@ pub(crate) const KEY_SHARE_AGE: Duration = Duration::from_secs(10);
 const KEY_LENGTH: usize = 32;
 
 /// One of this device's keys.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct OwnKey {
     /// Where it sits in this device's key ring.
     pub index: u8,
     /// The key itself.
     pub key: Vec<u8>,
+}
+
+// Shows which key it is and never the key: this is printed in logs and
+// in failed assertions.
+impl fmt::Debug for OwnKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OwnKey")
+            .field("index", &self.index)
+            .finish_non_exhaustive()
+    }
 }
 
 impl OwnKey {
@@ -249,13 +260,10 @@ impl OwnKeys {
         if people.is_empty() {
             return Vec::new();
         }
-        let keys_not_sent = CallError::KeysNotSent { people };
-        self.last_send
-            .error
-            .clone()
-            .into_iter()
-            .chain([keys_not_sent])
-            .collect()
+        vec![CallError::KeysNotSent {
+            people,
+            cause: self.last_send.error.clone().map(Box::new),
+        }]
     }
 }
 
@@ -436,6 +444,15 @@ mod unit_tests {
         assert_eq!(start.elapsed(), Duration::ZERO);
     }
 
+    #[test]
+    fn a_key_printed_for_debugging_doesnt_show_its_bytes() {
+        let key = OwnKey {
+            index: 3,
+            key: vec![0xAB; KEY_LENGTH],
+        };
+        assert_eq!(format!("{key:?}"), "OwnKey { index: 3, .. }");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn someone_the_key_didnt_reach_is_unsent_and_sent_it_at_the_next_change() {
         let mut keys = OwnKeys::new();
@@ -447,6 +464,7 @@ mod unit_tests {
         keys.take_in(&first.run(missing_carol).await);
         let carol_unsent = [CallError::KeysNotSent {
             people: vec![carol().user],
+            cause: None,
         }];
         assert_eq!(keys.unsent(&[myra(), carol()]), carol_unsent);
 
@@ -486,7 +504,7 @@ mod unit_tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn the_homeservers_refusal_is_unsent_beside_who_it_kept_the_key_from() {
+    async fn the_homeservers_refusal_is_why_the_key_is_unsent() {
         let mut keys = OwnKeys::new();
         let first = keys.distribution_for(&[myra()]).unwrap();
         let unreachable = CallError::HomeserverUnreachable {
@@ -504,7 +522,8 @@ mod unit_tests {
 
         let keys_not_sent = CallError::KeysNotSent {
             people: vec![myra().user],
+            cause: Some(Box::new(unreachable)),
         };
-        assert_eq!(keys.unsent(&[myra()]), [unreachable, keys_not_sent]);
+        assert_eq!(keys.unsent(&[myra()]), [keys_not_sent]);
     }
 }

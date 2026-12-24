@@ -249,6 +249,14 @@ The component specs are the standard for every value.
   "couldn't list audio devices" over the error's sentence.
 - Who speaks and who is muted shows only on the people of the call the
   account is in.
+- A key request the homeserver refused is one `KeysNotSent` error whose
+  `cause` holds the homeserver's error. It is never a second entry in
+  `unsent`, so it leaves the mute control enabled.
+- The desktop's media engine keeps the mute and the microphone's track
+  together from the moment the track is made: a mute pressed while macOS
+  still asks for the microphone, or while the track is being published,
+  is the state the track is published in.
+- A media key is never printed: its debug output shows its index only.
 
 ## The patch
 

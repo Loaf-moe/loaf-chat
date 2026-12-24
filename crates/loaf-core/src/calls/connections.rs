@@ -480,6 +480,9 @@ impl Connections {
             return;
         }
         let muted = self.audio.settings.borrow().muted;
+        // What the track is published as is what a later mute is compared
+        // with.
+        self.settings.muted = muted;
         let own = &self.own;
         let connected = self
             .links
@@ -496,7 +499,6 @@ impl Connections {
     /// or the machine had no input. A track the backend refused stays
     /// refused for the call.
     fn retry_microphone(&mut self) {
-        self.audio.microphone_retries.mark_unchanged();
         if matches!(
             self.microphone,
             Microphone::NotSent(CallError::MicrophoneRefused | CallError::NoAudioInput { text: _ })
