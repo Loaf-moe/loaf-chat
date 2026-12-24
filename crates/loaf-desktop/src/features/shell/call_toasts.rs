@@ -126,7 +126,7 @@ impl MicrophoneTrouble {
         match error {
             CallError::MicrophoneRefused => Some(Self::Refused),
             CallError::NoAudioInput { text: _ } => Some(Self::NoInput),
-            CallError::KeysNotSent { people: _ } => None,
+            CallError::KeysNotSent { people: _, cause: _ } => None,
             CallError::NoBackend { server: _ }
             | CallError::TokenRefused {
                 service: _,
@@ -209,7 +209,7 @@ impl KeysMissed {
             .iter()
             .filter(|error| !earlier.contains(error))
             .filter_map(|error| match error {
-                CallError::KeysNotSent { people } => Some(Self { people: people.clone() }),
+                CallError::KeysNotSent { people, cause: _ } => Some(Self { people: people.clone() }),
                 CallError::NoBackend { server: _ }
                 | CallError::TokenRefused {
                     service: _,
@@ -378,7 +378,10 @@ mod unit_tests {
 
     /// The call's key didn't reach the devices of `users`.
     fn keys_not_sent(users: &[&str]) -> CallError {
-        CallError::KeysNotSent { people: people(users) }
+        CallError::KeysNotSent {
+            people: people(users),
+            cause: None,
+        }
     }
 
     #[test]
@@ -392,6 +395,11 @@ mod unit_tests {
         let trouble = |errors: &[&CallError]| MicrophoneTrouble::of(&unsent(errors));
         assert_eq!(trouble(&[]), None);
         assert_eq!(trouble(&[&missed]), None);
+        let refused = CallError::KeysNotSent {
+            people: people(&["@myra:x"]),
+            cause: Some(Box::new(unreachable("matrix.x"))),
+        };
+        assert_eq!(trouble(&[&refused]), None, "a key the homeserver refused to pass on");
         assert_eq!(
             trouble(&[&CallError::MicrophoneRefused]),
             Some(MicrophoneTrouble::Refused)

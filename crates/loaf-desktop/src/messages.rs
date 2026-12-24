@@ -549,7 +549,7 @@ pub fn call_error(channel: &str, error: &CallError) -> String {
         },
         CallError::MicrophoneRefused => MICROPHONE_REFUSED.to_owned(),
         CallError::MicrophoneNotSent { code, text } => format!("{code} didn't take the microphone: {text}."),
-        CallError::KeysNotSent { people } => format!(
+        CallError::KeysNotSent { people, cause: _ } => format!(
             "The call's key couldn't be sent to {}.",
             people.iter().map(UserId::as_str).collect::<Vec<_>>().join(", ")
         ),

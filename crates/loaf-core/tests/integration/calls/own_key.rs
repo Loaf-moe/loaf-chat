@@ -113,11 +113,17 @@ fn key_in(content: &Value) -> (u8, Vec<u8>) {
 
 /// The error of people's devices the key didn't reach.
 fn keys_not_sent(devices: &[CallDevice<'_>]) -> CallError {
+    keys_not_sent_for(devices, None)
+}
+
+/// The error of people's devices the key didn't reach because of `cause`.
+fn keys_not_sent_for(devices: &[CallDevice<'_>], cause: Option<CallError>) -> CallError {
     CallError::KeysNotSent {
         people: devices
             .iter()
             .map(|device| UserId::try_from(device.user).unwrap())
             .collect(),
+        cause: cause.map(Box::new),
     }
 }
 
@@ -224,7 +230,7 @@ async fn a_key_request_the_homeserver_refuses_is_sent_at_the_next_change() {
 }
 
 #[tokio::test]
-async fn a_key_the_homeserver_gives_no_session_for_is_in_unsent_with_the_refusal() {
+async fn a_key_the_homeserver_gives_no_session_for_is_unsent_because_of_the_refusal() {
     let fixture = KeyFixture::in_call_with(&[myra()], Duration::ZERO).await;
     let _peer = fixture.peer(&myra()).await;
     let claims = Mock::given(method("POST")).and(path_regex("^/_matrix/client/.*/keys/claim$"));
@@ -241,7 +247,7 @@ async fn a_key_the_homeserver_gives_no_session_for_is_in_unsent_with_the_refusal
     };
     fixture
         .account
-        .wait_for_unsent(&[refused, keys_not_sent(&[myra()])])
+        .wait_for_unsent(&[keys_not_sent_for(&[myra()], Some(refused))])
         .await;
     fixture.account.wait_for_published(&[false]).await;
     assert_eq!(fixture.sent.count(), 0);
