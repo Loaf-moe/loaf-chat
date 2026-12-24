@@ -2,8 +2,7 @@
 //! profile card, following what the account's sync brings in.
 
 use gpui::{
-    Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent,
-    TestAppContext, VisualTestContext, point, px,
+    Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, PlatformInput, TestAppContext, VisualTestContext,
 };
 use loaf_core::rooms::{RequiredFeature, SyncState};
 use loaf_core::session::Ended;
@@ -13,7 +12,7 @@ use loaf_desktop::messages;
 
 use crate::support::{
     DisplayNameAnswer, Homeserver, Ports, banner, bounds, button, click, error_banner, heading, icon_button, is_shown,
-    list_row, list_section, open_app, pane_header, sign_in, text, wait_for, wait_until, wait_until_gone,
+    list_row, list_section, open_app, pane_header, scroll_to_end, sign_in, text, wait_for, wait_until, wait_until_gone,
 };
 
 /// A room outside every space, named `name`.
@@ -344,34 +343,6 @@ fn assert_in_order(cx: &mut VisualTestContext, labels: &[&str]) {
         tops.windows(2).all(|pair| pair.first() < pair.get(1)),
         "{labels:?} at {tops:?}"
     );
-}
-
-/// Scrolls the list whose first row is labelled `first` to its end, where
-/// the one labelled `last` is drawn and scrolling further doesn't move it.
-/// The rows come in batches, and each one moves the end down.
-#[track_caller]
-fn scroll_to_end(cx: &mut VisualTestContext, first: &str, last: &str) {
-    let position = bounds(cx, first).center();
-    wait_until(cx, |cx| {
-        scroll_down(cx, position);
-        if !is_shown(cx, last) {
-            return false;
-        }
-        let before = bounds(cx, last);
-        scroll_down(cx, position);
-        is_shown(cx, last) && bounds(cx, last) == before
-    });
-}
-
-/// Scrolls what is under `position` down, further than any list here is
-/// long.
-fn scroll_down(cx: &mut VisualTestContext, position: Point<Pixels>) {
-    cx.simulate_event(ScrollEvent {
-        position,
-        delta: ScrollDelta::Pixels(point(px(0.0), px(-100_000.0))),
-        ..ScrollEvent::default()
-    });
-    cx.run_until_parked();
 }
 
 /// Forty rooms outside every space, `room00` to `room39`.

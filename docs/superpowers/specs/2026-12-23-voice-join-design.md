@@ -203,8 +203,6 @@ Chris's picks on the boards, reported by the design system session:
   ended" when an error ends a call that was running (removed, closed,
   reconnecting gave up, membership refused), and "can't hear everyone"
   when one person's backend fails and the call goes on.
-- The lock shows for an encrypted call while it is being joined too: the
-  spec's Joining state changes the icon and the name, and adds "joining".
 
 ### Toasts
 
@@ -617,6 +615,9 @@ Marked so Chris can overrule them:
 - `/sfu/get` is retried by us for about a minute (see Errors).
 - `Ended` stays core's status until the next join; the 5 s is the app's.
 - The lock means the room is encrypted, which is when media is.
+- The lock also shows while an encrypted call is being joined; the
+  component spec's Joining state doesn't say. Awaiting Chris's
+  confirmation.
 - Keys that come as room events are ignored.
 - Every backend is reached through `/sfu/get`, the endpoint every
   lk-jwt-service version serves; whether a current Element Call publisher
