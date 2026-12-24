@@ -12,6 +12,8 @@ use loaf_core::test_support::{
 use serde_json::{Value, json};
 use tokio::time::timeout;
 use wiremock::http::Method;
+use wiremock::matchers::{body_json, body_partial_json, method, path_regex, query_param, query_param_is_missing};
+use wiremock::{Mock, MockBuilder, ResponseTemplate};
 
 use crate::lists::{rooms, wait_until_ready};
 use crate::support::{MockHomeserver, TestDevice, account, empty_ok, launch_signed_in, wait_until};
@@ -68,6 +70,38 @@ impl Fixture {
         wait_for_connection(&mut self.calls().status(), CallConnection::Connected).await;
     }
 
+    /// Answers with `answer` ahead of the call homeserver's own answers.
+    async fn answer(&self, answer: Mock) {
+        answer.with_priority(1).mount(self.homeserver.mock.server()).await;
+    }
+
+    /// How many of the requests so far were for a path containing `part`.
+    async fn requests_to(&self, part: &str) -> usize {
+        let requests = self.homeserver.mock.server().received_requests().await.unwrap();
+        requests
+            .iter()
+            .filter(|request| request.url.path().contains(part))
+            .count()
+    }
+
+    /// Joins the lounge's call and waits for the error that ends it.
+    async fn fail_to_join_lounge(&self) -> CallError {
+        self.calls().join(&lounge());
+        let mut statuses = self.calls().status();
+        loop {
+            match next(&mut statuses).await.unwrap() {
+                CallStatus::Ended { room, error } => {
+                    assert_eq!(room, lounge());
+                    return error;
+                }
+                CallStatus::Active(call) if call.connection == CallConnection::Connected => {
+                    panic!("the call was joined")
+                }
+                CallStatus::None | CallStatus::Active(_) => {}
+            }
+        }
+    }
+
     /// What the account sent into the lounge as its call membership.
     fn memberships(&self) -> Vec<Value> {
         self.call_homeserver.memberships_sent(LOUNGE)
@@ -77,6 +111,38 @@ impl Fixture {
 /// The lounge's room id.
 fn lounge() -> RoomId {
     RoomId::try_from(LOUNGE).unwrap()
+}
+
+/// Matches a call member event sent with a delay.
+fn delayed_leave() -> MockBuilder {
+    Mock::given(method("PUT"))
+        .and(path_regex("call\\.member"))
+        .and(query_param("org.matrix.msc4140.delay", "8000"))
+}
+
+/// Matches a call member event sent now that joins the call.
+fn membership() -> MockBuilder {
+    Mock::given(method("PUT"))
+        .and(path_regex("call\\.member"))
+        .and(body_partial_json(json!({ "application": "m.call" })))
+}
+
+/// Matches a call member event sent now that leaves the call.
+fn leave() -> MockBuilder {
+    Mock::given(method("PUT"))
+        .and(path_regex("call\\.member"))
+        .and(query_param_is_missing("org.matrix.msc4140.delay"))
+        .and(body_json(json!({})))
+}
+
+/// Matches the cancelling of a delayed leave.
+fn delay_cancel() -> MockBuilder {
+    Mock::given(method("POST")).and(path_regex("/delayed_events/"))
+}
+
+/// A refusal in Matrix's standard form.
+fn refusal(status: u16, errcode: &str) -> ResponseTemplate {
+    ResponseTemplate::new(status).set_body_json(json!({ "errcode": errcode, "error": "no" }))
 }
 
 /// The next status, or `None` once they have ended; fails the test after
@@ -245,7 +311,8 @@ async fn leaving_before_the_backend_connects_leaves_nothing_behind() {
     fixture.device.media.release_connects();
 
     assert_eq!(next(&mut fixture.calls().status()).await, Some(CallStatus::None));
-    assert!(fixture.device.media.connections().iter().all(|made| made.disconnected));
+    // The connect was dropped before it made a connection.
+    assert_eq!(fixture.device.media.connections().len(), 0);
     assert_eq!(fixture.memberships(), NONE);
 }
 
@@ -358,4 +425,118 @@ async fn signing_out_in_a_call_leaves_it() {
     assert!(fixture.device.media.connections()[0].disconnected);
     calls.join(&lounge());
     assert_eq!(next(&mut calls.status()).await, None);
+}
+
+#[tokio::test]
+async fn leaving_while_the_delayed_leave_is_scheduled_cancels_it() {
+    let fixture = account_in_lounge().await;
+    let scheduled = ResponseTemplate::new(200).set_body_json(json!({ "delay_id": "late" }));
+    let late = scheduled.set_delay(Duration::from_millis(250));
+    fixture.answer(delayed_leave().respond_with(late)).await;
+    fixture.calls().join(&lounge());
+    wait_until(async || fixture.requests_to("call.member").await == 1).await;
+
+    fixture.calls().leave().await;
+
+    assert_eq!(fixture.requests_to("/delayed_events/late").await, 1);
+    assert_eq!(fixture.memberships(), NONE);
+}
+
+#[tokio::test]
+async fn joining_again_waits_out_a_delayed_leave_that_wasnt_cancelled() {
+    let fixture = account_in_lounge().await;
+    fixture
+        .answer(delay_cancel().respond_with(refusal(403, "M_FORBIDDEN")))
+        .await;
+    fixture.join_lounge().await;
+    // Leaving doesn't wait the delay out.
+    timeout(Duration::from_secs(5), fixture.calls().leave()).await.unwrap();
+
+    fixture.calls().join(&lounge());
+
+    // The delayed leave has most of its 8 s to go. A join that didn't wait
+    // for it would connect in milliseconds.
+    let mut statuses = fixture.calls().status();
+    let connected = wait_for_connection(&mut statuses, CallConnection::Connected);
+    let _elapsed = timeout(Duration::from_millis(500), connected).await.unwrap_err();
+    assert_eq!(fixture.device.media.connections().len(), 2);
+    assert_eq!(fixture.call_homeserver.delayed_leaves_scheduled(), 1);
+    assert_eq!(fixture.memberships().len(), 2);
+}
+
+#[tokio::test]
+async fn a_join_tries_a_failed_homeserver_request_again() {
+    let fixture = account_in_lounge().await;
+    let openid = Mock::given(method("POST")).and(path_regex("/openid/request_token$"));
+    for request in [openid, membership()] {
+        let failure = request.respond_with(ResponseTemplate::new(500)).up_to_n_times(1);
+        fixture.answer(failure).await;
+    }
+
+    fixture.join_lounge().await;
+
+    assert_eq!(fixture.requests_to("/openid/").await, 2);
+    assert_eq!(fixture.memberships().len(), 1);
+}
+
+#[tokio::test]
+async fn a_homeserver_that_refuses_the_delayed_leave_is_joined_without_it() {
+    let no_delay_id = ResponseTemplate::new(200).set_body_json(json!({ "event_id": "$sent-at-once" }));
+    for answer in [
+        refusal(400, "M_UNKNOWN"),
+        ResponseTemplate::new(404),
+        refusal(403, "M_FORBIDDEN"),
+        no_delay_id,
+    ] {
+        let fixture = account_in_lounge().await;
+        fixture.answer(delayed_leave().respond_with(answer)).await;
+
+        fixture.join_lounge().await;
+
+        assert_eq!(fixture.memberships().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_delayed_leave_with_no_usable_answer_ends_the_join() {
+    let unreachable = CallError::HomeserverUnreachable {
+        server: "example.org".to_owned(),
+    };
+    let other = |code: &str| CallError::Other {
+        code: code.to_owned(),
+        text: "no".to_owned(),
+    };
+    for (answer, error) in [
+        (ResponseTemplate::new(502), unreachable),
+        (refusal(500, "M_UNKNOWN"), other("M_UNKNOWN")),
+        (refusal(429, "M_LIMIT_EXCEEDED"), other("M_LIMIT_EXCEEDED")),
+    ] {
+        let fixture = account_in_lounge().await;
+        fixture.answer(delayed_leave().respond_with(answer)).await;
+
+        assert_eq!(fixture.fail_to_join_lounge().await, error);
+
+        assert_eq!(fixture.requests_to("call.member").await, 3);
+        assert_eq!(fixture.memberships(), NONE);
+        assert!(fixture.device.media.connections()[0].disconnected);
+    }
+}
+
+#[tokio::test]
+async fn a_failed_join_ends_before_its_leave_is_answered() {
+    let fixture = account_in_lounge().await;
+    fixture
+        .answer(membership().respond_with(refusal(403, "M_FORBIDDEN")))
+        .await;
+    let never = ResponseTemplate::new(200).set_delay(Duration::from_secs(60));
+    fixture.answer(leave().respond_with(never)).await;
+
+    assert_eq!(
+        fixture.fail_to_join_lounge().await,
+        CallError::MembershipRefused {
+            code: "M_FORBIDDEN".to_owned(),
+            text: "no".to_owned(),
+        }
+    );
+    assert!(fixture.device.media.connections()[0].disconnected);
 }

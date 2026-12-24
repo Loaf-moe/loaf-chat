@@ -6,12 +6,14 @@ use core::time::Duration;
 
 use matrix_sdk::config::RequestConfig;
 use matrix_sdk::deserialized_responses::{RawSyncOrStrippedState, SyncOrStrippedState};
+use matrix_sdk::reqwest::StatusCode;
 use matrix_sdk::ruma::api::client::account::request_openid_token;
 use matrix_sdk::ruma::api::client::delayed_events::DelayParameters;
 use matrix_sdk::ruma::api::client::delayed_events::delayed_state_event::unstable as delayed_state_event;
 use matrix_sdk::ruma::api::client::delayed_events::update_delayed_event::{UpdateAction, unstable_v1 as update_delay};
 use matrix_sdk::ruma::api::client::rtc::RtcTransport;
 use matrix_sdk::ruma::api::client::state::send_state_event;
+use matrix_sdk::ruma::api::error::FromHttpResponseError;
 use matrix_sdk::ruma::events::SyncStateEvent;
 use matrix_sdk::ruma::events::call::member::{
     ActiveFocus, ActiveLivekitFocus, Application, CallApplicationContent, CallMemberEventContent, CallMemberStateKey,
@@ -19,7 +21,7 @@ use matrix_sdk::ruma::events::call::member::{
 };
 use matrix_sdk::ruma::room::RoomType;
 use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedRoomId, OwnedUserId};
-use matrix_sdk::{Error, Room, RoomState};
+use matrix_sdk::{Error, HttpError, Room, RoomState};
 
 use super::CallError;
 use super::backends::Backend;
@@ -32,7 +34,7 @@ const MEMBERSHIP_LIFETIME: Duration = Duration::from_hours(4);
 
 /// How long after it is scheduled, or put off again, a delayed leave is
 /// sent.
-const LEAVE_DELAY: Duration = Duration::from_secs(8);
+pub(crate) const LEAVE_DELAY: Duration = Duration::from_secs(8);
 
 /// The code of a [`CallError::Other`] that matrix-sdk reports about this
 /// device, which has none of its own.
@@ -155,15 +157,19 @@ impl CallRoom {
     }
 
     /// Gets the token that lets this device into the call on `backend`: an
-    /// `OpenID` token from the homeserver, exchanged at the token service.
+    /// `OpenID` token from the homeserver, asked for with the SDK's short
+    /// retry and exchanged at the token service.
     ///
     /// # Errors
     ///
     /// The homeserver or the token service couldn't be reached or refused.
     pub(crate) async fn request_token(&self, backend: &Backend) -> Result<CallToken, CallError> {
         let client = self.room.client();
-        let openid = client.account().request_openid_token().await;
-        let openid = openid.map_err(|error| self.homeserver_error(&error))?.into();
+        let openid = client
+            .send(request_openid_token::v3::Request::new(self.user.clone()))
+            .with_request_config(RequestConfig::short_retry())
+            .await;
+        let openid = openid.map_err(|error| self.homeserver_error(&error.into()))?.into();
         request_token(
             client.http_client(),
             backend,
@@ -176,55 +182,65 @@ impl CallRoom {
     }
 
     /// Puts this device in the call for everyone to see, on `backend`, for
-    /// [`MEMBERSHIP_LIFETIME`]. Takes the place of any membership this
-    /// device has there.
+    /// [`MEMBERSHIP_LIFETIME`], giving up after the SDK's short retry.
+    /// Takes the place of any membership this device has there.
     ///
     /// # Errors
     ///
     /// [`CallError::MembershipRefused`] when the homeserver refuses it;
     /// otherwise it couldn't be reached.
     pub(crate) async fn send_membership(&self, backend: &Backend) -> Result<(), CallError> {
-        let sent = self
-            .room
-            .send_state_event_for_key(&self.state_key(), self.membership_on(backend))
-            .await;
-        match sent {
-            Ok(_) => Ok(()),
-            Err(error) => Err(refusal_of(&error).map_or_else(
-                || self.homeserver_error(&error),
-                |Refusal { code, message }| CallError::MembershipRefused { code, text: message },
-            )),
-        }
+        self.send_member_event(&self.membership_on(backend))
+            .await
+            .map_err(|error| {
+                refusal_of(&error).map_or_else(
+                    || self.homeserver_error(&error),
+                    |Refusal { code, message }| CallError::MembershipRefused { code, text: message },
+                )
+            })
+    }
+
+    /// Sends `content` as this device's call member event, giving up after
+    /// the SDK's short retry.
+    ///
+    /// # Errors
+    ///
+    /// The homeserver couldn't be reached or refused.
+    async fn send_member_event(&self, content: &CallMemberEventContent) -> Result<(), Error> {
+        let request = send_state_event::v3::Request::new(self.room.room_id().to_owned(), &self.state_key(), content)?;
+        let sent = self.room.client().send(request);
+        sent.with_request_config(RequestConfig::short_retry()).await?;
+        Ok(())
     }
 
     /// Schedules this device's leave [`LEAVE_DELAY`] from now (MSC4140), so
     /// an app that dies leaves the call, giving up after the SDK's short
-    /// retry so the join goes on without it. `None` when the homeserver took no
-    /// delayed event (logged): it has none, or it failed.
-    pub(crate) async fn schedule_leave(&self) -> Option<DelayedLeave> {
-        let delay = DelayParameters::Timeout { timeout: LEAVE_DELAY };
-        let scheduled = match delayed_state_event::Request::new(
+    /// retry. `None` when the homeserver has no delayed events (logged), as
+    /// [`lacks_delayed_events`] reads it.
+    ///
+    /// # Errors
+    ///
+    /// The homeserver couldn't be reached, or was still failing or limiting
+    /// the rate of requests on the last try.
+    pub(crate) async fn schedule_leave(&self) -> Result<Option<DelayedLeave>, CallError> {
+        let request = delayed_state_event::Request::new(
             self.room.room_id().to_owned(),
             self.state_key().as_ref().to_owned(),
-            delay,
+            DelayParameters::Timeout { timeout: LEAVE_DELAY },
             &no_membership(),
-        ) {
-            Ok(request) => {
-                let sent = self.room.client().send(request);
-                sent.with_request_config(RequestConfig::short_retry())
-                    .await
-                    .map_err(Error::from)
-            }
-            Err(error) => Err(error.into()),
-        };
-        scheduled
-            .map(|answer| DelayedLeave {
+        )
+        .map_err(|error| self.homeserver_error(&error.into()))?;
+        let sent = self.room.client().send(request);
+        match sent.with_request_config(RequestConfig::short_retry()).await {
+            Ok(answer) => Ok(Some(DelayedLeave {
                 delay_id: answer.delay_id,
-            })
-            .inspect_err(|error| {
+            })),
+            Err(error) if lacks_delayed_events(&error) => {
                 tracing::warn!(%error, "no delayed leave: a crash would leave this device in the call until its membership runs out");
-            })
-            .ok()
+                Ok(None)
+            }
+            Err(error) => Err(self.homeserver_error(&error.into())),
+        }
     }
 
     /// Takes this device out of the call for everyone to see, giving up
@@ -234,16 +250,8 @@ impl CallRoom {
     ///
     /// The homeserver couldn't be reached or refused.
     pub(crate) async fn take_membership_back(&self) -> Result<(), CallError> {
-        let request =
-            send_state_event::v3::Request::new(self.room.room_id().to_owned(), &self.state_key(), &no_membership())
-                .map_err(|error| self.homeserver_error(&error.into()))?;
-        let sent = self
-            .room
-            .client()
-            .send(request)
-            .with_request_config(RequestConfig::short_retry())
-            .await;
-        sent.map(|_| ()).map_err(|error| self.homeserver_error(&error.into()))
+        let sent = self.send_member_event(&no_membership()).await;
+        sent.map_err(|error| self.homeserver_error(&error))
     }
 
     /// Cancels `leave`, giving up after the SDK's short retry.
@@ -332,6 +340,21 @@ fn read_backend(service_url: &str) -> Option<Backend> {
     Backend::try_from(service_url)
         .inspect_err(|error| tracing::warn!(%error, service_url, "skipping a call backend whose URL doesn't read"))
         .ok()
+}
+
+/// Whether `error`, from scheduling a delayed event, is the answer of a
+/// homeserver that takes none (MSC4140): any 4xx but "too many requests",
+/// or a success that names no delayed event, from one that read the request
+/// as an event to send now.
+fn lacks_delayed_events(error: &HttpError) -> bool {
+    if let HttpError::Api(answer) = error
+        && matches!(**answer, FromHttpResponseError::Deserialization(_))
+    {
+        return true;
+    }
+    server_error(error).is_some_and(|refusal| {
+        refusal.status_code.is_client_error() && refusal.status_code != StatusCode::TOO_MANY_REQUESTS
+    })
 }
 
 /// The homeserver's refusal in `error`; `None` when it gave no Matrix
