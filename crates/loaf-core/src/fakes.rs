@@ -307,6 +307,14 @@ impl FakeMediaEngine {
         lock(&self.audio).devices = devices;
     }
 
+    /// Moves the engine to `input` and `output`, as something other than
+    /// the core's choice does.
+    pub fn use_devices(&self, input: DeviceChoice, output: DeviceChoice) {
+        let mut audio = lock(&self.audio);
+        audio.input = input;
+        audio.output = output;
+    }
+
     /// Publishing the microphone fails with `error` from here on.
     pub fn refuse_microphone(&self, error: MediaError) {
         lock(&self.audio).microphone_refusal = Some(error);

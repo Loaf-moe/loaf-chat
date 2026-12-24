@@ -275,6 +275,10 @@ impl Calls {
     /// Who in the account's call is speaking and who is muted, now and as
     /// it changes.
     pub fn voices(&self) -> Voices;
+    /// Each device that goes away while a call uses it, with the one that
+    /// took over (`DeviceFallback { direction, gone, now }`), as it
+    /// happens.
+    pub fn device_fallbacks(&self) -> DeviceFallbacks;
 }
 
 /// The microphone's or playback's volume, from silence to 100%.
@@ -329,6 +333,11 @@ pub struct Level(/* 0..=100 */);
   during one, is replaced by the system default for that call; the choice
   stays remembered, and is used again when the device is back at the next
   join.
+- Each join tells the engine the chosen devices again, with the system
+  default in place of one the machine doesn't list. Only a device that
+  goes away during a call is reported on `device_fallbacks`.
+- A microphone that had no input to capture from is published when the
+  machine's inputs change (`MediaEvent::InputsChanged`).
 
 ### Errors
 

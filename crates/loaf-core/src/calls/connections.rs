@@ -10,9 +10,10 @@ use futures_util::future::{BoxFuture, OptionFuture, join_all, select_all};
 use futures_util::stream::FuturesUnordered;
 use futures_util::{FutureExt as _, StreamExt as _};
 use tokio::select;
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 
 use super::backends::{Backend, backends_to_connect, host_with_port};
+use super::devices::DeviceFallback;
 use super::keys::MediaKey;
 use super::own_key::{Distributed, OwnKey, OwnKeys, Recipient};
 use super::sdk::{CallRoom, MediaKeys, OtherMember, RoomChanges, Standing};
@@ -128,6 +129,8 @@ pub(crate) struct CallAudio {
     pub settings: watch::Receiver<AudioSettings>,
     /// Changes each time the microphone may be publishable again.
     pub microphone_retries: watch::Receiver<u64>,
+    /// Where a device that falls back is reported.
+    pub fallbacks: broadcast::Sender<DeviceFallback>,
 }
 
 /// How far sending this device's microphone is.
@@ -535,18 +538,24 @@ impl Connections {
                 tracing::warn!(%error, "the microphone isn't sent");
                 self.microphone = Microphone::NotSent(error);
             }
+            MediaEvent::DeviceFellBack { direction, gone, now } => {
+                // Nobody may be listening.
+                drop(self.audio.fallbacks.send(DeviceFallback { direction, gone, now }));
+            }
+            MediaEvent::InputsChanged => {
+                if matches!(
+                    self.microphone,
+                    Microphone::NotSent(CallError::NoAudioInput { text: _ })
+                ) {
+                    self.publish_microphone();
+                }
+            }
             MediaEvent::MicrophoneSent
             | MediaEvent::MicrophoneNotSent(_)
             | MediaEvent::Reconnecting
             | MediaEvent::Reconnected
             | MediaEvent::Ended(_)
-            | MediaEvent::Voices(_)
-            | MediaEvent::DeviceFellBack {
-                direction: _,
-                gone: _,
-                now: _,
-            }
-            | MediaEvent::InputsChanged => {}
+            | MediaEvent::Voices(_) => {}
         }
     }
 
