@@ -294,8 +294,10 @@ holding the real terms; SDK and port errors convert with `From`:
 
 `/sfu/get` is our one request no SDK retries. It goes through the HTTP
 client matrix-sdk holds and is tried again with core's `next_retry` waits
-(1 s, 2 s, 4 s …) until about a minute has passed, matching LiveKit's own
-limit; then the call ends with `TokenServiceUnreachable`. (A call of this
+(1 s, 2 s, 4 s …) for at most 60 s from the first try, a request still
+waiting for its answer included, matching LiveKit's own limit; then the
+call ends with `TokenServiceUnreachable`. An answer that is an error ends
+it at once. (A call of this
 doc: Chris asked for "can't reach" to be retried and for no machinery; this
 is the smallest retry that does the first.)
 
@@ -456,13 +458,17 @@ connections and timers and ends with the call or the session.
 
 - **Core, pure:** the backends to connect to from a set of memberships; the
   membership's content and state key; a key event's identity and index;
-  which errors a refusal or an unreachable host becomes.
+  which errors a refusal or an unreachable host becomes; under a paused
+  clock, a token service that can't be reached or never answers is given up
+  on after a minute.
 - **Core, on `MatrixMockServer` with `FakeMediaEngine`:**
   - joining sends the membership and the delayed leave, connects, and
     reports joining then connected;
-  - no backend advertised; token refused; token service unreachable until
-    the retries run out; backend unreachable; membership refused: each
-    ends with its error, leaves no membership behind and no connection up;
+  - no backend advertised; token refused; backend unreachable; no audio
+    output; membership refused: each ends with its error, leaves no
+    membership behind and no connection up, and the call can be joined
+    again;
+  - a token service that comes back while it is retried is joined on;
   - a homeserver without delayed events still joins;
   - the delayed leave is restarted while in the call, and sent again with
     the membership after a "not found";

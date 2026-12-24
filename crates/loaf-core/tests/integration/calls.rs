@@ -5,12 +5,14 @@ use core::time::Duration;
 
 use loaf_core::calls::{CallConnection, CallError, CallStatus, CallStatuses, Calls};
 use loaf_core::core::Core;
+use loaf_core::ports::media_engine::MediaError;
 use loaf_core::rooms::RoomId;
 use loaf_core::test_support::{
     CallDevice, CallHomeserver, SyncedRoom, TokenService, mount_call_backend, mount_sliding_sync, start_token_service,
 };
 use serde_json::{Value, json};
 use tokio::time::timeout;
+use url::Url;
 use wiremock::http::Method;
 use wiremock::matchers::{body_json, body_partial_json, method, path_regex, query_param, query_param_is_missing};
 use wiremock::{Mock, MockBuilder, ResponseTemplate};
@@ -102,9 +104,51 @@ impl Fixture {
         }
     }
 
+    /// The token service's host, with its port.
+    fn token_host(&self) -> String {
+        self.tokens.url().trim_start_matches("http://").to_owned()
+    }
+
+    /// The host of the `LiveKit` server the token service names.
+    fn sfu_host(&self) -> String {
+        let url = Url::parse(&self.tokens.url()).unwrap();
+        format!("sfu.{}.test", url.port().unwrap())
+    }
+
     /// What the account sent into the lounge as its call membership.
     fn memberships(&self) -> Vec<Value> {
         self.call_homeserver.memberships_sent(LOUNGE)
+    }
+}
+
+/// What keeps a join from succeeding.
+#[derive(Clone, Copy, Debug)]
+enum Fault {
+    /// The homeserver advertises no backend.
+    NoBackend,
+    /// The token service refuses the token.
+    RefusedToken,
+    /// The backend's `LiveKit` server can't be reached.
+    UnreachableBackend,
+    /// This machine's audio output can't be opened.
+    NoAudioOutput,
+    /// The homeserver refuses the membership.
+    RefusedMembership,
+}
+
+impl Fault {
+    /// Makes every later join in `fixture` meet this fault.
+    fn cause(self, fixture: &Fixture) {
+        let fail_connects = |error| fixture.device.media.fail_connects_to(&fixture.sfu_host(), error);
+        match self {
+            Self::NoBackend => fixture.call_homeserver.advertise_nothing(),
+            Self::RefusedToken => fixture.tokens.refuse(403, "M_FORBIDDEN", "not in room"),
+            Self::UnreachableBackend => fail_connects(MediaError::Unreachable),
+            Self::NoAudioOutput => fail_connects(MediaError::NoAudioOutput {
+                message: "no device".to_owned(),
+            }),
+            Self::RefusedMembership => fixture.call_homeserver.refuse_membership("M_FORBIDDEN", "no power"),
+        }
     }
 }
 
@@ -539,4 +583,161 @@ async fn a_failed_join_ends_before_its_leave_is_answered() {
         }
     );
     assert!(fixture.device.media.connections()[0].disconnected);
+}
+
+#[tokio::test]
+async fn a_homeserver_with_no_backend_says_so() {
+    let fixture = account_in_lounge().await;
+    Fault::NoBackend.cause(&fixture);
+
+    assert_eq!(
+        fixture.fail_to_join_lounge().await,
+        CallError::NoBackend {
+            server: "example.org".to_owned(),
+        }
+    );
+    assert_eq!(fixture.memberships(), NONE);
+    assert_eq!(fixture.tokens.requests(), NONE);
+}
+
+#[tokio::test]
+async fn a_homeserver_that_knows_nothing_of_backends_has_none() {
+    let fixture = account_in_lounge().await;
+    let transports = Mock::given(method("GET")).and(path_regex("/rtc/transports$"));
+    fixture
+        .answer(transports.respond_with(refusal(404, "M_UNRECOGNIZED")))
+        .await;
+
+    assert_eq!(
+        fixture.fail_to_join_lounge().await,
+        CallError::NoBackend {
+            server: "example.org".to_owned(),
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_refused_token_ends_the_join() {
+    let fixture = account_in_lounge().await;
+    Fault::RefusedToken.cause(&fixture);
+
+    assert_eq!(
+        fixture.fail_to_join_lounge().await,
+        CallError::TokenRefused {
+            service: fixture.token_host(),
+            code: "M_FORBIDDEN".to_owned(),
+            text: "not in room".to_owned(),
+        }
+    );
+    // A refusal is an answer: it isn't asked for again.
+    assert_eq!(fixture.tokens.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn a_token_service_that_comes_back_is_joined_on() {
+    let fixture = account_in_lounge().await;
+    fixture.tokens.go_dark();
+    fixture.calls().join(&lounge());
+    wait_until(async || fixture.tokens.tries().await == 1).await;
+    let status = next(&mut fixture.calls().status()).await.unwrap();
+    assert_eq!(connection(&status), Some(CallConnection::Joining));
+
+    fixture.tokens.come_back();
+
+    wait_for_connection(&mut fixture.calls().status(), CallConnection::Connected).await;
+    assert_eq!(fixture.tokens.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn a_backend_that_cant_be_reached_ends_the_join() {
+    let fixture = account_in_lounge().await;
+    Fault::UnreachableBackend.cause(&fixture);
+
+    assert_eq!(
+        fixture.fail_to_join_lounge().await,
+        CallError::BackendUnreachable {
+            host: fixture.sfu_host(),
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_machine_with_no_audio_output_ends_the_join() {
+    let fixture = account_in_lounge().await;
+    Fault::NoAudioOutput.cause(&fixture);
+
+    assert_eq!(
+        fixture.fail_to_join_lounge().await,
+        CallError::NoAudioOutput {
+            text: "no device".to_owned(),
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_refused_membership_ends_the_join() {
+    let fixture = account_in_lounge().await;
+    Fault::RefusedMembership.cause(&fixture);
+
+    assert_eq!(
+        fixture.fail_to_join_lounge().await,
+        CallError::MembershipRefused {
+            code: "M_FORBIDDEN".to_owned(),
+            text: "no power".to_owned(),
+        }
+    );
+    assert!(fixture.device.media.connections()[0].disconnected);
+}
+
+#[tokio::test]
+async fn each_failed_join_leaves_no_membership_and_no_connection() {
+    for (fault, connections_made, memberships_sent) in [
+        (Fault::NoBackend, 0, 0),
+        (Fault::RefusedToken, 0, 0),
+        (Fault::UnreachableBackend, 0, 0),
+        (Fault::NoAudioOutput, 0, 0),
+        // The refused membership, and the leave that follows it.
+        (Fault::RefusedMembership, 1, 2),
+    ] {
+        let fixture = account_in_lounge().await;
+        fault.cause(&fixture);
+        let error = fixture.fail_to_join_lounge().await;
+        // Resolves once the homeserver has answered the failed join's leave.
+        fixture.calls().leave().await;
+
+        let connections = fixture.device.media.connections();
+        assert_eq!(connections.len(), connections_made, "{fault:?}");
+        assert!(connections.iter().all(|made| made.disconnected), "{fault:?}");
+        let memberships = fixture.memberships();
+        assert_eq!(memberships.len(), memberships_sent, "{fault:?}");
+        assert!(memberships.last().is_none_or(|last| *last == json!({})), "{fault:?}");
+        assert_eq!(
+            fixture.call_homeserver.delay_cancels(),
+            fixture.call_homeserver.delayed_leaves_scheduled(),
+            "{fault:?}"
+        );
+        // Leaving a call that has ended keeps why it did.
+        let ended = CallStatus::Ended { room: lounge(), error };
+        assert_eq!(next(&mut fixture.calls().status()).await, Some(ended), "{fault:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_failed_join_can_be_joined_again() {
+    let fixture = account_in_lounge().await;
+    let refused = membership().respond_with(refusal(403, "M_FORBIDDEN"));
+    fixture.answer(refused.up_to_n_times(1)).await;
+    fixture.fail_to_join_lounge().await;
+
+    fixture.calls().join(&lounge());
+
+    let mut statuses = fixture.calls().status();
+    // The failed join's error is gone at once.
+    let joining = next(&mut statuses).await.unwrap();
+    assert_eq!(connection(&joining), Some(CallConnection::Joining));
+    wait_for_connection(&mut statuses, CallConnection::Connected).await;
+    let connections = fixture.device.media.connections();
+    assert_eq!(connections.len(), 2);
+    assert!(connections[0].disconnected);
+    assert!(!connections[1].disconnected);
 }

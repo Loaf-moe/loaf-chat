@@ -25,7 +25,7 @@ use matrix_sdk::{Error, HttpError, Room, RoomState};
 
 use super::CallError;
 use super::backends::Backend;
-use super::token::{CallToken, OpenIdToken, request_token};
+use super::token::{CallToken, OpenIdToken, request_token_until_reached};
 use crate::rooms::RoomId;
 use crate::session::{MatrixClient, Refusal, Unreachable, server_error};
 
@@ -158,7 +158,8 @@ impl CallRoom {
 
     /// Gets the token that lets this device into the call on `backend`: an
     /// `OpenID` token from the homeserver, asked for with the SDK's short
-    /// retry and exchanged at the token service.
+    /// retry and exchanged at the token service, which is tried for a minute
+    /// while it can't be reached.
     ///
     /// # Errors
     ///
@@ -170,7 +171,7 @@ impl CallRoom {
             .with_request_config(RequestConfig::short_retry())
             .await;
         let openid = openid.map_err(|error| self.homeserver_error(&error.into()))?.into();
-        request_token(
+        request_token_until_reached(
             client.http_client(),
             backend,
             self.room.room_id().as_str(),

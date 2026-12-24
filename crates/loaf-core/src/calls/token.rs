@@ -1,13 +1,21 @@
 //! The token a call backend's token service gives for an `OpenID` one
 //! (MSC4195's `/sfu/get`).
 
+use core::time::Duration;
+
 use matrix_sdk::reqwest::header::CONTENT_TYPE;
 use matrix_sdk::reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tokio::time::{sleep, timeout};
 
 use super::CallError;
 use super::backends::Backend;
+use crate::retry::next_retry;
+
+/// How long a token service that gives no answer is tried, from the first
+/// request on: about as long as `LiveKit` tries to reconnect.
+const TRY_LIMIT: Duration = Duration::from_secs(60);
 
 /// A homeserver's proof of who the account is, as the token service takes
 /// it.
@@ -127,9 +135,113 @@ pub(crate) async fn request_token(
     })
 }
 
+/// Asks as [`request_token`] does, and again after each wait of
+/// [`next_retry`] while the service gives no answer, for at most
+/// [`TRY_LIMIT`].
+///
+/// # Errors
+///
+/// [`TokenError::Refused`] at the first answer that is no token;
+/// [`TokenError::Unreachable`] when none came in time.
+pub(crate) async fn request_token_until_reached(
+    http: &Client,
+    backend: &Backend,
+    room: &str,
+    openid: &OpenIdToken,
+    device: &str,
+) -> Result<CallToken, TokenError> {
+    let answer = async {
+        let mut wait = None;
+        loop {
+            let token = request_token(http, backend, room, openid, device).await;
+            if !matches!(token, Err(TokenError::Unreachable)) {
+                return token;
+            }
+            let next = next_retry(wait);
+            sleep(next).await;
+            wait = Some(next);
+        }
+    };
+    timeout(TRY_LIMIT, answer).await.unwrap_or(Err(TokenError::Unreachable))
+}
+
 #[cfg(test)]
 mod unit_tests {
+    use alloc::sync::Arc;
+    use core::future::{pending, ready};
+    use core::pin::pin;
+    use std::io;
+    use std::sync::Mutex;
+
+    use matrix_sdk::reqwest::dns::{Name, Resolve, Resolving};
+    use tokio::time::Instant;
+
     use super::*;
+
+    /// A network that leads nowhere: it records when each host is looked
+    /// up, and finds none.
+    struct NoRoute {
+        /// When the network was made.
+        start: Instant,
+        /// How long after `start` each lookup came, in seconds.
+        lookups: Mutex<Vec<u64>>,
+        /// Whether a lookup is left without an answer.
+        hangs: bool,
+    }
+
+    impl NoRoute {
+        /// A network nothing was looked up on yet.
+        fn new(hangs: bool) -> Arc<Self> {
+            Arc::new(Self {
+                start: Instant::now(),
+                lookups: Mutex::default(),
+                hangs,
+            })
+        }
+
+        /// Asks a token service on this network for a token until it is
+        /// reached.
+        async fn request_token(self: Arc<Self>) -> Result<CallToken, TokenError> {
+            let http = Client::builder().no_proxy().dns_resolver(self).build().unwrap();
+            let backend = Backend::try_from("http://livekit.example.org").unwrap();
+            let openid = OpenIdToken {
+                access_token: "openid-token".to_owned(),
+                token_type: "Bearer".to_owned(),
+                matrix_server_name: "example.org".to_owned(),
+                expires_in: 3_600,
+            };
+            request_token_until_reached(&http, &backend, "!v:x", &openid, "DEVICE1").await
+        }
+    }
+
+    impl Resolve for NoRoute {
+        fn resolve(&self, _name: Name) -> Resolving {
+            self.lookups.lock().unwrap().push(self.start.elapsed().as_secs());
+            if self.hangs {
+                return Box::pin(pending());
+            }
+            Box::pin(ready(Err(io::Error::from(io::ErrorKind::HostUnreachable).into())))
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_dark_token_service_is_tried_for_a_minute() {
+        let network = NoRoute::new(false);
+        let mut token = pin!(Arc::clone(&network).request_token());
+
+        let early = timeout(Duration::from_secs(30), &mut token).await;
+        assert!(early.is_err(), "gave up within 30 s");
+        let late = timeout(Duration::from_secs(31), &mut token).await;
+        assert_eq!(late.unwrap().err(), Some(TokenError::Unreachable));
+        assert_eq!(*network.lookups.lock().unwrap(), [0, 1, 3, 7, 15, 31]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_token_service_that_never_answers_is_given_up_on_after_a_minute() {
+        let network = NoRoute::new(true);
+        let token = timeout(Duration::from_secs(61), Arc::clone(&network).request_token()).await;
+        assert_eq!(token.unwrap().err(), Some(TokenError::Unreachable));
+    }
 
     #[test]
     fn a_refusal_keeps_the_services_code_and_text() {
