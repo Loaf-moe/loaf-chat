@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use loaf_core::calls::{
     AudioDevice, AudioDeviceId, AudioDevices, AudioSettings, Call, CallConnection, CallError, CallStage, CallStatus,
-    CallStatuses, Calls, DeviceChoice, Level, PersonVolume, PlayedVolume, Voice, Volume,
+    CallStatuses, Calls, DeviceChoice, Level, NotHeard, PersonVolume, PlayedVolume, Voice, Volume,
 };
 use loaf_core::core::Core;
 use loaf_core::fakes::{FakeConnection, FakeMediaEngine};
@@ -232,7 +232,7 @@ impl Fixture {
 
     /// Reads the statuses until a connected call has `unsent`, and returns
     /// the call.
-    async fn wait_for_unsent(&self, unsent: &[CallError]) -> Call {
+    async fn wait_for_unsent(&self, unsent: &[NotHeard]) -> Call {
         let mut statuses = self.calls().status();
         loop {
             match next(&mut statuses).await.unwrap() {
@@ -2053,12 +2053,12 @@ async fn a_second_call_is_joined_as_muted_as_the_first() {
 async fn a_microphone_that_cant_be_sent_leaves_the_call_listening() {
     let no_input = "no input device was found".to_owned();
     let refusals = [
-        (MediaError::MicrophoneRefused, CallError::MicrophoneRefused),
+        (MediaError::MicrophoneRefused, NotHeard::MicrophoneRefused),
         (
             MediaError::NoAudioInput {
                 message: no_input.clone(),
             },
-            CallError::NoAudioInput { text: no_input },
+            NotHeard::NoAudioInput { text: no_input },
         ),
     ];
     for (refusal, unsent) in refusals {
@@ -2087,7 +2087,7 @@ async fn the_own_backend_failing_leaves_the_others_heard() {
     let unreachable = CallError::BackendUnreachable {
         host: fixture.sfu_host(),
     };
-    let call = fixture.wait_for_unsent(&[unreachable]).await;
+    let call = fixture.wait_for_unsent(&[NotHeard::Backend(unreachable)]).await;
     // Nobody is on the own backend, so nobody goes unheard.
     assert_eq!(call.unheard, []);
     assert!(fixture.connection_to(&theirs).is_some());
@@ -2098,7 +2098,7 @@ async fn allowing_the_microphone_publishes_it() {
     let fixture = account_in_lounge().await;
     fixture.device.media.refuse_microphone(MediaError::MicrophoneRefused);
     fixture.join_lounge().await;
-    fixture.wait_for_unsent(&[CallError::MicrophoneRefused]).await;
+    fixture.wait_for_unsent(&[NotHeard::MicrophoneRefused]).await;
 
     fixture.device.media.allow_microphone();
     fixture.calls().retry_microphone();
@@ -2112,7 +2112,7 @@ async fn retrying_a_microphone_that_is_still_refused_changes_nothing() {
     let fixture = account_in_lounge().await;
     fixture.device.media.refuse_microphone(MediaError::MicrophoneRefused);
     fixture.join_lounge().await;
-    fixture.wait_for_unsent(&[CallError::MicrophoneRefused]).await;
+    fixture.wait_for_unsent(&[NotHeard::MicrophoneRefused]).await;
 
     fixture.calls().retry_microphone();
     fixture.calls().retry_microphone();
@@ -2131,7 +2131,7 @@ async fn choosing_an_input_publishes_again() {
     });
     fixture.join_lounge().await;
     fixture
-        .wait_for_unsent(&[CallError::NoAudioInput { text: no_input }])
+        .wait_for_unsent(&[NotHeard::NoAudioInput { text: no_input }])
         .await;
 
     fixture.device.media.allow_microphone();
@@ -2148,8 +2148,8 @@ async fn a_track_the_backend_refused_is_not_published_again() {
         message: "track refused".to_owned(),
     });
     fixture.join_lounge().await;
-    let refused = CallError::MicrophoneNotSent {
-        code: fixture.sfu_host(),
+    let refused = NotHeard::MicrophoneNotSent {
+        host: fixture.sfu_host(),
         text: "track refused".to_owned(),
     };
     fixture.wait_for_unsent(from_ref(&refused)).await;

@@ -11,7 +11,7 @@ use loaf_core::ports::secret_store::SecretStoreError;
 use loaf_core::rooms::RequiredFeature;
 use loaf_core::session::{
     AccountError, BrowserError, DiscoverError, EmptyFields, FinishError, NotStarted, PasswordError, Refusal,
-    RestoreError, Unreachable, UserId, Username,
+    RestoreError, Unreachable, Username,
 };
 use loaf_core::timeline::{Date, LoadError, SendError, Timestamp};
 
@@ -445,6 +445,13 @@ pub const NOT_EVERYONE_HEARS: &str = "not everyone can hear you";
 /// The banner's title when the machine's audio devices can't be listed.
 pub const COULDNT_LIST_DEVICES: &str = "couldn't list audio devices";
 
+/// The backend at `host` didn't take the microphone, in the media
+/// engine's words `text`.
+#[must_use]
+pub fn microphone_not_sent(host: &str, text: &str) -> String {
+    format!("{host} didn't take the microphone: {}.", text.trim_end_matches('.'))
+}
+
 /// Whose devices didn't get the call's key: the people `names`, one or two
 /// by name and more by their number.
 #[must_use]
@@ -548,11 +555,6 @@ pub fn call_error(channel: &str, error: &CallError) -> String {
             text => format!("Couldn't open the audio output: {text}."),
         },
         CallError::MicrophoneRefused => MICROPHONE_REFUSED.to_owned(),
-        CallError::MicrophoneNotSent { code, text } => format!("{code} didn't take the microphone: {text}."),
-        CallError::KeysNotSent { people, cause: _ } => format!(
-            "The call's key couldn't be sent to {}.",
-            people.iter().map(UserId::as_str).collect::<Vec<_>>().join(", ")
-        ),
         CallError::NoAudioInput { text } => match text.trim_end_matches('.') {
             "" => "Couldn't open the audio input.".to_owned(),
             text => format!("Couldn't open the audio input: {text}."),

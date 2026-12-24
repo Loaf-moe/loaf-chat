@@ -269,9 +269,8 @@ pub struct Call {
     /// backend that reads. A backend being connected to for people it hasn't
     /// failed for isn't here until that fails.
     pub unheard: Vec<CallError>,
-    /// Why this device isn't heard, while the call goes on: its microphone
-    /// couldn't be published, or its own backend can't be connected.
-    pub unsent: Vec<CallError>,
+    /// Why this device isn't heard by someone, while the call goes on.
+    pub unsent: Vec<NotHeard>,
 }
 
 impl Call {
@@ -285,6 +284,46 @@ impl Call {
             unsent: Vec::new(),
         }
     }
+}
+
+/// Why this device isn't heard by someone in its call, while the call goes
+/// on.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum NotHeard {
+    /// Its own backend can't be connected, for the reason held: nobody
+    /// hears it. The backend is being tried again.
+    #[error("the call's own backend can't be connected: {0}")]
+    Backend(CallError),
+    /// The operating system refused this app the microphone: nobody hears
+    /// it.
+    #[error("the operating system refused access to the microphone")]
+    MicrophoneRefused,
+    /// This machine has no audio input, or it couldn't be opened: nobody
+    /// hears it.
+    #[error("the audio input couldn't be opened: {text}")]
+    NoAudioInput {
+        /// The media engine's own text.
+        text: String,
+    },
+    /// The backend at `host` didn't take this device's microphone: nobody
+    /// hears it.
+    #[error("{host} didn't take the microphone: {text}")]
+    MicrophoneNotSent {
+        /// The host of the backend's `LiveKit` server.
+        host: String,
+        /// The media engine's own text.
+        text: String,
+    },
+    /// This device's media key didn't reach `people`'s devices, who don't
+    /// hear it until it does. Everyone else hears it.
+    #[error("the call's key couldn't be sent to {}", people.iter().map(UserId::as_str).collect::<Vec<_>>().join(", "))]
+    KeysNotSent {
+        /// Whose devices didn't get the key.
+        people: Vec<UserId>,
+        /// Why the homeserver kept it from them, when it said; `None` when
+        /// their devices have no keys to encrypt it for.
+        cause: Option<CallError>,
+    },
 }
 
 /// How far along a call's connection is.
@@ -431,24 +470,6 @@ pub enum CallError {
     NoAudioInput {
         /// The media engine's own text.
         text: String,
-    },
-    /// The backend at `code` didn't take this device's microphone.
-    #[error("{code} didn't take the microphone: {text}")]
-    MicrophoneNotSent {
-        /// The host of the backend's `LiveKit` server.
-        code: String,
-        /// The media engine's own text.
-        text: String,
-    },
-    /// This device's media key didn't reach `people`'s devices, who don't
-    /// hear it until it does. Everyone else hears it.
-    #[error("the call's key couldn't be sent to {}", people.iter().map(UserId::as_str).collect::<Vec<_>>().join(", "))]
-    KeysNotSent {
-        /// Whose devices didn't get the key.
-        people: Vec<UserId>,
-        /// Why the homeserver kept it from them, when it said; `None` when
-        /// their devices have no keys to encrypt it for.
-        cause: Option<Box<Self>>,
     },
     /// The room to join a call in is no voice channel the account has
     /// joined.

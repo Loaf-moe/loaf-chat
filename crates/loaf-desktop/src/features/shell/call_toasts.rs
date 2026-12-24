@@ -2,7 +2,7 @@
 //! why its microphone can't be used, and whose devices its key missed.
 
 use gpui::SharedString;
-use loaf_core::calls::{CallError, CallStage, CallStatus, DeviceFallback};
+use loaf_core::calls::{CallError, CallStage, CallStatus, DeviceFallback, NotHeard};
 use loaf_core::rooms::RoomId;
 use loaf_core::session::UserId;
 
@@ -100,8 +100,15 @@ pub enum MicrophoneTrouble {
     Refused,
     /// The machine has no input to capture from.
     NoInput,
-    /// It couldn't be sent, for this reason.
-    NotSent(CallError),
+    /// The call's own backend can't be connected, for this reason.
+    NoBackend(CallError),
+    /// The backend at `host` didn't take it.
+    NotSent {
+        /// The host of the backend's `LiveKit` server.
+        host: String,
+        /// The media engine's own text.
+        text: String,
+    },
 }
 
 impl MicrophoneTrouble {
@@ -119,31 +126,19 @@ impl MicrophoneTrouble {
         }
     }
 
-    /// What `error`, which keeps this device from being heard, says of the
+    /// What `why`, which keeps this device from being heard, says of the
     /// microphone; `None` for a key that missed some people, who alone
     /// don't hear it.
-    fn from_unsent(error: &CallError) -> Option<Self> {
-        match error {
-            CallError::MicrophoneRefused => Some(Self::Refused),
-            CallError::NoAudioInput { text: _ } => Some(Self::NoInput),
-            CallError::KeysNotSent { people: _, cause: _ } => None,
-            CallError::NoBackend { server: _ }
-            | CallError::TokenRefused {
-                service: _,
-                code: _,
-                text: _,
-            }
-            | CallError::MembershipRefused { code: _, text: _ }
-            | CallError::Removed
-            | CallError::CallClosed
-            | CallError::HomeserverUnreachable { server: _ }
-            | CallError::TokenServiceUnreachable { service: _ }
-            | CallError::BackendUnreachable { host: _ }
-            | CallError::NoAudioOutput { text: _ }
-            | CallError::MicrophoneNotSent { code: _, text: _ }
-            | CallError::NotAVoiceChannel
-            | CallError::LeftRoom
-            | CallError::Other { code: _, text: _ } => Some(Self::NotSent(error.clone())),
+    fn from_unsent(why: &NotHeard) -> Option<Self> {
+        match why {
+            NotHeard::Backend(error) => Some(Self::NoBackend(error.clone())),
+            NotHeard::MicrophoneRefused => Some(Self::Refused),
+            NotHeard::NoAudioInput { text: _ } => Some(Self::NoInput),
+            NotHeard::MicrophoneNotSent { host, text } => Some(Self::NotSent {
+                host: host.clone(),
+                text: text.clone(),
+            }),
+            NotHeard::KeysNotSent { people: _, cause: _ } => None,
         }
     }
 
@@ -162,8 +157,11 @@ impl MicrophoneTrouble {
             Self::NoInput => {
                 Banner::new(BannerTone::Warning, messages::NO_MICROPHONE).body(messages::NO_INPUT_DEVICE_HERE)
             }
-            Self::NotSent(error) => Banner::new(BannerTone::Danger, messages::CANT_BE_HEARD)
+            Self::NoBackend(error) => Banner::new(BannerTone::Danger, messages::CANT_BE_HEARD)
                 .body(messages::call_error(server, channel, error)),
+            Self::NotSent { host, text } => {
+                Banner::new(BannerTone::Danger, messages::CANT_BE_HEARD).body(messages::microphone_not_sent(host, text))
+            }
         }
     }
 }
@@ -207,28 +205,13 @@ impl KeysMissed {
         };
         unsent
             .iter()
-            .filter(|error| !earlier.contains(error))
-            .filter_map(|error| match error {
-                CallError::KeysNotSent { people, cause: _ } => Some(Self { people: people.clone() }),
-                CallError::NoBackend { server: _ }
-                | CallError::TokenRefused {
-                    service: _,
-                    code: _,
-                    text: _,
-                }
-                | CallError::MembershipRefused { code: _, text: _ }
-                | CallError::Removed
-                | CallError::CallClosed
-                | CallError::HomeserverUnreachable { server: _ }
-                | CallError::TokenServiceUnreachable { service: _ }
-                | CallError::BackendUnreachable { host: _ }
-                | CallError::NoAudioOutput { text: _ }
-                | CallError::MicrophoneRefused
-                | CallError::NoAudioInput { text: _ }
-                | CallError::MicrophoneNotSent { code: _, text: _ }
-                | CallError::NotAVoiceChannel
-                | CallError::LeftRoom
-                | CallError::Other { code: _, text: _ } => None,
+            .filter(|why| !earlier.contains(why))
+            .filter_map(|why| match why {
+                NotHeard::KeysNotSent { people, cause: _ } => Some(Self { people: people.clone() }),
+                NotHeard::Backend(_)
+                | NotHeard::MicrophoneRefused
+                | NotHeard::NoAudioInput { text: _ }
+                | NotHeard::MicrophoneNotSent { host: _, text: _ } => None,
             })
             .collect()
     }
@@ -361,7 +344,7 @@ mod unit_tests {
 
     /// In the hangout's call, with `unsent` keeping this device from being
     /// heard.
-    fn unsent(unsent: &[&CallError]) -> CallStatus {
+    fn unsent(unsent: &[&NotHeard]) -> CallStatus {
         CallStatus::Active(Call {
             room: room("hangout"),
             encrypted: true,
@@ -377,8 +360,8 @@ mod unit_tests {
     }
 
     /// The call's key didn't reach the devices of `users`.
-    fn keys_not_sent(users: &[&str]) -> CallError {
-        CallError::KeysNotSent {
+    fn keys_not_sent(users: &[&str]) -> NotHeard {
+        NotHeard::KeysNotSent {
             people: people(users),
             cause: None,
         }
@@ -386,32 +369,35 @@ mod unit_tests {
 
     #[test]
     fn the_microphone_is_in_trouble_for_everything_unsent_but_a_missed_key() {
-        let not_sent = CallError::MicrophoneNotSent {
-            code: "sfu.x".to_owned(),
+        let not_sent = NotHeard::MicrophoneNotSent {
+            host: "sfu.x".to_owned(),
             text: "refused".to_owned(),
         };
-        let no_input = CallError::NoAudioInput { text: String::new() };
+        let no_input = NotHeard::NoAudioInput { text: String::new() };
         let missed = keys_not_sent(&["@myra:x"]);
-        let trouble = |errors: &[&CallError]| MicrophoneTrouble::of(&unsent(errors));
+        let trouble = |unsent_now: &[&NotHeard]| MicrophoneTrouble::of(&unsent(unsent_now));
         assert_eq!(trouble(&[]), None);
         assert_eq!(trouble(&[&missed]), None);
-        let refused = CallError::KeysNotSent {
+        let refused = NotHeard::KeysNotSent {
             people: people(&["@myra:x"]),
-            cause: Some(Box::new(unreachable("matrix.x"))),
+            cause: Some(unreachable("matrix.x")),
         };
         assert_eq!(trouble(&[&refused]), None, "a key the homeserver refused to pass on");
         assert_eq!(
-            trouble(&[&CallError::MicrophoneRefused]),
+            trouble(&[&NotHeard::MicrophoneRefused]),
             Some(MicrophoneTrouble::Refused)
         );
         assert_eq!(trouble(&[&no_input]), Some(MicrophoneTrouble::NoInput));
         assert_eq!(
             trouble(&[&missed, &not_sent]),
-            Some(MicrophoneTrouble::NotSent(not_sent.clone()))
+            Some(MicrophoneTrouble::NotSent {
+                host: "sfu.x".to_owned(),
+                text: "refused".to_owned(),
+            })
         );
         assert_eq!(
-            trouble(&[&unreachable("sfu.x")]),
-            Some(MicrophoneTrouble::NotSent(unreachable("sfu.x"))),
+            trouble(&[&NotHeard::Backend(unreachable("sfu.x"))]),
+            Some(MicrophoneTrouble::NoBackend(unreachable("sfu.x"))),
             "the own backend being tried again"
         );
         assert_eq!(MicrophoneTrouble::of(&ended("hangout", CallStage::Joined)), None);
@@ -422,11 +408,11 @@ mod unit_tests {
         let myra = keys_not_sent(&["@myra:x"]);
         let both = keys_not_sent(&["@myra:x", "@juno:x"]);
         let missed = |users: &[&str]| KeysMissed { people: people(users) };
-        let between = |before: &[&CallError], now: &[&CallError]| KeysMissed::between(&unsent(before), &unsent(now));
+        let between = |before: &[&NotHeard], now: &[&NotHeard]| KeysMissed::between(&unsent(before), &unsent(now));
         assert_eq!(between(&[], &[&myra]), [missed(&["@myra:x"])]);
         assert_eq!(between(&[&myra], &[&myra]), []);
         assert_eq!(between(&[&myra], &[&both]), [missed(&["@myra:x", "@juno:x"])]);
-        assert_eq!(between(&[&myra], &[&CallError::MicrophoneRefused]), []);
+        assert_eq!(between(&[&myra], &[&NotHeard::MicrophoneRefused]), []);
         assert_eq!(
             KeysMissed::between(&CallStatus::None, &unsent(&[&myra])),
             [missed(&["@myra:x"])]
