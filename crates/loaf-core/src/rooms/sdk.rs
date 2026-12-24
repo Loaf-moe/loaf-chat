@@ -1086,7 +1086,7 @@ fn direct_targets(room: &matrix_sdk::Room) -> Vec<UserId> {
 
 /// `room` as one of Home's direct rooms, direct with `direct_targets`,
 /// holding the people the server picks to name it, the account itself
-/// left out.
+/// left out, and as many members as the SDK counts joined or invited.
 async fn direct_room(
     room: &matrix_sdk::Room,
     id: RoomId,
@@ -1101,7 +1101,7 @@ async fn direct_room(
         .filter(|hero| hero.user_id != own_user)
         .map(Person::from)
         .collect();
-    DirectRoom::new(id, name, people, direct_targets)
+    DirectRoom::new(id, name, people, direct_targets, room.active_members_count())
 }
 
 impl From<RoomHeroWithProfile> for Person {

@@ -259,12 +259,13 @@ pub enum DirectRow {
 /// Whether a conversation is with one person or several.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConversationKind {
-    /// A direct room with one person.
+    /// A room with one person: a direct message with them, or a room
+    /// holding only them and the account.
     Person {
         /// The person.
         user: UserId,
     },
-    /// A room with several people, or with none named as direct.
+    /// Any other room: several people, or nobody else.
     Group,
 }
 

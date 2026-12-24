@@ -422,6 +422,7 @@ impl SyncedRoom {
             "prev_batch": OLDER_EVENTS,
             "limited": self.limited,
             "bump_stamp": self.bump_stamp,
+            "joined_count": self.heroes.len().max(self.members.len()).saturating_add(1),
         });
         if !self.heroes.is_empty()
             && let Some(fields) = room.as_object_mut()
