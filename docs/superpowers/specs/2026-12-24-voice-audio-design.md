@@ -153,8 +153,10 @@ it looks is the Loaf Design System session's.
   microphone in the state it was last in, live the first time in a run of
   the app. That state is forgotten when the app quits.
 - **Mute** is a control of the call. A muted microphone sends nothing.
-- **Microphone volume, playback volume, and a volume per other person**:
-  each from silence to 200%, 100% being normal.
+- **Microphone volume and playback volume**: each from silence to 100%.
+- **A volume per other person**: from silence to 200%, 100% being normal.
+  (Chris first said 200% for all three, then picked the boost for people
+  only from the design system's option pictures, 2026-12-24.)
 - **Speaking** shows on each person in the call, the person's own
   included.
 - **Muted people show as muted**, the person's own included.
@@ -166,10 +168,29 @@ it looks is the Loaf Design System session's.
 
 ### As the wires draw it
 
-To be filled in from the published boards: where mute, the volumes, the
-per-person volume and the device pickers sit; the speaking and muted marks;
-the words for a refused microphone, no input device, a device that fell
-back, and a microphone that couldn't be sent.
+Chris's picks from the design system's option pictures, 2026-12-24, as
+that session reported them. The boards aren't published yet; board names,
+versions and component specs are added here when they are.
+
+- **Mute**: in the call section, beside leave.
+- **Microphone volume, playback volume and both device pickers**: one
+  panel, opened from a sliders button in the call section, above the card.
+- **Per-person volume**: a right-click on a person opens a volume popover,
+  0 to 200% with a notch at 100%. A left click does nothing.
+- **Speaking**: a green (`success`) ring on the avatar with a halo that
+  grows with the level; the ring alone under reduced motion.
+- **Muted**: a mic-off badge on the avatar in the People grid, and a
+  mic-off icon at the end of the person's row under the voice channel; the
+  person's own the same way.
+- **macOS refused the microphone**: a Warning Banner with an "open
+  settings" button, which opens System Settings at Privacy, Microphone.
+- **The chosen device disappeared**: an Info Banner for 5 seconds naming
+  the device and the one now in use.
+
+Not approved yet, so not to be built on: the wording of the four states
+with words, the panel's headings, whether the mute and sliders buttons show
+while joining, and a disabled mute control when the microphone can't be
+used.
 
 ## The patch
 
@@ -212,7 +233,7 @@ impl Calls {
     /// How loud every call is heard.
     pub fn set_playback_volume(&self, volume: Volume);
     /// How loud `person` is heard, in every call.
-    pub fn set_volume_of(&self, person: &UserId, volume: Volume);
+    pub fn set_volume_of(&self, person: &UserId, volume: PersonVolume);
     /// Uses `choice` as the microphone, now and in later calls.
     pub fn choose_input(&self, choice: DeviceChoice);
     /// Uses `choice` to play calls on, now and in later calls.
@@ -226,8 +247,10 @@ impl Calls {
     pub fn voices(&self) -> Voices;
 }
 
-/// A volume from silence to 200%; 100% is as sent.
-pub struct Volume(/* percent, 0..=200 */);
+/// The microphone's or playback's volume, from silence to 100%.
+pub struct Volume(/* percent, 0..=100 */);
+/// How loud one person is heard, from silence to 200%; 100% is as sent.
+pub struct PersonVolume(/* percent, 0..=200 */);
 
 pub enum DeviceChoice { SystemDefault, Device(AudioDeviceId) }
 
@@ -241,20 +264,21 @@ pub struct AudioSettings {
     pub input: DeviceChoice,
     pub output: DeviceChoice,
     /// The people whose volume isn't 100%.
-    pub volumes: Vec<(UserId, Volume)>,
+    pub volumes: Vec<(UserId, PersonVolume)>,
 }
 
-pub struct Voice { pub user: UserId, pub speaking: bool, pub muted: bool }
+pub struct Voice { pub user: UserId, pub speaking: Option<Level>, pub muted: bool }
+/// How loud someone is speaking, from 0 to 100.
+pub struct Level(/* 0..=100 */);
 ```
 
-- `Volume` can only hold 0 to 200; it builds itself from a percent
-  (`TryFrom<u16>`).
+- `Volume` can only hold 0 to 100 and `PersonVolume` 0 to 200; each
+  builds itself from a percent (`TryFrom<u8>`).
 - The settings can be set with no call on: they apply to the next one.
 - `voices` reports a person once, speaking when any of their devices is,
   muted when all of them are. It is empty outside a call. It is separate
   from `CallStatus`, which the toasts follow and which changes rarely.
-  Whether `Voice` carries a level is decided by the wires: only if they
-  draw one.
+  A speaking person carries their level, which the halo is drawn from.
 - What a person hears of someone is playback volume times that person's
   volume, worked out in core and set per identity on every connection that
   carries them.
@@ -344,8 +368,9 @@ pub trait MediaConnection: Send + Sync {
     async fn publish_microphone(&self, muted: bool) -> Result<(), MediaError>;
     /// Stops or resumes sending the microphone.
     fn set_muted(&self, muted: bool);
-    /// How loud `identity` is played.
-    fn set_volume(&self, identity: &str, volume: Volume);
+    /// Plays `identity` at `percent` of how it is sent: playback times the
+    /// person's own volume, 0 to 200.
+    fn set_volume(&self, identity: &str, percent: PlayedVolume);
     async fn next_event(&mut self) -> Option<MediaEvent>;
     async fn disconnect(self: Box<Self>);
 }
@@ -355,7 +380,7 @@ pub enum MediaEvent {
     /// Who on the connection is speaking and who is muted.
     Voices(Vec<MediaVoice>),
     /// The device in use went away and the system default took over.
-    DeviceFellBack(AudioDirection),
+    DeviceFellBack { direction: AudioDirection, gone: String, now: String },
 }
 ```
 
@@ -388,7 +413,7 @@ and a record of what was published, muted, chosen and set.
 
 ## Tests
 
-- **Core, pure:** a volume outside 0 to 200 is refused; what a person is
+- **Core, pure:** a volume outside its range is refused; what a person is
   played at from playback and their own volume; which key rule a join or a
   leave takes (send the current key, or rotate) by the key's age; the
   index wraps at 256; a person's voice from their devices'.
