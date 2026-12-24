@@ -226,20 +226,40 @@ impl<H: MembershipRequests> Membership<H> {
     pub(crate) async fn withdraw(mut self) {
         // The delayed leave may have been put off until just now.
         self.run.renew_expected_leave(LEAVE_DELAY);
-        if self.sent.is_some()
-            && let Err(error) = self.homeserver.take_membership_back().await
-        {
-            tracing::warn!(%error, "couldn't take the call membership back");
+        if self.take_sent_membership_back().await.is_err() {
             return;
         }
         if let Err(error) = self.finish_scheduling().await {
             tracing::warn!(%error, "the homeserver may hold a delayed leave of this call");
         }
-        if let ScheduledLeave::Held(leave) = &self.leave {
-            match self.homeserver.cancel_leave(leave).await {
-                Ok(()) => self.run.expect_no_leave(),
-                Err(error) => tracing::warn!(%error, "couldn't cancel the delayed leave"),
-            }
+        self.cancel_held_leave().await;
+    }
+
+    /// Takes the membership back when one was sent.
+    ///
+    /// # Errors
+    ///
+    /// The homeserver didn't take it back (logged).
+    async fn take_sent_membership_back(&mut self) -> Result<(), CallError> {
+        if self.sent.is_none() {
+            return Ok(());
+        }
+        let taken = self.homeserver.take_membership_back().await;
+        if let Err(error) = &taken {
+            tracing::warn!(%error, "couldn't take the call membership back");
+        }
+        taken
+    }
+
+    /// Cancels the delayed leave the homeserver holds, if it holds one. One
+    /// that isn't cancelled (logged) is left to be sent.
+    async fn cancel_held_leave(&mut self) {
+        let ScheduledLeave::Held(leave) = &self.leave else {
+            return;
+        };
+        match self.homeserver.cancel_leave(leave).await {
+            Ok(()) => self.run.expect_no_leave(),
+            Err(error) => tracing::warn!(%error, "couldn't cancel the delayed leave"),
         }
     }
 
