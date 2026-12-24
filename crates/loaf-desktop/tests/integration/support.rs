@@ -12,7 +12,7 @@ use std::time::Instant;
 
 use gpui::{Bounds, Modifiers, Pixels, TestAppContext, VisualTestContext};
 use loaf_core::core::{AppState, CoreConfig, Platform};
-use loaf_core::fakes::{FakeSecretStore, ScriptedAuthBrowser};
+use loaf_core::fakes::{FakeMediaEngine, FakeSecretStore, ScriptedAuthBrowser};
 use loaf_core::ports::secret_store::SecretStore as _;
 use loaf_core::rooms::SyncState;
 use loaf_core::session::{Account, SessionState};
@@ -347,6 +347,8 @@ pub struct Ports {
     pub secrets: Arc<FakeSecretStore>,
     /// The system browser.
     pub browser: Arc<ScriptedAuthBrowser>,
+    /// Carries no media; records what the core asks of it.
+    pub media: Arc<FakeMediaEngine>,
     /// The app's data folder.
     pub data_dir: TempDir,
     /// Runs the mock homeservers, which need tokio.
@@ -358,6 +360,7 @@ impl Ports {
         Self {
             secrets: Arc::new(FakeSecretStore::new()),
             browser: ScriptedAuthBrowser::new(Url::parse(REDIRECT).unwrap()),
+            media: FakeMediaEngine::new(),
             data_dir: TempDir::new().unwrap(),
             runtime: Runtime::new().unwrap(),
         }
@@ -376,6 +379,7 @@ impl Ports {
             platform: Platform {
                 secrets: Arc::<FakeSecretStore>::clone(&self.secrets),
                 auth_browser: Arc::<ScriptedAuthBrowser>::clone(&self.browser),
+                media: Arc::<FakeMediaEngine>::clone(&self.media),
             },
         }))
         .unwrap()
