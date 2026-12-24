@@ -11,6 +11,7 @@ use tokio::runtime::{Builder, EnterGuard, Handle, Runtime};
 use tokio::task::{JoinError, JoinHandle};
 
 use crate::ports::auth_browser::AuthBrowser;
+use crate::ports::media_engine::MediaEngine;
 use crate::ports::secret_store::SecretStore;
 use crate::session::Session;
 
@@ -27,6 +28,7 @@ pub struct CoreConfig {
 pub struct Platform {
     pub secrets: Arc<dyn SecretStore>,
     pub auth_browser: Arc<dyn AuthBrowser>,
+    pub media: Arc<dyn MediaEngine>,
 }
 
 /// Whether the app is on screen, as the shell reports it.

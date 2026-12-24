@@ -1,0 +1,66 @@
+//! What carries a call's media, and why it couldn't.
+
+use async_trait::async_trait;
+
+/// Carries a call's media: connects to a call backend and plays what the
+/// people on it send.
+#[async_trait]
+pub trait MediaEngine: Send + Sync {
+    /// Connects to the backend at `url` with `token`, subscribes to
+    /// everyone's audio and plays it. `encrypted` turns frame encryption
+    /// on, with each sender's key set by [`MediaConnection::set_key`].
+    /// Resolves once connected, after the engine's own tries.
+    ///
+    /// # Errors
+    ///
+    /// [`MediaError::Unreachable`] when the backend can't be reached;
+    /// [`MediaError::Other`] for anything else the engine reports.
+    async fn connect(&self, url: &str, token: &str, encrypted: bool) -> Result<Box<dyn MediaConnection>, MediaError>;
+}
+
+/// A connection to one call backend.
+#[async_trait]
+pub trait MediaConnection: Send + Sync {
+    /// Sets the key the participant `identity` encrypts its frames with,
+    /// at `index` of its key ring.
+    fn set_key(&self, identity: &str, index: u8, key: Vec<u8>);
+    /// What happens to the connection next; `None` once it has ended.
+    async fn next_event(&mut self) -> Option<MediaEvent>;
+    /// Leaves the backend and stops playing its audio.
+    async fn disconnect(self: Box<Self>);
+}
+
+/// Something that happened to a connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MediaEvent {
+    /// The connection dropped and the engine is connecting again.
+    Reconnecting,
+    /// The connection is back.
+    Reconnected,
+    /// The connection is over.
+    Ended(MediaEnd),
+}
+
+/// Why a connection ended by itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MediaEnd {
+    /// The engine gave up reconnecting.
+    Unreachable,
+    /// The backend removed this device.
+    Removed,
+    /// The backend closed the call.
+    Closed,
+    /// Anything else, in the engine's own words.
+    Other(String),
+}
+
+/// Why a connection couldn't be made.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum MediaError {
+    /// The backend gave no answer.
+    #[error("can't reach the call backend")]
+    Unreachable,
+    /// Anything else, in the engine's own words.
+    #[error("the call backend failed: {message}")]
+    Other { message: String },
+}

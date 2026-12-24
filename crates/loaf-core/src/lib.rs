@@ -2,6 +2,8 @@
 
 extern crate alloc;
 
+/// Joining a voice channel's call and leaving it.
+pub mod calls;
 pub mod core;
 pub mod ports;
 /// The doubling wait between retries.
