@@ -422,6 +422,84 @@ pub const CALL_ENDED: &str = "call ended";
 /// The banner's title when the people on one call backend can't be heard.
 pub const CANT_HEAR_EVERYONE: &str = "can't hear everyone";
 
+/// The banner's title when macOS refuses this app the microphone.
+pub const MICROPHONE_BLOCKED: &str = "microphone blocked";
+/// The line under [`MICROPHONE_BLOCKED`].
+pub const MICROPHONE_REFUSED: &str = "macOS denied loaf access to the microphone.";
+/// The button under [`MICROPHONE_REFUSED`]: it opens the system's settings
+/// at the microphone's page.
+pub const OPEN_SETTINGS: &str = "open settings";
+/// The banner's title when the machine has no microphone to capture from.
+pub const NO_MICROPHONE: &str = "no microphone";
+/// The line under [`NO_MICROPHONE`].
+#[cfg(target_os = "macos")]
+pub const NO_INPUT_DEVICE_HERE: &str = "This Mac has no input device.";
+/// The line under [`NO_MICROPHONE`].
+#[cfg(not(target_os = "macos"))]
+pub const NO_INPUT_DEVICE_HERE: &str = "This computer has no input device.";
+/// The banner's title when the microphone isn't sent and the call goes on.
+pub const CANT_BE_HEARD: &str = "you can't be heard";
+/// The banner's title when the call's key didn't reach some people's
+/// devices.
+pub const NOT_EVERYONE_HEARS: &str = "not everyone can hear you";
+/// The banner's title when the machine's audio devices can't be listed.
+pub const COULDNT_LIST_DEVICES: &str = "couldn't list audio devices";
+
+/// Whose devices didn't get the call's key: the people `names`, one or two
+/// by name and more by their number.
+#[must_use]
+pub fn keys_missed(names: &[String]) -> String {
+    match names {
+        [one] => format!("{one}'s device didn't get the call's key."),
+        [one, other] => format!("{one} and {other}'s devices didn't get the call's key."),
+        _ => format!("{} people's devices didn't get the call's key.", names.len()),
+    }
+}
+
+/// The banner's title when the device named `device` went away mid-call.
+#[must_use]
+pub fn device_disconnected(device: &str) -> String {
+    format!("{device} disconnected")
+}
+
+/// The line under [`device_disconnected`]: the device in use now.
+#[must_use]
+pub fn using_device(device: &str) -> String {
+    format!("Using {device}.")
+}
+
+// The audio panel and a person's volume.
+
+/// The title over the input device and the microphone's volume.
+pub const MICROPHONE: &str = "microphone";
+/// The title over the output device and the playback volume.
+pub const SOUND: &str = "sound";
+/// The label of the slider that sets how loud the microphone is sent.
+pub const MICROPHONE_VOLUME: &str = "microphone volume";
+/// The label of the slider that sets how loud every call is heard.
+pub const SOUND_VOLUME: &str = "sound volume";
+/// The input select on a machine with no input device.
+pub const NO_INPUT_DEVICE: &str = "No input device";
+/// The output select on a machine with no output device.
+pub const NO_OUTPUT_DEVICE: &str = "No output device";
+
+/// A device select's first row: the system's default, with the name of the
+/// `device` that is.
+#[must_use]
+pub fn system_default(device: Option<&str>) -> String {
+    device.map_or_else(
+        || "System default".to_owned(),
+        |device| format!("System default ({device})"),
+    )
+}
+
+/// The label of the slider that sets how loud the person named `name` is
+/// heard.
+#[must_use]
+pub fn volume_of(name: &str) -> String {
+    format!("{name}'s volume")
+}
+
 /// The banner's title when the call of `channel` couldn't be joined.
 #[must_use]
 pub fn couldnt_join(channel: &str) -> String {
@@ -469,7 +547,7 @@ pub fn call_error(channel: &str, error: &CallError) -> String {
             "" => "Couldn't open the audio output.".to_owned(),
             text => format!("Couldn't open the audio output: {text}."),
         },
-        CallError::MicrophoneRefused => "macOS denied loaf access to the microphone.".to_owned(),
+        CallError::MicrophoneRefused => MICROPHONE_REFUSED.to_owned(),
         CallError::MicrophoneNotSent { code, text } => format!("{code} didn't take the microphone: {text}."),
         CallError::KeysNotSent { people } => format!(
             "The call's key couldn't be sent to {}.",
@@ -717,6 +795,17 @@ mod unit_tests {
             "Couldn't load messages: loaf.moe answered M_FORBIDDEN: You are not in this room."
         );
         assert_eq!(sdk, "Couldn't load messages: database is locked.");
+    }
+
+    #[test]
+    fn a_missed_key_names_one_or_two_people_and_counts_more() {
+        let names = |count: usize| ["Myra", "Juno", "Adalind", "Juniper"].map(str::to_owned)[..count].to_vec();
+        assert_eq!(keys_missed(&names(1)), "Myra's device didn't get the call's key.");
+        assert_eq!(
+            keys_missed(&names(2)),
+            "Myra and Juno's devices didn't get the call's key."
+        );
+        assert_eq!(keys_missed(&names(4)), "4 people's devices didn't get the call's key.");
     }
 
     #[test]

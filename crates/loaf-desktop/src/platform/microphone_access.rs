@@ -13,6 +13,15 @@ pub enum MicrophoneAccess {
     NotAsked,
 }
 
+/// The page of System Settings that lists the apps allowed the microphone.
+#[cfg(target_os = "macos")]
+pub const MICROPHONE_SETTINGS: Option<&str> =
+    Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone");
+
+/// Linux has no settings page that allows an app the microphone.
+#[cfg(target_os = "linux")]
+pub const MICROPHONE_SETTINGS: Option<&str> = None;
+
 /// Whether this app may use the microphone, as the system has it now.
 #[cfg(target_os = "macos")]
 #[must_use]
