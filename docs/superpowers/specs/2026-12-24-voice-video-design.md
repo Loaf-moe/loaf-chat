@@ -199,6 +199,10 @@ and sizing, and how everything looks are the Loaf Design System session's.
 - **Other people's screen shares are shown.**
 - **A call is always joined with the camera off** (Chris, 2026-12-24:
   "Always off").
+- **A connection that drops and comes back keeps the camera as it was**
+  (Chris, 2026-12-24: "if we have a blip and disconnect and we're
+  reconnecting, we can reconnect with it on"). Off on joining is about a
+  new join, not about the same call reconnecting.
 - **Remembered between runs**: the chosen camera.
 
 ### As the wires draw it
@@ -326,6 +330,11 @@ back; the audio slice's "you can't be heard" already says why.
   nothing falls back to another camera. Turning it on again uses the
   choice, or the default when the chosen one is absent.
 - Leaving the call turns the camera off.
+- While a connection reconnects, the camera's state is kept and capture
+  goes on. LiveKit's own reconnect brings the published tracks back
+  (read in the real call, not yet in source). When core connects to the
+  own backend anew within the same call, a camera that was on is started
+  on the new connection.
 - Published with the SDK's defaults: VP8, simulcast on, the layers it
   computes (this doc's call: VP8 is what Element Call sends; checked in the
   real call).
