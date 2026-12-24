@@ -24,6 +24,10 @@ type OnClose = Rc<dyn Fn(&mut Window, &mut App)>;
 /// What a key pressed in it runs.
 type OnKey = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App)>;
 
+/// What makes the element it is given the anchor of something that floats
+/// by it, and returns the two together.
+pub type Anchoring = Rc<dyn Fn(AnyElement, &mut Window, &mut App) -> AnyElement>;
+
 /// Which side of its anchor a popover opens on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Side {
@@ -110,6 +114,8 @@ pub struct Popover {
     gap: Pixels,
     /// How wide it is.
     width: Pixels,
+    /// How far right of the anchor's left edge it starts.
+    inset: Pixels,
     /// What it holds.
     parts: Vec<AnyElement>,
     /// What a click outside it or Escape runs.
@@ -132,6 +138,7 @@ impl Popover {
             alignment: Alignment::Start,
             gap: SPACE_2,
             width: WIDTH,
+            inset: px(0.0),
             parts: Vec::new(),
             on_close: None,
             on_key: None,
@@ -175,6 +182,13 @@ impl Popover {
     #[must_use]
     pub const fn width(mut self, width: Pixels) -> Self {
         self.width = width;
+        self
+    }
+
+    /// Starts it `inset` right of where it lines up with the anchor.
+    #[must_use]
+    pub const fn inset(mut self, inset: Pixels) -> Self {
+        self.inset = inset;
         self
     }
 
@@ -258,6 +272,7 @@ impl RenderOnce for Popover {
             .track_focus(&focus)
             .relative()
             .top(drop)
+            .left(self.inset)
             .w(self.width)
             .flex()
             .flex_col()
@@ -398,6 +413,34 @@ mod unit_tests {
 
         assert_eq!(popover.bottom(), anchor.top() - SPACE_2);
         assert_eq!(popover.center().x, anchor.center().x);
+    }
+
+    #[gpui::test]
+    fn an_inset_starts_it_right_of_its_anchors_edge(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (_, cx) = themed_window(cx, WindowAppearance::Light, |_, _| Inset);
+        cx.run_until_parked();
+        draw_frame(cx);
+
+        assert_eq!(bounds(cx, "popover row").left(), bounds(cx, "row").left() + px(40.0));
+        assert_eq!(bounds(cx, "popover row").size.width, px(240.0));
+    }
+
+    /// An open popover 240px wide, 40px in from its anchor's edge.
+    struct Inset;
+
+    impl Render for Inset {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div().p(px(40.0)).child(
+                Popover::new(
+                    "row",
+                    div().debug_selector(|| "row".to_owned()).w(px(200.0)).h(px(32.0)),
+                )
+                .open(true)
+                .inset(px(40.0))
+                .width(px(240.0)),
+            )
+        }
     }
 
     #[gpui::test]

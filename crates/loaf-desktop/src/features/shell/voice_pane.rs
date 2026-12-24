@@ -34,6 +34,8 @@ impl From<&Participant> for GridPerson {
         Self {
             id: person.user.as_str().to_owned().into(),
             name: person.name.clone().into(),
+            speaking: None,
+            muted: false,
         }
     }
 }

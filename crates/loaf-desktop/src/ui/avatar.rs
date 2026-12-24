@@ -1,15 +1,29 @@
 //! The design system's Avatar: a person or a room, as a photo or initials.
 //! People are round, rooms are rounded squares.
 
+use std::time::Instant;
+
 use gpui::{
-    App, Hsla, ImageSource, IntoElement, ObjectFit, ParentElement as _, Pixels, RenderOnce, SharedString, Styled as _,
-    StyledImage as _, Window, div, img, prelude::FluentBuilder as _, px,
+    App, ElementId, Hsla, ImageSource, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Pixels,
+    RenderOnce, SharedString, Styled as _, StyledImage as _, Window, div, img, prelude::FluentBuilder as _, px,
 };
+use gpui_component::Icon;
+use gpui_kit_assets::IconName;
 
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::ui::fonts;
-use crate::ui::theme::{LINE_FOCUS, RADIUS_FULL, Scheme};
+use crate::ui::motion::{Curve, DURATION_QUICK, Timing, Transition};
+use crate::ui::theme::{LINE_FOCUS, LINE_HAIRLINE, RADIUS_FULL, Scheme};
+
+/// The muted badge's side.
+const MUTED_BADGE: Pixels = px(22.0);
+/// The side of the icon in the muted badge.
+const MUTED_ICON: Pixels = px(12.0);
+/// How far the muted badge sits outside the avatar's box.
+const MUTED_REACH: Pixels = px(2.0);
+/// How much of `success` the speaking halo is.
+const HALO_OPACITY: f32 = 0.3;
 
 /// Who an avatar shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +60,10 @@ struct Measure {
     room_radius: Pixels,
     /// The presence dot, 26% of the side.
     dot: Pixels,
+    /// How wide the speaking ring is.
+    ring: f32,
+    /// How far the speaking halo reaches past the ring at the loudest.
+    halo: f32,
 }
 
 impl AvatarSize {
@@ -58,11 +76,17 @@ impl AvatarSize {
             Self::Lg => (52.0, 20.8, 14.56, 13.52),
             Self::Xl => (72.0, 28.8, 20.16, 18.72),
         };
+        let (ring, halo) = match self {
+            Self::Xs => (2.0, 2.0),
+            Self::Sm | Self::Md | Self::Lg | Self::Xl => (3.0, 6.0),
+        };
         Measure {
             side: px(side),
             initials: px(initials),
             room_radius: px(room_radius),
             dot: px(dot),
+            ring,
+            halo,
         }
     }
 
@@ -193,6 +217,11 @@ pub struct Avatar {
     size: AvatarSize,
     /// A person's presence dot, if shown.
     presence: Option<Presence>,
+    /// How loud a person speaking in a call is, 0 to 100; `None` while
+    /// they are quiet.
+    speaking: Option<u8>,
+    /// Whether a person in a call has their microphone off.
+    muted: bool,
 }
 
 impl Avatar {
@@ -215,6 +244,8 @@ impl Avatar {
             image: None,
             size: AvatarSize::Md,
             presence: None,
+            speaking: None,
+            muted: false,
         }
     }
 
@@ -239,10 +270,52 @@ impl Avatar {
         self
     }
 
-    /// The fill and initials pair it draws in, picked by its id.
+    /// Rings a person speaking in a call, with a halo as wide as `level`
+    /// (0 to 100) is loud.
     #[must_use]
-    pub fn pair(&self) -> Pair {
-        Pair::for_id(&self.id)
+    pub const fn speaking(mut self, level: Option<u8>) -> Self {
+        self.speaking = level;
+        self
+    }
+
+    /// Marks a person in a call whose microphone is off. A muted person
+    /// is never ringed.
+    #[must_use]
+    pub const fn muted(mut self, muted: bool) -> Self {
+        self.muted = muted;
+        self
+    }
+
+    /// Whether it draws the speaking ring: a person speaking who isn't
+    /// muted.
+    pub(crate) fn is_ringed(&self) -> bool {
+        self.speaking.is_some() && !self.muted && self.shape == Shape::Person
+    }
+
+    /// Whether it shows a person whose microphone is off.
+    pub(crate) fn is_muted(&self) -> bool {
+        self.muted && self.shape == Shape::Person
+    }
+
+    /// How far the speaking halo reaches past the ring this frame, moving
+    /// to its level over `duration-quick`; nothing under reduced motion.
+    #[expect(clippy::float_arithmetic, reason = "a level as a share of the halo's reach")]
+    fn halo_reach(&self, level: u8, window: &mut Window, cx: &mut App) -> f32 {
+        let reduce = cx.reduce_motion();
+        if reduce {
+            return 0.0;
+        }
+        let target = self.size.measure().halo * f32::from(level.min(100)) / 100.0;
+        let key = ElementId::from(SharedString::from(format!("avatar halo {} {:?}", self.id, self.size)));
+        let state = window.use_keyed_state(key, cx, |_, _| Transition::at(target));
+        let now = Instant::now();
+        let quick = Timing::new(DURATION_QUICK, Curve::Out);
+        state.update(cx, |halo, _| halo.set_target(target, quick, quick, now));
+        let halo = *state.read(cx);
+        if halo.running(now, reduce) {
+            window.request_animation_frame();
+        }
+        halo.value(now, reduce)
     }
 
     /// The initials this avatar draws: a room's are lowercase, and a 24px
@@ -261,9 +334,29 @@ impl Avatar {
 }
 
 impl RenderOnce for Avatar {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    #[expect(
+        clippy::float_arithmetic,
+        reason = "the ring and the halo reach past the avatar by float widths"
+    )]
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = *cx.global::<Scheme>();
         let measure = self.size.measure();
+        let speaking = self.speaking.filter(|_| self.is_ringed());
+        let halo = speaking.map(|level| self.halo_reach(level, window, cx));
+        let badged = self.is_muted() && self.size == AvatarSize::Xl;
+        let id = self.id.clone();
+        let around = |reach: f32, name: &'static str, fill: Hsla| {
+            let selector = format!("avatar {id} {name}");
+            div()
+                .debug_selector(move || selector)
+                .absolute()
+                .top(px(-reach))
+                .left(px(-reach))
+                .right(px(-reach))
+                .bottom(px(-reach))
+                .rounded(RADIUS_FULL)
+                .bg(fill)
+        };
         let radius = match self.shape {
             Shape::Person => RADIUS_FULL,
             Shape::Room => measure.room_radius,
@@ -290,7 +383,40 @@ impl RenderOnce for Avatar {
             .relative()
             .flex_none()
             .size(measure.side)
-            .child(face)
+            .when_some(halo.filter(|reach| *reach > 0.0), |avatar, reach| {
+                avatar.child(around(
+                    measure.ring + reach,
+                    "halo",
+                    scheme.success.opacity(HALO_OPACITY),
+                ))
+            })
+            .when(speaking.is_some(), |avatar| {
+                avatar.child(around(measure.ring, "ring", scheme.success))
+            })
+            .child(face.relative())
+            .when(badged, |avatar| {
+                let selector = format!("avatar {} muted", self.id);
+                avatar.child(
+                    div()
+                        .debug_selector(move || selector)
+                        .absolute()
+                        .right(-MUTED_REACH)
+                        .bottom(-MUTED_REACH)
+                        .size(MUTED_BADGE)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(RADIUS_FULL)
+                        .bg(scheme.surface)
+                        .border(LINE_HAIRLINE)
+                        .border_color(scheme.border)
+                        .child(
+                            Icon::new(IconName::MicOff)
+                                .size(MUTED_ICON)
+                                .text_color(scheme.ink_muted),
+                        ),
+                )
+            })
             .when_some(self.presence, |avatar, presence| {
                 let color = match presence {
                     Presence::Online => scheme.success,
@@ -314,7 +440,112 @@ impl RenderOnce for Avatar {
 
 #[cfg(test)]
 mod unit_tests {
+    use gpui::{Context, Render, TestAppContext, VisualTestContext, WindowAppearance};
+
     use super::*;
+    use crate::test_support::{bounds, themed_window};
+
+    /// One person's avatar at 72px and at 24px, in a call.
+    struct InCall {
+        /// How loud they are, if they speak.
+        speaking: Option<u8>,
+        /// Whether they are muted.
+        muted: bool,
+    }
+
+    impl Render for InCall {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let avatar = |id: &'static str, size| {
+                Avatar::person(id, "Myra")
+                    .size(size)
+                    .speaking(self.speaking)
+                    .muted(self.muted)
+            };
+            div()
+                .p(px(40.0))
+                .flex()
+                .gap(px(40.0))
+                .items_start()
+                .child(
+                    div()
+                        .debug_selector(|| "big".to_owned())
+                        .flex_none()
+                        .size(px(72.0))
+                        .child(avatar("@big:x", AvatarSize::Xl)),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "small".to_owned())
+                        .flex_none()
+                        .size(px(24.0))
+                        .child(avatar("@small:x", AvatarSize::Xs)),
+                )
+        }
+    }
+
+    /// Opens the two avatars of someone speaking at `speaking` and muted
+    /// or not.
+    fn open(cx: &mut TestAppContext, speaking: Option<u8>, muted: bool) -> &mut VisualTestContext {
+        let (_, cx) = themed_window(cx, WindowAppearance::Light, move |_, _| InCall { speaking, muted });
+        cx.run_until_parked();
+        cx
+    }
+
+    /// How far what carries `selector` reaches past what carries `inside`,
+    /// on its left.
+    #[expect(clippy::arithmetic_side_effects, reason = "pixel positions are small")]
+    fn reach(cx: &mut VisualTestContext, selector: &str, inside: &str) -> Pixels {
+        bounds(cx, inside).left() - bounds(cx, selector).left()
+    }
+
+    #[gpui::test]
+    fn a_speaking_avatar_has_a_ring_and_a_halo_as_wide_as_its_level(cx: &mut TestAppContext) {
+        let cx = open(cx, Some(50), false);
+
+        assert_eq!(reach(cx, "avatar @big:x ring", "big"), px(3.0));
+        assert_eq!(reach(cx, "avatar @big:x halo", "big"), px(6.0));
+        assert_eq!(reach(cx, "avatar @small:x ring", "small"), px(2.0));
+        assert_eq!(reach(cx, "avatar @small:x halo", "small"), px(3.0));
+    }
+
+    #[gpui::test]
+    fn the_loudest_halo_reaches_6px_past_the_ring(cx: &mut TestAppContext) {
+        let cx = open(cx, Some(100), false);
+
+        assert_eq!(reach(cx, "avatar @big:x halo", "big"), px(9.0));
+        assert_eq!(reach(cx, "avatar @small:x halo", "small"), px(4.0));
+    }
+
+    #[gpui::test]
+    fn reduced_motion_draws_the_ring_alone(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let cx = open(cx, Some(100), false);
+
+        assert_eq!(reach(cx, "avatar @big:x ring", "big"), px(3.0));
+        assert!(cx.debug_bounds("avatar @big:x halo").is_none());
+    }
+
+    #[gpui::test]
+    fn a_quiet_person_has_no_ring(cx: &mut TestAppContext) {
+        let cx = open(cx, None, false);
+
+        assert!(cx.debug_bounds("avatar @big:x ring").is_none());
+        assert!(cx.debug_bounds("avatar @big:x muted").is_none());
+    }
+
+    #[gpui::test]
+    #[expect(clippy::arithmetic_side_effects, reason = "pixel positions are small")]
+    fn a_muted_person_has_the_badge_at_72px_and_is_never_ringed(cx: &mut TestAppContext) {
+        let cx = open(cx, Some(80), true);
+        let (avatar, badge) = (bounds(cx, "big"), bounds(cx, "avatar @big:x muted"));
+
+        assert_eq!((badge.size.width, badge.size.height), (px(22.0), px(22.0)));
+        assert_eq!(badge.right(), avatar.right() + px(2.0));
+        assert_eq!(badge.bottom(), avatar.bottom() + px(2.0));
+        assert!(cx.debug_bounds("avatar @small:x muted").is_none());
+        assert!(cx.debug_bounds("avatar @big:x ring").is_none());
+        assert!(cx.debug_bounds("avatar @small:x ring").is_none());
+    }
 
     #[test]
     fn initials_take_two_words() {
