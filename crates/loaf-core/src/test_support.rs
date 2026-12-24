@@ -18,6 +18,7 @@ use matrix_sdk::ruma::serde::Base64;
 use matrix_sdk::ruma::serde::base64::Standard;
 use matrix_sdk::test_utils::mocks::MatrixMockServer;
 
+use crate::calls::CallError;
 use crate::rooms::{RoomId, SpaceRow};
 use crate::session::{Account, Ended, Seam};
 use serde_json::{Map, Value, json};
@@ -1667,8 +1668,16 @@ pub async fn restart_delayed_leave(account: &Account, room: &RoomId, delay_id: &
 }
 
 /// Extends `account`'s membership in `room`'s call, on the backend at
-/// `service_url`, to `lifetimes` times 4 h, as it does before one runs out;
-/// returns whether the homeserver took it.
-pub async fn extend_call_membership(account: &Account, room: &RoomId, service_url: &str, lifetimes: u32) -> bool {
+/// `service_url`, to `lifetimes` times 4 h, as it does before one runs out.
+///
+/// # Errors
+///
+/// There is no such call, or the homeserver didn't take the membership.
+pub async fn extend_call_membership(
+    account: &Account,
+    room: &RoomId,
+    service_url: &str,
+    lifetimes: u32,
+) -> Result<(), CallError> {
     account.extend_call_membership(room, service_url, lifetimes).await
 }

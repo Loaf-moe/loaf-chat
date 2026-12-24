@@ -193,19 +193,31 @@ impl<H: MembershipRequests> Membership<H> {
         self.homeserver.send_membership(backend).await
     }
 
-    /// Keeps this device in the call, on `backend`, for as long as this is
-    /// awaited: puts the delayed leave off every [`LEAVE_RESTART`], sends
+    /// Keeps this device in the call, on `backend`, until the homeserver
+    /// refuses its membership, and returns that refusal: puts the delayed leave off every [`LEAVE_RESTART`], sends
     /// the membership and a new delayed leave when the homeserver has sent
     /// the old one, and extends the membership before it runs out. What
-    /// fails is logged and tried again [`LEAVE_RESTART`] later.
-    pub(crate) async fn keep(&mut self, backend: &Backend) -> ! {
+    /// fails any other way is logged and tried again [`LEAVE_RESTART`]
+    /// later.
+    pub(crate) async fn keep(&mut self, backend: &Backend) -> CallError {
         loop {
             self.restarts.tick().await;
-            self.put_leave_off().await;
-            self.send_again_if_left(backend).await;
-            self.schedule_if_missing().await;
-            self.extend_if_running_out(backend).await;
+            if let Err(refused) = self.keep_once(backend).await {
+                return refused;
+            }
         }
+    }
+
+    /// Does once what [`Self::keep`] does every [`LEAVE_RESTART`].
+    ///
+    /// # Errors
+    ///
+    /// The homeserver refused the membership.
+    async fn keep_once(&mut self, backend: &Backend) -> Result<(), CallError> {
+        self.put_leave_off().await;
+        self.send_again_if_left(backend).await?;
+        self.schedule_if_missing().await;
+        self.extend_if_running_out(backend).await
     }
 
     /// Takes this device out of the call for everyone to see, if it may be
@@ -282,17 +294,22 @@ impl<H: MembershipRequests> Membership<H> {
 
     /// Sends the membership again when the homeserver has sent the delayed
     /// leave.
-    async fn send_again_if_left(&mut self, backend: &Backend) {
+    ///
+    /// # Errors
+    ///
+    /// The homeserver refused it. Any other failure is logged.
+    async fn send_again_if_left(&mut self, backend: &Backend) -> Result<(), CallError> {
         if !matches!(self.leave, ScheduledLeave::Sent) {
-            return;
+            return Ok(());
         }
         match self.homeserver.send_membership(backend).await {
             Ok(()) => {
                 self.sent = Some(SentMembership::new());
                 self.leave = ScheduledLeave::Missing;
             }
-            Err(error) => tracing::warn!(%error, "couldn't send the call membership again"),
+            Err(error) => pass_refusal(error, "couldn't send the call membership again")?,
         }
+        Ok(())
     }
 
     /// Schedules a new delayed leave when the membership has none to go
@@ -309,16 +326,35 @@ impl<H: MembershipRequests> Membership<H> {
     }
 
     /// Extends the membership by a lifetime when it is about to run out.
-    async fn extend_if_running_out(&mut self, backend: &Backend) {
+    ///
+    /// # Errors
+    ///
+    /// The homeserver refused it. Any other failure is logged.
+    async fn extend_if_running_out(&mut self, backend: &Backend) -> Result<(), CallError> {
         let Some(sent) = self.sent.as_mut().filter(|sent| sent.is_running_out()) else {
-            return;
+            return Ok(());
         };
         let lifetimes = sent.lifetimes.saturating_add(1);
         match self.homeserver.extend_membership(backend, lifetimes).await {
             Ok(()) => sent.lifetimes = lifetimes,
-            Err(error) => tracing::warn!(%error, "couldn't extend the call membership"),
+            Err(error) => pass_refusal(error, "couldn't extend the call membership")?,
         }
+        Ok(())
     }
+}
+
+/// Passes `error`, from sending the membership, on when the homeserver
+/// refused it, and logs any other as `failure`.
+///
+/// # Errors
+///
+/// `error`, when it is [`CallError::MembershipRefused`].
+fn pass_refusal(error: CallError, failure: &str) -> Result<(), CallError> {
+    if matches!(error, CallError::MembershipRefused { code: _, text: _ }) {
+        return Err(error);
+    }
+    tracing::warn!(%error, "{failure}");
+    Ok(())
 }
 
 #[cfg(test)]
@@ -356,8 +392,8 @@ mod unit_tests {
         held: Vec<String>,
         /// Whether it has delayed events.
         has_delayed_events: bool,
-        /// The kind of request it fails, once each.
-        failures: Vec<Asked>,
+        /// The requests it fails, once each, and what with.
+        failures: Vec<(Asked, CallError)>,
     }
 
     /// A request a [`FakeHomeserver`] was sent.
@@ -404,11 +440,15 @@ mod unit_tests {
             let mut traffic = self.traffic();
             let at = traffic.start.elapsed().as_secs();
             traffic.requests.push((at, asked));
-            let Some(index) = traffic.failures.iter().position(|failure| *failure == asked) else {
+            let Some(index) = traffic.failures.iter().position(|(failing, _)| *failing == asked) else {
                 return Ok(());
             };
-            traffic.failures.remove(index);
-            Err(CallError::HomeserverUnreachable { server: "x".to_owned() })
+            Err(traffic.failures.remove(index).1)
+        }
+
+        /// Fails the next request like `asked` with `error`.
+        fn fail_next(&self, asked: Asked, error: CallError) {
+            self.traffic().failures.push((asked, error));
         }
 
         /// When each request like `asked` came, in seconds.
@@ -460,6 +500,19 @@ mod unit_tests {
                 self.traffic().held.retain(|held| *held != leave.delay_id);
             }
             ready(taken)
+        }
+    }
+
+    /// The homeserver gave no answer.
+    fn unreachable() -> CallError {
+        CallError::HomeserverUnreachable { server: "x".to_owned() }
+    }
+
+    /// The homeserver refused the membership.
+    fn refused() -> CallError {
+        CallError::MembershipRefused {
+            code: "M_FORBIDDEN".to_owned(),
+            text: "not in the room".to_owned(),
         }
     }
 
@@ -518,7 +571,7 @@ mod unit_tests {
             let homeserver = FakeHomeserver::new();
             let (mut membership, _end) = announced_on(&homeserver).await;
             homeserver.traffic().held.clear();
-            homeserver.traffic().failures.push(failure);
+            homeserver.fail_next(failure, unreachable());
 
             keep_for(&mut membership, Duration::from_secs(16)).await;
 
@@ -531,7 +584,7 @@ mod unit_tests {
     async fn a_leave_that_couldnt_be_put_off_is_put_off_next_time() {
         let homeserver = FakeHomeserver::new();
         let (mut membership, _end) = announced_on(&homeserver).await;
-        homeserver.traffic().failures.push(Asked::Restart);
+        homeserver.fail_next(Asked::Restart, unreachable());
 
         keep_for(&mut membership, Duration::from_secs(11)).await;
 
@@ -544,7 +597,7 @@ mod unit_tests {
         let homeserver = FakeHomeserver::new();
         let (mut membership, _end) = announced_on(&homeserver).await;
         // One that fails is tried again in time.
-        homeserver.traffic().failures.push(Asked::Extend(2));
+        homeserver.fail_next(Asked::Extend(2), unreachable());
 
         keep_for(&mut membership, MEMBERSHIP_LIFETIME * 2).await;
 
@@ -554,6 +607,33 @@ mod unit_tests {
         let thrice = homeserver.times_of(Asked::Extend(3));
         assert_eq!(thrice.len(), 1);
         assert!((14_400..28_800).contains(&thrice[0]), "sent at {thrice:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_membership_refused_after_a_sent_leave_ends_the_call() {
+        let homeserver = FakeHomeserver::new();
+        let (mut membership, _end) = announced_on(&homeserver).await;
+        homeserver.traffic().held.clear();
+        homeserver.fail_next(Asked::Send, refused());
+
+        let kept = timeout(Duration::from_secs(6), membership.keep(&backend())).await;
+
+        let error: CallError = kept.unwrap();
+        assert_eq!(error, refused());
+        // No delayed leave follows a membership that wasn't taken.
+        assert_eq!(homeserver.times_of(Asked::Schedule), [0]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_extension_refused_ends_the_call() {
+        let homeserver = FakeHomeserver::new();
+        let (mut membership, _end) = announced_on(&homeserver).await;
+        homeserver.fail_next(Asked::Extend(2), refused());
+
+        let kept = timeout(MEMBERSHIP_LIFETIME, membership.keep(&backend())).await;
+
+        let error: CallError = kept.unwrap();
+        assert_eq!(error, refused());
     }
 
     #[tokio::test(start_paused = true)]
@@ -593,7 +673,7 @@ mod unit_tests {
     async fn a_schedule_that_fails_after_leaving_may_still_have_been_taken() {
         let mut homeserver = FakeHomeserver::new();
         homeserver.schedules = Arc::new(Semaphore::new(0));
-        homeserver.traffic().failures.push(Asked::Schedule);
+        homeserver.fail_next(Asked::Schedule, unreachable());
         let (run, mut end) = CallRun::new();
         let mut membership = Membership::new(homeserver.clone(), run);
         timeout(Duration::from_secs(1), membership.announce(&backend()))
@@ -616,7 +696,7 @@ mod unit_tests {
         let homeserver = FakeHomeserver::new();
         let (mut membership, mut end) = announced_on(&homeserver).await;
         keep_for(&mut membership, Duration::from_secs(16)).await;
-        homeserver.traffic().failures.push(Asked::Cancel);
+        homeserver.fail_next(Asked::Cancel, unreachable());
 
         membership.withdraw().await;
 

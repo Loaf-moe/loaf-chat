@@ -66,6 +66,16 @@ pub(crate) struct OtherMember {
     pub since: MilliSecondsSinceUnixEpoch,
 }
 
+/// How a user stands in a room.
+pub(crate) enum Standing {
+    /// They are a joined member.
+    Joined,
+    /// They aren't.
+    NotJoined,
+    /// The room's members couldn't be read.
+    Unreadable,
+}
+
 /// Says when sync has changed a room.
 pub(crate) struct RoomChanges(broadcast::Receiver<RoomUpdate>);
 
@@ -169,18 +179,18 @@ impl CallRoom {
         Ok(others)
     }
 
-    /// Whether `user` is a joined member of the room, asking the homeserver
-    /// for its members when sync hasn't brought them all. False when they
-    /// can't be read (logged).
-    pub(crate) async fn is_joined_by(&self, user: &UserId) -> bool {
+    /// How `user` stands in the room, asking the homeserver for its members
+    /// when sync hasn't brought them all.
+    pub(crate) async fn standing_of(&self, user: &UserId) -> Standing {
         let Ok(id) = OwnedUserId::try_from(user.as_str()) else {
-            return false;
+            return Standing::NotJoined;
         };
         match self.room.get_member(&id).await {
-            Ok(member) => member.is_some_and(|member| *member.membership() == MembershipState::Join),
+            Ok(Some(member)) if *member.membership() == MembershipState::Join => Standing::Joined,
+            Ok(_) => Standing::NotJoined,
             Err(error) => {
                 tracing::warn!(%error, "couldn't read the room's members");
-                false
+                Standing::Unreadable
             }
         }
     }
@@ -279,10 +289,11 @@ impl CallRoom {
     /// # Errors
     ///
     /// [`CallError::MembershipRefused`] when the homeserver refuses it;
-    /// otherwise it couldn't be reached.
+    /// otherwise it couldn't be reached, or couldn't take it just now.
     async fn send_as_member(&self, membership: &CallMemberEventContent) -> Result<(), CallError> {
         self.send_member_event(membership).await.map_err(|error| {
-            refusal_of(&error).map_or_else(
+            let is_refused = matches!(&error, Error::Http(http) if refuses(http));
+            refusal_of(&error).filter(|_| is_refused).map_or_else(
                 || self.homeserver_error(&error),
                 |Refusal { code, message }| CallError::MembershipRefused { code, text: message },
             )
@@ -468,19 +479,22 @@ pub(crate) async fn restart_delayed_leave(client: &MatrixClient, room: &RoomId, 
 }
 
 /// Extends this device's membership in `room`'s call, on the backend at
-/// `service_url`, to `lifetimes` lifetimes; returns whether the homeserver
-/// took it.
+/// `service_url`, to `lifetimes` lifetimes.
+///
+/// # Errors
+///
+/// There is no such call, or the homeserver didn't take it.
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn extend_call_membership(
     client: &MatrixClient,
     room: &RoomId,
     service_url: &str,
     lifetimes: u32,
-) -> bool {
+) -> Result<(), CallError> {
     let (Some(room), Some(backend)) = (CallRoom::find(client, room), read_backend(service_url)) else {
-        return false;
+        return Err(CallError::NotAVoiceChannel);
     };
-    room.extend_membership(&backend, lifetimes).await.is_ok()
+    room.extend_membership(&backend, lifetimes).await
 }
 
 /// The content of a call member event that says its device has left.
@@ -523,6 +537,13 @@ fn lacks_delayed_events(error: &HttpError) -> bool {
     {
         return true;
     }
+    refuses(error)
+}
+
+/// Whether `error` is the homeserver saying no to the request itself: any
+/// 4xx but "too many requests". The same request may be taken after any
+/// other answer.
+fn refuses(error: &HttpError) -> bool {
     server_error(error).is_some_and(|refusal| {
         refusal.status_code.is_client_error() && refusal.status_code != StatusCode::TOO_MANY_REQUESTS
     })

@@ -103,6 +103,15 @@ fn sfu_host(service: &TokenService) -> String {
     format!("sfu.{}.test", url.port().unwrap())
 }
 
+/// The refusal of `service`, told to refuse with "not here".
+fn refused_by(service: &TokenService) -> CallError {
+    CallError::TokenRefused {
+        service: service.url().trim_start_matches("http://").to_owned(),
+        code: "M_FORBIDDEN".to_owned(),
+        text: "not here".to_owned(),
+    }
+}
+
 /// The key `device` encrypts with in `room`'s call, at `index`.
 fn key_of(device: &CallDevice<'_>, room: &str, index: u8) -> SyncedToDevice {
     SyncedToDevice::call_key(device.user, device.device, room, index, &KEY)
@@ -179,6 +188,16 @@ impl Fixture {
         let mut made = self.device.media.connections();
         made.retain(|connection| connection.url.contains(&host));
         made.pop()
+    }
+
+    /// Waits until the latest connection to the `LiveKit` server `service`
+    /// names has a key.
+    async fn wait_for_key_on(&self, service: &TokenService) {
+        wait_until(async || {
+            self.connection_to(service)
+                .is_some_and(|connection| !connection.keys.is_empty())
+        })
+        .await;
     }
 
     /// Has the lounge's call, connected on `service`, report `event`.
@@ -971,6 +990,7 @@ async fn the_call_is_back_once_every_connection_is() {
         .in_call_on(&second.url(), &[carol()]);
     let fixture = account_in(room).await;
     fixture.join_lounge().await;
+    wait_until(async || fixture.device.media.connections().len() == 2).await;
     let mut statuses = fixture.calls().status();
     fixture.emit(&second, MediaEvent::Reconnecting);
     wait_for_connection(&mut statuses, CallConnection::Reconnecting).await;
@@ -1060,11 +1080,7 @@ async fn one_backend_failing_leaves_the_call_up() {
         .fail_connects_to(&sfu_host(&dark), MediaError::Unreachable);
     fixture.join_lounge().await;
 
-    let refused = CallError::TokenRefused {
-        service: refusing.url().trim_start_matches("http://").to_owned(),
-        code: "M_FORBIDDEN".to_owned(),
-        text: "not here".to_owned(),
-    };
+    let refused = refused_by(&refusing);
     let unreachable = CallError::BackendUnreachable { host: sfu_host(&dark) };
     let room = room.in_call_on(&refusing.url(), &[carol()]);
     fixture.sync.set(from_ref(&room), 1);
@@ -1111,6 +1127,7 @@ async fn a_failed_backend_is_tried_again_when_its_people_change() {
         .in_call_on(&second.url(), &[carol()]);
     let fixture = account_in(room.clone()).await;
     fixture.join_lounge().await;
+    fixture.wait_for_unheard(&[refused_by(&second)]).await;
     second.accept();
 
     fixture.sync.set(&[room.in_call_on(&second.url(), &[dave()])], 1);
@@ -1228,7 +1245,9 @@ async fn an_extended_membership_lasts_from_when_the_device_joined() {
     let fixture = account_in(lounge_room().in_call_on("https://livekit.example.org", &[own])).await;
     let account = account(&fixture.core).unwrap();
 
-    assert!(extend_call_membership(&account, &lounge(), &fixture.tokens.url(), 2).await);
+    extend_call_membership(&account, &lounge(), &fixture.tokens.url(), 2)
+        .await
+        .unwrap();
 
     let sent = &fixture.memberships()[0];
     assert_eq!(sent["created_ts"], json!(own.joined_ms));
@@ -1270,7 +1289,7 @@ async fn a_key_outlasts_its_device_leaving_the_call() {
     let fixture = account_in(both.clone()).await;
     fixture.join_lounge().await;
     fixture.to_device.send(key_of(&carol(), LOUNGE, 0));
-    wait_until(async || !fixture.connection_to(&second).unwrap().keys.is_empty()).await;
+    fixture.wait_for_key_on(&second).await;
     fixture.sync.set(&[alone.left_call("@carol:example.org", "CAROL")], 1);
     wait_until(async || fixture.connection_to(&second).unwrap().disconnected).await;
 
@@ -1297,4 +1316,105 @@ async fn an_own_backend_that_fails_once_everyone_left_leaves_nobody_unheard() {
 
     let _elapsed = timeout(Duration::from_millis(200), statuses.next()).await.unwrap_err();
     assert_eq!(next(&mut fixture.calls().status()).await, connected);
+}
+
+#[tokio::test]
+async fn a_rate_limited_membership_is_not_a_refused_one() {
+    let fixture = account_in_lounge().await;
+    let account = account(&fixture.core).unwrap();
+    let extend = async || extend_call_membership(&account, &lounge(), &fixture.tokens.url(), 2).await;
+    let limited = ResponseTemplate::new(429)
+        .set_body_json(json!({ "errcode": "M_LIMIT_EXCEEDED", "error": "too fast", "retry_after_ms": 0_u8 }));
+    // The SDK's short retry asks three times.
+    fixture
+        .answer(membership().respond_with(limited).up_to_n_times(3))
+        .await;
+
+    let limited = CallError::Other {
+        code: "M_LIMIT_EXCEEDED".to_owned(),
+        text: "too fast".to_owned(),
+    };
+    assert_eq!(extend().await, Err(limited));
+
+    fixture
+        .call_homeserver
+        .refuse_membership("M_FORBIDDEN", "not in the room");
+    let refused = CallError::MembershipRefused {
+        code: "M_FORBIDDEN".to_owned(),
+        text: "not in the room".to_owned(),
+    };
+    assert_eq!(extend().await, Err(refused));
+}
+
+#[tokio::test]
+async fn a_call_is_connected_while_another_backend_is_still_tried() {
+    let first = start_token_service().await;
+    let dark = start_token_service().await;
+    dark.go_dark();
+    let room = lounge_room()
+        .in_call_on(&dark.url(), &[myra()])
+        .in_call_on(&first.url(), &[carol()]);
+    let fixture = account_in(room).await;
+
+    fixture.join_lounge().await;
+
+    let status = next(&mut fixture.calls().status()).await.unwrap();
+    assert!(matches!(status, CallStatus::Active(call) if call.unheard.is_empty()));
+    assert_eq!(fixture.device.media.connections().len(), 1);
+    fixture.to_device.send(key_of(&carol(), LOUNGE, 0));
+    fixture.wait_for_key_on(&first).await;
+    // A refusal is where the tries end.
+    dark.refuse(403, "M_FORBIDDEN", "not here");
+    dark.come_back();
+    fixture.wait_for_unheard(&[refused_by(&dark)]).await;
+}
+
+#[tokio::test]
+async fn leaving_while_a_backend_still_connects_leaves_nothing_connected() {
+    let first = start_token_service().await;
+    let slow = start_token_service().await;
+    let room = lounge_room()
+        .in_call_on(&first.url(), &[myra()])
+        .in_call_on(&slow.url(), &[carol()]);
+    let fixture = account_in(room).await;
+    fixture.device.media.hold_connects_to(&sfu_host(&slow));
+    fixture.join_lounge().await;
+    wait_until(async || slow.requests().len() == 1).await;
+
+    fixture.calls().leave().await;
+    fixture.device.media.release_connects();
+
+    let connections = fixture.device.media.connections();
+    assert_eq!(connections.len(), 1);
+    assert!(connections[0].disconnected);
+    assert_eq!(fixture.memberships().last(), Some(&json!({})));
+}
+
+#[tokio::test]
+async fn a_held_key_outlasts_a_member_list_that_cant_be_read() {
+    let first = start_token_service().await;
+    let second = start_token_service().await;
+    let alone = lounge_room().in_call_on(&first.url(), &[myra()]);
+    let both = alone.clone().in_call_on(&second.url(), &[carol()]);
+    let fixture = account_in(both.clone()).await;
+    let members = fixture.mount_members(&[]).await;
+    members.refuse();
+    fixture.join_lounge().await;
+    fixture.to_device.send(key_of(&carol(), LOUNGE, 0));
+    fixture.wait_for_key_on(&second).await;
+    fixture.sync.set(&[alone.left_call("@carol:example.org", "CAROL")], 1);
+    wait_until(async || fixture.connection_to(&second).unwrap().disconnected).await;
+    let unproven = SyncedToDevice::call_key("@carol:example.org", "CAROL", LOUNGE, 0, &[9]);
+    fixture.to_device.send(unproven);
+    wait_until(async || members.answered() == 1).await;
+    // The refusal has long arrived by the end of these syncs.
+    for _ in 0_u8..3 {
+        fixture.wait_for_to_device().await;
+    }
+
+    fixture.sync.set(&[both], 1);
+
+    wait_until(async || !fixture.connection_to(&second).unwrap().disconnected).await;
+    let expected = [("@carol:example.org:CAROL".to_owned(), 0, KEY.to_vec())];
+    wait_until(async || fixture.connection_to(&second).unwrap().keys == expected).await;
 }

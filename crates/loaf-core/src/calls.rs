@@ -145,7 +145,8 @@ pub struct Call {
     /// How far along the connection is.
     pub connection: CallConnection,
     /// Why each backend that can't be connected now can't: the people on
-    /// those aren't heard. Empty when everyone is.
+    /// those aren't heard. One still being connected to for the first time
+    /// isn't here until that fails.
     pub unheard: Vec<CallError>,
 }
 
@@ -166,7 +167,8 @@ impl Call {
 pub enum CallConnection {
     /// Not connected yet.
     Joining,
-    /// Connected: the others are heard.
+    /// Connected: the others are heard, but for those on a backend that is
+    /// in [`Call::unheard`] or still being connected to.
     Connected,
     /// The connection dropped and is being made again.
     Reconnecting,
@@ -192,7 +194,8 @@ pub enum CallError {
         /// The service's own text.
         text: String,
     },
-    /// The homeserver refused this device's call membership.
+    /// The homeserver refused this device's call membership, when joining
+    /// or during the call.
     #[error("the homeserver refused the call membership: {text} ({code})")]
     MembershipRefused {
         /// The Matrix `errcode`, or the HTTP status.

@@ -218,8 +218,8 @@ pub struct FakeMediaEngine {
     failing: Mutex<Vec<(String, MediaError)>>,
     /// Every connection made, oldest first.
     made: Mutex<Vec<Arc<MadeConnection>>>,
-    /// Whether connects wait.
-    held: watch::Sender<bool>,
+    /// Connects to a URL containing this wait; `None` when none do.
+    held: watch::Sender<Option<String>>,
     /// Signalled each time a connect arrives, held or not.
     connect_arrived: Notify,
 }
@@ -262,7 +262,7 @@ impl FakeMediaEngine {
         Arc::new(Self {
             failing: Mutex::new(Vec::new()),
             made: Mutex::new(Vec::new()),
-            held: watch::Sender::new(false),
+            held: watch::Sender::new(None),
             connect_arrived: Notify::new(),
         })
     }
@@ -283,12 +283,19 @@ impl FakeMediaEngine {
 
     /// Every connect waits until [`Self::release_connects`].
     pub fn hold_connects(&self) {
-        self.held.send_replace(true);
+        // Every URL contains it.
+        self.hold_connects_to("");
+    }
+
+    /// Every connect to a URL containing `host`, and no other, waits until
+    /// [`Self::release_connects`].
+    pub fn hold_connects_to(&self, host: &str) {
+        self.held.send_replace(Some(host.to_owned()));
     }
 
     /// Lets the held connects, and every later one, through.
     pub fn release_connects(&self) {
-        self.held.send_replace(false);
+        self.held.send_replace(None);
     }
 
     /// Resolves once a connect has arrived, whether or not it is held.
@@ -318,7 +325,10 @@ impl MediaEngine for FakeMediaEngine {
         self.connect_arrived.notify_one();
         let mut held = self.held.subscribe();
         // The sender lives as long as the engine, so the wait can't fail.
-        drop(held.wait_for(|held| !held).await);
+        drop(
+            held.wait_for(|held| held.as_ref().is_none_or(|host| !url.contains(host.as_str())))
+                .await,
+        );
         let failure = lock(&self.failing)
             .iter()
             .find(|(host, _)| url.contains(host.as_str()))
