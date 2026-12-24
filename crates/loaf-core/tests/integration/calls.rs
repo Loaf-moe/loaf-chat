@@ -1,14 +1,17 @@
 //! Joining a voice channel's call and leaving it.
 
 use alloc::sync::Arc;
+use core::slice::from_ref;
 use core::time::Duration;
 
 use loaf_core::calls::{CallConnection, CallError, CallStatus, CallStatuses, Calls};
 use loaf_core::core::Core;
-use loaf_core::ports::media_engine::MediaError;
+use loaf_core::fakes::FakeConnection;
+use loaf_core::ports::media_engine::{MediaEnd, MediaError, MediaEvent};
 use loaf_core::rooms::RoomId;
 use loaf_core::test_support::{
-    CallDevice, CallHomeserver, HeldResponse, SyncedRoom, TokenService, mount_call_backend, mount_sliding_sync,
+    CallDevice, CallHomeserver, HeldResponse, RoomListAnswer, SyncedRoom, SyncedToDevice, ToDeviceAnswer, TokenService,
+    extend_call_membership, mount_call_backend, mount_sliding_sync, mount_to_device, restart_delayed_leave,
     start_token_service,
 };
 use serde_json::{Value, json};
@@ -24,10 +27,16 @@ use crate::support::{MockHomeserver, TestDevice, account, empty_ok, launch_signe
 /// The voice channel the tests join.
 const LOUNGE: &str = "!v:x";
 
+/// Another voice channel the account is in.
+const STAGE: &str = "!w:x";
+
 /// No request, or no membership.
 const NONE: [Value; 0] = [];
 
-/// An account in one room, on a homeserver with a call backend.
+/// A key's bytes.
+const KEY: [u8; 3] = [1, 2, 3];
+
+/// An account in some rooms, on a homeserver with a call backend.
 struct Fixture {
     homeserver: MockHomeserver,
     device: TestDevice,
@@ -36,15 +45,25 @@ struct Fixture {
     call_homeserver: CallHomeserver,
     /// The token service of the homeserver's own backend.
     tokens: TokenService,
+    /// What sliding sync answers.
+    sync: RoomListAnswer,
+    /// The to-device events sync delivers.
+    to_device: ToDeviceAnswer,
 }
 
 /// Signs in to an account in `room` alone and waits for the first sync.
 async fn account_in(room: SyncedRoom) -> Fixture {
+    account_in_rooms(&[room]).await
+}
+
+/// Signs in to an account in `rooms` and waits for the first sync.
+async fn account_in_rooms(synced: &[SyncedRoom]) -> Fixture {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
     let tokens = start_token_service().await;
     let call_homeserver = mount_call_backend(&homeserver.mock, &tokens.url()).await;
-    mount_sliding_sync(&homeserver.mock, &[room], 1).await;
+    let sync = mount_sliding_sync(&homeserver.mock, synced, u32::try_from(synced.len()).unwrap()).await;
+    let to_device = mount_to_device(&homeserver.mock).await;
     let core = Box::pin(launch_signed_in(&homeserver, &device)).await;
     wait_until_ready(&rooms(&core).sync()).await;
     Fixture {
@@ -53,12 +72,45 @@ async fn account_in(room: SyncedRoom) -> Fixture {
         core,
         call_homeserver,
         tokens,
+        sync,
+        to_device,
     }
+}
+
+/// The voice channel [`LOUNGE`], with nobody in its call.
+fn lounge_room() -> SyncedRoom {
+    SyncedRoom::voice(LOUNGE, "Lounge")
+}
+
+/// Myra's device, which joined the call first.
+fn myra() -> CallDevice<'static> {
+    CallDevice::joined_ago("@myra:example.org", "MYRA", 60_000)
+}
+
+/// Carol's device, which joined the call after Myra's.
+fn carol() -> CallDevice<'static> {
+    CallDevice::joined_ago("@carol:example.org", "CAROL", 30_000)
+}
+
+/// Dave's device, which joined the call after Carol's.
+fn dave() -> CallDevice<'static> {
+    CallDevice::joined_ago("@dave:example.org", "DAVE", 10_000)
+}
+
+/// The host of the `LiveKit` server `service` names.
+fn sfu_host(service: &TokenService) -> String {
+    let url = Url::parse(&service.url()).unwrap();
+    format!("sfu.{}.test", url.port().unwrap())
+}
+
+/// The key `device` encrypts with in `room`'s call, at `index`.
+fn key_of(device: &CallDevice<'_>, room: &str, index: u8) -> SyncedToDevice {
+    SyncedToDevice::call_key(device.user, device.device, room, index, &KEY)
 }
 
 /// Signs in to an account in the voice channel [`LOUNGE`].
 async fn account_in_lounge() -> Fixture {
-    account_in(SyncedRoom::voice(LOUNGE, "Lounge")).await
+    account_in(lounge_room()).await
 }
 
 impl Fixture {
@@ -112,8 +164,52 @@ impl Fixture {
 
     /// The host of the `LiveKit` server the token service names.
     fn sfu_host(&self) -> String {
-        let url = Url::parse(&self.tokens.url()).unwrap();
-        format!("sfu.{}.test", url.port().unwrap())
+        sfu_host(&self.tokens)
+    }
+
+    /// The latest connection to the `LiveKit` server `service` names.
+    fn connection_to(&self, service: &TokenService) -> Option<FakeConnection> {
+        let host = sfu_host(service);
+        let mut made = self.device.media.connections();
+        made.retain(|connection| connection.url.contains(&host));
+        made.pop()
+    }
+
+    /// Has the lounge's call, connected on `service`, report `event`.
+    fn emit(&self, service: &TokenService, event: MediaEvent) {
+        self.device.media.emit(&sfu_host(service), event);
+    }
+
+    /// Reads the statuses until a connected call has `unheard`.
+    async fn wait_for_unheard(&self, unheard: &[CallError]) {
+        let mut statuses = self.calls().status();
+        loop {
+            match next(&mut statuses).await.unwrap() {
+                CallStatus::Active(call) if call.connection == CallConnection::Connected && call.unheard == unheard => {
+                    return;
+                }
+                CallStatus::Ended { room: _, error } => panic!("the call ended: {error}"),
+                CallStatus::None | CallStatus::Active(_) => {}
+            }
+        }
+    }
+
+    /// Reads the statuses until the call has ended, and returns why.
+    async fn wait_for_end(&self) -> CallError {
+        let mut statuses = self.calls().status();
+        loop {
+            if let CallStatus::Ended { room, error } = next(&mut statuses).await.unwrap() {
+                assert_eq!(room, lounge());
+                return error;
+            }
+        }
+    }
+
+    /// Waits until the client has handled every to-device event sent so
+    /// far: it asks for more once it has, and an answer to that comes.
+    async fn wait_for_to_device(&self) {
+        let before = self.to_device.answered();
+        wait_until(async || self.to_device.answered().saturating_sub(before) >= 2).await;
     }
 
     /// What the account sent into the lounge as its call membership.
@@ -761,4 +857,372 @@ async fn a_failed_join_can_be_joined_again() {
     assert_eq!(connections.len(), 2);
     assert!(connections[0].disconnected);
     assert!(!connections[1].disconnected);
+}
+
+#[tokio::test]
+async fn a_persons_key_reaches_the_backend_under_their_identity() {
+    let theirs = start_token_service().await;
+    let fixture = account_in(lounge_room().in_call_on(&theirs.url(), &[myra()])).await;
+    fixture.join_lounge().await;
+
+    fixture.to_device.send(key_of(&myra(), LOUNGE, 0));
+
+    let expected = [("@myra:example.org:MYRA".to_owned(), 0, KEY.to_vec())];
+    wait_until(async || fixture.connection_to(&theirs).unwrap().keys == expected).await;
+    // A connection that drops keeps the keys it was given.
+    fixture.emit(&theirs, MediaEvent::Reconnecting);
+    wait_for_connection(&mut fixture.calls().status(), CallConnection::Reconnecting).await;
+    assert_eq!(fixture.connection_to(&theirs).unwrap().keys, expected);
+}
+
+#[tokio::test]
+async fn a_key_that_comes_before_the_connection_is_kept() {
+    let theirs = start_token_service().await;
+    let fixture = account_in(lounge_room().in_call_on(&theirs.url(), &[myra()])).await;
+    fixture.device.media.hold_connects();
+    fixture.calls().join(&lounge());
+    fixture.device.media.wait_for_connect().await;
+
+    fixture.to_device.send(key_of(&myra(), LOUNGE, 0));
+    fixture.wait_for_to_device().await;
+    fixture.device.media.release_connects();
+
+    wait_for_connection(&mut fixture.calls().status(), CallConnection::Connected).await;
+    let expected = [("@myra:example.org:MYRA".to_owned(), 0, KEY.to_vec())];
+    assert_eq!(fixture.connection_to(&theirs).unwrap().keys, expected);
+}
+
+#[tokio::test]
+async fn a_key_for_another_room_or_from_outside_the_call_is_dropped() {
+    let theirs = start_token_service().await;
+    let fixture = account_in(lounge_room().in_call_on(&theirs.url(), &[myra()])).await;
+    fixture.join_lounge().await;
+
+    fixture.to_device.send(key_of(&myra(), STAGE, 0));
+    fixture.to_device.send(key_of(&carol(), LOUNGE, 1));
+    // Keys are read in order, so the others were read before this one.
+    fixture.to_device.send(key_of(&myra(), LOUNGE, 2));
+
+    wait_until(async || !fixture.connection_to(&theirs).unwrap().keys.is_empty()).await;
+    let expected = [("@myra:example.org:MYRA".to_owned(), 2, KEY.to_vec())];
+    assert_eq!(fixture.connection_to(&theirs).unwrap().keys, expected);
+}
+
+#[tokio::test]
+async fn a_key_that_comes_before_its_senders_membership_is_kept() {
+    let theirs = start_token_service().await;
+    let room = lounge_room().in_call_on(&theirs.url(), &[myra()]);
+    let fixture = account_in(room.clone()).await;
+    fixture.join_lounge().await;
+    fixture.to_device.send(key_of(&carol(), LOUNGE, 0));
+    fixture.to_device.send(key_of(&myra(), LOUNGE, 0));
+    wait_until(async || !fixture.connection_to(&theirs).unwrap().keys.is_empty()).await;
+
+    fixture.sync.set(&[room.in_call_on(&theirs.url(), &[carol()])], 1);
+
+    let of_carol = ("@carol:example.org:CAROL".to_owned(), 0, KEY.to_vec());
+    wait_until(async || fixture.connection_to(&theirs).unwrap().keys.contains(&of_carol)).await;
+}
+
+#[tokio::test]
+async fn a_key_sent_in_the_clear_to_an_encrypted_call_is_dropped() {
+    let theirs = start_token_service().await;
+    let room = lounge_room().encrypted().in_call_on(&theirs.url(), &[myra()]);
+    let fixture = account_in(room).await;
+    fixture.join_lounge().await;
+
+    fixture.to_device.send(key_of(&myra(), LOUNGE, 0));
+    fixture.wait_for_to_device().await;
+
+    // Reconnecting comes after the key would have been handed over.
+    fixture.emit(&theirs, MediaEvent::Reconnecting);
+    wait_for_connection(&mut fixture.calls().status(), CallConnection::Reconnecting).await;
+    assert_eq!(fixture.connection_to(&theirs).unwrap().keys, []);
+}
+
+#[tokio::test]
+async fn a_dropped_connection_reconnects() {
+    let fixture = account_in_lounge().await;
+    fixture.join_lounge().await;
+
+    fixture.emit(&fixture.tokens, MediaEvent::Reconnecting);
+    wait_for_connection(&mut fixture.calls().status(), CallConnection::Reconnecting).await;
+
+    fixture.emit(&fixture.tokens, MediaEvent::Reconnected);
+    wait_for_connection(&mut fixture.calls().status(), CallConnection::Connected).await;
+    assert_eq!(fixture.device.media.connections().len(), 1);
+}
+
+#[tokio::test]
+async fn the_call_is_back_once_every_connection_is() {
+    let first = start_token_service().await;
+    let second = start_token_service().await;
+    let room = lounge_room()
+        .in_call_on(&first.url(), &[myra()])
+        .in_call_on(&second.url(), &[carol()]);
+    let fixture = account_in(room).await;
+    fixture.join_lounge().await;
+    let mut statuses = fixture.calls().status();
+    fixture.emit(&second, MediaEvent::Reconnecting);
+    wait_for_connection(&mut statuses, CallConnection::Reconnecting).await;
+    // The first connection's events are read before the second's.
+    fixture.emit(&first, MediaEvent::Reconnecting);
+
+    fixture.emit(&second, MediaEvent::Reconnected);
+
+    let _elapsed = timeout(Duration::from_millis(100), statuses.next()).await.unwrap_err();
+    fixture.emit(&first, MediaEvent::Reconnected);
+    wait_for_connection(&mut statuses, CallConnection::Connected).await;
+}
+
+#[tokio::test]
+async fn a_connection_that_gives_up_ends_the_call() {
+    let fixture = account_in_lounge().await;
+    fixture.join_lounge().await;
+
+    fixture.emit(&fixture.tokens, MediaEvent::Ended(MediaEnd::Unreachable));
+
+    let unreachable = CallError::BackendUnreachable {
+        host: fixture.sfu_host(),
+    };
+    assert_eq!(fixture.wait_for_end().await, unreachable);
+    assert!(fixture.device.media.connections()[0].disconnected);
+    // Resolves once the homeserver has answered the ended call's leave.
+    fixture.calls().leave().await;
+    assert_eq!(fixture.memberships().last(), Some(&json!({})));
+    assert_eq!(fixture.call_homeserver.delay_cancels(), 1);
+}
+
+#[tokio::test]
+async fn being_removed_and_a_closed_room_end_the_call() {
+    let fixture = account_in_lounge().await;
+    let host = fixture.sfu_host();
+    for (end, error) in [
+        (MediaEnd::Removed, CallError::Removed),
+        (MediaEnd::Closed, CallError::CallClosed),
+        (
+            MediaEnd::Other("DuplicateIdentity".to_owned()),
+            CallError::Other {
+                code: host,
+                text: "DuplicateIdentity".to_owned(),
+            },
+        ),
+    ] {
+        fixture.join_lounge().await;
+        fixture.emit(&fixture.tokens, MediaEvent::Ended(end));
+
+        assert_eq!(fixture.wait_for_end().await, error);
+        assert!(fixture.device.media.connections().iter().all(|made| made.disconnected));
+        fixture.calls().leave().await;
+        assert_eq!(fixture.memberships().last(), Some(&json!({})));
+    }
+}
+
+#[tokio::test]
+async fn a_person_on_another_backend_gets_a_connection_and_loses_it() {
+    let first = start_token_service().await;
+    let second = start_token_service().await;
+    let room = lounge_room().in_call_on(&first.url(), &[myra()]);
+    let fixture = account_in(room.clone()).await;
+    fixture.join_lounge().await;
+
+    let joined = room.in_call_on(&second.url(), &[carol()]);
+    fixture.sync.set(from_ref(&joined), 1);
+    wait_until(async || fixture.connection_to(&second).is_some()).await;
+    assert_eq!(fixture.device.media.connections().len(), 2);
+
+    fixture.sync.set(&[joined.left_call("@carol:example.org", "CAROL")], 1);
+    wait_until(async || fixture.connection_to(&second).unwrap().disconnected).await;
+    assert!(!fixture.connection_to(&first).unwrap().disconnected);
+    fixture.wait_for_unheard(&[]).await;
+}
+
+#[tokio::test]
+async fn one_backend_failing_leaves_the_call_up() {
+    let first = start_token_service().await;
+    let refusing = start_token_service().await;
+    refusing.refuse(403, "M_FORBIDDEN", "not here");
+    let dark = start_token_service().await;
+    let room = lounge_room().in_call_on(&first.url(), &[myra()]);
+    let fixture = account_in(room.clone()).await;
+    fixture
+        .device
+        .media
+        .fail_connects_to(&sfu_host(&dark), MediaError::Unreachable);
+    fixture.join_lounge().await;
+
+    let refused = CallError::TokenRefused {
+        service: refusing.url().trim_start_matches("http://").to_owned(),
+        code: "M_FORBIDDEN".to_owned(),
+        text: "not here".to_owned(),
+    };
+    let unreachable = CallError::BackendUnreachable { host: sfu_host(&dark) };
+    let room = room.in_call_on(&refusing.url(), &[carol()]);
+    fixture.sync.set(from_ref(&room), 1);
+    fixture.wait_for_unheard(from_ref(&refused)).await;
+
+    let room = room.in_call_on(&dark.url(), &[dave()]);
+    fixture.sync.set(from_ref(&room), 1);
+    fixture.wait_for_unheard(&[refused, unreachable.clone()]).await;
+    // Dave's coming is no reason to try Carol's backend again.
+    assert_eq!(refusing.requests().len(), 1);
+
+    fixture.sync.set(&[room.left_call("@carol:example.org", "CAROL")], 1);
+    fixture.wait_for_unheard(&[unreachable]).await;
+    assert!(!fixture.connection_to(&first).unwrap().disconnected);
+}
+
+#[tokio::test]
+async fn one_backend_failing_at_join_leaves_the_call_up() {
+    let first = start_token_service().await;
+    let dark = start_token_service().await;
+    let room = lounge_room()
+        .in_call_on(&dark.url(), &[myra()])
+        .in_call_on(&first.url(), &[carol()]);
+    let fixture = account_in(room).await;
+    fixture
+        .device
+        .media
+        .fail_connects_to(&sfu_host(&dark), MediaError::Unreachable);
+
+    fixture.calls().join(&lounge());
+
+    let unreachable = CallError::BackendUnreachable { host: sfu_host(&dark) };
+    fixture.wait_for_unheard(&[unreachable]).await;
+    assert_eq!(fixture.memberships().len(), 1);
+}
+
+#[tokio::test]
+async fn a_failed_backend_is_tried_again_when_its_people_change() {
+    let first = start_token_service().await;
+    let second = start_token_service().await;
+    second.refuse(403, "M_FORBIDDEN", "not here");
+    let room = lounge_room()
+        .in_call_on(&first.url(), &[myra()])
+        .in_call_on(&second.url(), &[carol()]);
+    let fixture = account_in(room.clone()).await;
+    fixture.join_lounge().await;
+    second.accept();
+
+    fixture.sync.set(&[room.in_call_on(&second.url(), &[dave()])], 1);
+
+    wait_until(async || fixture.connection_to(&second).is_some()).await;
+    fixture.wait_for_unheard(&[]).await;
+}
+
+#[tokio::test]
+async fn every_backend_failing_at_join_ends_the_call() {
+    let first = start_token_service().await;
+    let second = start_token_service().await;
+    let room = lounge_room()
+        .in_call_on(&first.url(), &[myra()])
+        .in_call_on(&second.url(), &[carol()]);
+    let fixture = account_in(room).await;
+    for service in [&first, &second] {
+        fixture
+            .device
+            .media
+            .fail_connects_to(&sfu_host(service), MediaError::Unreachable);
+    }
+
+    // The error is that of the backend whose people joined first.
+    let unreachable = CallError::BackendUnreachable { host: sfu_host(&first) };
+    assert_eq!(fixture.fail_to_join_lounge().await, unreachable);
+    fixture.calls().leave().await;
+    assert_eq!(fixture.memberships(), NONE);
+    assert_eq!(fixture.call_homeserver.delayed_leaves_scheduled(), 0);
+}
+
+#[tokio::test]
+async fn joining_a_second_call_leaves_the_first() {
+    let fixture = account_in_rooms(&[lounge_room(), SyncedRoom::voice(STAGE, "Stage")]).await;
+    fixture.join_lounge().await;
+    let never = ResponseTemplate::new(200).set_delay(Duration::from_secs(60));
+    fixture.answer(leave().respond_with(never).up_to_n_times(1)).await;
+
+    fixture.calls().join(&RoomId::try_from(STAGE).unwrap());
+
+    // The first call's leave is never answered, and holds nothing up.
+    let mut statuses = fixture.calls().status();
+    wait_for_connection(&mut statuses, CallConnection::Connected).await;
+    let status = next(&mut fixture.calls().status()).await.unwrap();
+    assert!(matches!(status, CallStatus::Active(call) if call.room.as_str() == STAGE));
+    let connections = fixture.device.media.connections();
+    assert_eq!(connections.len(), 2);
+    assert!(connections[0].disconnected);
+    assert!(!connections[1].disconnected);
+    assert_eq!(fixture.call_homeserver.memberships_sent(STAGE).len(), 1);
+}
+
+#[tokio::test]
+async fn joining_a_second_call_takes_the_first_membership_back() {
+    let fixture = account_in_rooms(&[lounge_room(), SyncedRoom::voice(STAGE, "Stage")]).await;
+    fixture.join_lounge().await;
+
+    fixture.calls().join(&RoomId::try_from(STAGE).unwrap());
+
+    wait_until(async || fixture.memberships().last() == Some(&json!({}))).await;
+    wait_until(async || fixture.call_homeserver.delay_cancels() == 1).await;
+}
+
+#[tokio::test]
+async fn two_joins_in_a_row_end_in_the_second_only() {
+    let fixture = account_in_rooms(&[lounge_room(), SyncedRoom::voice(STAGE, "Stage")]).await;
+    fixture.device.media.hold_connects();
+    fixture.calls().join(&lounge());
+    fixture.device.media.wait_for_connect().await;
+    fixture.calls().join(&RoomId::try_from(STAGE).unwrap());
+    fixture.device.media.release_connects();
+
+    wait_for_connection(&mut fixture.calls().status(), CallConnection::Connected).await;
+
+    let status = next(&mut fixture.calls().status()).await.unwrap();
+    assert!(matches!(status, CallStatus::Active(call) if call.room.as_str() == STAGE));
+    assert_eq!(fixture.memberships(), NONE);
+    assert_eq!(fixture.call_homeserver.memberships_sent(STAGE).len(), 1);
+    let connections = fixture.device.media.connections();
+    assert_eq!(connections.iter().filter(|made| !made.disconnected).count(), 1);
+}
+
+#[tokio::test]
+async fn a_delayed_leave_the_homeserver_already_sent_holds_no_rejoin_up() {
+    let fixture = account_in_lounge().await;
+    fixture.join_lounge().await;
+    fixture.call_homeserver.forget_delays();
+    fixture.calls().leave().await;
+
+    // Waiting for a leave that may still come would take 8 s.
+    fixture.calls().join(&lounge());
+
+    let mut statuses = fixture.calls().status();
+    let connected = wait_for_connection(&mut statuses, CallConnection::Connected);
+    timeout(Duration::from_secs(2), connected).await.unwrap();
+    assert_eq!(fixture.memberships().len(), 3);
+}
+
+#[tokio::test]
+async fn a_delayed_leave_is_put_off_at_the_homeserver() {
+    let fixture = account_in_lounge().await;
+    fixture.join_lounge().await;
+    let account = account(&fixture.core).unwrap();
+
+    assert!(restart_delayed_leave(&account, &lounge(), "delay-1").await);
+    assert_eq!(fixture.call_homeserver.delay_restarts(), 1);
+
+    fixture.call_homeserver.forget_delays();
+    assert!(!restart_delayed_leave(&account, &lounge(), "delay-1").await);
+}
+
+#[tokio::test]
+async fn an_extended_membership_lasts_from_when_the_device_joined() {
+    let own = CallDevice::joined_ago("@alice:example.org", "DEVICE1", 60_000);
+    let fixture = account_in(lounge_room().in_call_on("https://livekit.example.org", &[own])).await;
+    let account = account(&fixture.core).unwrap();
+
+    assert!(extend_call_membership(&account, &lounge(), &fixture.tokens.url(), 2).await);
+
+    let sent = &fixture.memberships()[0];
+    assert_eq!(sent["created_ts"], json!(own.joined_ms));
+    assert_eq!(sent["expires"], json!(28_800_000_u32));
+    assert_eq!(sent["application"], json!("m.call"));
 }

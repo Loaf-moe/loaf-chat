@@ -26,7 +26,8 @@ pub trait MediaConnection: Send + Sync {
     /// Sets the key the participant `identity` encrypts its frames with,
     /// at `index` of its key ring.
     fn set_key(&self, identity: &str, index: u8, key: Vec<u8>);
-    /// What happens to the connection next; `None` once it has ended.
+    /// What happens to the connection next; `None` once it has ended. No
+    /// event is lost when the future is dropped before it resolves.
     async fn next_event(&mut self) -> Option<MediaEvent>;
     /// Leaves the backend and stops playing its audio.
     async fn disconnect(self: Box<Self>);

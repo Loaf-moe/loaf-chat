@@ -5,9 +5,12 @@
 mod active;
 /// Call backends and which of them a call's people are on.
 mod backends;
+/// A call's media connections, and who and what they carry.
+mod connections;
 /// The keys an encrypted call's senders encrypt with.
-#[expect(dead_code, reason = "read once the call hands keys to its connections")]
 mod keys;
+/// This device's membership in a call, kept at the homeserver.
+mod membership;
 /// The only place in `calls` that touches matrix-sdk's types.
 mod sdk;
 /// The token exchange with a backend's token service.
@@ -19,6 +22,8 @@ use core::fmt;
 use tokio::sync::watch;
 
 pub(crate) use active::CallsService;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use sdk::{extend_call_membership, restart_delayed_leave};
 
 use crate::rooms::RoomId;
 use crate::session::{DeviceId, Session};

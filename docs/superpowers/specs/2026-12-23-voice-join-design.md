@@ -354,22 +354,37 @@ its answer is still awaited.
 - **Delayed leave:** restarted every 5 s. A restart answered "not found"
   means the homeserver already sent the leave: the membership and a new
   delayed leave are sent again.
-- **Expiry:** the membership is sent again before its 4 h run out.
+- **Expiry:** the membership is sent again 10 minutes before its 4 h run
+  out, as an extension: `created_ts` says when the device joined and
+  `expires` counts one more 4 h from there. A homeserver takes a state
+  event equal to the one it has for no change, so sending the same content
+  would extend nothing; `created_ts` also keeps the person's place in the
+  order people joined.
+- **A restart, extension or repeated membership that fails** (after
+  matrix-sdk's short retry), refused or unreachable, is logged and sent
+  again at the next 5 s restart; the call goes on.
 - **People coming and going:** a member whose backend has no connection
   yet gets one (token, connect); a connection nobody is on any more is
   dropped.
 - **Keys:** a to-device `io.element.call.encryption_keys` for the call's
   room, from a device with a membership in it, is handed to the engine for
-  identity `{sender}:{claimed_device_id}`. A key that arrives before its
-  sender's connection exists is kept and handed over when it does. Keys for
-  other rooms, or from devices not in the call, are dropped (logged). This
+  identity `{sender}:{claimed_device_id}`, on every connection: an older
+  client sends its media to the oldest member's backend, not its own. A key
+  that arrives before its sender's connection exists is kept and handed
+  over when it does. So is one from a device not in the call (logged):
+  to-device events and memberships come on two sync connections, so the key
+  of someone who just joined can arrive before their membership. It reaches
+  the engine only once they are in the call. Keys for other rooms, and keys
+  that came in the clear to an encrypted call, are dropped (logged). This
   device sends no key: it publishes nothing.
 - **One backend of several failing:** at join or when a person arrives,
   a backend that refuses or can't be reached is added to the call's
   `unheard` and the call goes on with the rest; it is tried again only
   when the people on it change, and leaves `unheard` when it connects or
-  nobody is on it any more. The call ends only when no backend at all
-  could be connected at join, or when a connection that was up ends.
+  nobody is on it any more. While joining, `unheard` is empty: it is
+  reported with `Connected`. The call ends only when no backend at all
+  could be connected at join (with the error of the one whose people
+  joined first), or when a connection that was up ends.
 - **Reconnecting:** when any connection reports reconnecting the status is
   `Reconnecting`; `Connected` again when all are back. A connection that
   gives up ends the call with `BackendUnreachable`; `Removed` and
@@ -464,7 +479,9 @@ connections and timers and ends with the call or the session.
   membership's content and state key; a key event's identity and index;
   which errors a refusal or an unreachable host becomes; under a paused
   clock, a token service that can't be reached is given up on after the try
-  at 31 s, and one that never answers after a minute.
+  at 31 s, and one that never answers after a minute; the delayed leave is
+  restarted every 5 s and sent again with the membership after a "not
+  found", and the membership is extended before it runs out.
 - **Core, on `MatrixMockServer` with `FakeMediaEngine`:**
   - joining sends the membership and the delayed leave, connects, and
     reports joining then connected;
@@ -474,11 +491,14 @@ connections and timers and ends with the call or the session.
     call can be joined again;
   - a token service that comes back while it is retried is joined on;
   - a homeserver without delayed events still joins;
-  - the delayed leave is restarted while in the call, and sent again with
-    the membership after a "not found";
+  - a restart and an extension as the homeserver receives them (when they
+    are sent is a pure test under a paused clock: the core's own runtime
+    can't be paused);
   - a key for the call reaches the engine under the sender's identity; one
-    that arrives early is handed over at connect; one for another room or
-    from a device outside the call is dropped;
+    that arrives early is handed over at connect, or once its sender is in
+    the call; one for another room, or in the clear to an encrypted call,
+    is dropped; one from a device outside the call never reaches the
+    engine;
   - reconnecting and back; a connection that gives up, a removal and a
     closed room each end the call with their error and send the leave;
   - a second person on another backend gets a connection, and it goes when

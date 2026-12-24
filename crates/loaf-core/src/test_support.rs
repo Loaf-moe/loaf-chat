@@ -1,6 +1,7 @@
 //! Test helpers the core's tests and the apps' tests share, behind the
 //! `test-support` feature.
 
+use alloc::collections::VecDeque;
 use alloc::sync::Arc;
 use core::hash::{Hash as _, Hasher as _};
 use core::mem;
@@ -13,6 +14,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use matrix_sdk::StoreError;
+use matrix_sdk::ruma::serde::Base64;
+use matrix_sdk::ruma::serde::base64::Standard;
 use matrix_sdk::test_utils::mocks::MatrixMockServer;
 
 use crate::rooms::{RoomId, SpaceRow};
@@ -698,6 +701,84 @@ async fn mount_sliding_sync_counting(
     answer
 }
 
+/// A to-device event, as sync delivers it.
+#[derive(Debug, Clone)]
+pub struct SyncedToDevice(Value);
+
+impl SyncedToDevice {
+    /// The key `sender`'s `device` encrypts its media with in `room`'s
+    /// call, at `index` of its key ring, sent in the clear.
+    #[must_use]
+    pub fn call_key(sender: &str, device: &str, room: &str, index: u8, key: &[u8]) -> Self {
+        Self(json!({
+            "type": "io.element.call.encryption_keys",
+            "sender": sender,
+            "content": {
+                "room_id": room,
+                "member": { "claimed_device_id": device },
+                "keys": { "index": index, "key": Base64::<Standard, _>::new(key).encode() },
+            },
+        }))
+    }
+}
+
+/// The to-device events the mock homeserver has for this device, each
+/// delivered in one sync answer.
+#[derive(Clone, Default)]
+pub struct ToDeviceAnswer {
+    /// The events not delivered yet, oldest first.
+    waiting: Arc<Mutex<VecDeque<SyncedToDevice>>>,
+    /// How many sync requests have been answered.
+    answered: Arc<AtomicUsize>,
+}
+
+impl ToDeviceAnswer {
+    /// Delivers `event` after those already sent.
+    pub fn send(&self, event: SyncedToDevice) {
+        self.waiting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push_back(event);
+    }
+
+    /// How many sync requests have been answered, with events or none.
+    #[must_use]
+    pub fn answered(&self) -> usize {
+        self.answered.load(Ordering::SeqCst)
+    }
+}
+
+impl Respond for ToDeviceAnswer {
+    fn respond(&self, _request: &Request) -> ResponseTemplate {
+        self.answered.fetch_add(1, Ordering::SeqCst);
+        let waiting = mem::take(&mut *self.waiting.lock().unwrap_or_else(PoisonError::into_inner));
+        let events: Vec<Value> = waiting.into_iter().map(|event| event.0).collect();
+        let is_empty = events.is_empty();
+        let answer = ResponseTemplate::new(200).set_body_json(json!({
+            "pos": "0",
+            "extensions": { "to_device": { "next_batch": "0", "events": events } },
+        }));
+        if is_empty {
+            answer.set_delay(UNCHANGED_SYNC_HOLD)
+        } else {
+            answer
+        }
+    }
+}
+
+/// Mounts an answer to the encryption sync that delivers the to-device
+/// events a test sends. It takes precedence over the empty one
+/// [`mount_sliding_sync`] mounts.
+pub async fn mount_to_device(server: &MatrixMockServer) -> ToDeviceAnswer {
+    let answer = ToDeviceAnswer::default();
+    sliding_sync_on(ENCRYPTION_CONNECTION)
+        .respond_with(answer.clone())
+        .with_priority(1)
+        .mount(server.server())
+        .await;
+    answer
+}
+
 /// What the mock homeserver answers a space's hierarchy with, which a test
 /// changes while the client runs.
 #[derive(Clone)]
@@ -1061,6 +1142,10 @@ struct CallTraffic {
     scheduled: usize,
     /// How many delayed leaves were cancelled.
     cancelled: usize,
+    /// How many times a delayed leave was put off.
+    restarted: usize,
+    /// How many of the first delayed leaves the homeserver no longer holds.
+    forgotten: usize,
     /// Whether delayed events are unknown to the homeserver.
     lacks_delayed_events: bool,
     /// Whether an event that joins is taken and never answered.
@@ -1093,6 +1178,13 @@ impl CallHomeserver {
         self.traffic().lacks_delayed_events = true;
     }
 
+    /// No longer holds any delayed leave scheduled so far, as once it has
+    /// sent them: restarting or cancelling one is `M_NOT_FOUND`.
+    pub fn forget_delays(&self) {
+        let mut traffic = self.traffic();
+        traffic.forgotten = traffic.scheduled;
+    }
+
     /// Takes every later event that joins a call and leaves its sender
     /// waiting for the answer.
     pub fn stall_joins(&self) {
@@ -1121,6 +1213,12 @@ impl CallHomeserver {
     #[must_use]
     pub fn delayed_leaves_scheduled(&self) -> usize {
         self.traffic().scheduled
+    }
+
+    /// How many times a delayed leave was put off.
+    #[must_use]
+    pub fn delay_restarts(&self) -> usize {
+        self.traffic().restarted
     }
 
     /// How many delayed leaves were cancelled.
@@ -1208,13 +1306,28 @@ impl Respond for MembershipAnswer {
     }
 }
 
-/// Answers the cancelling of a delayed event.
-struct DelayCancelAnswer(CallHomeserver);
+/// Answers the restarting and cancelling of delayed events.
+struct DelayUpdateAnswer(CallHomeserver);
 
-impl Respond for DelayCancelAnswer {
-    fn respond(&self, _request: &Request) -> ResponseTemplate {
+impl Respond for DelayUpdateAnswer {
+    fn respond(&self, request: &Request) -> ResponseTemplate {
+        let id = request
+            .url
+            .path_segments()
+            .and_then(|mut segments| segments.next_back());
+        let number: Option<usize> = id
+            .and_then(|id| id.strip_prefix("delay-"))
+            .and_then(|number| number.parse().ok());
         let mut traffic = self.0.traffic();
-        traffic.cancelled = traffic.cancelled.saturating_add(1);
+        if number.is_some_and(|number| number <= traffic.forgotten) {
+            return matrix_refusal(404, "M_NOT_FOUND", "no such delayed event");
+        }
+        let body: Value = request.body_json().unwrap_or_default();
+        match body.get("action").and_then(Value::as_str) {
+            Some("cancel") => traffic.cancelled = traffic.cancelled.saturating_add(1),
+            Some("restart") => traffic.restarted = traffic.restarted.saturating_add(1),
+            _ => return matrix_refusal(400, "M_INVALID_PARAM", "no such action"),
+        }
         ResponseTemplate::new(200).set_body_json(json!({}))
     }
 }
@@ -1222,7 +1335,8 @@ impl Respond for DelayCancelAnswer {
 /// Mounts what joining a call asks of a homeserver: it advertises
 /// `service_url` as its `LiveKit` transport (MSC4143), hands out `OpenID`
 /// tokens, says a room with no encryption event has none, and takes call
-/// member events, sent now or delayed (MSC4140). Returns what it was
+/// member events, sent now or delayed (MSC4140), and the restarting and
+/// cancelling of the delayed ones. Returns what it was
 /// asked, for the test to read and to change the answers.
 pub async fn mount_call_backend(server: &MatrixMockServer, service_url: &str) -> CallHomeserver {
     let homeserver = CallHomeserver::default();
@@ -1255,8 +1369,7 @@ pub async fn mount_call_backend(server: &MatrixMockServer, service_url: &str) ->
             .and(path_regex(
                 "^/_matrix/client/unstable/org\\.matrix\\.msc4140/delayed_events/[^/]+$",
             ))
-            .and(body_partial_json(json!({ "action": "cancel" })))
-            .respond_with(DelayCancelAnswer(homeserver.clone())),
+            .respond_with(DelayUpdateAnswer(homeserver.clone())),
     ];
     for mock in mocks {
         mock.mount(server.server()).await;
@@ -1282,6 +1395,11 @@ impl TokenService {
     pub fn refuse(&self, status: u16, code: &str, text: &str) {
         let refusal = matrix_refusal(status, code, text);
         *self.refusal.lock().unwrap_or_else(PoisonError::into_inner) = Some(refusal);
+    }
+
+    /// Gives every later request a token again.
+    pub fn accept(&self) {
+        *self.refusal.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     /// Drops the connection of every later request until
@@ -1540,4 +1658,17 @@ pub async fn mend_sends(account: &Account) -> Result<(), SeamError> {
 /// [`Ended`] once the account is signed out.
 pub async fn kept_space_rows(account: &Account, space: &RoomId) -> Result<Option<Vec<SpaceRow>>, Ended> {
     account.kept_space_rows(space).await
+}
+
+/// Puts the delayed leave `delay_id` of `room`'s call off once, as `account`
+/// does every 5 s while in the call; returns whether the homeserver did.
+pub async fn restart_delayed_leave(account: &Account, room: &RoomId, delay_id: &str) -> bool {
+    account.restart_delayed_leave(room, delay_id).await
+}
+
+/// Extends `account`'s membership in `room`'s call, on the backend at
+/// `service_url`, to `lifetimes` times 4 h, as it does before one runs out;
+/// returns whether the homeserver took it.
+pub async fn extend_call_membership(account: &Account, room: &RoomId, service_url: &str, lifetimes: u32) -> bool {
+    account.extend_call_membership(room, service_url, lifetimes).await
 }
