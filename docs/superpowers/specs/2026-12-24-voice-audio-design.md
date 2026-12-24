@@ -339,7 +339,7 @@ pub struct Level(/* 0..=100 */);
 | `MicrophoneRefused` | the OS refused microphone access | goes on, listen-only |
 | `NoAudioInput { text }` | the machine has no input device, or it can't be opened | goes on, listen-only |
 | `MicrophoneNotSent { code, text }` | the backend refused the published track, whole | goes on, listen-only |
-| `KeysNotSent { devices }` | the media key couldn't be encrypted for some devices in the call | goes on; those devices don't hear this one |
+| `KeysNotSent { people }` | the media key didn't reach some people's devices in the call | goes on; those people don't hear this one |
 
 These are reported on `Call` beside `unheard`, as `unsent: Vec<CallError>`
 (why this device isn't heard), which the app words as toasts. A call the
@@ -387,10 +387,13 @@ As matrix-js-sdk's `RTCEncryptionManager` does over to-device:
 - The first key is 32 random bytes at index 0, used at once.
 - A key goes to every other device with a membership in the call, as an
   Olm-encrypted to-device event `io.element.call.encryption_keys` with the
-  content this slice already reads (`room_id`, `member.claimed_device_id`,
-  `keys: {index, key}`), plus what the current sender adds beside it
-  (`member_id`, `sent_ts`), read at plan time from the version Element Call
-  0.30.2 pins.
+  content matrix-js-sdk 45.4.0 sends (the version Element Call 0.30.2
+  pins, `ToDeviceKeyTransport.ts`): `room_id`, `member_id`
+  (`{user_id}:{device_id}`), `media_key: {index, key}` with the key in
+  padded base64, and `member.claimed_device_id`; beside them `keys` and
+  `member.id`, the older names of `media_key` and `member_id`, with the
+  same values. That version sends no `sent_ts`. A received key is read
+  from `media_key`, and from `keys` when there is none.
 - **Someone joins:** the current key is sent to them alone when it is less
   than 10 s old; otherwise a new key is made, sent to everyone, and used
   5 s later.
@@ -400,13 +403,24 @@ As matrix-js-sdk's `RTCEncryptionManager` does over to-device:
   no dependency has them.
 - The key goes to every device with a membership in the call, verified or
   not (`CollectStrategy::AllDevices`), as Element Call sends it.
-- Devices the key couldn't be encrypted for are `KeysNotSent`. A key
-  request the homeserver didn't take (after matrix-sdk's own retry) is
-  `HomeserverUnreachable` in `unsent`; the devices that didn't get the
-  current key are sent it at the next change of the call's people, the
-  moment keys go out anyway. Nothing of ours retries between.
-- The microphone is published whether or not the key reached anyone: those
-  who have the key hear it.
+- The people whose devices didn't get the key are `KeysNotSent { people }`
+  in `unsent`: a device the crypto store knows no keys for (the
+  homeserver is asked for its user's devices once), one no Olm session
+  could be made with, or one whose `/sendToDevice` request the homeserver
+  didn't take after matrix-sdk's own retry. matrix-sdk reports that last
+  case as devices that failed and keeps the cause to its log. When the
+  one-time-key claim before the send fails, its error (
+  `HomeserverUnreachable`, or the refusal whole) is in `unsent` before
+  `KeysNotSent`. The devices that didn't get the current key are sent it
+  at the next change of the call's people, the moment keys go out anyway.
+  Nothing of ours retries between.
+- One key is on its way at a time; a change of the call's people meanwhile
+  is taken in when it is out.
+- A device whose membership has a new join time has joined again, and is
+  sent the key as a joiner.
+- In an encrypted call the microphone is published once the first key was
+  sent, whether or not it reached anyone: those who have the key hear it,
+  and nobody gets media before its key.
 - A rotated key is put into use 5 s after it was sent through the
   connection's frame cryptors (`Room::e2ee_manager().frame_cryptors()`,
   `FrameCryptor::set_key_index`); `livekit` never switches index by

@@ -17,6 +17,8 @@ mod keys;
 mod link;
 /// This device's membership in a call, kept at the homeserver.
 mod membership;
+/// This device's media key: when it changes and who is sent it.
+mod own_key;
 /// When a call's leave is answered, and its delayed leave sent.
 mod run;
 /// Where `calls` talks to matrix-sdk's client and rooms.
@@ -426,6 +428,13 @@ pub enum CallError {
         code: String,
         /// The media engine's own text.
         text: String,
+    },
+    /// This device's media key didn't reach `people`'s devices, who don't
+    /// hear it until it does.
+    #[error("the call's key couldn't be sent to {}", people.iter().map(UserId::as_str).collect::<Vec<_>>().join(", "))]
+    KeysNotSent {
+        /// Whose devices didn't get the key.
+        people: Vec<UserId>,
     },
     /// The room to join a call in is no voice channel the account has
     /// joined.

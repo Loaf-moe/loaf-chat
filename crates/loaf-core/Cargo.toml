@@ -19,10 +19,15 @@ icu_properties = "2.4.0"
 futures-util = { version = "0.3.34", default-features = false }
 matrix-sdk = { version = "=0.19.1", default-features = false, features = [
   "e2e-encryption",
+  # Sends a call's media key to the call's devices, Olm-encrypted.
+  "experimental-send-custom-to-device",
   "sqlite",
   "bundled-sqlite",
   "rustls-aws-lc-rs",
 ] }
+# Names the SDK's `CollectStrategy`, which matrix-sdk takes and doesn't
+# export; the version matrix-sdk links.
+matrix-sdk-base = { version = "=0.19.1", default-features = false, features = ["e2e-encryption"] }
 matrix-sdk-ui = { version = "=0.19.1", default-features = false, features = ["rustls-aws-lc-rs"] }
 rand = "0.10.4"
 serde = { version = "1.0.229", features = ["derive"] }
