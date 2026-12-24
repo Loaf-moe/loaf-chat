@@ -587,6 +587,29 @@ fn leave_takes_the_section_away(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_click_on_leave_opens_no_row_behind_the_foot(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, voice) = Voice::open_joinable(cx, &ports);
+    join_hangout(cx, &ports, &voice);
+
+    // The window's height at which the general row lies behind the button.
+    let is_behind = |cx: &mut VisualTestContext, height: f32| {
+        cx.simulate_resize(size(px(900.0), px(height)));
+        cx.run_until_parked();
+        let leave = bounds(cx, &icon_button(messages::LEAVE_CALL)).center();
+        is_shown(cx, &list_row("general")) && bounds(cx, &list_row("general")).contains(&leave)
+    };
+    let heights = [300.0, 316.0, 332.0, 348.0, 364.0, 380.0, 396.0];
+    assert!(heights.into_iter().any(|height| is_behind(cx, height)));
+
+    click(cx, &icon_button(messages::LEAVE_CALL));
+    wait_until(cx, |cx| !is_shown(cx, &call_section("hangout")));
+    cx.run_until_parked();
+    assert!(is_shown(cx, &pane_header("hangout")));
+    assert!(!is_shown(cx, &pane_header("general")));
+}
+
+#[gpui::test]
 fn leave_works_while_joining(cx: &mut TestAppContext) {
     let ports = Ports::new();
     ports.media.hold_connects();

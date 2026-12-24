@@ -668,6 +668,9 @@ impl Render for Shell {
                         .w(foot_width())
                         .flex()
                         .flex_col()
+                        // The lists scroll behind the foot: a click on it
+                        // reaches no row there.
+                        .occlude()
                         .child(self.toasts.clone())
                         .child(
                             ProfileCard::new(user.as_str().to_owned(), self.display_name(cx)).call(self.draw_call(cx)),

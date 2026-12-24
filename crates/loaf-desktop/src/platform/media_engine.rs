@@ -11,6 +11,7 @@ use livekit::webrtc::native::frame_cryptor::KeyDerivationAlgorithm;
 use livekit::{DisconnectReason, PlatformAudio, Room, RoomError, RoomEvent, RoomOptions};
 use livekit_signaling::SignalError;
 use loaf_core::ports::media_engine::{MediaConnection, MediaEnd, MediaEngine, MediaError, MediaEvent};
+use rustls::crypto::aws_lc_rs;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::messages;
@@ -34,6 +35,7 @@ impl MediaEngine for LiveKitEngine {
             encryption_type: EncryptionType::Gcm,
             key_provider,
         });
+        choose_tls_backend();
         let (room, events) = Room::connect(url, token, options)
             .await
             .map_err(|error| media_error(&error))?;
@@ -51,6 +53,14 @@ impl MediaEngine for LiveKitEngine {
             audio,
         }))
     }
+}
+
+/// Makes AWS-LC the TLS backend of every rustls connection that names none,
+/// `LiveKit`'s websocket among them. The build holds two backends (AWS-LC
+/// and ring), and rustls panics when asked to pick between them.
+fn choose_tls_backend() {
+    // An earlier connect has chosen it already.
+    drop(aws_lc_rs::default_provider().install_default());
 }
 
 /// Turns `WebRTC`'s audio device on, which plays every subscribed track;
@@ -188,6 +198,7 @@ mod unit_tests {
     use livekit::{DisconnectReason, RoomError};
     use livekit_signaling::SignalError;
     use loaf_core::ports::media_engine::{MediaEnd, MediaEngine as _, MediaError};
+    use tokio::net::TcpListener;
 
     use super::{LiveKitEngine, media_end, media_error};
 
@@ -226,6 +237,21 @@ mod unit_tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_connect_that_reaches_nothing_is_unreachable() {
         let outcome = LiveKitEngine.connect("wss://nothing.invalid", "token", false).await;
+        assert_eq!(outcome.err(), Some(MediaError::Unreachable));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_backend_that_hangs_up_during_the_tls_handshake_is_unreachable() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                drop(stream);
+            }
+        });
+        let outcome = LiveKitEngine
+            .connect(&format!("wss://127.0.0.1:{port}"), "token", false)
+            .await;
         assert_eq!(outcome.err(), Some(MediaError::Unreachable));
     }
 }
