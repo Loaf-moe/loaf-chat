@@ -145,8 +145,8 @@ pub struct Call {
     /// How far along the connection is.
     pub connection: CallConnection,
     /// Why each backend that can't be connected now can't: the people on
-    /// those aren't heard. One still being connected to for the first time
-    /// isn't here until that fails.
+    /// those aren't heard. One being connected to for people it hasn't failed
+    /// for isn't here until that fails.
     pub unheard: Vec<CallError>,
 }
 

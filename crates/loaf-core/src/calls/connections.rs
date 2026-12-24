@@ -87,13 +87,31 @@ enum LinkState {
     Connecting {
         /// The try under way.
         attempt: BoxFuture<'static, Result<Connected, CallError>>,
-        /// Why the try before it failed; `None` for the first.
-        last_error: Option<CallError>,
+        /// The failure of the try before it, while someone it left unheard
+        /// is still on the backend.
+        last_failure: Option<LinkFailure>,
     },
     /// It is up.
     Up(Connected),
-    /// It couldn't be made.
+    /// It couldn't be made, for anyone on the backend.
     Failed(CallError),
+}
+
+/// A try to connect to a backend that failed.
+struct LinkFailure {
+    /// Why.
+    error: CallError,
+    /// The identities of the people it left unheard; never empty.
+    unheard: BTreeSet<String>,
+}
+
+impl LinkFailure {
+    /// The failure `error` of a try that left `unheard` unheard, now that
+    /// `people` are on the backend; `None` when none of those are.
+    fn still_among(people: &BTreeSet<String>, error: CallError, unheard: &BTreeSet<String>) -> Option<Self> {
+        let unheard: BTreeSet<String> = unheard.intersection(people).cloned().collect();
+        (!unheard.is_empty()).then_some(Self { error, unheard })
+    }
 }
 
 /// What a change of a link did to its connection.
@@ -419,7 +437,7 @@ impl Link {
             people,
             state: LinkState::Connecting {
                 attempt,
-                last_error: None,
+                last_failure: None,
             },
         }
     }
@@ -430,16 +448,20 @@ impl Link {
         let state = match self.state {
             LinkState::Failed(error) if people != self.people => LinkState::Connecting {
                 attempt: connector.start(&self.backend),
-                last_error: Some(error),
+                last_failure: LinkFailure::still_among(&people, error, &self.people),
             },
-            state @ (LinkState::Connecting {
-                attempt: _,
-                last_error: _,
-            }
-            | LinkState::Up(_)
-            | LinkState::Failed(_)) => state,
+            LinkState::Connecting { attempt, last_failure } => LinkState::Connecting {
+                attempt,
+                last_failure: last_failure
+                    .and_then(|LinkFailure { error, unheard }| LinkFailure::still_among(&people, error, &unheard)),
+            },
+            state @ (LinkState::Up(_) | LinkState::Failed(_)) => state,
         };
-        Self { people, state, ..self }
+        Self {
+            backend: self.backend,
+            people,
+            state,
+        }
     }
 
     /// Waits for the next change of the connection and takes it in; never
@@ -451,7 +473,10 @@ impl Link {
     /// The connection was up and ended.
     async fn advance(&mut self) -> Result<LinkChange, CallError> {
         match &mut self.state {
-            LinkState::Connecting { attempt, last_error: _ } => match attempt.await {
+            LinkState::Connecting {
+                attempt,
+                last_failure: _,
+            } => match attempt.await {
                 Ok(connected) => {
                     self.state = LinkState::Up(connected);
                     Ok(LinkChange::CameUp)
@@ -473,7 +498,7 @@ impl Link {
             self.state,
             LinkState::Connecting {
                 attempt: _,
-                last_error: _,
+                last_failure: _,
             }
         )
     }
@@ -484,18 +509,26 @@ impl Link {
             LinkState::Up(connected) => Some(connected),
             LinkState::Connecting {
                 attempt: _,
-                last_error: _,
+                last_failure: _,
             }
             | LinkState::Failed(_) => None,
         }
     }
 
-    /// Why the backend can't be connected to, until it is.
+    /// Why the backend can't be connected to; while it is tried again, why
+    /// it couldn't be for people who are still on it.
     const fn error(&self) -> Option<&CallError> {
         match &self.state {
             LinkState::Failed(error) => Some(error),
-            LinkState::Connecting { attempt: _, last_error } => last_error.as_ref(),
-            LinkState::Up(_) => None,
+            LinkState::Connecting {
+                attempt: _,
+                last_failure: Some(failure),
+            } => Some(&failure.error),
+            LinkState::Connecting {
+                attempt: _,
+                last_failure: None,
+            }
+            | LinkState::Up(_) => None,
         }
     }
 
@@ -506,7 +539,7 @@ impl Link {
             LinkState::Up(connected) => Some(connected.connection.disconnect()),
             LinkState::Connecting {
                 attempt: _,
-                last_error: _,
+                last_failure: _,
             }
             | LinkState::Failed(_) => None,
         }

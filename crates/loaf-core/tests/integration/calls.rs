@@ -1488,3 +1488,64 @@ async fn signing_out_waits_for_no_media_connection_to_close() {
     while next(&mut statuses).await.is_some() {}
     assert_eq!(fixture.memberships().last(), Some(&json!({})));
 }
+
+#[tokio::test]
+async fn someone_who_joins_a_failed_backend_is_unheard_once_it_fails_for_them() {
+    let theirs = start_token_service().await;
+    let room = lounge_room().in_call_on(&theirs.url(), &[myra()]);
+    let fixture = account_in(room.clone()).await;
+    fixture.tokens.refuse(403, "M_FORBIDDEN", "not here");
+    fixture.join_lounge().await;
+    let connected = next(&mut fixture.calls().status()).await;
+    let alone = room.left_call("@myra:example.org", "MYRA");
+    fixture.sync.set(from_ref(&alone), 1);
+    wait_until(async || fixture.tokens.requests().len() == 1).await;
+    // The refusal has long arrived by the end of these syncs.
+    for _ in 0_u8..3 {
+        fixture.wait_for_to_device().await;
+    }
+    fixture.tokens.accept();
+    fixture.device.media.hold_connects();
+
+    fixture
+        .sync
+        .set(&[alone.in_call_on(&fixture.tokens.url(), &[carol()])], 1);
+    wait_until(async || fixture.tokens.requests().len() == 2).await;
+
+    assert_eq!(next(&mut fixture.calls().status()).await, connected);
+    fixture
+        .device
+        .media
+        .fail_connects_to(&fixture.sfu_host(), MediaError::Unreachable);
+    fixture.device.media.release_connects();
+    let unreachable = CallError::BackendUnreachable {
+        host: fixture.sfu_host(),
+    };
+    fixture.wait_for_unheard(&[unreachable]).await;
+}
+
+#[tokio::test]
+async fn a_backend_tried_again_stays_unheard_while_someone_it_failed_for_is_on_it() {
+    let first = start_token_service().await;
+    let second = start_token_service().await;
+    second.refuse(403, "M_FORBIDDEN", "not here");
+    let room = lounge_room()
+        .in_call_on(&first.url(), &[myra()])
+        .in_call_on(&second.url(), &[carol()]);
+    let fixture = account_in(room.clone()).await;
+    fixture.join_lounge().await;
+    let refused = refused_by(&second);
+    fixture.wait_for_unheard(from_ref(&refused)).await;
+    second.accept();
+    fixture.device.media.hold_connects_to(&sfu_host(&second));
+
+    let room = room.in_call_on(&second.url(), &[dave()]);
+    fixture.sync.set(from_ref(&room), 1);
+    wait_until(async || second.requests().len() == 2).await;
+    fixture.wait_for_unheard(&[refused]).await;
+
+    // Dave came after the failure, which says nothing of him.
+    fixture.sync.set(&[room.left_call("@carol:example.org", "CAROL")], 1);
+    fixture.wait_for_unheard(&[]).await;
+    assert_eq!(second.requests().len(), 2);
+}
