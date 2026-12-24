@@ -96,6 +96,7 @@ fn synced_rooms() -> Vec<SyncedRoom> {
         SyncedRoom::room("!group:example.org", "")
             .with_heroes(&[("@dave:example.org", "Dave"), ("@erin:example.org", "Erin")])
             .active_at(2),
+        SyncedRoom::room("!gus:example.org", "").with_heroes(&[("@gus:example.org", "Gus")]),
         SyncedRoom::room("!kitchen:example.org", "kitchen"),
         SyncedRoom::room("!books:example.org", "books"),
     ]
@@ -236,7 +237,8 @@ fn loaf_rows() -> Vec<SpaceRow> {
 }
 
 /// Home's direct messages, most recent first: Bob's two rooms under his
-/// name, Carol, then the group chat.
+/// name, Carol, the group chat, then Gus, whose room `m.direct` doesn't
+/// name.
 fn synced_direct_rows() -> Vec<DirectRow> {
     vec![
         DirectRow::Person {
@@ -253,6 +255,7 @@ fn synced_direct_rows() -> Vec<DirectRow> {
         },
         conversation("carol", "Carol", ConversationKind::Person { user: user("carol") }),
         conversation("group", "Dave, Erin", ConversationKind::Group),
+        conversation("gus", "Gus", ConversationKind::Person),
     ]
 }
 
