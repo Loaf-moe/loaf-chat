@@ -3,6 +3,8 @@
 
 /// The account's call while it is signed in, and each call's task.
 mod active;
+/// A call's audio: volumes, devices, and who is speaking.
+mod audio;
 /// Call backends and which of them a call's people are on.
 mod backends;
 /// A call's media connections, and who and what they carry.
@@ -28,6 +30,10 @@ use core::fmt;
 use tokio::sync::watch;
 
 pub(crate) use active::CallsService;
+pub use audio::{
+    AudioDevice, AudioDeviceId, AudioDevices, AudioDirection, AudioSettings, DeviceChoice, Level, PersonVolume,
+    PlayedVolume, Voice, Volume, VolumeOutOfRange,
+};
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use sdk::{extend_call_membership, forget_encryption, restart_delayed_leave};
 
@@ -316,6 +322,15 @@ pub enum CallError {
     /// This machine has no audio output, or it couldn't be opened.
     #[error("the audio output couldn't be opened: {text}")]
     NoAudioOutput {
+        /// The media engine's own text.
+        text: String,
+    },
+    /// The operating system refused this app the microphone.
+    #[error("the operating system refused access to the microphone")]
+    MicrophoneRefused,
+    /// This machine has no audio input, or it couldn't be opened.
+    #[error("the audio input couldn't be opened: {text}")]
+    NoAudioInput {
         /// The media engine's own text.
         text: String,
     },
