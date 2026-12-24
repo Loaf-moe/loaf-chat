@@ -430,9 +430,10 @@ pub fn call_error(server: &str, error: &CallError) -> String {
         CallError::HomeserverUnreachable { server: unreachable }
         | CallError::TokenServiceUnreachable { service: unreachable }
         | CallError::BackendUnreachable { host: unreachable } => format!("Can't reach {unreachable}."),
-        CallError::NoAudioOutput { text } => {
-            format!("Couldn't open the audio output: {}.", text.trim_end_matches('.'))
-        }
+        CallError::NoAudioOutput { text } => match text.trim_end_matches('.') {
+            "" => "Couldn't open the audio output.".to_owned(),
+            text => format!("Couldn't open the audio output: {text}."),
+        },
         CallError::NotAVoiceChannel => "It isn't a voice channel you've joined.".to_owned(),
         CallError::Other { code, text } => format!("The call failed: {}.", refusal(code, text)),
     }
@@ -711,10 +712,10 @@ mod unit_tests {
             (CallError::NotAVoiceChannel, &["voice channel"]),
             (
                 CallError::Other {
-                    code: owned(host),
+                    code: owned("M_UNKNOWN"),
                     text: owned("protocol mismatch"),
                 },
-                &[host, "protocol mismatch"],
+                &["M_UNKNOWN", "protocol mismatch"],
             ),
         ];
         for (error, names) in errors {
@@ -742,6 +743,14 @@ mod unit_tests {
             },
         );
         assert_eq!(refused, "livekit-jwt.loaf.example refused the call token: M_FORBIDDEN.");
+    }
+
+    #[test]
+    fn an_audio_failure_with_no_text_ends_at_what_failed() {
+        for text in ["", "."] {
+            let failed = call_error(NAME, &CallError::NoAudioOutput { text: text.to_owned() });
+            assert_eq!(failed, "Couldn't open the audio output.");
+        }
     }
 
     #[test]

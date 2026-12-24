@@ -77,8 +77,7 @@ pub struct Shell {
     /// The call's status as last shown, to tell what a new one changes.
     call_shown: CallStatus,
     /// The name of each voice channel whose call was joined from here, by
-    /// room, as last listed: the call goes on when its channel's list is
-    /// no longer open.
+    /// room, as last listed: it names the call whichever list is open.
     call_channels: HashMap<RoomId, SharedString>,
     /// What went wrong, above the profile card.
     toasts: Entity<Toasts>,

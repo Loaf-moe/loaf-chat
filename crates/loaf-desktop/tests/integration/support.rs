@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use std::thread::sleep;
 use std::time::Instant;
 
-use gpui::{Bounds, Modifiers, Pixels, TestAppContext, VisualTestContext};
+use gpui::{Bounds, Modifiers, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px};
 use loaf_core::core::{AppState, CoreConfig, Platform};
 use loaf_core::fakes::{FakeMediaEngine, FakeSecretStore, ScriptedAuthBrowser};
 use loaf_core::ports::secret_store::SecretStore as _;
@@ -626,6 +626,34 @@ pub fn bounds(cx: &mut VisualTestContext, label: &str) -> Bounds<Pixels> {
 pub fn click(cx: &mut VisualTestContext, label: &str) {
     let center = bounds(cx, label).center();
     cx.simulate_click(center, Modifiers::none());
+}
+
+/// Scrolls the list whose first row is labelled `first` to its end, where
+/// the one labelled `last` is drawn and scrolling further doesn't move it.
+/// The rows come in batches, and each one moves the end down.
+#[track_caller]
+pub fn scroll_to_end(cx: &mut VisualTestContext, first: &str, last: &str) {
+    let position = bounds(cx, first).center();
+    wait_until(cx, |cx| {
+        scroll_down(cx, position);
+        if !is_shown(cx, last) {
+            return false;
+        }
+        let before = bounds(cx, last);
+        scroll_down(cx, position);
+        is_shown(cx, last) && bounds(cx, last) == before
+    });
+}
+
+/// Scrolls what is under `position` down, further than any list here is
+/// long.
+fn scroll_down(cx: &mut VisualTestContext, position: Point<Pixels>) {
+    cx.simulate_event(ScrollEvent {
+        position,
+        delta: ScrollDelta::Pixels(point(px(0.0), px(-100_000.0))),
+        ..ScrollEvent::default()
+    });
+    cx.run_until_parked();
 }
 
 /// Select all, then delete, as gpui-component binds it on each OS.

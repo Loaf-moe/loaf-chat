@@ -7,7 +7,7 @@ use alloc::rc::Rc;
 use core::cell::RefCell;
 use core::time::Duration;
 
-use gpui::{TestAppContext, VisualTestContext};
+use gpui::{TestAppContext, VisualTestContext, px, size};
 use loaf_core::calls::CallError;
 use loaf_core::fakes::FakeConnection;
 use loaf_core::ports::media_engine::{MediaEnd, MediaEvent};
@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 
 use crate::support::{
     Homeserver, Ports, banner, bounds, click, error_banner, icon_button, is_shown, list_row, open_app, pane_header,
-    person, sign_in, text, wait_for, wait_until, wait_until_gone,
+    person, scroll_to_end, sign_in, text, wait_for, wait_until, wait_until_gone,
 };
 
 /// The space the voice channels are in.
@@ -497,7 +497,6 @@ fn the_call_section_loads_then_shows_the_call(cx: &mut TestAppContext) {
     open_loaf(cx);
     wait_for(cx, &text("Alice"));
     let profile_name = bounds(cx, &text("Alice"));
-    let foot = bounds(cx, "shell foot");
     assert!(!is_shown(cx, &call_section("hangout")));
 
     pick(cx, "hangout");
@@ -506,14 +505,27 @@ fn the_call_section_loads_then_shows_the_call(cx: &mut TestAppContext) {
     assert!(is_shown(cx, &text(messages::JOINING)));
     assert!(bounds(cx, &call_section("hangout")).bottom() < profile_name.top());
     assert_eq!(bounds(cx, &text("Alice")), profile_name, "the profile stays as it was");
-    // The lists leave as much room below as the foot is tall.
-    assert!(bounds(cx, "shell foot").top() < foot.top());
 
     ports.media.release_connects();
     wait_for(cx, "call-section speaker");
     assert!(is_shown(cx, &call_section("hangout")));
     assert!(!is_shown(cx, "loading-loaf"));
     assert!(!is_shown(cx, &text(messages::JOINING)));
+}
+
+#[gpui::test]
+fn the_columns_last_row_scrolls_clear_of_the_call_section(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, voice) = Voice::open_joinable(cx, &ports);
+    join_hangout(cx, &ports, &voice);
+
+    // Too short a window for Loaf's rows above the foot.
+    cx.simulate_resize(size(px(900.0), px(300.0)));
+    cx.run_until_parked();
+    scroll_to_end(cx, &list_row("hangout"), &list_row("stage"));
+    let last = bounds(cx, &list_row("stage"));
+    let section = bounds(cx, &call_section("hangout"));
+    assert!(last.bottom() <= section.top(), "{last:?} under {section:?}");
 }
 
 #[gpui::test]
@@ -577,7 +589,7 @@ fn leave_takes_the_section_away(cx: &mut TestAppContext) {
 fn leave_works_while_joining(cx: &mut TestAppContext) {
     let ports = Ports::new();
     ports.media.hold_connects();
-    let (cx, _voice) = Voice::open_joinable(cx, &ports);
+    let (cx, voice) = Voice::open_joinable(cx, &ports);
     open_loaf(cx);
     pick(cx, "hangout");
     wait_for(cx, &call_section("hangout"));
@@ -586,9 +598,14 @@ fn leave_works_while_joining(cx: &mut TestAppContext) {
     click(cx, &icon_button(messages::LEAVE_CALL));
     wait_until(cx, |cx| !is_shown(cx, &call_section("hangout")));
     ports.media.release_connects();
-    cx.run_until_parked();
-    assert_eq!(connected(&ports), 0);
-    assert!(!is_shown(cx, &call_section("hangout")));
+    // Joining the lounge asks the homeserver and the token service first,
+    // so the hangout's connect, were it still waiting, would be made by the
+    // time the lounge's is.
+    click(cx, "rail-item Home");
+    pick(cx, "lounge");
+    wait_until_in_call(cx, &ports, &voice, LOUNGE);
+    assert_eq!(ports.media.connections().len(), 1, "only the lounge's");
+    assert_eq!(voice.calls.memberships_sent(HANGOUT), Vec::<Value>::new());
 }
 
 #[gpui::test]
