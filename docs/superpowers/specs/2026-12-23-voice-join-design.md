@@ -1,7 +1,8 @@
 # Joining a voice channel's call
 
 Date: 2026-12-23
-Status: waiting on Chris's approval; the desktop part also waits on the wires
+Status: approved by Chris 2026-12-23; the call section waits on the wires
+Plan: [voice join](../plans/2026-12-23-voice-join.md)
 Wires: asked of the design system session (brief:
 `design-system-brief-voice-join.md` in the sessions' shared notes folder);
 not published yet
