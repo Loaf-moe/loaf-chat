@@ -1,7 +1,8 @@
 //! A scrolling list of sections and rows: the channel column's list. Rows
 //! are virtualised by gpui-component's `v_virtual_list`, scrolled with its
-//! scrollbar, and moved through with the up and down keys gpui-component
-//! binds for lists. What it draws is Loaf's `ListRow` and `ListSection`.
+//! scrollbar, and moved through and opened with the up, down and Enter keys
+//! gpui-component binds for lists. What it draws is Loaf's `ListRow` and
+//! `ListSection`.
 
 use alloc::rc::Rc;
 
@@ -9,7 +10,7 @@ use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
     Render, RenderOnce, ScrollStrategy, SharedString, Size, Styled as _, Window, div, px, size,
 };
-use gpui_base::actions::{SelectDown, SelectUp};
+use gpui_base::actions::{Confirm, SelectDown, SelectUp};
 use gpui_component::scroll::Scrollbar;
 use gpui_component::{VirtualListScrollHandle, v_virtual_list};
 use gpui_kit_assets::IconName;
@@ -19,7 +20,7 @@ use crate::ui::icon_button::IconButton;
 use crate::ui::list_row::{Lead, ListRow, ListSection, RowState};
 use crate::ui::theme::{CONTROL_SM, SPACE_2};
 
-/// The key context gpui-component binds the up and down keys in.
+/// The key context gpui-component binds the up, down and Enter keys in.
 const KEY_CONTEXT: &str = "List";
 
 /// One thing in the list, in the order it shows.
@@ -27,10 +28,10 @@ const KEY_CONTEXT: &str = "List";
 pub enum ListEntry {
     /// A section header over the rows after it.
     Section(SharedString),
-    /// A row that a click or a key selects, unless it is an unjoined channel
-    /// ([`RowSpec::unjoined`]).
+    /// A row that a click or Enter opens, unless it is an unjoined channel
+    /// ([`RowAccess::Unjoined`]).
     Row(RowSpec),
-    /// A row drawn like the others that nothing selects.
+    /// A row drawn like the others that nothing opens.
     Label {
         /// Identifies the row across updates.
         key: SharedString,
@@ -43,21 +44,13 @@ pub enum ListEntry {
     },
 }
 
-/// Where a label sits among the rows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LabelPlace {
-    /// Over the rows after it, drawn like a row.
-    Over,
-    /// Under the row above it: muted and indented.
-    Under,
-}
-
-/// What a row shows that a click or a key selects, unless it is an
-/// unjoined channel ([`RowSpec::unjoined`]).
+/// What a row shows that a click or Enter opens, unless it is an
+/// unjoined channel ([`RowAccess::Unjoined`]).
 #[derive(Clone)]
 pub struct RowSpec {
-    /// Identifies the row across updates; the selection is kept by it.
-    key: SharedString,
+    /// Identifies the row across updates; the selection and the highlight
+    /// are kept by it.
+    pub key: SharedString,
     /// The name it shows.
     name: SharedString,
     /// What leads the name.
@@ -69,69 +62,8 @@ pub struct RowSpec {
 }
 
 impl RowSpec {
-    /// An openable row keyed `key` and named `name`, at the list's edge
-    /// with nothing leading it.
-    pub fn new(key: impl Into<SharedString>, name: impl Into<SharedString>) -> Self {
-        Self {
-            key: key.into(),
-            name: name.into(),
-            lead: Lead::None,
-            place: RowPlace::Edge,
-            access: RowAccess::Open,
-        }
-    }
-
-    /// Sets what leads the name.
-    #[must_use]
-    pub fn lead(mut self, lead: Lead) -> Self {
-        self.lead = lead;
-        self
-    }
-
-    /// Indents it under the row above.
-    #[must_use]
-    pub const fn nested(mut self) -> Self {
-        self.place = RowPlace::Nested;
-        self
-    }
-
-    /// Makes it a channel not joined yet: muted, never selected, with a
-    /// disabled join plus at its end whose tooltip is `join_label`.
-    #[must_use]
-    pub fn unjoined(mut self, join_label: impl Into<SharedString>) -> Self {
-        self.access = RowAccess::Unjoined {
-            join_label: join_label.into(),
-        };
-        self
-    }
-
-    /// What identifies the row across updates.
-    #[must_use]
-    pub const fn key(&self) -> &SharedString {
-        &self.key
-    }
-
-    /// The name it shows.
-    #[must_use]
-    pub const fn name(&self) -> &SharedString {
-        &self.name
-    }
-
-    /// What leads the name.
-    #[must_use]
-    pub const fn leading(&self) -> &Lead {
-        &self.lead
-    }
-
-    /// Whether it is indented under the row above.
-    #[must_use]
-    pub const fn is_nested(&self) -> bool {
-        matches!(self.place, RowPlace::Nested)
-    }
-
-    /// Whether a click or a key can select it.
-    #[must_use]
-    pub const fn is_pickable(&self) -> bool {
+    /// Whether the keys stop at it, and a click or Enter opens it.
+    const fn is_pickable(&self) -> bool {
         matches!(self.access, RowAccess::Open)
     }
 
@@ -156,18 +88,18 @@ enum RowPlace {
 
 /// Whether a row can be opened from here, and what its end shows when not.
 #[derive(Clone)]
-enum RowAccess {
-    /// Openable: a click or a key selects it, and nothing sits at its end.
+pub enum RowAccess {
+    /// Openable: a click or Enter opens it, and nothing sits at its end.
     Open,
-    /// A channel not joined yet: muted, never selected, with a disabled join
-    /// plus at its end.
+    /// A channel not joined yet: muted, never highlighted or opened, with a
+    /// disabled join plus at its end.
     Unjoined {
         /// The plus's tooltip: what it says it does.
         join_label: SharedString,
     },
 }
 
-/// Which way a key moves the selection.
+/// Which way a key moves the highlight.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
     /// Toward the top.
@@ -176,7 +108,21 @@ enum Step {
     Down,
 }
 
-/// The rows a list shows, which one is selected, its focus and its scroll.
+/// How the list's focus shows on its rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FocusLook {
+    /// The focus is elsewhere: nothing shows it.
+    Away,
+    /// The list has the focus and the mouse was used last: only the
+    /// highlight shows it.
+    Mouse,
+    /// The list has the focus and the keyboard was used last: the row the
+    /// keys are at has the focus ring.
+    Keyboard,
+}
+
+/// The rows a list shows, which one is open, which one the keys are at, its
+/// focus and its scroll.
 pub struct RowListState {
     /// What the list shows, in order.
     entries: Vec<ListEntry>,
@@ -186,9 +132,12 @@ pub struct RowListState {
         reason = "gpui-component's v_virtual_list takes its sizes as an Rc<Vec<_>>"
     )]
     sizes: Rc<Vec<Size<Pixels>>>,
-    /// The key of the selected row.
+    /// The key of the open row.
     selected: Option<SharedString>,
-    /// Where the up and down keys land.
+    /// The key of the row the up and down keys moved to since a row was
+    /// last opened; `None` leaves the keys at the open row.
+    highlighted: Option<SharedString>,
+    /// Where the up, down and Enter keys land.
     focus: FocusHandle,
     /// How far it is scrolled.
     scroll: VirtualListScrollHandle,
@@ -198,12 +147,13 @@ pub struct RowListState {
 }
 
 impl RowListState {
-    /// An empty list with nothing selected.
+    /// An empty list with nothing open or highlighted.
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             entries: Vec::new(),
             sizes: Rc::default(),
             selected: None,
+            highlighted: None,
             focus: cx.focus_handle().tab_stop(true),
             scroll: VirtualListScrollHandle::new(),
             room_below: SPACE_2,
@@ -232,47 +182,50 @@ impl RowListState {
         furthest > px(0.0) && self.scroll.offset().y.abs() >= furthest
     }
 
-    /// Shows `entries`, keeping the selection when its row is still there
-    /// and can still be picked.
+    /// Shows `entries`, keeping the selection and the highlight when their
+    /// rows are still there and can still be picked.
     pub fn show(&mut self, entries: Vec<ListEntry>, cx: &mut Context<Self>) {
         self.sizes = Rc::new(sizes_of(&entries));
         self.entries = entries;
-        self.drop_lost_selection();
+        self.selected = self.selected.take().filter(|key| self.is_listed(key));
+        self.highlighted = self.highlighted.take().filter(|key| self.is_listed(key));
         cx.notify();
     }
 
-    /// Selects nothing when the selected row is no longer listed or can no
-    /// longer be picked.
-    fn drop_lost_selection(&mut self) {
-        if self
-            .selected
-            .as_ref()
-            .is_some_and(|key| self.pickable_position(key).is_none())
-        {
-            self.selected = None;
-        }
+    /// Whether `key` is a pickable row's.
+    fn is_listed(&self, key: &SharedString) -> bool {
+        self.pickable_position(key).is_some()
     }
 
-    /// The key of the selected row.
+    /// The key of the open row.
     #[must_use]
     pub const fn selection(&self) -> Option<&SharedString> {
         self.selected.as_ref()
     }
 
-    /// Selects nothing.
+    /// Leaves nothing open or highlighted.
     pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
         self.selected = None;
+        self.highlighted = None;
         cx.notify();
     }
 
-    /// Selects the row `key`.
-    fn select(&mut self, key: SharedString, cx: &mut Context<Self>) {
+    /// Opens the row `key`: it is the selection, and the keys are at it. A
+    /// click and Enter both open a row here.
+    fn open(&mut self, key: SharedString, cx: &mut Context<Self>) {
         self.selected = Some(key);
+        self.highlighted = None;
         cx.notify();
     }
 
-    /// The pickable rows, top to bottom, as their entry index and key.
-    fn pickable_rows(&self) -> impl DoubleEndedIterator<Item = (usize, &SharedString)> + Clone {
+    /// The key of the row the keys are at: the highlighted row, or the open
+    /// one with nothing highlighted.
+    fn key_position(&self) -> Option<&SharedString> {
+        self.highlighted.as_ref().or(self.selected.as_ref())
+    }
+
+    /// The pickable rows, as their entry index and key.
+    fn pickable_rows(&self) -> impl Iterator<Item = (usize, &SharedString)> {
         self.entries
             .iter()
             .enumerate()
@@ -294,22 +247,33 @@ impl RowListState {
         self.pickable_rows().position(|(_, pickable)| pickable == key)
     }
 
-    /// Moves the selection one pickable row by `step`, stopping at the ends,
+    /// Moves the highlight one pickable row by `step`, stopping at the ends,
     /// and scrolls it into view.
-    fn move_selection(&mut self, step: Step, cx: &mut Context<Self>) {
+    fn move_highlight(&mut self, step: Step, cx: &mut Context<Self>) {
         if let Some((index, key)) = self.step_target(step) {
             self.scroll.scroll_to_item(index, ScrollStrategy::Top);
-            self.select(key, cx);
+            self.highlighted = Some(key);
+            cx.notify();
         }
     }
 
-    /// The pickable row one `step` from the selection, as its entry index and
-    /// key: the selection itself at an end, the first or last pickable row
-    /// with nothing selected; `None` when no row can be picked.
+    /// The pickable row one `step` from the one the keys are at, as its entry
+    /// index and key: that row itself at an end, the first or last pickable
+    /// row when the keys are at none; `None` when no row can be picked.
     fn step_target(&self, step: Step) -> Option<(usize, SharedString)> {
-        let target = match step {
-            Step::Down => self.row_after_selection(self.pickable_rows()),
-            Step::Up => self.row_after_selection(self.pickable_rows().rev()),
+        let rows: Vec<(usize, &SharedString)> = self.pickable_rows().collect();
+        let position = self.key_position().and_then(|key| self.pickable_position(key));
+        let target = match (step, position) {
+            (Step::Down, None) => rows.first(),
+            (Step::Up, None) => rows.last(),
+            (Step::Down, Some(at)) => at
+                .checked_add(1)
+                .and_then(|next| rows.get(next))
+                .or_else(|| rows.get(at)),
+            (Step::Up, Some(at)) => at
+                .checked_sub(1)
+                .and_then(|next| rows.get(next))
+                .or_else(|| rows.get(at)),
         };
         target.map(|(index, key)| (index, key.clone()))
     }
@@ -329,22 +293,46 @@ impl RowListState {
         }
     }
 
-    /// Selects the pickable row above the selection.
-    fn select_up(&mut self, _: &SelectUp, _window: &mut Window, cx: &mut Context<Self>) {
-        self.move_selection(Step::Up, cx);
+    /// Highlights the pickable row above the one the keys are at.
+    fn highlight_up(&mut self, _: &SelectUp, _window: &mut Window, cx: &mut Context<Self>) {
+        self.move_highlight(Step::Up, cx);
     }
 
-    /// Selects the pickable row below the selection.
-    fn select_down(&mut self, _: &SelectDown, _window: &mut Window, cx: &mut Context<Self>) {
-        self.move_selection(Step::Down, cx);
+    /// Highlights the pickable row below the one the keys are at.
+    fn highlight_down(&mut self, _: &SelectDown, _window: &mut Window, cx: &mut Context<Self>) {
+        self.move_highlight(Step::Down, cx);
     }
 
-    /// The entry at `index` as it draws; `focused` rings the selected row.
-    fn draw_entry(&self, index: usize, focused: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// Opens the row the keys are at; does nothing when they are at none.
+    fn open_at_keys(&mut self, _: &Confirm, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(key) = self.key_position().cloned() {
+            self.open(key, cx);
+        }
+    }
+
+    /// How the list's focus shows on its rows now.
+    fn focus_look(&self, window: &Window) -> FocusLook {
+        if !self.focus.is_focused(window) {
+            FocusLook::Away
+        } else if window.last_input_was_keyboard() {
+            FocusLook::Keyboard
+        } else {
+            FocusLook::Mouse
+        }
+    }
+
+    /// The entry at `index` as it draws while the list's focus shows as
+    /// `focus`.
+    fn draw_entry(&self, index: usize, focus: FocusLook, cx: &mut Context<Self>) -> Option<AnyElement> {
         Some(match self.entries.get(index)? {
             ListEntry::Section(label) => ListSection::new(label.clone()).first(index == 0).into_any_element(),
-            ListEntry::Row(spec) => self.draw_row(spec, focused, cx).into_any_element(),
-            ListEntry::Label { key, name, lead, place } => {
+            ListEntry::Row(spec) => self.draw_row(spec, focus, cx).into_any_element(),
+            ListEntry::Label {
+                key,
+                name,
+                lead,
+                nested,
+            } => {
                 let row = ListRow::new(key.clone(), name.clone()).lead(lead.clone());
                 let row = match place {
                     LabelPlace::Over => row,
@@ -355,26 +343,32 @@ impl RowListState {
         })
     }
 
-    /// The state `spec`'s row draws in: muted when it can't be opened,
-    /// focused when it is selected and `focused`, selected, or plain.
-    fn row_state(&self, spec: &RowSpec, focused: bool) -> RowState {
+    /// The state `spec`'s row draws in while the list's focus shows as
+    /// `focus`: muted when it can't be opened, selected when it is open,
+    /// with the ring when the keyboard is at it, and highlighted when the
+    /// keys are at it and it isn't open.
+    fn row_state(&self, spec: &RowSpec, focus: FocusLook) -> RowState {
+        let is_open = self.selected.as_ref() == Some(&spec.key);
+        let is_at_keys = self.key_position() == Some(&spec.key);
         if !spec.is_pickable() {
             RowState::Muted
-        } else if self.selected.as_ref() != Some(&spec.key) {
-            RowState::Plain
-        } else if focused {
+        } else if is_open && is_at_keys && focus == FocusLook::Keyboard {
             RowState::Focused
-        } else {
+        } else if is_open {
             RowState::Selected
+        } else if is_at_keys && focus != FocusLook::Away {
+            RowState::Highlighted
+        } else {
+            RowState::Plain
         }
     }
 
-    /// `spec` as a row; picking it selects it and focuses the list.
-    fn draw_row(&self, spec: &RowSpec, focused: bool, cx: &mut Context<Self>) -> ListRow {
+    /// `spec` as a row; clicking it opens it and focuses the list.
+    fn draw_row(&self, spec: &RowSpec, focus: FocusLook, cx: &mut Context<Self>) -> ListRow {
         let mut row = ListRow::new(spec.key.clone(), spec.name.clone())
             .lead(spec.lead.clone())
-            .state(self.row_state(spec, focused));
-        if spec.is_nested() {
+            .state(self.row_state(spec, focus));
+        if spec.nested {
             row = row.nested();
         }
         if let RowAccess::Unjoined { join_label } = &spec.access {
@@ -388,7 +382,7 @@ impl RowListState {
         if spec.is_pickable() {
             let key = spec.key.clone();
             row = row.on_click(cx.listener(move |state, _, window, cx| {
-                state.select(key.clone(), cx);
+                state.open(key.clone(), cx);
                 window.focus(&state.focus, cx);
             }));
         }
@@ -422,12 +416,13 @@ fn entry_height(index: usize, entry: &ListEntry) -> Pixels {
 
 impl Render for RowListState {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let focused = self.focus.is_focused(window) && window.last_input_was_keyboard();
+        let focus = self.focus_look(window);
         div()
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
-            .on_action(cx.listener(Self::select_up))
-            .on_action(cx.listener(Self::select_down))
+            .on_action(cx.listener(Self::highlight_up))
+            .on_action(cx.listener(Self::highlight_down))
+            .on_action(cx.listener(Self::open_at_keys))
             .relative()
             .size_full()
             .child(
@@ -437,7 +432,7 @@ impl Render for RowListState {
                     Rc::clone(&self.sizes),
                     move |state: &mut Self, range, _window, cx| {
                         range
-                            .filter_map(|index| state.draw_entry(index, focused, cx))
+                            .filter_map(|index| state.draw_entry(index, focus, cx))
                             .collect::<Vec<_>>()
                     },
                 )
@@ -449,10 +444,10 @@ impl Render for RowListState {
     }
 }
 
-/// The list over `state`; the selection is read from the state.
+/// The list over `state`; the selection and the highlight are read from the state.
 #[derive(IntoElement)]
 pub struct RowList {
-    /// The rows, the selection, the focus and the scroll.
+    /// The rows, the selection, the highlight, the focus and the scroll.
     state: Entity<RowListState>,
 }
 
@@ -472,6 +467,8 @@ impl RenderOnce for RowList {
 
 #[cfg(test)]
 mod unit_tests {
+    use core::cell::Cell;
+
     use gpui::{
         AppContext as _, Context, Entity, Modifiers, Render, TestAppContext, VisualTestContext, Window,
         WindowAppearance,
@@ -597,17 +594,91 @@ mod unit_tests {
         assert!(cx.debug_bounds("list-row Adalind muted").is_none());
     }
 
+    /// Gives the list the keyboard's focus with nothing clicked.
+    fn focus(list: &Entity<RowListState>, cx: &mut VisualTestContext) {
+        let focus = list.read_with(cx, |list, _| list.focus.clone());
+        cx.update(|window, cx| window.focus(&focus, cx));
+        cx.run_until_parked();
+    }
+
     #[gpui::test]
-    fn down_and_up_move_the_selection_past_sections(cx: &mut TestAppContext) {
+    fn down_and_up_move_the_highlight_and_open_nothing(cx: &mut TestAppContext) {
+        let (list, cx) = open(cx, usual());
+        focus(&list, cx);
+        cx.simulate_keystrokes("down down");
+        assert_eq!(selection(&list, cx), None);
+        assert!(cx.debug_bounds("list-row design highlighted").is_some());
+        assert!(cx.debug_bounds("list-row general highlighted").is_none());
+        cx.simulate_keystrokes("up");
+        assert_eq!(selection(&list, cx), None);
+        assert!(cx.debug_bounds("list-row general highlighted").is_some());
+        assert!(cx.debug_bounds("list-row design highlighted").is_none());
+    }
+
+    #[gpui::test]
+    fn the_highlight_starts_from_the_open_row_and_leaves_it_open(cx: &mut TestAppContext) {
         let (list, cx) = open(cx, usual());
         click(cx, "list-row general");
         cx.simulate_keystrokes("down");
-        cx.run_until_parked();
-        assert_eq!(selection(&list, cx).as_deref(), Some("!design:x"));
-        assert!(cx.debug_bounds("list-row design selected").is_some());
-        cx.simulate_keystrokes("up");
-        cx.run_until_parked();
         assert_eq!(selection(&list, cx).as_deref(), Some("!general:x"));
+        assert!(cx.debug_bounds("list-row general selected").is_some());
+        assert!(cx.debug_bounds("list-row design highlighted").is_some());
+    }
+
+    #[gpui::test]
+    fn enter_opens_the_highlighted_row(cx: &mut TestAppContext) {
+        let (list, cx) = open(cx, usual());
+        focus(&list, cx);
+        cx.simulate_keystrokes("down");
+        assert_eq!(selection(&list, cx), None);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(selection(&list, cx).as_deref(), Some("!general:x"));
+        assert!(cx.debug_bounds("list-row general selected").is_some());
+    }
+
+    #[gpui::test]
+    fn enter_with_nothing_highlighted_opens_nothing(cx: &mut TestAppContext) {
+        let (list, cx) = open(cx, usual());
+        focus(&list, cx);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(selection(&list, cx), None);
+        cx.simulate_keystrokes("down enter");
+        assert_eq!(selection(&list, cx).as_deref(), Some("!general:x"));
+    }
+
+    #[gpui::test]
+    fn a_click_and_enter_open_a_row_the_same_way(cx: &mut TestAppContext) {
+        let (list, cx) = open(cx, usual());
+        let notified = Rc::new(Cell::new(0_u32));
+        let count = Rc::clone(&notified);
+        cx.update(|_, cx| cx.observe(&list, move |_, _| count.set(count.get().saturating_add(1))))
+            .detach();
+
+        click(cx, "list-row general");
+        assert_eq!(selection(&list, cx).as_deref(), Some("!general:x"));
+        assert_eq!(notified.get(), 1);
+
+        list.update(cx, RowListState::clear_selection);
+        cx.simulate_keystrokes("down");
+        assert_eq!(selection(&list, cx), None);
+        notified.set(0);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(selection(&list, cx).as_deref(), Some("!general:x"));
+        assert_eq!(notified.get(), 1);
+    }
+
+    #[gpui::test]
+    fn a_highlighted_row_that_goes_is_highlighted_no_more(cx: &mut TestAppContext) {
+        let (list, cx) = open(cx, usual());
+        focus(&list, cx);
+        cx.simulate_keystrokes("down down");
+        assert!(cx.debug_bounds("list-row design highlighted").is_some());
+        list.update(cx, |list, cx| list.show(vec![channel("general")], cx));
+        cx.simulate_keystrokes("enter");
+        assert_eq!(selection(&list, cx), None);
+        list.update(cx, |list, cx| list.show(usual(), cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("list-row design highlighted").is_none());
     }
 
     /// Moves `list`'s selection by `step` and returns the selected row's key.
@@ -754,13 +825,11 @@ mod unit_tests {
     #[gpui::test]
     fn the_keys_step_past_nested_entries(cx: &mut TestAppContext) {
         let (list, cx) = open(cx, with_a_call());
-        click(cx, "list-row hangout");
-        cx.simulate_keystrokes("down");
-        cx.run_until_parked();
-        assert_eq!(selection(&list, cx).as_deref(), Some("!general:x"));
+        focus(&list, cx);
+        cx.simulate_keystrokes("down down");
+        assert!(cx.debug_bounds("list-row general highlighted").is_some());
         cx.simulate_keystrokes("up");
-        cx.run_until_parked();
-        assert_eq!(selection(&list, cx).as_deref(), Some("!hangout:x"));
+        assert!(cx.debug_bounds("list-row hangout highlighted").is_some());
     }
 
     #[gpui::test]

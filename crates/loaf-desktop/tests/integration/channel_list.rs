@@ -13,7 +13,7 @@ use loaf_desktop::messages;
 
 use crate::support::{
     DisplayNameAnswer, Homeserver, Ports, banner, bounds, button, click, error_banner, heading, icon_button, is_shown,
-    list_row, list_section, open_app, sign_in, text, wait_for, wait_until,
+    list_row, list_section, open_app, pane_header, sign_in, text, wait_for, wait_until,
 };
 
 /// A room outside every space, named `name`.
@@ -488,6 +488,23 @@ fn selecting_a_row_marks_it_and_opens_its_room(cx: &mut TestAppContext) {
     wait_for(cx, "pane-header general");
     assert!(!is_shown(cx, &text(messages::PICK_A_CHANNEL)));
     assert!(is_shown(cx, "heading Loaf"));
+}
+
+#[gpui::test]
+fn the_arrow_keys_open_nothing_until_enter(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _shell) = Shell::open(cx, &ports);
+    open_loaf(cx);
+
+    // A section opens nothing; clicking it puts the keys in the list.
+    click(cx, &list_section("Projects"));
+    cx.simulate_keystrokes("down");
+    wait_for(cx, "list-row welcome highlighted");
+    assert!(is_shown(cx, &text(messages::PICK_A_CHANNEL)));
+
+    cx.simulate_keystrokes("enter");
+    wait_for(cx, &pane_header("welcome"));
+    assert!(is_shown(cx, "list-row welcome selected"));
 }
 
 #[gpui::test]

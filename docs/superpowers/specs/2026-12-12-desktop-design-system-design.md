@@ -193,8 +193,8 @@ provides what its page's last line lists, and nothing else.
 | Tabs | 2 to 5 labels, selected, optional Count | Selected pill rises in |
 | Logo | lockup, mark, wordmark, app icon, single ink; second word; size | Cat SVG from the design system's Logo (the Dart app's artwork) |
 | Heading | display style with one emphasised italic accent word | `accent-on-ink` on ink panels |
-| ListRow | name; leading icon, 24px avatar or nothing; selected, nested, muted, focused; trailing control; section header (`ListSection`), closer to the top when first | Fill changes at once; the focus ring is an inset shadow |
-| RowList | sections and rows from a `RowListState` entity; selection by row key, kept across updates; up and down skip sections and rows that can't be picked | gpui-component's `v_virtual_list` and scrollbar, and the up and down keys it binds in its `List` context |
+| ListRow | name; leading icon, 24px avatar or nothing; highlighted, selected, nested, muted, focused; trailing control; section header (`ListSection`), closer to the top when first | Fill changes at once; the focus ring is an inset shadow |
+| RowList | sections and rows from a `RowListState` entity; selection by row key, kept across updates; up and down move a highlight, skipping sections and rows that can't be picked, and Enter opens the row it is at as a click does | gpui-component's `v_virtual_list` and scrollbar, and the up, down and Enter keys it binds in its `List` context |
 | SpaceRail | Home icon button, divider, one 40px room avatar per space; current marker; tooltip names | |
 | Progress | arrived of expected; 0 of 0 is empty | gpui-component's `Progress` at 6px in `ink` |
 | InsetPanel, Divider | the `surface` panel with a hairline top and leading edge and a `radius-xl` corner; hairlines across and down | |
