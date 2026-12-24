@@ -155,7 +155,8 @@ impl Connections {
     ///
     /// # Errors
     ///
-    /// Every backend failed, with the first one's error.
+    /// Every backend failed, with the first one's error; or the account
+    /// isn't in the room any more.
     pub(crate) async fn settle(&mut self) -> Result<(), CallError> {
         loop {
             if self.links.iter().any(|link| link.connected().is_some()) {
@@ -172,7 +173,8 @@ impl Connections {
     ///
     /// # Errors
     ///
-    /// A connection that was up ended; `work` is dropped.
+    /// A connection that was up ended, or the account isn't in the room any
+    /// more; `work` is dropped.
     pub(crate) async fn run_while<T>(&mut self, work: impl Future<Output = T>) -> Result<T, CallError> {
         let mut work = pin!(work);
         loop {
@@ -189,11 +191,11 @@ impl Connections {
     ///
     /// # Errors
     ///
-    /// A connection that was up ended.
+    /// A connection that was up ended, or the account isn't in the room any
+    /// more.
     pub(crate) async fn step(&mut self) -> Result<(), CallError> {
         if self.is_outdated {
-            self.read_others().await;
-            return Ok(());
+            return self.read_room().await;
         }
         select! {
             () = self.changes.next() => self.is_outdated = true,
@@ -236,13 +238,22 @@ impl Connections {
 
     /// Reads who is in the call and connects accordingly. When the store
     /// can't be read (logged) the connections stay as they are.
-    async fn read_others(&mut self) {
+    ///
+    /// # Errors
+    ///
+    /// [`CallError::NotAVoiceChannel`] when the account isn't in the room
+    /// any more: it left, or was kicked or banned.
+    async fn read_room(&mut self) -> Result<(), CallError> {
+        if !self.connector.room.is_joined() {
+            return Err(CallError::NotAVoiceChannel);
+        }
         let others = self.connector.room.other_members().await;
         self.is_outdated = false;
         match others {
             Ok(others) => self.follow(others),
             Err(error) => tracing::warn!(%error, "couldn't read who is in the call"),
         }
+        Ok(())
     }
 
     /// Connects to the backends `others` are on, drops the connections
@@ -523,7 +534,8 @@ impl Connected {
 }
 
 /// Waits for the first of `links` to change, takes the change in, and
-/// returns the link's index and what changed. Nothing is lost when this stops being awaited.
+/// returns the link's index and what changed. Nothing is lost when this stops
+/// being awaited.
 ///
 /// # Errors
 ///

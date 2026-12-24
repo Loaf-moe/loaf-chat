@@ -233,7 +233,8 @@ pub enum CallError {
         /// The media engine's own text.
         text: String,
     },
-    /// The room is no voice channel the account has joined.
+    /// The room is no voice channel the account has joined, or the account
+    /// left it, or was kicked or banned, during the call.
     #[error("not a voice channel the account is in")]
     NotAVoiceChannel,
     /// Anything with no variant of its own, whole.

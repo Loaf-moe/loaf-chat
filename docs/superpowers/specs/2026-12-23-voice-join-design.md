@@ -273,7 +273,8 @@ pub enum CallConnection { Joining, Connected, Reconnecting }
   that rule is core's.
 - `join` for the room of the active call changes nothing.
 - `join` for a room that isn't a voice channel the account has joined
-  reports `Ended` with `CallError::NotAVoiceChannel`.
+  reports `Ended` with `CallError::NotAVoiceChannel`; so does a call whose
+  room the account leaves.
 - `Ended` stays the status until the next `join`; how long the app shows it
   is the app's.
 - The channel's name comes from the `Channel` the app already holds: the
@@ -300,7 +301,7 @@ holding the real terms; SDK and port errors convert with `From`:
 | `TokenServiceUnreachable { service }` | `/sfu/get` can't be reached, or answers 5xx with no Matrix error | see below |
 | `BackendUnreachable { host }` | LiveKit gave up connecting or reconnecting | by LiveKit, 3 tries / about 60 s |
 | `NoAudioOutput { text }` | this machine's audio output can't be opened | no |
-| `NotAVoiceChannel` | `join` on anything else | no |
+| `NotAVoiceChannel` | `join` on anything else, or the account is no longer in the call's room | no |
 | `Other { code, text }` | anything with no variant of its own, whole | no |
 
 `/sfu/get` is our one request no SDK retries. It goes through the HTTP
@@ -379,9 +380,13 @@ its answer is still awaited.
   next 5 s restart.
 - **A membership the homeserver refuses** while it is sent again or
   extended, as when the account was kicked from the room, ends the call
-  with `MembershipRefused` (decided by Chris). A refusal is any 4xx with a
-  Matrix error but 429, here as at join: a 429 or a 5xx is a failure like
-  any other, and the call goes on.
+  with `MembershipRefused` (decided by Chris). A refusal is any 4xx
+  but 429, here as at join: a 429 or a 5xx is a failure like any other, and
+  the call goes on.
+- **The account is no longer in the room:** when sync shows it was kicked
+  or banned, or left from another device, the call ends with
+  `NotAVoiceChannel`. The homeserver may refuse the leave requests that
+  follow; that is logged.
 - **People coming and going:** a member whose backend has no connection
   yet gets one (token, connect); a connection nobody is on any more is
   dropped.
@@ -542,7 +547,8 @@ connections and timers and ends with the call or the session.
   - leaving sends the empty membership and cancels the delayed leave;
     leaving mid-join at each step ends clean;
   - joining a second call leaves the first;
-  - joining a text channel is `NotAVoiceChannel`;
+  - joining a text channel is `NotAVoiceChannel`, and so is leaving the
+    room during its call, which drops the connection;
   - signing out while in a call leaves it and ends the statuses.
 - **Core, more:** one backend of two refusing leaves the call connected
   with that backend in `unheard`; two failing are both in it; every backend
