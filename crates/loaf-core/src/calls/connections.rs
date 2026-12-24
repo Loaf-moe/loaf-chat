@@ -288,19 +288,126 @@ impl CallMedia for Connections {
                     self.hand_keys_to(index);
                 }
             }
-            Some((sender, standing)) = self.sender_checks.next() => self.judge_keys_of(&sender, &standing),
-            Some(()) = self.closing.next() => {}
+        )
+    }
+
+    /// The connection, when it is up.
+    const fn connected(&self) -> Option<&Connected> {
+        match &self.state {
+            LinkState::Up(connected) => Some(connected),
+            LinkState::Connecting {
+                attempt: _,
+                last_failure: _,
+            }
+            | LinkState::Failed(_) => None,
+        }
+    }
+
+    /// Why the backend can't be connected to; while it is tried again, why
+    /// it couldn't be for people who are still on it.
+    const fn error(&self) -> Option<&CallError> {
+        match &self.state {
+            LinkState::Failed(error) => Some(error),
+            LinkState::Connecting {
+                attempt: _,
+                last_failure: Some(failure),
+            } => Some(&failure.error),
+            LinkState::Connecting {
+                attempt: _,
+                last_failure: None,
+            }
+            | LinkState::Up(_) => None,
+        }
+    }
+
+    /// Disconnects the connection, once the returned future is awaited;
+    /// `None` when it isn't up. A try under way is given up on.
+    fn disconnect(self) -> Option<BoxFuture<'static, ()>> {
+        match self.state {
+            LinkState::Up(connected) => Some(connected.connection.disconnect()),
+            LinkState::Connecting {
+                attempt: _,
+                last_failure: _,
+            }
+            | LinkState::Failed(_) => None,
+        }
+    }
+}
+
+impl Connected {
+    /// Waits for the next event of the connection and takes it in.
+    ///
+    /// # Errors
+    ///
+    /// The connection ended.
+    async fn advance(&mut self) -> Result<(), CallError> {
+        match self.connection.next_event().await {
+            Some(MediaEvent::Reconnecting) => self.is_reconnecting = true,
+            Some(MediaEvent::Reconnected) => self.is_reconnecting = false,
+            Some(
+                MediaEvent::Voices(_)
+                | MediaEvent::DeviceFellBack {
+                    direction: _,
+                    gone: _,
+                    now: _,
+                }
+                | MediaEvent::InputsChanged,
+            ) => {}
+            Some(MediaEvent::Ended(end)) => return Err(CallError::from_media_end(end, &self.host)),
+            None => return Err(CallError::from_media_end(MediaEnd::Unreachable, &self.host)),
         }
         Ok(())
     }
 
-    fn health(&self) -> MediaHealth {
-        let mut connections = self.links.iter().filter_map(Link::connection);
-        MediaHealth {
-            connection: if connections.any(BackendConnection::is_reconnecting) {
-                CallConnection::Reconnecting
-            } else {
-                CallConnection::Connected
+    /// Sets `key` on the connection.
+    fn set_key(&self, key: &MediaKey) {
+        self.connection.set_key(&key.identity, key.index, key.key.clone());
+    }
+}
+
+/// Waits for the first of `links` to change, takes the change in, and
+/// returns the link's index and what changed. Nothing is lost when this stops
+/// being awaited.
+///
+/// # Errors
+///
+/// A connection that was up ended.
+///
+/// # Requires
+///
+/// `links` has at least one link; it panics with none.
+async fn advance_first(links: &mut [Link]) -> Result<(usize, LinkChange), CallError> {
+    let (advanced, index, _) = select_all(links.iter_mut().map(|link| link.advance().boxed())).await;
+    advanced.map(|change| (index, change))
+}
+
+impl CallError {
+    /// The `LiveKit` server at `url` couldn't be connected to, for the reason
+    /// `error`.
+    fn from_media(error: MediaError, url: &str) -> Self {
+        match error {
+            MediaError::Unreachable => Self::BackendUnreachable {
+                host: host_with_port(url),
+            },
+            MediaError::NoAudioOutput { message } => Self::NoAudioOutput { text: message },
+            MediaError::MicrophoneRefused => Self::MicrophoneRefused,
+            MediaError::NoAudioInput { message } => Self::NoAudioInput { text: message },
+            MediaError::Other { message } => Self::Other {
+                code: host_with_port(url),
+                text: message,
+            },
+        }
+    }
+
+    /// The connection to the `LiveKit` server at `host` ended with `end`.
+    fn from_media_end(end: MediaEnd, host: &str) -> Self {
+        match end {
+            MediaEnd::Unreachable => Self::BackendUnreachable { host: host.to_owned() },
+            MediaEnd::Removed => Self::Removed,
+            MediaEnd::Closed => Self::CallClosed,
+            MediaEnd::Other(text) => Self::Other {
+                code: host.to_owned(),
+                text,
             },
             unheard: self
                 .links
