@@ -456,11 +456,16 @@ connections and timers and ends with the call or the session.
   the list of toasts on show, each permanent or timed, with a timed one's
   5 s countdown, drawn as Banners in the foot; the "can't reach" warning
   the foot draws today becomes a permanent toast; opening a voice row
-  calls `join`.
+  calls `join`, also when that row is open already, so a call that ended
+  or was left is joined again from its row (core changes nothing when the
+  account is in it).
 - `ui/row_list.rs` and the column: the arrow keys move a highlight and
-  Enter opens the highlighted row through the same path a click takes.
-- `quit.rs` / `startup.rs`: the closure that quits awaits `calls.leave()`
-  and then calls `cx.quit()`.
+  Enter opens the highlighted row through the same path a click takes,
+  which emits `RowOpening`. The highlight starts from the open row.
+- `quit.rs`: every way to quit (the last window closing, the shortcut, the
+  menu) awaits `calls.leave()` and then calls `cx.quit()`. gpui's own quit
+  on the last window closing, its default on Linux, is turned off, so the
+  leave isn't cut short.
 - `ui/`: whatever components the wires name (the call section, the
   5-second error), built on gpui-component where one fits.
 - `messages.rs`: the call section's words, the reconnecting line, and one

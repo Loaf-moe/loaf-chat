@@ -7,8 +7,9 @@
 use alloc::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    Render, RenderOnce, ScrollStrategy, SharedString, Size, Styled as _, Window, div, px, size,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Render, RenderOnce, ScrollStrategy, SharedString, Size, Styled as _, Window, div, px,
+    size,
 };
 use gpui_base::actions::{Confirm, SelectDown, SelectUp};
 use gpui_component::scroll::Scrollbar;
@@ -146,6 +147,15 @@ pub struct RowListState {
     room_below: Pixels,
 }
 
+/// The opening of a row by a click or Enter, whether or not it was open already.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RowOpening {
+    /// The key of the row.
+    pub key: SharedString,
+}
+
+impl EventEmitter<RowOpening> for RowListState {}
+
 impl RowListState {
     /// An empty list with nothing open or highlighted.
     pub fn new(cx: &mut Context<Self>) -> Self {
@@ -210,11 +220,12 @@ impl RowListState {
         cx.notify();
     }
 
-    /// Opens the row `key`: it is the selection, and the keys are at it. A
-    /// click and Enter both open a row here.
+    /// Opens the row `key`: it is the selection, the keys are at it, and
+    /// [`RowOpening`] is emitted. A click and Enter both open a row here.
     fn open(&mut self, key: SharedString, cx: &mut Context<Self>) {
-        self.selected = Some(key);
+        self.selected = Some(key.clone());
         self.highlighted = None;
+        cx.emit(RowOpening { key });
         cx.notify();
     }
 

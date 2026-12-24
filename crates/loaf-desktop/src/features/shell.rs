@@ -18,12 +18,12 @@ use gpui::{
 use loaf_core::rooms::{Channel, DirectRow, LiveList, RoomId, Rooms, Space, SpaceRow, SyncState};
 use loaf_core::session::{Account, Ended};
 
-use crate::bridge::{Bridge, ObservedProfile, ObservedRows, ObservedSync};
-use crate::messages;
+use crate::bridge::{Bridge, ObservedCall, ObservedProfile, ObservedRows, ObservedSync};
+use crate::messages::{self, TRYING_AGAIN, cant_reach};
 use crate::ui::banner::{Banner, BannerTone};
 use crate::ui::inset_panel::{Divider, InsetPanel};
-use crate::ui::row_list::{ListEntry, RowListState, RowSpec};
-use crate::ui::space_rail::{self, RailItem, SpaceRail};
+use crate::ui::row_list::{ListEntry, RowListState, RowOpening, RowSpec};
+use crate::ui::space_rail::{RailItem, SpaceRail};
 use crate::ui::surface::Surface;
 use crate::ui::text::{Text, TextStyle, Tone};
 use crate::ui::theme::SPACE_2;
@@ -57,6 +57,8 @@ pub struct Shell {
     sync: Entity<ObservedSync>,
     /// The account's profile, for the card.
     profile: Entity<ObservedProfile>,
+    /// The account's call: a voice channel's row joins its call here.
+    call: Entity<ObservedCall>,
     /// The rail's spaces.
     spaces: Entity<ObservedRows<Space>>,
     /// The rail's tiles, one per space in `spaces`, made again as they
@@ -76,9 +78,10 @@ pub struct Shell {
     /// `None` until the foot is first drawn, while each list keeps its own.
     room_below: Option<Pixels>,
     /// Redraws the shell as the sync, the profile and the spaces change,
-    /// goes Home when the open space leaves the rail, and opens the room
-    /// whose row is selected.
-    _observing: [Subscription; 4],
+    /// goes Home when the open space leaves the rail, opens the room whose
+    /// row is selected, and joins the call of a voice channel whose row is
+    /// opened.
+    _observing: [Subscription; 5],
 }
 
 /// What the pane shows of the open room.
@@ -262,40 +265,41 @@ impl Shell {
         cx: &mut App,
     ) -> Result<Entity<Self>, Ended> {
         let rooms = account.rooms();
-        let profile = Bridge::observe_profile(&account, cx)?;
-        let spaces = Bridge::observe_rows(rooms.spaces()?, cx);
-        let (direct, home_rooms) = Self::home_lists(&rooms)?;
-        Ok(cx.new(|cx: &mut Context<Self>| {
-            let column = cx.new(RowListState::new);
-            let observing = [
-                cx.observe(&sync, |_, _, cx| cx.notify()),
-                cx.observe(&profile, |_, _, cx| cx.notify()),
-                cx.observe(&spaces, |this, _, cx| {
-                    this.rail_items = Self::rail_items(&this.spaces, cx);
-                    this.close_gone_space(cx);
-                    cx.notify();
-                }),
-                cx.observe_in(&column, window, |this, _, window, cx| {
-                    this.open_selected_room(window, cx);
-                }),
-            ];
-            let mut shell = Self {
-                account,
-                rooms,
-                sync,
-                profile,
-                rail_items: Self::rail_items(&spaces, cx),
-                spaces,
-                content: ColumnContent::home(direct, home_rooms, cx),
-                column,
-                open: None,
-                drafts: HashMap::new(),
-                room_below: None,
-                _observing: observing,
-            };
-            shell.show_rows(cx);
-            shell
-        }))
+        let profile = Bridge::observe_profile(&account, cx);
+        let call = Bridge::observe_call(&rooms, cx);
+        let spaces = Bridge::observe_rows(rooms.spaces(), cx);
+        let column = cx.new(RowListState::new);
+        let observing = [
+            cx.observe(&sync, |_, _, cx| cx.notify()),
+            cx.observe(&profile, |_, _, cx| cx.notify()),
+            cx.observe(&spaces, |this, _, cx| {
+                this.close_gone_space(cx);
+                cx.notify();
+            }),
+            cx.observe_in(&column, window, |this, _, window, cx| {
+                this.open_selected_room(window, cx);
+            }),
+            cx.subscribe(&column, |this, _, opened: &RowOpening, cx| {
+                this.join_call(&opened.key, cx);
+            }),
+        ];
+        let content = Self::home_content(&rooms, cx);
+        let mut shell = Self {
+            account,
+            rooms,
+            sync,
+            profile,
+            call,
+            spaces,
+            content,
+            column,
+            open: None,
+            drafts: HashMap::new(),
+            room_below: None,
+            _observing: observing,
+        };
+        shell.show_rows(cx);
+        shell
     }
 
     /// Home's direct messages and its rooms.
@@ -376,6 +380,16 @@ impl Shell {
             Some((key, room))
         });
         cx.notify();
+    }
+
+    /// Joins the call of the voice channel the row keyed `key` is for,
+    /// leaving any other call; a row for anything else changes no call.
+    fn join_call(&self, key: &str, cx: &App) {
+        if let Some(channel) = self.content.channel(key, cx)
+            && channel.in_call().is_some()
+        {
+            self.call.read(cx).join(&channel.id);
+        }
     }
 
     /// What the pane shows of the room the row keyed `key` is for: the

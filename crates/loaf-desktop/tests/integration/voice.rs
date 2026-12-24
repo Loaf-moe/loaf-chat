@@ -1,18 +1,31 @@
 //! Voice channels: a call room is listed with the speaker and the people
-//! in its call under it, and picking it shows those people in the pane.
+//! in its call under it; opening it shows those people in the pane and
+//! joins the call, and quitting leaves it.
+
+use alloc::rc::Rc;
+use core::cell::RefCell;
 
 use gpui::{TestAppContext, VisualTestContext};
-use loaf_core::test_support::{CallDevice, RoomListAnswer, SyncedEvent, SyncedRoom, mount_hierarchy, mount_messages};
-use loaf_desktop::messages;
+use loaf_core::fakes::FakeConnection;
+use loaf_core::ports::media_engine::{MediaEnd, MediaEvent};
+use loaf_core::test_support::{
+    CallDevice, CallHomeserver, RoomListAnswer, SyncedEvent, SyncedRoom, TokenService, mount_call_backend,
+    mount_hierarchy, mount_messages, start_token_service,
+};
+use loaf_desktop::{QUIT_KEYSTROKE, install_quit, messages};
+use serde_json::{Value, json};
 
 use crate::support::{
     Homeserver, Ports, bounds, click, is_shown, list_row, open_app, pane_header, person, sign_in, text, wait_for,
+    wait_until,
 };
 
 /// The space the voice channels are in.
 const LOAF: &str = "!loaf:example.org";
 /// The joined voice channel in Loaf.
 const HANGOUT: &str = "!hangout:example.org";
+/// The voice room on Home.
+const LOUNGE: &str = "!lounge:example.org";
 
 /// The people the tests put in calls: user id and display name.
 const PEOPLE: [(&str, &str); 3] = [
@@ -35,6 +48,14 @@ fn hangout() -> SyncedRoom {
     ])
 }
 
+/// The hangout with `devices` in its call, on the call backend whose token
+/// service is `tokens`.
+fn hangout_on(tokens: &TokenService, devices: &[CallDevice<'_>]) -> SyncedRoom {
+    SyncedRoom::voice(HANGOUT, "hangout")
+        .with_members(&PEOPLE)
+        .in_call_on(&tokens.url(), devices)
+}
+
 /// What the account holds: Loaf with the hangout, the text channel
 /// general holding one message, and a stage it isn't in; and the lounge,
 /// a voice room on Home with nobody in its call.
@@ -49,7 +70,7 @@ fn synced_rooms(hangout: SyncedRoom) -> Vec<SyncedRoom> {
             "m.text",
             "morning",
         )]),
-        SyncedRoom::voice("!lounge:example.org", "lounge"),
+        SyncedRoom::voice(LOUNGE, "lounge"),
     ]
 }
 
@@ -67,6 +88,12 @@ fn loaf_children() -> Vec<SyncedRoom> {
 struct Voice {
     /// What sync answers.
     synced: RoomListAnswer,
+    /// What the homeserver was asked about calls.
+    calls: CallHomeserver,
+    /// The token service of the homeserver's call backend.
+    tokens: TokenService,
+    /// The homeserver, which answers for as long as this is held.
+    _server: Homeserver,
 }
 
 impl Voice {
@@ -77,20 +104,52 @@ impl Voice {
         ports: &Ports,
         hangout: SyncedRoom,
     ) -> (&'app mut VisualTestContext, Self) {
+        let tokens = ports.block_on(start_token_service());
+        Self::open_with(cx, ports, hangout, tokens)
+    }
+
+    /// Signs in to an account whose hangout has Adalind and Myra in its
+    /// call, on the homeserver's own call backend, and waits for the rail.
+    fn open_joinable<'app>(cx: &'app mut TestAppContext, ports: &Ports) -> (&'app mut VisualTestContext, Self) {
+        let tokens = ports.block_on(start_token_service());
+        let people = [
+            device("@adalind:example.org", 2_000),
+            device("@myra:example.org", 1_000),
+        ];
+        let hangout = hangout_on(&tokens, &people);
+        Self::open_with(cx, ports, hangout, tokens)
+    }
+
+    /// Signs in to an account whose hangout is `hangout`, on a homeserver
+    /// whose call backend's token service is `tokens`, and waits for the
+    /// rail.
+    fn open_with<'app>(
+        cx: &'app mut TestAppContext,
+        ports: &Ports,
+        hangout: SyncedRoom,
+        tokens: TokenService,
+    ) -> (&'app mut VisualTestContext, Self) {
         let rooms = synced_rooms(hangout);
-        let (server, synced) = ports.block_on(async {
+        let (server, synced, calls) = ports.block_on(async {
             let server = Homeserver::new().await;
             let total = u32::try_from(rooms.len()).unwrap();
             let synced = server.mount_synced_account(&rooms, total).await;
             mount_hierarchy(&server.mock, LOAF, &loaf_children()).await;
             server.mount_display_name("Alice").await;
             mount_messages(&server.mock, "!general:example.org", &[], None).await;
-            (server, synced)
+            let calls = mount_call_backend(&server.mock, &tokens.url()).await;
+            (server, synced, calls)
         });
         let cx = open_app(cx, ports, server.address());
         sign_in(cx, ports, &server);
         wait_for(cx, "rail-item Loaf");
-        (cx, Self { synced })
+        let voice = Self {
+            synced,
+            calls,
+            tokens,
+            _server: server,
+        };
+        (cx, voice)
     }
 
     /// Sync answers with the hangout as `hangout`.
@@ -250,4 +309,150 @@ fn twelve_people_are_all_in_the_pane(cx: &mut TestAppContext) {
     assert!(is_shown(cx, &list_row("Person 07")));
     assert!(!is_shown(cx, &list_row("Person 08")));
     assert!(is_shown(cx, &list_row(&messages::more_in_call(4))));
+}
+
+/// Runs the app until the account has joined `room`'s call: its media is
+/// connected and the homeserver has its membership.
+#[track_caller]
+fn wait_until_in_call(cx: &mut VisualTestContext, ports: &Ports, voice: &Voice, room: &str) {
+    wait_until(cx, |_| {
+        connected(ports) == 1
+            && voice
+                .calls
+                .memberships_sent(room)
+                .last()
+                .is_some_and(|sent| *sent != left())
+    });
+}
+
+/// How many of the media connections made are up.
+fn connected(ports: &Ports) -> usize {
+    let is_up = |connection: &&FakeConnection| !connection.disconnected;
+    ports.media.connections().iter().filter(is_up).count()
+}
+
+/// The membership of someone who has left a call.
+fn left() -> Value {
+    json!({})
+}
+
+#[gpui::test]
+fn opening_a_voice_row_joins_its_call(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, voice) = Voice::open_joinable(cx, &ports);
+    open_loaf(cx);
+
+    pick(cx, "hangout");
+    wait_for(cx, &person("Myra"));
+    wait_until_in_call(cx, &ports, &voice, HANGOUT);
+    assert!(is_shown(cx, &person("Adalind")));
+}
+
+#[gpui::test]
+fn enter_on_a_voice_row_joins_too(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, voice) = Voice::open_joinable(cx, &ports);
+    open_loaf(cx);
+
+    // A person's row opens nothing; clicking it puts the keys in the list.
+    pick(cx, "Adalind");
+    cx.simulate_keystrokes("down");
+    wait_for(cx, &format!("{} highlighted", list_row("hangout")));
+    assert!(is_shown(cx, &text(messages::PICK_A_CHANNEL)));
+    assert_eq!(ports.media.connections().len(), 0);
+
+    cx.simulate_keystrokes("enter");
+    wait_for(cx, &person("Myra"));
+    wait_until_in_call(cx, &ports, &voice, HANGOUT);
+}
+
+#[gpui::test]
+fn opening_a_text_row_in_a_call_leaves_nothing(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, voice) = Voice::open_joinable(cx, &ports);
+    open_loaf(cx);
+    pick(cx, "hangout");
+    wait_until_in_call(cx, &ports, &voice, HANGOUT);
+
+    pick(cx, "general");
+    wait_for(cx, &text("morning"));
+    assert_eq!(connected(&ports), 1);
+    assert_eq!(ports.media.connections().len(), 1);
+    assert!(!voice.calls.memberships_sent(HANGOUT).contains(&left()));
+}
+
+#[gpui::test]
+fn opening_another_voice_row_switches_calls(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, voice) = Voice::open_joinable(cx, &ports);
+    pick(cx, "lounge");
+    wait_until_in_call(cx, &ports, &voice, LOUNGE);
+
+    open_loaf(cx);
+    pick(cx, "hangout");
+    wait_until_in_call(cx, &ports, &voice, HANGOUT);
+    wait_until(cx, |_| voice.calls.memberships_sent(LOUNGE).last() == Some(&left()));
+}
+
+#[gpui::test]
+fn opening_the_open_voice_row_joins_again_after_its_call_ended(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, voice) = Voice::open_joinable(cx, &ports);
+    open_loaf(cx);
+    pick(cx, "hangout");
+    wait_until_in_call(cx, &ports, &voice, HANGOUT);
+
+    ports.media.emit("sfu.", MediaEvent::Ended(MediaEnd::Closed));
+    wait_until(cx, |_| voice.calls.memberships_sent(HANGOUT).last() == Some(&left()));
+
+    // What redraws the column joins nothing.
+    voice.sync_hangout(hangout_on(&voice.tokens, &[device("@juniper:example.org", 0)]));
+    wait_for(cx, &person("Juniper"));
+    cx.simulate_keystrokes("down");
+    wait_for(cx, &format!("{} highlighted", list_row("general")));
+    assert_eq!(ports.media.connections().len(), 1);
+
+    pick(cx, "hangout");
+    wait_until_in_call(cx, &ports, &voice, HANGOUT);
+    assert_eq!(ports.media.connections().len(), 2);
+}
+
+/// What the homeserver had of the hangout's call when the app quit.
+#[derive(Debug, PartialEq)]
+struct AtQuit {
+    /// The account's latest membership.
+    membership: Option<Value>,
+    /// How many delayed leaves were cancelled.
+    delay_cancels: usize,
+}
+
+#[gpui::test]
+fn quitting_in_a_call_leaves_it(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, voice) = Voice::open_joinable(cx, &ports);
+    let quits: Rc<RefCell<Vec<AtQuit>>> = Rc::default();
+    let recorded = Rc::clone(&quits);
+    let calls = voice.calls.clone();
+    cx.update(|_, cx| {
+        install_quit(cx, move |_| {
+            recorded.borrow_mut().push(AtQuit {
+                membership: calls.memberships_sent(HANGOUT).last().cloned(),
+                delay_cancels: calls.delay_cancels(),
+            });
+        });
+    });
+    open_loaf(cx);
+    pick(cx, "hangout");
+    wait_until_in_call(cx, &ports, &voice, HANGOUT);
+
+    cx.simulate_keystrokes(QUIT_KEYSTROKE);
+    wait_until(cx, |_| !quits.borrow().is_empty());
+    assert_eq!(
+        *quits.borrow(),
+        [AtQuit {
+            membership: Some(left()),
+            delay_cancels: 1
+        }]
+    );
+    assert_eq!(connected(&ports), 0);
 }
