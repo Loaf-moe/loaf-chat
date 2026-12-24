@@ -155,8 +155,8 @@ it looks is the Loaf Design System session's.
 - **Mute** is a control of the call. A muted microphone sends nothing.
 - **Microphone volume and playback volume**: each from silence to 100%.
 - **A volume per other person**: from silence to 200%, 100% being normal.
-  (Chris first said 200% for all three, then picked the boost for people
-  only from the design system's option pictures, 2026-12-24.)
+  (Settled by Chris 2026-12-24: "Stop at 100%" for the microphone and
+  playback, after first saying 200% for all three.)
 - **Speaking** shows on each person in the call, the person's own
   included.
 - **Muted people show as muted**, the person's own included.
