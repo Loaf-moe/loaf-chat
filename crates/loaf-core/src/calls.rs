@@ -132,7 +132,28 @@ pub enum CallStatus {
         room: RoomId,
         /// Why it ended.
         error: CallError,
+        /// How far the account had come into the call.
+        during: CallStage,
     },
+}
+
+/// How far into a call the account had come when it ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallStage {
+    /// It was still joining.
+    Joining,
+    /// It was in the call.
+    Joined,
+}
+
+impl From<CallConnection> for CallStage {
+    /// How far into a call one whose connection is `connection` is.
+    fn from(connection: CallConnection) -> Self {
+        match connection {
+            CallConnection::Joining => Self::Joining,
+            CallConnection::Connected | CallConnection::Reconnecting => Self::Joined,
+        }
+    }
 }
 
 /// A call the account is joining or in.
@@ -227,16 +248,20 @@ pub enum CallError {
         /// The backend's host.
         host: String,
     },
-    /// This machine's audio output couldn't be opened.
+    /// This machine has no audio output, or it couldn't be opened.
     #[error("the audio output couldn't be opened: {text}")]
     NoAudioOutput {
         /// The media engine's own text.
         text: String,
     },
-    /// The room is no voice channel the account has joined, or the account
-    /// left it, or was kicked or banned, during the call.
+    /// The room to join a call in is no voice channel the account has
+    /// joined.
     #[error("not a voice channel the account is in")]
     NotAVoiceChannel,
+    /// The account isn't in the call's room any more: it left, or was
+    /// kicked or banned.
+    #[error("no longer in the call's room")]
+    LeftRoom,
     /// Anything with no variant of its own, whole.
     #[error("{text} ({code})")]
     Other {

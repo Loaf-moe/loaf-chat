@@ -4,7 +4,7 @@ use alloc::sync::Arc;
 use core::slice::from_ref;
 use core::time::Duration;
 
-use loaf_core::calls::{CallConnection, CallError, CallStatus, CallStatuses, Calls};
+use loaf_core::calls::{CallConnection, CallError, CallStage, CallStatus, CallStatuses, Calls};
 use loaf_core::core::Core;
 use loaf_core::fakes::FakeConnection;
 use loaf_core::ports::media_engine::{MediaEnd, MediaError, MediaEvent};
@@ -160,8 +160,9 @@ impl Fixture {
         let mut statuses = self.calls().status();
         loop {
             match next(&mut statuses).await.unwrap() {
-                CallStatus::Ended { room, error } => {
+                CallStatus::Ended { room, error, during } => {
                     assert_eq!(room, lounge());
+                    assert_eq!(during, CallStage::Joining);
                     return error;
                 }
                 CallStatus::Active(call) if call.connection == CallConnection::Connected => {
@@ -213,18 +214,24 @@ impl Fixture {
                 CallStatus::Active(call) if call.connection == CallConnection::Connected && call.unheard == unheard => {
                     return;
                 }
-                CallStatus::Ended { room: _, error } => panic!("the call ended: {error}"),
+                CallStatus::Ended {
+                    room: _,
+                    error,
+                    during: _,
+                } => panic!("the call ended: {error}"),
                 CallStatus::None | CallStatus::Active(_) => {}
             }
         }
     }
 
-    /// Reads the statuses until the call has ended, and returns why.
+    /// Reads the statuses until the call the account had joined has ended,
+    /// and returns why.
     async fn wait_for_end(&self) -> CallError {
         let mut statuses = self.calls().status();
         loop {
-            if let CallStatus::Ended { room, error } = next(&mut statuses).await.unwrap() {
+            if let CallStatus::Ended { room, error, during } = next(&mut statuses).await.unwrap() {
                 assert_eq!(room, lounge());
+                assert_eq!(during, CallStage::Joined);
                 return error;
             }
         }
@@ -322,7 +329,11 @@ async fn wait_for_connection(statuses: &mut CallStatuses, connection: CallConnec
     loop {
         match next(statuses).await.unwrap() {
             CallStatus::Active(call) if call.connection == connection => return,
-            CallStatus::Ended { room: _, error } => panic!("the call ended: {error}"),
+            CallStatus::Ended {
+                room: _,
+                error,
+                during: _,
+            } => panic!("the call ended: {error}"),
             CallStatus::None | CallStatus::Active(_) => {}
         }
     }
@@ -332,7 +343,12 @@ async fn wait_for_connection(statuses: &mut CallStatuses, connection: CallConnec
 fn connection(status: &CallStatus) -> Option<CallConnection> {
     match status {
         CallStatus::Active(call) => Some(call.connection),
-        CallStatus::None | CallStatus::Ended { room: _, error: _ } => None,
+        CallStatus::None
+        | CallStatus::Ended {
+            room: _,
+            error: _,
+            during: _,
+        } => None,
     }
 }
 
@@ -540,6 +556,7 @@ async fn a_text_channel_has_no_call_to_join() {
         Some(CallStatus::Ended {
             room: lounge(),
             error: CallError::NotAVoiceChannel,
+            during: CallStage::Joining,
         })
     );
 }
@@ -859,7 +876,11 @@ async fn each_failed_join_leaves_no_membership_and_no_connection() {
             "{fault:?}"
         );
         // Leaving a call that has ended keeps why it did.
-        let ended = CallStatus::Ended { room: lounge(), error };
+        let ended = CallStatus::Ended {
+            room: lounge(),
+            error,
+            during: CallStage::Joining,
+        };
         assert_eq!(next(&mut fixture.calls().status()).await, Some(ended), "{fault:?}");
     }
 }
@@ -1430,7 +1451,7 @@ async fn leaving_the_room_ends_its_call() {
 
     fixture.sync.set(&[lounge_room().left()], 1);
 
-    assert_eq!(fixture.wait_for_end().await, CallError::NotAVoiceChannel);
+    assert_eq!(fixture.wait_for_end().await, CallError::LeftRoom);
     assert!(fixture.device.media.connections()[0].disconnected);
     // Resolves once the homeserver has refused the ended call's leave.
     fixture.calls().leave().await;
@@ -1548,4 +1569,46 @@ async fn a_backend_tried_again_stays_unheard_while_someone_it_failed_for_is_on_i
     fixture.sync.set(&[room.left_call("@carol:example.org", "CAROL")], 1);
     fixture.wait_for_unheard(&[]).await;
     assert_eq!(second.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn a_call_that_ends_while_reconnecting_had_been_joined() {
+    let fixture = account_in_lounge().await;
+    fixture.join_lounge().await;
+    fixture.emit(&fixture.tokens, MediaEvent::Reconnecting);
+    wait_for_connection(&mut fixture.calls().status(), CallConnection::Reconnecting).await;
+
+    fixture.emit(&fixture.tokens, MediaEvent::Ended(MediaEnd::Unreachable));
+
+    // The end says that the call had been joined, as `wait_for_end` checks.
+    let unreachable = CallError::BackendUnreachable {
+        host: fixture.sfu_host(),
+    };
+    assert_eq!(fixture.wait_for_end().await, unreachable);
+}
+
+#[tokio::test]
+async fn leaving_the_room_while_joining_ends_the_join() {
+    let fixture = account_in_lounge().await;
+    fixture.device.media.hold_connects();
+    fixture.calls().join(&lounge());
+    fixture.device.media.wait_for_connect().await;
+
+    fixture.sync.set(&[lounge_room().left()], 1);
+
+    let mut statuses = fixture.calls().status();
+    let ended = loop {
+        let status = next(&mut statuses).await.unwrap();
+        if connection(&status).is_none() {
+            break status;
+        }
+    };
+    assert_eq!(
+        ended,
+        CallStatus::Ended {
+            room: lounge(),
+            error: CallError::LeftRoom,
+            during: CallStage::Joining,
+        }
+    );
 }

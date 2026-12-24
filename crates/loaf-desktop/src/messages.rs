@@ -414,9 +414,9 @@ pub fn couldnt_join(channel: &str) -> String {
 }
 
 /// What failed in a call, and why, in one sentence. `server` is the
-/// account's homeserver.
+/// account's homeserver, and `channel` the voice channel's name.
 #[must_use]
-pub fn call_error(server: &str, error: &CallError) -> String {
+pub fn call_error(server: &str, channel: &str, error: &CallError) -> String {
     match error {
         CallError::NoBackend { server: homeserver } => format!("{homeserver} advertises no call backend (MSC4143)."),
         CallError::TokenRefused { service, code, text } => {
@@ -435,6 +435,7 @@ pub fn call_error(server: &str, error: &CallError) -> String {
             text => format!("Couldn't open the audio output: {text}."),
         },
         CallError::NotAVoiceChannel => "It isn't a voice channel you've joined.".to_owned(),
+        CallError::LeftRoom => format!("You're no longer in {channel}."),
         CallError::Other { code, text } => format!("The call failed: {}.", refusal(code, text)),
     }
 }
@@ -676,7 +677,7 @@ mod unit_tests {
         let owned = str::to_owned;
         let refused = || (owned("M_FORBIDDEN"), owned("Not on the list"));
         let (service, host) = ("livekit-jwt.loaf.example", "livekit.loaf.example:7880");
-        let errors: [(CallError, &[&str]); 11] = [
+        let errors: [(CallError, &[&str]); 12] = [
             (CallError::NoBackend { server: owned(NAME) }, &[NAME, "MSC4143"]),
             (
                 CallError::TokenRefused {
@@ -710,6 +711,7 @@ mod unit_tests {
                 &["audio output", "no output device"],
             ),
             (CallError::NotAVoiceChannel, &["voice channel"]),
+            (CallError::LeftRoom, &["no longer", "hangout"]),
             (
                 CallError::Other {
                     code: owned("M_UNKNOWN"),
@@ -719,7 +721,7 @@ mod unit_tests {
             ),
         ];
         for (error, names) in errors {
-            let sentence = call_error(NAME, &error);
+            let sentence = call_error(NAME, "hangout", &error);
             for name in names {
                 assert!(sentence.contains(name), "{sentence:?} doesn't name {name:?}");
             }
@@ -736,6 +738,7 @@ mod unit_tests {
     fn a_refusal_with_no_text_gives_its_code_alone() {
         let refused = call_error(
             NAME,
+            "hangout",
             &CallError::TokenRefused {
                 service: "livekit-jwt.loaf.example".to_owned(),
                 code: "M_FORBIDDEN".to_owned(),
@@ -748,7 +751,7 @@ mod unit_tests {
     #[test]
     fn an_audio_failure_with_no_text_ends_at_what_failed() {
         for text in ["", "."] {
-            let failed = call_error(NAME, &CallError::NoAudioOutput { text: text.to_owned() });
+            let failed = call_error(NAME, "hangout", &CallError::NoAudioOutput { text: text.to_owned() });
             assert_eq!(failed, "Couldn't open the audio output.");
         }
     }
@@ -757,6 +760,7 @@ mod unit_tests {
     fn a_refusal_whose_text_ends_in_a_full_stop_has_one() {
         let refused = call_error(
             NAME,
+            "hangout",
             &CallError::MembershipRefused {
                 code: "M_FORBIDDEN".to_owned(),
                 text: "You are not in this room.".to_owned(),
