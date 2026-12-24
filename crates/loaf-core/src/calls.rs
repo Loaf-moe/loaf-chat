@@ -1,12 +1,115 @@
 //! The account's call: joining a voice channel's call, its status, and
 //! leaving it.
 
+/// The account's call while it is signed in, and each call's task.
+mod active;
 /// Call backends and which of them a call's people are on.
 mod backends;
 /// The keys an encrypted call's senders encrypt with.
 mod keys;
+/// The only place in `calls` that touches matrix-sdk's types.
+mod sdk;
+/// The token exchange with a backend's token service.
+mod token;
+
+use alloc::sync::Arc;
+use core::fmt;
+
+use tokio::sync::watch;
+
+pub(crate) use active::CallsService;
 
 use crate::rooms::RoomId;
+use crate::session::{DeviceId, Session};
+
+/// The signed-in account's call: the one it is in, and joining and
+/// leaving. An account is in one call at a time. Once the account has been
+/// signed out, [`Self::join`] and [`Self::leave`] do nothing and the
+/// statuses have ended.
+#[derive(Clone)]
+pub struct Calls {
+    /// Holds the signed-in account's calls.
+    session: Arc<Session>,
+    /// Which sign-in this is.
+    device: DeviceId,
+}
+
+impl Calls {
+    /// The calls of the sign-in that made `device`.
+    pub(crate) const fn new(session: Arc<Session>, device: DeviceId) -> Self {
+        Self { session, device }
+    }
+
+    /// Leaves any call the account is in, then joins the call of the voice
+    /// channel `room`. Returns at once; what happens next is reported by
+    /// [`Self::status`]. Changes nothing when the account is in that call
+    /// or joining it.
+    pub fn join(&self, room: &RoomId) {
+        if let Some(rooms) = self.session.rooms_of(&self.device) {
+            rooms.calls().join(room);
+        }
+    }
+
+    /// Leaves the call the account is in or is joining; the status is
+    /// [`CallStatus::None`] when this returns, whether or not the future is
+    /// awaited. The future resolves once the homeserver has the leave or
+    /// has refused it, or matrix-sdk has given up reaching it, for this
+    /// call and any left just before it.
+    pub fn leave(&self) -> impl Future<Output = ()> + Send + use<> {
+        let left = self.session.rooms_of(&self.device).map(|rooms| rooms.calls().leave());
+        async move {
+            if let Some(left) = left {
+                left.await;
+            }
+        }
+    }
+
+    /// The call's status now and as it changes.
+    #[must_use]
+    pub fn status(&self) -> CallStatuses {
+        self.session
+            .rooms_of(&self.device)
+            .map_or_else(CallStatuses::ended, |rooms| rooms.calls().statuses())
+    }
+}
+
+// Shows the sign-in the calls belong to.
+impl fmt::Debug for Calls {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Calls")
+            .field("device", &self.device)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The account's call status as it changes. A status replaced before it was
+/// read is skipped.
+#[derive(Debug)]
+pub struct CallStatuses {
+    /// The status, as the account's calls publish it.
+    statuses: watch::Receiver<CallStatus>,
+}
+
+impl CallStatuses {
+    /// The statuses `statuses` receives, the one it holds now first.
+    pub(crate) fn new(mut statuses: watch::Receiver<CallStatus>) -> Self {
+        statuses.mark_changed();
+        Self { statuses }
+    }
+
+    /// Statuses that have ended, for a sign-in that has.
+    fn ended() -> Self {
+        let (_, statuses) = watch::channel(CallStatus::None);
+        Self { statuses }
+    }
+
+    /// The status now on the first call; each later call waits for a
+    /// change. `None` once the account has been signed out.
+    pub async fn next(&mut self) -> Option<CallStatus> {
+        self.statuses.changed().await.ok()?;
+        Some(self.statuses.borrow_and_update().clone())
+    }
+}
 
 /// The call the account is in, if any.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,6 +141,18 @@ pub struct Call {
     pub unheard: Vec<CallError>,
 }
 
+impl Call {
+    /// The call of `room` as its join starts.
+    pub(crate) const fn joining(room: RoomId, encrypted: bool) -> Self {
+        Self {
+            room,
+            encrypted,
+            connection: CallConnection::Joining,
+            unheard: Vec::new(),
+        }
+    }
+}
+
 /// How far along a call's connection is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CallConnection {
@@ -53,7 +168,7 @@ pub enum CallConnection {
 /// names, with any port.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum CallError {
-    /// The homeserver advertises no LiveKit transport (MSC4143).
+    /// The homeserver advertises no `LiveKit` transport (MSC4143).
     #[error("{server} advertises no call backend (MSC4143)")]
     NoBackend {
         /// The homeserver's name.

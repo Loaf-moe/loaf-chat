@@ -27,6 +27,7 @@ use super::stored::{PASSPHRASE_KEY, SESSION_KEY, StoreName, StoredSession};
 use super::{DeviceId, UserId, sdk, server};
 use crate::core::{AppState, CoreRuntime, Platform};
 use crate::ports::auth_browser::AuthBrowser;
+use crate::ports::media_engine::MediaEngine;
 use crate::ports::secret_store::{SecretStore, SecretStoreError};
 use crate::retry::next_retry;
 use crate::rooms::{RoomsService, SyncSetupError};
@@ -45,6 +46,8 @@ pub struct Session {
     secrets: Arc<dyn SecretStore>,
     /// The system browser for browser sign-ins.
     auth_browser: Arc<dyn AuthBrowser>,
+    /// Carries the media of the account's calls.
+    media: Arc<dyn MediaEngine>,
     /// The name other sessions see for this device.
     device_name: String,
     /// The app's data directory. Each Matrix store is a directory in it,
@@ -163,6 +166,7 @@ impl Session {
             state: SharedObservable::new(LoginState::SignedOut(None)),
             secrets: platform.secrets,
             auth_browser: platform.auth_browser,
+            media: platform.media,
             device_name,
             data_dir,
             signing_in: Arc::new(AsyncMutex::new(())),
@@ -448,7 +452,7 @@ impl Session {
         store: &StoreKey,
     ) -> Result<(StoredSession, AccountServices), FinishError> {
         let session = client.stored_session(&store.name, &store.passphrase).await?;
-        let services = self.set_up_sync(client, &session.user).await?;
+        let rooms = RoomsService::new(client, &session.user, Arc::clone(&self.media), &self.runtime).await?;
         self.write_session(&session).await?;
         Ok((session, services))
     }
@@ -519,8 +523,13 @@ impl Session {
             client.close_stores().await;
             return Err(RestoreError::KeysMissing);
         }
-        match self.set_up_sync(&client, &session.user).await {
-            Ok(services) => Ok(Some(ReadyClient::new(client, services, store, session))),
+        match RoomsService::new(&client, &session.user, Arc::clone(&self.media), &self.runtime).await {
+            Ok(rooms) => Ok(Some(ReadyClient {
+                client,
+                rooms,
+                store,
+                login: Login::from(session),
+            })),
             Err(error) => {
                 client.close_stores().await;
                 Err(error.into())

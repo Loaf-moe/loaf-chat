@@ -697,6 +697,16 @@ fn find_unreachable(error: &(dyn Error + 'static)) -> Option<Unreachable> {
         .map(Unreachable::from)
 }
 
+/// The error the server answered with, in `error` or in the one matrix-sdk
+/// kept from an earlier request; `None` when it is no server's answer.
+pub(crate) fn server_error(error: &HttpError) -> Option<&ApiError> {
+    if let HttpError::Cached(kept) = error {
+        server_error(kept)
+    } else {
+        error.as_client_api_error()
+    }
+}
+
 impl From<&reqwest::Error> for Unreachable {
     fn from(failure: &reqwest::Error) -> Self {
         if failure.is_timeout() {
@@ -764,7 +774,7 @@ impl TryFrom<&matrix_sdk::Error> for Unreachable {
         let matrix_sdk::Error::Http(http) = error else {
             return Err(Answered);
         };
-        let answered = http.as_client_api_error().is_some_and(|api_error| {
+        let answered = server_error(http).is_some_and(|api_error| {
             matches!(api_error.body, ErrorBody::Standard(_)) || api_error.status_code.is_client_error()
         });
         if answered {

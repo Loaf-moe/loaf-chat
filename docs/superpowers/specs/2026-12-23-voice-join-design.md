@@ -300,19 +300,27 @@ is the smallest retry that does the first.)
 
 ### Joining, step by step
 
-1. Status becomes `Active { Joining }`.
+1. Status becomes `Active { Joining }`, encrypted as far as the store knows.
 2. Discover the homeserver's transports; none that is LiveKit ends with
-   `NoBackend`.
+   `NoBackend`. Ask the homeserver whether the room is encrypted when the
+   store doesn't know (sliding sync leaves it open for a room with no
+   encryption event).
 3. Read the room's active memberships from the store. The backends to
    connect to are the distinct first `foci_preferred` of every other
    member, plus the homeserver's own when nobody else is in the call. (This
    also covers older clients that all use the oldest member's backend.)
 4. For each backend: OpenID token, `/sfu/get`, then `MediaEngine::connect`.
-5. Send the membership, with the homeserver's own transport as
-   `foci_preferred`, and schedule the delayed leave. A homeserver without
-   MSC4140 (the delayed send is answered as unrecognised) gets the
-   membership alone: the call is joined, and a crash shows the person in it
-   until the membership's expiry (decided by Chris).
+5. Schedule the delayed leave, then send the membership, with the
+   homeserver's own transport as `foci_preferred`, its URL spelled as
+   advertised. In this order a homeserver that knows nothing of MSC4140 and
+   takes the delayed leave for one to send now has it replaced by the
+   membership. A delayed leave that fails, for whatever reason (Synapse
+   answers `M_UNKNOWN` when delayed events are off), is logged after
+   the SDK's short retry and the membership sent alone: the call is joined, and a crash shows the person
+   in it until the membership's expiry (decided by Chris for a homeserver
+   without MSC4140). When this account's last call in the same room is still
+   being left, this step waits for that to finish, so the old leave can't
+   undo the new membership.
 6. Status becomes `Active { Connected }` once every connection is up.
 
 Leaving mid-join stops at whichever step is running, disconnects what
@@ -349,10 +357,12 @@ connected, and sends the empty membership if the membership was sent.
 ### Leaving
 
 Disconnect and report status `None` at once, then send the empty
-membership and cancel the delayed leave; `leave()` resolves when those two
-requests have answered. They are sent with matrix-sdk's own short retry
-(`RequestConfig::short_retry`), so quitting waits no longer than the SDK
-gives up in. If the homeserver can't be reached the delayed leave fires by
+membership and, once the homeserver has taken it, cancel the delayed leave;
+`leave()` resolves when those two requests have answered, for this call and
+any left just before it. The app going to the background (quitting) and
+signing out leave the call the same way. The requests are sent with
+matrix-sdk's own short retry (`RequestConfig::short_retry`), so quitting
+waits no longer than the SDK gives up in. If the homeserver can't be reached the delayed leave fires by
 itself within 8 s (with MSC4140); without MSC4140 the person shows in the
 call until the membership's expiry.
 

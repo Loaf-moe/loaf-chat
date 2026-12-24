@@ -1,30 +1,41 @@
-//! Call backends (MSC4195): a LiveKit SFU behind its token service, and
+//! Call backends (MSC4195): a `LiveKit` SFU behind its token service, and
 //! which of them a call's people are on.
 
 use url::Url;
 
-/// A call backend: a LiveKit SFU, named by the URL of the token service
+/// A call backend: a `LiveKit` SFU, named by the URL of the token service
 /// in front of it (`livekit_service_url`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Backend {
     /// The token service's URL.
-    service_url: Url,
+    url: Url,
+    /// The URL as it was advertised, which other clients compare as text.
+    service_url: String,
 }
 
 impl Backend {
     /// The token service's host, with any port: what the app calls the
     /// backend.
     pub(crate) fn host(&self) -> String {
-        let host = self.service_url.host_str().unwrap_or_default();
-        self.service_url
-            .port()
-            .map_or_else(|| host.to_owned(), |port| format!("{host}:{port}"))
+        url_host(&self.url)
     }
 
-    /// Where the token service exchanges an OpenID token for a LiveKit
+    /// The token service's URL as it was advertised: the
+    /// `livekit_service_url` to name the backend by.
+    pub(crate) fn service_url(&self) -> &str {
+        &self.service_url
+    }
+
+    /// Whether `other` is the same backend, however its URL is spelled:
+    /// both take their tokens from one address.
+    pub(crate) fn is_same_as(&self, other: &Self) -> bool {
+        self.token_url() == other.token_url()
+    }
+
+    /// Where the token service exchanges an `OpenID` token for a `LiveKit`
     /// one: `sfu/get` under the service's own path.
     pub(crate) fn token_url(&self) -> Url {
-        let mut url = self.service_url.clone();
+        let mut url = self.url.clone();
         let path = format!("{}/sfu/get", url.path().trim_end_matches('/'));
         url.set_path(&path);
         url
@@ -37,9 +48,22 @@ impl TryFrom<&str> for Backend {
     /// Reads a `livekit_service_url`.
     fn try_from(service_url: &str) -> Result<Self, url::ParseError> {
         Ok(Self {
-            service_url: Url::parse(service_url)?,
+            url: Url::parse(service_url)?,
+            service_url: service_url.to_owned(),
         })
     }
+}
+
+/// The host of `url`, with any port.
+fn url_host(url: &Url) -> String {
+    let host = url.host_str().unwrap_or_default();
+    url.port()
+        .map_or_else(|| host.to_owned(), |port| format!("{host}:{port}"))
+}
+
+/// The host `url` names, with any port; `url` whole when it doesn't read.
+pub(crate) fn host_with_port(url: &str) -> String {
+    Url::parse(url).map_or_else(|_| url.to_owned(), |url| url_host(&url))
 }
 
 /// The backends a device must connect to, to hear a call: each distinct
@@ -49,7 +73,7 @@ impl TryFrom<&str> for Backend {
 pub(crate) fn backends_to_connect(own: &Backend, others: impl IntoIterator<Item = Option<Backend>>) -> Vec<Backend> {
     let mut backends = Vec::new();
     for backend in others.into_iter().flatten() {
-        if !backends.contains(&backend) {
+        if !backends.iter().any(|known: &Backend| known.is_same_as(&backend)) {
             backends.push(backend);
         }
     }
@@ -107,12 +131,29 @@ mod unit_tests {
             backend("https://rtc.example/livekit/jwt").token_url().as_str(),
             "https://rtc.example/livekit/jwt/sfu/get"
         );
-        assert_eq!(backend("https://rtc.example").token_url().as_str(), "https://rtc.example/sfu/get");
+        assert_eq!(
+            backend("https://rtc.example").token_url().as_str(),
+            "https://rtc.example/sfu/get"
+        );
+    }
+
+    #[test]
+    fn two_spellings_of_a_url_need_one_connection() {
+        let own = backend("https://rtc.home.example");
+        let bare = backend("https://rtc.example/jwt");
+        let slashed = backend("https://rtc.example/jwt/");
+        assert_eq!(backends_to_connect(&own, [Some(bare.clone()), Some(slashed)]), [bare]);
+    }
+
+    #[test]
+    fn a_backend_is_named_by_its_url_as_advertised() {
+        // `Url` would add a slash, and other clients compare the text.
+        assert_eq!(backend("https://rtc.example").service_url(), "https://rtc.example");
     }
 
     #[test]
     fn a_service_url_that_is_no_url_is_refused() {
-        assert!(Backend::try_from("livekit").is_err());
+        Backend::try_from("livekit").unwrap_err();
     }
 
     #[test]
