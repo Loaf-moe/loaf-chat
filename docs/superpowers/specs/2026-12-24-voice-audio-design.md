@@ -12,7 +12,7 @@ CallReconnecting and CallText redrawn, each light and dark
 Component specs: Slider, Select and Menu (new), Popover, Avatar, People
 grid, List row, IconButton and CallSection (changed) in the Loaf design
 system (https://claude.ai/artifact/VLqWvdRRxLSKTmU7Gy7Bkx), version
-1798100390-c2a5
+1798105311-d8f8
 Card: https://app.basecamp.com/6302925/buckets/49261264/card_tables/cards/10635663313
 Builds on: [joining a voice channel's call](2026-12-23-voice-join-design.md)
 
@@ -563,10 +563,12 @@ Marked so Chris can overrule them:
   confirmation.
 - A key that reached only some devices (`KeysNotSent`, or a failed key
   request) leaves the mute control enabled: the microphone is live to
-  everyone who has the key. Its banner's words are settled with the
-  design system session (Chris, 2026-12-24: "Tell the design agent and
-  sort it out."); proposed to it: Danger, 5 seconds, "not everyone can
-  hear you" / a sentence naming whose devices couldn't be given the key.
+  everyone who has the key. Its banner, settled with the design system session at
+  Chris's word (2026-12-24, CallSection spec, "The microphone"): Danger,
+  5 seconds, no dismiss button, "not everyone can hear you" / "Myra's
+  device didn't get the call's key."; two people, "Myra and Juno's devices
+  didn't get the call's key."; more, "4 people's devices didn't get the
+  call's key."
 - A remembered device that is absent when a call is joined shows no
   banner; the picker shows the system default in use.
 - The media key goes to unverified devices in the call too.
