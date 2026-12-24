@@ -9,8 +9,8 @@ mod audio;
 mod backends;
 /// A call's media connections, and who and what they carry.
 mod connections;
-/// Who a device in a call is to its backends.
-mod identity;
+/// The devices a call uses where they aren't the ones chosen.
+mod devices;
 /// The keys an encrypted call's senders encrypt with.
 mod keys;
 /// A call's link to one backend.
@@ -40,6 +40,7 @@ pub use audio::{
     AudioDevice, AudioDeviceId, AudioDevices, AudioDirection, AudioSettings, DeviceChoice, Level, PersonVolume,
     PlayedVolume, Voice, Volume, VolumeOutOfRange,
 };
+pub use devices::{DeviceFallback, DeviceFallbacks};
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use sdk::{extend_call_membership, keep_call_audio, restart_delayed_leave};
 pub use settings::AudioSettingsChanges;
@@ -148,6 +149,16 @@ impl Calls {
         self.session
             .rooms_of(&self.device)
             .map_or_else(AudioSettingsChanges::ended, |rooms| rooms.calls().audio())
+    }
+
+    /// Each device that goes away while a call uses it, with the one that
+    /// took over, as it happens: the system's default takes over, and the
+    /// choice stays for the next call.
+    #[must_use]
+    pub fn device_fallbacks(&self) -> DeviceFallbacks {
+        self.session
+            .rooms_of(&self.device)
+            .map_or_else(DeviceFallbacks::ended, |rooms| rooms.calls().device_fallbacks())
     }
 
     /// Who in the account's call is speaking and who is muted, now and as

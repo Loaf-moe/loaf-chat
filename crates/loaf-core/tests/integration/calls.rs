@@ -30,6 +30,8 @@ use wiremock::{Mock, MockBuilder, MockServer, ResponseTemplate};
 use crate::lists::{rooms, wait_until_ready};
 use crate::support::{MockHomeserver, TestDevice, account, empty_ok, launch_signed_in, quit, wait_until};
 
+/// The devices a call captures from and plays on.
+mod devices;
 /// This device's key in an encrypted call.
 mod own_key;
 

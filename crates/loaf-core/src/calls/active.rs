@@ -10,11 +10,11 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use futures_util::FutureExt as _;
 use futures_util::future::{BoxFuture, join, ready};
 use tokio::select;
-use tokio::sync::watch;
-use tokio_util::sync::{CancellationToken, DropGuard};
+use tokio::sync::{broadcast, watch};
 
 use super::backends::Backend;
 use super::connections::{CallAudio, Connections, MediaHealth};
+use super::devices::{DeviceFallback, DeviceFallbacks, choose_device, use_chosen_devices};
 use super::membership::Membership;
 use super::run::{CallEnd, CallRun};
 use super::sdk::{CallRoom, StoredAudio};
@@ -52,6 +52,8 @@ pub(crate) struct CallsService {
     microphone_retries: watch::Sender<u64>,
     /// Who in the call is speaking and who is muted, as the apps observe it.
     voices: watch::Sender<Vec<Voice>>,
+    /// Where the calls report a device that fell back.
+    fallbacks: broadcast::Sender<DeviceFallback>,
     /// The calls the homeserver may still hold something of.
     calls: Mutex<RunningCalls>,
 }
@@ -123,8 +125,14 @@ impl CallsService {
             audio,
             microphone_retries: watch::Sender::new(0),
             voices: watch::Sender::new(Vec::new()),
+            fallbacks: DeviceFallbacks::sender(),
             calls: Mutex::default(),
         }
+    }
+
+    /// Each device that falls back during a call, from here on.
+    pub(crate) fn device_fallbacks(&self) -> DeviceFallbacks {
+        DeviceFallbacks::of(&self.fallbacks)
     }
 
     /// Who in the account's call is speaking and who is muted, now and as
@@ -240,6 +248,7 @@ impl CallsService {
             audio: CallAudio {
                 settings: self.audio.subscribe(),
                 microphone_retries: self.microphone_retries.subscribe(),
+                fallbacks: self.fallbacks.clone(),
             },
             report: CallReport {
                 call,
@@ -293,18 +302,6 @@ impl CallsService {
     /// it stays consistent.
     fn running(&self) -> MutexGuard<'_, RunningCalls> {
         self.calls.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-}
-
-/// Has `media` capture from or play on `choice`. A device it can't move to
-/// is logged; the choice stays, and is tried again when a call starts.
-fn choose_device(media: &dyn MediaEngine, direction: AudioDirection, choice: &DeviceChoice) {
-    let chosen = match direction {
-        AudioDirection::Input => media.choose_input(choice),
-        AudioDirection::Output => media.choose_output(choice),
-    };
-    if let Err(error) = chosen {
-        tracing::warn!(%error, ?direction, "the media engine couldn't use the chosen device");
     }
 }
 
@@ -554,6 +551,7 @@ async fn open_connections(
     let own = room.own_backend().await?;
     let encrypted = room.is_encrypted().await?;
     report.set_encrypted(encrypted);
+    use_chosen_devices(&*media.engine, &media.audio.settings.borrow());
     let connections = Connections::open(room, media.engine, own.clone(), encrypted, media.audio).await?;
     Ok((own, connections))
 }
