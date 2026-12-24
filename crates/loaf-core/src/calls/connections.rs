@@ -17,8 +17,9 @@ use super::identity::MediaIdentity;
 use super::keys::{KeyRing, MediaKey};
 use super::link::{BackendConnection, Connector, Link, LinkChange, advance_first};
 use super::sdk::{CallRoom, MediaKeys, OtherMember, RoomChanges, Standing};
-use super::{AudioSettings, CallConnection, CallError};
-use crate::ports::media_engine::{MediaConnection, MediaEnd, MediaEngine, MediaError, MediaEvent};
+use super::voices::voices_of;
+use super::{AudioSettings, CallConnection, CallError, Voice};
+use crate::ports::media_engine::{MediaConnection, MediaEnd, MediaEngine, MediaError, MediaEvent, MediaVoice};
 use crate::session::UserId;
 
 /// The connections of one call.
@@ -175,6 +176,8 @@ struct Connected {
     host: String,
     /// Whether it dropped and is being made again.
     is_reconnecting: bool,
+    /// How everyone on it sounds, as it reported last.
+    voices: Vec<MediaVoice>,
 }
 
 impl Connections {
@@ -274,6 +277,7 @@ impl Connections {
             advanced = advance_first(&mut self.links) => match advanced? {
                 (index, LinkChange::CameUp) => {
                     self.hand_keys_to(index);
+                    self.set_volumes();
                     if self.own_index() == Some(index) {
                         self.publish_microphone();
                     }
@@ -306,6 +310,36 @@ impl Connections {
                 .cloned()
                 .collect(),
             unsent: self.unsent(),
+        }
+    }
+
+    /// How everyone in the call sounds, as the connections reported last:
+    /// this account first, then who joined first first.
+    pub(crate) fn voices(&self) -> Vec<Voice> {
+        let others = self
+            .others
+            .iter()
+            .map(|member| (member.user.clone(), member.identity.clone()));
+        let people: Vec<(UserId, String)> = [self.connector.room.own_identity()].into_iter().chain(others).collect();
+        let reported: Vec<MediaVoice> = self
+            .links
+            .iter()
+            .filter_map(Link::connected)
+            .flat_map(|connected| connected.voices.iter().cloned())
+            .collect();
+        voices_of(&people, &reported)
+    }
+
+    /// Has every connection that is up play everyone in the call at the
+    /// playback volume times their own. Each connection is told of
+    /// everyone: an older client sends its media to the oldest member's
+    /// backend, whichever its own is.
+    fn set_volumes(&self) {
+        for connected in self.links.iter().filter_map(Link::connected) {
+            for member in &self.others {
+                let volume = self.settings.played_volume_of(&member.user);
+                connected.connection.set_volume(&member.identity, volume);
+            }
         }
     }
 
@@ -374,6 +408,9 @@ impl Connections {
         }
         if before.input != self.settings.input {
             self.retry_microphone();
+        }
+        if (before.playback_volume, &before.volumes) != (self.settings.playback_volume, &self.settings.volumes) {
+            self.set_volumes();
         }
     }
 
@@ -457,6 +494,7 @@ impl Connections {
             self.links.push(link);
         }
         self.closing.extend(links.into_iter().filter_map(Link::disconnect));
+        self.set_volumes();
     }
 
     /// The identities of the people on `backend`.
@@ -534,10 +572,44 @@ impl Connections {
     }
 }
 
-impl CallMedia for Connections {
-    async fn step(&mut self) -> Result<(), CallError> {
-        if self.is_outdated {
-            return self.read_room().await;
+/// Puts `key` in `keys` in place of its device's last one at that index.
+fn replace_key(keys: &mut Vec<MediaKey>, key: MediaKey) {
+    keys.retain(|kept| (&kept.identity, kept.index) != (&key.identity, key.index));
+    keys.push(key);
+}
+
+/// Moves the keys of `unchecked` that are `trusted` to `keys`.
+fn keep_trusted(unchecked: &mut Vec<MediaKey>, keys: &mut Vec<MediaKey>, trusted: impl Fn(&MediaKey) -> bool) {
+    let (kept, waiting): (Vec<_>, Vec<_>) = mem::take(unchecked).into_iter().partition(trusted);
+    *unchecked = waiting;
+    for key in kept {
+        replace_key(keys, key);
+    }
+}
+
+impl Connector {
+    /// Starts connecting to `backend` with a token of its own. It fails
+    /// when no token is given or the backend can't be connected to.
+    fn start(&self, backend: &Backend) -> BoxFuture<'static, Result<Connected, CallError>> {
+        let room = self.room.clone();
+        let media = Arc::clone(&self.media);
+        let backend = backend.clone();
+        let encrypted = self.encrypted;
+        async move {
+            tracing::debug!(service = backend.host(), "asking for a call token");
+            let token = room.request_token(&backend).await?;
+            tracing::debug!(host = host_with_port(&token.url), "connecting to the call backend");
+            let connection = media
+                .connect(&token.url, &token.jwt, encrypted)
+                .await
+                .map_err(|error| CallError::from_media(error, &token.url))?;
+            tracing::debug!(host = host_with_port(&token.url), "connected to the call backend");
+            Ok(Connected {
+                connection,
+                host: host_with_port(&token.url),
+                is_reconnecting: false,
+                voices: Vec::new(),
+            })
         }
         .boxed()
     }
@@ -692,11 +764,11 @@ impl Connected {
         match self.connection.next_event().await {
             Some(MediaEvent::Reconnecting) => self.is_reconnecting = true,
             Some(MediaEvent::Reconnected) => self.is_reconnecting = false,
+            Some(MediaEvent::Voices(voices)) => self.voices = voices,
             Some(MediaEvent::Ended(end)) => return Err(CallError::from_media_end(end, &self.host)),
             Some(
                 event @ (MediaEvent::MicrophoneSent
                 | MediaEvent::MicrophoneNotSent(_)
-                | MediaEvent::Voices(_)
                 | MediaEvent::DeviceFellBack {
                     direction: _,
                     gone: _,

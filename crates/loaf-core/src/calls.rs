@@ -25,6 +25,8 @@ mod sdk;
 mod settings;
 /// The token exchange with a backend's token service.
 mod token;
+/// Who in the call is speaking and who is muted.
+mod voices;
 
 use alloc::sync::Arc;
 use core::fmt;
@@ -39,6 +41,7 @@ pub use audio::{
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use sdk::{extend_call_membership, keep_call_audio, restart_delayed_leave};
 pub use settings::AudioSettingsChanges;
+pub use voices::Voices;
 
 use crate::ports::media_engine::MediaEncryption;
 use crate::rooms::RoomId;
@@ -143,6 +146,15 @@ impl Calls {
         self.session
             .rooms_of(&self.device)
             .map_or_else(AudioSettingsChanges::ended, |rooms| rooms.calls().audio())
+    }
+
+    /// Who in the account's call is speaking and who is muted, now and as
+    /// it changes.
+    #[must_use]
+    pub fn voices(&self) -> Voices {
+        self.session
+            .rooms_of(&self.device)
+            .map_or_else(Voices::ended, |rooms| rooms.calls().voices())
     }
 
     /// Publishes the microphone again in a call where the operating system
