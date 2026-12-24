@@ -234,8 +234,10 @@ struct MadeConnection {
     encrypted: bool,
     /// The keys set on it: identity, index, key.
     keys: Mutex<Vec<(String, u8, Vec<u8>)>>,
-    /// Whether it has been disconnected.
+    /// Whether it has been told to disconnect.
     disconnected: AtomicBool,
+    /// Whether disconnecting it never finishes.
+    hangs: AtomicBool,
     /// Feeds the connection its events.
     events: UnboundedSender<MediaEvent>,
 }
@@ -251,7 +253,7 @@ pub struct FakeConnection {
     pub encrypted: bool,
     /// The keys set on it: identity, index, key.
     pub keys: Vec<(String, u8, Vec<u8>)>,
-    /// Whether it has been disconnected.
+    /// Whether it has been told to disconnect.
     pub disconnected: bool,
 }
 
@@ -296,6 +298,14 @@ impl FakeMediaEngine {
     /// Lets the held connects, and every later one, through.
     pub fn release_connects(&self) {
         self.held.send_replace(None);
+    }
+
+    /// Disconnecting any connection made so far to a URL containing `host`
+    /// starts and never finishes.
+    pub fn hang_disconnects_from(&self, host: &str) {
+        for connection in lock(&self.made).iter().filter(|made| made.url.contains(host)) {
+            connection.hangs.store(true, Ordering::SeqCst);
+        }
     }
 
     /// Resolves once a connect has arrived, whether or not it is held.
@@ -343,6 +353,7 @@ impl MediaEngine for FakeMediaEngine {
             encrypted,
             keys: Mutex::new(Vec::new()),
             disconnected: AtomicBool::new(false),
+            hangs: AtomicBool::new(false),
             events,
         });
         lock(&self.made).push(Arc::clone(&made));
@@ -370,5 +381,8 @@ impl MediaConnection for FakeMediaConnection {
 
     async fn disconnect(self: Box<Self>) {
         self.made.disconnected.store(true, Ordering::SeqCst);
+        if self.made.hangs.load(Ordering::SeqCst) {
+            pending::<()>().await;
+        }
     }
 }

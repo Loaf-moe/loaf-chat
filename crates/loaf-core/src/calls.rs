@@ -11,7 +11,7 @@ mod connections;
 mod keys;
 /// This device's membership in a call, kept at the homeserver.
 mod membership;
-/// When a call's task has ended, and its delayed leave with it.
+/// When a call's leave is answered, and its delayed leave sent.
 mod run;
 /// The only place in `calls` that touches matrix-sdk's types.
 mod sdk;

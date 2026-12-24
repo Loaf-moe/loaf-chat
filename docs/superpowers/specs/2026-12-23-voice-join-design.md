@@ -417,15 +417,20 @@ its answer is still awaited.
   `Reconnecting`; `Connected` again when all are back. A connection that
   gives up ends the call with `BackendUnreachable`; `Removed` and
   `CallClosed` come from the disconnect reason.
-- **Ending by itself:** every connection is dropped, status `Ended`, then
-  the empty membership is sent and the delayed leave cancelled.
+- **Ending by itself:** every connection starts to close and the status
+  becomes `Ended` at once; the empty membership is sent and the delayed
+  leave cancelled while the connections close.
 
 ### Leaving
 
-Disconnect and report status `None` at once, then send the empty
-membership and, once the homeserver has taken it, cancel the delayed leave;
-`leave()` resolves when those two requests have answered, for this call and
-any left just before it. The app going to the background (quitting) and
+Report status `None` and start disconnecting at once, which stops the
+audio, and meanwhile send the empty membership and, once the homeserver has
+taken it, cancel the delayed leave; `leave()` resolves when those two
+requests have answered, for this call and any left just before it. Closing
+a LiveKit room can take LiveKit any length of time (10 s or more while its
+connection is being resumed), so nothing waits for it: not the homeserver
+requests, `leave()`, quitting, signing out, joining the room again, nor the
+report of an error on one connection while others close. The app going to the background (quitting) and
 signing out leave the call the same way. The requests are sent with
 matrix-sdk's own short retry (`RequestConfig::short_retry`), so quitting
 waits no longer than the SDK gives up in. If the homeserver can't be
@@ -611,8 +616,8 @@ Marked so Chris can overrule them:
 - When one person's backend fails the call stays up and the red error
   shows (Chris: "Don't hide the error. Use a red toast."); read as the
   call going on, since everyone else is audible.
-- Status is `None` as soon as the connections are dropped; the leave
-  requests finish after, on the SDK's short retry.
+- Status is `None` as soon as the call is left; the connections close and
+  the leave requests finish after, those on the SDK's short retry.
 - `/sfu/get` is retried by us for about a minute (see Errors).
 - `Ended` stays core's status until the next join; the 5 s is the app's.
 - The lock means the room is encrypted, which is when media is.
