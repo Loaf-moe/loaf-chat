@@ -203,6 +203,21 @@ Chris's picks on the boards, reported by the design system session:
   an error ends a call that was running (removed, closed, reconnecting
   gave up), and when one person's backend fails and the call goes on.
 
+### Toasts
+
+Decided by Chris 2026-12-23. The banner slot above the profile card holds
+toasts: the design system's existing Banner cards, several at once, with
+nothing new in the design system.
+
+- A toast is permanent or timed. A permanent one stays until its cause
+  clears: "can't reach loaf.example" until sync is back, "lost connection"
+  until the call is. A timed one goes after 5 seconds: a call that ended
+  with an error, and each backend that joins a call's `unheard`.
+- Each error is its own toast with its own 5 seconds; none replaces
+  another.
+- The newest toast sits on top, nearest the channel list. (This doc's
+  call.)
+
 ## Core
 
 ### The API
@@ -240,9 +255,9 @@ pub struct Call {
     /// Whether the call's media is encrypted (the room is).
     pub encrypted: bool,
     pub connection: CallConnection,
-    /// The latest failure to reach one person's backend while the call
-    /// goes on; `None` until one fails.
-    pub unheard: Option<CallError>,
+    /// Why each backend that can't be connected now can't: the people on
+    /// those aren't heard. Empty when everyone is.
+    pub unheard: Vec<CallError>,
 }
 
 pub enum CallConnection { Joining, Connected, Reconnecting }
@@ -319,9 +334,10 @@ connected, and sends the empty membership if the membership was sent.
   other rooms, or from devices not in the call, are dropped (logged). This
   device sends no key: it publishes nothing.
 - **One backend of several failing:** at join or when a person arrives,
-  a backend that refuses or can't be reached is recorded on the call
-  (`unheard`) and the call goes on with the rest; it is tried again only
-  when the people on it change. The call ends only when no backend at all
+  a backend that refuses or can't be reached is added to the call's
+  `unheard` and the call goes on with the rest; it is tried again only
+  when the people on it change, and leaves `unheard` when it connects or
+  nobody is on it any more. The call ends only when no backend at all
   could be connected at join, or when a connection that was up ends.
 - **Reconnecting:** when any connection reports reconnecting the status is
   `Reconnecting`; `Connected` again when all are back. A connection that
@@ -388,9 +404,11 @@ connections and timers and ends with the call or the session.
   and `Disconnected { reason }` to `MediaEvent`; builds the `KeyProvider`
   with Element Call's settings. Nothing else in the app names `livekit`.
 - `features/shell/`: the call section in the foot, drawn from the call's
-  status and the channel's name; the red error and its 5 s countdown (the
-  app's), for an ended call and for `unheard`; opening a voice row calls
-  `join`.
+  status and the channel's name; the toasts (`features/shell/toasts.rs`):
+  the list of toasts on show, each permanent or timed, with a timed one's
+  5 s countdown, drawn as Banners in the foot; the "can't reach" warning
+  the foot draws today becomes a permanent toast; opening a voice row
+  calls `join`.
 - `ui/row_list.rs` and the column: the arrow keys move a highlight and
   Enter opens the highlighted row through the same path a click takes.
 - `quit.rs` / `startup.rs`: the closure that quits awaits `calls.leave()`
@@ -434,14 +452,16 @@ connections and timers and ends with the call or the session.
   - joining a text channel is `NotAVoiceChannel`;
   - signing out while in a call leaves it and ends the statuses.
 - **Core, more:** one backend of two refusing leaves the call connected
-  with `unheard` set; every backend failing at join ends the call.
+  with that backend in `unheard`; two failing are both in it; every backend failing at join ends the call.
 - **Desktop, the column:** the arrow keys move the highlight and open
   nothing; Enter opens the highlighted row, text or voice, as a click does.
 - **Desktop, `TestAppContext`, fake engine:** clicking a voice row shows
   its people and the call section loading, then connected; the section
   stays with a text channel open; the lock shows for an encrypted call;
-  leave removes the section; reconnecting shows its line; a permanent
-  error shows red and is gone after 5 s; clicking another voice row
+  leave removes the section; reconnecting shows its toast until the call
+  is back; a call that ends with an error shows a red toast that is gone
+  after 5 s; two errors at once are two toasts, each gone 5 s after it
+  came; "can't reach" still shows while sync is down; clicking another voice row
   switches; quitting while joined leaves.
 - **By running the app:** a real call joined on macOS with another client
   in it, audio heard by Chris; screenshots of joining, joined and left.

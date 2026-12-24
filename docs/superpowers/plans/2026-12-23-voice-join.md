@@ -87,7 +87,7 @@ pub enum MediaError {
 
 // calls.rs  (all Clone + Debug + PartialEq + Eq)
 pub enum CallStatus { None, Active(Call), Ended { room: RoomId, error: CallError } }
-pub struct Call { pub room: RoomId, pub encrypted: bool, pub connection: CallConnection, pub unheard: Option<CallError> }
+pub struct Call { pub room: RoomId, pub encrypted: bool, pub connection: CallConnection, pub unheard: Vec<CallError> }
 pub enum CallConnection { Joining, Connected, Reconnecting }
 #[derive(thiserror::Error)]
 pub enum CallError {
@@ -302,7 +302,7 @@ The answered `{url, jwt}` is `wss://sfu.<n>.test` and `"jwt"`, so `FakeMediaEngi
 #[tokio::test] async fn a_person_on_another_backend_gets_a_connection_and_loses_it()
 //   sync @c:y joining with service url 2 -> 2 connections; sync them leaving -> the second disconnected
 #[tokio::test] async fn one_backend_failing_leaves_the_call_up()
-//   @c:y's token service refuses -> still Active{Connected}, unheard == Some(TokenRefused{service: host2, ..})
+//   @c:y's token service refuses -> still Active{Connected}, unheard == [TokenRefused{service: host2, ..}]; a third person on a dark backend makes it two entries; @c:y leaving empties theirs
 #[tokio::test] async fn every_backend_failing_at_join_ends_the_call()
 #[tokio::test] async fn joining_a_second_call_leaves_the_first()
 //   two voice rooms: after join(a), join(b): status Active{room b}; room a's memberships end with {}
@@ -376,9 +376,26 @@ impl ObservedCall { pub fn status(&self) -> &CallStatus; pub fn join(&self, room
 - [ ] **Step 3:** Ask Chris which voice channel and when, and for a second client (Element Call or Element X) to be in it and talking. Open the debug app, open that channel. Chris confirms what he hears. Screenshot the app joined. Quit; confirm on the other client that this device left.
 - [ ] **Step 4:** If nobody is heard: stop. Bring Chris what the LiveKit connection reported (participants seen, tracks, decryption failures from the log) and the decision on MSC4195's `get_token`. Otherwise go on.
 
-### Task 8: The call section and the red error (after the wires are published)
+### Task 8: The call section and the toasts
 
-**Files:** Create `crates/loaf-desktop/src/features/shell/call_section.rs` and the `ui/` components the wires name; modify `features/shell.rs`, `messages.rs`, `tests/integration/voice.rs`
+**Files:** Create `crates/loaf-desktop/src/features/shell/call_section.rs`, `crates/loaf-desktop/src/features/shell/toasts.rs` and the `ui/` components the wires name (CallSection, the danger IconButton); modify `features/shell.rs`, `messages.rs`, `tests/integration/voice.rs`
+
+**Interfaces — Produces:**
+
+```rust
+// features/shell/toasts.rs: the toasts in the banner slot, newest first.
+pub struct Toasts { .. }                       // an Entity the shell holds
+pub enum ToastLife { UntilCleared, Timed }     // Timed is 5 s
+pub struct ToastKey(SharedString);             // names a toast's cause, e.g. "sync", "call connection", "call error 3"
+impl Toasts {
+    /// Shows `banner` under `key`, in place of any toast with that key; a timed one leaves by itself.
+    pub fn show(&mut self, key: ToastKey, life: ToastLife, banner: Banner, cx: &mut Context<Self>);
+    /// Takes the toast `key` away; nothing when there is none.
+    pub fn clear(&mut self, key: &ToastKey, cx: &mut Context<Self>);
+}
+```
+
+The shell shows "can't reach" (key per cause, `UntilCleared`) and clears it when sync is back; "lost connection" the same from the call's status; a `Timed` Danger toast for `CallStatus::Ended` and for each entry that newly appears in `Call::unheard`, each under a key of its own.
 
 **Interfaces — Consumes:** `ObservedCall`. The component names, icons and words come from the published boards and the design system's spec for them; read both before step 1 and write the exact selectors and strings into the tests.
 
@@ -391,8 +408,15 @@ impl ObservedCall { pub fn status(&self) -> &CallStatus; pub fn join(&self, room
 #[gpui::test] async fn leave_takes_the_section_away(cx)                   // click leave: section gone, connection disconnected
 #[gpui::test] async fn leave_works_while_joining(cx)
 #[gpui::test] async fn a_lost_connection_says_it_is_reconnecting(cx)      // emit Reconnecting / Reconnected
-#[gpui::test] async fn a_permanent_error_shows_for_five_seconds(cx)       // emit Ended(Removed): red error drawn, section gone; advance 5 s: gone
+#[gpui::test] async fn a_call_that_ends_with_an_error_shows_it_for_five_seconds(cx)   // emit Ended(Removed): red toast drawn, section gone; advance 5 s: gone
 #[gpui::test] async fn one_persons_backend_failing_shows_the_error_and_keeps_the_call(cx)
+// toasts.rs unit tests
+#[gpui::test] fn a_timed_toast_leaves_after_five_seconds_and_a_permanent_one_stays(cx)
+#[gpui::test] fn two_timed_toasts_each_keep_their_own_five_seconds(cx)       // show a; advance 3 s; show b; advance 2 s: only b; advance 3 s: none
+#[gpui::test] fn the_newest_toast_is_on_top(cx)
+#[gpui::test] fn showing_a_key_again_replaces_that_toast_only(cx)
+#[gpui::test] fn clearing_takes_only_that_toast(cx)
+#[gpui::test] async fn cant_reach_still_shows_while_sync_is_down(cx)         // the existing banner's tests, through Toasts
 // messages.rs unit test
 #[test] fn each_call_error_names_what_failed()   // table: every CallError variant's sentence contains its server/service/code fields
 ```
