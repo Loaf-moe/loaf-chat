@@ -24,8 +24,9 @@ description = "Install the system libraries GPUI and LiveKit link on Linux (Ubun
 run = """
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libfreetype-dev libglib2.0-dev libclang-dev libjpeg-turbo8-dev libasound2-dev libpulse-dev lsb-release wget gnupg
-wget -qO /tmp/llvm.sh https://apt.llvm.org/llvm.sh
-sudo bash /tmp/llvm.sh 21
+llvm_sh="$(mktemp)"
+wget -qO "$llvm_sh" https://apt.llvm.org/llvm.sh
+sudo bash "$llvm_sh" 21
 """
 
 [tasks.build]

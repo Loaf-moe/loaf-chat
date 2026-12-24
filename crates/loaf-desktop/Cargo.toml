@@ -50,6 +50,8 @@ ashpd = { version = "0.13", default-features = false, features = ["async-io", "s
 zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-async-io-crypto-rust"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dev-dependencies]
+# Builds the HTTP status a LiveKit signal error carries, in the adapter's tests.
+http = "1.5"
 loaf-core = { path = "../loaf-core", features = ["test-support"] }
 gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
 matrix-sdk = { version = "=0.19.1", default-features = false, features = ["testing"] }

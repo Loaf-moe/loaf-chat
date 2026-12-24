@@ -288,6 +288,7 @@ holding the real terms; SDK and port errors convert with `From`:
 | `HomeserverUnreachable { server }` | the OpenID or membership request can't reach the homeserver | by matrix-sdk's own request retry |
 | `TokenServiceUnreachable { service }` | `/sfu/get` can't be reached | see below |
 | `BackendUnreachable { host }` | LiveKit gave up connecting or reconnecting | by LiveKit, 3 tries / about 60 s |
+| `NoAudioOutput { text }` | this machine's audio output can't be opened | no |
 | `NotAVoiceChannel` | `join` on anything else | no |
 | `Other { code, text }` | anything with no variant of its own, whole | no |
 

@@ -14,6 +14,8 @@ pub trait MediaEngine: Send + Sync {
     /// # Errors
     ///
     /// [`MediaError::Unreachable`] when the backend can't be reached;
+    /// [`MediaError::NoAudioOutput`] when this machine's audio output can't
+    /// be opened;
     /// [`MediaError::Other`] for anything else the engine reports.
     async fn connect(&self, url: &str, token: &str, encrypted: bool) -> Result<Box<dyn MediaConnection>, MediaError>;
 }
@@ -60,6 +62,9 @@ pub enum MediaError {
     /// The backend gave no answer.
     #[error("can't reach the call backend")]
     Unreachable,
+    /// This machine's audio output couldn't be opened.
+    #[error("the audio output couldn't be opened: {message}")]
+    NoAudioOutput { message: String },
     /// Anything else, in the engine's own words.
     #[error("the call backend failed: {message}")]
     Other { message: String },

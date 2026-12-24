@@ -372,6 +372,7 @@ impl CallError {
             MediaError::Unreachable => Self::BackendUnreachable {
                 host: host_with_port(url),
             },
+            MediaError::NoAudioOutput { message } => Self::NoAudioOutput { text: message },
             MediaError::Other { message } => Self::Other {
                 code: host_with_port(url),
                 text: message,

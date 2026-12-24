@@ -43,15 +43,31 @@ impl Backend {
 }
 
 impl TryFrom<&str> for Backend {
-    type Error = url::ParseError;
+    type Error = InvalidServiceUrl;
 
-    /// Reads a `livekit_service_url`.
-    fn try_from(service_url: &str) -> Result<Self, url::ParseError> {
+    /// Reads a `livekit_service_url`: an `http` or `https` URL with a host.
+    fn try_from(service_url: &str) -> Result<Self, InvalidServiceUrl> {
+        let url = Url::parse(service_url)?;
+        if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+            return Err(InvalidServiceUrl::NotHttp);
+        }
         Ok(Self {
-            url: Url::parse(service_url)?,
+            url,
             service_url: service_url.to_owned(),
         })
     }
+}
+
+/// Why text isn't a token service's URL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum InvalidServiceUrl {
+    /// It isn't a URL at all.
+    #[error("not a URL: {0}")]
+    NotAUrl(#[from] url::ParseError),
+    /// It is a URL of another scheme, or one with no host: a scheme-less
+    /// `rtc.example:8443/jwt` reads as scheme `rtc.example`.
+    #[error("not an http or https URL with a host")]
+    NotHttp,
 }
 
 /// The host of `url`, with any port.
@@ -153,7 +169,14 @@ mod unit_tests {
 
     #[test]
     fn a_service_url_that_is_no_url_is_refused() {
-        Backend::try_from("livekit").unwrap_err();
+        assert_eq!(
+            Backend::try_from("livekit"),
+            Err(InvalidServiceUrl::NotAUrl(url::ParseError::RelativeUrlWithoutBase))
+        );
+        assert_eq!(
+            Backend::try_from("rtc.example:8443/jwt"),
+            Err(InvalidServiceUrl::NotHttp)
+        );
     }
 
     #[test]
