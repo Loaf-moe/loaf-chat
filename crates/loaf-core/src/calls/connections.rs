@@ -28,9 +28,10 @@ pub(crate) struct Connections {
     own: Backend,
     /// Everyone else in the call, who joined first first.
     others: Vec<OtherMember>,
-    /// The latest key at each index of each device in the call, and of
-    /// joined members' devices not in it yet: sync may bring their
-    /// membership after the key.
+    /// The latest key at each index of each device, kept until the call
+    /// ends. One from a joined member's device that isn't in the call waits
+    /// here: sync may bring its membership after the key, and a device that
+    /// left and is back may not send its key again.
     keys: Vec<MediaKey>,
     /// Finds out whether the senders of keys from outside the call are in
     /// the room; each resolves to a sender who isn't.
@@ -243,16 +244,11 @@ impl Connections {
     }
 
     /// Connects to the backends `others` are on, drops the connections
-    /// nobody is on any more, hands over the waiting keys of those who came
-    /// and drops the keys of those who left. A backend that failed is tried again when the people on it
+    /// nobody is on any more, and hands over the waiting keys of those who
+    /// came. A backend that failed is tried again when the people on it
     /// changed.
     fn follow(&mut self, others: Vec<OtherMember>) {
         let before = mem::replace(&mut self.others, others);
-        let has_left = |key: &MediaKey| {
-            let is_key_of = |member: &OtherMember| member.identity == key.identity;
-            before.iter().any(is_key_of) && !self.others.iter().any(is_key_of)
-        };
-        self.keys.retain(|key| !has_left(key));
         for key in &self.keys {
             if self.is_in_call(&key.identity) && !before.iter().any(|member| member.identity == key.identity) {
                 self.hand_over(key);
