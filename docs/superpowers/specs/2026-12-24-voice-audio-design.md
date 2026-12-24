@@ -349,11 +349,22 @@ person can hear is never ended because they can't be heard.
   refusal there is `MicrophoneRefused`. Capture is never started while the
   status is undetermined, so a microphone is never shown live while macOS
   sends silence.
-- **Being heard again** after something in `unsent` (awaiting Chris):
-  choosing an input device publishes again, and so does unmuting where the
-  mute control is enabled; nothing else retries during the call, and the
-  next join starts fresh. Access granted in System Settings during a call
-  is picked up by the next of those.
+- **Being heard again** after something in `unsent` takes no action of
+  the person's (Chris, 2026-12-24: "Once permission is granted shit should
+  just be working."). The microphone is published as soon as what stopped
+  it is gone:
+  - access allowed in macOS's own prompt: at once, as above;
+  - access allowed in System Settings during a call: when the app's window
+    is next active, which is when the person comes back from System
+    Settings. The shell reports the window becoming active and the adapter
+    reads the status again; no timer.
+  - an input device appearing on a machine that had none: when the device
+    list changes. `livekit` announces no such change, so its source is one
+    of the first checks of the build (see Order of the work), the same one
+    the "disconnected" banner needs.
+  - choosing an input device publishes again too.
+  A track the backend refused, and a failed own backend, are not tried
+  again during the call; the next join starts fresh.
 
 ### Media keys, sending
 
@@ -509,7 +520,10 @@ when the chosen device is unplugged. If the gain can't be reached, or an
 unplugged device is neither replaced nor reported, the work stops and goes
 back to Chris with what was found; so does a device module that replaces
 an unplugged device and says nothing, since the "disconnected" banner
-would then have no source but a timer of ours. Whether AVFoundation's
+would then have no source but a timer of ours, and neither would a
+microphone plugged in mid-call; an OS listener through a vetted crate is
+the candidate put to him then. Whether access granted in System Settings
+reaches a running app without a restart is checked here too. Whether AVFoundation's
 access request is reachable without `unsafe` of ours is checked here too.
 Then core against the fake engine, the
 adapter, and a real call with the microphone before the controls are
