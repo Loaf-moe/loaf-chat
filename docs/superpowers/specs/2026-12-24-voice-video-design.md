@@ -2,7 +2,7 @@
 
 Date: 2026-12-24
 Status: draft. Waiting on the wires, on the emoji branch reaching the top
-of the stack, and on one answer from Chris (see Open).
+of the stack.
 Wires: to be drawn by the Loaf Design System session from
 `design-system-brief-voice-video.md` (shared notes folder); this doc's
 "As the wires draw it" is filled in when they are published.
@@ -197,12 +197,9 @@ and sizing, and how everything looks are the Loaf Design System session's.
 - **macOS refused the camera, and no camera**: the microphone's banner
   pattern.
 - **Other people's screen shares are shown.**
+- **A call is always joined with the camera off** (Chris, 2026-12-24:
+  "Always off").
 - **Remembered between runs**: the chosen camera.
-
-### Open
-
-- Whether a call is joined with the camera off every time, or in the state
-  it was last in (asked of Chris twice).
 
 ### As the wires draw it
 
