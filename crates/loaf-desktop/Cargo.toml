@@ -17,6 +17,12 @@ gpui-component = "=0.11.0"
 gpui-base = "=0.11.0"
 gpui-kit-assets = "=0.11.0"
 loaf-core = { path = "../loaf-core" }
+# Carries a call's media. Its build downloads LiveKit's prebuilt libwebrtc
+# and compiles a C++ bridge to it.
+livekit = { version = "=0.15.0", default-features = false, features = ["native", "rustls-tls-native-roots"] }
+# LiveKit's own signalling crate, named for its error type, which `livekit`
+# returns and doesn't re-export; the version `livekit` 0.15.0 links.
+livekit-signaling = { version = "=0.4.3", default-features = false }
 async-trait = "0.1.92"
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 futures-util = { version = "0.3.34", default-features = false }
