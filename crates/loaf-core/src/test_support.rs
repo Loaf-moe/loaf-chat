@@ -4,9 +4,10 @@
 use alloc::sync::Arc;
 use core::hash::{Hash as _, Hasher as _};
 use core::mem;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use core::time::Duration;
 use std::hash::DefaultHasher;
+use std::io;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -1066,9 +1067,26 @@ struct CallTraffic {
     stalls_joins: bool,
     /// Whether the next event that leaves is answered with a 500.
     fails_next_leave: bool,
+    /// The `livekit_service_url` it advertises; `None` when it has no call
+    /// backend.
+    service_url: Option<String>,
+    /// What an event that joins is refused with; `None` while they are
+    /// accepted.
+    join_refusal: Option<ResponseTemplate>,
 }
 
 impl CallHomeserver {
+    /// Answers every later question for call backends with none (MSC4143).
+    pub fn advertise_nothing(&self) {
+        self.traffic().service_url = None;
+    }
+
+    /// Refuses every later event that joins a call with a 403 of the
+    /// Matrix error `code` and `text`; events that leave are accepted.
+    pub fn refuse_membership(&self, code: &str, text: &str) {
+        self.traffic().join_refusal = Some(matrix_refusal(403, code, text));
+    }
+
     /// Answers every later delayed event as a homeserver without them
     /// (MSC4140) does: `M_UNRECOGNIZED`.
     pub fn lack_delayed_events(&self) {
@@ -1136,6 +1154,9 @@ impl CallTraffic {
         if is_leave && mem::take(&mut self.fails_next_leave) {
             return ResponseTemplate::new(500);
         }
+        if let Some(refusal) = self.join_refusal.as_ref().filter(|_| !is_leave) {
+            return refusal.clone();
+        }
         let event_id = format!("$membership-{}", self.memberships.len());
         let accepted = ResponseTemplate::new(200).set_body_json(json!({ "event_id": event_id }));
         if !is_leave && self.stalls_joins {
@@ -1143,6 +1164,25 @@ impl CallTraffic {
         } else {
             accepted
         }
+    }
+}
+
+/// An answer with `status` that is the Matrix error `code` and `text`.
+fn matrix_refusal(status: u16, code: &str, text: &str) -> ResponseTemplate {
+    ResponseTemplate::new(status).set_body_json(json!({ "errcode": code, "error": text }))
+}
+
+/// Answers which call backends the homeserver has.
+struct TransportsAnswer(CallHomeserver);
+
+impl Respond for TransportsAnswer {
+    fn respond(&self, _request: &Request) -> ResponseTemplate {
+        let service_url = self.0.traffic().service_url.clone();
+        let transports: Vec<Value> = service_url
+            .iter()
+            .map(|url| json!({ "type": "livekit", "livekit_service_url": url }))
+            .collect();
+        ResponseTemplate::new(200).set_body_json(json!({ "rtc_transports": transports }))
     }
 }
 
@@ -1186,7 +1226,7 @@ impl Respond for DelayCancelAnswer {
 /// asked, for the test to read and to change the answers.
 pub async fn mount_call_backend(server: &MatrixMockServer, service_url: &str) -> CallHomeserver {
     let homeserver = CallHomeserver::default();
-    let transports = json!({ "rtc_transports": [{ "type": "livekit", "livekit_service_url": service_url }] });
+    homeserver.traffic().service_url = Some(service_url.to_owned());
     let openid_token = json!({
         "access_token": "openid-token",
         "token_type": "Bearer",
@@ -1197,7 +1237,7 @@ pub async fn mount_call_backend(server: &MatrixMockServer, service_url: &str) ->
     let mocks = [
         Mock::given(method("GET"))
             .and(path("/_matrix/client/unstable/org.matrix.msc4143/rtc/transports"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(transports)),
+            .respond_with(TransportsAnswer(homeserver.clone())),
         Mock::given(method("POST"))
             .and(path_regex("^/_matrix/client/v3/user/[^/]+/openid/request_token$"))
             .respond_with(ResponseTemplate::new(200).set_body_json(openid_token)),
@@ -1228,18 +1268,45 @@ pub async fn mount_call_backend(server: &MatrixMockServer, service_url: &str) ->
 pub struct TokenService {
     /// Answers for as long as the service lives.
     server: MockServer,
-    /// The body of each request for a token, oldest first.
+    /// The body of each request it answered, oldest first.
     requests: Arc<Mutex<Vec<Value>>>,
+    /// What requests are refused with; `None` while they get a token.
+    refusal: Arc<Mutex<Option<ResponseTemplate>>>,
+    /// Whether requests get no answer.
+    dark: Arc<AtomicBool>,
 }
 
 impl TokenService {
+    /// Refuses every later request with `status` and the Matrix error
+    /// `code` and `text`.
+    pub fn refuse(&self, status: u16, code: &str, text: &str) {
+        let refusal = matrix_refusal(status, code, text);
+        *self.refusal.lock().unwrap_or_else(PoisonError::into_inner) = Some(refusal);
+    }
+
+    /// Drops the connection of every later request until
+    /// [`Self::come_back`].
+    pub fn go_dark(&self) {
+        self.dark.store(true, Ordering::SeqCst);
+    }
+
+    /// Answers every later request again.
+    pub fn come_back(&self) {
+        self.dark.store(false, Ordering::SeqCst);
+    }
+
+    /// How many requests came, answered or not.
+    pub async fn tries(&self) -> usize {
+        self.server.received_requests().await.unwrap_or_default().len()
+    }
+
     /// Where the service is: a `livekit_service_url`.
     #[must_use]
     pub fn url(&self) -> String {
         self.server.uri()
     }
 
-    /// The body of each request for a token, oldest first.
+    /// The body of each request it answered, oldest first.
     #[must_use]
     pub fn requests(&self) -> Vec<Value> {
         self.requests.lock().unwrap_or_else(PoisonError::into_inner).clone()
@@ -1252,6 +1319,8 @@ struct TokenAnswer {
     sfu: String,
     /// The body of each request, oldest first.
     requests: Arc<Mutex<Vec<Value>>>,
+    /// What requests are refused with; `None` while they get a token.
+    refusal: Arc<Mutex<Option<ResponseTemplate>>>,
 }
 
 impl Respond for TokenAnswer {
@@ -1260,7 +1329,8 @@ impl Respond for TokenAnswer {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(request.body_json().unwrap_or_default());
-        ResponseTemplate::new(200).set_body_json(json!({ "url": self.sfu, "jwt": "jwt" }))
+        let refusal = self.refusal.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        refusal.unwrap_or_else(|| ResponseTemplate::new(200).set_body_json(json!({ "url": self.sfu, "jwt": "jwt" })))
     }
 }
 
@@ -1270,16 +1340,30 @@ impl Respond for TokenAnswer {
 pub async fn start_token_service() -> TokenService {
     let server = MockServer::start().await;
     let requests = Arc::default();
+    let refusal = Arc::default();
     let answer = TokenAnswer {
         sfu: format!("wss://sfu.{}.test", server.address().port()),
         requests: Arc::clone(&requests),
+        refusal: Arc::clone(&refusal),
     };
+    let dark = Arc::new(AtomicBool::new(false));
+    let is_dark = Arc::clone(&dark);
+    // Mounted first, so it is asked first.
+    Mock::given(move |_: &Request| is_dark.load(Ordering::SeqCst))
+        .respond_with_err(|_: &Request| io::Error::from(io::ErrorKind::ConnectionReset))
+        .mount(&server)
+        .await;
     Mock::given(method("POST"))
         .and(path("/sfu/get"))
         .respond_with(answer)
         .mount(&server)
         .await;
-    TokenService { server, requests }
+    TokenService {
+        server,
+        requests,
+        refusal,
+        dark,
+    }
 }
 
 /// A pattern matching `room` in a request path, whether or not its `!` and
