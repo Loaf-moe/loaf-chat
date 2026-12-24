@@ -230,10 +230,12 @@ impl Connections {
         }
     }
 
-    /// Drops every connection.
-    pub(crate) async fn disconnect(self) {
+    /// Gives up on every try under way and stops taking keys at once, and
+    /// disconnects every connection, all together, once the returned future
+    /// is polled. It resolves when the engine has closed them all.
+    pub(crate) fn disconnect(self) -> BoxFuture<'static, ()> {
         let closing = self.links.into_iter().filter_map(Link::disconnect);
-        join_all(closing.chain(self.closing)).await;
+        join_all(closing.chain(self.closing)).map(drop).boxed()
     }
 
     /// Reads who is in the call and connects accordingly. When the store

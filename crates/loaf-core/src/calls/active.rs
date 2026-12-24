@@ -1,11 +1,14 @@
 //! The account's call while it is signed in: joining, leaving, and the one
-//! task each call runs in from its join until the homeserver has its leave.
+//! task each call runs in from its join until the homeserver has its leave
+//! and its media has closed.
 
 use alloc::sync::Arc;
 use core::convert::Infallible;
 use core::pin::pin;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use futures_util::FutureExt as _;
+use futures_util::future::{BoxFuture, join, ready};
 use tokio::select;
 use tokio::sync::watch;
 
@@ -31,11 +34,11 @@ pub(crate) struct CallsService {
     media: Arc<dyn MediaEngine>,
     /// The status the apps observe.
     status: watch::Sender<CallStatus>,
-    /// The calls whose tasks may still run.
+    /// The calls the homeserver may still hold something of.
     calls: Mutex<RunningCalls>,
 }
 
-/// The calls whose tasks may still run.
+/// The calls the homeserver may still hold something of.
 #[derive(Default)]
 struct RunningCalls {
     /// The call joined last, until it is left.
@@ -57,7 +60,7 @@ struct JoinedCall {
 struct LeavingCall {
     /// The room whose call it is.
     room: RoomId,
-    /// The end of the call's task.
+    /// When the homeserver has answered the call's leave.
     end: CallEnd,
 }
 
@@ -202,9 +205,9 @@ impl CallsService {
         }
     }
 
-    /// The calls whose tasks may still run. A poisoned lock only means a
-    /// panic elsewhere; each value is assigned whole, so it stays
-    /// consistent.
+    /// The calls the homeserver may still hold something of. A poisoned
+    /// lock only means a panic elsewhere; each value is assigned whole, so
+    /// it stays consistent.
     fn running(&self) -> MutexGuard<'_, RunningCalls> {
         self.calls.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -255,7 +258,8 @@ impl CallReport {
     }
 }
 
-/// One call, from its join until the homeserver has its leave.
+/// One call, from its join until the homeserver has its leave and its media
+/// has closed.
 struct CallTask {
     /// The voice channel.
     room: CallRoom,
@@ -266,14 +270,16 @@ struct CallTask {
     /// The ends of this account's earlier calls in the same room, whose
     /// leaves would otherwise undo this call's membership.
     earlier: Vec<CallEnd>,
-    /// Says that the task runs, and what it leaves at the homeserver.
+    /// Says that the homeserver is yet to answer the call's leave, and what
+    /// the call leaves there.
     run: CallRun,
 }
 
 impl CallTask {
     /// Joins the call and stays in it until the account leaves or it ends
-    /// by itself, then gives back what it held. The end is reported once
-    /// every connection is down, before the homeserver is asked anything.
+    /// by itself, then gives back what it held. Every connection starts to
+    /// close first; the end is then reported and the homeserver asked while
+    /// they do, since closing one can take its engine any length of time.
     async fn run(self) {
         let Self {
             room,
@@ -283,39 +289,60 @@ impl CallTask {
             run,
         } = self;
         let mut membership = Membership::new(room.clone(), run);
-        let ended = take_part(room, media, earlier, &mut membership, &mut report).await;
-        if let Err(error) = ended {
-            report.end(error);
+        let CallExit { error, closing } = take_part(room, media, earlier, &mut membership, &mut report).await;
+        let withdrawal = async move {
+            match error {
+                Some(error) => report.end(error),
+                // The statuses end once nothing can report one.
+                None => drop(report),
+            }
+            membership.withdraw().await;
+        };
+        // `closing` is polled first, so the audio stops before anything else.
+        join(closing, withdrawal).await;
+    }
+}
+
+/// How a call's task came out of the call.
+struct CallExit {
+    /// What ended the call; `None` when the account left it.
+    error: Option<CallError>,
+    /// Closes every connection the call had, once polled.
+    closing: BoxFuture<'static, ()>,
+}
+
+impl CallExit {
+    /// Out of a call that had no connection yet, because of `error`.
+    fn unconnected(error: Option<CallError>) -> Self {
+        Self {
+            error,
+            closing: ready(()).boxed(),
         }
-        membership.withdraw().await;
     }
 }
 
 /// Joins the call of `room` and stays in it until the account leaves, which
-/// stops whichever step is running. Every connection is down when this
-/// returns; `membership` is left for the caller to withdraw.
-///
-/// # Errors
-///
-/// The step of the join that failed, or what ended the call.
+/// stops whichever step is running, or an error ends it: the step of the
+/// join that failed, or what ended the call. `membership` is left for the
+/// caller to withdraw.
 async fn take_part(
     room: CallRoom,
     media: Arc<dyn MediaEngine>,
     earlier: Vec<CallEnd>,
     membership: &mut Membership<CallRoom>,
     report: &mut CallReport,
-) -> Result<(), CallError> {
+) -> CallExit {
     let mut released = report.released.clone();
-    let Some(opened) = released.run_until(open_connections(room, media, report)).await else {
-        return Ok(());
+    let (own, mut connections) = match released.run_until(open_connections(room, media, report)).await {
+        Some(Ok(opened)) => opened,
+        Some(Err(error)) => return CallExit::unconnected(Some(error)),
+        None => return CallExit::unconnected(None),
     };
-    let (own, mut connections) = opened?;
     let stay = stay_joined(&mut connections, &own, earlier, membership, report);
     let ended = released.run_until(stay).await;
-    connections.disconnect().await;
-    match ended {
-        None => Ok(()),
-        Some(Err(error)) => Err(error),
+    CallExit {
+        error: ended.and_then(Result::err),
+        closing: connections.disconnect(),
     }
 }
 

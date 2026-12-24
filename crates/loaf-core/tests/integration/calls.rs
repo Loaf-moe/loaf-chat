@@ -1436,3 +1436,55 @@ async fn leaving_the_room_ends_its_call() {
     fixture.calls().leave().await;
     assert_eq!(fixture.memberships().last(), Some(&json!({})));
 }
+
+#[tokio::test]
+async fn leaving_waits_for_no_media_connection_to_close() {
+    let fixture = account_in_lounge().await;
+    fixture.join_lounge().await;
+    fixture.device.media.hang_disconnects_from(&fixture.sfu_host());
+
+    timeout(Duration::from_secs(5), fixture.calls().leave()).await.unwrap();
+
+    assert!(fixture.device.media.connections()[0].disconnected);
+    assert_eq!(fixture.memberships().last(), Some(&json!({})));
+    assert_eq!(fixture.call_homeserver.delay_cancels(), 1);
+    // Nor does joining the room again.
+    fixture.join_lounge().await;
+    assert_eq!(fixture.device.media.connections().len(), 2);
+}
+
+#[tokio::test]
+async fn a_connection_that_ends_is_reported_while_another_still_closes() {
+    let first = start_token_service().await;
+    let second = start_token_service().await;
+    let room = lounge_room()
+        .in_call_on(&first.url(), &[myra()])
+        .in_call_on(&second.url(), &[carol()]);
+    let fixture = account_in(room).await;
+    fixture.join_lounge().await;
+    wait_until(async || fixture.device.media.connections().len() == 2).await;
+    fixture.device.media.hang_disconnects_from(&sfu_host(&second));
+
+    fixture.emit(&first, MediaEvent::Ended(MediaEnd::Removed));
+
+    assert_eq!(fixture.wait_for_end().await, CallError::Removed);
+    // Resolves once the homeserver has answered the ended call's leave.
+    timeout(Duration::from_secs(5), fixture.calls().leave()).await.unwrap();
+    assert!(fixture.device.media.connections().iter().all(|made| made.disconnected));
+    assert_eq!(fixture.memberships().last(), Some(&json!({})));
+}
+
+#[tokio::test]
+async fn signing_out_waits_for_no_media_connection_to_close() {
+    let fixture = account_in_lounge().await;
+    fixture.homeserver.mount_logout(empty_ok(), 1).await;
+    fixture.join_lounge().await;
+    fixture.device.media.hang_disconnects_from(&fixture.sfu_host());
+    let mut statuses = fixture.calls().status();
+
+    let account = account(&fixture.core).unwrap();
+    timeout(Duration::from_secs(5), account.sign_out()).await.unwrap();
+
+    while next(&mut statuses).await.is_some() {}
+    assert_eq!(fixture.memberships().last(), Some(&json!({})));
+}

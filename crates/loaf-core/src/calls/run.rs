@@ -1,23 +1,24 @@
-//! A call's running task as others see it: whether it has ended, and how
-//! long the delayed leave it left at the homeserver may still come.
+//! A call's business with the homeserver as others see it: whether it is
+//! over, and how long the delayed leave it left there may still come.
 
 use core::time::Duration;
 
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
 
-/// A call's running task, as the task holds it: dropping it ends the task
-/// for every [`CallEnd`] made with it. It carries the time by which the
-/// homeserver has sent any delayed leave it may still hold.
+/// A call's business with the homeserver, as its task holds it: dropping it
+/// ends the call for every [`CallEnd`] made with it. It carries the time by
+/// which the homeserver has sent any delayed leave it may still hold.
 pub(crate) struct CallRun(watch::Sender<Option<Instant>>);
 
-/// Says when a call's task has ended, and when the call can no longer be
-/// taken out of its room by the homeserver.
+/// Says when a call has nothing more to ask the homeserver, and when the
+/// homeserver can no longer take the device out of the room's call by itself.
+/// The call's media may still be closing.
 #[derive(Clone)]
 pub(crate) struct CallEnd(watch::Receiver<Option<Instant>>);
 
 impl CallRun {
-    /// A running task with no delayed leave, and what says when it ends.
+    /// A call with no delayed leave, and what says when it ends.
     pub(crate) fn new() -> (Self, CallEnd) {
         let (run, end) = watch::channel(None);
         (Self(run), CallEnd(end))
@@ -44,18 +45,18 @@ impl CallRun {
 }
 
 impl CallEnd {
-    /// Whether the task has ended and any delayed leave it left has been
+    /// Whether the call has ended and any delayed leave it left has been
     /// sent.
     pub(crate) fn is_settled(&self) -> bool {
         self.0.has_changed().is_err() && self.0.borrow().is_none_or(|sent_by| sent_by <= Instant::now())
     }
 
-    /// Resolves once the task has ended.
+    /// Resolves once the call has ended.
     pub(crate) async fn wait(&mut self) {
         while self.0.changed().await.is_ok() {}
     }
 
-    /// Resolves once the task has ended and any delayed leave it left has
+    /// Resolves once the call has ended and any delayed leave it left has
     /// been sent.
     pub(crate) async fn wait_until_settled(&mut self) {
         self.wait().await;
