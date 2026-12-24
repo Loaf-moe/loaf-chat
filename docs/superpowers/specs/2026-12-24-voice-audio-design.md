@@ -541,7 +541,8 @@ and a record of what was published, muted, chosen and set.
   and `switch_*_device`; `ActiveSpeakersChanged`, `TrackMuted` and
   `TrackUnmuted` as `Voices`. Nothing else in the app names `livekit`.
 - macOS: `Info.plist` gains `NSMicrophoneUsageDescription` (its sentence is
-  the design system's). Whether access was refused is read from
+  the design system's: "loaf uses the microphone so the people in your
+  call can hear you.", provisional until Chris confirms it). Whether access was refused is read from
   AVFoundation's authorisation status before publishing, through a crate
   vetted at plan time (`objc2-av-foundation` is the candidate; `objc2` is
   already in the build). No `unsafe` of ours: if no crate gives it safely,
