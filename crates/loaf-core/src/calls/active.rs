@@ -17,7 +17,7 @@ use super::connections::{Connections, MediaHealth};
 use super::membership::Membership;
 use super::run::{CallEnd, CallRun};
 use super::sdk::CallRoom;
-use super::{Call, CallError, CallStatus, CallStatuses};
+use super::{Call, CallError, CallStage, CallStatus, CallStatuses};
 use crate::core::CoreRuntime;
 use crate::ports::media_engine::MediaEngine;
 use crate::rooms::RoomId;
@@ -158,6 +158,7 @@ impl CallsService {
             self.status.send_replace(CallStatus::Ended {
                 room: id.clone(),
                 error: CallError::NotAVoiceChannel,
+                during: CallStage::Joining,
             });
             return;
         };
@@ -240,8 +241,11 @@ impl CallReport {
 
     /// Reports that the call ended by itself with `error`.
     fn end(self, error: CallError) {
-        let room = self.call.room.clone();
-        self.publish(CallStatus::Ended { room, error });
+        self.publish(CallStatus::Ended {
+            room: self.call.room.clone(),
+            error,
+            during: self.call.connection.into(),
+        });
     }
 
     /// Publishes `status` when it is news and the account holds the call.

@@ -470,9 +470,10 @@ fn call_section(channel: &str) -> String {
     format!("call-section {channel}")
 }
 
-/// The debug label of the red banner titled `title` for `error`.
+/// The debug label of the red banner titled `title` for `error` in the
+/// hangout's call.
 fn call_error_banner(title: &str, error: &CallError) -> String {
-    error_banner(title, &messages::call_error(SERVER, error))
+    error_banner(title, &messages::call_error(SERVER, "hangout", error))
 }
 
 /// The debug label of the banner for a call whose connection dropped.
@@ -658,6 +659,18 @@ fn a_call_that_ends_with_an_error_shows_it_for_five_seconds(cx: &mut TestAppCont
     cx.run_until_parked();
     assert!(is_shown(cx, &ended));
     wait_until_gone(cx, &ended);
+}
+
+#[gpui::test]
+fn being_kicked_from_the_room_ends_its_call_and_names_it(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, voice) = Voice::open_joinable(cx, &ports);
+    join_hangout(cx, &ports, &voice);
+
+    voice.sync_hangout(hangout().left());
+
+    wait_for(cx, &call_error_banner(messages::CALL_ENDED, &CallError::LeftRoom));
+    assert!(!is_shown(cx, &call_section("hangout")));
 }
 
 #[gpui::test]

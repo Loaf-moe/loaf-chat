@@ -2,7 +2,7 @@
 //! brings.
 
 use gpui::SharedString;
-use loaf_core::calls::{CallConnection, CallError, CallStatus};
+use loaf_core::calls::{CallError, CallStage, CallStatus};
 use loaf_core::rooms::RoomId;
 
 use crate::messages;
@@ -10,18 +10,34 @@ use crate::ui::banner::{Banner, BannerTone};
 
 /// Something that went wrong with the account's call.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CallFailure {
+pub struct CallFailure {
+    /// The voice channel's room.
+    room: RoomId,
+    /// What the error did to the call.
+    effect: FailureEffect,
+    /// What went wrong.
+    error: CallError,
+}
+
+/// What an error did to a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FailureEffect {
     /// The call couldn't be joined.
-    NotJoined {
-        /// The voice channel's room.
-        room: RoomId,
-        /// Why.
-        error: CallError,
-    },
-    /// An error ended the call the account was in.
-    Ended(CallError),
+    NotJoined,
+    /// The call the account was in ended.
+    Ended,
     /// The people on one backend can't be heard; the call goes on.
-    Unheard(CallError),
+    Unheard,
+}
+
+impl From<CallStage> for FailureEffect {
+    /// What an error that ends a call at `stage` does to it.
+    fn from(stage: CallStage) -> Self {
+        match stage {
+            CallStage::Joining => Self::NotJoined,
+            CallStage::Joined => Self::Ended,
+        }
+    }
 }
 
 impl CallFailure {
@@ -31,44 +47,34 @@ impl CallFailure {
     pub fn between(before: &CallStatus, now: &CallStatus) -> Vec<Self> {
         match (before, now) {
             (_, CallStatus::None) => Vec::new(),
-            (_, CallStatus::Ended { room, error }) => vec![if was_in_call(before, room) {
-                Self::Ended(error.clone())
-            } else {
-                Self::NotJoined {
-                    room: room.clone(),
-                    error: error.clone(),
-                }
+            (_, CallStatus::Ended { room, error, during }) => vec![Self {
+                room: room.clone(),
+                effect: (*during).into(),
+                error: error.clone(),
             }],
             (CallStatus::Active(earlier), CallStatus::Active(call)) if earlier.room == call.room => {
-                newly_unheard(&earlier.unheard, &call.unheard)
+                newly_unheard(&call.room, &earlier.unheard, &call.unheard)
             }
-            (_, CallStatus::Active(call)) => newly_unheard(&[], &call.unheard),
+            (_, CallStatus::Active(call)) => newly_unheard(&call.room, &[], &call.unheard),
         }
     }
 
     /// The red banner that says what went wrong. `server` is the account's
     /// homeserver, and `channel_name` gives a voice channel's name.
     pub fn banner(&self, server: &str, channel_name: impl FnOnce(&RoomId) -> SharedString) -> Banner {
-        let (title, error) = match self {
-            Self::NotJoined { room, error } => (messages::couldnt_join(&channel_name(room)).into(), error),
-            Self::Ended(error) => (SharedString::from(messages::CALL_ENDED), error),
-            Self::Unheard(error) => (messages::CANT_HEAR_EVERYONE.into(), error),
+        let channel = channel_name(&self.room);
+        let title = match self.effect {
+            FailureEffect::NotJoined => messages::couldnt_join(&channel).into(),
+            FailureEffect::Ended => SharedString::from(messages::CALL_ENDED),
+            FailureEffect::Unheard => messages::CANT_HEAR_EVERYONE.into(),
         };
-        Banner::new(BannerTone::Danger, title).body(messages::call_error(server, error))
+        Banner::new(BannerTone::Danger, title).body(messages::call_error(server, &channel, &self.error))
     }
 }
 
-/// Whether `status` is a call of `room` that has been connected.
-fn was_in_call(status: &CallStatus, room: &RoomId) -> bool {
-    match status {
-        CallStatus::Active(call) => call.room == *room && call.connection != CallConnection::Joining,
-        CallStatus::None | CallStatus::Ended { room: _, error: _ } => false,
-    }
-}
-
-/// A failure for each error in `now` beyond those in `before`; two backends
-/// can fail with equal errors, and each counts.
-fn newly_unheard(before: &[CallError], now: &[CallError]) -> Vec<CallFailure> {
+/// A failure of `room`'s call for each error in `now` beyond those in
+/// `before`; two backends can fail with equal errors, and each counts.
+fn newly_unheard(room: &RoomId, before: &[CallError], now: &[CallError]) -> Vec<CallFailure> {
     let mut known: Vec<&CallError> = before.iter().collect();
     now.iter()
         .filter(|error| match known.iter().position(|seen| seen == error) {
@@ -79,13 +85,17 @@ fn newly_unheard(before: &[CallError], now: &[CallError]) -> Vec<CallFailure> {
             None => true,
         })
         .cloned()
-        .map(CallFailure::Unheard)
+        .map(|error| CallFailure {
+            room: room.clone(),
+            effect: FailureEffect::Unheard,
+            error,
+        })
         .collect()
 }
 
 #[cfg(test)]
 mod unit_tests {
-    use loaf_core::calls::Call;
+    use loaf_core::calls::{Call, CallConnection};
 
     use super::*;
 
@@ -110,51 +120,50 @@ mod unit_tests {
         CallError::BackendUnreachable { host: host.to_owned() }
     }
 
-    /// The call of the channel `name` ended because the backend at `a`
-    /// can't be reached.
-    fn ended(name: &str) -> CallStatus {
+    /// The call of the channel `name` ended, with the account as far into
+    /// it as `during` says, because the backend at `a` can't be reached.
+    fn ended(name: &str, during: CallStage) -> CallStatus {
         CallStatus::Ended {
             room: room(name),
             error: unreachable("a"),
+            during,
         }
     }
 
-    /// The call of the channel `name` couldn't be joined for that reason.
-    fn not_joined(name: &str) -> CallFailure {
-        CallFailure::NotJoined {
+    /// The error of the backend at `host`, which can't be reached, had
+    /// `effect` on the call of the channel `name`.
+    fn failure(name: &str, effect: FailureEffect, host: &str) -> CallFailure {
+        CallFailure {
             room: room(name),
-            error: unreachable("a"),
+            effect,
+            error: unreachable(host),
         }
     }
 
     #[test]
-    fn an_end_before_the_call_connected_is_a_failed_join() {
-        for before in [CallStatus::None, ended("hangout"), active(CallConnection::Joining, &[])] {
-            assert_eq!(
-                CallFailure::between(&before, &ended("hangout")),
-                [not_joined("hangout")],
-                "{before:?}"
-            );
+    fn an_end_is_what_core_says_it_is_whatever_was_shown_before() {
+        // Core's statuses can go from joining, or from another call, to an
+        // end with the ones between skipped.
+        for before in [
+            CallStatus::None,
+            ended("hangout", CallStage::Joined),
+            active(CallConnection::Joining, &[]),
+            active(CallConnection::Connected, &[]),
+            active(CallConnection::Reconnecting, &[]),
+        ] {
+            for name in ["hangout", "lounge"] {
+                assert_eq!(
+                    CallFailure::between(&before, &ended(name, CallStage::Joining)),
+                    [failure(name, FailureEffect::NotJoined, "a")],
+                    "{before:?}"
+                );
+                assert_eq!(
+                    CallFailure::between(&before, &ended(name, CallStage::Joined)),
+                    [failure(name, FailureEffect::Ended, "a")],
+                    "{before:?}"
+                );
+            }
         }
-    }
-
-    #[test]
-    fn an_end_after_the_call_connected_ends_the_call() {
-        for connection in [CallConnection::Connected, CallConnection::Reconnecting] {
-            assert_eq!(
-                CallFailure::between(&active(connection, &[]), &ended("hangout")),
-                [CallFailure::Ended(unreachable("a"))],
-                "{connection:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_failed_switch_to_another_call_is_a_failed_join() {
-        assert_eq!(
-            CallFailure::between(&active(CallConnection::Connected, &[]), &ended("lounge")),
-            [not_joined("lounge")]
-        );
     }
 
     #[test]
@@ -165,7 +174,7 @@ mod unit_tests {
                 &active(CallConnection::Reconnecting, now),
             )
         };
-        let unheard = |host| CallFailure::Unheard(unreachable(host));
+        let unheard = |host| failure("hangout", FailureEffect::Unheard, host);
         assert_eq!(between(&[], &["a", "b"]), [unheard("a"), unheard("b")]);
         assert_eq!(between(&["a"], &["b", "a"]), [unheard("b")]);
         assert_eq!(between(&["a"], &["a", "a"]), [unheard("a")]);

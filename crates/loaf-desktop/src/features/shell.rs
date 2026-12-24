@@ -477,7 +477,12 @@ impl Shell {
                 self.call_channel(&call.room),
                 self.call.clone(),
             )),
-            CallStatus::None | CallStatus::Ended { room: _, error: _ } => None,
+            CallStatus::None
+            | CallStatus::Ended {
+                room: _,
+                error: _,
+                during: _,
+            } => None,
         }
     }
 
@@ -604,7 +609,12 @@ impl Shell {
 fn is_reconnecting(status: &CallStatus) -> bool {
     match status {
         CallStatus::Active(call) => call.connection == CallConnection::Reconnecting,
-        CallStatus::None | CallStatus::Ended { room: _, error: _ } => false,
+        CallStatus::None
+        | CallStatus::Ended {
+            room: _,
+            error: _,
+            during: _,
+        } => false,
     }
 }
 

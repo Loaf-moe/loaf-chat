@@ -261,11 +261,11 @@ impl Connections {
     ///
     /// # Errors
     ///
-    /// [`CallError::NotAVoiceChannel`] when the account isn't in the room
-    /// any more: it left, or was kicked or banned.
+    /// [`CallError::LeftRoom`] when the account isn't in the room any more:
+    /// it left, or was kicked or banned.
     async fn read_room(&mut self) -> Result<(), CallError> {
         if !self.connector.room.is_joined() {
-            return Err(CallError::NotAVoiceChannel);
+            return Err(CallError::LeftRoom);
         }
         let others = self.connector.room.other_members().await;
         self.is_outdated = false;

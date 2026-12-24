@@ -127,9 +127,9 @@ impl CallRoom {
         })
     }
 
-    /// Whether the room is still a voice channel the account has joined.
+    /// Whether the account is in the room.
     pub(crate) fn is_joined(&self) -> bool {
-        is_joined_voice_channel(&self.room)
+        self.room.state() == RoomState::Joined
     }
 
     /// Whether the store knows the room to be encrypted.
