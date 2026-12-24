@@ -20,6 +20,7 @@ use matrix_sdk::ruma::events::call::member::{
     ActiveFocus, ActiveLivekitFocus, Application, CallApplicationContent, CallMemberEventContent, CallMemberStateKey,
     CallScope, Focus, LivekitFocus, MembershipData,
 };
+use matrix_sdk::ruma::events::room::member::MembershipState;
 use matrix_sdk::ruma::events::{AnyToDeviceEvent, SyncStateEvent};
 use matrix_sdk::ruma::room::RoomType;
 use matrix_sdk::ruma::serde::Raw;
@@ -166,6 +167,22 @@ impl CallRoom {
             .collect();
         others.sort_by_key(|member| member.since);
         Ok(others)
+    }
+
+    /// Whether `user` is a joined member of the room, asking the homeserver
+    /// for its members when sync hasn't brought them all. False when they
+    /// can't be read (logged).
+    pub(crate) async fn is_joined_by(&self, user: &UserId) -> bool {
+        let Ok(id) = OwnedUserId::try_from(user.as_str()) else {
+            return false;
+        };
+        match self.room.get_member(&id).await {
+            Ok(member) => member.is_some_and(|member| *member.membership() == MembershipState::Join),
+            Err(error) => {
+                tracing::warn!(%error, "couldn't read the room's members");
+                false
+            }
+        }
     }
 
     /// Says when sync changes the room from here on.

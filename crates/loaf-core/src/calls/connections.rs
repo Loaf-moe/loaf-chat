@@ -17,6 +17,7 @@ use super::keys::MediaKey;
 use super::sdk::{CallRoom, MediaKeys, OtherMember, RoomChanges};
 use super::{CallConnection, CallError};
 use crate::ports::media_engine::{MediaConnection, MediaEnd, MediaEngine, MediaError, MediaEvent};
+use crate::session::UserId;
 
 /// The connections of one call.
 pub(crate) struct Connections {
@@ -27,10 +28,13 @@ pub(crate) struct Connections {
     own: Backend,
     /// Everyone else in the call, who joined first first.
     others: Vec<OtherMember>,
-    /// The latest key at each index of each sender. One from a device not
-    /// in the call waits here for its membership, which sync may bring
-    /// after the key.
+    /// The latest key at each index of each device in the call, and of
+    /// joined members' devices not in it yet: sync may bring their
+    /// membership after the key.
     keys: Vec<MediaKey>,
+    /// Finds out whether the senders of keys from outside the call are in
+    /// the room; each resolves to a sender who isn't.
+    sender_checks: FuturesUnordered<BoxFuture<'static, Option<UserId>>>,
     /// A link to each backend the call needs, in the order its people
     /// joined. Never empty.
     links: Vec<Link>,
@@ -49,7 +53,7 @@ pub(crate) struct MediaHealth {
     /// Whether every connection that was made is up, or one is being made
     /// again.
     pub connection: CallConnection,
-    /// Why each backend that can't be connected can't.
+    /// Why each backend with people on it that can't be connected can't.
     pub unheard: Vec<CallError>,
 }
 
@@ -92,10 +96,8 @@ enum LinkState {
 enum LinkChange {
     /// The connection was made, and has no keys yet.
     CameUp,
-    /// The connection couldn't be made.
-    Failed,
-    /// The connection dropped or is back.
-    Reconnection,
+    /// Anything else, which leaves its keys as they are.
+    Other,
 }
 
 /// A connection that was made.
@@ -132,6 +134,7 @@ impl Connections {
             own,
             others: Vec::new(),
             keys: Vec::new(),
+            sender_checks: FuturesUnordered::new(),
             links: Vec::new(),
             closing: FuturesUnordered::new(),
             changes,
@@ -193,6 +196,11 @@ impl Connections {
                     self.hand_keys_to(index);
                 }
             }
+            Some(outsider) = self.sender_checks.next() => {
+                if let Some(outsider) = outsider {
+                    self.drop_keys_of(&outsider);
+                }
+            }
             Some(()) = self.closing.next() => {}
         }
         Ok(())
@@ -207,7 +215,13 @@ impl Connections {
             } else {
                 CallConnection::Connected
             },
-            unheard: self.links.iter().filter_map(Link::error).cloned().collect(),
+            unheard: self
+                .links
+                .iter()
+                .filter(|link| !link.people.is_empty())
+                .filter_map(Link::error)
+                .cloned()
+                .collect(),
         }
     }
 
@@ -229,11 +243,16 @@ impl Connections {
     }
 
     /// Connects to the backends `others` are on, drops the connections
-    /// nobody is on any more, and hands over the waiting keys of those who
-    /// came. A backend that failed is tried again when the people on it
+    /// nobody is on any more, hands over the waiting keys of those who came
+    /// and drops the keys of those who left. A backend that failed is tried again when the people on it
     /// changed.
     fn follow(&mut self, others: Vec<OtherMember>) {
         let before = mem::replace(&mut self.others, others);
+        let has_left = |key: &MediaKey| {
+            let is_key_of = |member: &OtherMember| member.identity == key.identity;
+            before.iter().any(is_key_of) && !self.others.iter().any(is_key_of)
+        };
+        self.keys.retain(|key| !has_left(key));
         for key in &self.keys {
             if self.is_in_call(&key.identity) && !before.iter().any(|member| member.identity == key.identity) {
                 self.hand_over(key);
@@ -262,8 +281,9 @@ impl Connections {
             .collect()
     }
 
-    /// Keeps `key` in place of its sender's last one at that index, and
-    /// hands it over when the sender is in the call.
+    /// Keeps `key` in place of its device's last one at that index, and
+    /// hands it over when the device is in the call. When it isn't, the key
+    /// is dropped again if its sender turns out not to be in the room.
     fn take_key(&mut self, key: MediaKey) {
         self.keys
             .retain(|kept| (&kept.identity, kept.index) != (&key.identity, key.index));
@@ -274,8 +294,23 @@ impl Connections {
                 identity = key.identity,
                 "holding a media key from a device not in the call"
             );
+            let room = self.connector.room.clone();
+            let sender = key.sender.clone();
+            let check = async move { (!room.is_joined_by(&sender).await).then_some(sender) };
+            self.sender_checks.push(check.boxed());
         }
         self.keys.push(key);
+    }
+
+    /// Drops the keys of `sender`'s devices that aren't in the call.
+    fn drop_keys_of(&mut self, sender: &UserId) {
+        tracing::info!(
+            sender = sender.as_str(),
+            "dropping the media keys of someone not in the room"
+        );
+        let others = &self.others;
+        self.keys
+            .retain(|key| key.sender != *sender || others.iter().any(|member| member.identity == key.identity));
     }
 
     /// Sets `key` on every connection that is up: an older client sends its
@@ -376,10 +411,10 @@ impl Link {
                 Err(error) => {
                     tracing::warn!(%error, backend = self.backend.service_url(), "couldn't connect to a call backend");
                     self.state = LinkState::Failed(error);
-                    Ok(LinkChange::Failed)
+                    Ok(LinkChange::Other)
                 }
             },
-            LinkState::Up(connected) => connected.advance().await.map(|()| LinkChange::Reconnection),
+            LinkState::Up(connected) => connected.advance().await.map(|()| LinkChange::Other),
             LinkState::Failed(_) => pending().await,
         }
     }

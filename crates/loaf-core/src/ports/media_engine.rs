@@ -9,7 +9,9 @@ pub trait MediaEngine: Send + Sync {
     /// Connects to the backend at `url` with `token`, subscribes to
     /// everyone's audio and plays it. `encrypted` turns frame encryption
     /// on, with each sender's key set by [`MediaConnection::set_key`].
-    /// Resolves once connected, after the engine's own tries.
+    /// Resolves once connected, after the engine's own tries. Dropping the
+    /// future before it resolves gives the connection up and leaves nothing
+    /// connected: that is how a join is abandoned.
     ///
     /// # Errors
     ///

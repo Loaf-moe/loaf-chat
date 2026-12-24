@@ -9,8 +9,8 @@ use futures_util::future::BoxFuture;
 use tokio::time::{Instant, Interval, MissedTickBehavior, interval};
 
 use super::CallError;
-use super::active::CallRun;
 use super::backends::Backend;
+use super::run::CallRun;
 
 /// How long a call membership lasts unless it is extended.
 pub(crate) const MEMBERSHIP_LIFETIME: Duration = Duration::from_hours(4);
@@ -137,6 +137,9 @@ enum ScheduledLeave {
     /// The homeserver sent it while this device was in the call, and the
     /// membership and a new one are yet to follow.
     Sent,
+    /// The homeserver sent it, the membership has followed, and a new one is
+    /// yet to be scheduled.
+    Missing,
 }
 
 impl SentMembership {
@@ -199,11 +202,9 @@ impl<H: MembershipRequests> Membership<H> {
         loop {
             self.restarts.tick().await;
             self.put_leave_off().await;
-            if matches!(self.leave, ScheduledLeave::Sent) {
-                self.announce_again(backend).await;
-            } else {
-                self.extend_if_running_out(backend).await;
-            }
+            self.send_again_if_left(backend).await;
+            self.schedule_if_missing().await;
+            self.extend_if_running_out(backend).await;
         }
     }
 
@@ -252,11 +253,13 @@ impl<H: MembershipRequests> Membership<H> {
         let scheduled = scheduling.await;
         self.leave = ScheduledLeave::None;
         self.restarts.reset();
-        if let Some(leave) = scheduled? {
-            self.run.expect_leave_within(LEAVE_DELAY);
-            self.leave = ScheduledLeave::Held(leave);
-        } else {
+        if matches!(scheduled, Ok(None)) {
             self.run.expect_no_leave();
+        } else {
+            self.run.expect_leave_within(LEAVE_DELAY);
+        }
+        if let Some(leave) = scheduled? {
+            self.leave = ScheduledLeave::Held(leave);
         }
         Ok(())
     }
@@ -277,18 +280,31 @@ impl<H: MembershipRequests> Membership<H> {
         }
     }
 
-    /// Sends the membership and schedules a new delayed leave, after the
-    /// homeserver has sent the last one.
-    async fn announce_again(&mut self, backend: &Backend) {
-        if let Err(error) = self.homeserver.send_membership(backend).await {
-            tracing::warn!(%error, "couldn't send the call membership again");
+    /// Sends the membership again when the homeserver has sent the delayed
+    /// leave.
+    async fn send_again_if_left(&mut self, backend: &Backend) {
+        if !matches!(self.leave, ScheduledLeave::Sent) {
             return;
         }
-        self.sent = Some(SentMembership::new());
+        match self.homeserver.send_membership(backend).await {
+            Ok(()) => {
+                self.sent = Some(SentMembership::new());
+                self.leave = ScheduledLeave::Missing;
+            }
+            Err(error) => tracing::warn!(%error, "couldn't send the call membership again"),
+        }
+    }
+
+    /// Schedules a new delayed leave when the membership has none to go
+    /// with it.
+    async fn schedule_if_missing(&mut self) {
+        if !matches!(self.leave, ScheduledLeave::Missing) {
+            return;
+        }
         self.start_scheduling();
         if let Err(error) = self.finish_scheduling().await {
             tracing::warn!(%error, "couldn't schedule the delayed leave again");
-            self.leave = ScheduledLeave::Sent;
+            self.leave = ScheduledLeave::Missing;
         }
     }
 
@@ -311,11 +327,12 @@ mod unit_tests {
     use core::future::ready;
     use std::sync::{Mutex, MutexGuard};
 
+    use futures_util::future::join;
     use tokio::sync::Semaphore;
-    use tokio::time::timeout;
+    use tokio::time::{sleep, timeout};
 
     use super::*;
-    use crate::calls::active::CallEnd;
+    use crate::calls::run::CallEnd;
 
     /// A homeserver that takes every request at once and records it.
     #[derive(Clone)]
@@ -416,10 +433,11 @@ mod unit_tests {
         }
 
         async fn schedule_leave(&self) -> Result<Option<DelayedLeave>, CallError> {
-            self.take(Asked::Schedule)?;
+            let taken = self.take(Asked::Schedule);
             if let Ok(permit) = self.schedules.acquire().await {
                 permit.forget();
             }
+            taken?;
             let mut traffic = self.traffic();
             if !traffic.has_delayed_events {
                 return Ok(None);
@@ -495,7 +513,7 @@ mod unit_tests {
     async fn what_fails_to_undo_a_sent_leave_is_tried_again() {
         for (failure, sends, schedules) in [
             (Asked::Send, [0, 5, 10].as_slice(), [0, 10].as_slice()),
-            (Asked::Schedule, &[0, 5, 10], &[0, 5, 10]),
+            (Asked::Schedule, &[0, 5], &[0, 5, 10]),
         ] {
             let homeserver = FakeHomeserver::new();
             let (mut membership, _end) = announced_on(&homeserver).await;
@@ -569,6 +587,28 @@ mod unit_tests {
         let left = Instant::now();
         end.wait_until_settled().await;
         assert_eq!(left.elapsed(), Duration::ZERO);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_schedule_that_fails_after_leaving_may_still_have_been_taken() {
+        let mut homeserver = FakeHomeserver::new();
+        homeserver.schedules = Arc::new(Semaphore::new(0));
+        homeserver.traffic().failures.push(Asked::Schedule);
+        let (run, mut end) = CallRun::new();
+        let mut membership = Membership::new(homeserver.clone(), run);
+        timeout(Duration::from_secs(1), membership.announce(&backend()))
+            .await
+            .unwrap_err();
+
+        let answer_late = async {
+            sleep(Duration::from_secs(3)).await;
+            homeserver.schedules.add_permits(1);
+        };
+        join(membership.withdraw(), answer_late).await;
+
+        let failed = Instant::now();
+        end.wait_until_settled().await;
+        assert_eq!(failed.elapsed(), LEAVE_DELAY);
     }
 
     #[tokio::test(start_paused = true)]

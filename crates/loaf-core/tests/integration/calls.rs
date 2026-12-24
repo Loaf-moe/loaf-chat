@@ -10,9 +10,9 @@ use loaf_core::fakes::FakeConnection;
 use loaf_core::ports::media_engine::{MediaEnd, MediaError, MediaEvent};
 use loaf_core::rooms::RoomId;
 use loaf_core::test_support::{
-    CallDevice, CallHomeserver, HeldResponse, RoomListAnswer, SyncedRoom, SyncedToDevice, ToDeviceAnswer, TokenService,
-    extend_call_membership, mount_call_backend, mount_sliding_sync, mount_to_device, restart_delayed_leave,
-    start_token_service,
+    CallDevice, CallHomeserver, HeldResponse, MembersAnswer, RoomListAnswer, SyncedRoom, SyncedToDevice,
+    ToDeviceAnswer, TokenService, extend_call_membership, mount_call_backend, mount_members, mount_sliding_sync,
+    mount_to_device, restart_delayed_leave, start_token_service,
 };
 use serde_json::{Value, json};
 use tokio::time::timeout;
@@ -128,6 +128,12 @@ impl Fixture {
     /// Answers with `answer` ahead of the call homeserver's own answers.
     async fn answer(&self, answer: Mock) {
         answer.with_priority(1).mount(self.homeserver.mock.server()).await;
+    }
+
+    /// Has the homeserver list `users` as the lounge's joined members.
+    async fn mount_members(&self, users: &[&str]) -> MembersAnswer {
+        let members: Vec<(&str, &str)> = users.iter().map(|user| (*user, "someone")).collect();
+        mount_members(&self.homeserver.mock, LOUNGE, &members).await
     }
 
     /// How many of the requests so far were for a path containing `part`.
@@ -914,6 +920,9 @@ async fn a_key_that_comes_before_its_senders_membership_is_kept() {
     let room = lounge_room().in_call_on(&theirs.url(), &[myra()]);
     let fixture = account_in(room.clone()).await;
     fixture.join_lounge().await;
+    fixture
+        .mount_members(&["@myra:example.org", "@carol:example.org"])
+        .await;
     fixture.to_device.send(key_of(&carol(), LOUNGE, 0));
     fixture.to_device.send(key_of(&myra(), LOUNGE, 0));
     wait_until(async || !fixture.connection_to(&theirs).unwrap().keys.is_empty()).await;
@@ -1225,4 +1234,68 @@ async fn an_extended_membership_lasts_from_when_the_device_joined() {
     assert_eq!(sent["created_ts"], json!(own.joined_ms));
     assert_eq!(sent["expires"], json!(28_800_000_u32));
     assert_eq!(sent["application"], json!("m.call"));
+}
+
+#[tokio::test]
+async fn a_key_from_someone_who_isnt_in_the_room_is_dropped() {
+    let theirs = start_token_service().await;
+    let second = start_token_service().await;
+    let room = lounge_room().in_call_on(&theirs.url(), &[myra()]);
+    let fixture = account_in(room.clone()).await;
+    fixture.join_lounge().await;
+    let members = fixture.mount_members(&["@myra:example.org"]).await;
+    fixture.to_device.send(key_of(&carol(), LOUNGE, 0));
+    wait_until(async || members.answered() == 1).await;
+    // The members' answer has long arrived by the end of these syncs.
+    for _ in 0_u8..3 {
+        fixture.wait_for_to_device().await;
+    }
+
+    fixture.sync.set(&[room.in_call_on(&second.url(), &[carol()])], 1);
+
+    wait_until(async || fixture.connection_to(&second).is_some()).await;
+    // Reconnecting comes after a waiting key would have been handed over.
+    fixture.emit(&second, MediaEvent::Reconnecting);
+    wait_for_connection(&mut fixture.calls().status(), CallConnection::Reconnecting).await;
+    assert_eq!(fixture.connection_to(&theirs).unwrap().keys, []);
+    assert_eq!(fixture.connection_to(&second).unwrap().keys, []);
+}
+
+#[tokio::test]
+async fn a_key_goes_when_its_device_leaves_the_call() {
+    let first = start_token_service().await;
+    let second = start_token_service().await;
+    let alone = lounge_room().in_call_on(&first.url(), &[myra()]);
+    let both = alone.clone().in_call_on(&second.url(), &[carol()]);
+    let fixture = account_in(both.clone()).await;
+    fixture.join_lounge().await;
+    fixture.to_device.send(key_of(&carol(), LOUNGE, 0));
+    wait_until(async || !fixture.connection_to(&second).unwrap().keys.is_empty()).await;
+    fixture.sync.set(&[alone.left_call("@carol:example.org", "CAROL")], 1);
+    wait_until(async || fixture.connection_to(&second).unwrap().disconnected).await;
+
+    fixture.sync.set(&[both], 1);
+
+    wait_until(async || !fixture.connection_to(&second).unwrap().disconnected).await;
+    // Reconnecting comes after the key would have been handed over.
+    fixture.emit(&second, MediaEvent::Reconnecting);
+    wait_for_connection(&mut fixture.calls().status(), CallConnection::Reconnecting).await;
+    assert_eq!(fixture.connection_to(&second).unwrap().keys, []);
+}
+
+#[tokio::test]
+async fn an_own_backend_that_fails_once_everyone_left_leaves_nobody_unheard() {
+    let theirs = start_token_service().await;
+    let room = lounge_room().in_call_on(&theirs.url(), &[myra()]);
+    let fixture = account_in(room.clone()).await;
+    fixture.tokens.refuse(403, "M_FORBIDDEN", "not here");
+    fixture.join_lounge().await;
+    let mut statuses = fixture.calls().status();
+    let connected = next(&mut statuses).await;
+
+    fixture.sync.set(&[room.left_call("@myra:example.org", "MYRA")], 1);
+    wait_until(async || fixture.tokens.requests().len() == 1).await;
+
+    let _elapsed = timeout(Duration::from_millis(200), statuses.next()).await.unwrap_err();
+    assert_eq!(next(&mut fixture.calls().status()).await, connected);
 }
