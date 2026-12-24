@@ -1654,6 +1654,8 @@ async fn leaving_while_a_backend_still_connects_leaves_nothing_connected() {
     fixture.device.media.hold_connects_to(&slow.sfu_host());
     fixture.join_lounge().await;
     wait_until(async || slow.requests().len() == 1).await;
+    // The own backend and the first are connected; the slow one is held.
+    wait_until(async || fixture.device.media.connections().len() == 2).await;
 
     fixture.calls().leave().await;
     fixture.device.media.release_connects();
