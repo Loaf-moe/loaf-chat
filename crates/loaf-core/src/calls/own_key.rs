@@ -9,7 +9,7 @@ use core::time::Duration;
 use rand::RngExt as _;
 use tokio::time::{Instant, sleep};
 
-use super::CallError;
+use super::{CallError, NotHeard};
 use crate::session::UserId;
 
 /// How long after a new key was sent this device starts encrypting with
@@ -250,7 +250,7 @@ impl OwnKeys {
 
     /// Why some of `members` don't hear this device: the newest key didn't
     /// reach them.
-    pub(crate) fn unsent(&self, members: &[Recipient]) -> Vec<CallError> {
+    pub(crate) fn unsent(&self, members: &[Recipient]) -> Vec<NotHeard> {
         let mut people: Vec<UserId> = Vec::new();
         for recipient in self.last_send.not_sent.iter().filter(|missed| members.contains(missed)) {
             if !people.contains(&recipient.user) {
@@ -260,9 +260,9 @@ impl OwnKeys {
         if people.is_empty() {
             return Vec::new();
         }
-        vec![CallError::KeysNotSent {
+        vec![NotHeard::KeysNotSent {
             people,
-            cause: self.last_send.error.clone().map(Box::new),
+            cause: self.last_send.error.clone(),
         }]
     }
 }
@@ -462,7 +462,7 @@ mod unit_tests {
         };
         let first = keys.distribution_for(&[myra(), carol()]).unwrap();
         keys.take_in(&first.run(missing_carol).await);
-        let carol_unsent = [CallError::KeysNotSent {
+        let carol_unsent = [NotHeard::KeysNotSent {
             people: vec![carol().user],
             cause: None,
         }];
@@ -520,9 +520,9 @@ mod unit_tests {
 
         keys.take_in(&distributed);
 
-        let keys_not_sent = CallError::KeysNotSent {
+        let keys_not_sent = NotHeard::KeysNotSent {
             people: vec![myra().user],
-            cause: Some(Box::new(unreachable)),
+            cause: Some(unreachable),
         };
         assert_eq!(keys.unsent(&[myra()]), [keys_not_sent]);
     }

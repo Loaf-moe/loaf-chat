@@ -126,7 +126,7 @@ async fn an_input_appearing_publishes_the_microphone() {
     });
     fixture.join_lounge().await;
     fixture
-        .wait_for_unsent(&[CallError::NoAudioInput { text: no_input }])
+        .wait_for_unsent(&[NotHeard::NoAudioInput { text: no_input }])
         .await;
 
     fixture.device.media.allow_microphone();

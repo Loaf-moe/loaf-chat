@@ -377,17 +377,20 @@ pub struct Level(/* 0..=100 */);
 
 ### Errors
 
-`CallError` gains, each ending or not ending the call as said:
+Why this device isn't heard is its own type, `NotHeard`. None of these
+ends the call:
 
 | Variant | When | The call |
 |---|---|---|
+| `Backend(CallError)` | the homeserver's own backend can't be connected, for the error held | goes on, listen-only, while it is tried again |
 | `MicrophoneRefused` | the OS refused microphone access | goes on, listen-only |
 | `NoAudioInput { text }` | the machine has no input device, or it can't be opened | goes on, listen-only |
-| `MicrophoneNotSent { code, text }` | the backend refused the published track, whole | goes on, listen-only |
-| `KeysNotSent { people }` | the media key didn't reach some people's devices in the call | goes on; those people don't hear this one |
+| `MicrophoneNotSent { host, text }` | the backend refused the published track, whole | goes on, listen-only |
+| `KeysNotSent { people, cause }` | the media key didn't reach some people's devices in the call; `cause` is the homeserver's error when it gave one | goes on; those people don't hear this one |
 
-These are reported on `Call` beside `unheard`, as `unsent: Vec<CallError>`
-(why this device isn't heard), which the app words as toasts. A call the
+These are reported on `Call` beside `unheard`, as `unsent: Vec<NotHeard>`,
+which the app words as toasts. `CallError` keeps `MicrophoneRefused` and
+`NoAudioInput` for a media engine that answers a connect with them. A call the
 person can hear is never ended because they can't be heard.
 
 ### Joining, what changes
@@ -455,7 +458,7 @@ As matrix-js-sdk's `RTCEncryptionManager` does over to-device:
   didn't take after matrix-sdk's own retry. matrix-sdk reports that last
   case as devices that failed and keeps the cause to its log. When the
   one-time-key claim before the send fails, its error (
-  `HomeserverUnreachable`, or the refusal whole) is in `unsent` before
+  `HomeserverUnreachable`, or the refusal whole) is the `cause` of
   `KeysNotSent`. The devices that didn't get the current key are sent it
   at the next change of the call's people, the moment keys go out anyway.
   Nothing of ours retries between.

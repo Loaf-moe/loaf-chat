@@ -18,7 +18,7 @@ use super::keys::MediaKey;
 use super::own_key::{Distributed, OwnKey, OwnKeys, Recipient};
 use super::sdk::{CallRoom, MediaKeys, OtherMember, RoomChanges, Standing};
 use super::voices::voices_of;
-use super::{AudioSettings, CallConnection, CallError, Voice};
+use super::{AudioSettings, CallConnection, CallError, NotHeard, Voice};
 use crate::ports::media_engine::{MediaConnection, MediaEnd, MediaEngine, MediaError, MediaEvent, MediaVoice};
 use crate::session::UserId;
 
@@ -119,7 +119,7 @@ pub(crate) struct MediaHealth {
     /// none.
     pub unheard: Vec<CallError>,
     /// Why this device isn't heard.
-    pub unsent: Vec<CallError>,
+    pub unsent: Vec<NotHeard>,
 }
 
 /// What a call takes of the account's audio.
@@ -142,7 +142,7 @@ enum Microphone {
     /// It is published.
     Sent,
     /// It couldn't be published.
-    NotSent(CallError),
+    NotSent(NotHeard),
 }
 
 /// Connects this device to a call's backends.
@@ -394,20 +394,18 @@ impl Connections {
     /// Why this device isn't heard: its own backend can't be connected,
     /// its microphone couldn't be published there, or its key didn't reach
     /// someone.
-    fn unsent(&self) -> Vec<CallError> {
+    fn unsent(&self) -> Vec<NotHeard> {
         // Also while the own backend is tried again: nothing is sent yet.
-        let own_failure = self.own_link().and_then(|link| link.last_error.as_ref());
+        let own_failure = self
+            .own_link()
+            .and_then(|link| link.last_error.clone())
+            .map(NotHeard::Backend);
         let not_sent = match &self.microphone {
-            Microphone::NotSent(error) => Some(error),
+            Microphone::NotSent(why) => Some(why.clone()),
             Microphone::Unpublished | Microphone::Publishing | Microphone::Sent => None,
         };
         let keyless = self.own_key.iter().flat_map(|own| own.keys.unsent(&self.recipients()));
-        own_failure
-            .into_iter()
-            .chain(not_sent)
-            .cloned()
-            .chain(keyless)
-            .collect()
+        own_failure.into_iter().chain(not_sent).chain(keyless).collect()
     }
 
     /// The devices this device's key goes to: everyone else in the call.
@@ -501,7 +499,7 @@ impl Connections {
     fn retry_microphone(&mut self) {
         if matches!(
             self.microphone,
-            Microphone::NotSent(CallError::MicrophoneRefused | CallError::NoAudioInput { text: _ })
+            Microphone::NotSent(NotHeard::MicrophoneRefused | NotHeard::NoAudioInput { text: _ })
         ) {
             self.publish_microphone();
         }
@@ -536,7 +534,7 @@ impl Connections {
                     .own_link()
                     .and_then(Link::connected)
                     .map(|connected| connected.host.clone());
-                let error = CallError::from_unsent_microphone(error, &host.unwrap_or_default());
+                let error = NotHeard::from_microphone(error, &host.unwrap_or_default());
                 tracing::warn!(%error, "the microphone isn't sent");
                 self.microphone = Microphone::NotSent(error);
             }
@@ -545,10 +543,7 @@ impl Connections {
                 drop(self.audio.fallbacks.send(DeviceFallback { direction, gone, now }));
             }
             MediaEvent::InputsChanged => {
-                if matches!(
-                    self.microphone,
-                    Microphone::NotSent(CallError::NoAudioInput { text: _ })
-                ) {
+                if matches!(self.microphone, Microphone::NotSent(NotHeard::NoAudioInput { text: _ })) {
                     self.publish_microphone();
                 }
             }
@@ -922,6 +917,25 @@ async fn advance_first(links: &mut [Link]) -> Result<(usize, LinkChange), CallEr
     advanced.map(|change| (index, change))
 }
 
+impl NotHeard {
+    /// The `LiveKit` server at `host` has no microphone of this device's,
+    /// for the reason `error`.
+    fn from_microphone(error: MediaError, host: &str) -> Self {
+        match error {
+            MediaError::MicrophoneRefused => Self::MicrophoneRefused,
+            MediaError::NoAudioInput { message } => Self::NoAudioInput { text: message },
+            MediaError::Other { message } | MediaError::NoAudioOutput { message } => Self::MicrophoneNotSent {
+                host: host.to_owned(),
+                text: message,
+            },
+            MediaError::Unreachable => Self::MicrophoneNotSent {
+                host: host.to_owned(),
+                text: error.to_string(),
+            },
+        }
+    }
+}
+
 impl CallError {
     /// The `LiveKit` server at `url` couldn't be connected to, for the reason
     /// `error`.
@@ -936,23 +950,6 @@ impl CallError {
             MediaError::Other { message } => Self::Other {
                 code: host_with_port(url),
                 text: message,
-            },
-        }
-    }
-
-    /// The `LiveKit` server at `host` has no microphone of this device's,
-    /// for the reason `error`.
-    fn from_unsent_microphone(error: MediaError, host: &str) -> Self {
-        match error {
-            MediaError::MicrophoneRefused => Self::MicrophoneRefused,
-            MediaError::NoAudioInput { message } => Self::NoAudioInput { text: message },
-            MediaError::Other { message } | MediaError::NoAudioOutput { message } => Self::MicrophoneNotSent {
-                code: host.to_owned(),
-                text: message,
-            },
-            MediaError::Unreachable => Self::MicrophoneNotSent {
-                code: host.to_owned(),
-                text: error.to_string(),
             },
         }
     }

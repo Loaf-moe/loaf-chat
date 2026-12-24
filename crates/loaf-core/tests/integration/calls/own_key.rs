@@ -112,18 +112,18 @@ fn key_in(content: &Value) -> (u8, Vec<u8>) {
 }
 
 /// The error of people's devices the key didn't reach.
-fn keys_not_sent(devices: &[CallDevice<'_>]) -> CallError {
+fn keys_not_sent(devices: &[CallDevice<'_>]) -> NotHeard {
     keys_not_sent_for(devices, None)
 }
 
 /// The error of people's devices the key didn't reach because of `cause`.
-fn keys_not_sent_for(devices: &[CallDevice<'_>], cause: Option<CallError>) -> CallError {
-    CallError::KeysNotSent {
+fn keys_not_sent_for(devices: &[CallDevice<'_>], cause: Option<CallError>) -> NotHeard {
+    NotHeard::KeysNotSent {
         people: devices
             .iter()
             .map(|device| UserId::try_from(device.user).unwrap())
             .collect(),
-        cause: cause.map(Box::new),
+        cause,
     }
 }
 
