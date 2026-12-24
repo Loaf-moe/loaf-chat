@@ -1,0 +1,465 @@
+# Speaking in a call: microphone, volume, devices
+
+Date: 2026-12-24
+Status: draft. The wires are being drawn by the Loaf Design System session;
+"As the wires draw it" is filled in when they are published, and the doc
+goes to Chris for approval then.
+Wires: not published yet
+Card: https://app.basecamp.com/6302925/buckets/49261264/card_tables/cards/10635663313
+Builds on: [joining a voice channel's call](2026-12-23-voice-join-design.md)
+
+## Why
+
+A call on the desktop app is listen-only: the device publishes nothing and
+nothing about its audio can be set. This slice lets a person speak in a
+call and control what they send and hear.
+
+## Goals
+
+- Joining a call sends the person's microphone, in encrypted calls too.
+- The person can mute and unmute their microphone.
+- One volume for the microphone, one for playback, and one for each other
+  person in the call.
+- The person picks the input and the output device, also during a call.
+- Who is speaking shows, and who is muted.
+- The devices and volumes are remembered between runs.
+
+## Non-goals
+
+- Video, webcam, screen share, and the audio of a screen, a window or an
+  application. Chris named these as later slices; this design leaves their
+  path open (see Approaches) and builds none of it.
+- Push-to-talk, a microphone test or level meter, switches for noise
+  suppression, echo cancellation or automatic gain.
+- A settings store for anything but this slice's values.
+- Keys sent as room events; the spec-form membership (as in the join
+  slice).
+- The iOS app, Windows.
+
+## Anti-goals
+
+- A microphone that is live when the app says it is muted, or an OS
+  microphone indicator that is lit while muted.
+- `unsafe` in Loaf's workspace: the patch's new calls are reached through
+  safe Rust methods in the fork (Chris, 2026-12-23).
+- A timer, retry or queue of ours over one LiveKit or matrix-sdk runs.
+- A LiveKit or matrix-sdk type in core's public API.
+- An app-wide or system-wide audio level changed to set a call's volume.
+
+## Constraints
+
+- `CLAUDE.md`'s design rules, `docs/rust-style.md`, the workspace lints.
+- matrix-sdk stays at 0.19.1. New feature flag, approved by Chris
+  2026-12-23: `experimental-send-custom-to-device`, the only way in 0.19.1
+  to send an Olm-encrypted custom to-device event.
+- C++ approved by Chris 2026-12-23, for the `webrtc-sys` patch only.
+- Fork, approved by Chris 2026-12-24: https://github.com/Loaf-moe/rust-sdks
+  (of livekit/rust-sdks), as the Dart app carries `Loaf-moe/flutter-webrtc`.
+  `livekit` 0.15.0, `libwebrtc` 0.5.2 and `webrtc-sys` 0.4.2 were all
+  released from commit `3e9c6ef`; the patch branch starts there.
+- The filter that keeps LiveKit's tokens and TURN credentials out of the
+  log stays as it is.
+- Only what the wires show is built.
+
+## What speaking in a call takes
+
+Read in the sources of `livekit` 0.15.0, `libwebrtc` 0.5.2, `webrtc-sys`
+0.4.2, matrix-sdk 0.19.1, the prebuilt WebRTC headers and matrix-js-sdk's
+`RTCEncryptionManager.ts` and `ToDeviceKeyTransport.ts` (main, 2026-12-24).
+Nothing here was run. The inventory in full is `voice-audio-findings.md` in
+the shared notes folder.
+
+### What is already there
+
+- `livekit`: publishing the microphone
+  (`LocalAudioTrack::create_audio_track("mic", audio.rtc_source())`,
+  `publish_track`), captured by WebRTC's audio device module, which the
+  join slice already turns on for playout; echo cancellation, noise
+  suppression and automatic gain on by default. `LocalAudioTrack::mute` /
+  `unmute`; `PlatformAudio::stop_recording` / `start_recording`, which turn
+  the OS microphone indicator off and on. `recording_devices()` and
+  `playout_devices()` (id, name), `set_*_device`, and
+  `switch_recording_device` / `switch_playout_device` during a call.
+  `RoomEvent::ActiveSpeakersChanged`, `TrackMuted`, `TrackUnmuted`;
+  `Participant::is_speaking()` and `audio_level()`, for the others and for
+  this device. Encrypting what is sent with the `KeyProvider` the join
+  slice builds (`set_key` for this device's own identity).
+- matrix-sdk: `Encryption::encrypt_and_send_raw_to_device` (behind the
+  feature above); the state store's `set_custom_value` /
+  `get_custom_value`, a key-value store in the account's encrypted
+  database.
+- gpui-component 0.11.0: `slider.rs`, `select.rs`, `menu`, `popover.rs`.
+- macOS: its own microphone permission prompt, shown the first time
+  capture starts when the bundle's `Info.plist` has
+  `NSMicrophoneUsageDescription`.
+
+### What is missing
+
+- **Volume.** No crate in the stack sets one. WebRTC has
+  `AudioTrackInterface::SetVolume` (per track, 0 to 10) and
+  `AudioProcessing::Config::capture_level_adjustment` (`pre_gain_factor`,
+  `post_gain_factor`; the post gain applies after automatic gain control).
+  `webrtc-sys`'s bridge exposes neither.
+- **Device changes.** Nothing announces a device being plugged in or
+  removed; the lists are read on demand.
+- **Sending the media key**: making it, sending it to each device in the
+  call, and rotating it, as Element Call does.
+- **Always being on our own backend.** Today the device connects to the
+  other people's backends, and to its homeserver's only when alone. To be
+  heard it must be connected to the backend its membership names, and
+  publish there.
+- **Microphone permission**: the `Info.plist` key, and knowing that macOS
+  refused.
+- **Remembering** devices and volumes: the app keeps nothing between runs.
+- **Components**: `ui/` has no slider, select, menu or popover.
+
+## Approaches
+
+### Getting volume
+
+1. **Patch `webrtc-sys` (picked).** About 30 lines of C++ that forward to
+   WebRTC's own per-track volume and capture gain, bridge entries, and safe
+   methods in `libwebrtc`; carried in the fork until upstream takes it.
+   LiveKit's capture, playout and echo cancellation stay. Volume is per
+   track, so a person's screen share audio later gets its own with no new
+   C++; a second pushed audio track (`NativeAudioSource`) for screen or
+   application audio needs no patch.
+2. **Our own audio path in Rust.** Each person's PCM scaled, mixed and
+   played through `cpal`, the microphone read and pushed by us, echo
+   cancellation wired by us. No C++; several hundred lines of ours
+   replacing what LiveKit does, and more with each later stream.
+3. **Ship without volume** until upstream has it. No date.
+
+Chris picked 1 (2026-12-23), with a safe Rust wrapper.
+
+### Where the audio controls live
+
+1. **Through core (this doc's call).** `Calls` gains the controls; the
+   `MediaEngine` port carries them out; core keeps what is remembered. Core
+   already maps LiveKit identities to people and connections, every path
+   runs against the fake engine, and iOS reuses it.
+2. **Desktop only.** The app calls the LiveKit adapter directly. Less code;
+   the identity-to-person mapping moves into the app and iOS redoes it.
+
+Put to Chris twice with 1 recommended; not answered, so 1 stands as this
+doc's call until he says otherwise.
+
+## What the user sees
+
+Decided by Chris 2026-12-23 and 2026-12-24. Where each control sits and how
+it looks is the Loaf Design System session's.
+
+- **Joining a call sends the microphone.** A call is joined with the
+  microphone in the state it was last in, live the first time in a run of
+  the app. That state is forgotten when the app quits.
+- **Mute** is a control of the call. A muted microphone sends nothing.
+- **Microphone volume, playback volume, and a volume per other person**:
+  each from silence to 200%, 100% being normal.
+- **Speaking** shows on each person in the call, the person's own
+  included.
+- **Muted people show as muted**, the person's own included.
+- **Devices**: the input and the output are picked from the machine's
+  devices or left on the system default, also during a call. A chosen
+  device that disappears mid-call falls back to the system default.
+- **Remembered between runs**: the chosen devices, the microphone volume,
+  the playback volume, each person's volume. Not the person's own mute.
+
+### As the wires draw it
+
+To be filled in from the published boards: where mute, the volumes, the
+per-person volume and the device pickers sit; the speaking and muted marks;
+the words for a refused microphone, no input device, a device that fell
+back, and a microphone that couldn't be sent.
+
+## The patch
+
+In `Loaf-moe/rust-sdks`, on a branch from `3e9c6ef`:
+
+- `webrtc-sys`: `AudioTrack::set_volume(double)` forwarding to
+  `AudioTrackInterface::SetVolume`; a capture gain setter that applies
+  `capture_level_adjustment.post_gain_factor` to the factory's audio
+  processing module (`peer_connection_factory.cpp` builds it). Bridge
+  entries for both.
+- `libwebrtc`: safe methods over them (`RtcAudioTrack::set_volume`, and
+  the gain on whatever holds the factory).
+- `livekit`: only if the gain can't be reached otherwise: a
+  `PlatformAudio` method over its runtime.
+- Loaf's workspace `Cargo.toml` gains `[patch.crates-io]` entries for the
+  patched crates, pinned to one commit of the fork. `livekit` stays the
+  crates.io 0.15.0 release unless it is patched too.
+- Offering the patch upstream is a public pull request under Chris's
+  account: asked of him once the patch works.
+
+CI then fetches those crates from GitHub by git, once per run. That is a
+change to how CI gets its dependencies: asked of Chris before the
+`Cargo.toml` change is committed.
+
+The patch is built and tried first (see Order of the work): that volume
+changes loudness per person, and that the gain changes what is sent with
+automatic gain on.
+
+## Core
+
+### The API
+
+```rust
+impl Calls {
+    /// Mutes or unmutes this device's microphone, now and for the calls
+    /// joined after, until the app quits.
+    pub fn set_muted(&self, muted: bool);
+    /// How loud the microphone is sent.
+    pub fn set_microphone_volume(&self, volume: Volume);
+    /// How loud every call is heard.
+    pub fn set_playback_volume(&self, volume: Volume);
+    /// How loud `person` is heard, in every call.
+    pub fn set_volume_of(&self, person: &UserId, volume: Volume);
+    /// Uses `choice` as the microphone, now and in later calls.
+    pub fn choose_input(&self, choice: DeviceChoice);
+    /// Uses `choice` to play calls on, now and in later calls.
+    pub fn choose_output(&self, choice: DeviceChoice);
+    /// The machine's audio devices as they are now.
+    pub fn audio_devices(&self) -> Result<AudioDevices, CallError>;
+    /// The audio settings now and as they change.
+    pub fn audio(&self) -> AudioSettingsChanges;
+    /// Who in the account's call is speaking and who is muted, now and as
+    /// it changes.
+    pub fn voices(&self) -> Voices;
+}
+
+/// A volume from silence to 200%; 100% is as sent.
+pub struct Volume(/* percent, 0..=200 */);
+
+pub enum DeviceChoice { SystemDefault, Device(AudioDeviceId) }
+
+pub struct AudioDevices { pub inputs: Vec<AudioDevice>, pub outputs: Vec<AudioDevice> }
+pub struct AudioDevice { pub id: AudioDeviceId, pub name: String }
+
+pub struct AudioSettings {
+    pub muted: bool,
+    pub microphone_volume: Volume,
+    pub playback_volume: Volume,
+    pub input: DeviceChoice,
+    pub output: DeviceChoice,
+    /// The people whose volume isn't 100%.
+    pub volumes: Vec<(UserId, Volume)>,
+}
+
+pub struct Voice { pub user: UserId, pub speaking: bool, pub muted: bool }
+```
+
+- `Volume` can only hold 0 to 200; it builds itself from a percent
+  (`TryFrom<u16>`).
+- The settings can be set with no call on: they apply to the next one.
+- `voices` reports a person once, speaking when any of their devices is,
+  muted when all of them are. It is empty outside a call. It is separate
+  from `CallStatus`, which the toasts follow and which changes rarely.
+  Whether `Voice` carries a level is decided by the wires: only if they
+  draw one.
+- What a person hears of someone is playback volume times that person's
+  volume, worked out in core and set per identity on every connection that
+  carries them.
+- A chosen device that isn't on the machine when a call starts, or leaves
+  during one, is replaced by the system default for that call; the choice
+  stays remembered, and is used again when the device is back at the next
+  join.
+
+### Errors
+
+`CallError` gains, each ending or not ending the call as said:
+
+| Variant | When | The call |
+|---|---|---|
+| `MicrophoneRefused` | the OS refused microphone access | goes on, listen-only |
+| `NoAudioInput { text }` | the machine has no input device, or it can't be opened | goes on, listen-only |
+| `MicrophoneNotSent { code, text }` | the backend refused the published track, whole | goes on, listen-only |
+| `KeysNotSent { devices }` | the media key couldn't be encrypted for some devices in the call | goes on; those devices don't hear this one |
+
+These are reported on `Call` beside `unheard`, as `unsent: Vec<CallError>`
+(why this device isn't heard), which the app words as toasts. A call the
+person can hear is never ended because they can't be heard.
+
+### Joining, what changes
+
+- The backends to connect to always include the homeserver's own, which
+  the membership names: the microphone is published there. The others are
+  as today.
+- Once the own backend's connection is up: in an encrypted call, make the
+  first key, set it for this device's identity, send it; then publish the
+  microphone, muted if the settings say so. `Connected` still means one
+  backend is up and the membership sent; a microphone that can't be sent is
+  in `unsent`.
+- The own backend failing leaves the call listen-only, with its error in
+  `unsent`; the rest of the call goes on as `unheard` does today.
+
+### Media keys, sending
+
+As matrix-js-sdk's `RTCEncryptionManager` does over to-device:
+
+- The first key is 32 random bytes at index 0, used at once.
+- A key goes to every other device with a membership in the call, as an
+  Olm-encrypted to-device event `io.element.call.encryption_keys` with the
+  content this slice already reads (`room_id`, `member.claimed_device_id`,
+  `keys: {index, key}`), plus what the current sender adds beside it
+  (`member_id`, `sent_ts`), read at plan time from the version Element Call
+  0.30.2 pins.
+- **Someone joins:** the current key is sent to them alone when it is less
+  than 10 s old; otherwise a new key is made, sent to everyone, and used
+  5 s later.
+- **Someone leaves:** a new key (index + 1, wrapping at 256) is made, sent
+  to everyone left, and used 5 s later.
+- The 5 s and 10 s are the protocol's, as the delayed leave's restart is:
+  no dependency has them.
+- Devices the key couldn't be encrypted for are `KeysNotSent`.
+
+### Remembering
+
+The devices, the microphone and playback volume and each person's volume
+are kept in the account's matrix-sdk state store (`set_custom_value`), one
+value holding all of them, written when one changes and read at sign-in.
+(This doc's call: it is the store the app already has, encrypted, and
+needs no file of ours. It follows the account: signing out removes it.)
+The mute state lives in memory.
+
+### The port
+
+```rust
+#[async_trait]
+pub trait MediaEngine: Send + Sync {
+    async fn connect(&self, url: &str, token: &str, encrypted: bool)
+        -> Result<Box<dyn MediaConnection>, MediaError>;
+    /// The machine's inputs and outputs as they are now.
+    fn audio_devices(&self) -> Result<AudioDevices, MediaError>;
+    /// Captures from `choice`, in a call under way too.
+    fn choose_input(&self, choice: &DeviceChoice) -> Result<(), MediaError>;
+    /// Plays on `choice`, in a call under way too.
+    fn choose_output(&self, choice: &DeviceChoice) -> Result<(), MediaError>;
+    /// How loud the microphone is sent.
+    fn set_microphone_volume(&self, volume: Volume);
+}
+
+#[async_trait]
+pub trait MediaConnection: Send + Sync {
+    fn set_key(&self, identity: &str, index: u8, key: Vec<u8>);
+    /// Publishes this device's microphone on the connection.
+    async fn publish_microphone(&self, muted: bool) -> Result<(), MediaError>;
+    /// Stops or resumes sending the microphone.
+    fn set_muted(&self, muted: bool);
+    /// How loud `identity` is played.
+    fn set_volume(&self, identity: &str, volume: Volume);
+    async fn next_event(&mut self) -> Option<MediaEvent>;
+    async fn disconnect(self: Box<Self>);
+}
+
+pub enum MediaEvent {
+    Reconnecting, Reconnected, Ended(MediaEnd),
+    /// Who on the connection is speaking and who is muted.
+    Voices(Vec<MediaVoice>),
+    /// The device in use went away and the system default took over.
+    DeviceFellBack(AudioDirection),
+}
+```
+
+`MediaError` gains `MicrophoneRefused` and `NoAudioInput { message }`.
+`FakeMediaEngine` gains the same: scripted devices, refusals and voices,
+and a record of what was published, muted, chosen and set.
+
+## Desktop
+
+- `platform/media_engine.rs`: publishing through `PlatformAudio`; mute as
+  `LocalAudioTrack::mute` with `stop_recording`, so the OS indicator goes
+  out, and `start_recording` with `unmute`; volume through the fork's
+  `set_volume` on each of an identity's audio tracks, set again when a
+  track is subscribed; the gain; devices through `PlatformAudio`'s lists
+  and `switch_*_device`; `ActiveSpeakersChanged`, `TrackMuted` and
+  `TrackUnmuted` as `Voices`. Nothing else in the app names `livekit`.
+- macOS: `Info.plist` gains `NSMicrophoneUsageDescription` (its sentence is
+  the design system's). Whether access was refused is read from
+  AVFoundation's authorisation status before publishing, through a crate
+  vetted at plan time (`objc2-av-foundation` is the candidate; `objc2` is
+  already in the build). No `unsafe` of ours: if no crate gives it safely,
+  it goes back to Chris.
+- Linux: PulseAudio or ALSA through the device module; nothing asks for
+  permission.
+- `ui/`: the components the wires name (a slider, the pickers' select or
+  menu, the per-person control), each on gpui-component's.
+- `features/shell/`: the controls where the wires put them, drawn from
+  `audio()`, `voices()` and `audio_devices()`; the toasts for `unsent`.
+- `messages.rs`: every new word, and one sentence per new error.
+
+## Tests
+
+- **Core, pure:** a volume outside 0 to 200 is refused; what a person is
+  played at from playback and their own volume; which key rule a join or a
+  leave takes (send the current key, or rotate) by the key's age; the
+  index wraps at 256; a person's voice from their devices'.
+- **Core, on `MatrixMockServer` with `FakeMediaEngine`:**
+  - joining publishes the microphone on the own backend, live, and muted
+    when it was muted in the call before;
+  - in an encrypted call the key is sent to every other device before the
+    microphone is published; a joiner gets the current key; a leaver makes
+    a new one that is used after its delay (paused clock); a device the key
+    can't be encrypted for is in `unsent`;
+  - a refused microphone, no input device and a refused track each leave
+    the call connected with their error in `unsent`;
+  - the own backend failing leaves the others heard;
+  - muting reaches the connection and shows in `voices`;
+  - each volume reaches the engine: the microphone's, a person's on every
+    connection that carries them, playback on everyone; someone who joins
+    later gets theirs;
+  - a chosen device is used at join; one that is gone is replaced by the
+    default and stays remembered; a device that falls back mid-call is
+    reported;
+  - settings changed outside a call apply to the next;
+  - the settings survive signing the session out of memory and restoring
+    it; mute doesn't.
+- **Desktop, adapter:** what can be tested without a LiveKit server: the
+  conversions between LiveKit's and the port's types.
+- **Desktop, `TestAppContext`, fake engine:** whatever the wires show:
+  mute toggles and shows; each control sets its value; a speaking and a
+  muted person are marked; a picker lists the devices and chooses one;
+  each `unsent` error shows its toast.
+- **By running the app:** a real call with a second client: Chris is
+  heard; mute silences him and the macOS indicator goes out; each volume
+  changes what is heard; switching devices mid-call; unplugging the chosen
+  device; an encrypted room. Screenshots of each wire state. Which room
+  and when is Chris's call. Linux audio is Chris's to check.
+
+## Order of the work
+
+One plan. The patch comes first, with a throwaway check that the volume
+and the gain do what this doc assumes and of what the device module does
+when the chosen device is unplugged. If the gain can't be reached, or an
+unplugged device is neither replaced nor reported, the work stops and goes
+back to Chris with what was found. Then core against the fake engine, the
+adapter, and a real call with the microphone before the controls are
+drawn. The components and the controls come last, from the published
+wires.
+
+## Left to the builder
+
+- Module layout and private names.
+- How `voices` and `audio` are carried (watch channels, as the status is).
+- Where the one conversion from a percent to WebRTC's scale lives, given
+  the workspace's lint on float arithmetic.
+- How the fake engine is scripted.
+
+## Calls made while writing this
+
+Marked so Chris can overrule them:
+
+- The controls go through core, not straight from the app to the adapter.
+- The settings are kept in the account's matrix-sdk store, so signing out
+  forgets them.
+- Muting also stops capture, so the macOS microphone indicator goes out
+  while muted; unmuting starts it again.
+- A call the person can hear is never ended because they can't be heard:
+  the reason shows as a toast and the call goes on listen-only.
+- Per-person volume belongs to the person, not to the call: it holds in
+  every call they are in.
+- The media key is sent and rotated on matrix-js-sdk's rules, its 5 s and
+  10 s included.
+- This device publishes to its own homeserver's backend only. A client
+  that still expects everyone on the oldest member's backend won't hear
+  it; whether Element Call 0.30.2 does is checked in the real call.
+- A remembered device that is absent is replaced by the system default
+  for that call and kept for the next.
