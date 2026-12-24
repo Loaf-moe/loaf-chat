@@ -6,11 +6,11 @@ use core::time::Duration;
 
 use loaf_core::calls::{
     AudioDevice, AudioDeviceId, AudioDevices, AudioSettings, Call, CallConnection, CallError, CallStage, CallStatus,
-    CallStatuses, Calls, DeviceChoice, PersonVolume, Volume,
+    CallStatuses, Calls, DeviceChoice, Level, PersonVolume, PlayedVolume, Voice, Volume,
 };
 use loaf_core::core::Core;
 use loaf_core::fakes::{FakeConnection, FakeMediaEngine};
-use loaf_core::ports::media_engine::{MediaEnd, MediaError, MediaEvent};
+use loaf_core::ports::media_engine::{MediaEnd, MediaError, MediaEvent, MediaVoice};
 use loaf_core::rooms::RoomId;
 use loaf_core::session::UserId;
 use loaf_core::test_support::{
@@ -2150,4 +2150,177 @@ async fn a_track_the_backend_refused_is_not_published_again() {
     wait_until(async || audio_of(&fixture.calls()).await.muted).await;
     fixture.wait_for_unsent(&[refused]).await;
     assert_eq!(fixture.own_connection().published, [false; 0]);
+}
+
+/// Myra's user id.
+fn myra_id() -> UserId {
+    UserId::try_from("@myra:example.org").unwrap()
+}
+
+/// What playback at `playback` percent plays someone set to `person`
+/// percent at.
+fn played(playback: u8, person: u8) -> PlayedVolume {
+    Volume::try_from(playback)
+        .unwrap()
+        .played_with(PersonVolume::try_from(person).unwrap())
+}
+
+/// What `connection` plays `identity` at; `None` when it wasn't told.
+fn volume_on(connection: &FakeConnection, identity: &str) -> Option<PlayedVolume> {
+    connection
+        .volumes
+        .iter()
+        .find(|(known, _)| known == identity)
+        .map(|&(_, volume)| volume)
+}
+
+/// The voices `calls` has now.
+async fn voices_of(calls: &Calls) -> Vec<Voice> {
+    timeout(Duration::from_secs(5), calls.voices().next())
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+/// How the device `identity` sounds on a connection.
+fn reported(identity: &str, speaking: Option<u8>, muted: bool) -> MediaVoice {
+    MediaVoice {
+        identity: identity.to_owned(),
+        speaking: speaking.map(|level| Level::try_from(level).unwrap()),
+        muted,
+    }
+}
+
+#[tokio::test]
+async fn each_persons_volume_reaches_every_connection_that_carries_them() {
+    let first = start_token_service().await;
+    let second = start_token_service().await;
+    let laptop = CallDevice::joined_ago("@myra:example.org", "LAPTOP", 30_000);
+    let room = lounge_room()
+        .in_call_on(&first.url(), &[myra(), carol()])
+        .in_call_on(&second.url(), &[laptop]);
+    let fixture = account_in(room).await;
+    fixture.join_lounge().await;
+    wait_until(async || fixture.device.media.connections().len() == 3).await;
+
+    fixture
+        .calls()
+        .set_volume_of(&myra_id(), PersonVolume::try_from(150).unwrap());
+
+    wait_until(async || {
+        let on_first = fixture.connection_to(&first).unwrap();
+        let on_second = fixture.connection_to(&second).unwrap();
+        volume_on(&on_first, "@myra:example.org:MYRA") == Some(played(100, 150))
+            && volume_on(&on_second, "@myra:example.org:LAPTOP") == Some(played(100, 150))
+    })
+    .await;
+    // Carol is played as she is sent.
+    let on_first = fixture.connection_to(&first).unwrap();
+    assert_eq!(volume_on(&on_first, "@carol:example.org:CAROL"), Some(played(100, 100)));
+}
+
+#[tokio::test]
+async fn playback_volume_reaches_everyone() {
+    let theirs = start_token_service().await;
+    let fixture = account_in(lounge_room().in_call_on(&theirs.url(), &[myra(), carol()])).await;
+    fixture
+        .calls()
+        .set_volume_of(&carol_id(), PersonVolume::try_from(200).unwrap());
+    fixture.join_lounge().await;
+
+    fixture.calls().set_playback_volume(Volume::try_from(50).unwrap());
+
+    wait_until(async || {
+        let connection = fixture.connection_to(&theirs).unwrap();
+        volume_on(&connection, "@myra:example.org:MYRA") == Some(played(50, 100))
+            && volume_on(&connection, "@carol:example.org:CAROL") == Some(played(50, 200))
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn someone_who_joins_later_is_played_at_their_volume() {
+    let theirs = start_token_service().await;
+    let fixture = account_in_lounge().await;
+    fixture
+        .calls()
+        .set_volume_of(&myra_id(), PersonVolume::try_from(30).unwrap());
+    fixture.join_lounge().await;
+
+    fixture
+        .sync
+        .set(&[lounge_room().in_call_on(&theirs.url(), &[myra()])], 1);
+
+    wait_until(async || {
+        fixture
+            .connection_to(&theirs)
+            .is_some_and(|connection| volume_on(&connection, "@myra:example.org:MYRA") == Some(played(100, 30)))
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn voices_follow_the_engine() {
+    let theirs = start_token_service().await;
+    let fixture = account_in(lounge_room().in_call_on(&theirs.url(), &[myra()])).await;
+    fixture.join_lounge().await;
+    fixture.wait_for_published(&[false]).await;
+    wait_until(async || fixture.connection_to(&theirs).is_some()).await;
+
+    fixture.emit(
+        &theirs,
+        MediaEvent::Voices(vec![reported("@myra:example.org:MYRA", Some(40), false)]),
+    );
+    fixture.emit(
+        &fixture.tokens,
+        MediaEvent::Voices(vec![reported("@alice:example.org:DEVICE1", None, true)]),
+    );
+
+    let expected = [
+        Voice {
+            user: UserId::try_from("@alice:example.org").unwrap(),
+            speaking: None,
+            muted: true,
+        },
+        Voice {
+            user: myra_id(),
+            speaking: Some(Level::try_from(40).unwrap()),
+            muted: false,
+        },
+    ];
+    wait_until(async || voices_of(&fixture.calls()).await == expected).await;
+}
+
+#[tokio::test]
+async fn voices_are_empty_after_leaving() {
+    let fixture = account_in_lounge().await;
+    assert_eq!(voices_of(&fixture.calls()).await, []);
+    fixture.join_lounge().await;
+    fixture.wait_for_published(&[false]).await;
+    fixture.emit(
+        &fixture.tokens,
+        MediaEvent::Voices(vec![reported("@alice:example.org:DEVICE1", Some(20), false)]),
+    );
+    wait_until(async || !voices_of(&fixture.calls()).await.is_empty()).await;
+
+    fixture.calls().leave().await;
+
+    assert_eq!(voices_of(&fixture.calls()).await, []);
+}
+
+#[tokio::test]
+async fn voices_are_empty_once_the_call_ended_by_itself() {
+    let fixture = account_in_lounge().await;
+    fixture.join_lounge().await;
+    fixture.wait_for_published(&[false]).await;
+    fixture.emit(
+        &fixture.tokens,
+        MediaEvent::Voices(vec![reported("@alice:example.org:DEVICE1", Some(20), false)]),
+    );
+    wait_until(async || !voices_of(&fixture.calls()).await.is_empty()).await;
+
+    fixture.emit(&fixture.tokens, MediaEvent::Ended(MediaEnd::Removed));
+
+    assert_eq!(fixture.wait_for_end().await, CallError::Removed);
+    wait_until(async || voices_of(&fixture.calls()).await.is_empty()).await;
 }

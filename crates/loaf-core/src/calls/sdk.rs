@@ -104,10 +104,13 @@ pub(crate) struct CallRoom {
 
 /// Another device in a call.
 pub(crate) struct OtherMember {
-    /// Its identity on the backend.
-    pub identity: MediaIdentity,
-    /// The backend it is on, or why its membership names none.
-    pub backend: Result<Backend, CallError>,
+    /// Whose device it is.
+    pub user: UserId,
+    /// Its identity on the backend: `{user_id}:{device_id}`.
+    pub identity: String,
+    /// The backend it is on; `None` when its membership names none that
+    /// reads.
+    pub backend: Option<Backend>,
     /// When it joined, by its homeserver's clock.
     pub since: MilliSecondsSinceUnixEpoch,
 }
@@ -189,9 +192,10 @@ impl CallRoom {
         })
     }
 
-    /// The channel's room id.
-    pub(crate) const fn id(&self) -> &RoomId {
-        &self.id
+    /// The account, and this device's identity on a backend:
+    /// `{user_id}:{device_id}`.
+    pub(crate) fn own_identity(&self) -> (UserId, String) {
+        (UserId::from(&*self.user), format!("{}:{}", self.user, self.device))
     }
 
     /// Whether the account is in the room.
@@ -333,7 +337,12 @@ impl CallRoom {
             .iter()
             .filter(|membership| membership.is_room_call())
             .filter(|membership| !(event.sender == self.user && membership.device_id() == self.device))
-            .map(|membership| OtherMember::new(&event, membership))
+            .map(|membership| OtherMember {
+                user: UserId::from(&*event.sender),
+                identity: format!("{}:{}", event.sender, membership.device_id()),
+                since: membership.created_ts().unwrap_or(event.origin_server_ts),
+                backend: preferred_backend(membership),
+            })
             .collect()
     }
 

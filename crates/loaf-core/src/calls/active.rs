@@ -21,9 +21,10 @@ use super::sdk::{CallRoom, StoredAudio};
 #[cfg(any(test, feature = "test-support"))]
 use super::settings::KeptSettings;
 use super::settings::{AudioSettingsChanges, keep_settings, load_settings};
+use super::voices::Voices;
 use super::{
     AudioDevices, AudioDirection, AudioSettings, Call, CallError, CallStage, CallStatus, CallStatuses, DeviceChoice,
-    PersonVolume, Volume,
+    PersonVolume, Voice, Volume,
 };
 use crate::core::CoreRuntime;
 use crate::ports::media_engine::{MediaEngine, MediaError};
@@ -49,6 +50,8 @@ pub(crate) struct CallsService {
     audio: watch::Sender<AudioSettings>,
     /// Counts up each time the microphone may be publishable again.
     microphone_retries: watch::Sender<u64>,
+    /// Who in the call is speaking and who is muted, as the apps observe it.
+    voices: watch::Sender<Vec<Voice>>,
     /// The calls the homeserver may still hold something of.
     calls: Mutex<RunningCalls>,
 }
@@ -119,8 +122,15 @@ impl CallsService {
             status: watch::Sender::new(CallStatus::None),
             audio,
             microphone_retries: watch::Sender::new(0),
+            voices: watch::Sender::new(Vec::new()),
             calls: Mutex::default(),
         }
+    }
+
+    /// Who in the account's call is speaking and who is muted, now and as
+    /// it changes.
+    pub(crate) fn voices(&self) -> Voices {
+        Voices::new(self.voices.subscribe())
     }
 
     /// The audio settings now and as they change.
@@ -211,6 +221,7 @@ impl CallsService {
             return;
         }
         calls.leave();
+        self.forget_voices();
         let Some(room) = CallRoom::find(&self.client, id) else {
             self.status.send_replace(CallStatus::Ended {
                 room: id.clone(),
@@ -233,6 +244,7 @@ impl CallsService {
             report: CallReport {
                 call,
                 status: self.status.clone(),
+                voices: self.voices.clone(),
                 released,
             },
             earlier: calls.ends_in(id),
@@ -249,6 +261,7 @@ impl CallsService {
     pub(crate) fn leave(&self) -> impl Future<Output = ()> + Send + use<> {
         let mut calls = self.running();
         calls.leave();
+        self.forget_voices();
         self.status.send_if_modified(|status| {
             let is_active = matches!(status, CallStatus::Active(_));
             if is_active {
@@ -262,6 +275,17 @@ impl CallsService {
                 end.wait().await;
             }
         }
+    }
+
+    /// Reports nobody as speaking or muted: the account has left its call.
+    /// Called once the call's hold is let go of, so the call can't report
+    /// its voices after.
+    fn forget_voices(&self) {
+        self.voices.send_if_modified(|voices| {
+            let had_voices = !voices.is_empty();
+            voices.clear();
+            had_voices
+        });
     }
 
     /// The calls the homeserver may still hold something of. A poisoned
@@ -311,8 +335,10 @@ struct CallReport {
     call: Call,
     /// The status the apps observe.
     status: watch::Sender<CallStatus>,
-    /// Cancelled once the account has left the call.
-    left: CancellationToken,
+    /// Who is speaking and who is muted, as the apps observe it.
+    voices: watch::Sender<Vec<Voice>>,
+    /// Released once the account has left the call.
+    released: Released,
 }
 
 impl CallReport {
@@ -337,8 +363,22 @@ impl CallReport {
         self.publish(CallStatus::Active(self.call.clone()));
     }
 
+    /// Reports how everyone in the call sounds, when it is news and the
+    /// account holds the call. The hold is checked with the voices locked,
+    /// and the account lets go of it before it forgets them.
+    fn set_voices(&self, voices: Vec<Voice>) {
+        self.voices.send_if_modified(|current| {
+            if self.released.is_released() || *current == voices {
+                return false;
+            }
+            *current = voices;
+            true
+        });
+    }
+
     /// Reports that the call ended by itself with `error`.
     fn end(self, error: CallError) {
+        self.set_voices(Vec::new());
         self.publish(CallStatus::Ended {
             room: self.call.room.clone(),
             error,
@@ -559,7 +599,8 @@ async fn stay_connected(
 ) -> Result<Infallible, CallError> {
     let mut membership = pin!(membership);
     loop {
-        report.set_health(media.health());
+        report.set_health(connections.health());
+        report.set_voices(connections.voices());
         select! {
             refused = &mut membership => return Err(refused),
             stepped = media.step() => stepped?,
