@@ -46,8 +46,7 @@ call and control what they send and hear.
 
 ## Anti-goals
 
-- A microphone that is live when the app says it is muted, or an OS
-  microphone indicator that is lit while muted.
+- A microphone that is sent when the app says it is muted.
 - `unsafe` in Loaf's workspace: the patch's new calls are reached through
   safe Rust methods in the fork (Chris, 2026-12-23).
 - A timer, retry or queue of ours over one LiveKit or matrix-sdk runs.
@@ -161,6 +160,10 @@ it looks is the Loaf Design System session's.
   microphone in the state it was last in, live the first time in a run of
   the app. That state is forgotten when the app quits.
 - **Mute** is a control of the call. A muted microphone sends nothing.
+  Capture stays on for the whole call, muted or not, so unmuting is
+  instant and a Bluetooth headset doesn't change mode; the macOS
+  microphone indicator is lit while in a call (Chris, 2026-12-24: "Keep
+  it on while in the call.").
 - **Microphone volume and playback volume**: each from silence to 100%.
 - **A volume per other person**: from silence to 200%, 100% being normal.
   (Settled by Chris 2026-12-24: "Stop at 100%" for the microphone and
@@ -441,8 +444,7 @@ and a record of what was published, muted, chosen and set.
 ## Desktop
 
 - `platform/media_engine.rs`: publishing through `PlatformAudio`; mute as
-  `LocalAudioTrack::mute` with `stop_recording`, so the OS indicator goes
-  out, and `start_recording` with `unmute`; volume through the fork's
+  `LocalAudioTrack::mute` and `unmute`, with capture left running; volume through the fork's
   `set_volume` on each of an identity's audio tracks, set again when a
   track is subscribed; the gain; devices through `PlatformAudio`'s lists
   and `switch_*_device`; `ActiveSpeakersChanged`, `TrackMuted` and
@@ -494,7 +496,7 @@ and a record of what was published, muted, chosen and set.
   muted person are marked; a picker lists the devices and chooses one;
   each `unsent` error shows its toast.
 - **By running the app:** a real call with a second client: Chris is
-  heard; mute silences him and the macOS indicator goes out; each volume
+  heard; mute silences him; each volume
   changes what is heard; switching devices mid-call; unplugging the chosen
   device; an encrypted room. Screenshots of each wire state. Which room
   and when is Chris's call. Linux audio is Chris's to check.
@@ -529,8 +531,6 @@ Marked so Chris can overrule them:
 - The controls go through core, not straight from the app to the adapter.
 - The settings are kept in the account's matrix-sdk store, so signing out
   forgets them.
-- Muting also stops capture, so the macOS microphone indicator goes out
-  while muted; unmuting starts it again.
 - A call the person can hear is never ended because they can't be heard:
   the reason shows as a toast and the call goes on listen-only.
 - Per-person volume belongs to the person, not to the call: it holds in
