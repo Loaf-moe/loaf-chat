@@ -13,16 +13,14 @@ use livekit_signaling::SignalError;
 use loaf_core::ports::media_engine::{MediaConnection, MediaEnd, MediaEngine, MediaError, MediaEvent};
 use tokio::sync::mpsc::UnboundedReceiver;
 
+use crate::messages;
+
 /// How many of a sender's ratcheted keys are tried for a frame; Element
 /// Call's value, which every sender in a call assumes.
 const RATCHET_WINDOW: i32 = 10;
 
 /// How many keys a sender's ring holds: every index a media key can have.
 const KEY_RING_SIZE: i32 = 256;
-
-/// Why the audio output of a machine with nothing to play on can't be
-/// opened, where `LiveKit` gives no words of its own.
-const NO_OUTPUT_DEVICE: &str = "no output device was found";
 
 /// The media engine over `LiveKit`'s Rust SDK.
 pub struct LiveKitEngine;
@@ -68,7 +66,7 @@ fn open_audio_output() -> Result<PlatformAudio, MediaError> {
     })?;
     if audio.playout_devices().next().is_none() {
         return Err(MediaError::NoAudioOutput {
-            message: NO_OUTPUT_DEVICE.to_owned(),
+            message: messages::NO_OUTPUT_DEVICE.to_owned(),
         });
     }
     Ok(audio)
