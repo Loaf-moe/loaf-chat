@@ -30,6 +30,7 @@ pub mod people_grid;
 pub mod progress;
 pub mod row_list;
 pub mod selectable_text;
+pub mod slider;
 pub mod space_rail;
 pub mod surface;
 pub mod switch;
