@@ -67,6 +67,14 @@ slice lets a person join a voice channel's call, hear the others, and leave.
   `livekit` 0.15.0 itself links, named for its error type `SignalError`,
   which `livekit` returns and doesn't re-export; and `http` 1.5 for the
   tests alone, which build LiveKit's errors with its status codes.
+- Also in `loaf-desktop`: `rustls` 0.23 with `aws_lc_rs`, already in the
+  build, named so the adapter can make AWS-LC rustls's backend before
+  LiveKit connects. The build holds both of rustls's backends (AWS-LC and
+  ring), and rustls panics when asked to pick between them, which is what
+  LiveKit's websocket does. `tracing-subscriber` gains `tracing-log`, so
+  LiveKit's and libwebrtc's log lines land in the app's log.
+- The foot (toasts, call section, profile card) takes the clicks made on
+  it: the lists scroll behind it, and a click on leave reaches no row there.
 - macOS and Linux both. The Linux paths can't be built on the Mac this is
   written on: CI's build checks them and Chris checks the audio.
 - Only what the wires show is built.
