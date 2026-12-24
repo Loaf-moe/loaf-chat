@@ -19,10 +19,12 @@ use tokio::time::sleep;
 use super::error::SyncSetupError;
 use super::live_list::{LiveList, reconcile};
 use super::rows::{forget_calls, group_by_person, sort_by_name};
-use super::sdk::{AccountSync, SlidingSyncCheck, Spaces, StoredRows, SyncChange, SyncStatus};
-use super::sync::{Reachability, Support, SyncReport, SyncState, SyncStates};
-use super::{Channel, DirectRow, Keyed, RoomId, Space, SpaceRow};
+use super::sdk::{AccountSync, SlidingSyncCheck, Spaces, StoredValues, SyncChange, SyncStatus};
+use super::sync::{Reachability, RequiredFeature, SyncReport, SyncState, SyncStates};
+use super::{Channel, DirectRow, Keyed, Profile, Profiles, RoomId, Space, SpaceRow};
+use crate::calls::CallsService;
 use crate::core::CoreRuntime;
+use crate::ports::media_engine::MediaEngine;
 use crate::retry::next_retry;
 use crate::session::{AccountProfile, MatrixClient, UserId};
 use crate::timeline::Timeline;
@@ -62,9 +64,69 @@ pub(crate) struct RoomsService {
     one_shots: Mutex<Vec<AbortHandle>>,
     /// Whether every top-level space's rows are still to be kept.
     warm_up: Arc<Mutex<WarmUp>>,
-    /// The account's profile, which the service tells when to ask the
-    /// server.
-    profile: AccountProfile,
+    /// The account's call.
+    calls: CallsService,
+    /// The account's profile, as last known.
+    profile: SharedObservable<Profile>,
+    /// Asks the server for the profile, one ask at a time.
+    profile_asker: ProfileAsker,
+}
+
+/// Asks the server for the account's profile and keeps what it answers.
+#[derive(Clone)]
+struct ProfileAsker {
+    /// Who asks.
+    client: MatrixClient,
+    /// Where the profile is kept.
+    stored: StoredValues,
+    /// What is published.
+    profile: SharedObservable<Profile>,
+    /// Held for the whole of an ask, so asks answer in the order sent.
+    one_at_a_time: Arc<AsyncMutex<()>>,
+}
+
+impl ProfileAsker {
+    /// Asks as `client`, keeping the answer in `stored` and publishing it
+    /// to `profile`.
+    fn new(client: MatrixClient, stored: StoredValues, profile: SharedObservable<Profile>) -> Self {
+        Self {
+            client,
+            stored,
+            profile,
+            one_at_a_time: Arc::default(),
+        }
+    }
+
+    /// Asks the server for the display name and, when it differs from the
+    /// one known, keeps it with the store and publishes it. A blank name
+    /// reads as none. A failed ask is logged and changes nothing.
+    async fn ask(self) {
+        let _one_at_a_time = self.one_at_a_time.lock().await;
+        let display_name = match self.client.display_name().await {
+            Ok(name) => name.filter(|name| !name.trim().is_empty()),
+            Err(error) => {
+                tracing::warn!(%error, "couldn't ask the server for the account's display name");
+                return;
+            }
+        };
+        if self.profile.get().display_name != display_name {
+            self.keep(display_name.as_deref()).await;
+            self.publish(display_name);
+        }
+    }
+
+    /// Keeps `display_name` with the store, logging a store that won't take
+    /// it.
+    async fn keep(&self, display_name: Option<&str>) {
+        if let Err(error) = self.stored.keep_display_name(display_name).await {
+            tracing::warn!(%error, "couldn't keep the account's display name");
+        }
+    }
+
+    /// Publishes `display_name` as the account's profile.
+    fn publish(&self, display_name: Option<String>) {
+        self.profile.set(Profile { display_name });
+    }
 }
 
 /// The rows each space showed last: in memory, so a space's list shows
@@ -292,10 +354,10 @@ impl Control {
 }
 
 impl RoomsService {
-    /// The sync for `client`, signed in as `user`, not yet started, telling
-    /// `profile` when to ask the server. Reads whether a sync has finished
-    /// on this device before (a store that won't say reads as not), and
-    /// starts following the sync's changes.
+    /// The sync for `client`, signed in as `user`, not yet started, with
+    /// the media of the account's calls carried by `media`. Reads
+    /// whether a sync has finished on this device before (a store that
+    /// won't say reads as not), and starts following the sync's changes.
     ///
     /// # Errors
     ///
@@ -303,6 +365,7 @@ impl RoomsService {
     pub(crate) async fn new(
         client: &MatrixClient,
         user: &UserId,
+        media: Arc<dyn MediaEngine>,
         runtime: &Arc<CoreRuntime>,
         profile: AccountProfile,
     ) -> Result<Arc<Self>, SyncSetupError> {
@@ -328,6 +391,8 @@ impl RoomsService {
             tasks: Mutex::new(Vec::new()),
             one_shots: Mutex::new(Vec::new()),
             warm_up: Arc::new(Mutex::new(WarmUp::Due)),
+            calls: CallsService::new(client, media, Arc::clone(runtime)),
+            profile_asker: ProfileAsker::new(client.clone(), stored, profile.clone()),
             profile,
         });
         service.watch_sync();
@@ -459,7 +524,17 @@ impl RoomsService {
         });
     }
 
-    /// Tells the profile to ask the server, in a task of its own.
+    /// The account's call.
+    pub(crate) const fn calls(&self) -> &CallsService {
+        &self.calls
+    }
+
+    /// The account's profile now and as it changes.
+    pub(crate) fn profiles(&self) -> Profiles {
+        Profiles::new(self.profile.subscribe_reset())
+    }
+
+    /// Asks the server for the account's profile in a task of its own.
     fn ask_profile(&self) {
         self.spawn_one_shot(self.profile.clone().ask());
     }
@@ -494,16 +569,21 @@ impl RoomsService {
         self.publish(&mut controls).await;
     }
 
-    /// Stops syncing and waits until it has stopped, so the store can close.
+    /// Leaves the account's call and stops syncing, and waits until the
+    /// homeserver has the leave, or can't be reached, and the sync has
+    /// stopped, so the store can close.
     /// Stops the profile asks and the warm-up too, which runs again on the
     /// next start if this cut it short; the lists' own tasks keep going.
     /// A stop asked for isn't reported as the server being out of reach.
     pub(crate) async fn stop(&self) {
-        let mut controls = self.controls.lock().await;
-        controls.control.stop();
+        let left_call = self.calls.leave();
+        let mut control = self.control.lock().await;
+        control.stop();
         self.stop_one_shots();
         self.sync.stop().await;
-        self.publish(&mut controls).await;
+        self.publish(&control).await;
+        drop(control);
+        left_call.await;
     }
 
     /// Stops the profile asks and the warm-up, which is due again if this

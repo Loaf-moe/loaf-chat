@@ -35,10 +35,11 @@ pub struct Platform {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppState {
     Foreground,
-    /// In the background or quitting: the signed-in Matrix store is closed
-    /// until the app is back in the foreground, and a sign-in that finishes
-    /// meanwhile closes its store as it finishes. iOS must report this
-    /// before it suspends the app, so no file lock is held while suspended.
+    /// In the background or quitting: the account's call is left, and the
+    /// signed-in Matrix store is closed until the app is back in the
+    /// foreground. A sign-in that finishes meanwhile closes its store as it
+    /// finishes. iOS must report this before it suspends the app, so no file
+    /// lock is held while suspended.
     Background,
 }
 

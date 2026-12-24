@@ -33,7 +33,8 @@ use core::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::session::{DeviceId, Ended, Session, UserId};
+use crate::calls::Calls;
+use crate::session::{DeviceId, Session, UserId};
 use crate::timeline::Timeline;
 
 /// The signed-in account's rooms and their sync. Once the account has been
@@ -107,6 +108,12 @@ impl Rooms {
     /// [`Ended`] when the account has already been signed out.
     pub fn home_rooms(&self) -> Result<LiveList<Channel>, Ended> {
         Ok(self.session.rooms_of(&self.device)?.home_rooms())
+    }
+
+    /// The account's call: the one it is in, and joining and leaving.
+    #[must_use]
+    pub fn calls(&self) -> Calls {
+        Calls::new(Arc::clone(&self.session), self.device.clone())
     }
 
     /// The messages of `room`, kept current for as long as the timeline is

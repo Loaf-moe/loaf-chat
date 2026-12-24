@@ -3,11 +3,12 @@
 
 use alloc::sync::Arc;
 use core::hash::{Hash as _, Hasher as _};
+use core::mem;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use core::time::Duration;
 use std::hash::DefaultHasher;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use matrix_sdk::StoreError;
@@ -18,7 +19,7 @@ use crate::session::{Account, Ended, Seam};
 use serde_json::{Map, Value, json};
 use tokio::sync::Notify;
 use wiremock::matchers::{body_partial_json, method, path, path_regex};
-use wiremock::{Mock, MockBuilder, Request, Respond, ResponseTemplate};
+use wiremock::{Mock, MockBuilder, MockServer, Request, Respond, ResponseTemplate};
 
 /// Where clients send Simplified Sliding Sync (MSC4186) requests.
 pub const SLIDING_SYNC_PATH: &str = "/_matrix/client/unstable/org.matrix.simplified_msc3575/sync";
@@ -35,6 +36,15 @@ const SENDER: &str = "@alice:example.org";
 
 /// The type of a call member event, under MSC3401's name.
 const CALL_MEMBER: &str = "org.matrix.msc3401.call.member";
+
+/// The token service of the backend a synced call's devices are on.
+const SERVICE_URL: &str = "https://livekit.example.org";
+
+/// The query parameter that makes a state event a delayed one (MSC4140).
+const DELAY_PARAM: &str = "org.matrix.msc4140.delay";
+
+/// How long a stalled answer takes: longer than any test waits.
+const STALL: Duration = Duration::from_secs(60);
 
 /// The token a synced room gives for the events before its `timeline`.
 const OLDER_EVENTS: &str = "older";
@@ -83,6 +93,8 @@ pub struct SyncedRoom {
     /// The room's call member events (MSC3401), one per device that is in
     /// its call or has left it.
     call_members: Vec<Value>,
+    /// Whether the room is encrypted: it has an `m.room.encryption` event.
+    encrypted: bool,
 }
 
 /// A device in a room's call.
@@ -182,6 +194,7 @@ impl SyncedRoom {
             events: Vec::new(),
             limited: false,
             call_members: Vec::new(),
+            encrypted: false,
         }
     }
 
@@ -304,12 +317,30 @@ impl SyncedRoom {
         self
     }
 
-    /// `devices` are in the room's call: each holds a call membership
-    /// (MSC4143, with MSC3401's member event) for the room's call.
+    /// The room is encrypted.
     #[must_use]
-    pub fn in_call(mut self, devices: &[CallDevice<'_>]) -> Self {
-        self.call_members
-            .extend(devices.iter().map(|device| call_member_event(&self.id, device)));
+    pub const fn encrypted(mut self) -> Self {
+        self.encrypted = true;
+        self
+    }
+
+    /// `devices` are in the room's call: each holds a call membership
+    /// (MSC4143, with MSC3401's member event) for the room's call, on the
+    /// call backend [`SERVICE_URL`] names.
+    #[must_use]
+    pub fn in_call(self, devices: &[CallDevice<'_>]) -> Self {
+        self.in_call_on(SERVICE_URL, devices)
+    }
+
+    /// `devices` are in the room's call, as [`Self::in_call`] puts them
+    /// there, on the call backend whose token service is at `service_url`.
+    #[must_use]
+    pub fn in_call_on(mut self, service_url: &str, devices: &[CallDevice<'_>]) -> Self {
+        self.call_members.extend(
+            devices
+                .iter()
+                .map(|device| call_member_event(&self.id, service_url, device)),
+        );
         self
     }
 
@@ -334,6 +365,10 @@ impl SyncedRoom {
         let mut events = vec![state_event(&self.id, "m.room.create", "", &create)];
         if !self.name.is_empty() {
             events.push(state_event(&self.id, "m.room.name", "", &json!({ "name": self.name })));
+        }
+        if self.encrypted {
+            let content = json!({ "algorithm": "m.megolm.v1.aes-sha2" });
+            events.push(state_event(&self.id, "m.room.encryption", "", &content));
         }
         for child in &self.children {
             events.push(state_event(&self.id, "m.space.child", child, &json!({ "via": [VIA] })));
@@ -408,12 +443,12 @@ impl SyncedRoom {
 
 /// The state key of `user`'s `device`'s call member event.
 fn call_member_key(user: &str, device: &str) -> String {
-    format!("_{user}_{device}")
+    format!("_{user}_{device}_m.call")
 }
 
-/// The call member event that puts `device` in `room`'s call, sent by its
-/// user when it joined.
-fn call_member_event(room: &str, device: &CallDevice<'_>) -> Value {
+/// The call member event that puts `device` in `room`'s call on the backend
+/// at `service_url`, sent by its user when it joined.
+fn call_member_event(room: &str, service_url: &str, device: &CallDevice<'_>) -> Value {
     let content = json!({
         "application": "m.call",
         "call_id": "",
@@ -424,7 +459,7 @@ fn call_member_event(room: &str, device: &CallDevice<'_>) -> Value {
         "foci_preferred": [{
             "type": "livekit",
             "livekit_alias": room,
-            "livekit_service_url": "https://livekit.example.org",
+            "livekit_service_url": service_url,
         }],
     });
     let state_key = call_member_key(device.user, device.device);
@@ -1006,6 +1041,245 @@ pub async fn mount_sends(server: &MatrixMockServer, room: &str, event_id: &str) 
         .mount(server.server())
         .await;
     answer
+}
+
+/// The homeserver's side of joining calls: what it was asked, and how it
+/// answers.
+#[derive(Clone, Default)]
+pub struct CallHomeserver {
+    /// What it was asked so far and how it answers from here on.
+    traffic: Arc<Mutex<CallTraffic>>,
+}
+
+/// What a [`CallHomeserver`] was asked, and how it answers.
+#[derive(Default)]
+struct CallTraffic {
+    /// Each call member event sent: its room, and its content.
+    memberships: Vec<(String, Value)>,
+    /// How many delayed leaves were scheduled.
+    scheduled: usize,
+    /// How many delayed leaves were cancelled.
+    cancelled: usize,
+    /// Whether delayed events are unknown to the homeserver.
+    lacks_delayed_events: bool,
+    /// Whether an event that joins is taken and never answered.
+    stalls_joins: bool,
+    /// Whether the next event that leaves is answered with a 500.
+    fails_next_leave: bool,
+}
+
+impl CallHomeserver {
+    /// Answers every later delayed event as a homeserver without them
+    /// (MSC4140) does: `M_UNRECOGNIZED`.
+    pub fn lack_delayed_events(&self) {
+        self.traffic().lacks_delayed_events = true;
+    }
+
+    /// Takes every later event that joins a call and leaves its sender
+    /// waiting for the answer.
+    pub fn stall_joins(&self) {
+        self.traffic().stalls_joins = true;
+    }
+
+    /// Answers the next event that leaves a call with a 500; later ones
+    /// are accepted.
+    pub fn fail_next_leave(&self) {
+        self.traffic().fails_next_leave = true;
+    }
+
+    /// The content of each call member event sent into `room`, oldest
+    /// first, whatever it was answered; `{}` is a leave.
+    #[must_use]
+    pub fn memberships_sent(&self, room: &str) -> Vec<Value> {
+        self.traffic()
+            .memberships
+            .iter()
+            .filter(|(sent_into, _)| sent_into == room)
+            .map(|(_, content)| content.clone())
+            .collect()
+    }
+
+    /// How many delayed leaves the homeserver took.
+    #[must_use]
+    pub fn delayed_leaves_scheduled(&self) -> usize {
+        self.traffic().scheduled
+    }
+
+    /// How many delayed leaves were cancelled.
+    #[must_use]
+    pub fn delay_cancels(&self) -> usize {
+        self.traffic().cancelled
+    }
+
+    /// The traffic. A poisoned lock only means another test thread
+    /// panicked; the counts are still sound.
+    fn traffic(&self) -> MutexGuard<'_, CallTraffic> {
+        self.traffic.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl CallTraffic {
+    /// Schedules a delayed leave and answers with its id.
+    fn schedule_leave(&mut self) -> ResponseTemplate {
+        if self.lacks_delayed_events {
+            return ResponseTemplate::new(404)
+                .set_body_json(json!({ "errcode": "M_UNRECOGNIZED", "error": "Unrecognized request" }));
+        }
+        self.scheduled = self.scheduled.saturating_add(1);
+        ResponseTemplate::new(200).set_body_json(json!({ "delay_id": format!("delay-{}", self.scheduled) }))
+    }
+
+    /// Records a call member event sent into `room` and answers it.
+    fn take_membership(&mut self, room: String, content: Value) -> ResponseTemplate {
+        let is_leave = content == json!({});
+        self.memberships.push((room, content));
+        if is_leave && mem::take(&mut self.fails_next_leave) {
+            return ResponseTemplate::new(500);
+        }
+        let event_id = format!("$membership-{}", self.memberships.len());
+        let accepted = ResponseTemplate::new(200).set_body_json(json!({ "event_id": event_id }));
+        if !is_leave && self.stalls_joins {
+            accepted.set_delay(STALL)
+        } else {
+            accepted
+        }
+    }
+}
+
+/// Answers call member events: those sent now, and those scheduled.
+struct MembershipAnswer(CallHomeserver);
+
+impl Respond for MembershipAnswer {
+    fn respond(&self, request: &Request) -> ResponseTemplate {
+        let is_delayed = request.url.query_pairs().any(|(name, _)| name == DELAY_PARAM);
+        if is_delayed {
+            return self.0.traffic().schedule_leave();
+        }
+        // `/_matrix/client/v3/rooms/{room}/state/…`
+        let room = request
+            .url
+            .path_segments()
+            .and_then(|mut segments| segments.nth(4))
+            .unwrap_or_default()
+            .replace("%21", "!")
+            .replace("%3A", ":");
+        let content = request.body_json().unwrap_or_default();
+        self.0.traffic().take_membership(room, content)
+    }
+}
+
+/// Answers the cancelling of a delayed event.
+struct DelayCancelAnswer(CallHomeserver);
+
+impl Respond for DelayCancelAnswer {
+    fn respond(&self, _request: &Request) -> ResponseTemplate {
+        let mut traffic = self.0.traffic();
+        traffic.cancelled = traffic.cancelled.saturating_add(1);
+        ResponseTemplate::new(200).set_body_json(json!({}))
+    }
+}
+
+/// Mounts what joining a call asks of a homeserver: it advertises
+/// `service_url` as its `LiveKit` transport (MSC4143), hands out `OpenID`
+/// tokens, says a room with no encryption event has none, and takes call
+/// member events, sent now or delayed (MSC4140). Returns what it was
+/// asked, for the test to read and to change the answers.
+pub async fn mount_call_backend(server: &MatrixMockServer, service_url: &str) -> CallHomeserver {
+    let homeserver = CallHomeserver::default();
+    let transports = json!({ "rtc_transports": [{ "type": "livekit", "livekit_service_url": service_url }] });
+    let openid_token = json!({
+        "access_token": "openid-token",
+        "token_type": "Bearer",
+        "matrix_server_name": VIA,
+        "expires_in": 3_600_u32,
+    });
+    let no_event = json!({ "errcode": "M_NOT_FOUND", "error": "Event not found" });
+    let mocks = [
+        Mock::given(method("GET"))
+            .and(path("/_matrix/client/unstable/org.matrix.msc4143/rtc/transports"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(transports)),
+        Mock::given(method("POST"))
+            .and(path_regex("^/_matrix/client/v3/user/[^/]+/openid/request_token$"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(openid_token)),
+        Mock::given(method("GET"))
+            .and(path_regex(
+                "^/_matrix/client/v3/rooms/[^/]+/state/m\\.room\\.encryption/?$",
+            ))
+            .respond_with(ResponseTemplate::new(404).set_body_json(no_event)),
+        Mock::given(method("PUT"))
+            .and(path_regex(
+                "^/_matrix/client/v3/rooms/[^/]+/state/org\\.matrix\\.msc3401\\.call\\.member/",
+            ))
+            .respond_with(MembershipAnswer(homeserver.clone())),
+        Mock::given(method("POST"))
+            .and(path_regex(
+                "^/_matrix/client/unstable/org\\.matrix\\.msc4140/delayed_events/[^/]+$",
+            ))
+            .and(body_partial_json(json!({ "action": "cancel" })))
+            .respond_with(DelayCancelAnswer(homeserver.clone())),
+    ];
+    for mock in mocks {
+        mock.mount(server.server()).await;
+    }
+    homeserver
+}
+
+/// A call backend's token service (MSC4195), on a server of its own.
+pub struct TokenService {
+    /// Answers for as long as the service lives.
+    server: MockServer,
+    /// The body of each request for a token, oldest first.
+    requests: Arc<Mutex<Vec<Value>>>,
+}
+
+impl TokenService {
+    /// Where the service is: a `livekit_service_url`.
+    #[must_use]
+    pub fn url(&self) -> String {
+        self.server.uri()
+    }
+
+    /// The body of each request for a token, oldest first.
+    #[must_use]
+    pub fn requests(&self) -> Vec<Value> {
+        self.requests.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+}
+
+/// Hands out tokens for the `LiveKit` server at `sfu`.
+struct TokenAnswer {
+    /// The `LiveKit` server's URL.
+    sfu: String,
+    /// The body of each request, oldest first.
+    requests: Arc<Mutex<Vec<Value>>>,
+}
+
+impl Respond for TokenAnswer {
+    fn respond(&self, request: &Request) -> ResponseTemplate {
+        self.requests
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(request.body_json().unwrap_or_default());
+        ResponseTemplate::new(200).set_body_json(json!({ "url": self.sfu, "jwt": "jwt" }))
+    }
+}
+
+/// Starts a token service that answers every request with the token `jwt`
+/// for the `LiveKit` server `wss://sfu.<port>.test`, where the port is the
+/// service's own, so each service names a server of its own.
+pub async fn start_token_service() -> TokenService {
+    let server = MockServer::start().await;
+    let requests = Arc::default();
+    let answer = TokenAnswer {
+        sfu: format!("wss://sfu.{}.test", server.address().port()),
+        requests: Arc::clone(&requests),
+    };
+    Mock::given(method("POST"))
+        .and(path("/sfu/get"))
+        .respond_with(answer)
+        .mount(&server)
+        .await;
+    TokenService { server, requests }
 }
 
 /// A pattern matching `room` in a request path, whether or not its `!` and
