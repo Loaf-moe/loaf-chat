@@ -272,7 +272,8 @@ In `Loaf-moe/rust-sdks`, on a branch from `3e9c6ef`:
 - `livekit`: only if the gain can't be reached otherwise: a
   `PlatformAudio` method over its runtime.
 - Loaf's workspace `Cargo.toml` gains `[patch.crates-io]` entries for the
-  patched crates, pinned to one commit of the fork. `livekit` stays the
+  patched crates, pinned to one commit of the fork: `52a1ecee` on its
+  branch `loaf/audio-volume` (pushed 2026-12-24), fetched over https. `livekit` stays the
   crates.io 0.15.0 release unless it is patched too.
 - Offering the patch upstream is a public pull request under Chris's
   account: asked of him once the patch works.
