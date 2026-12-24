@@ -19,6 +19,7 @@ use gpui_kit_assets::IconName;
 use crate::ui::button::Size as ControlSize;
 use crate::ui::icon_button::IconButton;
 use crate::ui::list_row::{Lead, ListRow, ListSection, RowState};
+use crate::ui::popover::Anchoring;
 use crate::ui::theme::{CONTROL_SM, SPACE_2};
 
 /// The key context gpui-component binds the up, down and Enter keys in.
@@ -69,6 +70,22 @@ pub struct RowSpec {
     place: RowPlace,
     /// Whether it can be opened from here.
     access: RowAccess,
+}
+
+impl ListEntry {
+    /// The key of a row; a section has none.
+    const fn key(&self) -> Option<&SharedString> {
+        match self {
+            Self::Section(_) => None,
+            Self::Row(spec) => Some(&spec.key),
+            Self::Label {
+                key,
+                name: _,
+                lead: _,
+                nested: _,
+            } => Some(key),
+        }
+    }
 }
 
 impl RowSpec {
@@ -216,6 +233,9 @@ pub struct RowListState {
     /// The room under the last row once scrolled to the end, for what
     /// floats over the list's foot.
     room_below: Pixels,
+    /// The key of the entry something floats by, and what anchors it
+    /// there.
+    anchored: Option<(SharedString, Anchoring)>,
 }
 
 /// The opening of a row by a click or Enter, whether or not it was open already.
@@ -226,6 +246,16 @@ pub struct RowOpening {
 }
 
 impl EventEmitter<RowOpening> for RowListState {}
+
+/// A right-click on a row that nothing opens: a person under a voice
+/// channel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LabelSecondaryClick {
+    /// The key of the row.
+    pub key: SharedString,
+}
+
+impl EventEmitter<LabelSecondaryClick> for RowListState {}
 
 impl RowListState {
     /// An empty list with nothing open or highlighted.
@@ -238,6 +268,21 @@ impl RowListState {
             focus: cx.focus_handle().tab_stop(true),
             scroll: VirtualListScrollHandle::new(),
             room_below: SPACE_2,
+            anchored: None,
+        }
+    }
+
+    /// Makes the entry keyed `key` the anchor of what `anchoring` floats
+    /// by it.
+    pub fn anchor(&mut self, key: SharedString, anchoring: Anchoring, cx: &mut Context<Self>) {
+        self.anchored = Some((key, anchoring));
+        cx.notify();
+    }
+
+    /// Leaves nothing floating by an entry.
+    pub fn clear_anchor(&mut self, cx: &mut Context<Self>) {
+        if self.anchored.take().is_some() {
+            cx.notify();
         }
     }
 
@@ -395,19 +440,58 @@ impl RowListState {
 
     /// The entry at `index` as it draws while the list's focus shows as
     /// `focus`.
-    fn draw_entry(&self, index: usize, focus: FocusLook, cx: &mut Context<Self>) -> Option<AnyElement> {
-        Some(match self.entries.get(index)? {
+    fn draw_entry(
+        &self,
+        index: usize,
+        focus: FocusLook,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let entry = self.entries.get(index)?;
+        let drawn = self.draw_plain_entry(index, entry, focus, cx);
+        let anchoring = self
+            .anchored
+            .as_ref()
+            .filter(|(key, _)| entry.key() == Some(key))
+            .map(|(_, anchoring)| Rc::clone(anchoring));
+        Some(match anchoring {
+            Some(anchoring) => anchoring(drawn, window, cx),
+            None => drawn,
+        })
+    }
+
+    /// `entry`, the one at `index`, as it draws with nothing floating by
+    /// it.
+    fn draw_plain_entry(
+        &self,
+        index: usize,
+        entry: &ListEntry,
+        focus: FocusLook,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match entry {
             ListEntry::Section(label) => ListSection::new(label.clone()).first(index == 0).into_any_element(),
             ListEntry::Row(spec) => self.draw_row(spec, focus, cx).into_any_element(),
-            ListEntry::Label { key, name, lead, place } => {
-                let row = ListRow::new(key.clone(), name.clone()).lead(lead.clone());
-                let row = match place {
-                    LabelPlace::Over => row,
-                    LabelPlace::Under => row.nested().state(RowState::Muted),
+            ListEntry::Label {
+                key,
+                name,
+                lead,
+                nested,
+            } => {
+                let (clicked, list) = (key.clone(), cx.entity());
+                let row = ListRow::new(key.clone(), name.clone())
+                    .lead(lead.clone())
+                    .on_secondary_click(move |_, cx| {
+                        list.update(cx, |_, cx| cx.emit(LabelSecondaryClick { key: clicked.clone() }));
+                    });
+                let row = if *nested {
+                    row.nested().state(RowState::Muted)
+                } else {
+                    row
                 };
                 row.into_any_element()
             }
-        })
+        }
     }
 
     /// The state `spec`'s row draws in while the list's focus shows as
@@ -497,9 +581,9 @@ impl Render for RowListState {
                     cx.entity(),
                     "row-list",
                     Rc::clone(&self.sizes),
-                    move |state: &mut Self, range, _window, cx| {
+                    move |state: &mut Self, range, window, cx| {
                         range
-                            .filter_map(|index| state.draw_entry(index, focus, cx))
+                            .filter_map(|index| state.draw_entry(index, focus, window, cx))
                             .collect::<Vec<_>>()
                     },
                 )
@@ -534,10 +618,10 @@ impl RenderOnce for RowList {
 
 #[cfg(test)]
 mod unit_tests {
-    use core::cell::Cell;
+    use core::cell::{Cell, RefCell};
 
     use gpui::{
-        AppContext as _, Context, Entity, Modifiers, Render, TestAppContext, VisualTestContext, Window,
+        AppContext as _, Context, Entity, Modifiers, MouseButton, Render, TestAppContext, VisualTestContext, Window,
         WindowAppearance,
     };
 
@@ -618,6 +702,51 @@ mod unit_tests {
         let center = bounds(cx, selector).center();
         cx.simulate_click(center, Modifiers::none());
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_right_click_on_a_label_row_is_reported_by_its_key(cx: &mut TestAppContext) {
+        let (list, cx) = open(cx, usual());
+        let clicked = Rc::new(RefCell::new(Vec::new()));
+        let seen = Rc::clone(&clicked);
+        let _events = cx.update(|_, cx| {
+            cx.subscribe(&list, move |_, event: &LabelSecondaryClick, _| {
+                seen.borrow_mut().push(event.key.clone());
+            })
+        });
+        let (person, channel) = (
+            bounds(cx, "list-row Adalind").center(),
+            bounds(cx, "list-row design").center(),
+        );
+
+        for row in [channel, person] {
+            cx.simulate_mouse_down(row, MouseButton::Right, Modifiers::none());
+            cx.simulate_mouse_up(row, MouseButton::Right, Modifiers::none());
+        }
+        cx.run_until_parked();
+
+        assert_eq!(*clicked.borrow(), ["!Adalind:x"]);
+    }
+
+    #[gpui::test]
+    fn the_anchored_entry_is_wrapped_where_it_stands(cx: &mut TestAppContext) {
+        let (list, cx) = open(cx, usual());
+        let row = bounds(cx, "list-row Adalind");
+        let anchoring: Anchoring = Rc::new(|row, _, _| {
+            div()
+                .debug_selector(|| "anchor".to_owned())
+                .child(row)
+                .into_any_element()
+        });
+
+        list.update(cx, |list, cx| list.anchor("!Adalind:x".into(), anchoring, cx));
+        cx.run_until_parked();
+        assert_eq!(bounds(cx, "anchor"), row);
+
+        list.update(cx, RowListState::clear_anchor);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("anchor").is_none());
+        assert_eq!(bounds(cx, "list-row Adalind"), row);
     }
 
     /// The selected row's key.
