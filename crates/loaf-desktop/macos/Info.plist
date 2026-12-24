@@ -20,6 +20,8 @@
 	<string>0.1.0</string>
 	<key>CFBundleVersion</key>
 	<string>0.1.0</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Loaf Chat sends your microphone to the people in your call.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>LSMultipleInstancesProhibited</key>
