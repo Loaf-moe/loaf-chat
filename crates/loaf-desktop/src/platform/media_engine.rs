@@ -9,18 +9,20 @@ mod voices;
 
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
+use core::future::pending;
 use core::pin::pin;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
-use futures_util::future::{Either, select};
+use futures_util::FutureExt as _;
+use futures_util::future::{BoxFuture, Either, select};
 use livekit::e2ee::key_provider::{KeyProvider, KeyProviderOptions};
 use livekit::e2ee::{E2eeOptions, EncryptionType};
 use livekit::id::ParticipantIdentity;
 use livekit::options::TrackPublishOptions;
-use livekit::participant::RemoteParticipant;
+use livekit::participant::{LocalParticipant, RemoteParticipant};
 use livekit::rtc_engine::EngineError;
 use livekit::rtc_engine::lk_runtime::LkRuntime;
 use livekit::track::{LocalAudioTrack, LocalTrack, RemoteTrack, TrackKind, TrackSource};
@@ -31,6 +33,7 @@ use livekit_signaling::SignalError;
 use loaf_core::calls::{AudioDevices, AudioDirection, DeviceChoice, PlayedVolume, Volume};
 use loaf_core::ports::media_engine::{MediaConnection, MediaEnd, MediaEngine, MediaError, MediaEvent, MediaVoice};
 use rustls::crypto::aws_lc_rs;
+use sync_wrapper::SyncWrapper;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::watch;
 
@@ -249,7 +252,9 @@ impl MediaEngine for LiveKitEngine {
             audio,
             devices_changed: self.audio.devices_changed.subscribe(),
             open: OpenConnection::new(&self.audio),
-            microphone: Mutex::new(None),
+            microphone: None,
+            publishing: None,
+            muted: AtomicBool::new(false),
             volumes: Mutex::new(HashMap::new()),
             own_key_index: Mutex::new(None),
             voices: Vec::new(),
@@ -403,7 +408,11 @@ struct LiveKitConnection {
     /// Counts the connection as open, and holds the audio it shares.
     open: OpenConnection,
     /// The published microphone; `None` before it is published.
-    microphone: Mutex<Option<LocalAudioTrack>>,
+    microphone: Option<LocalAudioTrack>,
+    /// The microphone being published; `None` while none is.
+    publishing: Option<SyncWrapper<BoxFuture<'static, Result<LocalAudioTrack, MediaError>>>>,
+    /// Whether the microphone is to be muted.
+    muted: AtomicBool,
     /// What each identity is played at, when it was set.
     volumes: Mutex<HashMap<String, PlayedVolume>>,
     /// Which of this device's keys its frames are encrypted with, once one
@@ -421,6 +430,8 @@ enum Next {
     Room(Option<Box<RoomEvent>>),
     /// The machine's devices changed.
     Devices,
+    /// The microphone was published, or couldn't be.
+    Published(Result<LocalAudioTrack, MediaError>),
 }
 
 #[async_trait]
@@ -441,44 +452,24 @@ impl MediaConnection for LiveKitConnection {
         }
     }
 
-    async fn publish_microphone(&self, muted: bool) -> Result<(), MediaError> {
-        let access = match microphone_access() {
-            MicrophoneAccess::NotAsked => request_microphone_access().await,
-            known @ (MicrophoneAccess::Allowed | MicrophoneAccess::Refused) => known,
-        };
-        if access != MicrophoneAccess::Allowed {
-            return Err(MediaError::MicrophoneRefused);
+    fn publish_microphone(&mut self, muted: bool) {
+        self.muted.store(muted, Ordering::SeqCst);
+        // One whose answer is still awaited is muted as asked when it comes.
+        if self.publishing.is_none() {
+            let publishing = publish_microphone(
+                self.room.local_participant(),
+                self.audio.clone(),
+                Arc::clone(&self.open.0),
+                self.microphone.clone(),
+                muted,
+            );
+            self.publishing = Some(SyncWrapper::new(publishing.boxed()));
         }
-        let engine = &self.open.0;
-        // Also restarts capture for a track published before, whose device
-        // may have gone and come back.
-        engine.use_chosen(&self.audio, AudioDirection::Input)?;
-        engine.apply_microphone_volume();
-        let published = lock(&self.microphone).clone();
-        if let Some(track) = published {
-            set_track_muted(&track, muted);
-            return Ok(());
-        }
-        let track = LocalAudioTrack::create_audio_track(MICROPHONE_TRACK, self.audio.rtc_source());
-        // Muted before it is published, so it is never live for a moment.
-        set_track_muted(&track, muted);
-        let options = TrackPublishOptions {
-            source: TrackSource::Microphone,
-            ..TrackPublishOptions::default()
-        };
-        self.room
-            .local_participant()
-            .publish_track(LocalTrack::Audio(track.clone()), options)
-            .await
-            .map_err(|error| MediaError::Other {
-                message: error.to_string(),
-            })?;
-        *lock(&self.microphone) = Some(track);
-        Ok(())
     }
 
     fn set_muted(&self, muted: bool) {
-        if let Some(track) = &*lock(&self.microphone) {
+        self.muted.store(muted, Ordering::SeqCst);
+        if let Some(track) = &self.microphone {
             set_track_muted(track, muted);
         }
     }
@@ -511,6 +502,18 @@ impl MediaConnection for LiveKitConnection {
                     self.pending.extend(fell_back);
                     self.pending.push_back(MediaEvent::InputsChanged);
                 }
+                Next::Published(published) => {
+                    self.publishing = None;
+                    self.pending.push_back(match published {
+                        Ok(track) => {
+                            // The mute may have changed while it was published.
+                            set_track_muted(&track, self.muted.load(Ordering::SeqCst));
+                            self.microphone = Some(track);
+                            MediaEvent::MicrophoneSent
+                        }
+                        Err(error) => MediaEvent::MicrophoneNotSent(error),
+                    });
+                }
             }
         }
     }
@@ -523,15 +526,23 @@ impl MediaConnection for LiveKitConnection {
 }
 
 impl LiveKitConnection {
-    /// Waits for the room's next event or the next change of the machine's
-    /// devices. Nothing is lost when this stops being awaited.
+    /// Waits for the room's next event, the next change of the machine's
+    /// devices, or the microphone being published. Nothing is lost when
+    /// this stops being awaited.
     async fn wait(&mut self) -> Next {
         let room = pin!(self.events.recv());
         let devices = pin!(self.devices_changed.changed());
-        match select(room, devices).await {
-            Either::Left((event, _)) => Next::Room(event.map(Box::new)),
+        let published = pin!(async {
+            match &mut self.publishing {
+                Some(publishing) => publishing.get_mut().await,
+                None => pending().await,
+            }
+        });
+        match select(select(room, devices), published).await {
+            Either::Left((Either::Left((event, _)), _)) => Next::Room(event.map(Box::new)),
             // The engine, which the connection holds, keeps the sender.
-            Either::Right((_, _)) => Next::Devices,
+            Either::Left((Either::Right((_, _)), _)) => Next::Devices,
+            Either::Right((outcome, _)) => Next::Published(outcome),
         }
     }
 
@@ -586,6 +597,54 @@ impl LiveKitConnection {
             .filter(|((identity, _), _)| *identity == own)
             .for_each(|(_, cryptor)| cryptor.set_key_index(i32::from(index)));
     }
+}
+
+/// Publishes this device's microphone through `participant`, muted or
+/// live, captured from the input `engine` has chosen at the volume it has
+/// set; `published` is the track when it is published already, which is
+/// then captured anew. macOS is asked for the microphone first when it
+/// hasn't been, and this waits for the person's answer.
+///
+/// # Errors
+///
+/// [`MediaError::MicrophoneRefused`] when the operating system refuses the
+/// microphone; [`MediaError::NoAudioInput`] when the machine has no input
+/// or it can't be opened; [`MediaError::Other`] when the backend refuses
+/// the track.
+async fn publish_microphone(
+    participant: LocalParticipant,
+    audio: PlatformAudio,
+    engine: Arc<EngineAudio>,
+    published: Option<LocalAudioTrack>,
+    muted: bool,
+) -> Result<LocalAudioTrack, MediaError> {
+    let access = match microphone_access() {
+        MicrophoneAccess::NotAsked => request_microphone_access().await,
+        known @ (MicrophoneAccess::Allowed | MicrophoneAccess::Refused) => known,
+    };
+    if access != MicrophoneAccess::Allowed {
+        return Err(MediaError::MicrophoneRefused);
+    }
+    // Capture starts only now, so nothing is recorded before macOS allows it.
+    engine.use_chosen(&audio, AudioDirection::Input)?;
+    engine.apply_microphone_volume();
+    if let Some(track) = published {
+        return Ok(track);
+    }
+    let track = LocalAudioTrack::create_audio_track(MICROPHONE_TRACK, audio.rtc_source());
+    // Muted before it is published, so it is never live for a moment.
+    set_track_muted(&track, muted);
+    let options = TrackPublishOptions {
+        source: TrackSource::Microphone,
+        ..TrackPublishOptions::default()
+    };
+    participant
+        .publish_track(LocalTrack::Audio(track.clone()), options)
+        .await
+        .map_err(|error| MediaError::Other {
+            message: error.to_string(),
+        })?;
+    Ok(track)
 }
 
 /// What `value` holds. A poisoned lock only means a panic elsewhere; each

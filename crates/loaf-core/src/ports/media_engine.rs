@@ -54,17 +54,13 @@ pub trait MediaConnection: Send + Sync {
     /// Sets the key the participant `identity` encrypts its frames with,
     /// at `index` of its key ring.
     fn set_key(&self, identity: &str, index: u8, key: Vec<u8>);
-    /// Publishes this device's microphone on the connection, muted or
-    /// live. Where the operating system has yet to be asked for the
-    /// microphone, it is asked first and this resolves with its answer.
-    ///
-    /// # Errors
-    ///
-    /// [`MediaError::MicrophoneRefused`] when the operating system refuses
-    /// the microphone; [`MediaError::NoAudioInput`] when the machine has no
-    /// input or it can't be opened; [`MediaError::Other`] when the backend
-    /// refuses the track.
-    async fn publish_microphone(&self, muted: bool) -> Result<(), MediaError>;
+    /// Starts publishing this device's microphone on the connection, muted
+    /// or live. Where the operating system has yet to be asked for the
+    /// microphone, it is asked first. How it went comes as
+    /// [`MediaEvent::MicrophoneSent`] or [`MediaEvent::MicrophoneNotSent`],
+    /// however long the answer takes; a microphone that is published
+    /// already is sent from the chosen input and reported the same way.
+    fn publish_microphone(&mut self, muted: bool);
     /// Stops or resumes sending the published microphone; capture goes on.
     fn set_muted(&self, muted: bool);
     /// Plays the participant `identity` at `volume` from here on, also
@@ -87,6 +83,14 @@ pub enum MediaEvent {
     Reconnected,
     /// The connection is over.
     Ended(MediaEnd),
+    /// This device's microphone is published.
+    MicrophoneSent,
+    /// This device's microphone couldn't be published:
+    /// [`MediaError::MicrophoneRefused`] when the operating system refuses
+    /// the microphone, [`MediaError::NoAudioInput`] when the machine has no
+    /// input or it can't be opened, [`MediaError::Other`] when the backend
+    /// refuses the track.
+    MicrophoneNotSent(MediaError),
     /// Who on the connection is speaking and who is muted, this device
     /// included: everyone it carries, whole, each time one changes.
     Voices(Vec<MediaVoice>),

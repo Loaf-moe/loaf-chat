@@ -464,6 +464,7 @@ pub fn call_error(channel: &str, error: &CallError) -> String {
             text => format!("Couldn't open the audio output: {text}."),
         },
         CallError::MicrophoneRefused => "macOS denied loaf access to the microphone.".to_owned(),
+        CallError::MicrophoneNotSent { code, text } => format!("{code} didn't take the microphone: {text}."),
         CallError::NoAudioInput { text } => match text.trim_end_matches('.') {
             "" => "Couldn't open the audio input.".to_owned(),
             text => format!("Couldn't open the audio input: {text}."),

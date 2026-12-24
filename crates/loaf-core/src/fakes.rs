@@ -475,13 +475,17 @@ impl MediaConnection for FakeMediaConnection {
         lock(&self.made.keys).push((identity.to_owned(), index, key));
     }
 
-    async fn publish_microphone(&self, muted: bool) -> Result<(), MediaError> {
-        if let Some(error) = lock(&self.made.audio).microphone_refusal.clone() {
-            return Err(error);
-        }
-        lock(&self.made.published).push(muted);
-        *lock(&self.made.muted) = Some(muted);
-        Ok(())
+    fn publish_microphone(&mut self, muted: bool) {
+        let refusal = lock(&self.made.audio).microphone_refusal.clone();
+        let outcome = if let Some(error) = refusal {
+            MediaEvent::MicrophoneNotSent(error)
+        } else {
+            lock(&self.made.published).push(muted);
+            *lock(&self.made.muted) = Some(muted);
+            MediaEvent::MicrophoneSent
+        };
+        // The connection holds the receiver, so the send can't fail.
+        drop(self.made.events.send(outcome));
     }
 
     fn set_muted(&self, muted: bool) {

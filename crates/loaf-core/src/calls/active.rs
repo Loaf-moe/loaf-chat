@@ -14,7 +14,7 @@ use tokio::sync::watch;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 use super::backends::Backend;
-use super::connections::{CallMedia, Connections, MediaHealth};
+use super::connections::{CallAudio, Connections, MediaHealth};
 use super::membership::Membership;
 use super::run::{CallEnd, CallRun};
 use super::sdk::{CallRoom, StoredAudio};
@@ -47,6 +47,8 @@ pub(crate) struct CallsService {
     status: watch::Sender<CallStatus>,
     /// The audio settings the apps observe, which the store keeps.
     audio: watch::Sender<AudioSettings>,
+    /// Counts up each time the microphone may be publishable again.
+    microphone_retries: watch::Sender<u64>,
     /// The calls the homeserver may still hold something of.
     calls: Mutex<RunningCalls>,
 }
@@ -116,6 +118,7 @@ impl CallsService {
             media,
             status: watch::Sender::new(CallStatus::None),
             audio,
+            microphone_retries: watch::Sender::new(0),
             calls: Mutex::default(),
         }
     }
@@ -175,6 +178,13 @@ impl CallsService {
         KeptSettings::load(&StoredAudio::new(&self.client)).await == Some(now)
     }
 
+    /// Has the call the account is in publish its microphone again, when
+    /// the operating system refused it or the machine had no input.
+    pub(crate) fn retry_microphone(&self) {
+        self.microphone_retries
+            .send_modify(|retries| *retries = retries.wrapping_add(1));
+    }
+
     /// Makes `change` to the audio settings, and tells whoever observes
     /// them when it changed something.
     fn change_audio(&self, change: impl FnOnce(&mut AudioSettings)) {
@@ -209,8 +219,25 @@ impl CallsService {
             });
             return;
         };
-        let media = Arc::clone(&self.media);
-        let (task, joined) = CallTask::new(room, media, self.status.clone(), calls.ends_in(id));
+        let call = Call::joining(id.clone(), room.is_known_encrypted());
+        self.status.send_replace(CallStatus::Active(call.clone()));
+        let (hold, released) = Hold::new();
+        let (run, end) = CallRun::new();
+        let task = CallTask {
+            room,
+            media: Arc::clone(&self.media),
+            audio: CallAudio {
+                settings: self.audio.subscribe(),
+                microphone_retries: self.microphone_retries.subscribe(),
+            },
+            report: CallReport {
+                call,
+                status: self.status.clone(),
+                released,
+            },
+            earlier: calls.ends_in(id),
+            run,
+        };
         self.runtime.spawn(task.run());
         calls.joined = Some(joined);
     }
@@ -306,6 +333,7 @@ impl CallReport {
     fn set_health(&mut self, health: MediaHealth) {
         self.call.connection = health.connection;
         self.call.unheard = health.unheard;
+        self.call.unsent = health.unsent;
         self.publish(CallStatus::Active(self.call.clone()));
     }
 
@@ -339,6 +367,8 @@ struct CallTask {
     room: CallRoom,
     /// Carries the call's media.
     media: Arc<dyn MediaEngine>,
+    /// The account's audio, as the call takes it.
+    audio: CallAudio,
     /// Reports the call's status.
     report: CallReport,
     /// The ends of this account's earlier calls in the same room, whose
@@ -387,11 +417,13 @@ impl CallTask {
         let Self {
             room,
             media,
+            audio,
             mut report,
             earlier,
             run,
         } = self;
         let mut membership = Membership::new(room.clone(), run);
+        let media = CallMedia { engine: media, audio };
         let CallExit { error, closing } = take_part(room, media, earlier, &mut membership, &mut report).await;
         let withdrawal = async move {
             match error {
@@ -404,6 +436,14 @@ impl CallTask {
         // `closing` is polled first, so the audio stops before anything else.
         join(closing, withdrawal).await;
     }
+}
+
+/// What carries a call's media, and the audio it runs on.
+struct CallMedia {
+    /// Carries the media.
+    engine: Arc<dyn MediaEngine>,
+    /// The account's audio, as the call takes it.
+    audio: CallAudio,
 }
 
 /// How a call's task came out of the call.
@@ -430,7 +470,7 @@ impl CallExit {
 /// caller to withdraw.
 async fn take_part(
     room: CallRoom,
-    media: Arc<dyn MediaEngine>,
+    media: CallMedia,
     earlier: Vec<CallEnd>,
     membership: &mut Membership<CallRoom>,
     report: &mut CallReport,
@@ -468,13 +508,13 @@ async fn run_until<T>(left: &CancellationToken, work: impl Future<Output = T>) -
 /// The homeserver has no backend, couldn't be reached or refused.
 async fn open_connections(
     room: CallRoom,
-    media: Arc<dyn MediaEngine>,
+    media: CallMedia,
     report: &mut CallReport,
 ) -> Result<(Backend, Connections), CallError> {
     let own = room.own_backend().await?;
-    let encryption = room.encryption().await?;
-    report.set_encryption(encryption);
-    let connections = Connections::open(room, media, own.clone(), encryption).await?;
+    let encrypted = room.is_encrypted().await?;
+    report.set_encrypted(encrypted);
+    let connections = Connections::open(room, media.engine, own.clone(), encrypted, media.audio).await?;
     Ok((own, connections))
 }
 

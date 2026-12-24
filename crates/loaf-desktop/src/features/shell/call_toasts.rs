@@ -132,6 +132,7 @@ mod unit_tests {
             encryption: MediaEncryption::None,
             connection,
             unheard: unheard.iter().map(|host| unreachable(host)).collect(),
+            unsent: Vec::new(),
         })
     }
 
