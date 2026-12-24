@@ -338,14 +338,14 @@ async fn open_connections(
     Ok((own, connections))
 }
 
-/// Waits for `connections` to be up and until no earlier call in the room
+/// Waits for the first of `connections` to be up and until no earlier call in the room
 /// can undo this one's membership, then shows this device in the call, on
 /// `own`, and stays.
 ///
 /// # Errors
 ///
-/// No backend could be connected to, the membership wasn't taken, or a
-/// connection that was up ended.
+/// No backend could be connected to, the membership wasn't taken, then
+/// or when it was sent again, or a connection that was up ended.
 async fn stay_joined(
     connections: &mut Connections,
     own: &Backend,
@@ -365,7 +365,7 @@ async fn stay_joined(
     loop {
         report.set_health(connections.health());
         select! {
-            never = &mut keep => never,
+            refused = &mut keep => return Err(refused),
             stepped = connections.step() => stepped?,
         }
     }

@@ -256,7 +256,8 @@ pub struct Call {
     pub encrypted: bool,
     pub connection: CallConnection,
     /// Why each backend that can't be connected now can't: the people on
-    /// those aren't heard. Empty when everyone is.
+    /// those aren't heard. One still being connected to for the first time
+    /// isn't here until that fails.
     pub unheard: Vec<CallError>,
 }
 
@@ -282,7 +283,7 @@ holding the real terms; SDK and port errors convert with `From`:
 |---|---|---|
 | `NoBackend { server }` | the homeserver advertises no LiveKit transport | no |
 | `TokenRefused { service, code, text }` | the token service answers with a 4xx or a Matrix error | no |
-| `MembershipRefused { code, text }` | the homeserver refuses the member event | no |
+| `MembershipRefused { code, text }` | the homeserver refuses the member event (a 4xx but 429), at join or during the call | no |
 | `Removed` | the backend removed this device | no |
 | `CallClosed` | the backend closed the call's room | no |
 | `HomeserverUnreachable { server }` | a request of the join can't reach the homeserver, or gets a 5xx that isn't Matrix's | by matrix-sdk's short retry, 3 tries; the encryption lookup as step 2 below says |
@@ -322,7 +323,7 @@ is the smallest retry that does the first.)
 4. For each backend: OpenID token, `/sfu/get`, then `MediaEngine::connect`.
    The OpenID, delayed leave and membership requests are each sent with
    matrix-sdk's short retry (`RequestConfig::short_retry`).
-5. Schedule the delayed leave, then send the membership, with the
+5. Once one backend is connected, schedule the delayed leave, then send the membership, with the
    homeserver's own transport as `foci_preferred`, its URL spelled as
    advertised. In this order a homeserver that knows nothing of MSC4140 and
    takes the delayed leave for one to send now has it replaced by the
@@ -341,7 +342,10 @@ is the smallest retry that does the first.)
      wasn't cancelled, until it has been sent (8 s after it was last
      scheduled), so the old leave can't undo the new membership. Joining
      another room, leaving and quitting don't wait for it.
-6. Status becomes `Active { Connected }` once every connection is up.
+6. Status becomes `Active { Connected }` once one backend is connected and
+   the membership is sent (decided by Chris). The backends still being
+   connected to go on in the background: the people on each are heard when
+   it connects.
 
 Leaving mid-join stops at whichever step is running, disconnects what
 connected, and sends the empty membership if the membership was sent. The
@@ -362,10 +366,12 @@ its answer is still awaited.
   order people joined.
 - **A restart, extension or repeated membership that fails** (after
   matrix-sdk's short retry) is logged, and what failed is sent again at the
-  next 5 s restart. Today a homeserver that refuses the membership during
-  the call is treated like one that can't be reached: the call goes on, with
-  this device not shown in it. Awaiting Chris's decision: whether a refused
-  membership ends the call.
+  next 5 s restart.
+- **A membership the homeserver refuses** while it is sent again or
+  extended, as when the account was kicked from the room, ends the call
+  with `MembershipRefused` (decided by Chris). A refusal is any 4xx with a
+  Matrix error but 429, here as at join: a 429 or a 5xx is a failure like
+  any other, and the call goes on.
 - **People coming and going:** a member whose backend has no connection
   yet gets one (token, connect); a connection nobody is on any more is
   dropped.
@@ -379,7 +385,8 @@ its answer is still awaited.
   store doesn't have every member): to-device events and memberships come
   on two sync connections, so the key of someone who just joined can arrive
   before their membership. It reaches the engine only once they are in the
-  call. Keys stay until the call ends, also when their device leaves it: one
+  call. When the members can't be read, that key is dropped (logged) and
+  those already kept stay. Keys stay until the call ends, also when their device leaves it: one
   whose delayed leave fired sends its membership again, and may not send its
   key again. Keys for other rooms, from people not in the room, and in the
   clear to an encrypted call are dropped (logged). This device sends no key:
@@ -388,8 +395,9 @@ its answer is still awaited.
   a backend that refuses or can't be reached is added to the call's
   `unheard` and the call goes on with the rest; it is tried again only
   when the people on it change, and leaves `unheard` when it connects or
-  nobody is on it any more. While joining, `unheard` is empty: it is
-  reported with `Connected`. The call ends only when no backend at all
+  nobody is on it any more. A backend still being connected to for the first
+  time isn't in `unheard`; its error is added when it gives up, which may
+  be after the call is `Connected`. The call ends only when no backend at all
   could be connected at join (with the error of the one whose people
   joined first), or when a connection that was up ends.
 - **Reconnecting:** when any connection reports reconnecting the status is
@@ -524,7 +532,12 @@ connections and timers and ends with the call or the session.
   - joining a text channel is `NotAVoiceChannel`;
   - signing out while in a call leaves it and ends the statuses.
 - **Core, more:** one backend of two refusing leaves the call connected
-  with that backend in `unheard`; two failing are both in it; every backend failing at join ends the call.
+  with that backend in `unheard`; two failing are both in it; every backend
+  failing at join ends the call; one up and one whose token service gives no
+  answer is connected at once, with `unheard` empty until that one gives up;
+  leaving meanwhile leaves nothing connected; a refused repeat or extension
+  of the membership ends the call (paused clock), and a 429 isn't a refusal;
+  a kept key outlasts a member list that can't be read.
 - **Desktop, the column:** the arrow keys move the highlight and open
   nothing; Enter opens the highlighted row, text or voice, as a click does.
 - **Desktop, `TestAppContext`, fake engine:** clicking a voice row shows

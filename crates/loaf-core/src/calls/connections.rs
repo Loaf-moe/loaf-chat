@@ -14,7 +14,7 @@ use tokio::select;
 
 use super::backends::{Backend, backends_to_connect, host_with_port};
 use super::keys::MediaKey;
-use super::sdk::{CallRoom, MediaKeys, OtherMember, RoomChanges};
+use super::sdk::{CallRoom, MediaKeys, OtherMember, RoomChanges, Standing};
 use super::{CallConnection, CallError};
 use crate::ports::media_engine::{MediaConnection, MediaEnd, MediaEngine, MediaError, MediaEvent};
 use crate::session::UserId;
@@ -33,9 +33,12 @@ pub(crate) struct Connections {
     /// here: sync may bring its membership after the key, and a device that
     /// left and is back may not send its key again.
     keys: Vec<MediaKey>,
-    /// Finds out whether the senders of keys from outside the call are in
-    /// the room; each resolves to a sender who isn't.
-    sender_checks: FuturesUnordered<BoxFuture<'static, Option<UserId>>>,
+    /// The latest key at each index of each device that wasn't in the call
+    /// when it came, until its sender is known to be in the room. It takes
+    /// the place of none in `keys` before.
+    unchecked: Vec<MediaKey>,
+    /// Finds out how the senders of the `unchecked` keys stand in the room.
+    sender_checks: FuturesUnordered<BoxFuture<'static, (UserId, Standing)>>,
     /// A link to each backend the call needs, in the order its people
     /// joined. Never empty.
     links: Vec<Link>,
@@ -135,6 +138,7 @@ impl Connections {
             own,
             others: Vec::new(),
             keys: Vec::new(),
+            unchecked: Vec::new(),
             sender_checks: FuturesUnordered::new(),
             links: Vec::new(),
             closing: FuturesUnordered::new(),
@@ -146,20 +150,22 @@ impl Connections {
         Ok(connections)
     }
 
-    /// Waits until each backend is connected or has failed.
+    /// Waits until a backend is connected. The tries for the others go on
+    /// after.
     ///
     /// # Errors
     ///
-    /// None could be connected, with the first one's error; or a
-    /// connection that was up ended.
+    /// Every backend failed, with the first one's error.
     pub(crate) async fn settle(&mut self) -> Result<(), CallError> {
-        while self.links.iter().any(Link::is_connecting) {
+        loop {
+            if self.links.iter().any(|link| link.connected().is_some()) {
+                return Ok(());
+            }
+            if !self.links.iter().any(Link::is_connecting) {
+                return self.links.iter().find_map(Link::error).cloned().map_or(Ok(()), Err);
+            }
             self.step().await?;
         }
-        if self.links.iter().any(|link| link.connected().is_some()) {
-            return Ok(());
-        }
-        self.links.iter().find_map(Link::error).cloned().map_or(Ok(()), Err)
     }
 
     /// Runs `work` to its end with the connections kept going meanwhile.
@@ -197,11 +203,7 @@ impl Connections {
                     self.hand_keys_to(index);
                 }
             }
-            Some(outsider) = self.sender_checks.next() => {
-                if let Some(outsider) = outsider {
-                    self.drop_keys_of(&outsider);
-                }
-            }
+            Some((sender, standing)) = self.sender_checks.next() => self.settle_keys_of(&sender, &standing),
             Some(()) = self.closing.next() => {}
         }
         Ok(())
@@ -249,6 +251,11 @@ impl Connections {
     /// changed.
     fn follow(&mut self, others: Vec<OtherMember>) {
         let before = mem::replace(&mut self.others, others);
+        // Being in the call takes being in the room.
+        let others = &self.others;
+        keep_trusted(&mut self.unchecked, &mut self.keys, |key| {
+            others.iter().any(|member| member.identity == key.identity)
+        });
         for key in &self.keys {
             if self.is_in_call(&key.identity) && !before.iter().any(|member| member.identity == key.identity) {
                 self.hand_over(key);
@@ -277,14 +284,12 @@ impl Connections {
             .collect()
     }
 
-    /// Keeps `key` in place of its device's last one at that index, and
-    /// hands it over when the device is in the call. When it isn't, the key
-    /// is dropped again if its sender turns out not to be in the room.
+    /// Keeps `key` and hands it over when its device is in the call. When
+    /// it isn't, the key is kept once its sender is known to be in the room.
     fn take_key(&mut self, key: MediaKey) {
-        self.keys
-            .retain(|kept| (&kept.identity, kept.index) != (&key.identity, key.index));
         if self.is_in_call(&key.identity) {
             self.hand_over(&key);
+            replace_key(&mut self.keys, key);
         } else {
             tracing::info!(
                 identity = key.identity,
@@ -292,21 +297,40 @@ impl Connections {
             );
             let room = self.connector.room.clone();
             let sender = key.sender.clone();
-            let check = async move { (!room.is_joined_by(&sender).await).then_some(sender) };
+            let check = async move {
+                let standing = room.standing_of(&sender).await;
+                (sender, standing)
+            };
             self.sender_checks.push(check.boxed());
+            replace_key(&mut self.unchecked, key);
         }
-        self.keys.push(key);
     }
 
-    /// Drops the keys of `sender`'s devices that aren't in the call.
-    fn drop_keys_of(&mut self, sender: &UserId) {
-        tracing::info!(
-            sender = sender.as_str(),
-            "dropping the media keys of someone not in the room"
-        );
-        let others = &self.others;
-        self.keys
-            .retain(|key| key.sender != *sender || others.iter().any(|member| member.identity == key.identity));
+    /// Keeps the unchecked keys of `sender` when their `standing` is that of
+    /// a joined member, and drops them otherwise. The keys already kept are
+    /// dropped only when they are known not to be in the room, and only
+    /// those of devices that aren't in the call.
+    fn settle_keys_of(&mut self, sender: &UserId, standing: &Standing) {
+        match standing {
+            Standing::Joined => keep_trusted(&mut self.unchecked, &mut self.keys, |key| key.sender == *sender),
+            Standing::NotJoined => {
+                tracing::info!(
+                    sender = sender.as_str(),
+                    "dropping the media keys of someone not in the room"
+                );
+                self.unchecked.retain(|key| key.sender != *sender);
+                let others = &self.others;
+                self.keys
+                    .retain(|key| key.sender != *sender || others.iter().any(|member| member.identity == key.identity));
+            }
+            Standing::Unreadable => {
+                tracing::warn!(
+                    sender = sender.as_str(),
+                    "dropping the new media keys of someone who may not be in the room"
+                );
+                self.unchecked.retain(|key| key.sender != *sender);
+            }
+        }
     }
 
     /// Sets `key` on every connection that is up: an older client sends its
@@ -330,6 +354,21 @@ impl Connections {
     /// Whether the device `identity` is in the call.
     fn is_in_call(&self, identity: &str) -> bool {
         self.others.iter().any(|member| member.identity == identity)
+    }
+}
+
+/// Puts `key` in `keys` in place of its device's last one at that index.
+fn replace_key(keys: &mut Vec<MediaKey>, key: MediaKey) {
+    keys.retain(|kept| (&kept.identity, kept.index) != (&key.identity, key.index));
+    keys.push(key);
+}
+
+/// Moves the keys of `unchecked` that are `trusted` to `keys`.
+fn keep_trusted(unchecked: &mut Vec<MediaKey>, keys: &mut Vec<MediaKey>, trusted: impl Fn(&MediaKey) -> bool) {
+    let (kept, waiting): (Vec<_>, Vec<_>) = mem::take(unchecked).into_iter().partition(trusted);
+    *unchecked = waiting;
+    for key in kept {
+        replace_key(keys, key);
     }
 }
 

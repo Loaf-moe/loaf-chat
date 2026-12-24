@@ -16,7 +16,7 @@ use super::sign_in::Server;
 use super::stored::StoredSession;
 use super::{DeviceId, UserId};
 #[cfg(any(test, feature = "test-support"))]
-use crate::calls::{extend_call_membership, restart_delayed_leave};
+use crate::calls::{CallError, extend_call_membership, restart_delayed_leave};
 use crate::rooms::{Profiles, Rooms};
 #[cfg(any(test, feature = "test-support"))]
 use crate::rooms::{RoomId, SpaceRow, kept_space_rows};
@@ -263,11 +263,20 @@ impl Account {
     }
 
     /// Extends this device's membership in `room`'s call, on the backend at
-    /// `service_url`, to `lifetimes` lifetimes, for tests; returns whether
-    /// the homeserver took it. False once this sign-in has been signed out.
-    pub(crate) async fn extend_call_membership(&self, room: &RoomId, service_url: &str, lifetimes: u32) -> bool {
+    /// `service_url`, to `lifetimes` lifetimes, for tests.
+    ///
+    /// # Errors
+    ///
+    /// The homeserver didn't take it, or there is no such call, as once
+    /// this sign-in has been signed out.
+    pub(crate) async fn extend_call_membership(
+        &self,
+        room: &RoomId,
+        service_url: &str,
+        lifetimes: u32,
+    ) -> Result<(), CallError> {
         let Some(client) = self.session.client_of(&self.login.device) else {
-            return false;
+            return Err(CallError::NotAVoiceChannel);
         };
         let (room, service_url) = (room.clone(), service_url.to_owned());
         self.session
