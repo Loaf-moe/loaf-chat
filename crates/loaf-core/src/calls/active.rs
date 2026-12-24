@@ -3,21 +3,21 @@
 
 use alloc::sync::Arc;
 use core::convert::Infallible;
-use core::future::pending;
 use core::pin::pin;
 use core::time::Duration;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use futures_util::future::{join, join_all};
 use tokio::select;
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
 
-use super::backends::{Backend, backends_to_connect, host_with_port};
-use super::sdk::{CallRoom, DelayedLeave, LEAVE_DELAY};
-use super::{Call, CallConnection, CallError, CallStatus, CallStatuses};
+use super::backends::Backend;
+use super::connections::{Connections, MediaHealth};
+use super::membership::Membership;
+use super::sdk::CallRoom;
+use super::{Call, CallError, CallStatus, CallStatuses};
 use crate::core::CoreRuntime;
-use crate::ports::media_engine::{MediaConnection, MediaEngine, MediaError};
+use crate::ports::media_engine::MediaEngine;
 use crate::rooms::RoomId;
 use crate::session::MatrixClient;
 
@@ -85,28 +85,36 @@ impl RunningCalls {
 /// A call's running task, as the task holds it: dropping it ends the task
 /// for every [`CallEnd`] made with it. It carries the time by which the
 /// homeserver has sent any delayed leave it may still hold.
-struct CallRun(watch::Sender<Option<Instant>>);
+pub(crate) struct CallRun(watch::Sender<Option<Instant>>);
 
 /// Says when a call's task has ended, and when the call can no longer be
 /// taken out of its room by the homeserver.
 #[derive(Clone)]
-struct CallEnd(watch::Receiver<Option<Instant>>);
+pub(crate) struct CallEnd(watch::Receiver<Option<Instant>>);
 
 impl CallRun {
     /// A running task with no delayed leave, and what says when it ends.
-    fn new() -> (Self, CallEnd) {
+    pub(crate) fn new() -> (Self, CallEnd) {
         let (run, end) = watch::channel(None);
         (Self(run), CallEnd(end))
     }
 
     /// Records that the homeserver may send a delayed leave until `delay`
     /// from now.
-    fn expect_leave_within(&self, delay: Duration) {
+    pub(crate) fn expect_leave_within(&self, delay: Duration) {
         self.0.send_replace(Instant::now().checked_add(delay));
     }
 
+    /// Records that a delayed leave the homeserver may hold may still be
+    /// sent until `delay` from now.
+    pub(crate) fn renew_expected_leave(&self, delay: Duration) {
+        if self.0.borrow().is_some() {
+            self.expect_leave_within(delay);
+        }
+    }
+
     /// Records that the homeserver holds no delayed leave.
-    fn expect_no_leave(&self) {
+    pub(crate) fn expect_no_leave(&self) {
         self.0.send_replace(None);
     }
 }
@@ -125,7 +133,7 @@ impl CallEnd {
 
     /// Resolves once the task has ended and any delayed leave it left has
     /// been sent.
-    async fn wait_until_settled(&mut self) {
+    pub(crate) async fn wait_until_settled(&mut self) {
         self.wait().await;
         let sent_by = *self.0.borrow();
         if let Some(sent_by) = sent_by {
@@ -162,6 +170,16 @@ impl Released {
     /// Resolves once the hold has been let go of.
     async fn wait(&mut self) {
         while self.0.changed().await.is_ok() {}
+    }
+
+    /// Runs `work` while the hold is kept; `None` once it is let go of,
+    /// with `work` dropped where it stood.
+    async fn run_until<T>(&mut self, work: impl Future<Output = T>) -> Option<T> {
+        select! {
+            biased;
+            () = self.wait() => None,
+            done = work => Some(done),
+        }
     }
 }
 
@@ -271,9 +289,10 @@ impl CallReport {
         self.publish(CallStatus::Active(self.call.clone()));
     }
 
-    /// Reports how far along the connection is.
-    fn set_connection(&mut self, connection: CallConnection) {
-        self.call.connection = connection;
+    /// Reports how the joined call's media stands.
+    fn set_health(&mut self, health: MediaHealth) {
+        self.call.connection = health.connection;
+        self.call.unheard = health.unheard;
         self.publish(CallStatus::Active(self.call.clone()));
     }
 
@@ -312,172 +331,103 @@ struct CallTask {
     run: CallRun,
 }
 
-/// What a call holds outside the app, to be given back when it ends.
-#[derive(Default)]
-struct Held {
-    /// The connections that are up.
-    connections: Vec<Box<dyn MediaConnection>>,
-    /// Whether others may see this device in the call: its membership was
-    /// sent, or was being sent.
-    announced: bool,
-    /// The leave the homeserver sends by itself.
-    delayed_leave: Option<DelayedLeave>,
-}
-
 impl CallTask {
     /// Joins the call and stays in it until the account leaves or it ends
     /// by itself, then gives back what it held. The end is reported once
     /// every connection is down, before the homeserver is asked anything.
-    async fn run(mut self) {
-        let mut held = Held::default();
-        let ended = self.stay(&mut held).await;
-        held.disconnect().await;
+    async fn run(self) {
+        let Self {
+            room,
+            media,
+            mut report,
+            earlier,
+            run,
+        } = self;
+        let mut membership = Membership::new(room.clone(), run);
+        let ended = take_part(room, media, earlier, &mut membership, &mut report).await;
         if let Err(error) = ended {
-            self.report.end(error);
+            report.end(error);
         }
-        held.withdraw(&self.room, &self.run).await;
+        membership.withdraw().await;
     }
+}
 
-    /// Joins the call, recording in `held` what it takes, and stays in it
-    /// until the account leaves. Leaving stops whichever step is running,
-    /// but for the scheduling of the delayed leave: that one finishes, with
-    /// the connections already down, so there is an id to cancel it by.
-    ///
-    /// # Errors
-    ///
-    /// The step of the join that failed.
-    async fn stay(&mut self, held: &mut Held) -> Result<(), CallError> {
-        let mut released = self.report.released.clone();
-        let own = select! {
-            biased;
-            () = released.wait() => return Ok(()),
-            own = self.connect_backends(held) => own?,
-        };
-        held.schedule_leave(&self.room, &self.run, &mut released).await?;
+/// Joins the call of `room` and stays in it until the account leaves, which
+/// stops whichever step is running. Every connection is down when this
+/// returns; `membership` is left for the caller to withdraw.
+///
+/// # Errors
+///
+/// The step of the join that failed, or what ended the call.
+async fn take_part(
+    room: CallRoom,
+    media: Arc<dyn MediaEngine>,
+    earlier: Vec<CallEnd>,
+    membership: &mut Membership<CallRoom>,
+    report: &mut CallReport,
+) -> Result<(), CallError> {
+    let mut released = report.released.clone();
+    let Some(opened) = released.run_until(open_connections(room, media, report)).await else {
+        return Ok(());
+    };
+    let (own, mut connections) = opened?;
+    let stay = stay_joined(&mut connections, &own, earlier, membership, report);
+    let ended = released.run_until(stay).await;
+    connections.disconnect().await;
+    match ended {
+        None => Ok(()),
+        Some(Err(error)) => Err(error),
+    }
+}
+
+/// Starts connecting to the backends the call of `room` needs, and reports
+/// whether it is encrypted. Returns the homeserver's own backend with the
+/// connections.
+///
+/// # Errors
+///
+/// The homeserver has no backend, couldn't be reached or refused.
+async fn open_connections(
+    room: CallRoom,
+    media: Arc<dyn MediaEngine>,
+    report: &mut CallReport,
+) -> Result<(Backend, Connections), CallError> {
+    let own = room.own_backend().await?;
+    let encrypted = room.is_encrypted().await?;
+    report.set_encrypted(encrypted);
+    let connections = Connections::open(room, media, own.clone(), encrypted).await?;
+    Ok((own, connections))
+}
+
+/// Waits for `connections` to be up and until no earlier call in the room
+/// can undo this one's membership, then shows this device in the call, on
+/// `own`, and stays.
+///
+/// # Errors
+///
+/// No backend could be connected to, the membership wasn't taken, or a
+/// connection that was up ended.
+async fn stay_joined(
+    connections: &mut Connections,
+    own: &Backend,
+    earlier: Vec<CallEnd>,
+    membership: &mut Membership<CallRoom>,
+    report: &mut CallReport,
+) -> Result<Infallible, CallError> {
+    connections.settle().await?;
+    let announce = async {
+        for mut call in earlier {
+            call.wait_until_settled().await;
+        }
+        membership.announce(own).await
+    };
+    connections.run_while(announce).await??;
+    let mut keep = pin!(membership.keep(own));
+    loop {
+        report.set_health(connections.health());
         select! {
-            biased;
-            () = released.wait() => Ok(()),
-            Err(error) = self.stay_announced(held, &own) => Err(error),
-        }
-    }
-
-    /// Connects to every backend the call needs and waits until no earlier
-    /// call in the room can undo this one's membership. Returns the
-    /// homeserver's own backend.
-    ///
-    /// # Errors
-    ///
-    /// The step that failed.
-    async fn connect_backends(&mut self, held: &mut Held) -> Result<Backend, CallError> {
-        let own = self.room.own_backend().await?;
-        let encrypted = self.room.is_encrypted().await?;
-        self.report.set_encrypted(encrypted);
-        for backend in backends_to_connect(&own, self.room.other_backends().await?) {
-            held.connections.push(self.connect(&backend, encrypted).await?);
-        }
-        for earlier in &mut self.earlier {
-            earlier.wait_until_settled().await;
-        }
-        Ok(own)
-    }
-
-    /// Shows this device in the call, on `own`, and stays.
-    ///
-    /// # Errors
-    ///
-    /// The membership wasn't taken.
-    async fn stay_announced(&mut self, held: &mut Held, own: &Backend) -> Result<Infallible, CallError> {
-        held.announced = true;
-        self.room.send_membership(own).await?;
-        self.report.set_connection(CallConnection::Connected);
-        pending().await
-    }
-
-    /// Connects to `backend` with a token of its own.
-    ///
-    /// # Errors
-    ///
-    /// No token was given, or the backend couldn't be connected to.
-    async fn connect(&self, backend: &Backend, encrypted: bool) -> Result<Box<dyn MediaConnection>, CallError> {
-        let token = self.room.request_token(backend).await?;
-        self.media
-            .connect(&token.url, &token.jwt, encrypted)
-            .await
-            .map_err(|error| CallError::from_media(error, &token.url))
-    }
-}
-
-impl Held {
-    /// Has the homeserver take this device out of `room`'s call by itself
-    /// should the app die, recording in `run` how long that leave may still
-    /// be sent. A homeserver without delayed events schedules none. Drops
-    /// every connection as soon as the account leaves, told by `released`,
-    /// and still waits for the homeserver's answer.
-    ///
-    /// This comes before the membership: a homeserver without delayed
-    /// events can take it for a leave to send now, which the membership
-    /// after it puts right.
-    ///
-    /// # Errors
-    ///
-    /// The homeserver gave no usable answer. It may hold the leave all the
-    /// same.
-    async fn schedule_leave(
-        &mut self,
-        room: &CallRoom,
-        run: &CallRun,
-        released: &mut Released,
-    ) -> Result<(), CallError> {
-        let mut scheduling = pin!(room.schedule_leave());
-        let scheduled = select! {
-            biased;
-            () = released.wait() => join(self.disconnect(), scheduling).await.1,
-            scheduled = &mut scheduling => scheduled,
-        };
-        if !matches!(scheduled, Ok(None)) {
-            run.expect_leave_within(LEAVE_DELAY);
-        }
-        self.delayed_leave = scheduled?;
-        Ok(())
-    }
-
-    /// Drops every connection.
-    async fn disconnect(&mut self) {
-        join_all(self.connections.drain(..).map(MediaConnection::disconnect)).await;
-    }
-
-    /// Takes this device out of `room`'s call for everyone to see, if it
-    /// may be in it. The delayed leave is cancelled once that worked, which
-    /// `run` records; otherwise (logged) it is left to be sent.
-    async fn withdraw(self, room: &CallRoom, run: &CallRun) {
-        if self.announced
-            && let Err(error) = room.take_membership_back().await
-        {
-            tracing::warn!(%error, "couldn't take the call membership back");
-            return;
-        }
-        if let Some(leave) = self.delayed_leave {
-            match room.cancel_leave(leave).await {
-                Ok(()) => run.expect_no_leave(),
-                Err(error) => tracing::warn!(%error, "couldn't cancel the delayed leave"),
-            }
-        }
-    }
-}
-
-impl CallError {
-    /// The `LiveKit` server at `url` couldn't be connected to, for the reason
-    /// `error`.
-    fn from_media(error: MediaError, url: &str) -> Self {
-        match error {
-            MediaError::Unreachable => Self::BackendUnreachable {
-                host: host_with_port(url),
-            },
-            MediaError::NoAudioOutput { message } => Self::NoAudioOutput { text: message },
-            MediaError::Other { message } => Self::Other {
-                code: host_with_port(url),
-                text: message,
-            },
+            never = &mut keep => never,
+            stepped = connections.step() => stepped?,
         }
     }
 }

@@ -2,10 +2,12 @@
 //! channel's encryption, call backends and memberships, and what the
 //! homeserver is asked for to join its call and leave it.
 
+use core::future::{pending, ready};
 use core::time::Duration;
 
 use matrix_sdk::config::RequestConfig;
-use matrix_sdk::deserialized_responses::{RawSyncOrStrippedState, SyncOrStrippedState};
+use matrix_sdk::deserialized_responses::{EncryptionInfo, RawSyncOrStrippedState, SyncOrStrippedState};
+use matrix_sdk::event_handler::EventHandlerDropGuard;
 use matrix_sdk::reqwest::StatusCode;
 use matrix_sdk::ruma::api::client::account::request_openid_token;
 use matrix_sdk::ruma::api::client::delayed_events::DelayParameters;
@@ -13,28 +15,28 @@ use matrix_sdk::ruma::api::client::delayed_events::delayed_state_event::unstable
 use matrix_sdk::ruma::api::client::delayed_events::update_delayed_event::{UpdateAction, unstable_v1 as update_delay};
 use matrix_sdk::ruma::api::client::rtc::RtcTransport;
 use matrix_sdk::ruma::api::client::state::send_state_event;
-use matrix_sdk::ruma::api::error::FromHttpResponseError;
-use matrix_sdk::ruma::events::SyncStateEvent;
+use matrix_sdk::ruma::api::error::{ErrorKind, FromHttpResponseError};
 use matrix_sdk::ruma::events::call::member::{
     ActiveFocus, ActiveLivekitFocus, Application, CallApplicationContent, CallMemberEventContent, CallMemberStateKey,
     CallScope, Focus, LivekitFocus, MembershipData,
 };
+use matrix_sdk::ruma::events::{AnyToDeviceEvent, SyncStateEvent};
 use matrix_sdk::ruma::room::RoomType;
+use matrix_sdk::ruma::serde::Raw;
 use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedRoomId, OwnedUserId};
+use matrix_sdk::sync::RoomUpdate;
 use matrix_sdk::{Error, HttpError, Room, RoomState};
+use serde_json::Value;
+use tokio::sync::broadcast::{self, error::RecvError};
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use super::CallError;
 use super::backends::Backend;
+use super::keys::{MEDIA_KEY_EVENT, MediaKey};
+use super::membership::{DelayError, DelayedLeave, LEAVE_DELAY, MEMBERSHIP_LIFETIME, MembershipRequests};
 use super::token::{CallToken, OpenIdToken, request_token_until_reached};
 use crate::rooms::RoomId;
-use crate::session::{MatrixClient, Refusal, Unreachable, server_error};
-
-/// How long a call membership lasts unless it is sent again.
-const MEMBERSHIP_LIFETIME: Duration = Duration::from_hours(4);
-
-/// How long after it is scheduled, or put off again, a delayed leave is
-/// sent.
-pub(crate) const LEAVE_DELAY: Duration = Duration::from_secs(8);
+use crate::session::{MatrixClient, Refusal, Unreachable, UserId, server_error};
 
 /// The code of a [`CallError::Other`] that matrix-sdk reports about this
 /// device, which has none of its own.
@@ -42,6 +44,7 @@ const SDK_FAILURE: &str = "matrix-sdk";
 
 /// A voice channel the account has joined, as this device takes part in
 /// its call.
+#[derive(Clone)]
 pub(crate) struct CallRoom {
     /// The channel's room.
     room: Room,
@@ -51,20 +54,50 @@ pub(crate) struct CallRoom {
     device: OwnedDeviceId,
 }
 
-/// A leave the homeserver sends by itself once its delay runs out
-/// (MSC4140).
-pub(crate) struct DelayedLeave {
-    /// The homeserver's id for it.
-    delay_id: String,
+/// Another device in a call.
+pub(crate) struct OtherMember {
+    /// Its identity on the backend: `{user_id}:{device_id}`.
+    pub identity: String,
+    /// The backend it is on; `None` when its membership names none that
+    /// reads.
+    pub backend: Option<Backend>,
+    /// When it joined, by its homeserver's clock.
+    pub since: MilliSecondsSinceUnixEpoch,
 }
 
-/// Someone else's membership in a call.
-struct OtherMembership {
-    /// When they joined, by their homeserver's clock.
-    since: MilliSecondsSinceUnixEpoch,
-    /// The backend they are on; `None` when their membership names none
-    /// that reads.
-    backend: Option<Backend>,
+/// Says when sync has changed a room.
+pub(crate) struct RoomChanges(broadcast::Receiver<RoomUpdate>);
+
+impl RoomChanges {
+    /// Resolves when sync has next changed the room, with the change
+    /// already in the store. Nothing is lost when this stops being awaited.
+    pub(crate) async fn next(&mut self) {
+        match self.0.recv().await {
+            Ok(_) | Err(RecvError::Lagged(_)) => {}
+            // The client is gone, and the call goes with it.
+            Err(RecvError::Closed) => pending().await,
+        }
+    }
+}
+
+/// The media keys sync delivers for one room's call. Dropping it stops
+/// them.
+pub(crate) struct MediaKeys {
+    /// The keys not taken yet.
+    keys: UnboundedReceiver<MediaKey>,
+    /// Removes the client's to-device handler with this.
+    _handler: EventHandlerDropGuard,
+}
+
+impl MediaKeys {
+    /// The next key. Nothing is lost when this stops being awaited.
+    pub(crate) async fn next(&mut self) -> MediaKey {
+        match self.keys.recv().await {
+            Some(key) => key,
+            // The client is gone, and the call goes with it.
+            None => pending().await,
+        }
+    }
 }
 
 impl CallRoom {
@@ -118,28 +151,56 @@ impl CallRoom {
             .ok_or_else(|| CallError::NoBackend { server: self.server() })
     }
 
-    /// The backend of each membership in the call but this device's own,
-    /// who joined first first; `None` for one that names no backend. This
-    /// device's own is one an earlier run left behind.
+    /// Every device in the call but this one, who joined first first. A
+    /// membership of this device's own is one an earlier run left behind.
     ///
     /// # Errors
     ///
     /// The store couldn't read the memberships.
-    pub(crate) async fn other_backends(&self) -> Result<Vec<Option<Backend>>, CallError> {
+    pub(crate) async fn other_members(&self) -> Result<Vec<OtherMember>, CallError> {
         let events = self.room.get_state_events_static::<CallMemberEventContent>().await;
-        let mut others: Vec<OtherMembership> = events
+        let mut others: Vec<OtherMember> = events
             .map_err(|error| self.homeserver_error(&error))?
             .iter()
-            .flat_map(|event| self.other_memberships(event))
+            .flat_map(|event| self.members_in(event))
             .collect();
-        others.sort_by_key(|membership| membership.since);
-        Ok(others.into_iter().map(|membership| membership.backend).collect())
+        others.sort_by_key(|member| member.since);
+        Ok(others)
     }
 
-    /// The memberships in the room's call that `event` holds and that
-    /// haven't run out, but this device's own; none for an event that is
-    /// redacted or doesn't read.
-    fn other_memberships(&self, event: &RawSyncOrStrippedState<CallMemberEventContent>) -> Vec<OtherMembership> {
+    /// Says when sync changes the room from here on.
+    pub(crate) fn changes(&self) -> RoomChanges {
+        RoomChanges(self.room.subscribe_to_updates())
+    }
+
+    /// Receives the media keys sync delivers for the room's call from here
+    /// on. When the call is `encrypted`, a key that came in the clear is
+    /// dropped (logged): the homeserver could have made it up.
+    pub(crate) fn media_keys(&self, encrypted: bool) -> MediaKeys {
+        let client = self.room.client();
+        let room = self.room.room_id().to_owned();
+        let (sender, keys) = unbounded_channel();
+        let handler = client.add_event_handler(
+            move |event: Raw<AnyToDeviceEvent>, encryption: Option<EncryptionInfo>| {
+                if let Some(key) = read_media_key(&event)
+                    && is_key_for(&key, room.as_str(), encrypted && encryption.is_none())
+                {
+                    // Nobody receives once the call has ended.
+                    drop(sender.send(key));
+                }
+                ready(())
+            },
+        );
+        MediaKeys {
+            keys,
+            _handler: client.event_handler_drop_guard(handler),
+        }
+    }
+
+    /// The devices `event` puts in the room's call and whose memberships
+    /// haven't run out, but this one; none for an event that is redacted or
+    /// doesn't read.
+    fn members_in(&self, event: &RawSyncOrStrippedState<CallMemberEventContent>) -> Vec<OtherMember> {
         let Ok(SyncOrStrippedState::Sync(SyncStateEvent::Original(event))) = event.deserialize() else {
             return Vec::new();
         };
@@ -149,7 +210,8 @@ impl CallRoom {
             .iter()
             .filter(|membership| membership.is_room_call())
             .filter(|membership| !(event.sender == self.user && membership.device_id() == self.device))
-            .map(|membership| OtherMembership {
+            .map(|membership| OtherMember {
+                identity: format!("{}:{}", event.sender, membership.device_id()),
                 since: membership.created_ts().unwrap_or(event.origin_server_ts),
                 backend: preferred_backend(membership),
             })
@@ -182,25 +244,6 @@ impl CallRoom {
         .map_err(|error| CallError::from_token(error, backend.host()))
     }
 
-    /// Puts this device in the call for everyone to see, on `backend`, for
-    /// [`MEMBERSHIP_LIFETIME`], giving up after the SDK's short retry.
-    /// Takes the place of any membership this device has there.
-    ///
-    /// # Errors
-    ///
-    /// [`CallError::MembershipRefused`] when the homeserver refuses it;
-    /// otherwise it couldn't be reached.
-    pub(crate) async fn send_membership(&self, backend: &Backend) -> Result<(), CallError> {
-        self.send_member_event(&self.membership_on(backend))
-            .await
-            .map_err(|error| {
-                refusal_of(&error).map_or_else(
-                    || self.homeserver_error(&error),
-                    |Refusal { code, message }| CallError::MembershipRefused { code, text: message },
-                )
-            })
-    }
-
     /// Sends `content` as this device's call member event, giving up after
     /// the SDK's short retry.
     ///
@@ -214,66 +257,65 @@ impl CallRoom {
         Ok(())
     }
 
-    /// Schedules this device's leave [`LEAVE_DELAY`] from now (MSC4140), so
-    /// an app that dies leaves the call, giving up after the SDK's short
-    /// retry. `None` when the homeserver has no delayed events (logged), as
-    /// [`lacks_delayed_events`] reads it.
+    /// Sends `membership`, giving up after the SDK's short retry.
     ///
     /// # Errors
     ///
-    /// The homeserver couldn't be reached, or was still failing or limiting
-    /// the rate of requests on the last try.
-    pub(crate) async fn schedule_leave(&self) -> Result<Option<DelayedLeave>, CallError> {
-        let request = delayed_state_event::Request::new(
-            self.room.room_id().to_owned(),
-            self.state_key().as_ref().to_owned(),
-            DelayParameters::Timeout { timeout: LEAVE_DELAY },
-            &no_membership(),
-        )
-        .map_err(|error| self.homeserver_error(&error.into()))?;
-        let sent = self.room.client().send(request);
-        match sent.with_request_config(RequestConfig::short_retry()).await {
-            Ok(answer) => Ok(Some(DelayedLeave {
-                delay_id: answer.delay_id,
-            })),
-            Err(error) if lacks_delayed_events(&error) => {
-                tracing::warn!(%error, "no delayed leave: a crash would leave this device in the call until its membership runs out");
-                Ok(None)
-            }
-            Err(error) => Err(self.homeserver_error(&error.into())),
+    /// [`CallError::MembershipRefused`] when the homeserver refuses it;
+    /// otherwise it couldn't be reached.
+    async fn send_as_member(&self, membership: &CallMemberEventContent) -> Result<(), CallError> {
+        self.send_member_event(membership).await.map_err(|error| {
+            refusal_of(&error).map_or_else(
+                || self.homeserver_error(&error),
+                |Refusal { code, message }| CallError::MembershipRefused { code, text: message },
+            )
+        })
+    }
+
+    /// Has the homeserver do `action` to `leave`, giving up after the SDK's
+    /// short retry.
+    ///
+    /// # Errors
+    ///
+    /// The homeserver holds `leave` no more, couldn't be reached or refused.
+    async fn update_leave(&self, leave: &DelayedLeave, action: UpdateAction) -> Result<(), DelayError> {
+        let updated = self
+            .room
+            .client()
+            .send(update_delay::Request::new(leave.delay_id.clone(), action))
+            .with_request_config(RequestConfig::short_retry())
+            .await;
+        match updated {
+            Ok(_) => Ok(()),
+            Err(error) if matches!(error.client_api_error_kind(), Some(ErrorKind::NotFound)) => Err(DelayError::Sent),
+            Err(error) => Err(self.homeserver_error(&error.into()).into()),
         }
     }
 
-    /// Takes this device out of the call for everyone to see, giving up
-    /// after the SDK's short retry.
-    ///
-    /// # Errors
-    ///
-    /// The homeserver couldn't be reached or refused.
-    pub(crate) async fn take_membership_back(&self) -> Result<(), CallError> {
-        let sent = self.send_member_event(&no_membership()).await;
-        sent.map_err(|error| self.homeserver_error(&error))
-    }
-
-    /// Cancels `leave`, giving up after the SDK's short retry.
-    ///
-    /// # Errors
-    ///
-    /// The homeserver couldn't be reached or refused.
-    pub(crate) async fn cancel_leave(&self, leave: DelayedLeave) -> Result<(), CallError> {
-        let cancelled = self
+    /// When this device joined the call, by its homeserver's clock; `None`
+    /// when sync hasn't brought its membership back.
+    async fn joined_at(&self) -> Option<MilliSecondsSinceUnixEpoch> {
+        let event = self
             .room
-            .client()
-            .send(update_delay::Request::new(leave.delay_id, UpdateAction::Cancel))
-            .with_request_config(RequestConfig::short_retry())
-            .await;
-        cancelled
-            .map(|_| ())
-            .map_err(|error| self.homeserver_error(&error.into()))
+            .get_state_event_static_for_key::<CallMemberEventContent, _>(&self.state_key())
+            .await
+            .inspect_err(|error| tracing::warn!(%error, "couldn't read this device's call membership"))
+            .ok()??;
+        let Ok(SyncOrStrippedState::Sync(SyncStateEvent::Original(event))) = event.deserialize() else {
+            return None;
+        };
+        let membership = event.content.memberships().into_iter().next()?;
+        Some(membership.created_ts().unwrap_or(event.origin_server_ts))
     }
 
-    /// This device's membership in the call, on `backend`.
-    fn membership_on(&self, backend: &Backend) -> CallMemberEventContent {
+    /// This device's membership in the call, on `backend`, which lasts
+    /// `lifetime` from `joined`; from when it is sent, when that is `None`.
+    fn membership_on(
+        &self,
+        backend: &Backend,
+        joined: Option<MilliSecondsSinceUnixEpoch>,
+        lifetime: Duration,
+    ) -> CallMemberEventContent {
         CallMemberEventContent::new(
             Application::Call(CallApplicationContent::new(String::new(), CallScope::Room)),
             self.device.clone(),
@@ -282,8 +324,8 @@ impl CallRoom {
                 self.room.room_id().to_string(),
                 backend.service_url().to_owned(),
             ))],
-            None,
-            Some(MEMBERSHIP_LIFETIME),
+            joined,
+            Some(lifetime),
         )
     }
 
@@ -311,6 +353,117 @@ impl CallRoom {
             CallError::from,
         )
     }
+}
+
+impl MembershipRequests for CallRoom {
+    async fn send_membership(&self, backend: &Backend) -> Result<(), CallError> {
+        self.send_as_member(&self.membership_on(backend, None, MEMBERSHIP_LIFETIME))
+            .await
+    }
+
+    // A homeserver takes a state event equal to the one it has for no
+    // change at all, so sending the membership as it was wouldn't extend it.
+    async fn extend_membership(&self, backend: &Backend, lifetimes: u32) -> Result<(), CallError> {
+        let lifetime = MEMBERSHIP_LIFETIME.saturating_mul(lifetimes);
+        let joined = self.joined_at().await;
+        self.send_as_member(&self.membership_on(backend, joined, lifetime))
+            .await
+    }
+
+    async fn take_membership_back(&self) -> Result<(), CallError> {
+        let sent = self.send_member_event(&no_membership()).await;
+        sent.map_err(|error| self.homeserver_error(&error))
+    }
+
+    // Which answers mean "no delayed events" is [`lacks_delayed_events`]'s.
+    async fn schedule_leave(&self) -> Result<Option<DelayedLeave>, CallError> {
+        let request = delayed_state_event::Request::new(
+            self.room.room_id().to_owned(),
+            self.state_key().as_ref().to_owned(),
+            DelayParameters::Timeout { timeout: LEAVE_DELAY },
+            &no_membership(),
+        )
+        .map_err(|error| self.homeserver_error(&error.into()))?;
+        let sent = self.room.client().send(request);
+        match sent.with_request_config(RequestConfig::short_retry()).await {
+            Ok(answer) => Ok(Some(DelayedLeave {
+                delay_id: answer.delay_id,
+            })),
+            Err(error) if lacks_delayed_events(&error) => {
+                tracing::warn!(%error, "no delayed leave: a crash would leave this device in the call until its membership runs out");
+                Ok(None)
+            }
+            Err(error) => Err(self.homeserver_error(&error.into())),
+        }
+    }
+
+    async fn restart_leave(&self, leave: &DelayedLeave) -> Result<(), DelayError> {
+        self.update_leave(leave, UpdateAction::Restart).await
+    }
+
+    async fn cancel_leave(&self, leave: &DelayedLeave) -> Result<(), CallError> {
+        match self.update_leave(leave, UpdateAction::Cancel).await {
+            Ok(()) | Err(DelayError::Sent) => Ok(()),
+            Err(DelayError::Failed(error)) => Err(error),
+        }
+    }
+}
+
+/// The media key `event` holds; `None` for any other event, or a key that
+/// doesn't read (logged).
+fn read_media_key(event: &Raw<AnyToDeviceEvent>) -> Option<MediaKey> {
+    let kind: String = event.get_field("type").ok()??;
+    if kind != MEDIA_KEY_EVENT {
+        return None;
+    }
+    let sender: Option<OwnedUserId> = event.get_field("sender").ok().flatten();
+    let content: Option<Value> = event.get_field("content").ok().flatten();
+    let key = sender
+        .zip(content)
+        .and_then(|(sender, content)| MediaKey::read(&UserId::from(&*sender), &content));
+    if key.is_none() {
+        tracing::warn!("dropping a media key that doesn't read");
+    }
+    key
+}
+
+/// Whether `key` is one for the call in `room`; one that isn't, or that
+/// `is_exposed` by coming in the clear to an encrypted call, is logged.
+fn is_key_for(key: &MediaKey, room: &str, is_exposed: bool) -> bool {
+    if key.room.as_str() != room {
+        tracing::info!(room = key.room.as_str(), "dropping a media key for another room");
+        return false;
+    }
+    if is_exposed {
+        tracing::warn!(identity = key.identity, "dropping a media key sent in the clear");
+    }
+    !is_exposed
+}
+
+/// Puts the delayed leave `delay_id` of `room`'s call off once; returns
+/// whether the homeserver did.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) async fn restart_delayed_leave(client: &MatrixClient, room: &RoomId, delay_id: String) -> bool {
+    let Some(room) = CallRoom::find(client, room) else {
+        return false;
+    };
+    room.restart_leave(&DelayedLeave { delay_id }).await.is_ok()
+}
+
+/// Extends this device's membership in `room`'s call, on the backend at
+/// `service_url`, to `lifetimes` lifetimes; returns whether the homeserver
+/// took it.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) async fn extend_call_membership(
+    client: &MatrixClient,
+    room: &RoomId,
+    service_url: &str,
+    lifetimes: u32,
+) -> bool {
+    let (Some(room), Some(backend)) = (CallRoom::find(client, room), read_backend(service_url)) else {
+        return false;
+    };
+    room.extend_membership(&backend, lifetimes).await.is_ok()
 }
 
 /// The content of a call member event that says its device has left.

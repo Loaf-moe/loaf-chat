@@ -15,7 +15,9 @@ use super::sdk::{MatrixClient, Seam};
 use super::sign_in::Server;
 use super::stored::StoredSession;
 use super::{DeviceId, UserId};
-use crate::rooms::Rooms;
+#[cfg(any(test, feature = "test-support"))]
+use crate::calls::{extend_call_membership, restart_delayed_leave};
+use crate::rooms::{Profiles, Rooms};
 #[cfg(any(test, feature = "test-support"))]
 use crate::rooms::{RoomId, SpaceRow, kept_space_rows};
 #[cfg(any(test, feature = "test-support"))]
@@ -245,6 +247,32 @@ impl Account {
             .session
             .run(async move { client.forget_server_versions().await })
             .await?)
+    }
+
+    /// Puts the delayed leave `delay_id` of `room`'s call off once, for
+    /// tests; returns whether the homeserver did. False once this sign-in
+    /// has been signed out.
+    pub(crate) async fn restart_delayed_leave(&self, room: &RoomId, delay_id: &str) -> bool {
+        let Some(client) = self.session.client_of(&self.login.device) else {
+            return false;
+        };
+        let (room, delay_id) = (room.clone(), delay_id.to_owned());
+        self.session
+            .run(async move { restart_delayed_leave(&client, &room, delay_id).await })
+            .await
+    }
+
+    /// Extends this device's membership in `room`'s call, on the backend at
+    /// `service_url`, to `lifetimes` lifetimes, for tests; returns whether
+    /// the homeserver took it. False once this sign-in has been signed out.
+    pub(crate) async fn extend_call_membership(&self, room: &RoomId, service_url: &str, lifetimes: u32) -> bool {
+        let Some(client) = self.session.client_of(&self.login.device) else {
+            return false;
+        };
+        let (room, service_url) = (room.clone(), service_url.to_owned());
+        self.session
+            .run(async move { extend_call_membership(&client, &room, &service_url, lifetimes).await })
+            .await
     }
 
     /// The rows this sign-in's store keeps for `space`; `None` when it
