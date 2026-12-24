@@ -1,7 +1,8 @@
 # Speaking in a call: microphone, volume, devices
 
 Date: 2026-12-24
-Status: waiting on Chris's approval
+Status: approved by Chris 2026-12-24
+Plan: [voice audio](../plans/2026-12-24-voice-audio.md)
 Wires: the "Voice channels" page of the Loaf Chat wires canvas
 (https://claude.ai/artifact/RNoJvwxyFrXHeyutm3Dgbf), version
 1798100419-61c8, boards approved by Chris 2026-12-24: AudioMuted,
