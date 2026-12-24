@@ -1727,6 +1727,22 @@ pub async fn kept_space_rows(account: &Account, space: &RoomId) -> Result<Option
     account.kept_space_rows(space).await
 }
 
+/// Has `account`'s store hold `value` as its audio settings, whatever it
+/// is.
+///
+/// # Errors
+///
+/// The store wouldn't take it.
+pub async fn keep_call_audio(account: &Account, value: Vec<u8>) -> Result<(), StoreError> {
+    account.keep_call_audio(value).await
+}
+
+/// Whether `account`'s store holds its audio settings as they are now,
+/// which it does a moment after each change.
+pub async fn is_call_audio_kept(account: &Account) -> bool {
+    account.is_call_audio_kept().await
+}
+
 /// Puts the delayed leave `delay_id` of `room`'s call off once, as `account`
 /// does every 5 s while in the call; returns whether the homeserver did.
 ///

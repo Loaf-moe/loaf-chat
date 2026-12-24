@@ -245,6 +245,14 @@ impl AudioSettings {
             .map_or_else(PersonVolume::default, |&(_, volume)| volume)
     }
 
+    /// Has `person` heard at `volume`. Someone heard as sent isn't listed.
+    pub(crate) fn set_volume_of(&mut self, person: &UserId, volume: PersonVolume) {
+        self.volumes.retain(|(user, _)| user != person);
+        if volume != PersonVolume::default() {
+            self.volumes.push((person.clone(), volume));
+        }
+    }
+
     /// What `person` is played at: the playback volume times their own.
     #[must_use]
     pub fn played_volume_of(&self, person: &UserId) -> PlayedVolume {

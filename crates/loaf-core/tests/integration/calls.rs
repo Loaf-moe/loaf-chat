@@ -4,17 +4,19 @@ use alloc::sync::Arc;
 use core::slice::from_ref;
 use core::time::Duration;
 
-use loaf_core::calls::{CallConnection, CallError, CallStage, CallStatus, CallStatuses, Calls};
+use loaf_core::calls::{
+    AudioDevice, AudioDeviceId, AudioDevices, AudioSettings, CallConnection, CallError, CallStage, CallStatus,
+    CallStatuses, Calls, DeviceChoice, PersonVolume, Volume,
+};
 use loaf_core::core::Core;
-use loaf_core::fakes::FakeConnection;
-use loaf_core::ports::media_engine::{MediaEncryption, MediaEnd, MediaError, MediaEvent};
+use loaf_core::fakes::{FakeConnection, FakeMediaEngine};
+use loaf_core::ports::media_engine::{MediaEnd, MediaError, MediaEvent};
 use loaf_core::rooms::RoomId;
-use loaf_core::session::{Ended, UserId};
+use loaf_core::session::UserId;
 use loaf_core::test_support::{
     CallDevice, CallHomeserver, HeldResponse, MembersAnswer, RoomListAnswer, SyncedRoom, SyncedToDevice,
-    ToDeviceAnswer, TokenService, break_call_memberships, extend_call_membership, forget_encryption,
-    mend_call_memberships, mount_call_backend, mount_members, mount_sliding_sync, mount_to_device,
-    restart_delayed_leave, start_token_service,
+    ToDeviceAnswer, TokenService, extend_call_membership, is_call_audio_kept, keep_call_audio, mount_call_backend,
+    mount_members, mount_sliding_sync, mount_to_device, restart_delayed_leave, start_token_service,
 };
 use serde_json::{Value, json};
 use tokio::time::timeout;
@@ -23,7 +25,7 @@ use wiremock::matchers::{body_json, body_partial_json, method, path_regex, query
 use wiremock::{Mock, MockBuilder, MockServer, ResponseTemplate};
 
 use crate::lists::{rooms, wait_until_ready};
-use crate::support::{MockHomeserver, TestDevice, account, empty_ok, launch_signed_in, matrix_error, wait_until};
+use crate::support::{MockHomeserver, TestDevice, account, empty_ok, launch_signed_in, quit, wait_until};
 
 /// The voice channel the tests join.
 const LOUNGE: &str = "!v:x";
@@ -1814,4 +1816,134 @@ async fn leaving_the_room_while_joining_ends_the_join() {
             during: CallStage::Joining,
         }
     );
+}
+
+/// The audio settings `calls` has now.
+async fn audio_of(calls: &Calls) -> AudioSettings {
+    timeout(Duration::from_secs(5), calls.audio().next())
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+/// The device the machine calls `name`.
+fn device_named(name: &str) -> DeviceChoice {
+    DeviceChoice::Device(AudioDeviceId::from(name.to_owned()))
+}
+
+/// Carol's user id.
+fn carol_id() -> UserId {
+    UserId::try_from("@carol:example.org").unwrap()
+}
+
+/// Sets every audio setting of `calls` to what [`changed_settings`] has.
+fn change_every_setting(calls: &Calls) {
+    calls.set_muted(true);
+    calls.set_microphone_volume(Volume::try_from(40).unwrap());
+    calls.set_playback_volume(Volume::try_from(70).unwrap());
+    calls.set_volume_of(&carol_id(), PersonVolume::try_from(150).unwrap());
+    calls.choose_input(device_named("Yeti Nano"));
+    calls.choose_output(device_named("Headphones"));
+}
+
+/// The settings after [`change_every_setting`], `muted` or not.
+fn changed_settings(muted: bool) -> AudioSettings {
+    AudioSettings {
+        muted,
+        microphone_volume: Volume::try_from(40).unwrap(),
+        playback_volume: Volume::try_from(70).unwrap(),
+        input: device_named("Yeti Nano"),
+        output: device_named("Headphones"),
+        volumes: vec![(carol_id(), PersonVolume::try_from(150).unwrap())],
+    }
+}
+
+#[tokio::test]
+async fn settings_changed_outside_a_call_are_reported() {
+    let fixture = account_in_lounge().await;
+    let calls = fixture.calls();
+    assert_eq!(audio_of(&calls).await, AudioSettings::default());
+
+    change_every_setting(&calls);
+
+    assert_eq!(audio_of(&calls).await, changed_settings(true));
+}
+
+#[tokio::test]
+async fn a_person_set_back_to_as_sent_is_no_longer_listed() {
+    let fixture = account_in_lounge().await;
+    let calls = fixture.calls();
+    calls.set_volume_of(&carol_id(), PersonVolume::try_from(150).unwrap());
+
+    calls.set_volume_of(&carol_id(), PersonVolume::default());
+
+    assert_eq!(audio_of(&calls).await.volumes, vec![]);
+}
+
+#[tokio::test]
+async fn the_settings_outlast_the_session_and_mute_doesnt() {
+    let mut fixture = account_in_lounge().await;
+    change_every_setting(&fixture.calls());
+    let signed_in = account(&fixture.core).unwrap();
+    wait_until(async || is_call_audio_kept(&signed_in).await).await;
+    quit(fixture.core).await;
+    // The app starts again with an engine that was told nothing.
+    fixture.device.media = FakeMediaEngine::new();
+
+    fixture.core = fixture.device.launch().await;
+
+    assert_eq!(audio_of(&fixture.calls()).await, changed_settings(false));
+    assert_eq!(fixture.device.media.microphone_volume(), Volume::try_from(40).unwrap());
+    assert_eq!(
+        fixture.device.media.chosen(),
+        (device_named("Yeti Nano"), device_named("Headphones"))
+    );
+}
+
+#[tokio::test]
+async fn a_stored_value_that_cant_be_read_gives_the_defaults() {
+    let mut fixture = account_in_lounge().await;
+    keep_call_audio(&account(&fixture.core).unwrap(), b"nonsense".to_vec())
+        .await
+        .unwrap();
+    quit(fixture.core).await;
+
+    fixture.core = fixture.device.launch().await;
+    wait_until_ready(&rooms(&fixture.core).sync()).await;
+
+    assert_eq!(audio_of(&fixture.calls()).await, AudioSettings::default());
+    fixture.join_lounge().await;
+}
+
+#[tokio::test]
+async fn a_volume_and_a_device_reach_the_engine_outside_a_call() {
+    let fixture = account_in_lounge().await;
+    let calls = fixture.calls();
+
+    calls.set_microphone_volume(Volume::try_from(40).unwrap());
+    calls.choose_input(device_named("Yeti Nano"));
+    calls.choose_output(device_named("Headphones"));
+
+    assert_eq!(fixture.device.media.microphone_volume(), Volume::try_from(40).unwrap());
+    assert_eq!(
+        fixture.device.media.chosen(),
+        (device_named("Yeti Nano"), device_named("Headphones"))
+    );
+}
+
+#[tokio::test]
+async fn the_machines_devices_are_the_engines() {
+    let fixture = account_in_lounge().await;
+    let devices = AudioDevices {
+        inputs: vec![AudioDevice {
+            id: AudioDeviceId::from("Yeti Nano".to_owned()),
+            name: "Yeti Nano".to_owned(),
+        }],
+        default_input: Some("Yeti Nano".to_owned()),
+        outputs: vec![],
+        default_output: None,
+    };
+    fixture.device.media.set_devices(devices.clone());
+
+    assert_eq!(fixture.calls().audio_devices(), Ok(devices));
 }

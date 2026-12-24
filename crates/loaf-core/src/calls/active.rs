@@ -17,12 +17,22 @@ use super::backends::Backend;
 use super::connections::{CallMedia, Connections, MediaHealth};
 use super::membership::Membership;
 use super::run::{CallEnd, CallRun};
-use super::sdk::CallRoom;
-use super::{Call, CallError, CallStage, CallStatus, CallStatuses};
+use super::sdk::{CallRoom, StoredAudio};
+#[cfg(any(test, feature = "test-support"))]
+use super::settings::KeptSettings;
+use super::settings::{AudioSettingsChanges, keep_settings, load_settings};
+use super::{
+    AudioDevices, AudioDirection, AudioSettings, Call, CallError, CallStage, CallStatus, CallStatuses, DeviceChoice,
+    PersonVolume, Volume,
+};
 use crate::core::CoreRuntime;
-use crate::ports::media_engine::{MediaEncryption, MediaEngine};
+use crate::ports::media_engine::{MediaEngine, MediaError};
 use crate::rooms::RoomId;
-use crate::session::MatrixClient;
+use crate::session::{MatrixClient, UserId};
+
+/// The code of a [`CallError::Other`] the machine's audio gave outside a
+/// connection, which has no backend to name.
+const AUDIO_FAILURE: &str = "audio";
 
 /// The signed-in account's call: the one it is in, and joining and
 /// leaving. Dropping it leaves the call.
@@ -35,6 +45,8 @@ pub(crate) struct CallsService {
     media: Arc<dyn MediaEngine>,
     /// The status the apps observe.
     status: watch::Sender<CallStatus>,
+    /// The audio settings the apps observe, which the store keeps.
+    audio: watch::Sender<AudioSettings>,
     /// The calls the homeserver may still hold something of.
     calls: Mutex<RunningCalls>,
 }
@@ -87,15 +99,90 @@ impl RunningCalls {
 
 impl CallsService {
     /// The calls of the account signed in on `client`, in none yet, with
-    /// their media carried by `media`.
-    pub(crate) fn new(client: &MatrixClient, media: Arc<dyn MediaEngine>, runtime: Arc<CoreRuntime>) -> Self {
+    /// their media carried by `media`. The audio settings are the ones the
+    /// account's store keeps, which `media` is told of, and each change of
+    /// them is kept from here on.
+    pub(crate) async fn new(client: &MatrixClient, media: Arc<dyn MediaEngine>, runtime: Arc<CoreRuntime>) -> Self {
+        let stored = StoredAudio::new(client);
+        let settings = load_settings(&stored).await;
+        media.set_microphone_volume(settings.microphone_volume);
+        choose_device(&*media, AudioDirection::Input, &settings.input);
+        choose_device(&*media, AudioDirection::Output, &settings.output);
+        let audio = watch::Sender::new(settings);
+        runtime.spawn(keep_settings(stored, audio.subscribe()));
         Self {
             runtime,
             client: client.clone(),
             media,
             status: watch::Sender::new(CallStatus::None),
+            audio,
             calls: Mutex::default(),
         }
+    }
+
+    /// The audio settings now and as they change.
+    pub(crate) fn audio(&self) -> AudioSettingsChanges {
+        AudioSettingsChanges::new(self.audio.subscribe())
+    }
+
+    /// The machine's audio devices as they are now.
+    ///
+    /// # Errors
+    ///
+    /// The machine's audio couldn't be asked.
+    pub(crate) fn audio_devices(&self) -> Result<AudioDevices, CallError> {
+        self.media.audio_devices().map_err(CallError::from)
+    }
+
+    /// Mutes or unmutes this device's microphone.
+    pub(crate) fn set_muted(&self, muted: bool) {
+        self.change_audio(|settings| settings.muted = muted);
+    }
+
+    /// Sets how loud the microphone is sent.
+    pub(crate) fn set_microphone_volume(&self, volume: Volume) {
+        self.change_audio(|settings| settings.microphone_volume = volume);
+        self.media.set_microphone_volume(volume);
+    }
+
+    /// Sets how loud every call is heard.
+    pub(crate) fn set_playback_volume(&self, volume: Volume) {
+        self.change_audio(|settings| settings.playback_volume = volume);
+    }
+
+    /// Sets how loud `person` is heard.
+    pub(crate) fn set_volume_of(&self, person: &UserId, volume: PersonVolume) {
+        self.change_audio(|settings| settings.set_volume_of(person, volume));
+    }
+
+    /// Captures from `choice`.
+    pub(crate) fn choose_input(&self, choice: DeviceChoice) {
+        choose_device(&*self.media, AudioDirection::Input, &choice);
+        self.change_audio(|settings| settings.input = choice);
+    }
+
+    /// Plays on `choice`.
+    pub(crate) fn choose_output(&self, choice: DeviceChoice) {
+        choose_device(&*self.media, AudioDirection::Output, &choice);
+        self.change_audio(|settings| settings.output = choice);
+    }
+
+    /// Whether the account's store holds the audio settings as they are
+    /// now, for tests that quit the app.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) async fn is_audio_kept(&self) -> bool {
+        let now = KeptSettings::from(&*self.audio.borrow());
+        KeptSettings::load(&StoredAudio::new(&self.client)).await == Some(now)
+    }
+
+    /// Makes `change` to the audio settings, and tells whoever observes
+    /// them when it changed something.
+    fn change_audio(&self, change: impl FnOnce(&mut AudioSettings)) {
+        self.audio.send_if_modified(|settings| {
+            let before = settings.clone();
+            change(settings);
+            *settings != before
+        });
     }
 
     /// The call's status now and as it changes.
@@ -155,6 +242,38 @@ impl CallsService {
     /// it stays consistent.
     fn running(&self) -> MutexGuard<'_, RunningCalls> {
         self.calls.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Has `media` capture from or play on `choice`. A device it can't move to
+/// is logged; the choice stays, and is tried again when a call starts.
+fn choose_device(media: &dyn MediaEngine, direction: AudioDirection, choice: &DeviceChoice) {
+    let chosen = match direction {
+        AudioDirection::Input => media.choose_input(choice),
+        AudioDirection::Output => media.choose_output(choice),
+    };
+    if let Err(error) = chosen {
+        tracing::warn!(%error, ?direction, "the media engine couldn't use the chosen device");
+    }
+}
+
+impl From<MediaError> for CallError {
+    /// Why the machine's audio couldn't be asked or used, with no backend
+    /// involved.
+    fn from(error: MediaError) -> Self {
+        match error {
+            MediaError::NoAudioOutput { message } => Self::NoAudioOutput { text: message },
+            MediaError::MicrophoneRefused => Self::MicrophoneRefused,
+            MediaError::NoAudioInput { message } => Self::NoAudioInput { text: message },
+            MediaError::Unreachable => Self::Other {
+                code: AUDIO_FAILURE.to_owned(),
+                text: error.to_string(),
+            },
+            MediaError::Other { message } => Self::Other {
+                code: AUDIO_FAILURE.to_owned(),
+                text: message,
+            },
+        }
     }
 }
 
