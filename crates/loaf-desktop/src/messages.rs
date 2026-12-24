@@ -402,6 +402,8 @@ pub const LEAVE_CALL: &str = "leave call";
 pub const LOST_CONNECTION: &str = "lost connection";
 /// The line under [`LOST_CONNECTION`].
 pub const RECONNECTING: &str = "Reconnecting.";
+/// Why the audio output of a machine with nothing to play on can't be opened.
+pub const NO_OUTPUT_DEVICE: &str = "no output device was found";
 /// The banner's title when an error ends a call the account was in.
 pub const CALL_ENDED: &str = "call ended";
 /// The banner's title when the people on one call backend can't be heard.
