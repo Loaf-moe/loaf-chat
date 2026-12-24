@@ -7,7 +7,7 @@ use matrix_sdk::reqwest::header::CONTENT_TYPE;
 use matrix_sdk::reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep, timeout};
 
 use super::CallError;
 use super::backends::Backend;
@@ -51,7 +51,7 @@ pub(crate) enum TokenError {
         /// The service's own text, or the status's reason.
         text: String,
     },
-    /// It gave no answer.
+    /// It gave no answer, or a proxy answered for it with a 5xx.
     #[error("no answer")]
     Unreachable,
 }
@@ -67,19 +67,24 @@ struct ErrorAnswer {
 }
 
 impl TokenError {
-    /// The refusal in an answer with `status` and `body`: the body's Matrix
-    /// error, or the status when it holds none.
+    /// The error in an answer with `status` and `body`: the body's Matrix
+    /// error. A body that holds none is a refusal named by the status, but
+    /// for a 5xx: that is a proxy speaking for a service it can't reach.
     fn from_answer(status: StatusCode, body: &str) -> Self {
-        serde_json::from_str(body).map_or_else(
-            |_| Self::Refused {
-                code: status.as_str().to_owned(),
-                text: status.canonical_reason().unwrap_or_default().to_owned(),
-            },
-            |ErrorAnswer { errcode, error }| Self::Refused {
+        if let Ok(ErrorAnswer { errcode, error }) = serde_json::from_str(body) {
+            return Self::Refused {
                 code: errcode,
                 text: error,
-            },
-        )
+            };
+        }
+        if status.is_server_error() {
+            tracing::warn!(%status, "the token service couldn't be reached behind its proxy");
+            return Self::Unreachable;
+        }
+        Self::Refused {
+            code: status.as_str().to_owned(),
+            text: status.canonical_reason().unwrap_or_default().to_owned(),
+        }
     }
 }
 
@@ -100,8 +105,9 @@ impl CallError {
 ///
 /// # Errors
 ///
-/// [`TokenError::Refused`] when the service answers with anything but a
-/// token; [`TokenError::Unreachable`] when it gives no answer.
+/// As [`TokenError::from_answer`] reads an answer that is an error;
+/// [`TokenError::Refused`] for a success that holds no token;
+/// [`TokenError::Unreachable`] when the service gives no answer.
 pub(crate) async fn request_token(
     http: &Client,
     backend: &Backend,
@@ -136,13 +142,14 @@ pub(crate) async fn request_token(
 }
 
 /// Asks as [`request_token`] does, and again after each wait of
-/// [`next_retry`] while the service gives no answer, for at most
-/// [`TRY_LIMIT`].
+/// [`next_retry`] while the service can't be reached. Gives up as soon as
+/// the next try would come more than [`TRY_LIMIT`] after the first, or when
+/// a try is still waiting for its answer by then.
 ///
 /// # Errors
 ///
-/// [`TokenError::Refused`] at the first answer that is no token;
-/// [`TokenError::Unreachable`] when none came in time.
+/// [`TokenError::Refused`] at the first refusal;
+/// [`TokenError::Unreachable`] when no answer came in time.
 pub(crate) async fn request_token_until_reached(
     http: &Client,
     backend: &Backend,
@@ -151,6 +158,7 @@ pub(crate) async fn request_token_until_reached(
     device: &str,
 ) -> Result<CallToken, TokenError> {
     let answer = async {
+        let start = Instant::now();
         let mut wait = None;
         loop {
             let token = request_token(http, backend, room, openid, device).await;
@@ -158,6 +166,9 @@ pub(crate) async fn request_token_until_reached(
                 return token;
             }
             let next = next_retry(wait);
+            if start.elapsed().saturating_add(next) > TRY_LIMIT {
+                return token;
+            }
             sleep(next).await;
             wait = Some(next);
         }
@@ -174,7 +185,6 @@ mod unit_tests {
     use std::sync::Mutex;
 
     use matrix_sdk::reqwest::dns::{Name, Resolve, Resolving};
-    use tokio::time::Instant;
 
     use super::*;
 
@@ -225,13 +235,13 @@ mod unit_tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_dark_token_service_is_tried_for_a_minute() {
+    async fn a_dark_token_service_is_given_up_on_after_the_last_try_that_fits_a_minute() {
         let network = NoRoute::new(false);
         let mut token = pin!(Arc::clone(&network).request_token());
 
-        let early = timeout(Duration::from_secs(30), &mut token).await;
-        assert!(early.is_err(), "gave up within 30 s");
-        let late = timeout(Duration::from_secs(31), &mut token).await;
+        let early = timeout(Duration::from_millis(30_900), &mut token).await;
+        assert!(early.is_err(), "gave up before the last try");
+        let late = timeout(Duration::from_millis(200), &mut token).await;
         assert_eq!(late.unwrap().err(), Some(TokenError::Unreachable));
         assert_eq!(*network.lookups.lock().unwrap(), [0, 1, 3, 7, 15, 31]);
     }
@@ -239,8 +249,33 @@ mod unit_tests {
     #[tokio::test(start_paused = true)]
     async fn a_token_service_that_never_answers_is_given_up_on_after_a_minute() {
         let network = NoRoute::new(true);
-        let token = timeout(Duration::from_secs(61), Arc::clone(&network).request_token()).await;
-        assert_eq!(token.unwrap().err(), Some(TokenError::Unreachable));
+        let mut token = pin!(Arc::clone(&network).request_token());
+
+        let early = timeout(Duration::from_secs(59), &mut token).await;
+        assert!(early.is_err(), "gave up within 59 s");
+        let late = timeout(Duration::from_secs(2), &mut token).await;
+        assert_eq!(late.unwrap().err(), Some(TokenError::Unreachable));
+    }
+
+    #[test]
+    fn a_proxys_server_error_is_no_answer() {
+        for status in [502, 503, 504] {
+            let status = StatusCode::from_u16(status).unwrap();
+            assert_eq!(TokenError::from_answer(status, "<html>"), TokenError::Unreachable);
+        }
+    }
+
+    #[test]
+    fn a_server_error_in_matrixs_form_is_a_refusal() {
+        let refused = TokenError::from_answer(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            r#"{"errcode":"M_UNKNOWN","error":"no SFU"}"#,
+        );
+        let expected = TokenError::Refused {
+            code: "M_UNKNOWN".to_owned(),
+            text: "no SFU".to_owned(),
+        };
+        assert_eq!(refused, expected);
     }
 
     #[test]
@@ -258,10 +293,10 @@ mod unit_tests {
 
     #[test]
     fn a_refusal_that_is_no_matrix_error_is_its_status() {
-        let refused = TokenError::from_answer(StatusCode::BAD_GATEWAY, "<html>");
+        let refused = TokenError::from_answer(StatusCode::NOT_FOUND, "<html>");
         let expected = TokenError::Refused {
-            code: "502".to_owned(),
-            text: "Bad Gateway".to_owned(),
+            code: "404".to_owned(),
+            text: "Not Found".to_owned(),
         };
         assert_eq!(refused, expected);
     }

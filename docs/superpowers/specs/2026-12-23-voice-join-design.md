@@ -281,12 +281,12 @@ holding the real terms; SDK and port errors convert with `From`:
 | Variant | When | Retried first |
 |---|---|---|
 | `NoBackend { server }` | the homeserver advertises no LiveKit transport | no |
-| `TokenRefused { service, code, text }` | the token service answers with an error | no |
+| `TokenRefused { service, code, text }` | the token service answers with a 4xx or a Matrix error | no |
 | `MembershipRefused { code, text }` | the homeserver refuses the member event | no |
 | `Removed` | the backend removed this device | no |
 | `CallClosed` | the backend closed the call's room | no |
 | `HomeserverUnreachable { server }` | a request of the join can't reach the homeserver, or gets a 5xx that isn't Matrix's | by matrix-sdk's short retry, 3 tries; the encryption lookup as step 2 below says |
-| `TokenServiceUnreachable { service }` | `/sfu/get` can't be reached | see below |
+| `TokenServiceUnreachable { service }` | `/sfu/get` can't be reached, or answers 5xx with no Matrix error | see below |
 | `BackendUnreachable { host }` | LiveKit gave up connecting or reconnecting | by LiveKit, 3 tries / about 60 s |
 | `NoAudioOutput { text }` | this machine's audio output can't be opened | no |
 | `NotAVoiceChannel` | `join` on anything else | no |
@@ -294,10 +294,13 @@ holding the real terms; SDK and port errors convert with `From`:
 
 `/sfu/get` is our one request no SDK retries. It goes through the HTTP
 client matrix-sdk holds and is tried again with core's `next_retry` waits
-(1 s, 2 s, 4 s …) for at most 60 s from the first try, a request still
-waiting for its answer included, matching LiveKit's own limit; then the
-call ends with `TokenServiceUnreachable`. An answer that is an error ends
-it at once. (A call of this
+(1 s, 2 s, 4 s …) for at most 60 s from the first try, matching LiveKit's
+own limit: it is given up on as soon as the next try would come after that
+(at 31 s when every try fails at once), or at 60 s when a try is still
+waiting for its answer. Then it is `TokenServiceUnreachable`. A 5xx with no
+Matrix error in its body is a proxy answering for a service that is down,
+and is tried again as no answer is. A 4xx, or any answer with a Matrix
+`errcode`, is `TokenRefused` at once. (A call of this
 doc: Chris asked for "can't reach" to be retried and for no machinery; this
 is the smallest retry that does the first.)
 
@@ -460,15 +463,15 @@ connections and timers and ends with the call or the session.
 - **Core, pure:** the backends to connect to from a set of memberships; the
   membership's content and state key; a key event's identity and index;
   which errors a refusal or an unreachable host becomes; under a paused
-  clock, a token service that can't be reached or never answers is given up
-  on after a minute.
+  clock, a token service that can't be reached is given up on after the try
+  at 31 s, and one that never answers after a minute.
 - **Core, on `MatrixMockServer` with `FakeMediaEngine`:**
   - joining sends the membership and the delayed leave, connects, and
     reports joining then connected;
   - no backend advertised; token refused; backend unreachable; no audio
-    output; membership refused: each ends with its error, leaves no
-    membership behind and no connection up, and the call can be joined
-    again;
+    output; membership refused: each ends with its error and leaves no
+    membership behind and no connection up; after a refused membership the
+    call can be joined again;
   - a token service that comes back while it is retried is joined on;
   - a homeserver without delayed events still joins;
   - the delayed leave is restarted while in the call, and sent again with
