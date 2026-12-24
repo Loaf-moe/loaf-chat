@@ -5,7 +5,8 @@
 
 use std::path::Path;
 
-use chrono::{NaiveDate, Timelike as _};
+use chrono::{Datelike as _, Local, NaiveDate, TimeZone as _, Timelike as _};
+use loaf_core::calls::CallError;
 use loaf_core::ports::secret_store::SecretStoreError;
 use loaf_core::rooms::RequiredFeature;
 use loaf_core::session::{
@@ -391,6 +392,61 @@ pub fn more_in_call(count: usize) -> String {
     format!("{count} more")
 }
 
+// The account's call.
+
+/// Under the channel's name while its call is being joined.
+pub const JOINING: &str = "joining";
+/// The label and tooltip of the control that leaves the call.
+pub const LEAVE_CALL: &str = "leave call";
+/// The banner's title while the call's connection is being made again.
+pub const LOST_CONNECTION: &str = "lost connection";
+/// The line under [`LOST_CONNECTION`].
+pub const RECONNECTING: &str = "Reconnecting.";
+/// The banner's title when an error ends a call the account was in.
+pub const CALL_ENDED: &str = "call ended";
+/// The banner's title when the people on one call backend can't be heard.
+pub const CANT_HEAR_EVERYONE: &str = "can't hear everyone";
+
+/// The banner's title when the call of `channel` couldn't be joined.
+#[must_use]
+pub fn couldnt_join(channel: &str) -> String {
+    format!("couldn't join {channel}")
+}
+
+/// What failed in a call, and why, in one sentence. `server` is the
+/// account's homeserver.
+#[must_use]
+pub fn call_error(server: &str, error: &CallError) -> String {
+    match error {
+        CallError::NoBackend { server: homeserver } => format!("{homeserver} advertises no call backend (MSC4143)."),
+        CallError::TokenRefused { service, code, text } => {
+            format!("{service} refused the call token: {}.", refusal(code, text))
+        }
+        CallError::MembershipRefused { code, text } => {
+            format!("{server} refused the call membership: {}.", refusal(code, text))
+        }
+        CallError::Removed => "The call backend removed this device from the call.".to_owned(),
+        CallError::CallClosed => "The call backend closed the call.".to_owned(),
+        CallError::HomeserverUnreachable { server: unreachable }
+        | CallError::TokenServiceUnreachable { service: unreachable }
+        | CallError::BackendUnreachable { host: unreachable } => format!("Can't reach {unreachable}."),
+        CallError::NoAudioOutput { text } => {
+            format!("Couldn't open the audio output: {}.", text.trim_end_matches('.'))
+        }
+        CallError::NotAVoiceChannel => "It isn't a voice channel you've joined.".to_owned(),
+        CallError::Other { code, text } => format!("The call failed: {}.", refusal(code, text)),
+    }
+}
+
+/// An error's own `text` and its `code`: "Not on the list (`M_FORBIDDEN`)";
+/// the code alone when it came with no text.
+fn refusal(code: &str, text: &str) -> String {
+    match text.trim_end_matches('.') {
+        "" => code.to_owned(),
+        text => format!("{text} ({code})"),
+    }
+}
+
 // A channel's messages.
 
 /// A channel that holds no messages.
@@ -612,5 +668,102 @@ mod unit_tests {
             "Couldn't load messages: loaf.moe answered M_FORBIDDEN: You are not in this room."
         );
         assert_eq!(sdk, "Couldn't load messages: database is locked.");
+    }
+
+    #[test]
+    fn each_call_error_names_what_failed() {
+        let owned = str::to_owned;
+        let refused = || (owned("M_FORBIDDEN"), owned("Not on the list"));
+        let (service, host) = ("livekit-jwt.loaf.example", "livekit.loaf.example:7880");
+        let errors: [(CallError, &[&str]); 11] = [
+            (CallError::NoBackend { server: owned(NAME) }, &[NAME, "MSC4143"]),
+            (
+                CallError::TokenRefused {
+                    service: owned(service),
+                    code: refused().0,
+                    text: refused().1,
+                },
+                &[service, "token", "M_FORBIDDEN", "Not on the list"],
+            ),
+            (
+                CallError::MembershipRefused {
+                    code: refused().0,
+                    text: refused().1,
+                },
+                &[NAME, "membership", "M_FORBIDDEN", "Not on the list"],
+            ),
+            (CallError::Removed, &["backend", "removed", "device"]),
+            (CallError::CallClosed, &["backend", "closed"]),
+            (CallError::HomeserverUnreachable { server: owned(NAME) }, &[NAME]),
+            (
+                CallError::TokenServiceUnreachable {
+                    service: owned(service),
+                },
+                &[service],
+            ),
+            (CallError::BackendUnreachable { host: owned(host) }, &[host]),
+            (
+                CallError::NoAudioOutput {
+                    text: owned("no output device"),
+                },
+                &["audio output", "no output device"],
+            ),
+            (CallError::NotAVoiceChannel, &["voice channel"]),
+            (
+                CallError::Other {
+                    code: owned(host),
+                    text: owned("protocol mismatch"),
+                },
+                &[host, "protocol mismatch"],
+            ),
+        ];
+        for (error, names) in errors {
+            let sentence = call_error(NAME, &error);
+            for name in names {
+                assert!(sentence.contains(name), "{sentence:?} doesn't name {name:?}");
+            }
+            assert!(
+                sentence.starts_with(|first: char| !first.is_lowercase()) || sentence.starts_with(names[0]),
+                "{sentence:?}"
+            );
+            assert_eq!(sentence.matches(". ").count(), 0, "one sentence: {sentence:?}");
+            assert!(sentence.ends_with('.') && !sentence.ends_with(".."), "{sentence:?}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_with_no_text_gives_its_code_alone() {
+        let refused = call_error(
+            NAME,
+            &CallError::TokenRefused {
+                service: "livekit-jwt.loaf.example".to_owned(),
+                code: "M_FORBIDDEN".to_owned(),
+                text: String::new(),
+            },
+        );
+        assert_eq!(refused, "livekit-jwt.loaf.example refused the call token: M_FORBIDDEN.");
+    }
+
+    #[test]
+    fn a_refusal_whose_text_ends_in_a_full_stop_has_one() {
+        let refused = call_error(
+            NAME,
+            &CallError::MembershipRefused {
+                code: "M_FORBIDDEN".to_owned(),
+                text: "You are not in this room.".to_owned(),
+            },
+        );
+        assert_eq!(
+            refused,
+            "loaf.moe refused the call membership: You are not in this room (M_FORBIDDEN)."
+        );
+    }
+
+    #[test]
+    fn a_failed_older_page_says_older_messages() {
+        assert_eq!(
+            couldnt_load_older_messages(NAME, &LoadError::CouldntReach(Unreachable::Connect)),
+            "Couldn't load older messages: can't reach loaf.moe."
+        );
     }
 }

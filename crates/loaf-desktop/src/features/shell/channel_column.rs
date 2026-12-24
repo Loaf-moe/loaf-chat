@@ -82,6 +82,18 @@ pub fn space_channel<'rows>(rows: &'rows [SpaceRow], key: &str) -> Option<&'rows
     })
 }
 
+/// The channels among a space's `rows`; one listed twice comes twice.
+pub fn space_channels(rows: &[SpaceRow]) -> impl Iterator<Item = &Channel> {
+    rows.iter().filter_map(|row| match row {
+        SpaceRow::Channel(channel) => Some(channel),
+        SpaceRow::Category {
+            id: _,
+            path: _,
+            joined: _,
+        } => None,
+    })
+}
+
 /// The room the row keyed `key` opens, among Home's direct rows and
 /// rooms, and which of the two it is.
 pub fn home_room(direct: &[DirectRow], rooms: &[Channel], key: &str) -> Option<(RoomId, RoomKind)> {

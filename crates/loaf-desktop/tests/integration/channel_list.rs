@@ -13,7 +13,7 @@ use loaf_desktop::messages;
 
 use crate::support::{
     DisplayNameAnswer, Homeserver, Ports, banner, bounds, button, click, error_banner, heading, icon_button, is_shown,
-    list_row, list_section, open_app, pane_header, sign_in, text, wait_for, wait_until,
+    list_row, list_section, open_app, pane_header, sign_in, text, wait_for, wait_until, wait_until_gone,
 };
 
 /// A room outside every space, named `name`.
@@ -563,7 +563,7 @@ fn losing_the_server_shows_the_problem_banner_and_back(cx: &mut TestAppContext) 
     // It sits above the profile card.
     assert!(bounds(cx, &banner).bottom() < bounds(cx, "card profile").top());
     drop(outage);
-    wait_until(cx, |cx| !is_shown(cx, &banner));
+    wait_until_gone(cx, &banner);
     assert!(is_shown(cx, "card profile"));
 }
 

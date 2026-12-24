@@ -182,12 +182,12 @@ provides what its page's last line lists, and nothing else.
 | Component | What it covers | GPUI notes |
 |---|---|---|
 | Button | primary, secondary, outline, ghost, danger; sm, md, lg; leading icon; disabled; busy label | Rise on hover, press inset |
-| IconButton | ghost, outline, solid, accent; sm, md, lg; active; disabled; tooltip label | Spring press scales the SVG |
+| IconButton | ghost, outline, solid, accent, danger; sm, md, lg; active; disabled; tooltip label | Spring press scales the SVG |
 | Input | label, value, placeholder, hint, error with alert icon, leading icon; sm, md, lg; disabled | Our frame and states around gpui-component's text editing |
 | Banner | info, success, warning, danger; title, body, icon, dismiss when safe | Arrives and leaves |
 | Badge | neutral, accent, ink, success, warning, danger; md, sm; person-status dot; Count with 99+ | |
 | Avatar | person (round) or room (28% radius); 24 to 72; image or initials from the id's colour pair (a name without letters shows its first emoji, whole), lowercase on a room, one initial at 24; presence dot | Image through GPUI's `img` |
-| Card | small, default, large padding; elevated; interactive; accent bar | Lift and press |
+| Card | no, small, default, large padding; elevated; interactive; accent bar | Lift and press |
 | Checkbox | label, checked, disabled; whole row is the target | Accent rises in |
 | Switch | label, on, disabled | Knob springs, track rises |
 | Tabs | 2 to 5 labels, selected, optional Count | Selected pill rises in |
@@ -196,6 +196,7 @@ provides what its page's last line lists, and nothing else.
 | ListRow | name; leading icon, 24px avatar or nothing; highlighted, selected, nested, muted, focused; trailing control; section header (`ListSection`), closer to the top when first | Fill changes at once; the focus ring is an inset shadow |
 | RowList | sections and rows from a `RowListState` entity; selection by row key, kept across updates; up and down move a highlight, skipping sections and rows that can't be picked, and Enter opens the row it is at as a click does | gpui-component's `v_virtual_list` and scrollbar, and the up, down and Enter keys it binds in its `List` context |
 | SpaceRail | Home icon button, divider, one 40px room avatar per space; current marker; tooltip names | |
+| CallSection | the call's channel; joining or joined; encrypted; the leave action | |
 | Progress | arrived of expected; 0 of 0 is empty | gpui-component's `Progress` at 6px in `ink` |
 | InsetPanel, Divider | the `surface` panel with a hairline top and leading edge and a `radius-xl` corner; hairlines across and down | |
 | TitleBarRow | the empty 44px row the window chrome sits over | |
@@ -204,7 +205,7 @@ Focus everywhere is a 2px `focus` ring at a 2px offset, drawn as an outer
 rounded border. Disabled is `opacity-disabled` on the whole control.
 Icons are Lucide through `gpui-kit-assets`; the cat mark is our own SVG,
 served by an asset source that adds Loaf's files to the kit's. Lucide icons
-outside the kit's default set (house, hash) are copied under `assets/icons/`
+outside the kit's default set (house, hash, lock, phone-off and others) are copied under `assets/icons/`
 and served the same way.
 
 What goes: `brand_panel` (rebuilt from Logo, Heading and Text), `error_note`

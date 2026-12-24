@@ -199,9 +199,12 @@ Chris's picks on the boards, reported by the design system session:
   `duration-base` on `ease-in`.
 - The channel list's bottom padding grows by the call section's height.
 - The voice row of the call the account is in looks like any other.
-- **Not drawn, to ask Chris before it is built:** the banner's title when
-  an error ends a call that was running (removed, closed, reconnecting
-  gave up), and when one person's backend fails and the call goes on.
+- **Titles the boards don't draw, decided by Chris 2026-12-23:** "call
+  ended" when an error ends a call that was running (removed, closed,
+  reconnecting gave up, membership refused), and "can't hear everyone"
+  when one person's backend fails and the call goes on.
+- The lock shows for an encrypted call while it is being joined too: the
+  spec's Joining state changes the icon and the name, and adds "joining".
 
 ### Toasts
 
@@ -217,6 +220,8 @@ nothing new in the design system.
   another.
 - The newest toast sits on top, nearest the channel list. (This doc's
   call.)
+- A toast arrives and fades out as every Banner does, "can't reach"
+  included.
 
 ## Core
 
@@ -271,7 +276,12 @@ pub enum CallConnection { Joining, Connected, Reconnecting }
   reports `Ended` with `CallError::NotAVoiceChannel`.
 - `Ended` stays the status until the next `join`; how long the app shows it
   is the app's.
-- The channel's name comes from the `Channel` the app already holds.
+- The channel's name comes from the `Channel` the app already holds: the
+  shell keeps the name of each voice channel it joined, taking a new one
+  whenever an open list has it, so the call section names the call from
+  anywhere in the app.
+- `Ended` doesn't say whether the call had been joined. The shell does:
+  the status before it was that room's call, connected or reconnecting.
 - After sign-out `status` ends and `join` does nothing, as the lists do.
 
 ### Errors
@@ -469,7 +479,8 @@ connections and timers and ends with the call or the session.
 - `features/shell/`: the call section in the foot, drawn from the call's
   status and the channel's name; the toasts (`features/shell/toasts.rs`):
   the list of toasts on show, each permanent or timed, with a timed one's
-  5 s countdown, drawn as Banners in the foot; the "can't reach" warning
+  5 s countdown, drawn as Banners in the foot; what a status change says
+  in toasts (`features/shell/call_toasts.rs`); the "can't reach" warning
   the foot draws today becomes a permanent toast; opening a voice row
   calls `join`, also when that row is open already, so a call that ended
   or was left is joined again from its row (core changes nothing when the
@@ -488,7 +499,9 @@ connections and timers and ends with the call or the session.
 - `messages.rs`: the call section's words, the reconnecting line, and one
   sentence per `CallError` naming what failed and why, e.g.
   "loaf.example advertises no call backend (MSC4143)." and
-  "livekit-jwt.loaf.example refused the call token: M_FORBIDDEN."
+  "livekit-jwt.loaf.example refused the call token: M_FORBIDDEN." A refusal
+  that came with a text has it before the code: "… refused the call token:
+  Not on the list (M_FORBIDDEN)."
 - `mise.toml`: `linux-deps` gains what `webrtc-sys` needs on Ubuntu (clang
   21 from apt.llvm.org, `libglib2.0-dev`, `libclang-dev`,
   `libjpeg-turbo8-dev`) and what PulseAudio/ALSA playout links. CI's time
