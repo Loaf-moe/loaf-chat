@@ -1,11 +1,16 @@
 # Joining a voice channel's call
 
 Date: 2026-12-23
-Status: approved by Chris 2026-12-23; the call section waits on the wires
+Status: approved by Chris 2026-12-23
 Plan: [voice join](../plans/2026-12-23-voice-join.md)
-Wires: asked of the design system session (brief:
-`design-system-brief-voice-join.md` in the sessions' shared notes folder);
-not published yet
+Wires: the "voice-channels" page of the Loaf Chat wires canvas
+(https://claude.ai/artifact/RNoJvwxyFrXHeyutm3Dgbf), version
+1798079699-3889, approved by Chris 2026-12-23: CallJoining, CallJoined,
+CallEncrypted, CallReconnecting, CallError and CallText, each light and dark
+Component specs: CallSection, IconButton (danger variant) and Banner (timed
+banner) in the Loaf design system
+(https://claude.ai/artifact/VLqWvdRRxLSKTmU7Gy7Bkx), version
+1798079677-902e
 Card: https://app.basecamp.com/6302925/buckets/49261264/card_tables/cards/10632852828
 Builds on: [voice channels, displayed](2026-12-22-voice-channels-display-design.md)
 
@@ -167,6 +172,36 @@ Decided by Chris. The look is the wires'.
 - The person is in the People grid and under the voice row like everyone
   else, unmarked.
 - Quitting the app while in a call leaves the call.
+
+### As the wires draw it
+
+Chris's picks on the boards, reported by the design system session:
+
+- **Call section:** one card with the profile card, in two parts: the call
+  row on top, a hairline `border` rule, then the profile content
+  unchanged. Row padding `space-2`, `space-3` on the left, `space-2` gaps.
+- **Call row:** `volume-2` at `icon-sm` in `ink`; the channel's name in
+  `title-sm` / `ink`, one line, ending in an ellipsis; for an encrypted
+  call a `lock` at `icon-sm` in `ink-muted`, 6px after the name; the leave
+  control at the end.
+- **Leave:** the danger IconButton at `control-sm` with Lucide
+  `phone-off`, label and tooltip "leave call".
+- **Joining:** a 20px loading loaf where the speaker icon is, the name in
+  `ink-muted`, "joining" under it in `caption` / `ink-muted`. The person
+  is not among the people yet.
+- **Connection lost:** the call section as when joined, and a Warning
+  Banner in the banner slot above the card: title "lost connection", body
+  "Reconnecting." It leaves when the call is back.
+- **A join that failed:** the call section goes; the Danger Banner in the
+  banner slot, title "couldn't join <channel>", body the app's one
+  sentence, for 5 seconds with no dismiss button. It fades in rising
+  `space-2` over `duration-rise` on `ease-rise` and fades out over
+  `duration-base` on `ease-in`.
+- The channel list's bottom padding grows by the call section's height.
+- The voice row of the call the account is in looks like any other.
+- **Not drawn, to ask Chris before it is built:** the banner's title when
+  an error ends a call that was running (removed, closed, reconnecting
+  gave up), and when one person's backend fails and the call goes on.
 
 ## Core
 
