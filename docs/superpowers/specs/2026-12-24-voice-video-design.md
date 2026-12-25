@@ -1,11 +1,22 @@
 # Video in a call: the webcam and the video grid
 
 Date: 2026-12-24
-Status: draft. Waiting on the wires, on the emoji branch reaching the top
-of the stack.
-Wires: to be drawn by the Loaf Design System session from
-`design-system-brief-voice-video.md` (shared notes folder); this doc's
-"As the wires draw it" is filled in when they are published.
+Status: for Chris's approval. No code before the emoji branch is on top of
+the stack.
+Wires: the "Voice channels" page of the Loaf Chat wires canvas
+(https://claude.ai/artifact/RNoJvwxyFrXHeyutm3Dgbf), version
+1798171181-3213, boards approved by Chris 2026-12-24: VideoStarting,
+VideoOnlyYou, VideoEveryone, VideoSome, VideoWaiting, VideoShare,
+VideoTileMenu, VideoShareMenu, VideoPanel, VideoPicker,
+VideoPanelNoCamera, VideoBlocked, VideoNoCamera, VideoNotStarted, and the
+camera control and camera group on CallJoining, CallJoined, CallEncrypted,
+CallReconnecting, CallText and the eleven Audio boards, each light and
+dark
+Component specs: VideoGrid and Segmented (new), CallSection ("The
+camera"), Popover ("Call settings panel", "A video tile's popover") and
+PeopleGrid (changed) in the Loaf design system
+(https://claude.ai/artifact/VLqWvdRRxLSKTmU7Gy7Bkx), version
+1798171132-b6bb
 Card: https://app.basecamp.com/6302925/buckets/49261264/card_tables/cards/10505315637
 Builds on: [speaking in a call](2026-12-24-voice-audio-design.md) and the
 proof of concept `poc/gpui-video` (branch `poc/gpui-video`)
@@ -27,7 +38,9 @@ that path into the app.
   in encrypted calls too.
 - The call's pane shows a grid of the people's video.
 - The person picks the camera.
-- Other people's screen shares are shown.
+- Other people's screen shares are shown, and a share's sound has its own
+  level.
+- A picture can be shown cropped to fill its tile or whole.
 
 ## Non-goals
 
@@ -207,7 +220,76 @@ and sizing, and how everything looks are the Loaf Design System session's.
 
 ### As the wires draw it
 
-To come.
+Chris's picks on the boards, as the design system session reported them.
+The component specs are the standard for every value.
+
+- **Camera control**: second in the call section, between mute and
+  settings. Off: ghost, Lucide `video-off`, "turn camera on". On: Lucide
+  `video` with the neutral active fill held, "turn camera off". Starting:
+  Lucide `video`, disabled.
+- **Call settings**: the settings control is now "call settings". Its
+  panel gains a third group, "camera": a Select and no slider. With no
+  camera the Select is disabled and reads "No camera". "A change is
+  applied at once and kept between runs."
+- **The video grid** takes the People grid's place in the pane "once
+  anyone sends a camera or a screen share". Tiles are 16:9, "all one
+  size, `space-2` apart, centred in the pane across and down. The grid
+  uses the number of columns that makes the tiles biggest while every
+  tile fits in the pane; a last line that is not full is centred."
+  Worked out again "when someone joins, leaves, turns video on or off, or
+  the pane resizes". In the order people joined.
+- **People without video** "move to a column at the right, 88px wide and
+  `space-4` from the tiles, centred down", each a 52px Avatar with the
+  name under it and the Avatar's speaking and muted marks. The column
+  scrolls.
+- **A screen share** "takes the whole tile area as one tile on
+  `forest-900`, shown whole", its pill reading Lucide `monitor` and
+  "Juno's screen". Everyone moves to the column, the sharer first: people
+  on video as an 88px tile, the others as avatars. With two shares the
+  newest takes the stage.
+- **A tile**: `radius-lg` corners with "the picture clipped to them"
+  (`radius-md` on the 88px tiles); the name in a pill bottom left; a 12px
+  `mic-off` before the name when muted; the speaking ring and halo around
+  the tile; before the first frame the person's 52px Avatar at 60% on
+  `surface-sunken`; the person's own tile "mirrored on their own screen
+  only". Not pressable.
+- **Fill or fit**: "A camera starts as fill, a screen share as fit."
+  "The choice holds for that picture until the call ends."
+- **A tile's popover**, on right-click, at the pointer, 240px: another
+  person's camera has their volume and a Segmented "fill / fit"; a screen
+  share has "a Slider for the share's own sound (0 to 200%, notch at
+  100%), then the Segmented"; the person's own camera has the Segmented
+  only. "The share's sound is its own level, apart from the volume of the
+  person sharing."
+- **When the camera can't start** "the control goes back to off and stays
+  enabled", with a Banner in the slot above the card:
+  - Warning, "camera blocked" / "macOS denied loaf access to the camera."
+    with "open settings" (System Settings, Privacy, Camera); it stays
+    "until the camera starts or the call ends".
+  - Warning, 5 seconds, "no camera" / "This Mac has no camera."
+  - Danger, 5 seconds, "camera didn't start" / the one sentence naming
+    what failed ("FaceTime HD Camera is in use by another app.", "The call
+    server refused the camera track.").
+- `NSCameraUsageDescription`: "loaf uses the camera so the people in your
+  call can see you."
+- Not drawn, so not built: any left-click action on a tile, pinning, full
+  screen, a second stage for a second share, sharing one's own screen.
+
+### As the shell builds it
+
+- On Linux "This Mac has no camera." reads "This computer has no camera.",
+  as the microphone's sentence does. Linux has no settings page for the
+  camera, so "camera blocked" can't occur there.
+- A person who joined from two devices shows once, as the People grid
+  says: their picture is the camera of the first of their devices that
+  sends one.
+- A share's sound level is kept until the call ends, as its fill or fit
+  is. It starts at 100%.
+- The call settings panel lists the cameras when it opens, as it does the
+  audio devices. A chosen camera the machine doesn't have now is what the
+  Select reads, with no row ticked.
+- A camera that stops giving frames while on (unplugged) turns the
+  control off and shows "camera didn't start" with its sentence.
 
 ## The GPUI fork
 
@@ -230,7 +312,12 @@ video patch is a diff from it.
 - `crates/gpui-fork-tests` (the emoji branch's) gains frame validation and
   naga validation of the wgpu shaders, ported from the proof of concept's
   `tests/patch.rs`.
-- Corner radii on a surface are not added unless the wires need them.
+- Rounded corners: a surface takes corner radii, as GPUI's images do.
+  `PaintSurface` carries them and the two surface shaders call the
+  `quad_sdf` the image shaders already use, on the tile's visible bounds
+  (a filled picture is larger than its tile). About 40 lines in files the
+  patch already changes; no cost per frame worth naming. Asked of Chris:
+  the wires draw rounded; if he defers it, tiles are square in this build.
 
 ## The capture code in the rust-sdks fork
 
@@ -265,6 +352,8 @@ impl Calls {
     /// Who in the account's call sends which picture, this device's
     /// included, now and as it changes.
     pub fn pictures(&self) -> Pictures;
+    /// How loud `person`'s screen share is heard, until the call ends.
+    pub fn set_share_volume_of(&self, person: &UserId, volume: PersonVolume);
 }
 
 pub enum CameraChoice { SystemDefault, Camera(CameraId) }
@@ -277,8 +366,6 @@ pub enum CameraState {
     /// Turned on; not sent yet.
     Starting,
     On,
-    /// Turned on and not sent, for the reason held.
-    NotSeen(NotSeen),
 }
 
 pub struct Picture {
@@ -292,12 +379,19 @@ pub struct Picture {
 pub enum PictureKind { Camera, Screen }
 ```
 
-- `Call` gains `camera: CameraState`. `AudioSettings` gains the chosen
-  camera, kept in the same stored value (the settings type's name is the
-  builder's to revisit).
+- `Call` gains `camera: CameraState` and `unseen: Option<NotSeen>`, why
+  the camera last failed to start in this call; it is cleared when the
+  camera starts. A failed start leaves the camera `Off`, as the wires say.
+  `AudioSettings` gains the chosen camera, kept in the same stored value
+  (the settings type's name is the builder's to revisit).
+- A screen share's sound is played at playback volume times the share's
+  own level. A person's volume no longer applies to their share's sound.
+- Whether a picture is shown filled or fitted is the app's state, not
+  core's.
 - A camera is known by its name, as an audio device is.
-- `pictures` is empty outside a call. A person on two devices with two
-  cameras has two pictures.
+- `pictures` is empty outside a call. A person has at most one camera
+  picture and one screen picture: those of the first of their devices
+  that sends each.
 - `PictureId` is opaque to core's callers: the desktop's media engine made
   it and hands out the frames it names.
 - Turning the camera on with no call does nothing: the control exists in a
@@ -313,8 +407,8 @@ Why this device isn't seen is its own type, `NotSeen`. None ends the call:
 | `NoCamera { text }` | the machine has no camera, or the chosen one can't be opened or stopped giving frames |
 | `CameraNotSent { host, text }` | the backend refused the published track, whole |
 
-A camera whose own backend is down is `Starting` until that backend is
-back; the audio slice's "you can't be heard" already says why.
+A camera turned on while the own backend is down is `Starting` until that
+backend is back; the audio slice's "you can't be heard" already says why.
 
 ### In a call
 
@@ -362,6 +456,8 @@ pub trait MediaConnection {
     fn start_camera(&mut self);
     /// Stops capturing and sending it.
     fn stop_camera(&mut self);
+    /// Plays `identity`'s screen share sound at `volume` from here on.
+    fn set_share_volume(&self, identity: &str, volume: PlayedVolume);
 }
 
 pub enum MediaEvent {
@@ -411,12 +507,21 @@ camera being started, stopped and chosen.
   camera on starts it on the own backend, and in an encrypted call only
   after the key went out; off stops it; a refused camera, no camera and a
   refused track each leave the call connected with the reason in `camera`;
-  leaving stops the camera; `pictures` names each person's camera and
-  screen share from the connections' identities, the own one marked; the
+  leaving stops the camera; a connection that drops and comes back keeps
+  the camera on; `pictures` names each person's camera and screen share
+  from the connections' identities, the own one marked; a share's level
+  reaches the engine apart from its person's volume; the
   chosen camera reaches the engine and survives a restart of the session.
 - **Desktop, adapter:** the conversions between LiveKit's and the port's
   types, and on Linux from a camera frame's format to I420.
-- **Desktop, `TestAppContext`, fake engine:** whatever the wires show.
+- **Desktop, pure:** the grid's column count and tile size for a pane and
+  a number of tiles.
+- **Desktop, `TestAppContext`, fake engine:** the camera control's three
+  states; the picker lists and chooses; the grid replaces the People grid
+  when a picture exists and goes back when none does; people without
+  video are in the column; a share takes the stage; each tile's popover
+  has its parts and fill or fit changes the tile; each failure shows its
+  banner and leaves the control off.
 - **By running the app:** a real call with a second client: Chris's camera
   is seen by the other side; the other side's video shows in the grid;
   off and on; switching cameras; an encrypted room; a screen share from
@@ -453,4 +558,6 @@ Marked so Chris can overrule them:
 - VP8 with simulcast, the SDK's defaults.
 - Pictures nobody draws are switched off at the backend.
 - The camera is asked for 1280 by 720 at 30 frames a second.
-- A person's two devices show as two pictures.
+- A person shows once; their picture is their first device's.
+- A share's sound level is kept until the call ends and no longer follows
+  the sharer's own volume.
