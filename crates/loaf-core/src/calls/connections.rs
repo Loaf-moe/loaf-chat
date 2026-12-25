@@ -452,7 +452,10 @@ impl Connections {
             | MediaEvent::Reconnecting
             | MediaEvent::Reconnected
             | MediaEvent::Ended(_)
-            | MediaEvent::Voices(_) => {}
+            | MediaEvent::Voices(_)
+            | MediaEvent::CameraSent
+            | MediaEvent::CameraNotSent(_)
+            | MediaEvent::Pictures(_) => {}
         }
     }
 

@@ -1921,6 +1921,7 @@ fn changed_settings(muted: bool) -> AudioSettings {
         playback_volume: Volume::try_from(70).unwrap(),
         input: device_named("Yeti Nano"),
         output: device_named("Headphones"),
+        camera: CameraChoice::SystemDefault,
         volumes: vec![(carol_id(), PersonVolume::try_from(150).unwrap())],
     }
 }

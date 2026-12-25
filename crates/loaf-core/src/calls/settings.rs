@@ -43,6 +43,10 @@ pub(crate) struct KeptSettings {
     input: Option<String>,
     /// The name of the chosen output; `None` for the system's default.
     output: Option<String>,
+    /// The name of the chosen camera; `None` for the system's default,
+    /// and in what was kept before there were cameras.
+    #[serde(default)]
+    camera: Option<String>,
     /// The percent of each person whose volume isn't 100.
     volumes: Vec<(UserId, u8)>,
 }
@@ -78,6 +82,10 @@ impl From<&AudioSettings> for KeptSettings {
             playback_volume: settings.playback_volume.percent(),
             input: settings.input.device().map(|name| name.as_str().to_owned()),
             output: settings.output.device().map(|name| name.as_str().to_owned()),
+            camera: match &settings.camera {
+                CameraChoice::SystemDefault => None,
+                CameraChoice::Camera(id) => Some(id.as_str().to_owned()),
+            },
             volumes: settings
                 .volumes
                 .iter()
@@ -102,6 +110,9 @@ impl TryFrom<KeptSettings> for AudioSettings {
             playback_volume: Volume::try_from(kept.playback_volume)?,
             input: kept.input.map(DeviceName::from).into(),
             output: kept.output.map(DeviceName::from).into(),
+            camera: kept.camera.map_or(CameraChoice::SystemDefault, |name| {
+                CameraChoice::Camera(CameraId::from(name))
+            }),
             volumes: Vec::new(),
         };
         for (person, percent) in kept.volumes {
@@ -132,5 +143,48 @@ pub(crate) async fn keep_settings(stored: StoredAudio, mut settings: watch::Rece
             latest.keep(&stored).await;
             kept = latest;
         }
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn settings_kept_before_cameras_load_with_the_default_camera() {
+        let kept_before_cameras = r#"{
+            "microphone_volume": 40,
+            "playback_volume": 70,
+            "input": "Headset",
+            "output": null,
+            "volumes": [["@myra:example.org", 150]]
+        }"#;
+
+        let kept: KeptSettings = serde_json::from_str(kept_before_cameras).unwrap();
+        let settings = AudioSettings::try_from(kept).unwrap();
+
+        assert_eq!(settings.camera, CameraChoice::SystemDefault);
+        assert_eq!(settings.microphone_volume.percent(), 40);
+        assert_eq!(settings.playback_volume.percent(), 70);
+        assert_eq!(
+            settings.input,
+            DeviceChoice::Device(AudioDeviceId::from("Headset".to_owned()))
+        );
+        assert_eq!(settings.output, DeviceChoice::SystemDefault);
+        let myra = UserId::try_from("@myra:example.org").unwrap();
+        assert_eq!(settings.volume_of(&myra).percent(), 150);
+    }
+
+    #[test]
+    fn a_chosen_camera_is_kept() {
+        let chosen = AudioSettings {
+            camera: CameraChoice::Camera(CameraId::from("FaceTime HD Camera".to_owned())),
+            ..AudioSettings::default()
+        };
+
+        let json = serde_json::to_vec(&KeptSettings::from(&chosen)).unwrap();
+        let kept: KeptSettings = serde_json::from_slice(&json).unwrap();
+
+        assert_eq!(AudioSettings::try_from(kept).unwrap(), chosen);
     }
 }

@@ -1,0 +1,231 @@
+//! Who in the account's call sends which picture.
+
+use tokio::sync::watch;
+
+use crate::ports::media_engine::MediaPicture;
+use crate::session::UserId;
+
+/// What a picture shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PictureKind {
+    /// Someone's camera.
+    Camera,
+    /// Someone's screen share.
+    Screen,
+}
+
+/// Names a picture to whatever draws it. The media engine makes it and
+/// hands out the frames it names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PictureId(u64);
+
+impl PictureId {
+    /// The number the media engine gave.
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl From<u64> for PictureId {
+    /// The picture the media engine numbers `id`.
+    fn from(id: u64) -> Self {
+        Self(id)
+    }
+}
+
+/// A picture someone in the call sends.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Picture {
+    /// Who sends it.
+    pub user: UserId,
+    /// What it shows.
+    pub kind: PictureKind,
+    /// Names the picture to whatever draws it.
+    pub id: PictureId,
+    /// Whether it is this device's own.
+    pub own: bool,
+}
+
+/// Who in the account's call sends which picture, as it changes. Pictures
+/// replaced before they were read are skipped.
+#[derive(Debug)]
+pub struct Pictures {
+    /// The pictures, as the account's call publishes them.
+    pictures: watch::Receiver<Vec<Picture>>,
+}
+
+impl Pictures {
+    /// The pictures `pictures` receives, the ones it holds now first.
+    pub(crate) fn new(mut pictures: watch::Receiver<Vec<Picture>>) -> Self {
+        pictures.mark_changed();
+        Self { pictures }
+    }
+
+    /// Pictures that have ended, for a sign-in that has.
+    pub(crate) fn ended() -> Self {
+        let (_, pictures) = watch::channel(Vec::new());
+        Self { pictures }
+    }
+
+    /// The pictures now on the first call; each later call waits for a
+    /// change: at most one camera and one screen share for each person in
+    /// the call, this device's own included; none outside a call. `None`
+    /// once the account has been signed out.
+    pub async fn next(&mut self) -> Option<Vec<Picture>> {
+        self.pictures.changed().await.ok()?;
+        Some(self.pictures.borrow_and_update().clone())
+    }
+}
+
+/// The pictures the `members` of a call (a user and the identity of one of
+/// their devices in it, in the order they joined) send, from what each of
+/// the call's connections reported in `per_connection`: for each person at
+/// most one camera and one screen share, those of the first of their
+/// devices that sends each, in the order of those devices. The camera of
+/// the device whose identity is `own_identity` is its person's camera
+/// whichever of their devices came first. A picture of someone who isn't
+/// in `members` is left out.
+pub(crate) fn pictures_of(
+    members: &[(UserId, String)],
+    per_connection: &[Vec<MediaPicture>],
+    own_identity: &str,
+) -> Vec<Picture> {
+    let mut pictures: Vec<Picture> = Vec::new();
+    for (user, identity) in members {
+        let own = identity == own_identity;
+        for reported in per_connection
+            .iter()
+            .flatten()
+            .filter(|picture| picture.identity == *identity)
+        {
+            let sent = Picture {
+                user: user.clone(),
+                kind: reported.kind,
+                id: reported.id,
+                own,
+            };
+            match pictures
+                .iter_mut()
+                .find(|picture| picture.user == *user && picture.kind == reported.kind)
+            {
+                None => pictures.push(sent),
+                Some(first) if own && reported.kind == PictureKind::Camera => *first = sent,
+                Some(_) => {}
+            }
+        }
+    }
+    pictures
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    /// The user `name` on example.org.
+    fn user(name: &str) -> UserId {
+        UserId::try_from(format!("@{name}:example.org").as_str()).unwrap()
+    }
+
+    /// The identity of `name`'s device `device` in the call.
+    fn identity(name: &str, device: &str) -> String {
+        format!("@{name}:example.org:{device}")
+    }
+
+    /// The device `device` of `name`, as the call has it.
+    fn member(name: &str, device: &str) -> (UserId, String) {
+        (user(name), identity(name, device))
+    }
+
+    /// The picture numbered `id` that the device `device` of `name` sends.
+    fn reported(name: &str, device: &str, kind: PictureKind, id: u64) -> MediaPicture {
+        MediaPicture {
+            identity: identity(name, device),
+            kind,
+            id: PictureId::from(id),
+        }
+    }
+
+    /// The picture numbered `id` of `name`, as the call shows it.
+    fn picture(name: &str, kind: PictureKind, id: u64, own: bool) -> Picture {
+        Picture {
+            user: user(name),
+            kind,
+            id: PictureId::from(id),
+            own,
+        }
+    }
+
+    #[test]
+    fn a_person_has_the_camera_and_the_screen_of_their_first_device_that_sends_each() {
+        let members = [member("myra", "PHONE"), member("myra", "LAPTOP")];
+        let phone_camera_and_both_laptop = [vec![
+            reported("myra", "LAPTOP", PictureKind::Camera, 1),
+            reported("myra", "LAPTOP", PictureKind::Screen, 2),
+            reported("myra", "PHONE", PictureKind::Camera, 3),
+        ]];
+
+        let pictures = pictures_of(&members, &phone_camera_and_both_laptop, &identity("carol", "A"));
+
+        assert_eq!(
+            pictures,
+            [
+                picture("myra", PictureKind::Camera, 3, false),
+                picture("myra", PictureKind::Screen, 2, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn this_devices_camera_is_its_persons_camera() {
+        let members = [member("myra", "PHONE"), member("myra", "LAPTOP")];
+        let both_cameras_and_both_screens = [vec![
+            reported("myra", "PHONE", PictureKind::Camera, 1),
+            reported("myra", "PHONE", PictureKind::Screen, 2),
+            reported("myra", "LAPTOP", PictureKind::Camera, 3),
+            reported("myra", "LAPTOP", PictureKind::Screen, 4),
+        ]];
+
+        let pictures = pictures_of(&members, &both_cameras_and_both_screens, &identity("myra", "LAPTOP"));
+
+        // The screen share stays the first device's.
+        assert_eq!(
+            pictures,
+            [
+                picture("myra", PictureKind::Camera, 3, true),
+                picture("myra", PictureKind::Screen, 2, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn pictures_from_every_connection_are_in_join_order() {
+        let members = [member("carol", "A"), member("myra", "B"), member("dave", "C")];
+        let two_connections = [
+            vec![reported("myra", "B", PictureKind::Camera, 1)],
+            vec![
+                reported("dave", "C", PictureKind::Camera, 2),
+                reported("carol", "A", PictureKind::Camera, 3),
+            ],
+        ];
+
+        let pictures = pictures_of(&members, &two_connections, &identity("carol", "A"));
+
+        assert_eq!(
+            pictures,
+            [
+                picture("carol", PictureKind::Camera, 3, true),
+                picture("myra", PictureKind::Camera, 1, false),
+                picture("dave", PictureKind::Camera, 2, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_picture_of_someone_outside_the_call_is_left_out() {
+        let members = [member("myra", "PHONE")];
+        let a_stranger = [vec![reported("dave", "X", PictureKind::Camera, 1)]];
+
+        assert_eq!(pictures_of(&members, &a_stranger, &identity("myra", "PHONE")), []);
+    }
+}

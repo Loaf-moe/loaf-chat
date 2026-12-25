@@ -1,5 +1,6 @@
 //! A call's audio: volumes, devices, and who is speaking.
 
+use super::camera::CameraChoice;
 use crate::session::UserId;
 
 /// A percent past the top of what it was given for: a volume or a level.
@@ -256,6 +257,8 @@ pub struct AudioSettings {
     pub input: DeviceChoice,
     /// What is played on.
     pub output: DeviceChoice,
+    /// Which camera is captured from.
+    pub camera: CameraChoice,
     /// The people whose volume isn't 100%.
     pub volumes: Vec<(UserId, PersonVolume)>,
 }
