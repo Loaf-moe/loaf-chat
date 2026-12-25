@@ -335,6 +335,35 @@ async fn the_rail_follows_the_users_space_order() {
 }
 
 #[tokio::test]
+async fn a_room_m_direct_doesnt_name_is_a_persons_while_they_are_its_one_other_member() {
+    let mut fixture = synced_account().await;
+    let rooms = fixture.rooms();
+    let mut direct = rooms.direct_messages();
+    wait_for_rows(&mut direct, &synced_direct_rows()).await;
+
+    // Hana is invited and hasn't joined; Ivo has left, and still names his
+    // room.
+    fixture.sync(|synced| {
+        synced.extend([
+            SyncedRoom::room("!hana:example.org", "")
+                .with_heroes(&[("@hana:example.org", "Hana")])
+                .with_member_counts(1, 1)
+                .active_at(9),
+            SyncedRoom::room("!ivo:example.org", "")
+                .with_heroes(&[("@ivo:example.org", "Ivo")])
+                .with_member_counts(1, 0)
+                .active_at(8),
+        ]);
+    });
+    let mut wanted = vec![
+        conversation("hana", "Hana", ConversationKind::Person),
+        conversation("ivo", "Ivo", ConversationKind::Group),
+    ];
+    wanted.extend(synced_direct_rows());
+    wait_for_rows(&mut direct, &wanted).await;
+}
+
+#[tokio::test]
 async fn a_room_joined_while_subscribed_arrives_as_an_insert() {
     let mut fixture = synced_account().await;
     let rooms = fixture.rooms();
