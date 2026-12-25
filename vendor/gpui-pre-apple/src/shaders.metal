@@ -919,53 +919,91 @@ fragment float4 path_tile_fragment(
   return float4(color.rgb, color.a * coverage);
 }
 
+// Loaf: a surface is a pixel buffer or a decoded video frame. `bounds` is the
+// part of the picture that shows, with rounded corners; the whole picture lies
+// over `picture_bounds`, and `texture_u` and `texture_v` take a point of it to
+// the texture, turned and flipped.
 struct SurfaceVertexOutput {
   float4 position [[position]];
   float2 texture_position;
+  uint surface_id [[flat]];
 };
 
 struct SurfaceFragmentInput {
   float4 position [[position]];
   float2 texture_position;
+  uint surface_id [[flat]];
 };
+
+#define SURFACE_ROW(row) float4(row[0], row[1], row[2], row[3])
 
 vertex SurfaceVertexOutput surface_vertex(
     uint vertex_id [[vertex_id]], uint surface_id [[instance_id]],
-    constant SurfaceBounds *surfaces [[buffer(SurfaceInputIndex_Surfaces)]],
+    constant SurfaceInstance *surfaces [[buffer(SurfaceInputIndex_Surfaces)]],
     constant Size_DevicePixels *viewport_size
-    [[buffer(GlobalInputIndex_ViewportSize)]],
-    constant Size_DevicePixels *texture_size
-    [[buffer(SurfaceInputIndex_TextureSize)]]) {
+    [[buffer(GlobalInputIndex_ViewportSize)]]) {
   float2 unit_vertex = float2(float(vertex_id & 1u), 0.5 * float(vertex_id & 2u));
-  SurfaceBounds surface = surfaces[surface_id];
+  SurfaceInstance surface = surfaces[surface_id];
   ClippedVertex clipped =
       clip_to_mask(unit_vertex, surface.bounds, surface.content_mask.bounds);
   float4 device_position =
       to_device_position_impl(clipped.position, viewport_size);
-  // We are going to copy the whole texture, so the texture position corresponds
-  // to the vertex's position within the unclipped surface bounds.
-  float2 texture_position = clipped.unit_vertex;
+  float2 picture_origin =
+      float2(surface.picture_bounds.origin.x, surface.picture_bounds.origin.y);
+  float2 picture_size = float2(surface.picture_bounds.size.width,
+                               surface.picture_bounds.size.height);
+  float3 within_picture =
+      float3((clipped.position - picture_origin) / picture_size, 1.0);
+  float2 texture_position =
+      float2(dot(SURFACE_ROW(surface.texture_u).xyz, within_picture),
+             dot(SURFACE_ROW(surface.texture_v).xyz, within_picture));
   return SurfaceVertexOutput{
       device_position,
-      texture_position};
+      texture_position,
+      surface_id};
 }
 
+// The colour of a surface's pixel whose Y, Cb and Cr are `ycbcr`, cut to the
+// surface's rounded corners.
+float4 surface_color(SurfaceFragmentInput input, SurfaceInstance surface,
+                     float3 ycbcr) {
+  float4 sample = float4(ycbcr, 1.0);
+  float3 rgb = saturate(float3(dot(SURFACE_ROW(surface.rgb_from_yuv_r), sample),
+                               dot(SURFACE_ROW(surface.rgb_from_yuv_g), sample),
+                               dot(SURFACE_ROW(surface.rgb_from_yuv_b), sample)));
+  float distance =
+      quad_sdf(input.position.xy, surface.bounds, surface.corner_radii);
+  return float4(rgb, saturate(0.5 - distance));
+}
+
+// A pixel buffer: Y in one plane, Cb and Cr together in the other.
 fragment float4 surface_fragment(SurfaceFragmentInput input [[stage_in]],
+                                 constant SurfaceInstance *surfaces
+                                 [[buffer(SurfaceInputIndex_Surfaces)]],
                                  texture2d<float> y_texture
                                  [[texture(SurfaceInputIndex_YTexture)]],
                                  texture2d<float> cb_cr_texture
                                  [[texture(SurfaceInputIndex_CbCrTexture)]]) {
   constexpr sampler texture_sampler(mag_filter::linear, min_filter::linear);
-  const float4x4 ycbcrToRGBTransform =
-      float4x4(float4(+1.0000f, +1.0000f, +1.0000f, +0.0000f),
-               float4(+0.0000f, -0.3441f, +1.7720f, +0.0000f),
-               float4(+1.4020f, -0.7141f, +0.0000f, +0.0000f),
-               float4(-0.7010f, +0.5291f, -0.8860f, +1.0000f));
-  float4 ycbcr = float4(
+  float3 ycbcr = float3(
       y_texture.sample(texture_sampler, input.texture_position).r,
-      cb_cr_texture.sample(texture_sampler, input.texture_position).rg, 1.0);
+      cb_cr_texture.sample(texture_sampler, input.texture_position).rg);
+  return surface_color(input, surfaces[input.surface_id], ycbcr);
+}
 
-  return ycbcrToRGBTransform * ycbcr;
+// A decoded I420 frame: Y, U and V each in a plane of their own.
+fragment float4 surface_planar_fragment(
+    SurfaceFragmentInput input [[stage_in]],
+    constant SurfaceInstance *surfaces [[buffer(SurfaceInputIndex_Surfaces)]],
+    texture2d<float> y_texture [[texture(SurfaceInputIndex_YTexture)]],
+    texture2d<float> u_texture [[texture(SurfaceInputIndex_UTexture)]],
+    texture2d<float> v_texture [[texture(SurfaceInputIndex_VTexture)]]) {
+  constexpr sampler texture_sampler(mag_filter::linear, min_filter::linear);
+  float3 ycbcr =
+      float3(y_texture.sample(texture_sampler, input.texture_position).r,
+             u_texture.sample(texture_sampler, input.texture_position).r,
+             v_texture.sample(texture_sampler, input.texture_position).r);
+  return surface_color(input, surfaces[input.surface_id], ycbcr);
 }
 
 struct NativeViewVertexOutput {

@@ -1463,11 +1463,18 @@ fn fs_poly_sprite(input: PolySpriteVarying) -> @location(0) vec4<f32> {
 // --- surfaces --- //
 // An I420 video frame: Y at full size, U and V at half, each an R8 texture.
 // `yuv_to_rgb_*` are the rows of a 3x4 matrix that applies the frame's range
-// and colour matrix in one step (`VideoFrame::rgb_from_yuv`).
+// and colour matrix in one step (`VideoFrame::rgb_from_yuv`). `bounds` is the
+// part of the picture that shows, with rounded corners; the whole picture lies
+// over `picture_bounds`, and `texture_u` and `texture_v` take a point of it to
+// the frame's texture, turned and flipped (`VideoRotation::texture_rows`).
 
 struct SurfaceParams {
     bounds: Bounds,
     content_mask: Bounds,
+    picture_bounds: Bounds,
+    corner_radii: Corners,
+    texture_u: vec4<f32>,
+    texture_v: vec4<f32>,
     yuv_to_rgb_r: vec4<f32>,
     yuv_to_rgb_g: vec4<f32>,
     yuv_to_rgb_b: vec4<f32>,
@@ -1491,8 +1498,11 @@ fn vs_surface(@builtin(vertex_index) vertex_id: u32) -> SurfaceVarying {
     var out = SurfaceVarying();
     let clipped = clip_to_mask(unit_vertex, surface_locals.bounds, surface_locals.content_mask);
     out.position = to_device_position_impl(clipped.position);
-    // The whole texture is copied, so sample at the vertex's position within the unclipped bounds.
-    out.texture_position = clipped.unit_vertex;
+    let picture = surface_locals.picture_bounds;
+    let within_picture = vec3<f32>((clipped.position - picture.origin) / picture.size, 1.0);
+    out.texture_position = vec2<f32>(
+        dot(surface_locals.texture_u.xyz, within_picture),
+        dot(surface_locals.texture_v.xyz, within_picture));
     return out;
 }
 
@@ -1508,5 +1518,6 @@ fn fs_surface(input: SurfaceVarying) -> @location(0) vec4<f32> {
         dot(surface_locals.yuv_to_rgb_r, yuv),
         dot(surface_locals.yuv_to_rgb_g, yuv),
         dot(surface_locals.yuv_to_rgb_b, yuv));
-    return vec4<f32>(saturate(rgb), 1.0);
+    let distance = quad_sdf(input.position.xy, surface_locals.bounds, surface_locals.corner_radii);
+    return blend_color(vec4<f32>(saturate(rgb), 1.0), saturate(0.5 - distance));
 }

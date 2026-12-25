@@ -5651,37 +5651,48 @@ impl Window {
         bounds: Bounds<Pixels>,
         image_buffer: CFRetained<CVPixelBuffer>,
     ) {
-        use crate::PaintSurface;
-
-        self.invalidator.debug_assert_paint();
-
-        let bounds = self.snap_bounds(bounds);
-        let content_mask = self.snapped_content_mask();
-        self.next_frame.scene.insert_primitive(PaintSurface {
-            order: 0,
+        self.paint_surface_source(
             bounds,
-            content_mask,
-            source: crate::SurfaceSource::Surface(image_buffer),
-        });
+            bounds,
+            Corners::default(),
+            false,
+            crate::SurfaceSource::Surface(image_buffer),
+        );
     }
 
-    /// Paint a decoded video frame into the scene for the next frame at the
-    /// current z-index. The renderer uploads its planes only when the frame's
-    /// generation differs from the one it last uploaded for the stream.
+    /// Paint a pixel buffer or a decoded video frame into the scene for the
+    /// next frame at the current z-index. The picture lies over
+    /// `picture_bounds`; the part of it inside `bounds` shows, with that
+    /// part's corners rounded by `corner_radii`, flipped left to right when
+    /// `mirrored`.
     ///
     /// This method should only be called as part of the paint phase of element drawing.
-    pub fn paint_video_frame(&mut self, bounds: Bounds<Pixels>, frame: Arc<crate::VideoFrame>) {
+    pub fn paint_surface_source(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        picture_bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        mirrored: bool,
+        source: crate::SurfaceSource,
+    ) {
         use crate::PaintSurface;
 
         self.invalidator.debug_assert_paint();
 
-        let bounds = self.snap_bounds(bounds);
+        let visible_bounds = bounds.intersect(&picture_bounds);
+        if visible_bounds.size.width <= Pixels::ZERO || visible_bounds.size.height <= Pixels::ZERO {
+            return;
+        }
+
         let content_mask = self.snapped_content_mask();
         self.next_frame.scene.insert_primitive(PaintSurface {
             order: 0,
-            bounds,
+            bounds: self.snap_bounds(visible_bounds),
             content_mask,
-            source: crate::SurfaceSource::Frame(frame),
+            source,
+            picture_bounds: picture_bounds.scale(self.scale_factor()),
+            corner_radii: corner_radii.scale(self.scale_factor()),
+            mirrored,
         });
     }
 
