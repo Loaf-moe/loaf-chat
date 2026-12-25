@@ -231,7 +231,7 @@ nothing new in the design system.
 - A toast is permanent or timed. A permanent one stays until its cause
   clears: "can't reach loaf.example" until sync is back, "lost connection"
   until the call is. A timed one goes after 5 seconds: a call that ended
-  with an error, and each backend that joins a call's `unheard`.
+  with an error, and each error that joins a call's `unheard`.
 - Each error is its own toast with its own 5 seconds; none replaces
   another.
 - The newest toast sits on top, nearest the channel list. (This doc's
@@ -279,9 +279,10 @@ pub struct Call {
     /// Whether the call's media is encrypted (the room is).
     pub encrypted: bool,
     pub connection: CallConnection,
-    /// Why each backend that can't be connected now can't: the people on
-    /// those aren't heard. One being connected to for people it hasn't failed
-    /// for isn't here until that fails.
+    /// Why people in the call aren't heard: an error for each backend that
+    /// can't be connected now, and one for each membership that names no
+    /// backend that reads. A backend being connected to for people it hasn't
+    /// failed for isn't here until that fails.
     pub unheard: Vec<CallError>,
 }
 
@@ -327,6 +328,8 @@ holding the real terms; SDK and port errors convert with `From`:
 | `BackendUnreachable { host }` | LiveKit gave up connecting or reconnecting | by LiveKit, 3 tries / about 60 s |
 | `BackendFailed { host, text }` | LiveKit reports anything else about the backend, in its own words | no |
 | `HomeserverFailed { server, code, text }` | the homeserver answers a request of the join with any other error | no |
+| `PersonWithoutBackend { user }` | only in `unheard`: someone's membership names no LiveKit backend | no |
+| `PersonWithInvalidBackend { user, url }` | only in `unheard`: the URL of the backend someone's membership names doesn't read | no |
 | `NoAudioOutput { text }` | this machine has no audio output, or it can't be opened | no |
 | `NotAVoiceChannel` | `join` on anything else | no |
 | `LeftRoom` | the account is no longer in the call's room, while joining or during the call | no |
@@ -446,6 +449,10 @@ its answer is still awaited.
   be after the call is `Connected`. The call ends only when no backend at all
   could be connected at join (with the error of the one whose people
   joined first), or when a connection that was up ends.
+- **Someone on no backend that reads:** a person whose membership names no
+  LiveKit backend, or one whose URL doesn't read, can't be heard. The call
+  goes on without them and their error is in `unheard` for as long as they
+  are in the call.
 - **Reconnecting:** when any connection reports reconnecting the status is
   `Reconnecting`; `Connected` again when all are back. A connection that
   gives up ends the call with `BackendUnreachable`; `Removed`,
@@ -581,6 +588,8 @@ connections and timers and ends with the call or the session.
     call never reaches the engine;
   - reconnecting and back; a connection that gives up, a removal and a
     closed room each end the call with their error and send the leave;
+  - a person whose membership names no backend, or one whose URL doesn't
+    read, is in `unheard` until they leave the call;
   - a second person on another backend gets a connection, and it goes when
     they leave;
   - leaving sends the empty membership and cancels the delayed leave;

@@ -28,7 +28,7 @@ use matrix_sdk::ruma::events::room::member::MembershipState;
 use matrix_sdk::ruma::events::{AnyToDeviceEvent, SyncStateEvent};
 use matrix_sdk::ruma::room::RoomType;
 use matrix_sdk::ruma::serde::Raw;
-use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedRoomId, OwnedUserId};
+use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedRoomId, OwnedUserId, UserId as SdkUserId};
 use matrix_sdk::sync::RoomUpdate;
 use matrix_sdk::{Error, HttpError, Room, RoomState};
 use serde_json::Value;
@@ -64,9 +64,8 @@ pub(crate) struct CallRoom {
 pub(crate) struct OtherMember {
     /// Its identity on the backend: `{user_id}:{device_id}`.
     pub identity: String,
-    /// The backend it is on; `None` when its membership names none that
-    /// reads.
-    pub backend: Option<Backend>,
+    /// The backend it is on, or why its membership names none.
+    pub backend: Result<Backend, CallError>,
     /// When it joined, by its homeserver's clock.
     pub since: MilliSecondsSinceUnixEpoch,
 }
@@ -271,7 +270,7 @@ impl CallRoom {
             .map(|membership| OtherMember {
                 identity: format!("{}:{}", event.sender, membership.device_id()),
                 since: membership.created_ts().unwrap_or(event.origin_server_ts),
-                backend: preferred_backend(membership),
+                backend: preferred_backend(membership, &event.sender),
             })
             .collect()
     }
@@ -575,13 +574,18 @@ fn livekit_url(transport: &RtcTransport) -> Option<&str> {
     Some(&livekit.service_url)
 }
 
-/// The backend `membership` prefers; `None` when it names none, or one
-/// whose URL doesn't read (logged).
-fn preferred_backend(membership: &MembershipData<'_>) -> Option<Backend> {
+/// The backend `membership`, which is `sender`'s, prefers.
+///
+/// # Errors
+///
+/// It names none, or one whose URL doesn't read (logged).
+fn preferred_backend(membership: &MembershipData<'_>, sender: &SdkUserId) -> Result<Backend, CallError> {
+    let user = UserId::from(sender);
     let Some(Focus::Livekit(livekit)) = membership.foci_preferred().first() else {
-        return None;
+        return Err(CallError::PersonWithoutBackend { user });
     };
-    read_backend(&livekit.service_url)
+    let url = &livekit.service_url;
+    read_backend(url).ok_or_else(|| CallError::PersonWithInvalidBackend { user, url: url.clone() })
 }
 
 /// The backend at `service_url`; `None` when that doesn't read (logged).

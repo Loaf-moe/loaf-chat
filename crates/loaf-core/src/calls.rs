@@ -28,7 +28,7 @@ pub(crate) use active::CallsService;
 pub(crate) use sdk::{extend_call_membership, forget_encryption, restart_delayed_leave, set_call_memberships_broken};
 
 use crate::rooms::RoomId;
-use crate::session::{DeviceId, Session};
+use crate::session::{DeviceId, Session, UserId};
 
 /// The signed-in account's call: the one it is in, and joining and
 /// leaving. An account is in one call at a time. Once the account has been
@@ -165,9 +165,10 @@ pub struct Call {
     pub encrypted: bool,
     /// How far along the connection is.
     pub connection: CallConnection,
-    /// Why each backend that can't be connected now can't: the people on
-    /// those aren't heard. One being connected to for people it hasn't failed
-    /// for isn't here until that fails.
+    /// Why people in the call aren't heard: an error for each backend that
+    /// can't be connected now, and one for each membership that names no
+    /// backend that reads. A backend being connected to for people it hasn't
+    /// failed for isn't here until that fails.
     pub unheard: Vec<CallError>,
 }
 
@@ -296,6 +297,22 @@ pub enum CallError {
         code: String,
         /// The homeserver's own text.
         text: String,
+    },
+    /// Someone in the call isn't heard: their call membership names no
+    /// `LiveKit` backend.
+    #[error("the call membership of {} names no call backend", user.as_str())]
+    PersonWithoutBackend {
+        /// Whose membership it is.
+        user: UserId,
+    },
+    /// Someone in the call isn't heard: the URL of the backend their call
+    /// membership names doesn't read.
+    #[error("the call membership of {} names a call backend whose URL doesn't read: {url}", user.as_str())]
+    PersonWithInvalidBackend {
+        /// Whose membership it is.
+        user: UserId,
+        /// The backend's URL, as the membership has it.
+        url: String,
     },
     /// This machine has no audio output, or it couldn't be opened.
     #[error("the audio output couldn't be opened: {text}")]
