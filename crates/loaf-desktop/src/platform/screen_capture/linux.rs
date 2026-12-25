@@ -17,6 +17,18 @@ impl ScreenFrame {
         match *self {}
     }
 
+    /// The frame's width, in pixels.
+    #[must_use]
+    pub const fn width(&self) -> u32 {
+        match *self {}
+    }
+
+    /// The frame's height, in pixels.
+    #[must_use]
+    pub const fn height(&self) -> u32 {
+        match *self {}
+    }
+
     /// The frame as GPUI draws it.
     #[must_use]
     pub const fn surface(&self) -> Option<gpui::SurfaceSource> {

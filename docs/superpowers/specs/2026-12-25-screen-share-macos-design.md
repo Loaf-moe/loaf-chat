@@ -173,16 +173,24 @@ Which encoder:
 "Source means source. If you can't display source don't offer it. If the
 limitation is hardware encoder, just fall back to software."):
 
-- Content larger than the hardware encoder takes (H.264's levels commonly
-  stop near 4096 by 2304; a Retina screen can be larger) is encoded in
-  software at its own size.
-- Where no encoder in the build takes the content's size, "source" isn't
-  among the resolutions offered for that share.
-- What VideoToolbox and the software encoders each take is read in the
-  fork's throwaway run, before the adapter is written; how the share
-  moves between hardware and software (WebRTC's own fallback, or a
-  publication in the codec that takes the size) follows from it and is
-  told to Chris with the numbers.
+- Measured 2026-12-25 on an M2 Max under macOS 27: VideoToolbox makes a
+  hardware H.264 encoder for a picture up to 4096 pixels on each side
+  (4096 by 2560 and 2304 by 4096 are taken; 4098 by 1000, 4112 by 2580
+  and 5120 by 2880 get no encoder). The software H.264 in the build
+  (OpenH264) stops at the same level, so it is no fallback.
+- A picture longer than 4096 pixels on a side is sent as VP8 in software,
+  at its own size: libvpx at its realtime setting encoded 5120 by 2880
+  at about 80 frames a second on the same machine. It costs a conversion
+  to I420 and a software encode for each frame.
+- The encoder follows the frames' size. The first frame decides how the
+  picture is published; when a new pick or a new resolution moves the
+  size across 4096, the picture is unpublished and published again with
+  the other encoder, and the others see the share end and start. The
+  sound's track stays.
+- VP8 takes up to 16383 pixels a side, more than any screen, so "source"
+  is always offered.
+- That the backend and Element Call take a share in each codec is checked
+  in the real call.
 
 Bitrates beyond LiveKit's presets are ours to set: this doc's numbers are
 1.5 Mbit/s for 720p, 3 for 1080p, 5 for 1440p and 8 for source at 30
@@ -193,6 +201,7 @@ frames a second, 0.6 times that at 15 and 1.5 times at 60.
 | Path | Copies and conversions |
 |---|---|
 | The share to the encoder | none: the system scales the content to the size asked for on the GPU, and VideoToolbox encodes the pixel buffer as it is |
+| A share longer than 4096 pixels on a side | one conversion to I420 and a software VP8 encode for each frame |
 | The share to the sharer's own screen | none: the same pixel buffer is drawn |
 | The share's sound | one pass per 20 ms buffer: 32-bit float in two planes to interleaved 16-bit, the only form `NativeAudioSource` takes |
 | A screen that isn't changing | nothing: the system sends no frame |
@@ -416,6 +425,12 @@ reported.
 - Stopping unpublishes both tracks and stops the capture, so macOS's
   sharing item goes.
 - Changing the content keeps the tracks; the picture's size may change.
+  A size that moves across 4096 pixels on a side publishes the picture
+  again with the other encoder (see "Source" under Approaches); if the
+  backend doesn't take it again the share ends with why.
+- `ShareError::Unavailable` is a system whose screen isn't captured
+  (Linux): the control is disabled there, and a start that reaches the
+  adapter anyway ends with it.
 - Leaving the call stops the share, and so does the call ending by
   itself. An answer to a start that comes after the share was stopped is
   dropped, and a capture that started meanwhile is stopped.

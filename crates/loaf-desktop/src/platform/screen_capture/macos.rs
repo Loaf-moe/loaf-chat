@@ -27,6 +27,18 @@ impl ScreenFrame {
         });
     }
 
+    /// The frame's width, in pixels.
+    #[must_use]
+    pub fn width(&self) -> u32 {
+        self.0.width()
+    }
+
+    /// The frame's height, in pixels.
+    #[must_use]
+    pub fn height(&self) -> u32 {
+        self.0.height()
+    }
+
     /// The frame as GPUI draws it, its pixels shared with it; `None` for a
     /// frame in a format GPUI doesn't draw.
     #[must_use]

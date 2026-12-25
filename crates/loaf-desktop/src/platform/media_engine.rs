@@ -55,11 +55,11 @@ use self::pictures::ConnectionPictures;
 #[cfg(target_os = "linux")]
 pub(in crate::platform) use self::pictures::plane_of;
 pub use self::pictures::{PictureFrames, PictureSubscription};
-use self::share::{ShareStart, ShareSwitch, StartedShare, start_share};
+use self::share::{ShareOver, ShareStart, ShareSwitch, StartedShare, start_share};
 use self::voices::{Participant, capture_gain, track_volume};
 use super::camera::list as list_cameras;
 use super::device_access::{Access, GuardedDevice};
-use super::screen_capture::{SCREEN_SHARING, ShareEnd};
+use super::screen_capture::SCREEN_SHARING;
 use crate::messages;
 
 /// How many of a sender's ratcheted keys are tried for a frame; Element
@@ -581,8 +581,8 @@ enum Next {
     /// Starting the share ended: it is sent, the person picked nothing, it
     /// was stopped meanwhile, or it couldn't be sent.
     ShareStarted(Result<ShareStart, ShareUnsent>),
-    /// The share's capture ended.
-    ShareEnded(ShareEnd),
+    /// The share is over.
+    ShareOver(ShareOver),
     /// The share is to be sent another way.
     ShareQualityChosen,
 }
@@ -698,12 +698,12 @@ impl MediaConnection for LiveKitConnection {
                     self.starting_share = None;
                     self.take_in_started_share(started);
                 }
-                Next::ShareEnded(end) => {
+                Next::ShareOver(over) => {
                     self.share.turn_off();
                     self.release_share();
-                    self.pending.push_back(match end {
-                        ShareEnd::ByPerson => MediaEvent::ShareEnded,
-                        ShareEnd::Failed(error) => MediaEvent::ShareNotSent(error.into()),
+                    self.pending.push_back(match over {
+                        ShareOver::ByPerson => MediaEvent::ShareEnded,
+                        ShareOver::Unsent(unsent) => MediaEvent::ShareNotSent(unsent),
                     });
                 }
                 Next::ShareQualityChosen => {
@@ -798,9 +798,9 @@ impl LiveKitConnection {
                 return Poll::Ready(Next::ShareStarted(started));
             }
             if let Some(shared) = shared
-                && let Poll::Ready(end) = shared.get_mut().poll_ended(cx)
+                && let Poll::Ready(over) = shared.get_mut().poll_over(cx)
             {
-                return Poll::Ready(Next::ShareEnded(end));
+                return Poll::Ready(Next::ShareOver(over));
             }
             if matches!(quality.as_mut().poll(cx), Poll::Ready(Ok(()))) {
                 return Poll::Ready(Next::ShareQualityChosen);
@@ -868,7 +868,7 @@ impl LiveKitConnection {
     /// and its picture away.
     fn release_share(&mut self) {
         if let Some(shared) = self.shared.take() {
-            shared.into_inner().stop(self.room.local_participant());
+            shared.into_inner().stop();
         }
         self.pictures.hide_own_share();
         self.report_pictures();
@@ -887,7 +887,7 @@ impl LiveKitConnection {
                 self.pending.push_back(MediaEvent::ShareSent);
                 self.report_pictures();
             }
-            Ok(ShareStart::Started(started)) => started.stop(self.room.local_participant()),
+            Ok(ShareStart::Started(started)) => started.stop(),
             Ok(ShareStart::NotPicked) => {
                 self.share.turn_off();
                 self.pending.push_back(MediaEvent::ShareEnded);
