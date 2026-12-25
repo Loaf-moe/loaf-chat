@@ -6,6 +6,7 @@
 //! converts to RGB in the fragment shader, so no CPU colour conversion or
 //! repacking happens anywhere on the way to the screen.
 
+use crate::{DevicePixels, Size, size};
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -41,6 +42,43 @@ pub enum YuvRange {
     Limited,
     /// Full range.
     Full,
+}
+
+/// The clockwise turn that shows a frame upright. A phone held sideways
+/// sends its camera's pixels as they are and says how far to turn them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum VideoRotation {
+    /// The pixels are upright.
+    #[default]
+    None,
+    /// A quarter turn clockwise: the pixels' left edge is the picture's top.
+    Quarter,
+    /// A half turn.
+    Half,
+    /// Three quarter turns clockwise: the pixels' right edge is the picture's top.
+    ThreeQuarters,
+}
+
+impl VideoRotation {
+    /// The rows `(a, b, c, 0)` that take a point `(u, v)` of the upright
+    /// picture, each from 0 to 1, to the frame's texture coordinates as
+    /// `a * u + b * v + c`. `mirrored` flips the upright picture left to right.
+    pub fn texture_rows(self, mirrored: bool) -> [[f32; 4]; 2] {
+        // `u` after the flip, and one minus it.
+        let (across, back) = if mirrored {
+            ([-1.0, 0.0, 1.0, 0.0], [1.0, 0.0, 0.0, 0.0])
+        } else {
+            ([1.0, 0.0, 0.0, 0.0], [-1.0, 0.0, 1.0, 0.0])
+        };
+        let down = [0.0, 1.0, 0.0, 0.0];
+        let up = [0.0, -1.0, 1.0, 0.0];
+        match self {
+            Self::None => [across, down],
+            Self::Quarter => [down, back],
+            Self::Half => [back, up],
+            Self::ThreeQuarters => [up, across],
+        }
+    }
 }
 
 /// Why a buffer can't be a frame.
@@ -123,6 +161,7 @@ impl VideoStream {
         planes: Arc<dyn I420Planes>,
         matrix: YuvMatrix,
         range: YuvRange,
+        rotation: VideoRotation,
     ) -> Result<Arc<VideoFrame>, VideoFrameError> {
         validate(planes.as_ref())?;
         Ok(Arc::new(VideoFrame {
@@ -130,6 +169,7 @@ impl VideoStream {
             generation: self.generation.fetch_add(1, Ordering::Relaxed) + 1,
             matrix,
             range,
+            rotation,
             planes,
         }))
     }
@@ -161,6 +201,7 @@ pub struct VideoFrame {
     generation: u64,
     matrix: YuvMatrix,
     range: YuvRange,
+    rotation: VideoRotation,
     planes: Arc<dyn I420Planes>,
 }
 
@@ -201,36 +242,24 @@ impl VideoFrame {
         self.planes.plane(index)
     }
 
-    /// The rows of the 3×4 matrix that takes a normalized `(y, u, v, 1)` of
-    /// this frame to gamma-encoded RGB, with its range and matrix folded in.
+    /// The turn that shows this frame upright.
+    pub fn rotation(&self) -> VideoRotation {
+        self.rotation
+    }
+
+    /// The size of the picture once turned upright: a frame on its side is
+    /// as wide as its luma plane is tall.
+    pub fn display_size(&self) -> Size<DevicePixels> {
+        let (width, height) = match self.rotation {
+            VideoRotation::None | VideoRotation::Half => (self.width(), self.height()),
+            VideoRotation::Quarter | VideoRotation::ThreeQuarters => (self.height(), self.width()),
+        };
+        size(DevicePixels(width as i32), DevicePixels(height as i32))
+    }
+
+    /// [`rgb_from_yuv`] for this frame's matrix and range.
     pub fn rgb_from_yuv(&self) -> [[f32; 4]; 3] {
-        let (kr, kb) = match self.matrix {
-            YuvMatrix::Bt601 => (0.299_f32, 0.114_f32),
-            YuvMatrix::Bt709 => (0.2126, 0.0722),
-        };
-        let kg = 1.0 - kr - kb;
-        let (y_scale, y_offset, c_scale) = match self.range {
-            YuvRange::Limited => (255.0 / 219.0, 16.0 / 255.0, 255.0 / 224.0),
-            YuvRange::Full => (1.0, 0.0, 1.0),
-        };
-        let c_offset = 128.0 / 255.0;
-
-        // RGB from Y' and centred Cb, Cr.
-        let r_cr = 2.0 * (1.0 - kr);
-        let g_cb = -2.0 * kb * (1.0 - kb) / kg;
-        let g_cr = -2.0 * kr * (1.0 - kr) / kg;
-        let b_cb = 2.0 * (1.0 - kb);
-
-        // Fold the range scaling and offsets into each row.
-        let row = |cb: f32, cr: f32| {
-            [
-                y_scale,
-                cb * c_scale,
-                cr * c_scale,
-                -y_scale * y_offset - (cb + cr) * c_scale * c_offset,
-            ]
-        };
-        [row(0.0, r_cr), row(g_cb, g_cr), row(b_cb, 0.0)]
+        rgb_from_yuv(self.matrix, self.range)
     }
 }
 
@@ -254,3 +283,35 @@ impl fmt::Debug for VideoFrame {
     }
 }
 
+
+/// The rows of the 3×4 matrix that takes a normalized `(y, u, v, 1)` to
+/// gamma-encoded RGB, with `range` and `matrix` folded in.
+pub fn rgb_from_yuv(matrix: YuvMatrix, range: YuvRange) -> [[f32; 4]; 3] {
+    let (kr, kb) = match matrix {
+        YuvMatrix::Bt601 => (0.299_f32, 0.114_f32),
+        YuvMatrix::Bt709 => (0.2126, 0.0722),
+    };
+    let kg = 1.0 - kr - kb;
+    let (y_scale, y_offset, c_scale) = match range {
+        YuvRange::Limited => (255.0 / 219.0, 16.0 / 255.0, 255.0 / 224.0),
+        YuvRange::Full => (1.0, 0.0, 1.0),
+    };
+    let c_offset = 128.0 / 255.0;
+
+    // RGB from Y' and centred Cb, Cr.
+    let r_cr = 2.0 * (1.0 - kr);
+    let g_cb = -2.0 * kb * (1.0 - kb) / kg;
+    let g_cr = -2.0 * kr * (1.0 - kr) / kg;
+    let b_cb = 2.0 * (1.0 - kb);
+
+    // Fold the range scaling and offsets into each row.
+    let row = |cb: f32, cr: f32| {
+        [
+            y_scale,
+            cb * c_scale,
+            cr * c_scale,
+            -y_scale * y_offset - (cb + cr) * c_scale * c_offset,
+        ]
+    };
+    [row(0.0, r_cr), row(g_cb, g_cr), row(b_cb, 0.0)]
+}

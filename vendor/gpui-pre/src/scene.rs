@@ -1171,6 +1171,26 @@ pub struct PaintSurface {
     pub bounds: Bounds<ScaledPixels>,
     pub content_mask: ContentMask<ScaledPixels>,
     pub source: crate::SurfaceSource,
+    /// Where the whole picture lies. `bounds` is the part of it that shows,
+    /// so a picture that covers its element is larger than `bounds`.
+    pub picture_bounds: Bounds<ScaledPixels>,
+    /// The rounding of `bounds`' corners.
+    pub corner_radii: Corners<ScaledPixels>,
+    /// Whether the picture is flipped left to right.
+    pub mirrored: bool,
+}
+
+impl PaintSurface {
+    /// [`VideoRotation::texture_rows`](crate::VideoRotation::texture_rows)
+    /// for this surface: a frame's own turn, and the flip.
+    pub fn texture_rows(&self) -> [[f32; 4]; 2] {
+        let rotation = match &self.source {
+            crate::SurfaceSource::Frame(frame) => frame.rotation(),
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            crate::SurfaceSource::Surface(_) => crate::VideoRotation::None,
+        };
+        rotation.texture_rows(self.mirrored)
+    }
 }
 
 impl From<PaintSurface> for Primitive {

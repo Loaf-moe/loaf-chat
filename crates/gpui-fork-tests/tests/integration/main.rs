@@ -13,3 +13,6 @@ mod cosmic;
 mod support;
 #[cfg(test)]
 mod video;
+#[cfg(test)]
+#[cfg(target_os = "macos")]
+mod video_render;

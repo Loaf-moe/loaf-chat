@@ -4,18 +4,27 @@
 
 use alloc::sync::Arc;
 
-use gpui::{I420Planes, VideoFrame, VideoFrameError, VideoStream, YuvMatrix, YuvRange};
+use gpui::{
+    DevicePixels, I420Planes, VideoFrame, VideoFrameError, VideoRotation, VideoStream, YuvMatrix, YuvRange, size,
+};
 use naga::front::wgsl;
 use naga::valid::{Capabilities, ValidationFlags, Validator};
 
 /// A frame's pixels held in vectors.
-struct Owned {
+pub(super) struct Owned {
     /// The luma plane's width.
     width: u32,
     /// The luma plane's height.
     height: u32,
     /// Y, U and V: each plane's bytes and its stride.
     planes: [(Vec<u8>, u32); 3],
+}
+
+impl Owned {
+    /// A `width` by `height` frame of `planes`: Y, U and V, each its bytes and stride.
+    pub(super) const fn new(width: u32, height: u32, planes: [(Vec<u8>, u32); 3]) -> Self {
+        Self { width, height, planes }
+    }
 }
 
 impl I420Planes for Owned {
@@ -54,9 +63,14 @@ fn owned(width: u32, height: u32, pad: u32) -> Owned {
     }
 }
 
-/// The next frame of `stream`, holding `planes`.
+/// The next frame of `stream`, holding `planes`, upright.
 fn frame(stream: &VideoStream, planes: Owned) -> Result<Arc<VideoFrame>, VideoFrameError> {
-    stream.frame(Arc::new(planes), YuvMatrix::Bt709, YuvRange::Limited)
+    stream.frame(
+        Arc::new(planes),
+        YuvMatrix::Bt709,
+        YuvRange::Limited,
+        VideoRotation::None,
+    )
 }
 
 #[test]
@@ -82,6 +96,29 @@ fn a_stream_takes_frames_of_another_size() {
     assert_eq!((tall.width(), tall.height()), (32, 64));
     assert!(tall.generation() > wide.generation());
     assert_eq!(wide.stream(), tall.stream());
+}
+
+#[test]
+fn a_frame_on_its_side_is_laid_out_turned() {
+    let stream = VideoStream::new();
+    let turned = |rotation| {
+        stream
+            .frame(
+                Arc::new(owned(64, 32, 0)),
+                YuvMatrix::Bt709,
+                YuvRange::Limited,
+                rotation,
+            )
+            .unwrap()
+            .display_size()
+    };
+
+    let wide = size(DevicePixels(64), DevicePixels(32));
+    let tall = size(DevicePixels(32), DevicePixels(64));
+    assert_eq!(turned(VideoRotation::None), wide);
+    assert_eq!(turned(VideoRotation::Quarter), tall);
+    assert_eq!(turned(VideoRotation::Half), wide);
+    assert_eq!(turned(VideoRotation::ThreeQuarters), tall);
 }
 
 #[test]

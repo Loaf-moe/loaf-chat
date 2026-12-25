@@ -308,21 +308,36 @@ crates.io's 0.3.14 with its patch, wired by `[patch.crates-io]`) gains
 video patch is a diff from it.
 
 - `gpui-pre`: the proof of concept's `elements/video_frame.rs`, and
-  `surface(frame)`, `Window::paint_video_frame` and `PaintSurface` carrying
-  a frame, on every platform. New: a surface can be mirrored left to
-  right, pixel-buffer surfaces included, and fills its bounds cropped or
-  fits whole (`ObjectFit`, which `Surface` already takes).
+  `surface(frame)`, `Window::paint_surface_source` and `PaintSurface`
+  carrying a pixel buffer or a frame (`SurfaceSource`), on every platform.
+  New: a surface can be mirrored left to right (`Surface::mirrored`),
+  pixel-buffer surfaces included, and fills its bounds cropped or fits
+  whole (`ObjectFit`, which `Surface` already takes). `PaintSurface` holds
+  the part of the picture that shows (`bounds`), where the whole picture
+  lies (`picture_bounds`), the corner radii and the flip.
 - A frame carries the rotation its sender marked it with (phones send
-  one); both shaders apply it, so no frame is rotated on the CPU.
+  one) as a `VideoRotation`, the fourth argument of `VideoStream::frame`.
+  `VideoFrame::display_size` is the upright size layout fits, and
+  `VideoRotation::texture_rows` gives both shaders the rows that turn and
+  flip the texture coordinates, so no frame is rotated on the CPU.
 - `gpui-pre-wgpu`: the proof of concept's `wgpu_video.rs` and its hunks in
   `shaders.wgsl` and `wgpu_renderer.rs`, replayed on 0.3.14.
 - `gpui-pre-apple`: the same primitive in `metal_renderer.rs` and its
   shader: three `R8Unorm` textures per stream, uploaded only on a new frame
   generation, BT.601 or BT.709, limited or full range, streams not painted
-  in a frame evicted. Its `CVPixelBuffer` path stays.
+  in a frame evicted (`metal_video.rs`). A stream holds two sets of
+  textures and a newer frame goes into the set the frame before it wasn't
+  drawn from, so the GPU never reads a texture the CPU is writing. Its
+  `CVPixelBuffer` path stays and shares the vertex shader, the corners
+  and the flip.
 - `crates/gpui-fork-tests` (the emoji branch's) gains frame validation and
   naga validation of the wgpu shaders, ported from the proof of concept's
-  `tests/patch.rs`.
+  `tests/patch.rs`, and render tests: each renderer draws frames of four
+  colour bars to an image and the test reads pixels back (colours, flip,
+  each turn, rounded corners, a picture larger than its bounds, a newer
+  frame, two streams). The render tests run on macOS only, where the wgpu
+  renderer draws on Metal (its instance now asks for the Metal backend
+  too); CI's runners have no GPU.
 - Rounded corners: a surface takes corner radii, as GPUI's images do.
   `PaintSurface` carries them and the two surface shaders call the
   `quad_sdf` the image shaders already use, on the tile's visible bounds
@@ -439,8 +454,14 @@ camera opening and the track being published, and nothing else.
   choice, or the default when the chosen one is absent.
 - Leaving the call turns the camera off.
 - While a connection reconnects, the camera's state is kept and capture
-  goes on. LiveKit's own reconnect brings the published tracks back
-  (read in the real call, not yet in source). When core connects to the
+  goes on. LiveKit's own reconnect brings the published tracks back: a
+  resumed connection keeps them, and after a full reconnect `livekit`
+  0.15.0 publishes every local track again itself (`handle_restarted` in
+  `room/mod.rs`) and reports each with `RoomEvent::LocalTrackRepublished`,
+  whose publication has a new id. A track it fails to publish again is
+  only logged, so when the room is connected again the adapter reads
+  whether the camera's track is still published and reports
+  `CameraNotSent` if it is not. When core connects to the
   own backend anew within the same call, a camera that was on is started
   on the new connection.
 - Published with the SDK's defaults: VP8, simulcast on, the layers it
@@ -524,7 +545,8 @@ camera being started, stopped and chosen.
 
 ## Tests
 
-- **Fork:** frame validation; naga validation of the wgpu shaders.
+- **Fork:** frame validation; naga validation of the wgpu shaders; on
+  macOS, both renderers draw colour-bar frames that are read back.
 - **Core, on `MatrixMockServer` with `FakeMediaEngine`:** turning the
   camera on starts it on the own backend, and in an encrypted call only
   after the key went out; off stops it; a refused camera, no camera and a

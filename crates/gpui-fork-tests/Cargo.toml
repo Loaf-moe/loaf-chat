@@ -16,7 +16,10 @@ gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.14" }
 naga = { version = "=30.0.2", features = ["wgsl-in"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-gpui_apple = { package = "gpui-pre-apple", version = "=0.3.14", features = ["font-kit", "runtime_shaders"] }
+gpui_apple = { package = "gpui-pre-apple", version = "=0.3.14", features = ["font-kit", "runtime_shaders", "test-support"] }
+# Each renderer draws a scene to an image without a window. Drawn on macOS
+# only, where the wgpu renderer runs on Metal: CI's runners have no GPU.
+gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.14", features = ["test-support"] }
 
 [[test]]
 name = "integration"

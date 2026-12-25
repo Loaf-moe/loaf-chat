@@ -19,6 +19,10 @@ use std::num::NonZeroU64;
 pub(crate) struct SurfaceParams {
     bounds: [f32; 4],
     content_mask: [f32; 4],
+    picture_bounds: [f32; 4],
+    corner_radii: [f32; 4],
+    /// Rows taking a point of the picture to the frame's texture.
+    texture: [[f32; 4]; 2],
     /// Rows of the 3×4 matrix taking `(y, u, v, 1)` to RGB.
     yuv_to_rgb: [[f32; 4]; 3],
 }
@@ -164,6 +168,14 @@ impl VideoResources {
             let params = SurfaceParams {
                 bounds: bounds(surface.bounds),
                 content_mask: bounds(surface.content_mask.bounds),
+                picture_bounds: bounds(surface.picture_bounds),
+                corner_radii: [
+                    surface.corner_radii.top_left.0,
+                    surface.corner_radii.top_right.0,
+                    surface.corner_radii.bottom_right.0,
+                    surface.corner_radii.bottom_left.0,
+                ],
+                texture: surface.texture_rows(),
                 yuv_to_rgb: frame.rgb_from_yuv(),
             };
             queue.write_buffer(
