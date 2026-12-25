@@ -3,12 +3,12 @@
 
 use std::time::Instant;
 
+use crate::ui::icon::IconName;
 use gpui::{
     App, ElementId, Hsla, ImageSource, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Pixels,
     RenderOnce, SharedString, Styled as _, StyledImage as _, Window, div, img, prelude::FluentBuilder as _, px,
 };
 use gpui_component::Icon;
-use gpui_kit_assets::IconName;
 
 use unicode_segmentation::UnicodeSegmentation as _;
 

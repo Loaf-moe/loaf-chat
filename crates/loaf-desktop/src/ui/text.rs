@@ -1,11 +1,11 @@
 //! The design system's type styles, and text set in them.
 
+use crate::ui::icon::IconName;
 use gpui::{
     App, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString,
     Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::Icon;
-use gpui_kit_assets::IconName;
 
 use crate::ui::fonts;
 use crate::ui::theme::{ICON_SM, SPACE_2, Scheme};

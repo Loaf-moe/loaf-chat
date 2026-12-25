@@ -13,6 +13,7 @@ use gpui_component::input::{Enter, Textarea, TextareaState};
 use gpui_component::{Colorize as _, Sizable as _, Size as EditorSize};
 
 use crate::messages::SEND;
+use crate::ui::icon::IconName;
 use crate::ui::icon_button::{IconButton, IconVariant, Size};
 use crate::ui::input::{EDITOR_PAD, EDITOR_SIZE, FieldFocus, Validity, field_error};
 use crate::ui::text::TextStyle;
@@ -103,7 +104,7 @@ impl RenderOnce for MessageBox {
             .glow(CORNER)
             .map(|glow| glow.debug_selector(|| "message box glow".into()));
 
-        let mut send = IconButton::new("send", gpui_kit_assets::IconName::Send, SEND)
+        let mut send = IconButton::new("send", IconName::Send, SEND)
             .variant(IconVariant::Accent)
             .size(Size::Sm)
             .disabled(value.is_empty() || self.on_send.is_none());

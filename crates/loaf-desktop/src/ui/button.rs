@@ -1,12 +1,13 @@
 //! Pill buttons: the design system's Button, with the rise on hover and the
 //! press.
 
+use crate::ui::icon::IconName;
 use gpui::{
     App, ClickEvent, Div, ElementId, Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
     Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled, Window, div,
     prelude::FluentBuilder as _, px,
 };
-use gpui_component::{Colorize as _, Icon, IconName};
+use gpui_component::{Colorize as _, Icon};
 
 use crate::ui::focus_ring::focus_ring;
 use crate::ui::motion::feel::{Frame, use_feel};

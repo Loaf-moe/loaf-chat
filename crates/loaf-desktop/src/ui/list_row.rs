@@ -3,6 +3,7 @@
 //! A row is gpui-component's `ListItem` laid out to the design system's
 //! page.
 
+use crate::ui::icon::IconName;
 use gpui::{
     AnyElement, App, BoxShadow, ClickEvent, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     MouseButton, ParentElement as _, Pixels, RenderOnce, SharedString, Styled as _, Window, div, point,
@@ -10,7 +11,6 @@ use gpui::{
 };
 use gpui_component::Icon;
 use gpui_component::list::ListItem;
-pub use gpui_kit_assets::IconName;
 
 use crate::ui::avatar::{Avatar, AvatarSize};
 use crate::ui::text::TextStyle;

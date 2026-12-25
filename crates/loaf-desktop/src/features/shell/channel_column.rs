@@ -13,6 +13,7 @@ use super::room::RoomKind;
 use crate::messages;
 use crate::ui::avatar::{Avatar, VoiceMark};
 use crate::ui::heading::Heading;
+use crate::ui::icon::IconName;
 use crate::ui::inset_panel::Divider;
 use crate::ui::list_row::{IconName, Lead};
 use crate::ui::row_list::{LabelPlace, ListEntry, RowList, RowListState, RowSpec};

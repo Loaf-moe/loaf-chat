@@ -9,6 +9,7 @@
 
 use alloc::rc::Rc;
 
+use crate::ui::icon::IconName;
 use gpui::{
     App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
     Pixels, RenderOnce, SharedString, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
@@ -16,7 +17,6 @@ use gpui::{
 };
 use gpui_base::slider::{Slider as SliderParts, SliderEvent, SliderIndicator, SliderState, SliderThumb, SliderTrack};
 use gpui_component::Icon;
-use gpui_kit_assets::IconName;
 
 use crate::ui::focus_ring::focus_ring;
 use crate::ui::fonts;
