@@ -128,7 +128,7 @@
 
 **Interfaces:**
 - Consumes: Tasks 2, 3, 4, 6.
-- Produces: `PictureFrames` (cheap to clone, shared with the shell): `latest(&self, id: PictureId) -> Option<PictureFrame>`, `changes(&self) -> impl Stream<Item = PictureId>`, `set_drawn(&self, ids: &[PictureId])`; `PictureFrame { source: gpui::SurfaceSource, size }`. `LiveKitEngine::picture_frames() -> PictureFrames`.
+- Produces: `PictureFrames` (cheap to clone, shared with the shell): `feed(&self, id: PictureId) -> Option<VideoFeed>`, `set_drawn(&self, ids: &[PictureId])`. `LiveKitEngine::picture_frames() -> PictureFrames`. It is a map from a call's pictures to Task 8's `VideoFeed`s and holds nothing else about frames: the adapter writes each track's newest frame into its feed.
 
 - [ ] **Step 1:** Tests (no server): `TrackSource` and track kind to `PictureKind`; LiveKit's rotation to `gpui::VideoRotation`; the camera state holder ends off with no capture when stopped before the access answer arrives, and a start after a stop publishes once (the shape of `MicrophoneMute`'s tests). Expect failure.
 - [ ] **Step 2:** Implement: `start_camera` asks access when `NotAsked`, starts capture, creates and publishes the track the first time (`TrackSource::Camera`, SDK defaults) and unmutes after; `stop_camera` mutes and drops the capture. Each remote video track gets a `NativeVideoStream` whose newest frame is stored as a pixel buffer when it has one in NV12 full range, otherwise an `I420Planes` wrapper over libwebrtc's buffer; `Pictures` events from publish, unpublish, mute, unmute and subscription; `set_drawn` calls `set_enabled` on the publications; `set_share_volume` sets the fork's volume on `ScreenshareAudio` tracks and the person's volume skips them.
@@ -138,14 +138,15 @@
 ### Task 8: Components
 
 **Files:**
-- Create: `crates/loaf-desktop/src/ui/video_grid.rs`, `ui/video_tile.rs`, `ui/segmented.rs`
+- Create: `crates/loaf-desktop/src/ui/video.rs`, `ui/video_grid.rs`, `ui/video_tile.rs`, `ui/segmented.rs`
 - Modify: `ui/call_section.rs` (camera control, "call settings"), `ui/avatar.rs` only if the 52px size is missing, `ui.rs`
 - Test: in each file, `TestAppContext`
 
 **Interfaces:**
-- Produces: `VideoTile::new(name).picture(Option<SurfaceSource>).fit(Fit).mirrored(bool).speaking(Option<u8>).muted(bool).small(bool).avatar(id)`; `Fit { Fill, Fit }`; `Segmented::new(label, options, chosen).on_change(..)`; `VideoGrid::new(tiles: Vec<GridTile>, side: Vec<GridPerson>, stage: Option<GridTile>)` with `on_secondary_click(id, point)`; `video_grid::layout(pane: Size<Pixels>, tiles: usize) -> GridLayout { columns, tile: Size<Pixels> }`; `CallSection` takes `CameraControl { Off, Starting, On }` and an `on_camera` action.
+- Produces, in `ui/video.rs`, with nothing about calls in it: `VideoFeed::new()` (cheap to clone, `Send + Sync`), `VideoFeed::show(&self, frame: VideoPicture)` from any thread, `VideoFeed::latest(&self) -> Option<VideoPicture>`, `VideoFeed::changes(&self) -> impl Stream<Item = ()>`; `VideoPicture { source: gpui::SurfaceSource, size }`; `Video::new(feed: VideoFeed).fit(Fit).mirrored(bool)` plus `Styled` for corners, an element that draws the feed's newest frame and redraws its own view when one arrives. Any later producer of frames (a played file, a preview) draws by writing into a `VideoFeed` and adding a `Video`.
+- Produces: `VideoTile::new(name).video(Option<Video>).fit(Fit).mirrored(bool).speaking(Option<u8>).muted(bool).small(bool).avatar(id)`; `Fit { Fill, Fit }`; `Segmented::new(label, options, chosen).on_change(..)`; `VideoGrid::new(tiles: Vec<GridTile>, side: Vec<GridPerson>, stage: Option<GridTile>)` with `on_secondary_click(id, point)`; `video_grid::layout(pane: Size<Pixels>, tiles: usize) -> GridLayout { columns, tile: Size<Pixels> }`; `CallSection` takes `CameraControl { Off, Starting, On }` and an `on_camera` action.
 
-- [ ] **Step 1:** Tests: `layout` picks the column count giving the largest 16:9 tile that fits for 1, 2, 3, 4, 5 and 9 tiles in a wide, a square and a tall pane, and never returns a zero or negative size in a pane smaller than one tile; the grid puts people without a picture in the side column and a staged share alone in the tile area; a right-click reports the tile's id; Segmented moves with the arrow keys and reports the choice; the camera control shows its three states and is disabled while starting. Expect failure.
+- [ ] **Step 1:** Tests: `layout` picks the column count giving the largest 16:9 tile that fits for 1, 2, 3, 4, 5 and 9 tiles in a wide, a square and a tall pane, and never returns a zero or negative size in a pane smaller than one tile; the grid puts people without a picture in the side column and a staged share alone in the tile area; a right-click reports the tile's id; Segmented moves with the arrow keys and reports the choice; the camera control shows its three states and is disabled while starting; a `Video` whose feed is shown a new frame redraws, and one with no frame yet draws nothing. Expect failure.
 - [ ] **Step 2:** Implement to the VideoGrid, Segmented and CallSection specs, quoting their values. Rename `AUDIO_SETTINGS` to `CALL_SETTINGS` ("call settings") and the element id with its tests. Commit.
 
 ### Task 9: The grid and the camera in the shell
@@ -159,7 +160,7 @@
 - Consumes: `Calls::{pictures, turn_camera_on, turn_camera_off, choose_camera, cameras, set_share_volume_of}`, `PictureFrames`, Task 8's components.
 
 - [ ] **Step 1:** Tests with the fake engine: pressing the camera control turns the camera on and shows on; the picker lists the cameras and chooses one, and reads "No camera" disabled with none; the pane shows the People grid with no pictures, the video grid once one exists, and the People grid again when the last goes; a person without video is in the side column; a share takes the stage with the sharer first in the column; the own tile is mirrored and others' aren't; each tile's popover has the parts the Popover spec lists and fill or fit changes that tile until the call ends; a share's slider reaches `set_share_volume_of`; refused, no camera and a failed start each show their banner (refused with "open settings", staying until the camera starts) and leave the control off and enabled; pictures are marked drawn only while the pane shows them. Break each behaviour once to see its test fail.
-- [ ] **Step 2:** Implement. Frames: the pane subscribes to `PictureFrames::changes` and notifies only itself. Words in `messages.rs`, the Linux sentence "This computer has no camera." included. Commit.
+- [ ] **Step 2:** Implement. Frames: each tile holds a `Video` over its picture's `VideoFeed`; the shell handles no frame. Words in `messages.rs`, the Linux sentence "This computer has no camera." included. Commit.
 
 ### Task 10: Gate, review, the running app, the pull request
 
