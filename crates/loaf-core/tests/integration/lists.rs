@@ -120,7 +120,7 @@ async fn synced_account() -> Fixture {
         mount_hierarchy(&homeserver.mock, space, &[]).await;
     }
     let core = launch_signed_in(&homeserver, &device).await;
-    wait_until_ready(&rooms(&core).sync()).await;
+    wait_until_ready(&mut rooms(&core).sync().unwrap()).await;
     Fixture {
         homeserver,
         device,
@@ -151,9 +151,20 @@ fn rooms(core: &Core) -> Rooms {
     account(core).unwrap().rooms()
 }
 
-/// Waits until the sync is `Ready`.
-async fn wait_until_ready(states: &SyncStates) {
-    wait_until(async || matches!(states.get(), SyncState::Ready { reachable: _ })).await;
+/// Waits until `states` reports `Ready`, failing the test after five
+/// seconds or if the states end first.
+async fn wait_until_ready(states: &mut SyncStates) {
+    timeout(Duration::from_secs(5), async {
+        loop {
+            match states.next().await {
+                Some(SyncState::Ready { reachable: _ }) => return,
+                Some(_) => {}
+                None => panic!("the sync states ended before it was ready"),
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("the sync never became ready: {:?}", states.get()));
 }
 
 /// The room id `!{name}:example.org`.
@@ -294,10 +305,10 @@ async fn the_lists_show_what_synced() {
     let fixture = synced_account().await;
     let rooms = fixture.rooms();
 
-    wait_for_rows(&mut rooms.spaces(), &synced_spaces()).await;
-    wait_for_rows(&mut rooms.space(&id("loaf")), &loaf_rows()).await;
-    wait_for_rows(&mut rooms.direct_messages(), &synced_direct_rows()).await;
-    wait_for_rows(&mut rooms.home_rooms(), &synced_home_rooms()).await;
+    wait_for_rows(&mut rooms.spaces().unwrap(), &synced_spaces()).await;
+    wait_for_rows(&mut rooms.space(&id("loaf")).unwrap(), &loaf_rows()).await;
+    wait_for_rows(&mut rooms.direct_messages().unwrap(), &synced_direct_rows()).await;
+    wait_for_rows(&mut rooms.home_rooms().unwrap(), &synced_home_rooms()).await;
 }
 
 #[tokio::test]
@@ -313,7 +324,7 @@ async fn the_rail_follows_the_users_space_order() {
     let core = launch_signed_in(&homeserver, &device).await;
 
     wait_for_rows(
-        &mut rooms(&core).spaces(),
+        &mut rooms(&core).spaces().unwrap(),
         &[space("b", "B"), space("c", "C"), space("a", "A")],
     )
     .await;
@@ -323,10 +334,10 @@ async fn the_rail_follows_the_users_space_order() {
 async fn a_room_joined_while_subscribed_arrives_as_an_insert() {
     let mut fixture = synced_account().await;
     let rooms = fixture.rooms();
-    let mut spaces = rooms.spaces();
-    let mut loaf = rooms.space(&id("loaf"));
-    let mut direct = rooms.direct_messages();
-    let mut home = rooms.home_rooms();
+    let mut spaces = rooms.spaces().unwrap();
+    let mut loaf = rooms.space(&id("loaf")).unwrap();
+    let mut direct = rooms.direct_messages().unwrap();
+    let mut home = rooms.home_rooms().unwrap();
     wait_for_rows(&mut spaces, &synced_spaces()).await;
     wait_for_rows(&mut loaf, &loaf_rows()).await;
     wait_for_rows(&mut direct, &synced_direct_rows()).await;
@@ -389,10 +400,10 @@ async fn a_room_joined_while_subscribed_arrives_as_an_insert() {
 async fn a_room_left_while_subscribed_leaves_as_a_remove() {
     let mut fixture = synced_account().await;
     let rooms = fixture.rooms();
-    let mut spaces = rooms.spaces();
-    let mut loaf = rooms.space(&id("loaf"));
-    let mut direct = rooms.direct_messages();
-    let mut home = rooms.home_rooms();
+    let mut spaces = rooms.spaces().unwrap();
+    let mut loaf = rooms.space(&id("loaf")).unwrap();
+    let mut direct = rooms.direct_messages().unwrap();
+    let mut home = rooms.home_rooms().unwrap();
     wait_for_rows(&mut spaces, &synced_spaces()).await;
     wait_for_rows(&mut loaf, &loaf_rows()).await;
     wait_for_rows(&mut direct, &synced_direct_rows()).await;
@@ -425,8 +436,8 @@ async fn a_room_left_while_subscribed_leaves_as_a_remove() {
 async fn a_change_elsewhere_sends_no_reset_or_clear() {
     let mut fixture = synced_account().await;
     let rooms = fixture.rooms();
-    let mut direct = rooms.direct_messages();
-    let mut home = rooms.home_rooms();
+    let mut direct = rooms.direct_messages().unwrap();
+    let mut home = rooms.home_rooms().unwrap();
     wait_for_rows(&mut direct, &synced_direct_rows()).await;
     wait_for_rows(&mut home, &synced_home_rooms()).await;
 
@@ -446,8 +457,8 @@ async fn a_change_elsewhere_sends_no_reset_or_clear() {
 async fn a_room_joined_with_its_space_never_shows_on_home() {
     let mut fixture = synced_account().await;
     let rooms = fixture.rooms();
-    let mut direct = rooms.direct_messages();
-    let mut home = rooms.home_rooms();
+    let mut direct = rooms.direct_messages().unwrap();
+    let mut home = rooms.home_rooms().unwrap();
     wait_for_rows(&mut direct, &synced_direct_rows()).await;
     wait_for_rows(&mut home, &synced_home_rooms()).await;
 
@@ -463,7 +474,7 @@ async fn a_room_joined_with_its_space_never_shows_on_home() {
                 .active_at(9),
         ]);
     });
-    let mut spaces = rooms.spaces();
+    let mut spaces = rooms.spaces().unwrap();
     let mut with_club = synced_spaces();
     with_club.insert(0, space("club", "Club"));
     wait_for_rows(&mut spaces, &with_club).await;
@@ -502,7 +513,7 @@ where
 #[tokio::test]
 async fn unjoined_rooms_come_from_the_hierarchy() {
     let fixture = synced_account().await;
-    let mut loaf = fixture.rooms().space(&id("loaf"));
+    let mut loaf = fixture.rooms().space(&id("loaf")).unwrap();
 
     wait_for_rows(&mut loaf, &loaf_rows()).await;
     assert!(!fixture.synced.iter().any(|room| room.id() == "!infra:example.org"));
@@ -512,7 +523,7 @@ async fn unjoined_rooms_come_from_the_hierarchy() {
 #[tokio::test]
 async fn a_nested_category_loads_its_own_children() {
     let fixture = synced_account().await;
-    let mut loaf = fixture.rooms().space(&id("loaf"));
+    let mut loaf = fixture.rooms().space(&id("loaf")).unwrap();
 
     wait_for_rows(&mut loaf, &loaf_rows()).await;
     let archive = loaf
@@ -526,7 +537,7 @@ async fn a_nested_category_loads_its_own_children() {
 #[tokio::test]
 async fn a_spaces_rows_survive_a_restart_offline() {
     let fixture = synced_account().await;
-    wait_for_rows(&mut fixture.rooms().space(&id("loaf")), &loaf_rows()).await;
+    wait_for_rows(&mut fixture.rooms().space(&id("loaf")).unwrap(), &loaf_rows()).await;
     quit(fixture.core).await;
 
     // Point the stored session at a port nothing listens on.
@@ -540,19 +551,19 @@ async fn a_spaces_rows_survive_a_restart_offline() {
         .unwrap();
 
     let core = fixture.device.launch().await;
-    assert_eq!(rooms(&core).space(&id("loaf")).rows(), loaf_rows());
+    assert_eq!(rooms(&core).space(&id("loaf")).unwrap().rows(), loaf_rows());
 }
 
 #[tokio::test]
 async fn a_failed_hierarchy_keeps_what_was_shown() {
     let mut fixture = synced_account().await;
-    wait_for_rows(&mut fixture.rooms().space(&id("loaf")), &loaf_rows()).await;
+    wait_for_rows(&mut fixture.rooms().space(&id("loaf")).unwrap(), &loaf_rows()).await;
     quit(fixture.core).await;
 
     fixture.loaf.refuse();
     let refused_before = fixture.loaf.answered();
     fixture.core = fixture.device.launch().await;
-    let mut loaf = fixture.rooms().space(&id("loaf"));
+    let mut loaf = fixture.rooms().space(&id("loaf")).unwrap();
     assert_eq!(loaf.rows(), loaf_rows());
     wait_until(async || fixture.loaf.answered() > refused_before).await;
 
@@ -582,7 +593,7 @@ async fn a_failed_hierarchy_keeps_what_was_shown() {
 async fn a_category_that_refuses_shows_with_no_channels() {
     let fixture = synced_account().await;
     fixture.projects.refuse();
-    let mut loaf = fixture.rooms().space(&id("loaf"));
+    let mut loaf = fixture.rooms().space(&id("loaf")).unwrap();
 
     wait_for_rows(
         &mut loaf,
@@ -598,13 +609,13 @@ async fn a_category_that_refuses_shows_with_no_channels() {
 #[tokio::test]
 async fn a_space_whose_hierarchy_failed_shows_its_rows_once_it_answers() {
     let mut fixture = synced_account().await;
-    wait_for_rows(&mut fixture.rooms().space(&id("loaf")), &loaf_rows()).await;
+    wait_for_rows(&mut fixture.rooms().space(&id("loaf")).unwrap(), &loaf_rows()).await;
     quit(fixture.core).await;
 
     fixture.loaf.refuse();
     let refused_before = fixture.loaf.answered();
     fixture.core = fixture.device.launch().await;
-    let mut loaf = fixture.rooms().space(&id("loaf"));
+    let mut loaf = fixture.rooms().space(&id("loaf")).unwrap();
     wait_until(async || fixture.loaf.answered() > refused_before).await;
 
     // The server answers again; nothing in sync changed, and the list is
@@ -645,13 +656,13 @@ async fn a_warm_up_cut_short_runs_again_on_the_next_start() {
 
     let core = device.launch().await;
     let alice = account(&core).unwrap();
-    wait_until(async || kept_space_rows(&alice, &id("loaf")).await == Some(loaf_rows())).await;
+    wait_until(async || kept_space_rows(&alice, &id("loaf")).await == Ok(Some(loaf_rows()))).await;
 }
 
 #[tokio::test]
 async fn a_room_in_a_space_is_not_on_home() {
     let fixture = synced_account().await;
-    let mut home = fixture.rooms().home_rooms();
+    let mut home = fixture.rooms().home_rooms().unwrap();
 
     wait_for_rows(&mut home, &synced_home_rooms()).await;
     for inside in ["welcome", "plans", "old"] {
@@ -664,7 +675,7 @@ async fn a_space_that_isnt_joined_is_an_empty_ended_list() {
     let fixture = synced_account().await;
 
     for not_a_joined_space in ["infra", "kitchen", "nowhere"] {
-        let mut list = fixture.rooms().space(&id(not_a_joined_space));
+        let mut list = fixture.rooms().space(&id(not_a_joined_space)).unwrap();
         assert_eq!(list.rows(), [], "{not_a_joined_space}");
         assert!(list.next().await.is_none(), "{not_a_joined_space}");
     }
@@ -676,10 +687,10 @@ async fn signing_out_ends_every_list() {
     fixture.homeserver.mount_logout(empty_ok(), 1).await;
     let alice = account(&fixture.core).unwrap();
     let rooms = alice.rooms();
-    let mut spaces = rooms.spaces();
-    let mut loaf = rooms.space(&id("loaf"));
-    let mut direct = rooms.direct_messages();
-    let mut home = rooms.home_rooms();
+    let mut spaces = rooms.spaces().unwrap();
+    let mut loaf = rooms.space(&id("loaf")).unwrap();
+    let mut direct = rooms.direct_messages().unwrap();
+    let mut home = rooms.home_rooms().unwrap();
     wait_for_rows(&mut loaf, &loaf_rows()).await;
 
     alice.sign_out().await;
@@ -688,7 +699,6 @@ async fn signing_out_ends_every_list() {
     wait_for_end(&mut direct).await;
     wait_for_end(&mut home).await;
     wait_until(async || fixture.device.is_wiped().await).await;
-    assert_eq!(rooms.spaces().rows(), []);
 }
 
 #[tokio::test]
@@ -712,7 +722,7 @@ async fn a_space_or_channel_with_no_name_that_shows_is_its_id() {
     let core = launch_signed_in(&homeserver, &device).await;
     let rooms = rooms(&core);
 
-    wait_for_rows(&mut rooms.spaces(), &[space("blank", "!blank:example.org")]).await;
+    wait_for_rows(&mut rooms.spaces().unwrap(), &[space("blank", "!blank:example.org")]).await;
     let named_by_id = |name: &str, joined| {
         SpaceRow::Channel(Channel {
             id: id(name),
@@ -721,7 +731,7 @@ async fn a_space_or_channel_with_no_name_that_shows_is_its_id() {
         })
     };
     wait_for_rows(
-        &mut rooms.space(&id("blank")),
+        &mut rooms.space(&id("blank")).unwrap(),
         &[named_by_id("quiet", true), named_by_id("unnamed", false)],
     )
     .await;

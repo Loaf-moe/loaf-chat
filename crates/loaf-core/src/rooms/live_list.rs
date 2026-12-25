@@ -3,7 +3,7 @@
 use alloc::boxed::Box;
 use core::hash::Hash;
 use core::pin::Pin;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use eyeball_im::{ObservableVector, ObservableVectorTransaction, VectorDiff};
 use futures_util::{Stream, StreamExt as _, stream};
@@ -193,7 +193,9 @@ impl<T: Clone> From<Change<T>> for VectorDiff<T> {
 /// leaving kept rows in place: rows whose key is gone are removed, a row
 /// whose key stays but whose value changed is set, a row that moved is
 /// removed where it was and inserted where it goes, and rows left over at
-/// the end are removed, last first.
+/// the end are removed, last first. The list is searched for a row only
+/// when it holds one of that key further on, so a row that is new costs
+/// no search.
 fn changes_between<T>(current: &[T], rows: Vec<T>) -> Vec<Change<T>>
 where
     T: Keyed + Clone + PartialEq,
@@ -211,31 +213,43 @@ where
         }
     }
 
+    // How many rows of each key the list holds from the index being
+    // looked at on.
+    let mut ahead: HashMap<T::Key, usize> = HashMap::new();
+    for row in &list {
+        let count = ahead.entry(row.key()).or_default();
+        *count = count.saturating_add(1);
+    }
+
     for (index, row) in rows.into_iter().enumerate() {
         let key = row.key();
-        match list.get(index) {
-            Some(current) if *current == row => {}
-            Some(current) if current.key() == key => {
-                if let Some(slot) = list.get_mut(index) {
-                    slot.clone_from(&row);
-                }
+        let is_in_place = list.get(index).is_some_and(|current| current.key() == key);
+        let is_ahead = ahead.get(&key).is_some_and(|count| *count > 0);
+        if is_ahead && let Some(count) = ahead.get_mut(&key) {
+            *count = count.saturating_sub(1);
+        }
+        if is_in_place {
+            if let Some(slot) = list.get_mut(index)
+                && *slot != row
+            {
+                slot.clone_from(&row);
                 changes.push(Change::Set { index, value: row });
             }
-            _ => {
-                let later = list
-                    .iter()
-                    .enumerate()
-                    .skip(index.saturating_add(1))
-                    .find(|(_, current)| current.key() == key)
-                    .map(|(from, _)| from);
-                if let Some(from) = later {
-                    list.remove(from);
-                    changes.push(Change::Remove { index: from });
-                }
-                list.insert(index, row.clone());
-                changes.push(Change::Insert { index, value: row });
-            }
+            continue;
         }
+        if is_ahead
+            && let Some(from) = list
+                .iter()
+                .enumerate()
+                .skip(index.saturating_add(1))
+                .find(|(_, current)| current.key() == key)
+                .map(|(from, _)| from)
+        {
+            list.remove(from);
+            changes.push(Change::Remove { index: from });
+        }
+        list.insert(index, row.clone());
+        changes.push(Change::Insert { index, value: row });
     }
 
     // Rows that share a key with an earlier one can be left over.
@@ -248,11 +262,15 @@ where
 
 /// Changes `list` into `rows` with the inserts, removes and sets
 /// [`changes_between`] finds, sent as one batch. Every list goes through
-/// this, so the apps only ever see inserts, removes and sets.
+/// this, so the apps only ever see inserts, removes and sets. A list that
+/// already holds `rows` is left alone, and nothing is sent.
 pub(crate) fn reconcile<T>(list: &mut ObservableVector<T>, rows: Vec<T>)
 where
     T: Keyed + Clone + PartialEq + Send + Sync + 'static,
 {
+    if list.iter().eq(&rows) {
+        return;
+    }
     let current: Vec<T> = list.iter().cloned().collect();
     let changes = changes_between(&current, rows);
     let mut list = list.transaction();

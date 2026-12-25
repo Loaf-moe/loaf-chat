@@ -6,7 +6,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::error::Category;
 use url::Url;
 
-use super::error::RestoreError;
 use super::sdk::UserIdFault;
 use super::{DeviceId, UserId};
 
@@ -53,10 +52,10 @@ pub(crate) enum StoredAuth {
     },
 }
 
-/// The stored secret isn't a session this version can read. Its text never
-/// holds a value from the secret, which carries the tokens.
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum CorruptSession {
+/// Why the stored secret isn't a session this version can read. Its text
+/// never holds a value from the secret, which carries the tokens.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum CorruptSession {
     /// The secret isn't the JSON of a session.
     #[error(transparent)]
     Json(#[from] JsonFault),
@@ -67,39 +66,53 @@ pub(crate) enum CorruptSession {
 
 /// Where and how the secret failed to parse as a session, read from
 /// `serde_json`'s error without the values it quotes.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("{problem} at line {line}, column {column}")]
-pub(crate) struct JsonFault {
+pub struct JsonFault {
     /// What is wrong with the text.
-    problem: &'static str,
+    pub problem: JsonProblem,
     /// The line it went wrong on, from 1.
-    line: usize,
+    pub line: usize,
     /// The column it went wrong at, from 1.
-    column: usize,
+    pub column: usize,
+}
+
+/// What is wrong with text that should be a session's JSON.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum JsonProblem {
+    /// Reading it failed before it could be parsed.
+    #[error("the text couldn't be read")]
+    Unread,
+    /// It isn't JSON.
+    #[error("the text isn't JSON")]
+    NotJson,
+    /// It is JSON of another shape than a session's.
+    #[error("the JSON isn't shaped like a session")]
+    WrongShape,
+    /// It ends before the JSON does.
+    #[error("the text is cut short")]
+    CutShort,
+}
+
+impl From<Category> for JsonProblem {
+    /// The problem `serde_json` files an error under.
+    fn from(category: Category) -> Self {
+        match category {
+            Category::Io => Self::Unread,
+            Category::Syntax => Self::NotJson,
+            Category::Data => Self::WrongShape,
+            Category::Eof => Self::CutShort,
+        }
+    }
 }
 
 impl From<serde_json::Error> for JsonFault {
     /// The kind of fault `error` is, with its line and column.
     fn from(error: serde_json::Error) -> Self {
-        let problem = match error.classify() {
-            Category::Io => "the text couldn't be read",
-            Category::Syntax => "the text isn't JSON",
-            Category::Data => "the JSON isn't shaped like a session",
-            Category::Eof => "the text is cut short",
-        };
         Self {
-            problem,
+            problem: error.classify().into(),
             line: error.line(),
             column: error.column(),
-        }
-    }
-}
-
-impl From<CorruptSession> for RestoreError {
-    /// The stored session didn't parse.
-    fn from(error: CorruptSession) -> Self {
-        Self::Unreadable {
-            message: error.to_string(),
         }
     }
 }

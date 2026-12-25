@@ -24,7 +24,7 @@ use tempfile::TempDir;
 use tokio::time::{sleep, timeout};
 use url::Url;
 use wiremock::matchers::{body_partial_json, header, method, path, path_regex};
-use wiremock::{Match, Mock, Request, Respond, ResponseTemplate};
+use wiremock::{Match, Mock, MockBuilder, Request, Respond, ResponseTemplate};
 
 pub const ACCESS: &str = "syt_access_secret";
 pub const REFRESH: &str = "syr_refresh_secret";
@@ -37,6 +37,8 @@ pub const SESSION_KEY: &str = "session";
 pub const PASSPHRASE_KEY: &str = "store-passphrase";
 /// A rate limit that doesn't fall on a whole second.
 pub const RETRY_AFTER_MS: u32 = 1500;
+/// Where a client asks which Matrix versions and features a server has.
+pub const VERSIONS_PATH: &str = "/_matrix/client/versions";
 /// Where a client reads its account's display name.
 pub const DISPLAY_NAME_PATH: &str = "^/_matrix/client/v3/profile/[^/]+/displayname$";
 
@@ -543,16 +545,30 @@ pub async fn take_server_down(homeserver: &MockHomeserver) -> ServerDown {
     let down = Arc::new(AtomicBool::new(true));
     for requests in [
         Mock::given(method("POST")).and(path(SLIDING_SYNC_PATH)),
-        Mock::given(method("GET")).and(path("/_matrix/client/versions")),
+        Mock::given(method("GET")).and(path(VERSIONS_PATH)),
     ] {
-        requests
-            .and(WhileDown(Arc::clone(&down)))
-            .respond_with(ResponseTemplate::new(404))
-            .with_priority(1)
-            .mount(&homeserver.mock)
-            .await;
+        mount_outage(homeserver, requests, &down).await;
     }
     ServerDown(down)
+}
+
+/// Takes `homeserver`'s `/versions` down, and nothing else, until the
+/// returned value is dropped.
+pub async fn take_versions_down(homeserver: &MockHomeserver) -> ServerDown {
+    let down = Arc::new(AtomicBool::new(true));
+    mount_outage(homeserver, Mock::given(method("GET")).and(path(VERSIONS_PATH)), &down).await;
+    ServerDown(down)
+}
+
+/// Answers `requests` with a 404 that has no Matrix body while `down` is
+/// set, before any other answer mounted for them.
+async fn mount_outage(homeserver: &MockHomeserver, requests: MockBuilder, down: &Arc<AtomicBool>) {
+    requests
+        .and(WhileDown(Arc::clone(down)))
+        .respond_with(ResponseTemplate::new(404))
+        .with_priority(1)
+        .mount(&homeserver.mock)
+        .await;
 }
 
 /// Holds the next answer to `space`'s hierarchy, holding `children`, until

@@ -5,6 +5,8 @@
 use core::error::Error;
 use core::iter::{empty, successors};
 use core::time::Duration;
+#[cfg(any(test, feature = "test-support"))]
+use std::io;
 use std::path::Path;
 use std::time::SystemTime;
 
@@ -29,6 +31,7 @@ use matrix_sdk::ruma::{IdParseError, OwnedDeviceId, OwnedUserId, UserId as SdkUs
 use matrix_sdk::store::RoomLoadSettings;
 use matrix_sdk::{
     AuthSession, Client, ClientBuildError, HttpError, RefreshTokenError, SessionChange, SessionMeta, SessionTokens,
+    StoreError,
 };
 use tokio::sync::broadcast::Receiver;
 use tokio::sync::broadcast::error::RecvError;
@@ -51,6 +54,9 @@ const LOGIN_TOKEN_PARAM: &str = "loginToken";
 
 /// How long a server logout may take before local data is wiped anyway.
 const LOGOUT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The store's custom value that keeps the account's display name.
+const DISPLAY_NAME: &[u8] = b"loaf.display_name";
 
 /// Sign-in requests fail at once, with no retry, so a rate limit reaches
 /// the UI as soon as the server answers.
@@ -253,6 +259,124 @@ impl MatrixClient {
             ProfileError::from(&error)
         })
     }
+
+    /// The account's display name as kept with the store; `None` when none
+    /// is kept or it couldn't be read, which is logged.
+    pub(crate) async fn kept_display_name(&self) -> Option<String> {
+        match self.kept_value(DISPLAY_NAME).await {
+            Ok(name) => name.and_then(|name| String::from_utf8(name).ok()),
+            Err(error) => {
+                tracing::warn!(%error, "couldn't read the kept display name");
+                None
+            }
+        }
+    }
+
+    /// Keeps `name` with the store as the account's display name; `None`
+    /// keeps that it has none.
+    ///
+    /// # Errors
+    ///
+    /// The store wouldn't take it.
+    pub(crate) async fn keep_display_name(&self, name: Option<&str>) -> Result<(), StoreError> {
+        self.keep_value(DISPLAY_NAME, name.map(|name| name.as_bytes().to_vec()))
+            .await
+    }
+
+    /// What the core keeps with the client's store under `key`; `None` when
+    /// it keeps nothing there. Sign-out deletes the store, and every value
+    /// kept with it.
+    ///
+    /// # Errors
+    ///
+    /// The store couldn't be read.
+    pub(crate) async fn kept_value(&self, key: &[u8]) -> Result<Option<Vec<u8>>, StoreError> {
+        self.0.state_store().get_custom_value(key).await
+    }
+
+    /// Keeps `value` with the client's store under `key`; `None` removes
+    /// what is kept there.
+    ///
+    /// # Errors
+    ///
+    /// The store wouldn't take it.
+    pub(crate) async fn keep_value(&self, key: &[u8], value: Option<Vec<u8>>) -> Result<(), StoreError> {
+        #[cfg(any(test, feature = "test-support"))]
+        self.fail_if_broken(Seam::KeptValues).await?;
+        let store = self.0.state_store();
+        match value {
+            Some(value) => store.set_custom_value(key, value).await,
+            None => store.remove_custom_value(key).await,
+        }
+        .map(|_previous| ())
+    }
+}
+
+/// Something a test breaks in a client's store, to see what the core does
+/// when a real store fails there. Only test builds have it.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Seam {
+    /// Setting the sync up, at every later start.
+    SyncSetup,
+    /// Keeping a value with the store.
+    KeptValues,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Seam {
+    /// The store's custom value that says this is broken.
+    const fn key(self) -> &'static [u8] {
+        match self {
+            Self::SyncSetup => b"loaf.test.fail_sync_setup",
+            Self::KeptValues => b"loaf.test.refuse_kept_values",
+        }
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl MatrixClient {
+    /// Breaks `seam` in the client's store, or mends it.
+    ///
+    /// # Errors
+    ///
+    /// The store wouldn't take the value that says so.
+    pub(crate) async fn set_broken(&self, seam: Seam, broken: bool) -> Result<(), StoreError> {
+        let store = self.0.state_store();
+        if broken {
+            store.set_custom_value(seam.key(), vec![1]).await
+        } else {
+            store.remove_custom_value(seam.key()).await
+        }
+        .map(|_previous| ())
+    }
+
+    /// Forgets what the server said of its versions and features, in
+    /// memory and in the store, as a store that never held an answer.
+    ///
+    /// # Errors
+    ///
+    /// The store wouldn't let go of it.
+    pub(crate) async fn forget_server_versions(&self) -> Result<(), StoreError> {
+        match self.0.reset_supported_versions().await {
+            Ok(()) => Ok(()),
+            Err(matrix_sdk::Error::StateStore(error)) => Err(*error),
+            Err(other) => Err(StoreError::backend(other)),
+        }
+    }
+
+    /// Fails as a store that won't answer does when a test has broken
+    /// `seam`.
+    ///
+    /// # Errors
+    ///
+    /// `seam` is broken, or the store couldn't be read.
+    pub(crate) async fn fail_if_broken(&self, seam: Seam) -> Result<(), StoreError> {
+        if self.0.state_store().get_custom_value(seam.key()).await?.is_some() {
+            return Err(StoreError::backend(io::Error::other("a test broke the store here")));
+        }
+        Ok(())
+    }
 }
 
 /// What happened to a signed-in client's tokens.
@@ -301,7 +425,7 @@ pub(crate) async fn build_sign_in_client(
 impl From<ClientBuildError> for RestoreError {
     /// The store wouldn't open, for instance with the wrong passphrase.
     fn from(error: ClientBuildError) -> Self {
-        Self::WontRestore {
+        Self::StoreWontOpen {
             message: error.to_string(),
         }
     }
@@ -310,7 +434,7 @@ impl From<ClientBuildError> for RestoreError {
 impl From<matrix_sdk::Error> for RestoreError {
     /// The store opened but wouldn't take the session.
     fn from(error: matrix_sdk::Error) -> Self {
-        Self::WontRestore {
+        Self::SessionRefused {
             message: error.to_string(),
         }
     }
@@ -815,11 +939,11 @@ impl From<NoSession> for FinishError {
 
 /// Why matrix-sdk refused the session's user id, in its words, which name
 /// the rule the id breaks and never quote the id.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("matrix-sdk refused its user id: {reason}")]
-pub(crate) struct UserIdFault {
+pub struct UserIdFault {
     /// matrix-sdk's text.
-    reason: String,
+    pub reason: String,
 }
 
 impl From<IdParseError> for UserIdFault {

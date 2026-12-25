@@ -5,6 +5,8 @@ mod error;
 /// The session itself: discovery, signing in on a fresh store, restoring at
 /// start, refresh and sign-out.
 mod lifecycle;
+/// The account's own profile, as the profile card shows it.
+mod profile;
 /// Everything that touches matrix-sdk's types.
 mod sdk;
 /// Server input and the sign-in methods a server offers.
@@ -19,13 +21,19 @@ mod stored;
 mod username;
 
 pub use error::{
-    AccountError, BrowserError, DiscoverError, EmptyFields, FinishError, InvalidUserId, NotStarted, PasswordError,
-    ProfileError, Refusal, RestoreError, Unreachable,
+    AccountError, BrowserError, DiscoverError, EmptyFields, Ended, FinishError, InvalidUserId, NotStarted,
+    PasswordError, ProfileError, Refusal, RestoreError, Unreachable,
 };
 pub use lifecycle::Session;
+pub(crate) use profile::AccountProfile;
+pub use profile::{Profile, Profiles};
 pub(crate) use sdk::MatrixClient;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use sdk::Seam;
+pub use sdk::UserIdFault;
 pub use sign_in::{BrowserSignIn, PasswordSignIn, Server};
 pub use state::{Account, SessionState, SessionStates, SignedOut};
+pub use stored::{CorruptSession, JsonFault, JsonProblem};
 pub use username::Username;
 
 use serde::{Deserialize, Serialize};

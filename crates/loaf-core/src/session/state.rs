@@ -7,14 +7,19 @@ use core::fmt;
 
 use eyeball::Subscriber;
 
-use super::error::{DiscoverError, ProfileError, RestoreError};
+use super::error::{DiscoverError, Ended, ProfileError, RestoreError};
 use super::lifecycle::Session;
+use super::profile::Profiles;
+#[cfg(any(test, feature = "test-support"))]
+use super::sdk::{MatrixClient, Seam};
 use super::sign_in::Server;
 use super::stored::StoredSession;
 use super::{DeviceId, UserId};
-use crate::rooms::{Profiles, Rooms};
+use crate::rooms::Rooms;
 #[cfg(any(test, feature = "test-support"))]
-use crate::rooms::{RoomId, SpaceRow, break_sync_setup, kept_space_rows};
+use crate::rooms::{RoomId, SpaceRow, kept_space_rows};
+#[cfg(any(test, feature = "test-support"))]
+use crate::test_support::SeamError;
 
 /// Who is signed in on this device. A device id belongs to one sign-in, so
 /// it tells that sign-in from any later one.
@@ -190,11 +195,12 @@ impl Account {
     /// The account's profile, kept with the store so it is there at once,
     /// offline too, and asked of the server as sync runs. Ends with the
     /// sign-in.
-    #[must_use]
-    pub fn profile(&self) -> Profiles {
-        self.session
-            .rooms_of(&self.login.device)
-            .map_or_else(Profiles::ended, |rooms| rooms.profiles())
+    ///
+    /// # Errors
+    ///
+    /// [`Ended`] once the account has been signed out.
+    pub fn profile(&self) -> Result<Profiles, Ended> {
+        Ok(self.session.profile_of(&self.login.device)?.profiles())
     }
 
     /// The account's rooms and their sync.
@@ -214,27 +220,51 @@ impl Account {
 
 #[cfg(any(test, feature = "test-support"))]
 impl Account {
-    /// Makes setting the sync up fail on every later start of this
-    /// sign-in's store; does nothing once it has been signed out.
+    /// Breaks `seam` in this sign-in's store, or mends it.
     ///
     /// # Errors
     ///
-    /// The store wouldn't take the value that says so.
-    pub(crate) async fn break_sync_setup(&self) -> Result<(), matrix_sdk::StoreError> {
-        let Some(client) = self.session.client_of(&self.login.device) else {
-            return Ok(());
-        };
-        self.session.run(async move { break_sync_setup(&client).await }).await
+    /// See [`SeamError`].
+    pub(crate) async fn set_broken(&self, seam: Seam, broken: bool) -> Result<(), SeamError> {
+        let client = self.client()?;
+        Ok(self
+            .session
+            .run(async move { client.set_broken(seam, broken).await })
+            .await?)
+    }
+
+    /// Forgets what the server said of its versions and features, as a
+    /// store that never held an answer.
+    ///
+    /// # Errors
+    ///
+    /// See [`SeamError`].
+    pub(crate) async fn forget_server_versions(&self) -> Result<(), SeamError> {
+        let client = self.client()?;
+        Ok(self
+            .session
+            .run(async move { client.forget_server_versions().await })
+            .await?)
     }
 
     /// The rows this sign-in's store keeps for `space`; `None` when it
-    /// keeps none, or once it has been signed out.
-    pub(crate) async fn kept_space_rows(&self, space: &RoomId) -> Option<Vec<SpaceRow>> {
-        let client = self.session.client_of(&self.login.device)?;
+    /// keeps none.
+    ///
+    /// # Errors
+    ///
+    /// [`Ended`] once the account has been signed out.
+    pub(crate) async fn kept_space_rows(&self, space: &RoomId) -> Result<Option<Vec<SpaceRow>>, Ended> {
+        let client = self.client()?;
         let space = space.clone();
-        self.session
+        Ok(self
+            .session
             .run(async move { kept_space_rows(&client, &space).await })
-            .await
+            .await)
+    }
+
+    /// This sign-in's client.
+    fn client(&self) -> Result<MatrixClient, Ended> {
+        self.session.client_of(&self.login.device).ok_or(Ended)
     }
 }
 

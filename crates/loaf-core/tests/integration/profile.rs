@@ -6,7 +6,8 @@ use core::time::Duration;
 
 use loaf_core::core::Core;
 use loaf_core::ports::secret_store::SecretStore as _;
-use loaf_core::rooms::{Profile, Profiles, Reachability, SyncState, SyncStates};
+use loaf_core::rooms::{Reachability, SyncState, SyncStates};
+use loaf_core::session::{Profile, Profiles};
 use loaf_core::test_support::{RoomListAnswer, SyncedRoom, mount_sliding_sync};
 use serde_json::json;
 use tokio::time::timeout;
@@ -68,12 +69,12 @@ impl Fixture {
 
 /// The signed-in account's sync states.
 fn sync_states(core: &Core) -> SyncStates {
-    account(core).unwrap().rooms().sync()
+    account(core).unwrap().rooms().sync().unwrap()
 }
 
 /// The signed-in account's profiles.
 fn profiles(core: &Core) -> Profiles {
-    account(core).unwrap().profile()
+    account(core).unwrap().profile().unwrap()
 }
 
 /// A profile with `name`.

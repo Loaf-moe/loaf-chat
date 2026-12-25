@@ -191,7 +191,9 @@ that muted category.
 ## Core
 
 Everything here hangs off the signed-in handle, so it exists only while an
-account is signed in: `account.rooms()` returns a `Rooms` handle.
+account is signed in: `account.rooms()` returns a `Rooms` handle. Once the
+account has been signed out, every call on `Rooms` and `account.profile()`
+returns `Err(Ended)`, and what they handed out before has ended.
 
 ### Sync
 
@@ -215,6 +217,13 @@ offline mode on.
 `reachable` is `Reachable` or `CantReach { server }`. A sync that stops
 for any other reason is restarted by the core with backoff and reported as
 `CantReach` for as long as it isn't running; the cause is logged.
+
+Before the first sync on a store the core asks the server's `/versions`
+whether it has Simplified Sliding Sync, and nothing syncs until it has
+answered. A server that doesn't answer is `CantReach` and is asked again,
+waiting longer each time. A server that says no is `Unsupported`, and is
+asked again each time sync starts (a launch, or coming back to the
+foreground), so a server that gains sliding sync starts syncing then.
 
 `expected` is the count the server gives for the SDK's all-rooms list and
 `arrived` the entries that list holds, so both count every kind of room on
@@ -252,8 +261,12 @@ core's own immutable values.
   space's own hierarchy fails, what it showed stays and the core asks
   again, waiting longer each time (1 s up to a minute), so a space opened
   offline fills in once the server answers.
-- `rooms.space(id)` for a space that isn't joined, or after sign-out,
-  yields an empty list that ends.
+- `rooms.space(id)` for a space that isn't joined yields an empty list
+  that ends.
+- A room id is whatever ruma takes as one: text that starts with `!` and
+  holds no NUL. `RoomId::try_from` reads the text as given.
+- A direct room is named by the people the server picks for it (its
+  heroes), with the account itself left out when a server lists it.
 
 ### Profile
 
@@ -265,7 +278,9 @@ starts from the name the core kept with the store, so a cached or offline
 start has it at once. The core asks the server for the name when sync
 starts, each time sync comes back after `CantReach`, and whenever sync
 delivers the account's own member event (a name change reaches every joined
-room that way, on any server); a different answer is kept and published.
+room that way, on any server); a different answer is kept with the store
+and then published. A name the store won't take is not published, so what
+shows is always what a later start shows; the next ask writes it again.
 The app shows the user id's local part until a name is known.
 
 ### Errors and MSCs

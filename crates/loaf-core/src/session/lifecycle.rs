@@ -16,17 +16,20 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use url::Url;
 
-use super::error::{DiscoverError, FinishError, NotStarted, RestoreError};
+use super::error::{DiscoverError, Ended, FinishError, NotStarted, RestoreError};
+use super::profile::AccountProfile;
+#[cfg(any(test, feature = "test-support"))]
+use super::sdk::Seam;
 use super::sdk::{MatrixClient, TokenChange, TokenChanges};
 use super::sign_in::Server;
 use super::state::{Login, LoginState, SessionStates};
 use super::stored::{PASSPHRASE_KEY, SESSION_KEY, StoredSession};
-use super::{DeviceId, sdk, server};
+use super::{DeviceId, UserId, sdk, server};
 use crate::core::{AppState, CoreRuntime, Platform};
 use crate::ports::auth_browser::AuthBrowser;
 use crate::ports::secret_store::{SecretStore, SecretStoreError};
 use crate::retry::next_retry;
-use crate::rooms::RoomsService;
+use crate::rooms::{RoomsService, SyncSetupError};
 
 /// Characters in the passphrase that encrypts the SDK store.
 const PASSPHRASE_LENGTH: usize = 32;
@@ -61,16 +64,28 @@ pub struct Session {
     signed_in: Mutex<Option<SignedInClient>>,
 }
 
-/// A signed-in client, its sync and the task writing its refreshed tokens.
+/// A signed-in client, its sync, its account's profile and the task writing
+/// its refreshed tokens.
 struct SignedInClient {
     /// Signed in and refreshing its own tokens.
     client: MatrixClient,
     /// The account's sync, running while the app is in the foreground.
     rooms: Arc<RoomsService>,
+    /// The account's profile, asked for when the sync says to.
+    profile: AccountProfile,
     /// The device this sign-in made, which no other sign-in shares.
     device: DeviceId,
     /// Runs [`watch_token_changes`] for `client`.
     change_watcher: JoinHandle<()>,
+}
+
+/// A signed-in account's sync, set up on its store, and the profile the
+/// sync keeps current.
+struct AccountServices {
+    /// The account's sync, not yet started.
+    rooms: Arc<RoomsService>,
+    /// The account's profile.
+    profile: AccountProfile,
 }
 
 impl Drop for Session {
@@ -215,13 +230,30 @@ impl Session {
             .map(|signed_in| (signed_in.client.clone(), Arc::clone(&signed_in.rooms)))
     }
 
-    /// The sync of the sign-in that made `device`; `None` once that sign-in
-    /// has ended, whoever is signed in now.
-    pub(crate) fn rooms_of(&self, device: &DeviceId) -> Option<Arc<RoomsService>> {
+    /// The sync of the sign-in that made `device`.
+    ///
+    /// # Errors
+    ///
+    /// [`Ended`] once that sign-in has ended, whoever is signed in now.
+    pub(crate) fn rooms_of(&self, device: &DeviceId) -> Result<Arc<RoomsService>, Ended> {
         self.lock_signed_in()
             .as_ref()
             .filter(|signed_in| signed_in.device == *device)
             .map(|signed_in| Arc::clone(&signed_in.rooms))
+            .ok_or(Ended)
+    }
+
+    /// The profile of the account whose sign-in made `device`.
+    ///
+    /// # Errors
+    ///
+    /// [`Ended`] once that sign-in has ended, whoever is signed in now.
+    pub(crate) fn profile_of(&self, device: &DeviceId) -> Result<AccountProfile, Ended> {
+        self.lock_signed_in()
+            .as_ref()
+            .filter(|signed_in| signed_in.device == *device)
+            .map(|signed_in| signed_in.profile.clone())
+            .ok_or(Ended)
     }
 
     /// The client of the sign-in that made `device`; `None` once that
@@ -300,7 +332,7 @@ impl Session {
     /// The rest of a sign-in the server has answered: `finishing` signs
     /// `client` in, then the session and `passphrase` are written, the sync
     /// is set up and `SignedIn` is published. Any failure leaves nothing
-    /// behind.
+    /// behind, and one after the client signed in logs it out on the server.
     async fn keep_answered_sign_in<E>(
         self: &Arc<Self>,
         client: MatrixClient,
@@ -315,37 +347,52 @@ impl Session {
             self.wipe_store().await;
             return Err(error);
         }
-        match self.write_session_and_set_up_sync(&client, passphrase).await {
-            Ok((session, rooms)) => {
-                self.set_signed_in(client, rooms, Login::from(session)).await;
-                Ok(())
-            }
-            Err(error) => {
-                tracing::warn!(%error, "couldn't keep the signed-in session; logging it out");
-                client.log_out_on_server().await;
-                client.close_stores().await;
-                self.wipe_store_and_secrets().await;
-                Err(error.into())
-            }
-        }
+        let session = match self.write_session_of(&client, passphrase).await {
+            Ok(session) => session,
+            Err(error) => return Err(self.log_out_and_wipe(&client, error).await.into()),
+        };
+        let services = match self.set_up_sync(&client, &session.user).await {
+            Ok(services) => services,
+            Err(error) => return Err(self.log_out_and_wipe(&client, error.into()).await.into()),
+        };
+        self.set_signed_in(client, services, Login::from(session)).await;
+        Ok(())
     }
 
-    /// Writes the session `client` holds and `passphrase`, then sets the
-    /// sync up on `client`'s store.
+    /// Logs `error`, which stopped a signed-in `client` from being kept,
+    /// logs the client out on the server, closes its stores and wipes this
+    /// device's data; gives `error` back.
+    async fn log_out_and_wipe(&self, client: &MatrixClient, error: FinishError) -> FinishError {
+        tracing::warn!(%error, "couldn't keep the signed-in session; logging it out");
+        client.log_out_on_server().await;
+        client.close_stores().await;
+        self.wipe_store_and_secrets().await;
+        error
+    }
+
+    /// Writes the session `client` holds, then `passphrase`.
     ///
     /// # Errors
     ///
-    /// The client holds no session, the secret store wouldn't take it, or
-    /// the sync couldn't be set up.
-    async fn write_session_and_set_up_sync(
-        &self,
-        client: &MatrixClient,
-        passphrase: &str,
-    ) -> Result<(StoredSession, Arc<RoomsService>), FinishError> {
+    /// The client holds no session, or the secret store wouldn't take it.
+    async fn write_session_of(&self, client: &MatrixClient, passphrase: &str) -> Result<StoredSession, FinishError> {
         let session = client.stored_session().await?;
         self.write_session_and_passphrase(&session, passphrase).await?;
-        let rooms = RoomsService::new(client, &session.user, &self.runtime).await?;
-        Ok((session, rooms))
+        Ok(session)
+    }
+
+    /// Reads the profile kept for `user` in `client`'s store and sets the
+    /// sync up on that store, not yet started.
+    ///
+    /// # Errors
+    ///
+    /// The sync couldn't be set up.
+    async fn set_up_sync(&self, client: &MatrixClient, user: &UserId) -> Result<AccountServices, SyncSetupError> {
+        #[cfg(any(test, feature = "test-support"))]
+        client.fail_if_broken(Seam::SyncSetup).await?;
+        let profile = AccountProfile::load(client).await;
+        let rooms = RoomsService::new(client, user, &self.runtime, profile.clone()).await?;
+        Ok(AccountServices { rooms, profile })
     }
 
     /// Writes `session`, then the passphrase its store is encrypted with.
@@ -374,7 +421,9 @@ impl Session {
     /// the next launch can retry. A failure is published in `SignedOut`.
     pub(crate) async fn restore_stored_session(self: &Arc<Self>) {
         match self.restore_stored_client().await {
-            Ok(Some((client, rooms, session))) => self.set_signed_in(client, rooms, Login::from(session)).await,
+            Ok(Some((client, services, session))) => {
+                self.set_signed_in(client, services, Login::from(session)).await;
+            }
             // The first launch: there is nothing to restore, and nothing to say.
             Ok(None) => self.wipe_store_and_secrets().await,
             Err(error) => self.report_restore_error(error).await,
@@ -403,7 +452,7 @@ impl Session {
     /// set up on it.
     async fn restore_stored_client(
         &self,
-    ) -> Result<Option<(MatrixClient, Arc<RoomsService>, StoredSession)>, RestoreError> {
+    ) -> Result<Option<(MatrixClient, AccountServices, StoredSession)>, RestoreError> {
         let Some(secret) = self.secrets.get(SESSION_KEY).await? else {
             return Ok(None);
         };
@@ -421,8 +470,8 @@ impl Session {
             client.close_stores().await;
             return Err(RestoreError::KeysMissing);
         }
-        match RoomsService::new(&client, &session.user, &self.runtime).await {
-            Ok(rooms) => Ok(Some((client, rooms, session))),
+        match self.set_up_sync(&client, &session.user).await {
+            Ok(services) => Ok(Some((client, services, session))),
             Err(error) => {
                 client.close_stores().await;
                 Err(error.into())
@@ -431,9 +480,10 @@ impl Session {
     }
 
     /// Holds `client` as the one signed in as `login`, starts writing its
-    /// refreshed tokens, starts `rooms` syncing in the foreground, and
-    /// publishes `SignedIn`.
-    async fn set_signed_in(self: &Arc<Self>, client: MatrixClient, rooms: Arc<RoomsService>, login: Login) {
+    /// refreshed tokens, starts the sync of `services` in the foreground,
+    /// and publishes `SignedIn`.
+    async fn set_signed_in(self: &Arc<Self>, client: MatrixClient, services: AccountServices, login: Login) {
+        let AccountServices { rooms, profile } = services;
         // Held until the client is in place, so a state reported meanwhile
         // waits and then reaches it.
         let app_state = self.app_state.lock().await;
@@ -447,6 +497,7 @@ impl Session {
         *self.lock_signed_in() = Some(SignedInClient {
             client,
             rooms,
+            profile,
             device: login.device().clone(),
             change_watcher,
         });
@@ -490,6 +541,7 @@ impl Session {
         if let Some(SignedInClient {
             client,
             rooms,
+            profile: _,
             device: _,
             change_watcher: _,
         }) = signed_in
@@ -521,6 +573,7 @@ impl Session {
                 if let Some(SignedInClient {
                     client,
                     rooms,
+                    profile: _,
                     device: _,
                     change_watcher,
                 }) = signed_in

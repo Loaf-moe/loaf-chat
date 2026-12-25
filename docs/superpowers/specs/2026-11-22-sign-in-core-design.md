@@ -184,18 +184,35 @@ enum Unreachable {
 enum FinishError {
     Sdk { message: String },               // matrix-sdk's store or session set-up
     Secrets(SecretStoreError),
+    SyncSetup(SyncSetupError),             // sync couldn't be set up on the new store
 }
 
 /// Why the session stored on this device didn't sign in at start.
 enum RestoreError {
     SecretStore(SecretStoreError),         // reading the session or passphrase errored
-    Unreadable { message: String },        // how and where it doesn't parse; never a stored value
+    Unreadable(CorruptSession),            // how and where it doesn't parse; never a stored value
     NoPassphrase,                          // the session is stored, its store's passphrase isn't
-    WontRestore { message: String },       // the Matrix store wouldn't open or take the session
+    StoreWontOpen { message: String },     // the Matrix store wouldn't open
+    SessionRefused { message: String },    // the open store wouldn't take the session
     KeysMissing,                           // the Matrix store lacks the session's keys
-    SyncSetup { message: String },         // sync couldn't be set up on the store
+    SyncSetup(SyncSetupError),             // sync couldn't be set up on the store
 }
 restore_error.keeps_local_data()           // true for SecretStore and SyncSetup
+
+/// What is wrong with the stored session's text.
+enum CorruptSession {
+    Json(JsonFault),                       // { problem, line, column }
+    UserId(UserIdFault),                   // { reason }: the rule its user id breaks
+}
+enum JsonProblem { Unread, NotJson, WrongShape, CutShort }
+
+/// Why sync couldn't be set up on the account's store, by what failed,
+/// each with the SDK's own text.
+enum SyncSetupError {
+    SyncService(SyncFailure),              // RoomList, EncryptionSync or Supervisor { message }
+    RoomList { message: String },
+    Store { message: String },
+}
 
 enum ProfileError {
     SignedOut,                             // the account's handle outlived it
@@ -382,10 +399,11 @@ store, restore it and set the sync up on it: `SignedIn` with no network.
 With no `session` stored, the core wipes whatever is left and starts
 `SignedOut` with no `restore_error`. Every other outcome starts `SignedOut`
 with its `RestoreError`, and is logged. A corrupt `session`
-(`Unreadable`, whose message says how and where it failed to parse, or
+(`Unreadable`, which says how and where it failed to parse, or
 the rule its user id breaks, and never quotes a value from the session,
 which holds the tokens), a missing passphrase (`NoPassphrase`), a store that won't
-restore (`WontRestore`), or a store whose device key isn't the one in
+open (`StoreWontOpen`) or won't take the session (`SessionRefused`), or a
+store whose device key isn't the one in
 `session` (`KeysMissing`) wipes what's there. A store that is missing, or
 missing its key database, is what a wipe that couldn't delete the secrets,
 or a half-finished delete, leaves behind; matrix-sdk restores onto it as a

@@ -1,9 +1,10 @@
 //! The one place in `rooms` that touches matrix-sdk and matrix-sdk-ui: the
 //! account's sync service and its all-rooms list, its spaces and their
 //! hierarchies, Home's rooms, whether the server has sliding sync, the
-//! values kept with the store, and converting the SDK's states, rows and
-//! errors into the core's own.
+//! rows kept with the store, and converting the SDK's states, rows and
+//! errors into the core's own. A room's id alone is converted in `room_id`.
 
+use alloc::borrow::Cow;
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::sync::Arc;
 use core::ops::ControlFlow;
@@ -14,14 +15,14 @@ use std::collections::{HashMap, HashSet};
 
 use eyeball_im::{Vector, VectorDiff, VectorSubscriberBatchedStream};
 use futures_util::stream::SelectAll;
-use futures_util::{Stream, StreamExt as _, future, pin_mut, stream};
+use futures_util::{Stream, StreamExt as _, pin_mut, stream};
 use matrix_sdk::deserialized_responses::{RawSyncOrStrippedState, SyncOrStrippedState};
 use matrix_sdk::ruma::api::FeatureFlag;
 use matrix_sdk::ruma::events::SyncStateEvent;
 use matrix_sdk::ruma::events::space::child::SpaceChildEventContent;
 use matrix_sdk::ruma::room::RoomType;
 use matrix_sdk::ruma::serde::Raw;
-use matrix_sdk::ruma::{IdParseError, OwnedEventId, OwnedRoomId, RoomId as SdkRoomId};
+use matrix_sdk::ruma::{OwnedEventId, OwnedRoomId, RoomId as SdkRoomId};
 use matrix_sdk::sync::{JoinedRoomUpdate, RoomUpdates, State as StateUpdates};
 use matrix_sdk::{Client, HttpError, RoomHeroWithProfile, RoomState, StoreError};
 use matrix_sdk_ui::room_list_service::{
@@ -30,15 +31,16 @@ use matrix_sdk_ui::room_list_service::{
 use matrix_sdk_ui::spaces::room_list::SpaceRoomListPaginationState;
 use matrix_sdk_ui::spaces::{SpaceFilter, SpaceRoom, SpaceRoomList, SpaceService};
 use matrix_sdk_ui::sync_service::{self, State, SyncService};
+use serde::Deserialize;
 use tokio::select;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{sleep, timeout};
 
+use super::error::{HierarchyError, HierarchyFailure, SyncFailure, SyncSetupError};
 use super::rows::{Child, DirectRoom, Person, SpaceTree, given_name, room_name};
-use super::service::{HierarchyError, SyncSetupError};
-use super::{Channel, InvalidRoomId, RoomId, Space, SpaceRow};
+use super::{Channel, RoomId, Space, SpaceRow};
 use crate::retry::next_retry;
-use crate::session::{MatrixClient, UserId};
+use crate::session::{MatrixClient, Refusal, Unreachable, UserId};
 
 /// The store's custom value that says a sync has finished on this device.
 /// Sign-out deletes the store, and the value with it.
@@ -47,14 +49,6 @@ const FIRST_SYNC_FINISHED: &[u8] = b"loaf.first_sync_finished";
 /// The start of the store's custom value that keeps a space's last rows,
 /// followed by the space's id: `loaf.space_rows.!abc:example.org`.
 const SPACE_ROWS_PREFIX: &str = "loaf.space_rows.";
-
-/// The store's custom value that keeps the account's display name.
-const DISPLAY_NAME: &[u8] = b"loaf.display_name";
-
-/// The store's custom value that makes setting the sync up fail, as a store
-/// that won't answer does; only test builds read it.
-#[cfg(any(test, feature = "test-support"))]
-const FAIL_SYNC_SETUP: &[u8] = b"loaf.test.fail_sync_setup";
 
 /// How long a stop waits before it tells the room list's sync to stop
 /// again.
@@ -71,7 +65,7 @@ const EVERY_ROOM: usize = usize::MAX;
 /// all-rooms list its room list keeps.
 pub(crate) struct AccountSync {
     /// The signed-in client the sync runs on.
-    client: Client,
+    client: MatrixClient,
     /// Runs the room list's sync and the encryption sync, and resumes them
     /// by itself once the server answers again after a drop.
     service: SyncService,
@@ -95,7 +89,7 @@ pub(crate) enum SyncStatus {
     /// is started again.
     Ended {
         /// What stopped it; `None` when it ended without an error.
-        cause: Option<String>,
+        cause: Option<SyncFailure>,
     },
 }
 
@@ -123,7 +117,7 @@ impl From<State> for SyncStatus {
             State::Offline => Self::Offline,
             State::Terminated => Self::Ended { cause: None },
             State::Error(error) => Self::Ended {
-                cause: Some(error.to_string()),
+                cause: Some(SyncFailure::from(&*error)),
             },
         }
     }
@@ -143,37 +137,19 @@ pub(crate) enum SyncChange {
     OwnMember,
 }
 
-impl TryFrom<room_list_service::State> for SyncChange {
-    type Error = room_list_service::State;
-
-    /// [`Self::Synced`] when `state` has the room list's sync running; any
-    /// other state is given back.
-    fn try_from(state: room_list_service::State) -> Result<Self, room_list_service::State> {
-        if state == room_list_service::State::Running {
-            Ok(Self::Synced)
-        } else {
-            Err(state)
-        }
-    }
-}
-
 impl AccountSync {
     /// The sync for `client`, not yet started.
     ///
     /// # Errors
     ///
-    /// The store wouldn't give the sync what it keeps there.
+    /// See [`SyncSetupError`].
     pub(crate) async fn new(client: &MatrixClient) -> Result<Self, SyncSetupError> {
-        let client = client.sdk().clone();
-        #[cfg(any(test, feature = "test-support"))]
-        if client.state_store().get_custom_value(FAIL_SYNC_SETUP).await?.is_some() {
-            return Err(SyncSetupError::new(&"the store holds loaf.test.fail_sync_setup"));
-        }
-        let service = SyncService::builder(client.clone()).with_offline_mode().build().await?;
+        let sdk = client.sdk().clone();
+        let service = SyncService::builder(sdk.clone()).with_offline_mode().build().await?;
         let all_rooms = service.room_list_service().all_rooms().await?;
-        let spaces = Arc::new(SpaceService::new(client.clone()).await);
+        let spaces = Arc::new(SpaceService::new(sdk).await);
         Ok(Self {
-            client,
+            client: client.clone(),
             service,
             all_rooms,
             spaces,
@@ -188,8 +164,9 @@ impl AccountSync {
     /// Stops syncing and waits until both syncs have stopped, for at most
     /// [`STOP_TIMEOUT`]; past it, logs and returns so the store can close
     /// and a sign-out go on. A stop that comes just after a start can reach
-    /// a sync before its loop listens, and be lost (matrix-sdk-ui
-    /// `sync_service.rs:286`); the stop is sent to the room list again every
+    /// a sync before its loop listens, and be lost (matrix-sdk-ui's
+    /// `SyncService::spawn_supervisor_task` sends it once); the stop is sent
+    /// to the room list again every
     /// [`STOP_RESEND`] until the service has stopped. The encryption sync's
     /// stop can't be sent again, which the bound covers.
     pub(crate) async fn stop(&self) {
@@ -224,18 +201,19 @@ impl AccountSync {
     /// How many rooms the client holds: every room the all-rooms list has
     /// brought in, on this start or an earlier one.
     pub(crate) fn room_count(&self) -> u32 {
-        u32::try_from(self.client.rooms().len()).unwrap_or(u32::MAX)
+        u32::try_from(self.client.sdk().rooms().len()).unwrap_or(u32::MAX)
     }
 
     /// The server's count of the account's rooms; `None` until its first
     /// answer. A server that answers without a count counts as
-    /// `room_count`, so nothing waits for a number that never comes.
-    pub(crate) fn server_room_count(&self, room_count: u32) -> Option<u32> {
+    /// [`Self::room_count`], so nothing waits for a number that never
+    /// comes.
+    pub(crate) fn server_room_count(&self) -> Option<u32> {
         match self.all_rooms.loading_state().get() {
             RoomListLoadingState::NotLoaded => None,
             RoomListLoadingState::Loaded {
                 maximum_number_of_rooms,
-            } => Some(maximum_number_of_rooms.unwrap_or(room_count)),
+            } => Some(maximum_number_of_rooms.unwrap_or_else(|| self.room_count())),
         }
     }
 
@@ -247,11 +225,11 @@ impl AccountSync {
         F: FnMut(SyncChange) -> Fut + Send + 'static,
         Fut: Future<Output = ControlFlow<()>> + Send,
     {
-        let client = self.client.clone();
+        let client = self.client.sdk().clone();
         let mut statuses = self.service.state();
         let mut room_list_states = self.service.room_list_service().state();
         let mut loading = self.all_rooms.loading_state();
-        let mut room_updates = self.client.subscribe_to_all_room_updates();
+        let mut room_updates = client.subscribe_to_all_room_updates();
         async move {
             let (_rooms, room_changes) = client.rooms_stream();
             pin_mut!(room_changes);
@@ -259,7 +237,9 @@ impl AccountSync {
             loop {
                 let change = select! {
                     Some(state) = statuses.next() => Some(SyncChange::Status(state.into())),
-                    Some(state) = room_list_states.next() => SyncChange::try_from(state).ok(),
+                    Some(state) = room_list_states.next() => {
+                        (state == room_list_service::State::Running).then_some(SyncChange::Synced)
+                    }
                     Some(_) = loading.next() => Some(SyncChange::Counted),
                     Some(_) = room_changes.next() => Some(SyncChange::Counted),
                     update = room_updates.recv() => match own_members.record_update(&client, update) {
@@ -279,7 +259,7 @@ impl AccountSync {
     /// Whether the server has Simplified Sliding Sync, as it last said;
     /// `None` when it hasn't said yet on this device.
     pub(crate) async fn cached_sliding_sync(&self) -> Option<bool> {
-        match self.client.supported_versions_cached().await {
+        match self.client.sdk().supported_versions_cached().await {
             Ok(Some(versions)) => Some(versions.features.contains(&FeatureFlag::Msc4186)),
             Ok(None) => None,
             Err(error) => {
@@ -289,10 +269,16 @@ impl AccountSync {
         }
     }
 
-    /// What asks the server whether it has sliding sync, for a task that
-    /// outlives a call.
+    /// What asks the server whether it has sliding sync, taking the answer
+    /// the store holds when it holds one, for a task that outlives a call.
     pub(crate) fn sliding_sync_check(&self) -> SlidingSyncCheck {
-        SlidingSyncCheck(self.client.clone())
+        SlidingSyncCheck::Cached(self.client.sdk().clone())
+    }
+
+    /// What asks the server afresh whether it has sliding sync, for a
+    /// server that said it has none, in a task that outlives a call.
+    pub(crate) fn sliding_sync_recheck(&self) -> SlidingSyncCheck {
+        SlidingSyncCheck::Fresh(self.client.sdk().clone())
     }
 
     /// Whether a sync has finished on this device before.
@@ -300,9 +286,8 @@ impl AccountSync {
     /// # Errors
     ///
     /// The store couldn't be read.
-    pub(crate) async fn is_first_sync_finished(&self) -> Result<bool, SyncSetupError> {
-        let value = self.client.state_store().get_custom_value(FIRST_SYNC_FINISHED).await?;
-        Ok(value.is_some())
+    pub(crate) async fn is_first_sync_finished(&self) -> Result<bool, StoreError> {
+        Ok(self.client.kept_value(FIRST_SYNC_FINISHED).await?.is_some())
     }
 
     /// Keeps with the store that a sync has finished on this device.
@@ -311,11 +296,7 @@ impl AccountSync {
     ///
     /// The store wouldn't take it.
     pub(crate) async fn mark_first_sync_finished(&self) -> Result<(), StoreError> {
-        self.client
-            .state_store()
-            .set_custom_value(FIRST_SYNC_FINISHED, vec![1])
-            .await
-            .map(|_previous| ())
+        self.client.keep_value(FIRST_SYNC_FINISHED, Some(vec![1])).await
     }
 }
 
@@ -324,30 +305,31 @@ impl AccountSync {
     pub(crate) fn spaces(&self) -> Spaces {
         Spaces {
             service: Arc::clone(&self.spaces),
-            client: self.client.clone(),
+            client: self.client.sdk().clone(),
         }
     }
 
-    /// The values the core keeps with the store, for tasks that outlive a
+    /// The rows the core keeps with the store, for tasks that outlive a
     /// call.
-    pub(crate) fn stored_values(&self) -> StoredValues {
-        StoredValues(self.client.clone())
+    pub(crate) fn stored_rows(&self) -> StoredRows {
+        StoredRows(self.client.clone())
     }
 
     /// Whether `space` is a space the account has joined.
     pub(crate) fn is_joined_space(&self, space: &RoomId) -> bool {
-        OwnedRoomId::try_from(space)
-            .ok()
-            .and_then(|space| self.client.get_room(&space))
+        self.client
+            .sdk()
+            .get_room(space.sdk())
             .is_some_and(|room| room.is_space() && room.state() == RoomState::Joined)
     }
 
     /// Every space the account has joined, top-level or not.
     pub(crate) fn joined_space_ids(&self) -> Vec<RoomId> {
         self.client
+            .sdk()
             .joined_space_rooms()
             .iter()
-            .filter_map(|room| core_room_id(room.room_id()).ok())
+            .map(|room| RoomId::from(room.room_id()))
             .collect()
     }
 
@@ -373,27 +355,31 @@ impl AccountSync {
             };
             let (entries, controller) = all_rooms.entries_with_dynamic_adapters(EVERY_ROOM);
             pin_mut!(entries);
-            let (_, mut graph_changes) = spaces.subscribe_to_space_filters().await;
-            let mut filter = HomeFilter::new(controller, rooms_in_spaces(&spaces).await);
-            let mut rooms: Vector<RoomListItem> = Vector::new();
+            let (filters, mut graph_changes) = spaces.subscribe_to_space_filters().await;
+            let mut filter = HomeFilter::new(controller, descendants(&filters));
+            let mut rooms: Vector<HomeRoom> = Vector::new();
             loop {
                 select! {
                     Some(batch) = entries.next() => {
                         let adds = has_new_rooms(&rooms, &batch);
-                        apply_batch(&mut rooms, batch);
+                        apply_batch(&mut rooms, batch).await;
                         // A room joined in the same sync as a space that
                         // lists it passes the filter before the space
                         // service has caught up; the filter is set from the
                         // client's rooms now, and its own batch follows
                         // this one, so the room never shows.
-                        if adds && filter.update(rooms_in_spaces_now(&spaces).await) {
+                        if adds && filter.update(descendants(&spaces.space_filters().await)) {
                             continue;
                         }
-                        let (direct, named) = home_rows(&rooms).await;
+                        let (direct, named) = split_home_rooms(&rooms);
                         publish(direct, named);
                     }
                     Some(_) = graph_changes.next() => {
-                        filter.update(rooms_in_spaces(&spaces).await);
+                        // The service clears its filters and fills them
+                        // again under its lock; reading under that lock
+                        // sees both halves at once.
+                        let (filters, _) = spaces.subscribe_to_space_filters().await;
+                        filter.update(descendants(&filters));
                     }
                     else => return,
                 }
@@ -407,34 +393,77 @@ impl AccountSync {
 struct HomeFilter {
     /// Sets the room list's filter.
     controller: RoomListDynamicEntriesController,
-    /// The rooms any joined space lists, as the filter last left them out.
-    in_spaces: HashSet<OwnedRoomId>,
+    /// The rooms any joined space lists, as the filter leaves them out,
+    /// shared with the filter.
+    in_spaces: Arc<HashSet<OwnedRoomId>>,
 }
 
 impl HomeFilter {
     /// Sets `controller`'s filter to leave out `in_spaces`.
     fn new(controller: RoomListDynamicEntriesController, in_spaces: HashSet<OwnedRoomId>) -> Self {
-        controller.set_filter(Box::new(is_on_home(in_spaces.clone())));
+        let in_spaces = Arc::new(in_spaces);
+        controller.set_filter(Box::new(is_on_home(Arc::clone(&in_spaces))));
         Self { controller, in_spaces }
     }
 
     /// Sets the filter to leave out `in_spaces` when they differ from the
     /// rooms it leaves out now; returns whether it did.
     fn update(&mut self, in_spaces: HashSet<OwnedRoomId>) -> bool {
-        if in_spaces == self.in_spaces {
+        if in_spaces == *self.in_spaces {
             return false;
         }
-        self.in_spaces = in_spaces;
-        self.controller.set_filter(Box::new(is_on_home(self.in_spaces.clone())));
+        self.in_spaces = Arc::new(in_spaces);
+        self.controller
+            .set_filter(Box::new(is_on_home(Arc::clone(&self.in_spaces))));
         true
     }
 }
 
-/// Applies each diff of `batch` to `rooms`, in order.
-fn apply_batch(rooms: &mut Vector<RoomListItem>, batch: Vec<VectorDiff<RoomListItem>>) {
+/// Applies each diff of `batch` to `rooms`, in order, reading from the
+/// room list only the rooms the batch brings.
+async fn apply_batch(rooms: &mut Vector<HomeRoom>, batch: Vec<VectorDiff<RoomListItem>>) {
     for diff in batch {
-        diff.apply(rooms);
+        home_diff(diff).await.apply(rooms);
     }
+}
+
+/// `diff` with each room it brings read as one of Home's rooms.
+async fn home_diff(diff: VectorDiff<RoomListItem>) -> VectorDiff<HomeRoom> {
+    match diff {
+        VectorDiff::Append { values } => VectorDiff::Append {
+            values: home_rooms(values).await,
+        },
+        VectorDiff::Reset { values } => VectorDiff::Reset {
+            values: home_rooms(values).await,
+        },
+        VectorDiff::PushFront { value } => VectorDiff::PushFront {
+            value: home_room(&value).await,
+        },
+        VectorDiff::PushBack { value } => VectorDiff::PushBack {
+            value: home_room(&value).await,
+        },
+        VectorDiff::Insert { index, value } => VectorDiff::Insert {
+            index,
+            value: home_room(&value).await,
+        },
+        VectorDiff::Set { index, value } => VectorDiff::Set {
+            index,
+            value: home_room(&value).await,
+        },
+        VectorDiff::Clear => VectorDiff::Clear,
+        VectorDiff::PopFront => VectorDiff::PopFront,
+        VectorDiff::PopBack => VectorDiff::PopBack,
+        VectorDiff::Remove { index } => VectorDiff::Remove { index },
+        VectorDiff::Truncate { length } => VectorDiff::Truncate { length },
+    }
+}
+
+/// Each of `rooms` read as one of Home's rooms, in their order.
+async fn home_rooms(rooms: Vector<RoomListItem>) -> Vector<HomeRoom> {
+    stream::iter(rooms)
+        .then(|room| async move { home_room(&room).await })
+        .collect()
+        .await
 }
 
 /// The account's joined spaces, from matrix-sdk-ui's space service.
@@ -487,9 +516,10 @@ impl SpaceLists {
         let list = spaces.space_room_list(space.clone()).await;
         // Subscribed before it loads, so no change after is missed.
         self.watch_changes_of(&list).await;
-        load_to_end(&list)
-            .await
-            .map_err(|error| HierarchyError::new(space.as_str(), &error))?;
+        load_to_end(&list).await.map_err(|error| HierarchyError {
+            space: RoomId::from(&**space),
+            cause: HierarchyFailure::from(&error),
+        })?;
         let child_spaces = child_spaces(&list).await.collect();
         self.lists.insert(space.clone(), list);
         Ok(child_spaces)
@@ -535,7 +565,7 @@ impl Spaces {
             .top_level_joined_spaces()
             .await
             .iter()
-            .filter_map(|space| core_room_id(&space.room_id).ok())
+            .map(|space| RoomId::from(&*space.room_id))
             .collect()
     }
 
@@ -547,8 +577,7 @@ impl Spaces {
     ///
     /// The hierarchy call for `space` itself failed.
     pub(crate) async fn load_tree(&self, space: &RoomId) -> Result<SpaceTree, HierarchyError> {
-        let root =
-            OwnedRoomId::try_from(space).map_err(|_invalid| HierarchyError::new(space.as_str(), &"not a room id"))?;
+        let root = space.sdk().to_owned();
         let lists = load_space_lists(&self.service, &root).await?;
         Ok(space_tree(&root, &lists.lists).await)
     }
@@ -560,17 +589,15 @@ impl Spaces {
     /// `space` itself is logged, publishes nothing, and is tried again
     /// after a doubling wait from [`next_retry`] (1 s up to 60 s), or
     /// sooner on such a change. Runs until the space service is gone.
-    pub(crate) fn follow_tree<F, Fut>(&self, space: RoomId, publish: F) -> impl Future<Output = ()> + Send + 'static
+    pub(crate) fn follow_tree<F, Fut>(&self, space: &RoomId, publish: F) -> impl Future<Output = ()> + Send + 'static
     where
         F: FnMut(SpaceTree) -> Fut + Send + 'static,
         Fut: Future<Output = ()> + Send,
     {
         let spaces = Arc::clone(&self.service);
         let client = self.client.clone();
+        let root = space.sdk().to_owned();
         async move {
-            let Ok(root) = OwnedRoomId::try_from(&space) else {
-                return;
-            };
             // The space service's filters change whenever a joined space's
             // children do, so they say when to look.
             let (_, graph_changes) = spaces.subscribe_to_space_filters().await;
@@ -589,10 +616,9 @@ impl Spaces {
     }
 }
 
-/// The spaces among `rooms`, in their order, leaving out any whose id the
-/// core doesn't read.
+/// The spaces among `rooms`, in their order.
 fn spaces_of(rooms: &Vector<SpaceRoom>) -> Vec<Space> {
-    rooms.iter().filter_map(|space| Space::try_from(space).ok()).collect()
+    rooms.iter().map(Space::from).collect()
 }
 
 /// Watches one space's tree for [`Spaces::follow_tree`].
@@ -795,7 +821,7 @@ fn tree_of(space: &OwnedRoomId, children: &BTreeMap<OwnedRoomId, Vec<SpaceRoom>>
         children: listed
             .filter(|room| !is_invite(room))
             .filter(|room| !is_space_on(path, room))
-            .filter_map(|room| child_of(room, children, path))
+            .map(|room| child_of(room, children, path))
             .collect(),
     }
 }
@@ -822,27 +848,16 @@ fn is_space_on(path: &[OwnedRoomId], room: &SpaceRoom) -> bool {
 }
 
 /// `room` as a space's child: a space with its own tree, or a channel.
-/// `None` for one whose id the core doesn't read.
-fn child_of(room: &SpaceRoom, children: &BTreeMap<OwnedRoomId, Vec<SpaceRoom>>, path: &[OwnedRoomId]) -> Option<Child> {
+fn child_of(room: &SpaceRoom, children: &BTreeMap<OwnedRoomId, Vec<SpaceRoom>>, path: &[OwnedRoomId]) -> Child {
     if is_space(room) {
-        space_child_of(room, children, path)
+        Child::Space {
+            space: Space::from(room),
+            joined: is_joined(room),
+            tree: subtree_of(room, children, path),
+        }
     } else {
-        Channel::try_from(room).ok().map(Child::Channel)
+        Child::Channel(Channel::from(room))
     }
-}
-
-/// The space `room` as a child, with its tree when its list has loaded.
-/// `None` for one whose id the core doesn't read.
-fn space_child_of(
-    room: &SpaceRoom,
-    children: &BTreeMap<OwnedRoomId, Vec<SpaceRoom>>,
-    path: &[OwnedRoomId],
-) -> Option<Child> {
-    Some(Child::Space {
-        space: Space::try_from(room).ok()?,
-        joined: is_joined(room),
-        tree: subtree_of(room, children, path),
-    })
 }
 
 /// The tree under the space `room`, which `path` leads to; `None` until its
@@ -862,32 +877,37 @@ fn path_through(path: &[OwnedRoomId], room: &SpaceRoom) -> Vec<OwnedRoomId> {
     path.iter().chain([&room.room_id]).cloned().collect()
 }
 
-/// Every room any joined space lists, as deep as they go.
-async fn rooms_in_spaces(spaces: &SpaceService) -> HashSet<OwnedRoomId> {
-    let (filters, _) = spaces.subscribe_to_space_filters().await;
+/// Every room the joined spaces behind `filters` list, as deep as they go.
+fn descendants<'filters>(filters: impl IntoIterator<Item = &'filters SpaceFilter>) -> HashSet<OwnedRoomId> {
     filters
-        .iter()
-        .flat_map(|filter| filter.descendants.iter().cloned())
-        .collect()
-}
-
-/// Every room any joined space lists, as deep as they go, worked out from
-/// the client's rooms as they are now.
-async fn rooms_in_spaces_now(spaces: &SpaceService) -> HashSet<OwnedRoomId> {
-    spaces
-        .space_filters()
-        .await
-        .iter()
+        .into_iter()
         .flat_map(|filter| filter.descendants.iter().cloned())
         .collect()
 }
 
 /// Whether `batch` brings a room that `rooms`, the list before it, doesn't
 /// hold. A room a message moves comes as a remove and an insert of a room
-/// already held, and isn't new.
-fn has_new_rooms(rooms: &Vector<RoomListItem>, batch: &[VectorDiff<RoomListItem>]) -> bool {
-    let held: HashSet<&SdkRoomId> = rooms.iter().map(|room| room.room_id()).collect();
+/// already held, and isn't new. A batch that brings no row at all is
+/// answered without looking at `rooms`.
+fn has_new_rooms(rooms: &Vector<HomeRoom>, batch: &[VectorDiff<RoomListItem>]) -> bool {
+    if !batch.iter().any(brings_rows) {
+        return false;
+    }
+    let held: HashSet<&SdkRoomId> = rooms.iter().map(|room| room.id().sdk()).collect();
     has_new_rows(batch, |room| held.contains(room.room_id()))
+}
+
+/// Whether `diff` puts rows into a list, as an insert, a push, an append
+/// or a reset does.
+const fn brings_rows<T>(diff: &VectorDiff<T>) -> bool {
+    matches!(
+        diff,
+        VectorDiff::Append { values: _ }
+            | VectorDiff::Reset { values: _ }
+            | VectorDiff::PushFront { value: _ }
+            | VectorDiff::PushBack { value: _ }
+            | VectorDiff::Insert { index: _, value: _ }
+    )
 }
 
 /// Whether `batch` brings a row for which `is_held` is false.
@@ -912,9 +932,10 @@ where
 /// Whether a room is on Home: its state has arrived, the account is in it,
 /// it is no space, and no joined space lists it. Reads the room's own state
 /// each time: the room list's cached copy is taken when sync first creates
-/// the room, before its state is applied (matrix-sdk-base
-/// `store/mod.rs:370`), so a new space would pass as a room for a moment.
-fn is_on_home(in_spaces: HashSet<OwnedRoomId>) -> impl Fn(&RoomListItem) -> bool + Send + Sync + 'static {
+/// the room, before its state is applied (matrix-sdk-base's
+/// `BaseStateStore::get_or_create_room`), so a new space would pass as a
+/// room for a moment.
+fn is_on_home(in_spaces: Arc<HashSet<OwnedRoomId>>) -> impl Fn(&RoomListItem) -> bool + Send + Sync + 'static {
     move |room| {
         room.is_state_partially_or_fully_synced()
             && room.state() == RoomState::Joined
@@ -924,6 +945,7 @@ fn is_on_home(in_spaces: HashSet<OwnedRoomId>) -> impl Fn(&RoomListItem) -> bool
 }
 
 /// One of Home's rooms, as read from the room list.
+#[derive(Clone)]
 enum HomeRoom {
     /// A direct message, or a room without a name.
     Direct(DirectRoom),
@@ -931,22 +953,20 @@ enum HomeRoom {
     Named(Channel),
 }
 
-/// Home's direct rooms and named rooms among `rooms`, in their order: a
-/// direct message, or a room without a name, is a [`DirectRoom`]. A room
-/// whose id the core doesn't read is logged and left out.
-async fn home_rows(rooms: &Vector<RoomListItem>) -> (Vec<DirectRoom>, Vec<Channel>) {
-    let home_rooms: Vec<HomeRoom> = stream::iter(rooms)
-        .filter_map(|room| future::ready(core_room_id(room.room_id()).ok().map(|id| (room, id))))
-        .then(|(room, id)| home_room(room, id))
-        .collect()
-        .await;
-    split_home_rooms(home_rooms)
+impl HomeRoom {
+    /// The room.
+    const fn id(&self) -> &RoomId {
+        match self {
+            Self::Direct(room) => room.id(),
+            Self::Named(room) => &room.id,
+        }
+    }
 }
 
-/// `room`, whose id is `id`, as one of Home's rooms: a named room when it
-/// has a name that shows and is no direct message, a direct room
-/// otherwise.
-async fn home_room(room: &matrix_sdk::Room, id: RoomId) -> HomeRoom {
+/// `room` as one of Home's rooms: a named room when it has a name that
+/// shows and is no direct message, a direct room otherwise.
+async fn home_room(room: &matrix_sdk::Room) -> HomeRoom {
+    let id = RoomId::from(room.room_id());
     let direct_targets = direct_targets(room);
     match shown_name(room) {
         Some(name) if direct_targets.is_empty() => HomeRoom::Named(Channel { id, name, joined: true }),
@@ -955,9 +975,10 @@ async fn home_room(room: &matrix_sdk::Room, id: RoomId) -> HomeRoom {
 }
 
 /// `rooms`' direct rooms and named rooms, each in their order.
-fn split_home_rooms(rooms: Vec<HomeRoom>) -> (Vec<DirectRoom>, Vec<Channel>) {
+fn split_home_rooms(rooms: &Vector<HomeRoom>) -> (Vec<DirectRoom>, Vec<Channel>) {
     rooms
-        .into_iter()
+        .iter()
+        .cloned()
         .fold((Vec::new(), Vec::new()), |(mut direct, mut named), room| {
             match room {
                 HomeRoom::Direct(room) => direct.push(room),
@@ -982,14 +1003,22 @@ fn direct_targets(room: &matrix_sdk::Room) -> Vec<UserId> {
 }
 
 /// `room` as one of Home's direct rooms, direct with `direct_targets`,
-/// holding the people the SDK picks to name it.
+/// holding the people the server picks to name it, the account itself
+/// left out.
 async fn direct_room(
     room: &matrix_sdk::Room,
     id: RoomId,
     name: Option<String>,
     direct_targets: &[UserId],
 ) -> DirectRoom {
-    let people = room.heroes().await.into_iter().map(Person::from).collect();
+    let own_user = room.own_user_id();
+    let people = room
+        .heroes()
+        .await
+        .into_iter()
+        .filter(|hero| hero.user_id != own_user)
+        .map(Person::from)
+        .collect();
     DirectRoom::new(id, name, people, direct_targets)
 }
 
@@ -1003,92 +1032,47 @@ impl From<RoomHeroWithProfile> for Person {
     }
 }
 
-impl TryFrom<&SpaceRoom> for Space {
-    type Error = InvalidRoomId;
-
+impl From<&SpaceRoom> for Space {
     /// The space, named by its own name or, when it has none that shows,
     /// its id.
-    fn try_from(space: &SpaceRoom) -> Result<Self, InvalidRoomId> {
-        let id = core_room_id(&space.room_id)?;
-        Ok(Self {
+    fn from(space: &SpaceRoom) -> Self {
+        let id = RoomId::from(&*space.room_id);
+        Self {
             name: room_name(&id, space.name.as_deref()),
             id,
-        })
+        }
     }
 }
 
-impl TryFrom<&SpaceRoom> for Channel {
-    type Error = InvalidRoomId;
-
+impl From<&SpaceRoom> for Channel {
     /// The room a space lists, named by its own name or, when it has none
     /// that shows, its id.
-    fn try_from(room: &SpaceRoom) -> Result<Self, InvalidRoomId> {
-        let id = core_room_id(&room.room_id)?;
-        Ok(Self {
+    fn from(room: &SpaceRoom) -> Self {
+        let id = RoomId::from(&*room.room_id);
+        Self {
             name: room_name(&id, room.name.as_deref()),
             id,
             joined: is_joined(room),
-        })
+        }
     }
-}
-
-/// The core's id for the SDK's. One the core doesn't read, which a server
-/// never sends, is logged.
-fn core_room_id(room: &SdkRoomId) -> Result<RoomId, InvalidRoomId> {
-    RoomId::try_from(room).inspect_err(|error| tracing::warn!(%error, %room, "skipping a room whose id isn't one"))
-}
-
-impl TryFrom<&SdkRoomId> for RoomId {
-    type Error = InvalidRoomId;
-
-    /// The core's id for the SDK's.
-    fn try_from(room: &SdkRoomId) -> Result<Self, InvalidRoomId> {
-        Self::try_from(room.as_str())
-    }
-}
-
-impl TryFrom<&RoomId> for OwnedRoomId {
-    type Error = IdParseError;
-
-    /// The SDK's id for the core's.
-    fn try_from(room: &RoomId) -> Result<Self, IdParseError> {
-        Self::try_from(room.as_str())
-    }
-}
-
-/// Makes setting the sync up fail on every later start of `client`'s
-/// store, for tests of a store that won't answer.
-///
-/// # Errors
-///
-/// The store wouldn't take the value that says so.
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) async fn break_sync_setup(client: &MatrixClient) -> Result<(), StoreError> {
-    client
-        .sdk()
-        .state_store()
-        .set_custom_value(FAIL_SYNC_SETUP, vec![1])
-        .await
-        .map(|_previous| ())
 }
 
 /// The rows `client`'s store keeps for `space`, for tests.
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn kept_space_rows(client: &MatrixClient, space: &RoomId) -> Option<Vec<SpaceRow>> {
-    StoredValues(client.sdk().clone()).space_rows(space).await
+    StoredRows(client.clone()).space_rows(space).await
 }
 
-/// The values the core keeps with the account's store. Sign-out deletes
-/// the store, and them with it.
+/// The rows the core keeps with the account's store, by space. Sign-out
+/// deletes the store, and them with it.
 #[derive(Clone)]
-pub(crate) struct StoredValues(Client);
+pub(crate) struct StoredRows(MatrixClient);
 
-impl StoredValues {
+impl StoredRows {
     /// The rows `space` showed last, as kept; `None` when none are kept or
     /// they couldn't be read.
     pub(crate) async fn space_rows(&self, space: &RoomId) -> Option<Vec<SpaceRow>> {
-        let key = space_rows_key(space);
-        match self.0.state_store().get_custom_value(key.as_bytes()).await {
+        match self.0.kept_value(space_rows_key(space).as_bytes()).await {
             Ok(Some(json)) => serde_json::from_slice(&json)
                 .inspect_err(
                     |error| tracing::warn!(%error, space = space.as_str(), "couldn't read a space's kept rows"),
@@ -1109,39 +1093,7 @@ impl StoredValues {
     /// The store wouldn't take them.
     pub(crate) async fn keep_space_rows(&self, space: &RoomId, rows: &[SpaceRow]) -> Result<(), StoreError> {
         let json = serde_json::to_vec(rows)?;
-        self.0
-            .state_store()
-            .set_custom_value(space_rows_key(space).as_bytes(), json)
-            .await
-            .map(|_previous| ())
-    }
-
-    /// The account's display name as kept; `None` when none is kept or it
-    /// couldn't be read.
-    pub(crate) async fn display_name(&self) -> Option<String> {
-        match self.0.state_store().get_custom_value(DISPLAY_NAME).await {
-            Ok(Some(name)) => String::from_utf8(name).ok(),
-            Ok(None) => None,
-            Err(error) => {
-                tracing::warn!(%error, "couldn't read the kept display name");
-                None
-            }
-        }
-    }
-
-    /// Keeps `name` as the account's display name; `None` keeps that it has
-    /// none.
-    ///
-    /// # Errors
-    ///
-    /// The store wouldn't take it.
-    pub(crate) async fn keep_display_name(&self, name: Option<&str>) -> Result<(), StoreError> {
-        let store = self.0.state_store();
-        match name {
-            Some(name) => store.set_custom_value(DISPLAY_NAME, name.as_bytes().to_vec()).await,
-            None => store.remove_custom_value(DISPLAY_NAME).await,
-        }
-        .map(|_previous| ())
+        self.0.keep_value(space_rows_key(space).as_bytes(), Some(json)).await
     }
 }
 
@@ -1205,14 +1157,26 @@ fn own_member_event_ids<'update>(
         )
 }
 
-/// The id of `event` when it is an `m.room.member` event about `own_user`.
+/// The fields of an event that say whether it is a member event, and whose.
+#[derive(Deserialize)]
+struct EventHead<'event> {
+    /// The event's type.
+    #[serde(borrow, rename = "type")]
+    kind: Cow<'event, str>,
+    /// Whose state it is; `None` for an event that is no state.
+    #[serde(borrow, default)]
+    state_key: Option<Cow<'event, str>>,
+    /// The event's id; `None` where sync sends none.
+    #[serde(default)]
+    event_id: Option<OwnedEventId>,
+}
+
+/// The id of `event` when it is an `m.room.member` event about `own_user`,
+/// read from the event in one pass.
 fn own_member_event_id<T>(event: &Raw<T>, own_user: &str) -> Option<OwnedEventId> {
-    let field = |name: &str| event.get_field::<String>(name).ok().flatten();
-    let is_own_member =
-        field("type").as_deref() == Some("m.room.member") && field("state_key").as_deref() == Some(own_user);
-    is_own_member
-        .then(|| event.get_field::<OwnedEventId>("event_id").ok().flatten())
-        .flatten()
+    let head = event.deserialize_as_unchecked::<EventHead<'_>>().ok()?;
+    let is_own_member = head.kind == "m.room.member" && head.state_key.as_deref() == Some(own_user);
+    is_own_member.then_some(head.event_id).flatten()
 }
 
 /// The custom value's key for `space`'s rows.
@@ -1221,36 +1185,91 @@ fn space_rows_key(space: &RoomId) -> String {
 }
 
 /// Asks the server whether it has sliding sync.
-pub(crate) struct SlidingSyncCheck(Client);
+pub(crate) enum SlidingSyncCheck {
+    /// Takes the answer the store holds when it holds one.
+    Cached(Client),
+    /// Asks the server each time, for one whose last answer was no.
+    Fresh(Client),
+}
 
 impl SlidingSyncCheck {
     /// Whether the server's `/versions` lists Simplified Sliding Sync
-    /// (MSC4186), from the cache when it holds an answer.
+    /// (MSC4186). A server asked afresh that now lists it has its kept
+    /// answer forgotten, so the next read asks it.
     ///
     /// # Errors
     ///
     /// The server didn't answer.
     pub(crate) async fn has_sliding_sync(&self) -> Result<bool, HttpError> {
-        let versions = self.0.supported_versions().await?;
-        Ok(versions.features.contains(&FeatureFlag::Msc4186))
+        match self {
+            Self::Cached(client) => Ok(has_msc4186(&client.supported_versions().await?.features)),
+            Self::Fresh(client) => {
+                let versions = client.fetch_server_versions(None).await?.as_supported_versions();
+                let has_sliding_sync = has_msc4186(&versions.features);
+                if has_sliding_sync && let Err(error) = client.reset_supported_versions().await {
+                    tracing::warn!(%error, "couldn't forget the server's kept versions");
+                }
+                Ok(has_sliding_sync)
+            }
+        }
+    }
+}
+
+/// Whether `features` list Simplified Sliding Sync (MSC4186).
+fn has_msc4186(features: &BTreeSet<FeatureFlag>) -> bool {
+    features.contains(&FeatureFlag::Msc4186)
+}
+
+impl From<&sync_service::Error> for SyncFailure {
+    /// The part of the sync service `error` names, with its text.
+    fn from(error: &sync_service::Error) -> Self {
+        let message = error.to_string();
+        match error {
+            sync_service::Error::RoomList(_) => Self::RoomList { message },
+            sync_service::Error::EncryptionSync(_) => Self::EncryptionSync { message },
+            sync_service::Error::Supervisor => Self::Supervisor { message },
+        }
     }
 }
 
 impl From<sync_service::Error> for SyncSetupError {
+    /// The sync service wouldn't build.
     fn from(error: sync_service::Error) -> Self {
-        Self::new(&error)
+        Self::SyncService(SyncFailure::from(&error))
     }
 }
 
 impl From<room_list_service::Error> for SyncSetupError {
+    /// The room list wouldn't hand out its list of every room.
     fn from(error: room_list_service::Error) -> Self {
-        Self::new(&error)
+        Self::RoomList {
+            message: error.to_string(),
+        }
     }
 }
 
 impl From<StoreError> for SyncSetupError {
+    /// The store wouldn't answer.
     fn from(error: StoreError) -> Self {
-        Self::new(&error)
+        Self::Store {
+            message: error.to_string(),
+        }
+    }
+}
+
+impl From<&matrix_sdk::Error> for HierarchyFailure {
+    /// Why a hierarchy call failed: no answer, the server's refusal, or
+    /// matrix-sdk's own failure.
+    fn from(error: &matrix_sdk::Error) -> Self {
+        if let Ok(unreachable) = Unreachable::try_from(error) {
+            return unreachable.into();
+        }
+        match error.as_client_api_error() {
+            Some(api_error) => Self::Refused(Refusal::from(api_error)),
+            None => Self::Sdk {
+                message: error.to_string(),
+            },
+        }
     }
 }
 
@@ -1332,7 +1351,7 @@ mod unit_tests {
     /// A channel row for the room `!{id}:x`.
     fn channel_row(id: &str, name: &str, joined: bool) -> SpaceRow {
         SpaceRow::Channel(Channel {
-            id: core_room_id(&sdk_id(id)).unwrap(),
+            id: RoomId::from(&*sdk_id(id)),
             name: name.to_owned(),
             joined,
         })
@@ -1341,7 +1360,7 @@ mod unit_tests {
     /// A category row for the space `!{id}:x`.
     fn category_row(id: &str, path: &[&str], joined: bool) -> SpaceRow {
         SpaceRow::Category {
-            id: core_room_id(&sdk_id(id)).unwrap(),
+            id: RoomId::from(&*sdk_id(id)),
             path: path.iter().map(|&name| name.to_owned()).collect(),
             joined,
         }

@@ -8,7 +8,10 @@ use std::thread;
 use loaf_core::core::{AppState, Core};
 use loaf_core::ports::secret_store::SecretStore as _;
 use loaf_core::ports::secret_store::SecretStoreError;
-use loaf_core::session::{EmptyFields, FinishError, PasswordError, ProfileError, RestoreError, SessionState};
+use loaf_core::session::{
+    CorruptSession, EmptyFields, FinishError, JsonFault, JsonProblem, PasswordError, ProfileError, RestoreError,
+    SessionState,
+};
 use loaf_core::test_support::HeldResponse;
 use loaf_core::test_support::break_sync_setup;
 use serde_json::json;
@@ -181,9 +184,11 @@ async fn an_unreadable_session_never_shows_its_tokens() {
     let error = restore_error(&core).unwrap();
     assert_eq!(
         error,
-        RestoreError::Unreadable {
-            message: "the JSON isn't shaped like a session at line 1, column 27".into()
-        }
+        RestoreError::Unreadable(CorruptSession::Json(JsonFault {
+            problem: JsonProblem::WrongShape,
+            line: 1,
+            column: 27,
+        }))
     );
     assert!(!error.to_string().contains(ACCESS), "{error}");
     assert!(!format!("{error:?}").contains(ACCESS), "{error:?}");
@@ -201,9 +206,11 @@ async fn corrupt_session_wipes() {
     let error = restore_error(&core).unwrap();
     assert_eq!(
         error,
-        RestoreError::Unreadable {
-            message: "the text is cut short at line 1, column 1".into()
-        }
+        RestoreError::Unreadable(CorruptSession::Json(JsonFault {
+            problem: JsonProblem::CutShort,
+            line: 1,
+            column: 1,
+        }))
     );
     assert!(!error.keeps_local_data());
     assert!(device.is_wiped().await);
@@ -234,13 +241,7 @@ async fn store_that_wont_restore_wipes() {
     let core = device.launch().await;
     assert!(is_signed_out(&core));
     let error = restore_error(&core).unwrap();
-    assert_eq!(
-        error,
-        RestoreError::WontRestore {
-            message: "Failed to initialize the store cipher: Error encrypting or decrypting a value: `aead::Error`"
-                .into()
-        }
-    );
+    assert!(matches!(error, RestoreError::StoreWontOpen { message: _ }), "{error:?}");
     assert!(!error.keeps_local_data());
     assert!(device.is_wiped().await);
 }

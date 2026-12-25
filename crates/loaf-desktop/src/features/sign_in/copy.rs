@@ -172,6 +172,7 @@ fn account_error(name: &str, error: &AccountError) -> String {
 fn finish_error(error: &FinishError) -> String {
     match error {
         FinishError::Sdk { message } => format!("Couldn't set up this device: {message}."),
+        FinishError::SyncSetup(error) => format!("Couldn't set up this device: {error}."),
         FinishError::Secrets(SecretStoreError::Unavailable) => {
             "Couldn't save your sign-in: your keychain is locked.".to_owned()
         }

@@ -12,7 +12,7 @@ use matrix_sdk::StoreError;
 use matrix_sdk::test_utils::mocks::MatrixMockServer;
 
 use crate::rooms::{RoomId, SpaceRow};
-use crate::session::Account;
+use crate::session::{Account, Ended, Seam};
 use serde_json::{Map, Value, json};
 use tokio::sync::Notify;
 use wiremock::matchers::{body_partial_json, method, path, path_regex};
@@ -556,18 +556,65 @@ impl Respond for HeldResponder {
     }
 }
 
+/// Why a test couldn't break or mend something in an account's store.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SeamError {
+    /// The account has been signed out, and its store deleted.
+    #[error(transparent)]
+    Ended(#[from] Ended),
+    /// The store wouldn't take the value that says what is broken;
+    /// `message` is matrix-sdk's own text.
+    #[error("the store wouldn't take it: {message}")]
+    Store { message: String },
+}
+
+impl From<StoreError> for SeamError {
+    fn from(error: StoreError) -> Self {
+        Self::Store {
+            message: error.to_string(),
+        }
+    }
+}
+
 /// Makes setting the sync up fail on every later start of `account`'s
 /// store, as a store that is locked or out of space does.
 ///
 /// # Errors
 ///
-/// The store wouldn't take the value that says so.
-pub async fn break_sync_setup(account: &Account) -> Result<(), StoreError> {
-    account.break_sync_setup().await
+/// See [`SeamError`].
+pub async fn break_sync_setup(account: &Account) -> Result<(), SeamError> {
+    account.set_broken(Seam::SyncSetup, true).await
+}
+
+/// Makes `account`'s store refuse every value the core keeps with it from
+/// now on (a space's rows, the display name, that a sync has finished), as
+/// a store that is locked or out of space does, when `refused` is true;
+/// lets it take them again when false.
+///
+/// # Errors
+///
+/// See [`SeamError`].
+pub async fn refuse_kept_values(account: &Account, refused: bool) -> Result<(), SeamError> {
+    account.set_broken(Seam::KeptValues, refused).await
+}
+
+/// Makes `account`'s store forget what the server said of its versions and
+/// features, as a store that never held an answer: the next start asks
+/// the server whether it has sliding sync.
+///
+/// # Errors
+///
+/// See [`SeamError`].
+pub async fn forget_server_versions(account: &Account) -> Result<(), SeamError> {
+    account.forget_server_versions().await
 }
 
 /// The rows `account`'s store keeps for `space`, read from the store
-/// itself; `None` when it keeps none, or once the account is signed out.
-pub async fn kept_space_rows(account: &Account, space: &RoomId) -> Option<Vec<SpaceRow>> {
+/// itself; `None` when it keeps none.
+///
+/// # Errors
+///
+/// [`Ended`] once the account is signed out.
+pub async fn kept_space_rows(account: &Account, space: &RoomId) -> Result<Option<Vec<SpaceRow>>, Ended> {
     account.kept_space_rows(space).await
 }

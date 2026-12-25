@@ -3,7 +3,6 @@
 //! and the lists it keeps current.
 
 use alloc::sync::{Arc, Weak};
-use core::fmt::Display;
 use core::ops::ControlFlow;
 use core::time::Duration;
 use std::collections::HashMap;
@@ -13,57 +12,21 @@ use eyeball::SharedObservable;
 use eyeball_im::ObservableVector;
 use futures_util::{StreamExt as _, stream};
 use tokio::sync::Mutex as AsyncMutex;
-use tokio::task::{AbortHandle, JoinHandle};
+use tokio::task::AbortHandle;
 use tokio::time::sleep;
 
+use super::error::SyncSetupError;
 use super::live_list::{LiveList, reconcile};
 use super::rows::{group_by_person, sort_by_name};
-use super::sdk::{AccountSync, SlidingSyncCheck, Spaces, StoredValues, SyncChange, SyncStatus};
-use super::sync::{Reachability, RequiredFeature, SyncReport, SyncState, SyncStates};
-use super::{Channel, DirectRow, Keyed, Profile, Profiles, RoomId, Space, SpaceRow};
+use super::sdk::{AccountSync, SlidingSyncCheck, Spaces, StoredRows, SyncChange, SyncStatus};
+use super::sync::{Reachability, Support, SyncReport, SyncState, SyncStates};
+use super::{Channel, DirectRow, Keyed, RoomId, Space, SpaceRow};
 use crate::core::CoreRuntime;
 use crate::retry::next_retry;
-use crate::session::{MatrixClient, UserId};
+use crate::session::{AccountProfile, MatrixClient, UserId};
 
 /// A list the service keeps current, shared with the task that does.
 type SharedList<T> = Arc<Mutex<ObservableVector<T>>>;
-
-/// The sync couldn't be set up on the account's store.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("couldn't set up sync on the account's store: {message}")]
-pub(crate) struct SyncSetupError {
-    /// What failed, in the SDK's words.
-    message: String,
-}
-
-impl SyncSetupError {
-    /// The setup failed with `error`.
-    pub(crate) fn new(error: &impl Display) -> Self {
-        Self {
-            message: error.to_string(),
-        }
-    }
-}
-
-/// A space's hierarchy couldn't be loaded.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("couldn't load the hierarchy of {space}: {message}")]
-pub(crate) struct HierarchyError {
-    /// The space whose hierarchy was asked for.
-    space: String,
-    /// What failed, in the SDK's words.
-    message: String,
-}
-
-impl HierarchyError {
-    /// Loading `space`'s hierarchy failed with `error`.
-    pub(crate) fn new(space: &str, error: &impl Display) -> Self {
-        Self {
-            space: space.to_owned(),
-            message: error.to_string(),
-        }
-    }
-}
 
 /// The signed-in account's sync, the state it reports and the lists it
 /// keeps current.
@@ -76,15 +39,10 @@ pub(crate) struct RoomsService {
     server: String,
     /// The state the apps observe.
     state: SharedObservable<SyncState>,
-    /// Whether the server has sliding sync, as far as is known.
-    support: Mutex<Support>,
-    /// Whether a sync has finished on this device. Held while a state is
-    /// derived and published, so states go out one at a time and in order.
-    finished_before: AsyncMutex<bool>,
-    /// Starting, stopping and restarting, one at a time.
-    control: AsyncMutex<Control>,
-    /// Follows the sync's changes for as long as the service lives.
-    watcher: Mutex<Option<JoinHandle<()>>>,
+    /// What starting, stopping and publishing decide on. Held while a
+    /// state is derived and published, so states go out one at a time and
+    /// in order.
+    controls: AsyncMutex<Controls>,
     /// The rail's top-level spaces.
     spaces: SharedList<Space>,
     /// Home's direct messages.
@@ -100,67 +58,9 @@ pub(crate) struct RoomsService {
     one_shots: Mutex<Vec<AbortHandle>>,
     /// Whether every top-level space's rows are still to be kept.
     warm_up: Arc<Mutex<WarmUp>>,
-    /// The account's profile, as last known.
-    profile: SharedObservable<Profile>,
-    /// Asks the server for the profile, one ask at a time.
-    profile_asker: ProfileAsker,
-}
-
-/// Asks the server for the account's profile and keeps what it answers.
-#[derive(Clone)]
-struct ProfileAsker {
-    /// Who asks.
-    client: MatrixClient,
-    /// Where the profile is kept.
-    stored: StoredValues,
-    /// What is published.
-    profile: SharedObservable<Profile>,
-    /// Held for the whole of an ask, so asks answer in the order sent.
-    one_at_a_time: Arc<AsyncMutex<()>>,
-}
-
-impl ProfileAsker {
-    /// Asks as `client`, keeping the answer in `stored` and publishing it
-    /// to `profile`.
-    fn new(client: MatrixClient, stored: StoredValues, profile: SharedObservable<Profile>) -> Self {
-        Self {
-            client,
-            stored,
-            profile,
-            one_at_a_time: Arc::default(),
-        }
-    }
-
-    /// Asks the server for the display name and, when it differs from the
-    /// one known, keeps it with the store and publishes it. A blank name
-    /// reads as none. A failed ask is logged and changes nothing.
-    async fn ask(self) {
-        let _one_at_a_time = self.one_at_a_time.lock().await;
-        let display_name = match self.client.display_name().await {
-            Ok(name) => name.filter(|name| !name.trim().is_empty()),
-            Err(error) => {
-                tracing::warn!(%error, "couldn't ask the server for the account's display name");
-                return;
-            }
-        };
-        if self.profile.get().display_name != display_name {
-            self.keep(display_name.as_deref()).await;
-            self.publish(display_name);
-        }
-    }
-
-    /// Keeps `display_name` with the store, logging a store that won't take
-    /// it.
-    async fn keep(&self, display_name: Option<&str>) {
-        if let Err(error) = self.stored.keep_display_name(display_name).await {
-            tracing::warn!(%error, "couldn't keep the account's display name");
-        }
-    }
-
-    /// Publishes `display_name` as the account's profile.
-    fn publish(&self, display_name: Option<String>) {
-        self.profile.set(Profile { display_name });
-    }
+    /// The account's profile, which the service tells when to ask the
+    /// server.
+    profile: AccountProfile,
 }
 
 /// The rows each space showed last: in memory, so a space's list shows
@@ -170,13 +70,13 @@ struct SpaceRows {
     /// The rows, by space.
     rows: Arc<Mutex<HashMap<RoomId, Vec<SpaceRow>>>>,
     /// Where they are kept.
-    stored: StoredValues,
+    stored: StoredRows,
 }
 
 impl SpaceRows {
     /// The rows kept for every joined space in `sync`'s store.
     async fn load(sync: &AccountSync) -> Self {
-        let stored = sync.stored_values();
+        let stored = sync.stored_rows();
         let rows = stream::iter(sync.joined_space_ids())
             .filter_map(|space| {
                 let store = &stored;
@@ -262,83 +162,140 @@ impl WarmUp {
     }
 }
 
-/// Whether the server has sliding sync, as far as is known.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Support {
-    /// Not asked yet.
-    Unchecked,
-    /// Asked, and the server didn't answer; asking again.
-    Unanswered,
-    /// It has.
-    Supported,
-    /// It hasn't, so nothing syncs.
+/// What starting, stopping and publishing decide on, under one lock.
+struct Controls {
+    /// Where starting and stopping the sync stand.
+    control: Control,
+    /// Whether a sync has finished on this device.
+    finished_before: bool,
+}
+
+/// Where starting and stopping the sync stand.
+enum Control {
+    /// The session doesn't want the sync: not started yet, or stopped.
+    Stopped,
+    /// The session wants the sync, and the server is being asked whether
+    /// it has sliding sync, until it answers.
+    Checking {
+        /// Asks the server.
+        task: AbortHandle,
+        /// What is known of the server meanwhile.
+        known: Pending,
+    },
+    /// The sync was started.
+    Running {
+        /// The wait before the last restart; `None` once the sync has
+        /// answered since, so the next restart comes after the shortest
+        /// wait.
+        last_wait: Option<Duration>,
+    },
+    /// The sync halted while it was wanted, and starts again after a wait.
+    Restarting {
+        /// Waits, then restarts the sync.
+        task: AbortHandle,
+        /// The wait under way; `None` once the sync has answered since.
+        last_wait: Option<Duration>,
+    },
+    /// The server has no sliding sync, so nothing syncs; the next start
+    /// asks it again.
     Unsupported,
 }
 
-/// What starting and stopping decide on.
-#[derive(Default)]
-struct Control {
-    /// The session wants the sync running: started and not stopped since.
-    wanted: bool,
-    /// Asks the server whether it has sliding sync, until it answers.
-    checking: Option<JoinHandle<()>>,
-    /// Waits out [`Self::restart_delay`], then restarts the sync.
-    restarting: Option<JoinHandle<()>>,
-    /// The wait before the last restart; `None` once the sync has answered
-    /// since, so the next restart comes after the shortest wait.
-    restart_delay: Option<Duration>,
+/// What is known of the server's sliding sync while it is being asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pending {
+    /// Nothing: it hasn't been asked before.
+    Unchecked,
+    /// It was asked and didn't answer.
+    Unanswered,
+    /// It said it has none when last asked.
+    Unsupported,
+}
+
+impl From<Pending> for Support {
+    fn from(known: Pending) -> Self {
+        match known {
+            Pending::Unchecked => Self::Unchecked,
+            Pending::Unanswered => Self::Unanswered,
+            Pending::Unsupported => Self::Unsupported,
+        }
+    }
 }
 
 impl Control {
+    /// Whether the server has sliding sync, as far as is known here.
+    fn support(&self) -> Support {
+        match self {
+            Self::Stopped => Support::Unchecked,
+            Self::Checking { task: _, known } => Support::from(*known),
+            Self::Running { last_wait: _ } | Self::Restarting { task: _, last_wait: _ } => Support::Supported,
+            Self::Unsupported => Support::Unsupported,
+        }
+    }
+
+    /// Whether the session wants the sync running on a server that may
+    /// have sliding sync: started and not stopped since.
+    const fn is_wanted(&self) -> bool {
+        match self {
+            Self::Stopped | Self::Unsupported => false,
+            Self::Checking { task: _, known: _ }
+            | Self::Running { last_wait: _ }
+            | Self::Restarting { task: _, last_wait: _ } => true,
+        }
+    }
+
     /// Records that the session no longer wants the sync, so the next
-    /// restart comes after the shortest wait, and stops the check and the
-    /// restart under way.
+    /// restart comes after the shortest wait, and stops the check or the
+    /// restart under way. A server known to have no sliding sync stays
+    /// unsupported.
     fn stop(&mut self) {
-        self.wanted = false;
-        self.restart_delay = None;
-        for task in [self.checking.take(), self.restarting.take()].into_iter().flatten() {
+        if let Self::Checking { task, known: _ } | Self::Restarting { task, last_wait: _ } = self {
             task.abort();
+        }
+        *self = match self.support() {
+            Support::Unsupported => Self::Unsupported,
+            Support::Unchecked | Support::Unanswered | Support::Supported => Self::Stopped,
+        };
+    }
+
+    /// Records that the sync has answered, so the next restart comes after
+    /// the shortest wait.
+    const fn forget_last_wait(&mut self) {
+        if let Self::Running { last_wait } | Self::Restarting { task: _, last_wait } = self {
+            *last_wait = None;
         }
     }
 }
 
 impl RoomsService {
-    /// The sync for `client`, signed in as `user`, not yet started. Reads
-    /// whether a sync has finished on this device before (a store that
-    /// won't say reads as not), and starts following the sync's changes.
+    /// The sync for `client`, signed in as `user`, not yet started, telling
+    /// `profile` when to ask the server. Reads whether a sync has finished
+    /// on this device before (a store that won't say reads as not), and
+    /// starts following the sync's changes.
     ///
     /// # Errors
     ///
-    /// matrix-sdk-ui's sync service couldn't be built on the store.
+    /// See [`SyncSetupError`].
     pub(crate) async fn new(
         client: &MatrixClient,
         user: &UserId,
         runtime: &Arc<CoreRuntime>,
+        profile: AccountProfile,
     ) -> Result<Arc<Self>, SyncSetupError> {
         let sync = AccountSync::new(client).await?;
         let finished_before = has_finished_before(&sync).await;
         let server = user.server_name().to_owned();
         let space_rows = SpaceRows::load(&sync).await;
-        let stored = sync.stored_values();
-        let profile = SharedObservable::new(Profile {
-            display_name: stored.display_name().await,
-        });
-        let arrived = sync.room_count();
-        let report = SyncReport {
-            finished_before,
-            expected: sync.server_room_count(arrived),
-            arrived,
-            running: true,
-        };
+        let report = SyncReport::new(&sync, finished_before, Support::Unchecked);
         let service = Arc::new(Self {
             runtime: Arc::clone(runtime),
             state: SharedObservable::new(SyncState::after(&report, &server)),
             sync,
             server,
-            support: Mutex::new(Support::Unchecked),
-            finished_before: AsyncMutex::new(finished_before),
-            control: AsyncMutex::new(Control::default()),
-            watcher: Mutex::new(None),
+            controls: AsyncMutex::new(Controls {
+                control: Control::Stopped,
+                finished_before,
+            }),
             spaces: SharedList::default(),
             direct_messages: SharedList::default(),
             home_rooms: SharedList::default(),
@@ -346,7 +303,6 @@ impl RoomsService {
             tasks: Mutex::new(Vec::new()),
             one_shots: Mutex::new(Vec::new()),
             warm_up: Arc::new(Mutex::new(WarmUp::Due)),
-            profile_asker: ProfileAsker::new(client.clone(), stored, profile.clone()),
             profile,
         });
         service.watch_sync();
@@ -358,7 +314,7 @@ impl RoomsService {
     /// the service lives.
     fn watch_sync(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
-        let watcher = self.runtime.spawn(self.sync.watch(move |change| {
+        self.spawn(self.sync.watch(move |change| {
             let weak = Weak::clone(&weak);
             async move {
                 let Some(service) = weak.upgrade() else {
@@ -368,7 +324,6 @@ impl RoomsService {
                 ControlFlow::Continue(())
             }
         }));
-        *lock(&self.watcher) = Some(watcher);
     }
 
     /// Starts the tasks that keep the rail's spaces and Home's two lists
@@ -435,7 +390,7 @@ impl RoomsService {
     fn follow_space(&self, space: &RoomId, rows: SharedList<SpaceRow>) -> AbortHandle {
         let space_rows = self.space_rows.clone();
         let id = space.clone();
-        self.spawn(self.sync.spaces().follow_tree(space.clone(), move |tree| {
+        self.spawn(self.sync.spaces().follow_tree(space, move |tree| {
             let shown = tree.rows();
             let rows = Arc::clone(&rows);
             let space_rows = space_rows.clone();
@@ -467,14 +422,9 @@ impl RoomsService {
         });
     }
 
-    /// The account's profile now and as it changes.
-    pub(crate) fn profiles(&self) -> Profiles {
-        Profiles::new(self.profile.subscribe_reset())
-    }
-
-    /// Asks the server for the account's profile in a task of its own.
+    /// Tells the profile to ask the server, in a task of its own.
     fn ask_profile(&self) {
-        self.spawn_one_shot(self.profile_asker.clone().ask());
+        self.spawn_one_shot(self.profile.clone().ask());
     }
 
     /// Starts the sync and asks for the profile it may have missed.
@@ -488,16 +438,23 @@ impl RoomsService {
         SyncStates::new(self.state.subscribe_reset())
     }
 
-    /// Starts syncing; does nothing when already running or when the server
-    /// is unsupported. The first start reads whether the server has sliding
-    /// sync from the store; without an answer there, it asks the server in
-    /// a task of its own, retrying with a doubling wait, and starts once it
-    /// knows.
+    /// Starts syncing; does nothing when already started. Reads whether the
+    /// server has sliding sync from the store and starts the sync if it
+    /// has. Without an answer there, or when the server said it has none,
+    /// it asks the server in a task of its own, retrying with a doubling
+    /// wait, and starts once the server says it has.
     pub(crate) async fn start(self: &Arc<Self>) {
-        let mut control = self.control.lock().await;
-        control.wanted = true;
-        self.start_if_supported(&mut control).await;
-        self.publish(&control).await;
+        let mut controls = self.controls.lock().await;
+        match controls.control {
+            Control::Stopped => controls.control = self.start_or_check().await,
+            Control::Unsupported => {
+                controls.control = self.check(self.sync.sliding_sync_recheck(), Pending::Unsupported);
+            }
+            Control::Checking { task: _, known: _ }
+            | Control::Running { last_wait: _ }
+            | Control::Restarting { task: _, last_wait: _ } => {}
+        }
+        self.publish(&mut controls).await;
     }
 
     /// Stops syncing and waits until it has stopped, so the store can close.
@@ -505,11 +462,11 @@ impl RoomsService {
     /// next start if this cut it short; the lists' own tasks keep going.
     /// A stop asked for isn't reported as the server being out of reach.
     pub(crate) async fn stop(&self) {
-        let mut control = self.control.lock().await;
-        control.stop();
+        let mut controls = self.controls.lock().await;
+        controls.control.stop();
         self.stop_one_shots();
         self.sync.stop().await;
-        self.publish(&control).await;
+        self.publish(&mut controls).await;
     }
 
     /// Stops the profile asks and the warm-up, which is due again if this
@@ -521,148 +478,142 @@ impl RoomsService {
         lock(&self.warm_up).cut_short();
     }
 
-    /// Starts the sync if the server has sliding sync, asking it first when
-    /// that isn't known.
-    async fn start_if_supported(self: &Arc<Self>, control: &mut Control) {
-        let support = *lock(&self.support);
-        match support {
-            Support::Supported => self.start_sync().await,
-            Support::Unsupported => {}
-            Support::Unchecked | Support::Unanswered => self.check_support(control).await,
-        }
-    }
-
-    /// Reads whether the server has sliding sync from the store, records
-    /// it and starts the sync if it has. Without an answer there, asks the
-    /// server in a task of its own, unless one is asking already.
-    async fn check_support(self: &Arc<Self>, control: &mut Control) {
+    /// Starts the sync when the store says the server has sliding sync, and
+    /// asks the server otherwise: for the first time when the store holds
+    /// no answer, and again when it holds a no. Returns where that leaves
+    /// the sync.
+    async fn start_or_check(self: &Arc<Self>) -> Control {
         match self.sync.cached_sliding_sync().await {
-            Some(has_sliding_sync) => {
-                self.set_support(has_sliding_sync);
-                if has_sliding_sync {
-                    self.start_sync().await;
-                }
+            Some(true) => {
+                self.start_sync().await;
+                Control::Running { last_wait: None }
             }
-            None if control.checking.is_none() => {
-                let check = check_sliding_sync(Arc::downgrade(self), self.sync.sliding_sync_check());
-                control.checking = Some(self.runtime.spawn(check));
-            }
-            None => {}
+            Some(false) => self.check(self.sync.sliding_sync_recheck(), Pending::Unsupported),
+            None => self.check(self.sync.sliding_sync_check(), Pending::Unchecked),
         }
     }
 
-    /// Records whether the server has sliding sync.
-    fn set_support(&self, has_sliding_sync: bool) {
-        *lock(&self.support) = if has_sliding_sync {
-            Support::Supported
-        } else {
-            Support::Unsupported
-        };
+    /// Starts the task that asks the server with `check` whether it has
+    /// sliding sync, with `known` standing until it answers.
+    fn check(self: &Arc<Self>, check: SlidingSyncCheck, known: Pending) -> Control {
+        let task = self.spawn(check_sliding_sync(Arc::downgrade(self), check));
+        Control::Checking { task, known }
     }
 
     /// Records that the server didn't answer whether it has sliding sync,
-    /// and publishes the state that leads to.
+    /// unless it said it has none when last asked, and publishes the state
+    /// that leads to.
     async fn mark_unanswered(&self) {
-        *lock(&self.support) = Support::Unanswered;
-        self.publish(&*self.control.lock().await).await;
-    }
-
-    /// The server answered whether it has sliding sync: records it, and
-    /// starts the sync if it has and the session still wants it.
-    async fn finish_sliding_sync_check(&self, has_sliding_sync: bool) {
-        let mut control = self.control.lock().await;
-        control.checking = None;
-        self.set_support(has_sliding_sync);
-        if has_sliding_sync && control.wanted {
-            self.start_sync().await;
+        let mut controls = self.controls.lock().await;
+        if let Control::Checking { task: _, known } = &mut controls.control
+            && *known == Pending::Unchecked
+        {
+            *known = Pending::Unanswered;
         }
-        self.publish(&control).await;
+        self.publish(&mut controls).await;
     }
 
-    /// Acts on one change to the sync: a sync that halted while the session
-    /// wants it is restarted after a wait, an answer resets that wait, and
-    /// every change publishes the state it leads to.
+    /// The server answered whether it has sliding sync: starts the sync if
+    /// it has, and records that it hasn't otherwise. Does nothing when the
+    /// session stopped the sync while the server was asked.
+    async fn finish_sliding_sync_check(&self, has_sliding_sync: bool) {
+        let mut controls = self.controls.lock().await;
+        if !matches!(controls.control, Control::Checking { task: _, known: _ }) {
+            return;
+        }
+        controls.control = if has_sliding_sync {
+            self.start_sync().await;
+            Control::Running { last_wait: None }
+        } else {
+            Control::Unsupported
+        };
+        self.publish(&mut controls).await;
+    }
+
+    /// Acts on one change to the sync: a sync that halted while it runs is
+    /// restarted after a wait, an answer resets that wait, the account's
+    /// own member event asks for the profile, and every change publishes
+    /// the state it leads to.
     async fn apply_change(self: &Arc<Self>, change: SyncChange) {
+        let mut controls = self.controls.lock().await;
         match change {
-            SyncChange::Status(status) if status.is_halted() => self.schedule_restart(&status).await,
-            SyncChange::Synced => self.control.lock().await.restart_delay = None,
+            SyncChange::Status(status) if status.is_halted() => self.schedule_restart(&mut controls.control, &status),
+            SyncChange::Synced => controls.control.forget_last_wait(),
             SyncChange::OwnMember => self.ask_profile(),
             SyncChange::Status(_) | SyncChange::Counted => {}
         }
-        self.publish(&*self.control.lock().await).await;
+        self.publish(&mut controls).await;
     }
 
     /// Restarts the sync, which halted as `status`, after the next doubling
-    /// wait, unless a restart is already due, the session stopped it, or it
-    /// runs again already.
-    async fn schedule_restart(self: &Arc<Self>, status: &SyncStatus) {
-        let mut control = self.control.lock().await;
-        if !control.wanted || control.restarting.is_some() || !self.sync.status().is_halted() {
+    /// wait, unless `control` has a restart already due, the session
+    /// stopped the sync, or it runs again already.
+    fn schedule_restart(self: &Arc<Self>, control: &mut Control, status: &SyncStatus) {
+        let Control::Running { last_wait } = *control else {
+            return;
+        };
+        if !self.sync.status().is_halted() {
             return;
         }
         tracing::warn!(run = ?status, "the sync halted while it was wanted; restarting it");
-        let delay = next_retry(control.restart_delay);
-        control.restart_delay = Some(delay);
+        let delay = next_retry(last_wait);
         let weak = Arc::downgrade(self);
-        control.restarting = Some(self.runtime.spawn(async move {
+        let task = self.spawn(async move {
             sleep(delay).await;
             if let Some(service) = weak.upgrade() {
                 service.restart().await;
             }
-        }));
+        });
+        *control = Control::Restarting {
+            task,
+            last_wait: Some(delay),
+        };
     }
 
     /// Starts the sync again if it is still down and the session wants it.
     async fn restart(&self) {
-        let mut control = self.control.lock().await;
-        control.restarting = None;
-        if control.wanted && self.sync.status().is_halted() {
+        let mut controls = self.controls.lock().await;
+        let Control::Restarting { task: _, last_wait } = controls.control else {
+            return;
+        };
+        controls.control = Control::Running { last_wait };
+        if self.sync.status().is_halted() {
             self.start_sync().await;
         }
-        self.publish(&control).await;
+        self.publish(&mut controls).await;
     }
 
-    /// Derives the state from what the sync reports now and publishes it.
-    /// The first time it is `Ready` on this device, keeps that with the
-    /// store, so later starts are `Ready` at once. Starts the warm-up when it
-    /// is due and [`is_warm_up_time`] says so. When the server comes back in
-    /// reach, asks for the profile, which may have changed while it was out
-    /// of reach. Takes `control` held, so no start or stop runs meanwhile.
-    async fn publish(&self, control: &Control) {
-        let mut finished_before = self.finished_before.lock().await;
-        let support = *lock(&self.support);
-        let state = if support == Support::Unsupported {
-            SyncState::Unsupported {
-                server: self.server.clone(),
-                feature: RequiredFeature::SimplifiedSlidingSync,
-            }
-        } else {
-            let report = self.report(*finished_before, support);
-            let state = SyncState::after(&report, &self.server);
-            if state.finishes_first_sync(&report) {
-                self.keep_first_sync_finished(&mut finished_before).await;
-            }
-            state
-        };
-        if is_warm_up_time(control.wanted, &self.sync.status(), &state) {
+    /// Derives the state from what the sync reports now and sets it, after
+    /// doing what that state calls for. Takes `controls` held, so no start
+    /// or stop runs meanwhile.
+    async fn publish(&self, controls: &mut Controls) {
+        let report = SyncReport::new(&self.sync, controls.finished_before, controls.control.support());
+        let state = SyncState::after(&report, &self.server);
+        self.keep_first_sync_warm_up_and_ask_profile(controls, &report, &state)
+            .await;
+        self.state.set_if_not_eq(state);
+    }
+
+    /// What `state`, derived from `report` and about to be published, calls
+    /// for. The first time it is `Ready` on this device, keeps that with
+    /// the store, so later starts are `Ready` at once. Starts the warm-up
+    /// when it is due and [`is_warm_up_time`] says so. When the server
+    /// comes back in reach, asks for the profile, which may have changed
+    /// while it was out of reach.
+    async fn keep_first_sync_warm_up_and_ask_profile(
+        &self,
+        controls: &mut Controls,
+        report: &SyncReport,
+        state: &SyncState,
+    ) {
+        if state.finishes_first_sync(report) {
+            self.keep_first_sync_finished(&mut controls.finished_before).await;
+        }
+        if is_warm_up_time(controls.control.is_wanted(), &report.status, state) {
             self.start_warm_up();
         }
-        let is_back_in_reach = self.is_back_in_reach(&state);
-        self.state.set_if_not_eq(state);
-        if is_back_in_reach {
+        if self.is_back_in_reach(state) {
             self.ask_profile();
-        }
-    }
-
-    /// What the sync reports now, with `finished_before` and the server's
-    /// `support` for sliding sync as known.
-    fn report(&self, finished_before: bool, support: Support) -> SyncReport {
-        let arrived = self.sync.room_count();
-        SyncReport {
-            finished_before,
-            expected: self.sync.server_room_count(arrived),
-            arrived,
-            running: !self.sync.status().is_down() && support != Support::Unanswered,
         }
     }
 
@@ -687,26 +638,9 @@ impl Drop for RoomsService {
     /// Stops the service's own tasks; the sync itself is stopped by
     /// [`RoomsService::stop`] before the service goes.
     fn drop(&mut self) {
-        let control = self.control.get_mut();
-        let watcher = self.watcher.get_mut().unwrap_or_else(PoisonError::into_inner).take();
-        for task in [watcher, control.checking.take(), control.restarting.take()]
-            .into_iter()
-            .flatten()
-        {
-            task.abort();
-        }
-        for task in self
-            .tasks
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner)
-            .drain(..)
-            .chain(
-                self.one_shots
-                    .get_mut()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .drain(..),
-            )
-        {
+        let tasks = self.tasks.get_mut().unwrap_or_else(PoisonError::into_inner);
+        let one_shots = self.one_shots.get_mut().unwrap_or_else(PoisonError::into_inner);
+        for task in tasks.drain(..).chain(one_shots.drain(..)) {
             task.abort();
         }
     }

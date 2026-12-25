@@ -144,6 +144,14 @@ impl DirectRoom {
         }
     }
 
+    /// The room.
+    pub(crate) const fn id(&self) -> &RoomId {
+        match self {
+            Self::Person(room) => &room.id,
+            Self::Group(room) => &room.id,
+        }
+    }
+
     /// The room when it is a direct message with one person; `None` for a
     /// group.
     const fn person_room(&self) -> Option<&PersonRoom> {
