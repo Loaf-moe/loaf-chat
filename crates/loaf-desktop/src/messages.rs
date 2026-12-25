@@ -443,6 +443,15 @@ pub fn call_error(channel: &str, error: &CallError) -> String {
         CallError::HomeserverUnreachable { server: unreachable }
         | CallError::TokenServiceUnreachable { service: unreachable }
         | CallError::BackendUnreachable { host: unreachable } => format!("Can't reach {unreachable}."),
+        CallError::PersonWithoutBackend { user } => {
+            format!("{}'s call membership names no call backend.", user.as_str())
+        }
+        CallError::PersonWithInvalidBackend { user, url } => {
+            format!(
+                "{}'s call membership names a call backend with an invalid URL: {url}.",
+                user.as_str()
+            )
+        }
         CallError::NoAudioOutput { text } => match text.trim_end_matches('.') {
             "" => "Couldn't open the audio output.".to_owned(),
             text => format!("Couldn't open the audio output: {text}."),
@@ -609,6 +618,8 @@ fn request_cause<'error>(server: &str, cause: impl Into<RequestCause<'error>>) -
 
 #[cfg(test)]
 mod unit_tests {
+    use loaf_core::session::{PasswordError, UserId};
+
     use super::*;
 
     #[test]
@@ -687,10 +698,11 @@ mod unit_tests {
 
     #[test]
     fn each_call_error_names_what_failed() {
+        let carol = UserId::try_from("@carol:loaf.example").unwrap();
         let owned = str::to_owned;
         let refused = || (owned("M_FORBIDDEN"), owned("Not on the list"));
         let (service, host) = ("livekit-jwt.loaf.example", "livekit.loaf.example:7880");
-        let errors: [(CallError, &[&str]); 16] = [
+        let errors: [(CallError, &[&str]); 18] = [
             (CallError::NoBackend { server: owned(NAME) }, &[NAME, "MSC4143"]),
             (
                 CallError::InvalidBackend {
@@ -747,6 +759,17 @@ mod unit_tests {
                 &[service],
             ),
             (CallError::BackendUnreachable { host: owned(host) }, &[host]),
+            (
+                CallError::PersonWithoutBackend { user: carol.clone() },
+                &[carol.as_str()],
+            ),
+            (
+                CallError::PersonWithInvalidBackend {
+                    user: carol.clone(),
+                    url: owned("livekit"),
+                },
+                &[carol.as_str(), "URL", "livekit"],
+            ),
             (
                 CallError::NoAudioOutput {
                     text: owned("no output device"),

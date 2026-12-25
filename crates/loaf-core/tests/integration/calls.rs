@@ -9,6 +9,7 @@ use loaf_core::core::Core;
 use loaf_core::fakes::FakeConnection;
 use loaf_core::ports::media_engine::{MediaEnd, MediaError, MediaEvent};
 use loaf_core::rooms::RoomId;
+use loaf_core::session::UserId;
 use loaf_core::test_support::{
     CallDevice, CallHomeserver, HeldResponse, MembersAnswer, RoomListAnswer, SyncedRoom, SyncedToDevice,
     ToDeviceAnswer, TokenService, break_call_memberships, extend_call_membership, forget_encryption,
@@ -1250,6 +1251,29 @@ async fn one_backend_failing_at_join_leaves_the_call_up() {
     let unreachable = CallError::BackendUnreachable { host: dark.sfu_host() };
     fixture.wait_for_unheard(&[unreachable]).await;
     assert_eq!(fixture.memberships().len(), 1);
+}
+
+#[tokio::test]
+async fn someone_whose_membership_names_no_backend_that_reads_is_unheard() {
+    let first = start_token_service().await;
+    let room = lounge_room()
+        .in_call_on(&first.url(), &[myra()])
+        .in_call_on("livekit.example.org/jwt", &[carol()])
+        .in_call_on_nothing(&dave());
+    let fixture = account_in(room.clone()).await;
+    let without = CallError::PersonWithoutBackend {
+        user: UserId::try_from(dave().user).unwrap(),
+    };
+    let invalid = CallError::PersonWithInvalidBackend {
+        user: UserId::try_from(carol().user).unwrap(),
+        url: "livekit.example.org/jwt".to_owned(),
+    };
+
+    fixture.join_lounge().await;
+
+    fixture.wait_for_unheard(&[invalid, without.clone()]).await;
+    fixture.sync.set(&[room.left_call("@carol:example.org", "CAROL")], 1);
+    fixture.wait_for_unheard(&[without]).await;
 }
 
 #[tokio::test]

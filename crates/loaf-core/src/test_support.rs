@@ -344,8 +344,16 @@ impl SyncedRoom {
         self.call_members.extend(
             devices
                 .iter()
-                .map(|device| call_member_event(&self.id, service_url, device)),
+                .map(|device| call_member_event(&self.id, Some(service_url), device)),
         );
+        self
+    }
+
+    /// `device` is in the room's call, as [`Self::in_call`] puts it there,
+    /// with a membership that names no call backend.
+    #[must_use]
+    pub fn in_call_on_nothing(mut self, device: &CallDevice<'_>) -> Self {
+        self.call_members.push(call_member_event(&self.id, None, device));
         self
     }
 
@@ -452,8 +460,12 @@ fn call_member_key(user: &str, device: &str) -> String {
 }
 
 /// The call member event that puts `device` in `room`'s call on the backend
-/// at `service_url`, sent by its user when it joined.
-fn call_member_event(room: &str, service_url: &str, device: &CallDevice<'_>) -> Value {
+/// at `service_url`, or on none, sent by its user when it joined.
+fn call_member_event(room: &str, service_url: Option<&str>, device: &CallDevice<'_>) -> Value {
+    let backends: Vec<Value> = service_url
+        .iter()
+        .map(|url| json!({ "type": "livekit", "livekit_alias": room, "livekit_service_url": url }))
+        .collect();
     let content = json!({
         "application": "m.call",
         "call_id": "",
@@ -461,11 +473,7 @@ fn call_member_event(room: &str, service_url: &str, device: &CallDevice<'_>) -> 
         "device_id": device.device,
         "expires": device.expires_ms,
         "focus_active": { "type": "livekit", "focus_selection": "oldest_membership" },
-        "foci_preferred": [{
-            "type": "livekit",
-            "livekit_alias": room,
-            "livekit_service_url": service_url,
-        }],
+        "foci_preferred": backends,
     });
     let state_key = call_member_key(device.user, device.device);
     sent_state_event(room, CALL_MEMBER, &state_key, &content, device.user, device.joined_ms)

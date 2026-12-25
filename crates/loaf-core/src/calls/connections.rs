@@ -57,7 +57,9 @@ pub(crate) struct MediaHealth {
     /// Whether every connection that was made is up, or one is being made
     /// again.
     pub connection: CallConnection,
-    /// Why each backend with people on it that can't be connected can't.
+    /// Why each backend with people on it that can't be connected can't, then
+    /// why each person whose membership names no backend that reads is on
+    /// none.
     pub unheard: Vec<CallError>,
 }
 
@@ -243,6 +245,7 @@ impl Connections {
                 .iter()
                 .filter(|link| !link.people.is_empty())
                 .filter_map(Link::error)
+                .chain(self.others.iter().filter_map(|member| member.backend.as_ref().err()))
                 .cloned()
                 .collect(),
         }
@@ -292,7 +295,7 @@ impl Connections {
                 self.hand_over(key);
             }
         }
-        let needed = backends_to_connect(&self.own, self.others.iter().map(|member| member.backend.clone()));
+        let needed = backends_to_connect(&self.own, self.others.iter().map(|member| member.backend.clone().ok()));
         let mut links = mem::take(&mut self.links);
         for backend in needed {
             let people = self.people_on(&backend);
@@ -310,7 +313,7 @@ impl Connections {
     fn people_on(&self, backend: &Backend) -> BTreeSet<String> {
         self.others
             .iter()
-            .filter(|member| member.backend.as_ref().is_some_and(|theirs| theirs.is_same_as(backend)))
+            .filter(|member| member.backend.as_ref().is_ok_and(|theirs| theirs.is_same_as(backend)))
             .map(|member| member.identity.clone())
             .collect()
     }
