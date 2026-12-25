@@ -9,7 +9,7 @@ mod channel_column;
 mod conversation;
 mod person_volume;
 mod profile_card;
-mod room;
+mod share_settings_panel;
 mod toasts;
 mod video_tile_menu;
 mod voice_pane;
@@ -26,7 +26,8 @@ use gpui::{
     Pixels, Point, Render, SharedString, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use loaf_core::calls::{
-    AudioDevices, AudioDevicesError, CallStatus, DeviceFallback, NotSeen, Picture, PictureId, PictureKind,
+    AudioDevices, CallConnection, CallStatus, DeviceFallback, NotSeen, NotShared, Picture, PictureId, PictureKind,
+    ShareState, Voice,
 };
 use loaf_core::rooms::{Channel, DirectRow, LiveList, Participant, RoomId, Rooms, Space, SpaceRow, SyncState};
 use loaf_core::session::{Account, Ended, UserId};
@@ -44,10 +45,11 @@ use crate::ui::text::{Text, TextStyle, Tone};
 use crate::ui::theme::SPACE_2;
 use crate::ui::video::Fit;
 use crate::ui::window_chrome::TitleBarRow;
-use call_section::{draw_call_section, microphone_control};
+use call_section::{SectionPanels, draw_call_section};
 use call_settings_panel::{CallDevices, CallSettingsPanel};
 use call_toasts::{
-    CallFailure, CameraTrouble, KeysMissed, MicrophoneTrouble, camera_banner, fallback_banner, lost_connection_banner,
+    CallFailure, KeysMissed, MicrophoneTrouble, blocked_camera_banner, camera_banner, fallback_banner, is_blocked,
+    share_banner,
 };
 use channel_column::{
     ChannelColumn, home_channel, home_entries, home_person, home_room, show_voices, space_channel, space_channels,
@@ -56,8 +58,8 @@ use channel_column::{
 use conversation::Conversation;
 use person_volume::{VolumePlace, VolumeShown, VolumeTarget};
 use profile_card::ProfileCard;
-use room::{Room, RoomKind};
-use toasts::{ToastCause, Toasts};
+use share_settings_panel::ShareSettingsPanel;
+use toasts::{ToastKey, ToastLife, Toasts};
 use video_tile_menu::TileMenu;
 use voice_pane::{Floating, PanePicture, VoicePane, staged};
 
@@ -66,12 +68,25 @@ use voice_pane::{Floating, PanePicture, VoicePane, staged};
 const FOOT_INSET: Pixels = SPACE_2;
 /// The air between a list's last row, scrolled to the end, and the foot.
 const FOOT_AIR: Pixels = SPACE_2;
+/// The cause of the toast for a server that can't be reached.
+const SYNC: &str = "sync";
+/// The cause of the toast for a call whose connection dropped.
+const CALL_CONNECTION: &str = "call connection";
+/// The cause of the toast for a call whose microphone can't be used.
+const MICROPHONE: &str = "microphone";
+/// The cause of the toast for a call whose camera the system refused.
+const CAMERA: &str = "camera";
 
-/// How wide the profile card and the toasts are: the rail and the column,
-/// less the foot's inset on each side.
-#[expect(clippy::arithmetic_side_effects, reason = "four small pixel lengths")]
-fn foot_width() -> Pixels {
-    space_rail::WIDTH + px(channel_column::WIDTH) - FOOT_INSET - FOOT_INSET
+/// The popover that is open over the shell: one at a time.
+enum OpenPopover {
+    /// The call settings panel, over the machine's devices as last read.
+    CallSettings(CallDevices),
+    /// The share settings panel.
+    ShareSettings,
+    /// Someone's volume.
+    Volume(VolumeTarget),
+    /// A video tile's popover.
+    TileMenu(TileMenu),
 }
 
 /// The signed-in app. It opens on Home with nothing selected.
@@ -135,49 +150,6 @@ pub struct Shell {
     /// right-clicked, marks who speaks and who is muted, and tries the
     /// microphone again when the window becomes active.
     _observing: [Subscription; 11],
-}
-
-/// Whether the call settings panel is open, and the machine's devices it
-/// lists.
-enum CallSettingsShown {
-    /// Not opened yet.
-    Unopened,
-    /// Open over the devices as last read.
-    Open(CallDevices),
-    /// Closed: it fades out over the devices it last listed.
-    Closed(CallDevices),
-}
-
-impl CallSettingsShown {
-    /// The devices the panel lists, open or fading out.
-    const fn devices(&self) -> Option<&CallDevices> {
-        match self {
-            Self::Unopened => None,
-            Self::Open(devices) | Self::Closed(devices) => Some(devices),
-        }
-    }
-
-    /// How the call's settings control shows it.
-    const fn control(&self) -> SettingsControl {
-        match self {
-            Self::Open(_) => SettingsControl::PanelOpen,
-            Self::Unopened | Self::Closed(_) => SettingsControl::PanelClosed,
-        }
-    }
-
-    /// Closes it over the devices it lists; whether it was open.
-    fn close(&mut self) -> bool {
-        match mem::replace(self, Self::Unopened) {
-            Self::Open(devices) => {
-                *self = Self::Closed(devices);
-                true
-            }
-            closed @ (Self::Unopened | Self::Closed(_)) => {
-                *self = closed;
-                false
-            }
-        }
-    }
 }
 
 /// What the pane shows of the open room.
@@ -415,74 +387,85 @@ impl Shell {
         cx: &mut App,
     ) -> Result<Entity<Self>, Ended> {
         let rooms = account.rooms();
-        let profile = Bridge::observe_profile(&account, cx)?;
-        let call = Bridge::observe_call(&rooms, cx)?;
-        let spaces = Bridge::observe_rows(rooms.spaces()?, cx);
-        let (direct, home_rooms) = Self::home_lists(&rooms)?;
-        Ok(cx.new(|cx: &mut Context<Self>| {
-            let column = cx.new(RowListState::new);
-            let observing = [
-                cx.observe(&sync, |this, _, cx| this.show_reachability(cx)),
-                cx.observe(&call, |this, _, cx| this.show_call_change(cx)),
-                cx.observe(&profile, |_, _, cx| cx.notify()),
-                cx.observe(&spaces, |this, _, cx| {
-                    this.rail_items = Self::rail_items(&this.spaces, cx);
-                    this.close_gone_space(cx);
-                    cx.notify();
-                }),
-                cx.observe_in(&column, window, |this, _, window, cx| {
-                    this.open_selected_room(window, cx);
-                }),
-                cx.subscribe(&column, |this, _, opened: &RowOpening, cx| {
-                    this.join_call(&opened.key, cx);
-                }),
-                cx.subscribe(&call, |this, _, fallback: &DeviceFallback, cx| {
-                    this.show_timed(fallback_banner(fallback), cx);
-                }),
-                cx.subscribe(&call, |this, _, failure: &NotSeen, cx| {
-                    this.show_camera_failure(failure, cx);
-                }),
-                cx.subscribe(&column, |this, _, clicked: &LabelSecondaryClick, cx| {
-                    this.open_volume_in_row(&clicked.key, cx);
-                }),
-                cx.subscribe(&call, |this, _, _: &VoicesChange, cx| this.show_voices_change(cx)),
-                // Access to the microphone is granted in the system's settings,
-                // away from this window.
-                cx.observe_window_activation(window, |this, window, cx| {
-                    if window.is_window_active() {
-                        this.call.read(cx).retry_microphone();
-                    }
-                }),
-            ];
-            let call_shown = call.read(cx).status().clone();
-            let mut shell = Self {
-                account,
-                rooms,
-                sync,
-                profile,
-                call,
-                call_shown,
-                call_channels: HashMap::new(),
-                toasts: cx.new(|_| Toasts::default()),
-                call_settings: CallSettingsShown::Unopened,
-                reading_devices: None,
-                volume: VolumeShown::None,
-                tile_menu: None,
-                fits: BTreeMap::new(),
-                call_rows: Vec::new(),
-                rail_items: Self::rail_items(&spaces, cx),
-                spaces,
-                content: ColumnContent::home(direct, home_rooms, cx),
-                column,
-                open: None,
-                drafts: HashMap::new(),
-                room_below: None,
-                _observing: observing,
-            };
-            shell.show_rows(cx);
-            shell.show_reachability(cx);
-            shell
-        }))
+        let profile = Bridge::observe_profile(&account, cx);
+        let call = Bridge::observe_call(&rooms, cx);
+        let spaces = Bridge::observe_rows(rooms.spaces(), cx);
+        let column = cx.new(RowListState::new);
+        let observing = [
+            cx.observe(&sync, |this, _, cx| this.show_reachability(cx)),
+            cx.observe(&call, |this, _, cx| this.show_call_change(cx)),
+            cx.observe(&profile, |_, _, cx| cx.notify()),
+            cx.observe(&spaces, |this, _, cx| {
+                this.close_gone_space(cx);
+                cx.notify();
+            }),
+            cx.observe_in(&column, window, |this, _, window, cx| {
+                this.open_selected_room(window, cx);
+            }),
+            cx.subscribe(&column, |this, _, opened: &RowOpening, cx| {
+                this.join_call(&opened.key, cx);
+            }),
+            cx.subscribe(&call, |this, _, fallback: &DeviceFallback, cx| {
+                this.show_timed(fallback_banner(fallback), cx);
+            }),
+            cx.subscribe(&call, |this, _, failure: &NotSeen, cx| {
+                this.show_camera_failure(failure, cx);
+            }),
+            cx.subscribe(&call, |this, _, failure: &NotShared, cx| {
+                this.show_share_failure(failure, cx);
+            }),
+            cx.subscribe(&column, |this, _, clicked: &LabelSecondaryClick, cx| {
+                this.open_volume_in_row(&clicked.key, cx);
+            }),
+            // Access to the microphone is granted in the system's settings,
+            // away from this window.
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.call.read(cx).retry_microphone();
+                }
+            }),
+        ];
+        let content = Self::home_content(&rooms, cx);
+        let call_shown = call.read(cx).status().clone();
+        let mut shell = Self {
+            account,
+            rooms,
+            sync,
+            profile,
+            call,
+            call_shown,
+            call_channels: HashMap::new(),
+            toasts: cx.new(|_| Toasts::default()),
+            timed_shown: 0,
+            popover: None,
+            fits: BTreeMap::new(),
+            voices_shown: Vec::new(),
+            spaces,
+            content,
+            column,
+            open: None,
+            drafts: HashMap::new(),
+            room_below: None,
+            _observing: observing,
+        };
+        shell.show_rows(cx);
+        shell.show_reachability(cx);
+        shell
+    }
+
+    /// Home's lists, each showing the column again as it changes.
+    fn home_content(rooms: &Rooms, cx: &mut Context<Self>) -> ColumnContent {
+        let direct = Bridge::observe_rows(rooms.direct_messages(), cx);
+        let home_rooms = Bridge::observe_rows(rooms.home_rooms(), cx);
+        let observing = [
+            cx.observe(&direct, |this, _, cx| this.show_rows(cx)),
+            cx.observe(&home_rooms, |this, _, cx| this.show_rows(cx)),
+        ];
+        ColumnContent::Home {
+            direct,
+            rooms: home_rooms,
+            _observing: observing,
+        }
     }
 
     /// Home's direct messages and its rooms.
@@ -624,17 +607,31 @@ impl Shell {
         let observed = self.call.read(cx);
         match observed.status() {
             CallStatus::Active(call) => {
-                let shell = cx.entity().downgrade();
+                let microphone = if MicrophoneTrouble::of(observed.status()).is_some() {
+                    MicrophoneControl::Unusable
+                } else if observed.settings().muted {
+                    MicrophoneControl::Muted
+                } else {
+                    MicrophoneControl::Live
+                };
+                let (shell, sharing) = (cx.entity().downgrade(), cx.entity().downgrade());
                 Some(draw_call_section(
                     call,
                     self.call_channel(&call.room),
                     microphone_control(observed.status(), observed.settings()),
                     self.call.clone(),
-                    self.call_settings.control(),
-                    move |_, cx| {
-                        // A shell already gone has no panel to open.
-                        drop(shell.update(cx, Self::toggle_call_settings));
+                    SectionPanels {
+                        settings_open: self.call_settings().is_some(),
+                        on_settings: Box::new(move |_, cx| {
+                            // A shell already gone has no panel to open.
+                            drop(shell.update(cx, Self::toggle_call_settings));
+                        }),
+                        on_share_settings: Box::new(move |_, cx| {
+                            // A shell already gone has no panel to open.
+                            drop(sharing.update(cx, Self::toggle_share_settings));
+                        }),
                     },
+                    cx,
                 ))
             }
             CallStatus::None
@@ -671,9 +668,17 @@ impl Shell {
             cx,
         );
         let before = mem::replace(&mut self.call_shown, now);
-        self.show_new_failures(&before, cx);
-        self.show_missed_keys(&before, cx);
-        self.close_panel_with_call(cx);
+        self.show_new_call_errors(&before, cx);
+        if !matches!(self.call_shown, CallStatus::Active(_)) {
+            if self.call_settings().is_some() {
+                self.popover = None;
+            }
+            self.fits.clear();
+        }
+        // The share settings are a running share's.
+        if self.is_share_settings_open() && !self.is_sharing(cx) {
+            self.popover = None;
+        }
         self.close_gone_popovers(cx);
         if call_room(&before) != call_room(&self.call_shown) {
             self.show_rows(cx);
@@ -766,44 +771,72 @@ impl Shell {
         cx.notify();
     }
 
-    /// Shows `banner` for five seconds, beside any shown before it.
-    fn show_timed(&self, banner: Banner, cx: &mut Context<Self>) {
-        self.toasts.update(cx, |toasts, cx| toasts.show_timed(banner, cx));
+    /// Opens the share settings panel, or closes it.
+    fn toggle_share_settings(&mut self, cx: &mut Context<Self>) {
+        let toggled = (!self.is_share_settings_open()).then_some(OpenPopover::ShareSettings);
+        self.set_popover(toggled, cx);
     }
 
-    /// The name of `user` as a voice channel the open lists hold has them
-    /// in its call; the local part of their id when none does.
-    fn person_name(&self, user: &UserId, cx: &App) -> String {
-        self.content
-            .channels(cx)
-            .filter_map(Channel::in_call)
-            .flatten()
-            .find(|person| person.user == *user)
-            .map_or_else(|| user.local_part().to_owned(), |person| person.name.clone())
+    /// Whether the share settings panel is open.
+    const fn is_share_settings_open(&self) -> bool {
+        matches!(self.popover, Some(OpenPopover::ShareSettings))
     }
 
-    /// Closes the open call settings panel, or reads the machine's devices
-    /// and opens it over them.
-    fn toggle_call_settings(&mut self, cx: &mut Context<Self>) {
-        if self.call_settings.close() {
-            self.reading_devices = None;
-            cx.notify();
-        } else {
-            self.read_devices(Self::open_call_settings, cx);
+    /// Whether this device's screen is shared in the account's call.
+    fn is_sharing(&self, cx: &App) -> bool {
+        matches!(self.call.read(cx).status(), CallStatus::Active(call) if call.share == ShareState::On)
+    }
+
+    /// Closes the panel over the profile card: the call settings or the
+    /// share settings.
+    fn close_foot_panel(&mut self, cx: &mut Context<Self>) {
+        if self.call_settings().is_some() || self.is_share_settings_open() {
+            self.set_popover(None, cx);
         }
     }
 
-    /// Opens the call settings panel over `devices`.
-    fn open_call_settings(&mut self, devices: CallDevices, cx: &mut Context<Self>) {
-        self.call_settings = CallSettingsShown::Open(devices);
+    /// Says for five seconds why the call's screen share isn't sent.
+    fn show_share_failure(&mut self, why: &NotShared, cx: &mut Context<Self>) {
+        let CallStatus::Active(call) = self.call.read(cx).status() else {
+            return;
+        };
+        let channel = self.call_channel(&call.room);
+        let banner = share_banner(why, self.account.user().server_name(), &channel);
+        self.show_timed(banner, cx);
+    }
+
+    /// Opens `popover` in place of the one that is open, or closes that
+    /// one.
+    fn set_popover(&mut self, popover: Option<OpenPopover>, cx: &mut Context<Self>) {
+        if self.volume_open().is_some() {
+            self.column.update(cx, RowListState::clear_anchor);
+        }
+        self.popover = popover;
         cx.notify();
     }
 
-    /// Closes the call settings panel.
-    fn close_call_settings(&mut self, cx: &mut Context<Self>) {
-        self.reading_devices = None;
-        if self.call_settings.close() {
-            cx.notify();
+    /// The machine's devices as last read, while the call settings panel
+    /// is open.
+    const fn call_settings(&self) -> Option<&CallDevices> {
+        match &self.popover {
+            Some(OpenPopover::CallSettings(devices)) => Some(devices),
+            Some(OpenPopover::Volume(_) | OpenPopover::TileMenu(_) | OpenPopover::ShareSettings) | None => None,
+        }
+    }
+
+    /// The person whose volume is open.
+    const fn volume_open(&self) -> Option<&VolumeTarget> {
+        match &self.popover {
+            Some(OpenPopover::Volume(target)) => Some(target),
+            Some(OpenPopover::CallSettings(_) | OpenPopover::TileMenu(_) | OpenPopover::ShareSettings) | None => None,
+        }
+    }
+
+    /// The video tile whose popover is open.
+    const fn tile_menu(&self) -> Option<&TileMenu> {
+        match &self.popover {
+            Some(OpenPopover::TileMenu(menu)) => Some(menu),
+            Some(OpenPopover::CallSettings(_) | OpenPopover::Volume(_) | OpenPopover::ShareSettings) | None => None,
         }
     }
 
@@ -1120,11 +1153,10 @@ impl Shell {
                 VolumePlace::Video(at) => Some(Floating::At(at, anchoring)),
                 VolumePlace::Row(_) => None,
             },
-            (Some(_) | None, _) => None,
-        };
-        let floating = match &self.tile_menu {
-            Some(menu) if in_this_call => Some(Floating::At(menu.at, self.tile_menu_anchoring(menu, cx))),
-            Some(_) | None => by_volume,
+            Some(OpenPopover::TileMenu(menu)) if in_this_call => {
+                Some(Floating::At(menu.at, self.tile_menu_anchoring(menu, cx)))
+            }
+            Some(OpenPopover::TileMenu(_) | OpenPopover::CallSettings(_) | OpenPopover::ShareSettings) | None => None,
         };
         Some(match floating {
             Some(floating) => pane.float(floating),
@@ -1247,16 +1279,24 @@ impl Render for Shell {
         let shell = cx.entity().downgrade();
         let measured = shell.clone();
         let (closing, listing) = (shell.clone(), shell.clone());
-        let name = self.profile.read(cx).profile().shown_name(user).to_owned();
-        let card = ProfileCard::new(user.as_str().to_owned(), name).call(self.draw_call(cx));
-        let call_settings = Popover::new("call settings", card)
+        let card = ProfileCard::new(user.as_str().to_owned(), self.display_name(cx)).call(self.draw_call(cx));
+        let share_settings = self.is_share_settings_open();
+        let panel = if share_settings {
+            "share settings"
+        } else {
+            "call settings"
+        };
+        let settings = Popover::new(panel, card)
             .side(Side::Above)
             .width(foot_width())
             .fill_width()
-            .open(matches!(self.call_settings, CallSettingsShown::Open(_)))
+            .open(share_settings || self.call_settings().is_some())
             .on_close(move |_, cx| {
                 // A shell already gone has no panel to close.
-                drop(closing.update(cx, Self::close_call_settings));
+                drop(closing.update(cx, Self::close_foot_panel));
+            })
+            .when(share_settings, |settings| {
+                settings.child(ShareSettingsPanel::new(self.call.clone()))
             })
             .when_some(self.call_settings.devices(), |popover, devices| {
                 let settings = self.call.read(cx).settings();
