@@ -37,8 +37,8 @@ use tokio::sync::watch;
 
 pub(crate) use active::CallsService;
 pub use audio::{
-    AudioDevice, AudioDeviceId, AudioDevices, AudioDirection, AudioSettings, DeviceChoice, Level, PersonVolume,
-    PlayedVolume, Voice, Volume, VolumeOutOfRange,
+    AudioDevices, AudioDevicesError, AudioDirection, AudioSettings, DeviceChoice, DeviceName, Level, PercentOutOfRange,
+    PersonVolume, PlayedVolume, Voice, Volume,
 };
 pub use devices::{DeviceFallback, DeviceFallbacks};
 #[cfg(any(test, feature = "test-support"))]
@@ -136,8 +136,8 @@ impl Calls {
     ///
     /// # Errors
     ///
-    /// The machine's audio couldn't be asked.
-    pub fn audio_devices(&self) -> Result<AudioDevices, CallError> {
+    /// The machine's audio couldn't be read.
+    pub fn audio_devices(&self) -> Result<AudioDevices, AudioDevicesError> {
         self.session
             .rooms_of(&self.device)
             .map_or_else(|| Ok(AudioDevices::default()), |rooms| rooms.calls().audio_devices())
@@ -298,10 +298,12 @@ pub enum NotHeard {
     /// it.
     #[error("the operating system refused access to the microphone")]
     MicrophoneRefused,
-    /// This machine has no audio input, or it couldn't be opened: nobody
-    /// hears it.
+    /// This machine has no audio input: nobody hears it.
+    #[error("this machine has no audio input")]
+    NoInputDevice,
+    /// The audio input couldn't be opened: nobody hears it.
     #[error("the audio input couldn't be opened: {text}")]
-    NoAudioInput {
+    InputNotOpened {
         /// The media engine's own text.
         text: String,
     },
@@ -459,15 +461,6 @@ pub enum CallError {
     /// This machine has no audio output, or it couldn't be opened.
     #[error("the audio output couldn't be opened: {text}")]
     NoAudioOutput {
-        /// The media engine's own text.
-        text: String,
-    },
-    /// The operating system refused this app the microphone.
-    #[error("the operating system refused access to the microphone")]
-    MicrophoneRefused,
-    /// This machine has no audio input, or it couldn't be opened.
-    #[error("the audio input couldn't be opened: {text}")]
-    NoAudioInput {
         /// The media engine's own text.
         text: String,
     },

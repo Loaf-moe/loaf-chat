@@ -2,7 +2,7 @@
 //! asks the person once and keeps the answer; Linux asks nothing.
 
 /// Whether this app may use the microphone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(
     target_os = "linux",
     expect(dead_code, reason = "Linux asks nothing, so it only ever allows")
@@ -15,6 +15,12 @@ pub enum MicrophoneAccess {
     Refused,
     /// The person hasn't been asked yet.
     NotAsked,
+    /// The system couldn't be asked, in its own words: an app with no
+    /// usage description can't ask.
+    Unaskable {
+        /// The system's own text.
+        text: String,
+    },
 }
 
 /// The page of System Settings that lists the apps allowed the microphone.
@@ -53,9 +59,10 @@ pub async fn request_microphone_access() -> MicrophoneAccess {
     match request(Requestable::Microphone).await {
         Ok(status) => status.into(),
         Err(error) => {
-            // An app with no usage description can't ask.
             tracing::error!(%error, "macOS couldn't be asked for the microphone");
-            MicrophoneAccess::Refused
+            MicrophoneAccess::Unaskable {
+                text: error.to_string(),
+            }
         }
     }
 }

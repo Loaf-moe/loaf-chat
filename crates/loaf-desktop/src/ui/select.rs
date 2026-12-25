@@ -1,5 +1,8 @@
 //! The design system's Select: a pill that shows one choice and opens a
-//! Menu to change it.
+//! Menu to change it. The Menu floats on Loaf's Popover, which holds the
+//! focus while it is open. gpui-base's `Select` root isn't under the pill:
+//! the root is the focus target itself and takes no focus-visible style,
+//! so the pill couldn't draw the design system's focus ring on it.
 
 use alloc::rc::Rc;
 
@@ -20,26 +23,16 @@ use crate::ui::theme::{CONTROL_SM, ICON_SM, LINE_HAIRLINE, OPACITY_DISABLED, RAD
 
 /// What opening the menu runs.
 type OnOpen = Rc<dyn Fn(&mut Window, &mut App)>;
-/// What choosing an option runs, with the option's key.
-type OnChoose = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
+/// What choosing an option runs, with the option's place among the options.
+type OnChoose = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
-/// One thing a select can be set to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SelectOption {
-    /// What choosing it reports.
-    pub key: SharedString,
-    /// Its row's words.
-    pub label: SharedString,
-}
-
-impl SelectOption {
-    /// The option reported as `key`, listed as `label`.
-    pub fn new(key: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
-        Self {
-            key: key.into(),
-            label: label.into(),
-        }
-    }
+/// Which way a key moves the highlight.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// Toward the first row.
+    Up,
+    /// Toward the last row.
+    Down,
 }
 
 /// What a select remembers across frames.
@@ -53,15 +46,15 @@ struct Held {
 }
 
 impl Held {
-    /// Moves the highlight one row down, or up, among `count` rows,
+    /// Moves the highlight one row as `step` says among `count` rows,
     /// stopping at the ends.
-    fn step(&mut self, down: bool, count: usize) {
+    fn step(&mut self, step: Step, count: usize) {
         let last = count.saturating_sub(1);
-        self.highlighted = Some(match (self.highlighted, down) {
-            (None, true) => 0,
-            (None, false) => last,
-            (Some(at), true) => at.saturating_add(1).min(last),
-            (Some(at), false) => at.saturating_sub(1),
+        self.highlighted = Some(match (self.highlighted, step) {
+            (None, Step::Down) => 0,
+            (None, Step::Up) => last,
+            (Some(at), Step::Down) => at.saturating_add(1).min(last),
+            (Some(at), Step::Up) => at.saturating_sub(1),
         });
     }
 }
@@ -73,8 +66,8 @@ pub struct Select {
     name: SharedString,
     /// The words in the pill: the current choice, or what is missing.
     label: SharedString,
-    /// What it can be set to, in the menu's order.
-    options: Vec<SelectOption>,
+    /// The words of each thing it can be set to, in the menu's order.
+    options: Vec<SharedString>,
     /// The option that is the current choice.
     chosen: Option<usize>,
     /// Faded, and opening nothing.
@@ -91,7 +84,7 @@ impl Select {
     pub fn new(
         name: impl Into<SharedString>,
         label: impl Into<SharedString>,
-        options: Vec<SelectOption>,
+        options: Vec<SharedString>,
         chosen: Option<usize>,
     ) -> Self {
         Self {
@@ -119,9 +112,10 @@ impl Select {
         self
     }
 
-    /// Runs `handler` with the key of the option that is picked.
+    /// Runs `handler` with the place of the option that is picked among the
+    /// options.
     #[must_use]
-    pub fn on_choose(mut self, handler: impl Fn(&SharedString, &mut Window, &mut App) + 'static) -> Self {
+    pub fn on_choose(mut self, handler: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
         self.on_choose = Some(Rc::new(handler));
         self
     }
@@ -177,15 +171,11 @@ impl RenderOnce for Select {
             }
         };
         let picks = {
-            let (keys, on_choose, closes) = (
-                self.options.iter().map(|option| option.key.clone()).collect::<Vec<_>>(),
-                self.on_choose,
-                closes.clone(),
-            );
+            let (on_choose, closes) = (self.on_choose, closes.clone());
             Rc::new(move |place: usize, window: &mut Window, cx: &mut App| {
                 closes(window, cx);
-                if let (Some(key), Some(on_choose)) = (keys.get(place), &on_choose) {
-                    on_choose(key, window, cx);
+                if let Some(on_choose) = &on_choose {
+                    on_choose(place, window, cx);
                 }
             })
         };
@@ -252,10 +242,10 @@ impl RenderOnce for Select {
             .open(open)
             .on_close(closes)
             .on_key(move |event, window, cx| match event.keystroke.key.as_str() {
-                "down" | "up" => {
-                    let down = event.keystroke.key == "down";
+                key @ ("down" | "up") => {
+                    let step = if key == "down" { Step::Down } else { Step::Up };
                     stepped.update(cx, |held, cx| {
-                        held.step(down, count);
+                        held.step(step, count);
                         cx.notify();
                     });
                 }
@@ -267,13 +257,9 @@ impl RenderOnce for Select {
                 _ => {}
             })
             .child(
-                Menu::new(
-                    name,
-                    self.options.into_iter().map(|option| option.label).collect(),
-                    chosen,
-                )
-                .highlighted(highlighted)
-                .on_pick(move |place, window, cx| click_picks(place, window, cx)),
+                Menu::new(name, self.options, chosen)
+                    .highlighted(highlighted)
+                    .on_pick(move |place, window, cx| click_picks(place, window, cx)),
             )
     }
 }
@@ -293,8 +279,8 @@ mod unit_tests {
     struct Seen {
         /// How many times the menu opened.
         opens: u32,
-        /// Every key chosen.
-        chosen: Vec<SharedString>,
+        /// The place of every option chosen.
+        chosen: Vec<usize>,
     }
 
     /// A select 240px wide with three microphones, the second chosen.
@@ -309,9 +295,9 @@ mod unit_tests {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             let (opened, chose) = (Rc::clone(&self.seen), Rc::clone(&self.seen));
             let options = vec![
-                SelectOption::new("default", "System default (Built-in)"),
-                SelectOption::new("usb", "USB Microphone"),
-                SelectOption::new("headset", "Headset"),
+                "System default (Built-in)".into(),
+                "USB Microphone".into(),
+                "Headset".into(),
             ];
             div().p(px(40.0)).child(
                 div().w(px(240.0)).child(
@@ -321,7 +307,7 @@ mod unit_tests {
                             let mut seen = opened.borrow_mut();
                             seen.opens = seen.opens.saturating_add(1);
                         })
-                        .on_choose(move |key, _, _| chose.borrow_mut().chosen.push(key.clone())),
+                        .on_choose(move |place, _, _| chose.borrow_mut().chosen.push(place)),
                 ),
             )
         }
@@ -369,13 +355,13 @@ mod unit_tests {
     }
 
     #[gpui::test]
-    fn choosing_an_option_reports_its_key(cx: &mut TestAppContext) {
+    fn choosing_an_option_reports_its_place(cx: &mut TestAppContext) {
         let (seen, cx) = open(cx, false);
         click(cx, "select input");
 
         click(cx, "menu-row Headset");
 
-        assert_eq!(seen.borrow().chosen, ["headset"]);
+        assert_eq!(seen.borrow().chosen, [2]);
         assert!(cx.debug_bounds("popover input").is_none());
     }
 
@@ -397,7 +383,7 @@ mod unit_tests {
         cx.simulate_keystrokes("down up up enter");
         draw_frame(cx);
 
-        assert_eq!(seen.borrow().chosen, ["default"]);
+        assert_eq!(seen.borrow().chosen, [0]);
         assert!(cx.debug_bounds("popover input").is_none());
     }
 
@@ -416,7 +402,7 @@ mod unit_tests {
         draw_frame(cx);
 
         assert!(cx.debug_bounds("popover input").is_none());
-        assert_eq!(seen.borrow().chosen, Vec::<SharedString>::new());
+        assert_eq!(seen.borrow().chosen, Vec::<usize>::new());
     }
 
     #[gpui::test]

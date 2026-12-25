@@ -30,12 +30,20 @@ pub(crate) struct MediaKey {
     pub room: RoomId,
     /// Who sent it.
     pub sender: UserId,
-    /// The identity on the backend of the device that encrypts with it.
-    pub identity: MediaIdentity,
+    /// The id of the sender's device that encrypts with it.
+    pub device: String,
+    /// The device's identity on the backend, as [`identity_of`] gives it.
+    pub identity: String,
     /// Which of the sender's keys this is.
     pub index: u8,
     /// The key itself.
     pub key: Vec<u8>,
+}
+
+/// The identity the device `device` of `user` has on a backend:
+/// `{user_id}:{device_id}`.
+pub(crate) fn identity_of(user: &str, device: &str) -> String {
+    format!("{user}:{device}")
 }
 
 /// The content of a media key event.
@@ -80,7 +88,8 @@ impl MediaKey {
         Some(Self {
             room: RoomId::try_from(content.room_id).ok()?,
             sender: sender.clone(),
-            identity: format!("{}:{}", sender.as_str(), content.member.claimed_device_id),
+            identity: identity_of(sender.as_str(), &content.member.claimed_device_id),
+            device: content.member.claimed_device_id,
             index: key.index,
             key: key.key.into_inner(),
         })
@@ -92,7 +101,8 @@ impl MediaKey {
         Self {
             room: room.clone(),
             sender: sender.clone(),
-            identity: format!("{}:{device}", sender.as_str()),
+            device: device.to_owned(),
+            identity: identity_of(sender.as_str(), device),
             index,
             key,
         }
@@ -106,17 +116,8 @@ impl MediaKey {
             "member_id": self.identity,
             "media_key": media_key,
             "keys": media_key,
-            "member": { "claimed_device_id": self.device(), "id": self.identity },
+            "member": { "claimed_device_id": self.device, "id": self.identity },
         })
-    }
-
-    /// The id of the device the key belongs to: what follows the sender in
-    /// its identity.
-    fn device(&self) -> &str {
-        self.identity
-            .strip_prefix(self.sender.as_str())
-            .and_then(|rest| rest.strip_prefix(':'))
-            .unwrap_or(&self.identity)
     }
 }
 

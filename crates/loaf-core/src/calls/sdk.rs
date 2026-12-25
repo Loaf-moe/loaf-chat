@@ -37,8 +37,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use super::CallError;
 use super::backends::Backend;
-use super::identity::MediaIdentity;
-use super::keys::{MEDIA_KEY_EVENT, MediaKey};
+use super::keys::{MEDIA_KEY_EVENT, MediaKey, identity_of};
 use super::membership::{DelayError, DelayedLeave, LEAVE_DELAY, MEMBERSHIP_LIFETIME, MembershipRequests};
 use super::own_key::{KeySend, KeySends, OwnKey, Recipient};
 use super::token::{CallToken, OpenIdToken, request_token_until_reached};
@@ -73,7 +72,7 @@ impl StoredAudio {
             .state_store()
             .get_custom_value(CALL_AUDIO)
             .await
-            .inspect_err(|error| tracing::warn!(%error, "couldn't read the kept audio settings"))
+            .inspect_err(|error| tracing::warn!(%error, "the store couldn't read the kept audio settings"))
             .ok()
             .flatten()
     }
@@ -199,7 +198,10 @@ impl CallRoom {
     /// The account, and this device's identity on a backend:
     /// `{user_id}:{device_id}`.
     pub(crate) fn own_identity(&self) -> (UserId, String) {
-        (UserId::from(&*self.user), format!("{}:{}", self.user, self.device))
+        (
+            UserId::from(&*self.user),
+            identity_of(self.user.as_str(), self.device.as_str()),
+        )
     }
 
     /// Whether the account is in the room.
@@ -344,7 +346,7 @@ impl CallRoom {
             .map(|membership| OtherMember {
                 user: UserId::from(&*event.sender),
                 device: membership.device_id().to_string(),
-                identity: format!("{}:{}", event.sender, membership.device_id()),
+                identity: identity_of(event.sender.as_str(), membership.device_id().as_str()),
                 since: membership.created_ts().unwrap_or(event.origin_server_ts),
                 backend: preferred_backend(membership),
             })

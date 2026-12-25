@@ -1,18 +1,22 @@
 //! The design system's Popover: a small floating panel anchored to what
 //! opened it, and the ground a Menu floats on. gpui-base's `Popup` measures
-//! the anchor, places the panel and keeps it inside the window; opening,
-//! closing and the arrival are drawn here.
+//! the anchor, places the panel and keeps it inside the window, and its
+//! `PopoverState` takes the focus as the panel opens and hands it back as
+//! it closes. Drawn here are the two things gpui-base's `Popover` element
+//! doesn't do: the panel stays drawn while it fades out, and a press
+//! outside closes it on release, so the control that toggles it closes it
+//! once.
 #![expect(clippy::float_arithmetic, reason = "the arrival is float maths")]
 
 use alloc::rc::Rc;
 use core::mem;
 
 use gpui::{
-    Anchor, AnyElement, App, ElementId, FocusHandle, Global, InteractiveElement as _, IntoElement, KeyDownEvent,
+    Anchor, AnyElement, App, ElementId, Focusable as _, Global, InteractiveElement as _, IntoElement, KeyDownEvent,
     MouseButton, ParentElement as _, Pixels, RenderOnce, SharedString, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
-use gpui_base::Popup;
+use gpui_base::{PopoverState, Popup};
 
 use crate::ui::motion::{Curve, DURATION_BASE, DURATION_RISE, Timing, part_key, use_toggle};
 use crate::ui::theme::{LINE_HAIRLINE, RADIUS_LG, RADIUS_XL, SPACE_1, SPACE_2, SPACE_3, SPACE_4, Scheme};
@@ -69,38 +73,10 @@ enum Ground {
 }
 
 /// What a popover remembers across frames.
+#[derive(Default)]
 struct Held {
-    /// Whether it was open at the last frame.
-    open: bool,
-    /// Holds the focus while it is open, so Escape reaches it.
-    focus: FocusHandle,
-    /// What had the focus before it opened.
-    before: Option<FocusHandle>,
     /// Whether the pointer was pressed outside it and hasn't let go.
     pressed_outside: bool,
-}
-
-impl Held {
-    /// Takes the focus as it opens, and gives it back as it closes if it
-    /// still has it.
-    fn follow(&mut self, open: bool, window: &mut Window, cx: &mut App) {
-        if open == self.open {
-            return;
-        }
-        self.open = open;
-        self.pressed_outside = false;
-        if open {
-            self.before = window.focused(cx);
-            self.focus.focus(window, cx);
-            return;
-        }
-        if self.focus.contains_focused(window, cx) {
-            match self.before.take() {
-                Some(before) => before.focus(window, cx),
-                None => window.blur(cx),
-            }
-        }
-    }
 }
 
 /// A floating panel anchored to the element that opens it.
@@ -246,15 +222,18 @@ impl RenderOnce for Popover {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = *cx.global::<Scheme>();
         let id = ElementId::from(SharedString::from(format!("popover {}", self.name)));
-        let held = window.use_keyed_state(id.clone(), cx, |_, cx| Held {
-            open: false,
-            focus: cx.focus_handle(),
-            before: None,
-            pressed_outside: false,
-        });
+        let held = window.use_keyed_state(id.clone(), cx, |_, _| Held::default());
+        // Holds the focus while it is open, so Escape reaches it, and gives
+        // it back to what had it before.
+        let lifecycle = window.use_keyed_state(part_key(&id, "lifecycle"), cx, |_, cx| PopoverState::new(false, cx));
         let open = self.open;
-        held.update(cx, |held, cx| held.follow(open, window, cx));
-        let focus = held.read(cx).focus.clone();
+        lifecycle.update(cx, |lifecycle, cx| {
+            if lifecycle.is_open() != open {
+                held.update(cx, |held, _| held.pressed_outside = false);
+            }
+            lifecycle.sync_open(open, window, cx);
+        });
+        let focus = lifecycle.read(cx).focus_handle(cx);
         // It fades in while rising `space-2`, and fades out where it is.
         let arrival = use_toggle(
             part_key(&id, "arrival"),

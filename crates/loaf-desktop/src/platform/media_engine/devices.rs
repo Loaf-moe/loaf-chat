@@ -1,12 +1,13 @@
 //! The machine's audio devices as `WebRTC` lists them, which of them a call
 //! uses, and what to do when the list changes.
 
-use loaf_core::calls::{AudioDevice, AudioDeviceId, DeviceChoice};
+use loaf_core::calls::{DeviceChoice, DeviceName};
 
 /// The inputs or the outputs `WebRTC` lists. Its first entry stands for
 /// the system's default and names the device behind it; the devices
 /// themselves follow. A device is known by its name here: the ids `WebRTC`
-/// gives change when a device is plugged in again.
+/// gives change when a device is plugged in again. Devices that share a
+/// name are one device here, the first of them in the list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Listed {
     /// The name of the device the system uses by default; `None` when the
@@ -67,15 +68,16 @@ impl Listed {
         self.default.as_deref()
     }
 
-    /// The devices, each known by its name.
-    pub(super) fn devices(&self) -> Vec<AudioDevice> {
-        self.names
-            .iter()
-            .map(|name| AudioDevice {
-                id: AudioDeviceId::from(name.clone()),
-                name: name.clone(),
-            })
-            .collect()
+    /// The devices, each known by its name and listed once.
+    pub(super) fn devices(&self) -> Vec<DeviceName> {
+        let mut devices: Vec<DeviceName> = Vec::new();
+        for name in &self.names {
+            let device = DeviceName::from(name.as_str());
+            if !devices.contains(&device) {
+                devices.push(device);
+            }
+        }
+        devices
     }
 
     /// The device to use for `choice`: the system's default when `choice`
@@ -143,7 +145,7 @@ fn default_device_name(entry: &str) -> &str {
 
 #[cfg(test)]
 mod unit_tests {
-    use loaf_core::calls::{AudioDevice, AudioDeviceId, DeviceChoice};
+    use loaf_core::calls::{DeviceChoice, DeviceName};
 
     use super::*;
 
@@ -156,7 +158,7 @@ mod unit_tests {
 
     /// The device named `name`.
     fn device(name: &str) -> DeviceChoice {
-        DeviceChoice::Device(AudioDeviceId::from(name.to_owned()))
+        DeviceChoice::Device(DeviceName::from(name))
     }
 
     #[test]
@@ -167,16 +169,21 @@ mod unit_tests {
         assert_eq!(
             list.devices(),
             vec![
-                AudioDevice {
-                    id: AudioDeviceId::from("MacBook Pro Microphone".to_owned()),
-                    name: "MacBook Pro Microphone".to_owned()
-                },
-                AudioDevice {
-                    id: AudioDeviceId::from("Yeti Nano".to_owned()),
-                    name: "Yeti Nano".to_owned()
-                },
+                DeviceName::from("MacBook Pro Microphone"),
+                DeviceName::from("Yeti Nano")
             ]
         );
+    }
+
+    #[test]
+    fn devices_that_share_a_name_are_listed_once_and_the_first_is_selected() {
+        let list = listed(&["Built-in", "USB Audio", "USB Audio"]);
+
+        assert_eq!(
+            list.devices(),
+            vec![DeviceName::from("Built-in"), DeviceName::from("USB Audio")]
+        );
+        assert_eq!(list.select(&device("USB Audio")).unwrap().index, 2);
     }
 
     #[test]

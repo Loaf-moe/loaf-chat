@@ -411,10 +411,10 @@ pub const RECONNECTING: &str = "Reconnecting.";
 /// Why the audio of a machine with nothing to play on, or nothing to
 /// capture from, can't be opened.
 #[must_use]
-pub fn no_device_found(direction: AudioDirection) -> String {
+pub const fn no_device_found(direction: AudioDirection) -> &'static str {
     match direction {
-        AudioDirection::Input => "no input device was found".to_owned(),
-        AudioDirection::Output => "no output device was found".to_owned(),
+        AudioDirection::Input => "no input device was found",
+        AudioDirection::Output => "no output device was found",
     }
 }
 /// The banner's title when an error ends a call the account was in.
@@ -444,6 +444,26 @@ pub const CANT_BE_HEARD: &str = "you can't be heard";
 pub const NOT_EVERYONE_HEARS: &str = "not everyone can hear you";
 /// The banner's title when the machine's audio devices can't be listed.
 pub const COULDNT_LIST_DEVICES: &str = "couldn't list audio devices";
+
+/// The machine's input couldn't be opened, in the media engine's words
+/// `text`.
+#[must_use]
+pub fn input_not_opened(text: &str) -> String {
+    match text.trim_end_matches('.') {
+        "" => "Couldn't open the audio input.".to_owned(),
+        text => format!("Couldn't open the audio input: {text}."),
+    }
+}
+
+/// The machine's audio couldn't be opened to read its devices, in the media
+/// engine's words `text`.
+#[must_use]
+pub fn devices_not_listed(text: &str) -> String {
+    match text.trim_end_matches('.') {
+        "" => "Couldn't open the audio system.".to_owned(),
+        text => format!("Couldn't open the audio system: {text}."),
+    }
+}
 
 /// The backend at `host` didn't take the microphone, in the media
 /// engine's words `text`.
@@ -553,11 +573,6 @@ pub fn call_error(channel: &str, error: &CallError) -> String {
         CallError::NoAudioOutput { text } => match text.trim_end_matches('.') {
             "" => "Couldn't open the audio output.".to_owned(),
             text => format!("Couldn't open the audio output: {text}."),
-        },
-        CallError::MicrophoneRefused => MICROPHONE_REFUSED.to_owned(),
-        CallError::NoAudioInput { text } => match text.trim_end_matches('.') {
-            "" => "Couldn't open the audio input.".to_owned(),
-            text => format!("Couldn't open the audio input: {text}."),
         },
         CallError::NotAVoiceChannel => "It isn't a voice channel you've joined.".to_owned(),
         CallError::LeftRoom => format!("You're no longer in {channel}."),

@@ -306,7 +306,7 @@ impl Calls {
     /// Uses `choice` to play calls on, now and in later calls.
     pub fn choose_output(&self, choice: DeviceChoice);
     /// The machine's audio devices as they are now.
-    pub fn audio_devices(&self) -> Result<AudioDevices, CallError>;
+    pub fn audio_devices(&self) -> Result<AudioDevices, AudioDevicesError>;
     /// The audio settings now and as they change.
     pub fn audio(&self) -> AudioSettingsChanges;
     /// Who in the account's call is speaking and who is muted, now and as
@@ -323,16 +323,18 @@ pub struct Volume(/* percent, 0..=100 */);
 /// How loud one person is heard, from silence to 200%; 100% is as sent.
 pub struct PersonVolume(/* percent, 0..=200 */);
 
-pub enum DeviceChoice { SystemDefault, Device(AudioDeviceId) }
+pub enum DeviceChoice { SystemDefault, Device(DeviceName) }
 
 pub struct AudioDevices {
-    pub inputs: Vec<AudioDevice>,
-    /// The name of the device behind "System default"; `None` with no input.
-    pub default_input: Option<String>,
-    pub outputs: Vec<AudioDevice>,
-    pub default_output: Option<String>,
+    pub inputs: Vec<DeviceName>,
+    /// The device behind "System default"; `None` with no input.
+    pub default_input: Option<DeviceName>,
+    pub outputs: Vec<DeviceName>,
+    pub default_output: Option<DeviceName>,
 }
-pub struct AudioDevice { pub id: AudioDeviceId, pub name: String }
+/// The machine's audio devices couldn't be read; `text` is the media
+/// engine's own.
+pub struct AudioDevicesError { pub text: String }
 
 pub struct AudioSettings {
     pub muted: bool,
@@ -351,10 +353,16 @@ pub struct Level(/* 0..=100 */);
 
 - `Volume` can only hold 0 to 100 and `PersonVolume` 0 to 200; each
   builds itself from a percent (`TryFrom<u8>`).
-- A device is known by its name (`AudioDeviceId` holds it): the ids WebRTC
+- A device is known by its name (`DeviceName` holds it): the ids WebRTC
   gives on macOS are CoreAudio object ids, which change when a device is
   plugged in again, so a name is what can be remembered between runs. Two
-  devices with one name can't be told apart.
+  devices with one name can't be told apart: they are listed once, and
+  the first is the one used.
+- Reading the devices opens the machine's audio system, which can take a
+  moment: the shell reads them off the UI thread when the audio panel
+  opens. When they can't be read the panel shows a Danger banner, "couldn't
+  list audio devices" / "Couldn't open the audio system: <text>.", and
+  both Selects are disabled.
 - `Calls::retry_microphone()` publishes again in a call whose microphone
   the operating system refused or that had no input; the shell calls it
   when its window becomes active.
@@ -385,14 +393,17 @@ ends the call:
 |---|---|---|
 | `Backend(CallError)` | the homeserver's own backend can't be connected, for the error held | goes on, listen-only, while it is tried again |
 | `MicrophoneRefused` | the OS refused microphone access | goes on, listen-only |
-| `NoAudioInput { text }` | the machine has no input device, or it can't be opened | goes on, listen-only |
+| `NoInputDevice` | the machine has no input device | goes on, listen-only |
+| `InputNotOpened { text }` | the input device couldn't be opened, or the OS couldn't be asked for access; `text` is the engine's own | goes on, listen-only |
 | `MicrophoneNotSent { host, text }` | the backend refused the published track, whole | goes on, listen-only |
 | `KeysNotSent { people, cause }` | the media key didn't reach some people's devices in the call; `cause` is the homeserver's error when it gave one | goes on; those people don't hear this one |
 
 These are reported on `Call` beside `unheard`, as `unsent: Vec<NotHeard>`,
-which the app words as toasts. `CallError` keeps `MicrophoneRefused` and
-`NoAudioInput` for a media engine that answers a connect with them. A call the
-person can hear is never ended because they can't be heard.
+which the app words as toasts: `InputNotOpened` is a Danger banner that
+stays while the input can't be opened, "can't be heard" / "Couldn't open
+the audio input: <text>.". `CallError` has no microphone variants: a
+connect never fails for the microphone. A call the person can hear is
+never ended because they can't be heard.
 
 ### Joining, what changes
 
@@ -465,6 +476,7 @@ As matrix-js-sdk's `RTCEncryptionManager` does over to-device:
   Nothing of ours retries between.
 - One key is on its way at a time; a change of the call's people meanwhile
   is taken in when it is out.
+- A room update that changes none of the call's devices sends no key.
 - A device whose membership has a new join time has joined again, and is
   sent the key as a joiner.
 - In an encrypted call the microphone is published once the first key was
@@ -493,11 +505,11 @@ pub trait MediaEngine: Send + Sync {
     async fn connect(&self, url: &str, token: &str, encrypted: bool)
         -> Result<Box<dyn MediaConnection>, MediaError>;
     /// The machine's inputs and outputs as they are now.
-    fn audio_devices(&self) -> Result<AudioDevices, MediaError>;
+    fn audio_devices(&self) -> Result<AudioDevices, AudioDevicesError>;
     /// Captures from `choice`, in a call under way too.
-    fn choose_input(&self, choice: &DeviceChoice) -> Result<(), MediaError>;
+    fn choose_input(&self, choice: &DeviceChoice) -> Result<(), DeviceNotUsed>;
     /// Plays on `choice`, in a call under way too.
-    fn choose_output(&self, choice: &DeviceChoice) -> Result<(), MediaError>;
+    fn choose_output(&self, choice: &DeviceChoice) -> Result<(), DeviceNotUsed>;
     /// How loud the microphone is sent.
     fn set_microphone_volume(&self, volume: Volume);
 }
@@ -523,7 +535,7 @@ pub enum MediaEvent {
     Voices(Vec<MediaVoice>),
     /// This device's microphone is published, or couldn't be.
     MicrophoneSent,
-    MicrophoneNotSent(MediaError),
+    MicrophoneNotSent(MicrophoneError),
     /// The device in use went away and the system default took over.
     DeviceFellBack { direction: AudioDirection, gone: String, now: String },
     /// The machine's audio inputs changed.
@@ -540,9 +552,18 @@ sign-in and at each change; the adapter applies them when a call's audio
 starts, since WebRTC's audio device and processing exist only while a
 connection is open.
 
-`MediaError` gains `MicrophoneRefused` and `NoAudioInput { message }`.
-`FakeMediaEngine` gains the same: scripted devices, refusals and voices,
-and a record of what was published, muted, chosen and set.
+Why a microphone isn't sent is its own type, `MicrophoneError`:
+`Refused`, `NoInputDevice`, `InputNotOpened { message }` and
+`NotTaken { message }` (the backend refused the track); each becomes the
+`NotHeard` of its name through `From`. `MediaError` is what a connect
+fails with. A device the engine couldn't move to is
+`DeviceNotUsed { message }`: the choice stays remembered and the engine
+keeps what it was using. The engine uses the chosen devices when a call's
+audio starts, and the system default for one the machine lacks; core
+passes the choice on as it is.
+`FakeMediaEngine` scripts the same: devices, refusals, failed reads and
+moves, and voices, with a record of what was published, muted, chosen
+and set.
 
 ## Desktop
 
@@ -551,7 +572,10 @@ and a record of what was published, muted, chosen and set.
   `set_volume` on each of an identity's audio tracks, set again when a
   track is subscribed; the gain; devices through `PlatformAudio`'s lists
   and `switch_*_device`; `ActiveSpeakersChanged`, `TrackMuted` and
-  `TrackUnmuted` as `Voices`. Nothing else in the app names `livekit`.
+  `TrackUnmuted` as `Voices`, worked out only on the events that change
+  them. In an encrypted call the key index in use is set on the
+  microphone's frame cryptor as soon as the track is published, and again
+  when LiveKit republishes it. Nothing else in the app names `livekit`.
 - macOS: `Info.plist` gains `NSMicrophoneUsageDescription` (its sentence is
   the design system's: "loaf uses the microphone so the people in your
   call can hear you.", in its CallSection spec under "The microphone"). Whether access was refused is read from
@@ -564,7 +588,9 @@ and a record of what was published, muted, chosen and set.
 - `ui/`: the components the wires name (a slider, the pickers' select or
   menu, the per-person control), each on gpui-component's.
 - `features/shell/`: the controls where the wires put them, drawn from
-  `audio()`, `voices()` and `audio_devices()`; the toasts for `unsent`.
+  `audio()`, `voices()` and `audio_devices()`; the toasts for `unsent`. A
+  change of voices marks the avatars of the rows already listed; the rows
+  are built again only when the call's room changes.
 - `messages.rs`: every new word, and one sentence per new error.
 
 ## Tests
@@ -587,9 +613,9 @@ and a record of what was published, muted, chosen and set.
   - each volume reaches the engine: the microphone's, a person's on every
     connection that carries them, playback on everyone; someone who joins
     later gets theirs;
-  - a chosen device is used at join; one that is gone is replaced by the
-    default and stays remembered; a device that falls back mid-call is
-    reported;
+  - a chosen device reaches the engine and stays remembered when the
+    engine can't move to it; devices that can't be read are an error with
+    the engine's text; a device that falls back mid-call is reported;
   - settings changed outside a call apply to the next;
   - the settings survive signing the session out of memory and restoring
     it; mute doesn't.

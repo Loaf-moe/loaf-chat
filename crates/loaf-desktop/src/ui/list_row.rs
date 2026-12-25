@@ -369,6 +369,7 @@ mod unit_tests {
 
     use super::*;
     use crate::test_support::{bounds, themed_window};
+    use crate::ui::avatar::VoiceMark;
     use crate::ui::theme::Theme;
 
     /// How wide the test column is.
@@ -518,8 +519,14 @@ mod unit_tests {
                 .flex()
                 .flex_col()
                 .w(COLUMN)
-                .child(person("Myra", Avatar::person("@myra:x", "Myra").speaking(Some(40))))
-                .child(person("Juno", Avatar::person("@juno:x", "Juno").muted(true)))
+                .child(person(
+                    "Myra",
+                    Avatar::person("@myra:x", "Myra").voice(VoiceMark::Speaking(40)),
+                ))
+                .child(person(
+                    "Juno",
+                    Avatar::person("@juno:x", "Juno").voice(VoiceMark::Muted),
+                ))
                 .child(person("Odo", Avatar::person("@odo:x", "Odo")))
         }
     }
@@ -562,10 +569,13 @@ mod unit_tests {
         };
         let person = || Avatar::person("@myra:x", "Myra");
 
-        assert_eq!(row(person().speaking(Some(1))).inks(&scheme).name, scheme.ink);
+        assert_eq!(
+            row(person().voice(VoiceMark::Speaking(1))).inks(&scheme).name,
+            scheme.ink
+        );
         assert_eq!(row(person()).inks(&scheme).name, scheme.ink_muted);
         assert_eq!(
-            row(person().speaking(Some(1)).muted(true)).inks(&scheme).name,
+            row(person().voice(VoiceMark::Muted)).inks(&scheme).name,
             scheme.ink_muted
         );
     }

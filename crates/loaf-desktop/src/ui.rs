@@ -190,7 +190,7 @@ mod unit_tests {
                                     CallSection::new(
                                         "hangout",
                                         CallStage::Joined,
-                                        CallControls::new(MicrophoneControl::Muted, |_, _| {}, |_, _| {}, |_, _| {}),
+                                        CallControls::new(MicrophoneControl::Muted),
                                     )
                                     .encrypted(true),
                                 ),

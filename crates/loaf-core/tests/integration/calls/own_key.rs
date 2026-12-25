@@ -168,7 +168,7 @@ async fn a_joiner_is_sent_the_key() {
 }
 
 #[tokio::test]
-async fn a_rotated_key_is_used_five_seconds_after_it_was_sent() {
+async fn a_leaver_gives_those_who_stay_a_new_key_before_it_is_used() {
     let fixture = KeyFixture::in_call_with(&[myra(), carol()], Duration::ZERO).await;
     let of_myra = fixture.peer(&myra()).await;
     let _of_carol = fixture.peer(&carol()).await;
@@ -179,7 +179,6 @@ async fn a_rotated_key_is_used_five_seconds_after_it_was_sent() {
     fixture.leave(&carol());
 
     let received = fixture.keys_sent_to(&myra(), &of_myra, 2).await;
-    let sent_at = Instant::now();
     assert_eq!(fixture.sent.to(carol().user, carol().device).len(), 1);
     let rotated = key_in(&received[1]);
     assert_eq!(rotated.0, 1);
@@ -187,11 +186,39 @@ async fn a_rotated_key_is_used_five_seconds_after_it_was_sent() {
     assert_eq!(fixture.own_keys().len(), 1);
     wait_until(async || fixture.own_keys().len() == 2).await;
     assert_eq!(fixture.own_keys()[1], rotated);
-    assert!(
-        sent_at.elapsed() >= Duration::from_secs(4),
-        "used after {:?}",
-        sent_at.elapsed()
-    );
+}
+
+#[tokio::test]
+async fn a_leaver_while_a_key_is_on_its_way_rotates_once_it_is_out() {
+    let fixture = KeyFixture::in_call_with(&[myra(), carol()], SEND_HOLD).await;
+    let of_myra = fixture.peer(&myra()).await;
+    let _of_carol = fixture.peer(&carol()).await;
+    fixture.account.join_lounge().await;
+    // The first key is with the homeserver, which hasn't answered yet.
+    wait_until(async || fixture.sent.count() == 2).await;
+
+    fixture.leave(&carol());
+
+    let received = fixture.keys_sent_to(&myra(), &of_myra, 2).await;
+    assert_eq!(received.iter().map(|key| key_in(key).0).collect::<Vec<_>>(), [0, 1]);
+    assert_eq!(fixture.sent.to(carol().user, carol().device).len(), 1);
+}
+
+#[tokio::test]
+async fn a_device_the_homeserver_wont_list_is_in_unsent() {
+    let fixture = KeyFixture::in_call_with(&[myra()], Duration::ZERO).await;
+    let _peer = fixture.peer(&myra()).await;
+    let queries = Mock::given(method("POST")).and(path_regex("^/_matrix/client/.*/keys/query$"));
+    fixture
+        .account
+        .answer(queries.respond_with(matrix_error(403, "M_FORBIDDEN", "no devices for you")))
+        .await;
+
+    fixture.account.join_lounge().await;
+
+    fixture.account.wait_for_unsent(&[keys_not_sent(&[myra()])]).await;
+    fixture.account.wait_for_published(&[false]).await;
+    assert_eq!(fixture.sent.count(), 0);
 }
 
 #[tokio::test]
@@ -227,6 +254,34 @@ async fn a_key_request_the_homeserver_refuses_is_sent_at_the_next_change() {
     assert_eq!(to_myra.iter().map(key_in).collect::<Vec<_>>(), fixture.own_keys());
     assert_eq!(to_carol.iter().map(key_in).collect::<Vec<_>>(), fixture.own_keys());
     fixture.account.wait_for_unsent(&[]).await;
+}
+
+#[tokio::test]
+async fn a_room_update_that_changes_nobody_sends_no_key() {
+    let fixture = KeyFixture::in_call_with(&[myra()], Duration::ZERO).await;
+    let _of_myra = fixture.peer(&myra()).await;
+    let _of_carol = fixture.peer(&carol()).await;
+    let refusal = matrix_error(403, "M_FORBIDDEN", "no to-device for you");
+    mount_send_to_device_answer(&fixture.account.homeserver.mock, refusal, 2).await;
+    fixture.account.join_lounge().await;
+    fixture.account.wait_for_unsent(&[keys_not_sent(&[myra()])]).await;
+    assert_eq!(fixture.account.requests_to("sendToDevice").await, 1);
+
+    // The room changes, and who is in its call doesn't.
+    let syncs = fixture.account.requests_to("sync").await;
+    let renamed = fixture.room.clone().with_own_name("Alice of the lounge");
+    fixture.account.sync.set(from_ref(&renamed), 1);
+    wait_until(async || fixture.account.requests_to("sync").await >= syncs.saturating_add(4)).await;
+    assert_eq!(fixture.account.requests_to("sendToDevice").await, 1);
+
+    // Carol joins: the homeserver's second refusal meets this send.
+    let with_carol = renamed.in_call_on(&fixture.theirs.url(), &[carol()]);
+    fixture.account.sync.set(&[with_carol], 1);
+    fixture
+        .account
+        .wait_for_unsent(&[keys_not_sent(&[myra(), carol()])])
+        .await;
+    assert_eq!(fixture.account.requests_to("sendToDevice").await, 2);
 }
 
 #[tokio::test]

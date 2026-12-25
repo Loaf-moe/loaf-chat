@@ -8,9 +8,9 @@ use core::cell::RefCell;
 use core::time::Duration;
 
 use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, size};
-use loaf_core::calls::{AudioDevice, AudioDeviceId, AudioDevices, AudioDirection, CallError, DeviceChoice, Level};
+use loaf_core::calls::{AudioDevices, AudioDevicesError, AudioDirection, CallError, DeviceChoice, DeviceName, Level};
 use loaf_core::fakes::FakeConnection;
-use loaf_core::ports::media_engine::{MediaEnd, MediaError, MediaEvent, MediaVoice};
+use loaf_core::ports::media_engine::{MediaEnd, MediaEvent, MediaVoice, MicrophoneError};
 use loaf_core::test_support::{
     CallDevice, CallHomeserver, RoomListAnswer, SyncedEvent, SyncedRoom, TokenService, mount_call_backend,
     mount_hierarchy, mount_messages, start_token_service,
@@ -822,22 +822,14 @@ fn sounding(identity: &str, speaking: Option<u8>, muted: bool) -> MediaVoice {
     }
 }
 
-/// The device named `name`.
-fn audio_device(name: &str) -> AudioDevice {
-    AudioDevice {
-        id: AudioDeviceId::from(name.to_owned()),
-        name: name.to_owned(),
-    }
-}
-
 /// A machine with the inputs named `inputs`, the first the system's
 /// default, and one output.
 fn machine(inputs: &[&str]) -> AudioDevices {
     AudioDevices {
-        inputs: inputs.iter().copied().map(audio_device).collect(),
-        default_input: inputs.first().map(|name| (*name).to_owned()),
-        outputs: vec![audio_device("MacBook Pro Speakers")],
-        default_output: Some("MacBook Pro Speakers".to_owned()),
+        inputs: inputs.iter().copied().map(DeviceName::from).collect(),
+        default_input: inputs.first().copied().map(DeviceName::from),
+        outputs: vec![DeviceName::from("MacBook Pro Speakers")],
+        default_output: Some(DeviceName::from("MacBook Pro Speakers")),
     }
 }
 
@@ -967,7 +959,7 @@ fn the_panel_lists_the_devices_when_a_menu_opens_and_ticks_the_chosen(cx: &mut T
     click(cx, "select input");
     wait_for(cx, &menu_row("AirPods"));
     click(cx, &menu_row("Yeti Nano"));
-    let yeti = DeviceChoice::Device(AudioDeviceId::from("Yeti Nano".to_owned()));
+    let yeti = DeviceChoice::Device(DeviceName::from("Yeti Nano"));
     wait_until(cx, |_| ports.media.chosen().0 == yeti);
     assert_eq!(ports.media.chosen().1, DeviceChoice::SystemDefault);
     wait_until_gone(cx, &menu_row("AirPods"));
@@ -984,7 +976,7 @@ fn choosing_an_output_under_the_panels_edge_keeps_the_panel_open(cx: &mut TestAp
     let mut devices = machine(&["MacBook Pro Microphone"]);
     devices
         .outputs
-        .extend(["AirPods", "Display", "HomePod"].map(audio_device));
+        .extend(["AirPods", "Display", "HomePod"].map(DeviceName::from));
     ports.media.set_devices(devices);
     let (cx, voice) = Voice::open_joinable(cx, &ports);
     join_hangout(cx, &ports, &voice);
@@ -995,7 +987,7 @@ fn choosing_an_output_under_the_panels_edge_keeps_the_panel_open(cx: &mut TestAp
     assert!(bounds(cx, &menu_row("HomePod")).top() > bounds(cx, "popover audio").bottom());
     click(cx, &menu_row("HomePod"));
 
-    let homepod = DeviceChoice::Device(AudioDeviceId::from("HomePod".to_owned()));
+    let homepod = DeviceChoice::Device(DeviceName::from("HomePod"));
     wait_until(cx, |_| ports.media.chosen().1 == homepod);
     wait_until_gone(cx, &menu_row("HomePod"));
     assert!(is_shown(cx, "popover audio"));
@@ -1047,6 +1039,68 @@ fn no_input_device_disables_the_input_select_and_slider(cx: &mut TestAppContext)
     // The output still works.
     click(cx, "select output");
     wait_for(cx, &menu_row("MacBook Pro Speakers"));
+}
+
+#[gpui::test]
+fn devices_that_cant_be_listed_show_a_banner_and_disable_both_selects(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, voice) = Voice::open_joinable(cx, &ports);
+    join_hangout(cx, &ports, &voice);
+    ports.media.fail_devices(AudioDevicesError {
+        text: "CoreAudio isn't running".to_owned(),
+    });
+
+    open_audio_panel(cx);
+
+    let not_listed = error_banner(
+        messages::COULDNT_LIST_DEVICES,
+        "Couldn't open the audio system: CoreAudio isn't running.",
+    );
+    wait_for(cx, &not_listed);
+    for select in ["select input", "select output"] {
+        click(cx, select);
+        cx.run_until_parked();
+    }
+    assert!(!is_shown(cx, "popover input"));
+    assert!(!is_shown(cx, "popover output"));
+    wait_until_gone(cx, &not_listed);
+    assert!(is_shown(cx, "popover audio"));
+}
+
+#[gpui::test]
+fn the_audio_panel_keeps_what_it_lists_while_it_fades_out(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, voice) = Voice::open_joinable(cx, &ports);
+    join_hangout(cx, &ports, &voice);
+    click(cx, &icon_button(messages::AUDIO_SETTINGS));
+    wait_for(cx, &text(messages::MICROPHONE));
+
+    click(cx, &icon_button(messages::AUDIO_SETTINGS));
+    cx.run_until_parked();
+
+    // It fades for a moment before it is gone; the test window draws no
+    // frames for the fade to end in.
+    assert!(is_shown(cx, "popover audio"));
+    assert!(is_shown(cx, &text(messages::MICROPHONE)));
+}
+
+#[gpui::test]
+fn closing_a_persons_volume_gives_the_list_its_focus_back(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, voice) = open_with_everyone(cx, &ports);
+    join_hangout(cx, &ports, &voice);
+    wait_for(cx, &person("Myra"));
+    pick(cx, "general");
+    wait_for(cx, &text("morning"));
+    // The right-click puts the keys in the list, and the volume takes them.
+    right_click(cx, &list_row("Myra"));
+    wait_for(cx, "popover row volume of @myra:example.org");
+
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("up");
+
+    wait_for(cx, &format!("{} highlighted", list_row("hangout")));
 }
 
 #[gpui::test]
@@ -1209,7 +1263,7 @@ fn microphone_blocked() -> String {
 #[gpui::test]
 fn a_refused_microphone_shows_its_banner_until_the_call_ends_and_open_settings_is_there(cx: &mut TestAppContext) {
     let ports = Ports::new();
-    ports.media.refuse_microphone(MediaError::MicrophoneRefused);
+    ports.media.refuse_microphone(MicrophoneError::Refused);
     let (cx, voice) = Voice::open_joinable(cx, &ports);
     join_hangout(cx, &ports, &voice);
 
@@ -1241,9 +1295,7 @@ fn a_refused_microphone_shows_its_banner_until_the_call_ends_and_open_settings_i
 #[gpui::test]
 fn no_microphone_shows_its_banner_while_there_is_none(cx: &mut TestAppContext) {
     let ports = Ports::new();
-    ports.media.refuse_microphone(MediaError::NoAudioInput {
-        message: "no device".to_owned(),
-    });
+    ports.media.refuse_microphone(MicrophoneError::NoInputDevice);
     let (cx, voice) = Voice::open_joinable(cx, &ports);
     join_hangout(cx, &ports, &voice);
 
@@ -1261,9 +1313,36 @@ fn no_microphone_shows_its_banner_while_there_is_none(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_input_that_cant_be_opened_says_why(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    ports.media.refuse_microphone(MicrophoneError::InputNotOpened {
+        message: "the device is in use".to_owned(),
+    });
+    let (cx, voice) = Voice::open_joinable(cx, &ports);
+    join_hangout(cx, &ports, &voice);
+
+    let not_opened = error_banner(
+        messages::CANT_BE_HEARD,
+        "Couldn't open the audio input: the device is in use.",
+    );
+    wait_for(cx, &not_opened);
+    assert!(!is_shown(
+        cx,
+        &banner(messages::NO_MICROPHONE, messages::NO_INPUT_DEVICE_HERE)
+    ));
+    cx.executor().advance_clock(ERROR_SHOWS.saturating_mul(2));
+    cx.run_until_parked();
+    assert!(is_shown(cx, &not_opened), "it stays while the input can't be opened");
+
+    ports.media.allow_microphone();
+    ports.media.emit("sfu.", MediaEvent::InputsChanged);
+    wait_until_gone(cx, &not_opened);
+}
+
+#[gpui::test]
 fn a_microphone_not_sent_shows_what_failed(cx: &mut TestAppContext) {
     let ports = Ports::new();
-    ports.media.refuse_microphone(MediaError::Other {
+    ports.media.refuse_microphone(MicrophoneError::NotTaken {
         message: "track refused".to_owned(),
     });
     let (cx, voice) = Voice::open_joinable(cx, &ports);
@@ -1340,7 +1419,7 @@ fn a_device_that_fell_back_names_both_for_five_seconds(cx: &mut TestAppContext) 
 #[gpui::test]
 fn the_window_becoming_active_retries_the_microphone(cx: &mut TestAppContext) {
     let ports = Ports::new();
-    ports.media.refuse_microphone(MediaError::MicrophoneRefused);
+    ports.media.refuse_microphone(MicrophoneError::Refused);
     let (cx, voice) = Voice::open_joinable(cx, &ports);
     join_hangout(cx, &ports, &voice);
     wait_for(cx, &microphone_blocked());

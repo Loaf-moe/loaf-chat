@@ -318,6 +318,13 @@ impl RowListState {
         cx.notify();
     }
 
+    /// Changes the entries it shows in place as `change` does, for a change
+    /// that adds, removes and moves none and leaves each one's height.
+    pub fn change_entries(&mut self, change: impl FnOnce(&mut [ListEntry]), cx: &mut Context<Self>) {
+        change(&mut self.entries);
+        cx.notify();
+    }
+
     /// Whether `key` is a pickable row's.
     fn is_pickable_key(&self, key: &SharedString) -> bool {
         self.pickable_position(key).is_some()

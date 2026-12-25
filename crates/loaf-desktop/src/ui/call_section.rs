@@ -40,48 +40,75 @@ pub enum MicrophoneControl {
     Unusable,
 }
 
+/// How the audio panel stands, as the audio settings control shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AudioControl {
+    /// The panel is closed: the control opens it.
+    #[default]
+    PanelClosed,
+    /// The panel is open: the control rests on its fill and closes it.
+    PanelOpen,
+}
+
 /// The call's three controls: mute, audio settings and leave.
 #[derive(IntoElement)]
 pub struct CallControls {
     /// How the microphone stands.
     microphone: MicrophoneControl,
-    /// Whether the audio panel is open.
-    audio_open: bool,
+    /// How the audio panel stands.
+    audio: AudioControl,
     /// What mutes or unmutes.
-    on_mute: OnPress,
+    on_mute: Option<OnPress>,
     /// What opens or closes the audio panel.
-    on_audio: OnPress,
+    on_audio: Option<OnPress>,
     /// What leaves the call.
-    on_leave: OnPress,
+    on_leave: Option<OnPress>,
 }
 
 impl CallControls {
     /// The controls of a call whose microphone stands as `microphone`
     /// says, with the audio panel closed.
-    pub fn new(
-        microphone: MicrophoneControl,
-        mute: impl Fn(&mut Window, &mut App) + 'static,
-        audio: impl Fn(&mut Window, &mut App) + 'static,
-        leave: impl Fn(&mut Window, &mut App) + 'static,
-    ) -> Self {
+    #[must_use]
+    pub const fn new(microphone: MicrophoneControl) -> Self {
         Self {
             microphone,
-            audio_open: false,
-            on_mute: Box::new(mute),
-            on_audio: Box::new(audio),
-            on_leave: Box::new(leave),
+            audio: AudioControl::PanelClosed,
+            on_mute: None,
+            on_audio: None,
+            on_leave: None,
         }
     }
 
-    /// Shows the audio settings control as on while the panel is `open`.
+    /// Shows the audio settings control as `audio` says the panel stands.
     #[must_use]
-    pub const fn audio_open(mut self, open: bool) -> Self {
-        self.audio_open = open;
+    pub const fn audio(mut self, audio: AudioControl) -> Self {
+        self.audio = audio;
+        self
+    }
+
+    /// Runs `handler` when the mute control is pressed.
+    #[must_use]
+    pub fn on_mute(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_mute = Some(Box::new(handler));
+        self
+    }
+
+    /// Runs `handler` when the audio settings control is pressed.
+    #[must_use]
+    pub fn on_audio(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_audio = Some(Box::new(handler));
+        self
+    }
+
+    /// Runs `handler` when the leave control is pressed.
+    #[must_use]
+    pub fn on_leave(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_leave = Some(Box::new(handler));
         self
     }
 
     /// The mute control.
-    fn draw_mute(microphone: MicrophoneControl, mute: OnPress) -> IconButton {
+    fn draw_mute(microphone: MicrophoneControl, mute: Option<OnPress>) -> IconButton {
         let control = match microphone {
             MicrophoneControl::Live => IconButton::new("mute", IconName::Mic, messages::MUTE),
             MicrophoneControl::Muted => IconButton::new("mute", IconName::MicOff, messages::UNMUTE)
@@ -89,7 +116,11 @@ impl CallControls {
                 .active(true),
             MicrophoneControl::Unusable => IconButton::new("mute", IconName::MicOff, messages::MUTE).disabled(true),
         };
-        control.size(Size::Sm).on_click(move |_, window, cx| mute(window, cx))
+        control.size(Size::Sm).on_click(move |_, window, cx| {
+            if let Some(mute) = &mute {
+                mute(window, cx);
+            }
+        })
     }
 }
 
@@ -105,14 +136,22 @@ impl RenderOnce for CallControls {
             .child(
                 IconButton::new("audio settings", IconName::SlidersHorizontal, messages::AUDIO_SETTINGS)
                     .size(Size::Sm)
-                    .active(self.audio_open)
-                    .on_click(move |_, window, cx| audio(window, cx)),
+                    .active(self.audio == AudioControl::PanelOpen)
+                    .on_click(move |_, window, cx| {
+                        if let Some(audio) = &audio {
+                            audio(window, cx);
+                        }
+                    }),
             )
             .child(
                 IconButton::new("leave call", IconName::PhoneOff, messages::LEAVE_CALL)
                     .variant(IconVariant::Danger)
                     .size(Size::Sm)
-                    .on_click(move |_, window, cx| leave(window, cx)),
+                    .on_click(move |_, window, cx| {
+                        if let Some(leave) = &leave {
+                            leave(window, cx);
+                        }
+                    }),
             )
     }
 }
@@ -248,21 +287,19 @@ mod unit_tests {
         encrypted: bool,
         /// How the microphone stands.
         microphone: MicrophoneControl,
-        /// Whether the audio panel is open.
-        audio_open: bool,
+        /// How the audio panel stands.
+        audio: AudioControl,
         /// How many times each control was pressed.
         presses: Rc<Presses>,
     }
 
     impl Render for Section {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-            let controls = CallControls::new(
-                self.microphone,
-                counting(&self.presses, |presses| &presses.mute),
-                counting(&self.presses, |presses| &presses.audio),
-                counting(&self.presses, |presses| &presses.leave),
-            )
-            .audio_open(self.audio_open);
+            let controls = CallControls::new(self.microphone)
+                .audio(self.audio)
+                .on_mute(counting(&self.presses, |presses| &presses.mute))
+                .on_audio(counting(&self.presses, |presses| &presses.audio))
+                .on_leave(counting(&self.presses, |presses| &presses.leave));
             div()
                 .w(px(306.0))
                 .child(CallSection::new(self.channel, self.stage, controls).encrypted(self.encrypted))
@@ -284,7 +321,7 @@ mod unit_tests {
             stage,
             encrypted,
             microphone: MicrophoneControl::Live,
-            audio_open: false,
+            audio: AudioControl::PanelClosed,
             presses: Rc::default(),
         }
     }
@@ -368,7 +405,7 @@ mod unit_tests {
     #[gpui::test]
     fn the_audio_control_rests_on_its_fill_while_the_panel_is_open(cx: &mut TestAppContext) {
         let open_panel = Section {
-            audio_open: true,
+            audio: AudioControl::PanelOpen,
             ..section("hangout", CallStage::Joined, false)
         };
         let (_, cx) = open_section(cx, open_panel);

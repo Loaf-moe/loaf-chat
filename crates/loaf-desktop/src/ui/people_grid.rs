@@ -9,8 +9,7 @@ use gpui::{
 };
 use gpui_component::scroll::ScrollableElement as _;
 
-use crate::messages;
-use crate::ui::avatar::{Avatar, AvatarSize};
+use crate::ui::avatar::{Avatar, AvatarSize, VoiceMark};
 use crate::ui::popover::Anchoring;
 use crate::ui::text::{Text, TextStyle, Tone};
 use crate::ui::theme::{SPACE_2, SPACE_8};
@@ -25,10 +24,8 @@ pub struct GridPerson {
     pub id: SharedString,
     /// Their name, as they wrote it.
     pub name: SharedString,
-    /// How loud they are, 0 to 100, while they speak.
-    pub speaking: Option<u8>,
-    /// Whether their microphone is off.
-    pub muted: bool,
+    /// How they sound in the call.
+    pub voice: VoiceMark,
 }
 
 /// What a right-click on a person runs, with their id.
@@ -80,8 +77,7 @@ fn draw_person(person: GridPerson, on_secondary_click: Option<OnSecondaryClick>)
     let label = format!("person {}", person.name);
     let avatar = Avatar::person(person.id.clone(), person.name.clone())
         .size(AvatarSize::Xl)
-        .speaking(person.speaking)
-        .muted(person.muted);
+        .voice(person.voice);
     div()
         .debug_selector(move || label)
         .flex()
@@ -167,8 +163,7 @@ mod unit_tests {
                 .map(|number| GridPerson {
                     id: format!("@p{number}:x").into(),
                     name: format!("p{number}").into(),
-                    speaking: None,
-                    muted: false,
+                    voice: VoiceMark::Quiet,
                 })
                 .collect();
             div()
@@ -254,11 +249,10 @@ mod unit_tests {
 
     impl Render for Voices {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-            let person = |name: &'static str, speaking, muted| GridPerson {
+            let person = |name: &'static str, voice| GridPerson {
                 id: format!("@{name}:x").into(),
                 name: name.into(),
-                speaking,
-                muted,
+                voice,
             };
             let clicked = Rc::clone(&self.clicked);
             let anchoring: Anchoring = Rc::new(|tile, _, _| {
@@ -270,9 +264,9 @@ mod unit_tests {
             div().w(px(800.0)).h(px(400.0)).child(
                 PeopleGrid::new(
                     vec![
-                        person("myra", Some(50), false),
-                        person("juno", None, true),
-                        person("odo", None, false),
+                        person("myra", VoiceMark::Speaking(50)),
+                        person("juno", VoiceMark::Muted),
+                        person("odo", VoiceMark::Quiet),
                     ],
                     "nobody here",
                 )
@@ -333,14 +327,12 @@ mod unit_tests {
                 GridPerson {
                     id: "@a:x".into(),
                     name: "a".repeat(80).into(),
-                    speaking: None,
-                    muted: false,
+                    voice: VoiceMark::Quiet,
                 },
                 GridPerson {
                     id: "@b:x".into(),
                     name: "b".into(),
-                    speaking: None,
-                    muted: false,
+                    voice: VoiceMark::Quiet,
                 },
             ];
             div().w(px(800.0)).h(px(600.0)).child(PeopleGrid::new(people))

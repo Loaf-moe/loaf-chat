@@ -2,7 +2,7 @@
 
 use async_trait::async_trait;
 
-use crate::calls::{AudioDevices, AudioDirection, DeviceChoice, Level, PlayedVolume, Volume};
+use crate::calls::{AudioDevices, AudioDevicesError, AudioDirection, DeviceChoice, Level, PlayedVolume, Volume};
 
 /// Carries a call's media: connects to a call backend and plays what the
 /// people on it send.
@@ -27,22 +27,22 @@ pub trait MediaEngine: Send + Sync {
     ///
     /// # Errors
     ///
-    /// [`MediaError::Other`] when the machine's audio can't be read.
-    fn audio_devices(&self) -> Result<AudioDevices, MediaError>;
+    /// The machine's audio can't be read.
+    fn audio_devices(&self) -> Result<AudioDevices, AudioDevicesError>;
 
     /// Captures from `choice` from here on, in a call under way too.
     ///
     /// # Errors
     ///
-    /// [`MediaError::NoAudioInput`] when it can't be captured from.
-    fn choose_input(&self, choice: &DeviceChoice) -> Result<(), MediaError>;
+    /// It can't be captured from.
+    fn choose_input(&self, choice: &DeviceChoice) -> Result<(), DeviceNotUsed>;
 
     /// Plays on `choice` from here on, in a call under way too.
     ///
     /// # Errors
     ///
-    /// [`MediaError::NoAudioOutput`] when it can't be played on.
-    fn choose_output(&self, choice: &DeviceChoice) -> Result<(), MediaError>;
+    /// It can't be played on.
+    fn choose_output(&self, choice: &DeviceChoice) -> Result<(), DeviceNotUsed>;
 
     /// Sends the microphone at `volume` from here on.
     fn set_microphone_volume(&self, volume: Volume);
@@ -58,8 +58,7 @@ pub trait MediaConnection: Send + Sync {
     /// or live. Where the operating system has yet to be asked for the
     /// microphone, it is asked first. How it went comes as
     /// [`MediaEvent::MicrophoneSent`] or [`MediaEvent::MicrophoneNotSent`],
-    /// however long the answer takes; a microphone that is published
-    /// already is sent from the chosen input and reported the same way.
+    /// however long the answer takes.
     fn publish_microphone(&mut self, muted: bool);
     /// Stops or resumes sending the published microphone; capture goes on.
     fn set_muted(&self, muted: bool);
@@ -85,12 +84,8 @@ pub enum MediaEvent {
     Ended(MediaEnd),
     /// This device's microphone is published.
     MicrophoneSent,
-    /// This device's microphone couldn't be published:
-    /// [`MediaError::MicrophoneRefused`] when the operating system refuses
-    /// the microphone, [`MediaError::NoAudioInput`] when the machine has no
-    /// input or it can't be opened, [`MediaError::Other`] when the backend
-    /// refuses the track.
-    MicrophoneNotSent(MediaError),
+    /// This device's microphone couldn't be published.
+    MicrophoneNotSent(MicrophoneError),
     /// Who on the connection is speaking and who is muted, this device
     /// included: everyone it carries, whole, each time one changes.
     Voices(Vec<MediaVoice>),
@@ -146,16 +141,36 @@ pub enum MediaError {
     /// This machine has no audio output, or it couldn't be opened.
     #[error("the audio output couldn't be opened: {message}")]
     NoAudioOutput { message: String },
-    /// The operating system refused this app the microphone.
-    #[error("the operating system refused access to the microphone")]
-    MicrophoneRefused,
-    /// This machine has no audio input, or it couldn't be opened.
-    #[error("the audio input couldn't be opened: {message}")]
-    NoAudioInput { message: String },
     /// Anything else, in the engine's own words.
     #[error("the call backend failed: {message}")]
     Other {
         /// The engine's own words.
         message: String,
     },
+}
+
+/// Why this device's microphone couldn't be published.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum MicrophoneError {
+    /// The operating system refused this app the microphone.
+    #[error("the operating system refused access to the microphone")]
+    Refused,
+    /// This machine has no audio input.
+    #[error("this machine has no audio input")]
+    NoInputDevice,
+    /// The audio input couldn't be opened, in the engine's own words.
+    #[error("the audio input couldn't be opened: {message}")]
+    InputNotOpened { message: String },
+    /// The backend didn't take the track, in the engine's own words.
+    #[error("the call backend didn't take the microphone: {message}")]
+    NotTaken { message: String },
+}
+
+/// A chosen audio device couldn't be captured from or played on, in the
+/// engine's own words.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("the audio device couldn't be used: {message}")]
+pub struct DeviceNotUsed {
+    /// The engine's own text.
+    pub message: String,
 }

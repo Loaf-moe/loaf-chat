@@ -12,9 +12,11 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard, Notify, watch};
 use url::Url;
 
-use crate::calls::{AudioDevices, DeviceChoice, PlayedVolume, Volume};
+use crate::calls::{AudioDevices, AudioDevicesError, DeviceChoice, PlayedVolume, Volume};
 use crate::ports::auth_browser::{AuthBrowser, AuthBrowserError};
-use crate::ports::media_engine::{MediaConnection, MediaEncryption, MediaEngine, MediaError, MediaEvent};
+use crate::ports::media_engine::{
+    DeviceNotUsed, MediaConnection, MediaEngine, MediaError, MediaEvent, MicrophoneError,
+};
 use crate::ports::secret_store::{SecretStore, SecretStoreError};
 
 /// A `SecretStore` in memory that fails when a test says so.
@@ -232,8 +234,12 @@ pub struct FakeMediaEngine {
 struct FakeAudio {
     /// The devices the machine has.
     devices: AudioDevices,
+    /// Why the devices can't be read; `None` while they can.
+    devices_failure: Option<AudioDevicesError>,
+    /// Why no device can be moved to; `None` while each can.
+    choice_failure: Option<DeviceNotUsed>,
     /// Why publishing the microphone fails; `None` while it works.
-    microphone_refusal: Option<MediaError>,
+    microphone_refusal: Option<MicrophoneError>,
     /// The microphone volume set last.
     microphone_volume: Volume,
     /// The input chosen last.
@@ -307,16 +313,18 @@ impl FakeMediaEngine {
         lock(&self.audio).devices = devices;
     }
 
-    /// Moves the engine to `input` and `output`, as something other than
-    /// the core's choice does.
-    pub fn use_devices(&self, input: DeviceChoice, output: DeviceChoice) {
-        let mut audio = lock(&self.audio);
-        audio.input = input;
-        audio.output = output;
+    /// Reading the machine's devices fails with `error` from here on.
+    pub fn fail_devices(&self, error: AudioDevicesError) {
+        lock(&self.audio).devices_failure = Some(error);
+    }
+
+    /// Moving to any device fails with `error` from here on.
+    pub fn fail_choices(&self, error: DeviceNotUsed) {
+        lock(&self.audio).choice_failure = Some(error);
     }
 
     /// Publishing the microphone fails with `error` from here on.
-    pub fn refuse_microphone(&self, error: MediaError) {
+    pub fn refuse_microphone(&self, error: MicrophoneError) {
         lock(&self.audio).microphone_refusal = Some(error);
     }
 
@@ -450,17 +458,29 @@ impl MediaEngine for FakeMediaEngine {
         Ok(Box::new(FakeMediaConnection { made, events: receiver }))
     }
 
-    fn audio_devices(&self) -> Result<AudioDevices, MediaError> {
-        Ok(lock(&self.audio).devices.clone())
+    fn audio_devices(&self) -> Result<AudioDevices, AudioDevicesError> {
+        let audio = lock(&self.audio);
+        audio
+            .devices_failure
+            .clone()
+            .map_or_else(|| Ok(audio.devices.clone()), Err)
     }
 
-    fn choose_input(&self, choice: &DeviceChoice) -> Result<(), MediaError> {
-        lock(&self.audio).input = choice.clone();
+    fn choose_input(&self, choice: &DeviceChoice) -> Result<(), DeviceNotUsed> {
+        let mut audio = lock(&self.audio);
+        if let Some(error) = audio.choice_failure.clone() {
+            return Err(error);
+        }
+        audio.input = choice.clone();
         Ok(())
     }
 
-    fn choose_output(&self, choice: &DeviceChoice) -> Result<(), MediaError> {
-        lock(&self.audio).output = choice.clone();
+    fn choose_output(&self, choice: &DeviceChoice) -> Result<(), DeviceNotUsed> {
+        let mut audio = lock(&self.audio);
+        if let Some(error) = audio.choice_failure.clone() {
+            return Err(error);
+        }
+        audio.output = choice.clone();
         Ok(())
     }
 

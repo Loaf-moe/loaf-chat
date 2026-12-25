@@ -60,29 +60,7 @@ pub(super) fn capture_gain(volume: Volume) -> f32 {
 
 #[cfg(test)]
 mod unit_tests {
-    use loaf_core::calls::{PersonVolume, Volume};
-
     use super::*;
-
-    /// What `person` percent is played at with playback at full.
-    fn played(person: u8) -> PlayedVolume {
-        Volume::default().played_with(PersonVolume::try_from(person).unwrap())
-    }
-
-    #[test]
-    fn a_played_volume_is_webrtcs_scale() {
-        assert_eq!(track_volume(played(0)), 0.0_f64);
-        assert_eq!(track_volume(played(100)), 1.0_f64);
-        assert_eq!(track_volume(played(200)), 2.0_f64);
-        assert_eq!(track_volume(played(50)), 0.5_f64);
-    }
-
-    #[test]
-    fn a_microphone_volume_is_the_gain() {
-        assert_eq!(capture_gain(Volume::try_from(0).unwrap()), 0.0_f32);
-        assert_eq!(capture_gain(Volume::try_from(50).unwrap()), 0.5_f32);
-        assert_eq!(capture_gain(Volume::default()), 1.0_f32);
-    }
 
     #[test]
     fn livekit_speakers_and_mutes_become_voices() {

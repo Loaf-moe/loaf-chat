@@ -202,6 +202,19 @@ fn first_symbol(source: &str) -> String {
         .to_owned()
 }
 
+/// How a person in a call sounds, as their avatar marks it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VoiceMark {
+    /// Neither speaking nor muted: nothing marks them.
+    #[default]
+    Quiet,
+    /// Speaking, this loud from 0 to 100: a ring, with a halo as wide as
+    /// they are loud.
+    Speaking(u8),
+    /// Their microphone is off: the badge at 72px, and never a ring.
+    Muted,
+}
+
 /// A person or a room, as a photo or as initials.
 #[derive(IntoElement, Clone)]
 pub struct Avatar {
@@ -217,11 +230,8 @@ pub struct Avatar {
     size: AvatarSize,
     /// A person's presence dot, if shown.
     presence: Option<Presence>,
-    /// How loud a person speaking in a call is, 0 to 100; `None` while
-    /// they are quiet.
-    speaking: Option<u8>,
-    /// Whether a person in a call has their microphone off.
-    muted: bool,
+    /// How a person in a call sounds.
+    voice: VoiceMark,
 }
 
 impl Avatar {
@@ -244,8 +254,7 @@ impl Avatar {
             image: None,
             size: AvatarSize::Md,
             presence: None,
-            speaking: None,
-            muted: false,
+            voice: VoiceMark::Quiet,
         }
     }
 
@@ -270,31 +279,34 @@ impl Avatar {
         self
     }
 
-    /// Rings a person speaking in a call, with a halo as wide as `level`
-    /// (0 to 100) is loud.
+    /// Marks how a person in a call sounds.
     #[must_use]
-    pub const fn speaking(mut self, level: Option<u8>) -> Self {
-        self.speaking = level;
+    pub const fn voice(mut self, voice: VoiceMark) -> Self {
+        self.voice = voice;
         self
     }
 
-    /// Marks a person in a call whose microphone is off. A muted person
-    /// is never ringed.
-    #[must_use]
-    pub const fn muted(mut self, muted: bool) -> Self {
-        self.muted = muted;
-        self
+    /// Who it shows.
+    pub(crate) const fn id(&self) -> &SharedString {
+        &self.id
     }
 
-    /// Whether it draws the speaking ring: a person speaking who isn't
-    /// muted.
-    pub(crate) fn is_ringed(&self) -> bool {
-        self.speaking.is_some() && !self.muted && self.shape == Shape::Person
+    /// How a person in a call sounds; a room is always quiet.
+    const fn person_voice(&self) -> VoiceMark {
+        match self.shape {
+            Shape::Person => self.voice,
+            Shape::Room => VoiceMark::Quiet,
+        }
+    }
+
+    /// Whether it draws the speaking ring: a person speaking.
+    pub(crate) const fn is_ringed(&self) -> bool {
+        matches!(self.person_voice(), VoiceMark::Speaking(_))
     }
 
     /// Whether it shows a person whose microphone is off.
-    pub(crate) fn is_muted(&self) -> bool {
-        self.muted && self.shape == Shape::Person
+    pub(crate) const fn is_muted(&self) -> bool {
+        matches!(self.person_voice(), VoiceMark::Muted)
     }
 
     /// How far the speaking halo reaches past the ring this frame, moving
@@ -341,7 +353,10 @@ impl RenderOnce for Avatar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = *cx.global::<Scheme>();
         let measure = self.size.measure();
-        let speaking = self.speaking.filter(|_| self.is_ringed());
+        let speaking = match self.person_voice() {
+            VoiceMark::Speaking(level) => Some(level),
+            VoiceMark::Quiet | VoiceMark::Muted => None,
+        };
         let halo = speaking.map(|level| self.halo_reach(level, window, cx));
         let badged = self.is_muted() && self.size == AvatarSize::Xl;
         let id = self.id.clone();
@@ -447,20 +462,13 @@ mod unit_tests {
 
     /// One person's avatar at 72px and at 24px, in a call.
     struct InCall {
-        /// How loud they are, if they speak.
-        speaking: Option<u8>,
-        /// Whether they are muted.
-        muted: bool,
+        /// How they sound.
+        voice: VoiceMark,
     }
 
     impl Render for InCall {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-            let avatar = |id: &'static str, size| {
-                Avatar::person(id, "Myra")
-                    .size(size)
-                    .speaking(self.speaking)
-                    .muted(self.muted)
-            };
+            let avatar = |id: &'static str, size| Avatar::person(id, "Myra").size(size).voice(self.voice);
             div()
                 .p(px(40.0))
                 .flex()
@@ -483,10 +491,9 @@ mod unit_tests {
         }
     }
 
-    /// Opens the two avatars of someone speaking at `speaking` and muted
-    /// or not.
-    fn open(cx: &mut TestAppContext, speaking: Option<u8>, muted: bool) -> &mut VisualTestContext {
-        let (_, cx) = themed_window(cx, WindowAppearance::Light, move |_, _| InCall { speaking, muted });
+    /// Opens the two avatars of someone who sounds as `voice` says.
+    fn open(cx: &mut TestAppContext, voice: VoiceMark) -> &mut VisualTestContext {
+        let (_, cx) = themed_window(cx, WindowAppearance::Light, move |_, _| InCall { voice });
         cx.run_until_parked();
         cx
     }
@@ -500,7 +507,7 @@ mod unit_tests {
 
     #[gpui::test]
     fn a_speaking_avatar_has_a_ring_and_a_halo_as_wide_as_its_level(cx: &mut TestAppContext) {
-        let cx = open(cx, Some(50), false);
+        let cx = open(cx, VoiceMark::Speaking(50));
 
         assert_eq!(reach(cx, "avatar @big:x ring", "big"), px(3.0));
         assert_eq!(reach(cx, "avatar @big:x halo", "big"), px(6.0));
@@ -510,7 +517,7 @@ mod unit_tests {
 
     #[gpui::test]
     fn the_loudest_halo_reaches_6px_past_the_ring(cx: &mut TestAppContext) {
-        let cx = open(cx, Some(100), false);
+        let cx = open(cx, VoiceMark::Speaking(100));
 
         assert_eq!(reach(cx, "avatar @big:x halo", "big"), px(9.0));
         assert_eq!(reach(cx, "avatar @small:x halo", "small"), px(4.0));
@@ -519,7 +526,7 @@ mod unit_tests {
     #[gpui::test]
     fn reduced_motion_draws_the_ring_alone(cx: &mut TestAppContext) {
         cx.update(|cx| cx.set_reduce_motion(true));
-        let cx = open(cx, Some(100), false);
+        let cx = open(cx, VoiceMark::Speaking(100));
 
         assert_eq!(reach(cx, "avatar @big:x ring", "big"), px(3.0));
         assert!(cx.debug_bounds("avatar @big:x halo").is_none());
@@ -527,7 +534,7 @@ mod unit_tests {
 
     #[gpui::test]
     fn a_quiet_person_has_no_ring(cx: &mut TestAppContext) {
-        let cx = open(cx, None, false);
+        let cx = open(cx, VoiceMark::Quiet);
 
         assert!(cx.debug_bounds("avatar @big:x ring").is_none());
         assert!(cx.debug_bounds("avatar @big:x muted").is_none());
@@ -536,7 +543,7 @@ mod unit_tests {
     #[gpui::test]
     #[expect(clippy::arithmetic_side_effects, reason = "pixel positions are small")]
     fn a_muted_person_has_the_badge_at_72px_and_is_never_ringed(cx: &mut TestAppContext) {
-        let cx = open(cx, Some(80), true);
+        let cx = open(cx, VoiceMark::Muted);
         let (avatar, badge) = (bounds(cx, "big"), bounds(cx, "avatar @big:x muted"));
 
         assert_eq!((badge.size.width, badge.size.height), (px(22.0), px(22.0)));
