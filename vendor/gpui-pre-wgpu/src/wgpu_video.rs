@@ -142,8 +142,8 @@ impl VideoResources {
             if stale {
                 let planes = [
                     plane_texture(device, width, height),
-                    plane_texture(device, width / 2, height / 2),
-                    plane_texture(device, width / 2, height / 2),
+                    plane_texture(device, width.div_ceil(2), height.div_ceil(2)),
+                    plane_texture(device, width.div_ceil(2), height.div_ceil(2)),
                 ];
                 let bind_group = self.bind_group(device, layout, &planes);
                 self.streams.insert(

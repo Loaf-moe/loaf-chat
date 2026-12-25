@@ -5,7 +5,8 @@
 use alloc::sync::Arc;
 
 use gpui::{
-    DevicePixels, I420Planes, VideoFrame, VideoFrameError, VideoRotation, VideoStream, YuvMatrix, YuvRange, size,
+    DevicePixels, I420Planes, IntoElement as _, ObjectFit, Styled as _, TestAppContext, VideoFrame, VideoFrameError,
+    VideoRotation, VideoStream, YuvMatrix, YuvRange, point, px, size, surface,
 };
 use naga::front::wgsl;
 use naga::valid::{Capabilities, ValidationFlags, Validator};
@@ -22,6 +23,10 @@ pub(super) struct Owned {
 
 impl Owned {
     /// A `width` by `height` frame of `planes`: Y, U and V, each its bytes and stride.
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(dead_code, reason = "the render tests build frames with it, and they run on macOS")
+    )]
     pub(super) const fn new(width: u32, height: u32, planes: [(Vec<u8>, u32); 3]) -> Self {
         Self { width, height, planes }
     }
@@ -51,7 +56,7 @@ fn owned(width: u32, height: u32, pad: u32) -> Owned {
             stride,
         )
     };
-    let (chroma_width, chroma_height) = (width.midpoint(0), height.midpoint(0));
+    let (chroma_width, chroma_height) = (width.div_ceil(2), height.div_ceil(2));
     Owned {
         width,
         height,
@@ -121,14 +126,48 @@ fn a_frame_on_its_side_is_laid_out_turned() {
     assert_eq!(turned(VideoRotation::ThreeQuarters), tall);
 }
 
+#[gpui::test]
+fn a_surfaces_corner_radii_are_clamped_to_its_bounds(cx: &mut TestAppContext) {
+    let frame = frame(&VideoStream::new(), owned(4, 2, 0)).unwrap();
+    let window = cx.add_empty_window();
+    window.draw(point(px(0.0), px(0.0)), size(px(100.0), px(100.0)), |_, _| {
+        surface(frame)
+            .size_full()
+            .rounded(px(100.0))
+            .object_fit(ObjectFit::Cover)
+            .into_any_element()
+    });
+
+    let (radius, half) = window.update(|window, _| {
+        (
+            window
+                .painted_surfaces()
+                .last()
+                .map(|surface| surface.corner_radii.top_left),
+            px(50.0).scale(window.scale_factor()),
+        )
+    });
+
+    assert_eq!(radius, Some(half));
+}
+
+#[test]
+fn a_frame_of_an_odd_size_is_a_frame() {
+    let stream = VideoStream::new();
+
+    let odd = frame(&stream, owned(63, 33, 4)).unwrap();
+
+    assert_eq!((odd.width(), odd.height()), (63, 33));
+}
+
 #[test]
 fn a_frame_a_renderer_would_read_past_is_refused() {
     let stream = VideoStream::new();
 
-    assert_eq!(
-        frame(&stream, owned(63, 32, 0)).unwrap_err(),
-        VideoFrameError::BadDimensions { width: 63, height: 32 }
-    );
+    let mut odd = owned(63, 33, 0);
+    // An odd frame's last column and row have chroma of their own.
+    odd.planes[1] = (vec![0; 31 * 16], 31);
+    assert_eq!(frame(&stream, odd).unwrap_err(), VideoFrameError::BadPlane { index: 1 });
     assert_eq!(
         frame(&stream, owned(0, 0, 0)).unwrap_err(),
         VideoFrameError::BadDimensions { width: 0, height: 0 }
