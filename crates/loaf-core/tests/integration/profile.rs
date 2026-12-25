@@ -8,7 +8,7 @@ use loaf_core::core::Core;
 use loaf_core::ports::secret_store::SecretStore as _;
 use loaf_core::rooms::{Reachability, SyncState, SyncStates};
 use loaf_core::session::{Profile, Profiles};
-use loaf_core::test_support::{RoomListAnswer, SyncedRoom, mount_sliding_sync};
+use loaf_core::test_support::{RoomListAnswer, SyncedRoom, mount_sliding_sync, refuse_kept_values};
 use serde_json::json;
 use tokio::time::timeout;
 
@@ -192,4 +192,29 @@ async fn a_failed_ask_keeps_the_name() {
     wait_until(async || fixture.name.asked() > asked_before + 1).await;
 
     assert_eq!(profiles(&fixture.core).get(), named("Alice"));
+}
+
+#[tokio::test]
+async fn a_name_the_store_refuses_isnt_shown_until_it_is_kept() {
+    let fixture = signed_in().await;
+    let alice = account(&fixture.core).unwrap();
+    refuse_kept_values(&alice, true).await.unwrap();
+    fixture.name.set("Alicia");
+    let asked_before = fixture.name.asked();
+
+    // Asks run one at a time, so once the second has reached the server the
+    // first has been answered and the store has refused its name.
+    fixture.sync_own_member("Al");
+    wait_until(async || fixture.name.asked() > asked_before).await;
+    fixture.sync_own_member("Ali");
+    wait_until(async || fixture.name.asked() > asked_before + 1).await;
+    assert_eq!(profiles(&fixture.core).get(), named("Alice"));
+
+    // The store takes values again, and the next ask writes the name.
+    refuse_kept_values(&alice, false).await.unwrap();
+    fixture.sync_own_member("Alicia");
+    wait_for_name(&mut profiles(&fixture.core), Some("Alicia")).await;
+    quit(fixture.core).await;
+    let core = fixture.device.launch().await;
+    assert_eq!(profiles(&core).get(), named("Alicia"));
 }

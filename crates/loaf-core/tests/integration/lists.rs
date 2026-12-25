@@ -13,6 +13,7 @@ use loaf_core::rooms::{
 use loaf_core::session::UserId;
 use loaf_core::test_support::{
     HierarchyAnswer, RoomListAnswer, SyncedRoom, kept_space_rows, mount_hierarchy, mount_sliding_sync,
+    refuse_kept_values,
 };
 use serde_json::json;
 use tokio::time::timeout;
@@ -735,4 +736,70 @@ async fn a_space_or_channel_with_no_name_that_shows_is_its_id() {
         &[named_by_id("quiet", true), named_by_id("unnamed", false)],
     )
     .await;
+}
+
+#[tokio::test]
+async fn a_group_chat_is_named_without_the_account_itself() {
+    let homeserver = MockHomeserver::new().await;
+    let device = TestDevice::new();
+    // A server that lists the account among the room's heroes, which
+    // Matrix tells it to leave out.
+    let synced = [SyncedRoom::room("!group:example.org", "").with_heroes(&[
+        ("@alice:example.org", "Alice"),
+        ("@dave:example.org", "Dave"),
+        ("@erin:example.org", "Erin"),
+    ])];
+    mount_sliding_sync(&homeserver.mock, &synced, 1).await;
+    let core = launch_signed_in(&homeserver, &device).await;
+
+    wait_for_rows(
+        &mut rooms(&core).direct_messages().unwrap(),
+        &[conversation("group", "Dave, Erin", ConversationKind::Group)],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn rows_the_store_refuses_still_show_and_are_kept_on_the_next_change() {
+    let mut fixture = synced_account().await;
+    let alice = account(&fixture.core).unwrap();
+    let mut loaf = fixture.rooms().space(&id("loaf")).unwrap();
+    wait_for_rows(&mut loaf, &loaf_rows()).await;
+    wait_until(async || kept_space_rows(&alice, &id("loaf")).await == Ok(Some(loaf_rows()))).await;
+
+    // Loaf lists a channel the account isn't in while the store refuses.
+    refuse_kept_values(&alice, true).await.unwrap();
+    let mut children = loaf_children();
+    children.insert(2, SyncedRoom::room("!news:example.org", "news"));
+    fixture.loaf.set("!loaf:example.org", &children);
+    fixture.sync(|synced| {
+        synced[2] = SyncedRoom::space("!loaf:example.org", "Loaf").with_children(&[
+            "!welcome:example.org",
+            "!general:example.org",
+            "!news:example.org",
+            "!projects:example.org",
+        ]);
+    });
+    let mut with_news = loaf_rows();
+    with_news.insert(2, channel_row("news", false));
+    wait_for_rows(&mut loaf, &with_news).await;
+    assert_eq!(kept_space_rows(&alice, &id("loaf")).await, Ok(Some(loaf_rows())));
+
+    // The store takes values again; the next rows the space shows are kept.
+    refuse_kept_values(&alice, false).await.unwrap();
+    children.insert(3, SyncedRoom::room("!press:example.org", "press"));
+    fixture.loaf.set("!loaf:example.org", &children);
+    fixture.sync(|synced| {
+        synced[2] = SyncedRoom::space("!loaf:example.org", "Loaf").with_children(&[
+            "!welcome:example.org",
+            "!general:example.org",
+            "!news:example.org",
+            "!press:example.org",
+            "!projects:example.org",
+        ]);
+    });
+    let mut with_press = with_news;
+    with_press.insert(3, channel_row("press", false));
+    wait_for_rows(&mut loaf, &with_press).await;
+    assert_eq!(kept_space_rows(&alice, &id("loaf")).await, Ok(Some(with_press)));
 }
