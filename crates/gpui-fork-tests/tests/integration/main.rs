@@ -1,5 +1,6 @@
 //! The tests of Loaf's GPUI fork (`vendor/`): each patched text system,
-//! given the fonts the desktop app embeds, through its public API.
+//! given the fonts the desktop app embeds, and its video frames, through
+//! the public API.
 
 extern crate alloc;
 
@@ -10,3 +11,5 @@ mod apple;
 mod cosmic;
 #[cfg(test)]
 mod support;
+#[cfg(test)]
+mod video;
