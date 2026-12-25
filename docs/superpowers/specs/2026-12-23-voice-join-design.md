@@ -276,8 +276,8 @@ pub enum CallStage { Joining, Joined }
 
 pub struct Call {
     pub room: RoomId,
-    /// Whether the call's media is encrypted (the room is).
-    pub encrypted: bool,
+    /// How the call's media is encrypted: per sender when the room is.
+    pub encryption: MediaEncryption,
     pub connection: CallConnection,
     /// Why people in the call aren't heard: an error for each backend that
     /// can't be connected now, and one for each membership that names no
@@ -488,8 +488,8 @@ waiting for the first call's leave requests: they are two rooms.
 #[async_trait]
 pub trait MediaEngine: Send + Sync {
     /// Connects to the backend at `url` with `token`, subscribes to
-    /// everyone's audio and plays it. `encrypted` turns frame encryption on.
-    async fn connect(&self, url: &str, token: &str, encrypted: bool)
+    /// everyone's audio and plays it, decrypting it as `encryption` says.
+    async fn connect(&self, url: &str, token: &str, encryption: MediaEncryption)
         -> Result<Box<dyn MediaConnection>, MediaError>;
 }
 
@@ -503,6 +503,8 @@ pub trait MediaConnection: Send + Sync {
 }
 
 pub enum MediaEvent { Reconnecting, Reconnected, Ended(MediaEnd) }
+/// Not encrypted, or each sender's frames with that sender's own key.
+pub enum MediaEncryption { None, PerSender }
 pub enum MediaEnd { Unreachable, Removed, Closed, JoinedElsewhere, Other { message: String } }
 ```
 

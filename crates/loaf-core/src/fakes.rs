@@ -13,7 +13,7 @@ use tokio::sync::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard, Notify, wa
 use url::Url;
 
 use crate::ports::auth_browser::{AuthBrowser, AuthBrowserError};
-use crate::ports::media_engine::{MediaConnection, MediaEngine, MediaError, MediaEvent};
+use crate::ports::media_engine::{MediaConnection, MediaEncryption, MediaEngine, MediaError, MediaEvent};
 use crate::ports::secret_store::{SecretStore, SecretStoreError};
 
 /// A `SecretStore` in memory that fails when a test says so.
@@ -230,8 +230,8 @@ struct MadeConnection {
     url: String,
     /// The token it was made with.
     token: String,
-    /// Whether frame encryption is on.
-    encrypted: bool,
+    /// How its media is encrypted.
+    encryption: MediaEncryption,
     /// The keys set on it: identity, index, key.
     keys: Mutex<Vec<(String, u8, Vec<u8>)>>,
     /// Whether it has been told to disconnect.
@@ -249,8 +249,8 @@ pub struct FakeConnection {
     pub url: String,
     /// The token it was made with.
     pub token: String,
-    /// Whether frame encryption is on.
-    pub encrypted: bool,
+    /// How its media is encrypted.
+    pub encryption: MediaEncryption,
     /// The keys set on it: identity, index, key.
     pub keys: Vec<(String, u8, Vec<u8>)>,
     /// Whether it has been told to disconnect.
@@ -321,7 +321,7 @@ impl FakeMediaEngine {
             .map(|made| FakeConnection {
                 url: made.url.clone(),
                 token: made.token.clone(),
-                encrypted: made.encrypted,
+                encryption: made.encryption,
                 keys: lock(&made.keys).clone(),
                 disconnected: made.disconnected.load(Ordering::SeqCst),
             })
@@ -331,7 +331,12 @@ impl FakeMediaEngine {
 
 #[async_trait]
 impl MediaEngine for FakeMediaEngine {
-    async fn connect(&self, url: &str, token: &str, encrypted: bool) -> Result<Box<dyn MediaConnection>, MediaError> {
+    async fn connect(
+        &self,
+        url: &str,
+        token: &str,
+        encryption: MediaEncryption,
+    ) -> Result<Box<dyn MediaConnection>, MediaError> {
         self.connect_arrived.notify_one();
         let mut held = self.held.subscribe();
         // The sender lives as long as the engine, so the wait can't fail.
@@ -350,7 +355,7 @@ impl MediaEngine for FakeMediaEngine {
         let made = Arc::new(MadeConnection {
             url: url.to_owned(),
             token: token.to_owned(),
-            encrypted,
+            encryption,
             keys: Mutex::new(Vec::new()),
             disconnected: AtomicBool::new(false),
             hangs: AtomicBool::new(false),

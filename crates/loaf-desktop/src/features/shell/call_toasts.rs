@@ -100,6 +100,7 @@ fn newly_unheard(room: &RoomId, before: &[CallError], now: &[CallError]) -> Vec<
 #[cfg(test)]
 mod unit_tests {
     use loaf_core::calls::{Call, CallConnection};
+    use loaf_core::ports::media_engine::MediaEncryption;
 
     use super::*;
 
@@ -113,7 +114,7 @@ mod unit_tests {
     fn active(connection: CallConnection, unheard: &[&str]) -> CallStatus {
         CallStatus::Active(Call {
             room: room("hangout"),
-            encrypted: false,
+            encryption: MediaEncryption::None,
             connection,
             unheard: unheard.iter().map(|host| unreachable(host)).collect(),
         })

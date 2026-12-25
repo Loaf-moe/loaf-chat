@@ -16,7 +16,7 @@ use super::backends::{Backend, backends_to_connect, host_with_port};
 use super::keys::MediaKey;
 use super::sdk::{CallRoom, MediaKeys, OtherMember, RoomChanges, Standing};
 use super::{CallConnection, CallError};
-use crate::ports::media_engine::{MediaConnection, MediaEnd, MediaEngine, MediaError, MediaEvent};
+use crate::ports::media_engine::{MediaConnection, MediaEncryption, MediaEnd, MediaEngine, MediaError, MediaEvent};
 use crate::session::UserId;
 
 /// The connections of one call.
@@ -69,8 +69,8 @@ struct Connector {
     room: CallRoom,
     /// Carries the media.
     media: Arc<dyn MediaEngine>,
-    /// Whether the call's media is encrypted.
-    encrypted: bool,
+    /// How the call's media is encrypted.
+    encryption: MediaEncryption,
 }
 
 /// A backend the call needs, and how far the connection to it is.
@@ -147,14 +147,18 @@ impl Connections {
         room: CallRoom,
         media: Arc<dyn MediaEngine>,
         own: Backend,
-        encrypted: bool,
+        encryption: MediaEncryption,
     ) -> Result<Self, CallError> {
         // Watched before it is read, so no change after is missed.
         let changes = room.changes();
-        let received_keys = room.media_keys(encrypted);
+        let received_keys = room.media_keys(encryption);
         let others = room.other_members().await?;
         let mut connections = Self {
-            connector: Connector { room, media, encrypted },
+            connector: Connector {
+                room,
+                media,
+                encryption,
+            },
             own,
             others: Vec::new(),
             keys: Vec::new(),
@@ -413,13 +417,13 @@ impl Connector {
         let room = self.room.clone();
         let media = Arc::clone(&self.media);
         let backend = backend.clone();
-        let encrypted = self.encrypted;
+        let encryption = self.encryption;
         async move {
             tracing::debug!(service = backend.host(), "asking for a call token");
             let token = room.request_token(&backend).await?;
             tracing::debug!(host = host_with_port(&token.url), "connecting to the call backend");
             let connection = media
-                .connect(&token.url, &token.jwt, encrypted)
+                .connect(&token.url, &token.jwt, encryption)
                 .await
                 .map_err(|error| CallError::from_media(error, &token.url))?;
             tracing::debug!(host = host_with_port(&token.url), "connected to the call backend");

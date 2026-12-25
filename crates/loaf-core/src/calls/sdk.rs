@@ -30,7 +30,7 @@ use matrix_sdk::ruma::room::RoomType;
 use matrix_sdk::ruma::serde::Raw;
 use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedRoomId, OwnedUserId, UserId as SdkUserId};
 use matrix_sdk::sync::RoomUpdate;
-use matrix_sdk::{Error, HttpError, Room, RoomState};
+use matrix_sdk::{EncryptionState, Error, HttpError, Room, RoomState};
 use serde_json::Value;
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
@@ -40,6 +40,7 @@ use super::backends::Backend;
 use super::keys::{MEDIA_KEY_EVENT, MediaKey};
 use super::membership::{DelayError, DelayedLeave, LEAVE_DELAY, MEMBERSHIP_LIFETIME, MembershipRequests};
 use super::token::{CallToken, OpenIdToken, request_token_until_reached};
+use crate::ports::media_engine::MediaEncryption;
 use crate::rooms::RoomId;
 use crate::session::{MatrixClient, Refusal, Unreachable, UserId, server_error};
 
@@ -136,21 +137,22 @@ impl CallRoom {
         self.room.state() == RoomState::Joined
     }
 
-    /// Whether the store knows the room to be encrypted.
-    pub(crate) fn is_known_encrypted(&self) -> bool {
-        self.room.encryption_state().is_encrypted()
+    /// How the call's media is encrypted, as far as the store knows: not at
+    /// all when it doesn't know the room to be encrypted.
+    pub(crate) fn known_encryption(&self) -> MediaEncryption {
+        self.room.encryption_state().into()
     }
 
-    /// Whether the room is encrypted, asking the homeserver when the store
-    /// doesn't know.
+    /// How the call's media is encrypted, asking the homeserver whether the
+    /// room is when the store doesn't know.
     ///
     /// # Errors
     ///
     /// The homeserver couldn't be reached or refused to say.
-    pub(crate) async fn is_encrypted(&self) -> Result<bool, CallError> {
+    pub(crate) async fn encryption(&self) -> Result<MediaEncryption, CallError> {
         let state = self.room.latest_encryption_state().await;
         state
-            .map(|state| state.is_encrypted())
+            .map(MediaEncryption::from)
             .map_err(|error| self.homeserver_error(&error))
     }
 
@@ -231,23 +233,25 @@ impl CallRoom {
     }
 
     /// Receives the media keys sync delivers for the room's call from here
-    /// on. When the call is `encrypted`, a key that came in the clear is
-    /// dropped (logged): the homeserver could have made it up.
-    pub(crate) fn media_keys(&self, encrypted: bool) -> MediaKeys {
+    /// on. One that came in the clear to a call with `encryption` is dropped
+    /// (logged): the homeserver could have made it up.
+    pub(crate) fn media_keys(&self, encryption: MediaEncryption) -> MediaKeys {
         let client = self.room.client();
         let room = self.room.room_id().to_owned();
         let (sender, keys) = unbounded_channel();
-        let handler = client.add_event_handler(
-            move |event: Raw<AnyToDeviceEvent>, encryption: Option<EncryptionInfo>| {
-                if let Some(key) = read_media_key(&event)
-                    && is_key_for(&key, room.as_str(), encrypted && encryption.is_none())
-                {
+        let handler = client.add_event_handler(move |event: Raw<AnyToDeviceEvent>, olm: Option<EncryptionInfo>| {
+            if let Some(key) = read_media_key(&event) {
+                if !key.is_for(&room) {
+                    tracing::info!(room = key.room.as_str(), "dropping a media key for another room");
+                } else if encryption == MediaEncryption::PerSender && olm.is_none() {
+                    tracing::warn!(identity = key.identity, "dropping a media key sent in the clear");
+                } else {
                     // Nobody receives once the call has ended.
                     drop(sender.send(key));
                 }
-                ready(())
-            },
-        );
+            }
+            ready(())
+        });
         MediaKeys {
             keys,
             _handler: client.event_handler_drop_guard(handler),
@@ -484,17 +488,15 @@ fn read_media_key(event: &Raw<AnyToDeviceEvent>) -> Option<MediaKey> {
     key
 }
 
-/// Whether `key` is one for the call in `room`; one that isn't, or that
-/// `is_exposed` by coming in the clear to an encrypted call, is logged.
-fn is_key_for(key: &MediaKey, room: &str, is_exposed: bool) -> bool {
-    if key.room.as_str() != room {
-        tracing::info!(room = key.room.as_str(), "dropping a media key for another room");
-        return false;
+impl From<EncryptionState> for MediaEncryption {
+    /// How the media of a room's call is encrypted, from the room's `state`.
+    fn from(state: EncryptionState) -> Self {
+        if state.is_encrypted() {
+            Self::PerSender
+        } else {
+            Self::None
+        }
     }
-    if is_exposed {
-        tracing::warn!(identity = key.identity, "dropping a media key sent in the clear");
-    }
-    !is_exposed
 }
 
 /// Makes reading who is in a call on `client`'s store fail when `broken`,

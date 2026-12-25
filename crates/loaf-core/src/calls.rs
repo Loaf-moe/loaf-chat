@@ -27,6 +27,7 @@ pub(crate) use active::CallsService;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use sdk::{extend_call_membership, forget_encryption, restart_delayed_leave, set_call_memberships_broken};
 
+use crate::ports::media_engine::MediaEncryption;
 use crate::rooms::RoomId;
 use crate::session::{DeviceId, Session, UserId};
 
@@ -161,8 +162,8 @@ impl From<CallConnection> for CallStage {
 pub struct Call {
     /// The voice channel's room.
     pub room: RoomId,
-    /// Whether the call's media is encrypted: the room is.
-    pub encrypted: bool,
+    /// How the call's media is encrypted: per sender when the room is.
+    pub encryption: MediaEncryption,
     /// How far along the connection is.
     pub connection: CallConnection,
     /// Why people in the call aren't heard: an error for each backend that
@@ -174,10 +175,10 @@ pub struct Call {
 
 impl Call {
     /// The call of `room` as its join starts.
-    pub(crate) const fn joining(room: RoomId, encrypted: bool) -> Self {
+    pub(crate) const fn joining(room: RoomId, encryption: MediaEncryption) -> Self {
         Self {
             room,
-            encrypted,
+            encryption,
             connection: CallConnection::Joining,
             unheard: Vec::new(),
         }

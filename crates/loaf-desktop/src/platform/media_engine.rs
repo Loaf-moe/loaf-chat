@@ -10,7 +10,7 @@ use livekit::rtc_engine::EngineError;
 use livekit::webrtc::native::frame_cryptor::KeyDerivationAlgorithm;
 use livekit::{DisconnectReason, PlatformAudio, Room, RoomError, RoomEvent, RoomOptions};
 use livekit_signaling::SignalError;
-use loaf_core::ports::media_engine::{MediaConnection, MediaEnd, MediaEngine, MediaError, MediaEvent};
+use loaf_core::ports::media_engine::{MediaConnection, MediaEncryption, MediaEnd, MediaEngine, MediaError, MediaEvent};
 use rustls::crypto::aws_lc_rs;
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -28,8 +28,13 @@ pub struct LiveKitEngine;
 
 #[async_trait]
 impl MediaEngine for LiveKitEngine {
-    async fn connect(&self, url: &str, token: &str, encrypted: bool) -> Result<Box<dyn MediaConnection>, MediaError> {
-        let keys = encrypted.then(build_key_provider);
+    async fn connect(
+        &self,
+        url: &str,
+        token: &str,
+        encryption: MediaEncryption,
+    ) -> Result<Box<dyn MediaConnection>, MediaError> {
+        let keys = (encryption == MediaEncryption::PerSender).then(build_key_provider);
         let mut options = RoomOptions::default();
         options.encryption = keys.clone().map(|key_provider| E2eeOptions {
             encryption_type: EncryptionType::Gcm,
@@ -199,7 +204,7 @@ mod unit_tests {
     use livekit::rtc_engine::EngineError;
     use livekit::{DisconnectReason, RoomError};
     use livekit_signaling::SignalError;
-    use loaf_core::ports::media_engine::{MediaEnd, MediaEngine as _, MediaError};
+    use loaf_core::ports::media_engine::{MediaEncryption, MediaEnd, MediaEngine as _, MediaError};
     use tokio::net::TcpListener;
 
     use super::{LiveKitEngine, media_end, media_error};
@@ -238,7 +243,9 @@ mod unit_tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_connect_that_reaches_nothing_is_unreachable() {
-        let outcome = LiveKitEngine.connect("wss://nothing.invalid", "token", false).await;
+        let outcome = LiveKitEngine
+            .connect("wss://nothing.invalid", "token", MediaEncryption::None)
+            .await;
         assert_eq!(outcome.err(), Some(MediaError::Unreachable));
     }
 
@@ -252,7 +259,7 @@ mod unit_tests {
             }
         });
         let outcome = LiveKitEngine
-            .connect(&format!("wss://127.0.0.1:{port}"), "token", false)
+            .connect(&format!("wss://127.0.0.1:{port}"), "token", MediaEncryption::None)
             .await;
         assert_eq!(outcome.err(), Some(MediaError::Unreachable));
     }
