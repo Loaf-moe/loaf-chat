@@ -596,8 +596,8 @@ impl CallError {
                 host: host_with_port(url),
             },
             MediaError::NoAudioOutput { message } => Self::NoAudioOutput { text: message },
-            MediaError::Other { message } => Self::Other {
-                code: host_with_port(url),
+            MediaError::Other { message } => Self::BackendFailed {
+                host: host_with_port(url),
                 text: message,
             },
         }
@@ -607,11 +607,12 @@ impl CallError {
     fn from_media_end(end: MediaEnd, host: &str) -> Self {
         match end {
             MediaEnd::Unreachable => Self::BackendUnreachable { host: host.to_owned() },
-            MediaEnd::Removed => Self::Removed,
-            MediaEnd::Closed => Self::CallClosed,
-            MediaEnd::Other(text) => Self::Other {
-                code: host.to_owned(),
-                text,
+            MediaEnd::Removed => Self::Removed { host: host.to_owned() },
+            MediaEnd::Closed => Self::CallClosed { host: host.to_owned() },
+            MediaEnd::JoinedElsewhere => Self::JoinedElsewhere { host: host.to_owned() },
+            MediaEnd::Other { message } => Self::BackendFailed {
+                host: host.to_owned(),
+                text: message,
             },
         }
     }

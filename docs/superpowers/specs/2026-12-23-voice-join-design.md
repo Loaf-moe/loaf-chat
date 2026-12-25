@@ -315,17 +315,22 @@ holding the real terms; SDK and port errors convert with `From`:
 | Variant | When | Retried first |
 |---|---|---|
 | `NoBackend { server }` | the homeserver advertises no LiveKit transport | no |
-| `TokenRefused { service, code, text }` | the token service answers with a 4xx or a Matrix error | no |
-| `MembershipRefused { code, text }` | the homeserver refuses the member event (a 4xx but 429), at join or during the call | no |
-| `Removed` | the backend removed this device | no |
-| `CallClosed` | the backend closed the call's room | no |
+| `InvalidBackend { server, url }` | the homeserver advertises LiveKit transports, and the URL of none reads; `url` is the first one's | no |
+| `TokenRefused { service, code, text }` | the token service answers with a 4xx or a Matrix error; `text` is the Matrix error's, or the first 200 characters of a plain text body, or the status's reason | no |
+| `TokenUnreadable { service }` | the token service answers with a success that holds no token | no |
+| `MembershipRefused { server, code, text }` | the homeserver refuses the member event (a 4xx but 429), at join or during the call | no |
+| `Removed { host }` | the backend removed this device | no |
+| `CallClosed { host }` | the backend closed the call's room | no |
+| `JoinedElsewhere { host }` | this device joined the call on the backend a second time, and the backend keeps the newer connection | no |
 | `HomeserverUnreachable { server }` | a request of the join can't reach the homeserver, or gets a 5xx that isn't Matrix's | by matrix-sdk's short retry, 3 tries; the encryption lookup as step 2 below says |
 | `TokenServiceUnreachable { service }` | `/sfu/get` can't be reached, or answers 5xx with no Matrix error | see below |
 | `BackendUnreachable { host }` | LiveKit gave up connecting or reconnecting | by LiveKit, 3 tries / about 60 s |
+| `BackendFailed { host, text }` | LiveKit reports anything else about the backend, in its own words | no |
+| `HomeserverFailed { server, code, text }` | the homeserver answers a request of the join with any other error | no |
 | `NoAudioOutput { text }` | this machine has no audio output, or it can't be opened | no |
 | `NotAVoiceChannel` | `join` on anything else | no |
 | `LeftRoom` | the account is no longer in the call's room, while joining or during the call | no |
-| `Other { code, text }` | anything with no variant of its own, whole | no |
+| `Sdk { text }` | matrix-sdk fails on this device, as when its store can't be read | no |
 
 `/sfu/get` is our one request no SDK retries. It goes through the HTTP
 client matrix-sdk holds and is tried again with core's `next_retry` waits
@@ -370,7 +375,7 @@ is the smallest retry that does the first.)
      MSC4140).
    - A delayed leave that gets no usable answer (the homeserver can't be
      reached, or still answers 5xx or 429 on the last try) ends the join
-     with `HomeserverUnreachable`, or `Other` with the homeserver's error.
+     with `HomeserverUnreachable`, or `HomeserverFailed`.
    - When this account's last call in the same room is still being left,
      this step waits for that to finish, and when that call's delayed leave
      wasn't cancelled, until it has been sent (8 s after it was last
@@ -443,8 +448,8 @@ its answer is still awaited.
   joined first), or when a connection that was up ends.
 - **Reconnecting:** when any connection reports reconnecting the status is
   `Reconnecting`; `Connected` again when all are back. A connection that
-  gives up ends the call with `BackendUnreachable`; `Removed` and
-  `CallClosed` come from the disconnect reason.
+  gives up ends the call with `BackendUnreachable`; `Removed`,
+  `CallClosed` and `JoinedElsewhere` come from the disconnect reason.
 - **Ending by itself:** every connection starts to close and the status
   becomes `Ended` at once; the empty membership is sent and the delayed
   leave cancelled while the connections close.
@@ -491,7 +496,7 @@ pub trait MediaConnection: Send + Sync {
 }
 
 pub enum MediaEvent { Reconnecting, Reconnected, Ended(MediaEnd) }
-pub enum MediaEnd { Unreachable, Removed, Closed, Other(String) }
+pub enum MediaEnd { Unreachable, Removed, Closed, JoinedElsewhere, Other { message: String } }
 ```
 
 `Platform` gains `media: Arc<dyn MediaEngine>`. `fakes.rs` gains a scripted

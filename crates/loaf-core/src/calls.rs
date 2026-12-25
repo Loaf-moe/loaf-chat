@@ -13,7 +13,7 @@ mod keys;
 mod membership;
 /// When a call's leave is answered, and its delayed leave sent.
 mod run;
-/// The only place in `calls` that touches matrix-sdk's types.
+/// Where `calls` talks to matrix-sdk's client and rooms.
 mod sdk;
 /// The token exchange with a backend's token service.
 mod token;
@@ -25,7 +25,7 @@ use tokio::sync::watch;
 
 pub(crate) use active::CallsService;
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use sdk::{extend_call_membership, restart_delayed_leave};
+pub(crate) use sdk::{extend_call_membership, forget_encryption, restart_delayed_leave, set_call_memberships_broken};
 
 use crate::rooms::RoomId;
 use crate::session::{DeviceId, Session};
@@ -205,6 +205,15 @@ pub enum CallError {
         /// The homeserver's name.
         server: String,
     },
+    /// The homeserver advertises `LiveKit` transports, and none of their
+    /// URLs reads.
+    #[error("{server} advertises a call backend whose URL doesn't read: {url}")]
+    InvalidBackend {
+        /// The homeserver's name.
+        server: String,
+        /// The first transport's URL, as advertised.
+        url: String,
+    },
     /// The token service answered with an error.
     #[error("{service} refused the call token: {text} ({code})")]
     TokenRefused {
@@ -215,21 +224,42 @@ pub enum CallError {
         /// The service's own text.
         text: String,
     },
+    /// The token service took the request and answered with no token.
+    #[error("{service} answered with no call token")]
+    TokenUnreadable {
+        /// The token service's host.
+        service: String,
+    },
     /// The homeserver refused this device's call membership, when joining
     /// or during the call.
-    #[error("the homeserver refused the call membership: {text} ({code})")]
+    #[error("{server} refused the call membership: {text} ({code})")]
     MembershipRefused {
+        /// The homeserver's name.
+        server: String,
         /// The Matrix `errcode`, or the HTTP status.
         code: String,
         /// The homeserver's own text.
         text: String,
     },
     /// The backend removed this device from the call.
-    #[error("removed from the call")]
-    Removed,
+    #[error("{host} removed this device from the call")]
+    Removed {
+        /// The backend's host.
+        host: String,
+    },
     /// The backend closed the call.
-    #[error("the call was closed")]
-    CallClosed,
+    #[error("{host} closed the call")]
+    CallClosed {
+        /// The backend's host.
+        host: String,
+    },
+    /// This device joined the call on the backend a second time, which
+    /// ended the connection it had.
+    #[error("this device joined the call on {host} a second time")]
+    JoinedElsewhere {
+        /// The backend's host.
+        host: String,
+    },
     /// The homeserver gave no answer.
     #[error("can't reach {server}")]
     HomeserverUnreachable {
@@ -248,6 +278,25 @@ pub enum CallError {
         /// The backend's host.
         host: String,
     },
+    /// The backend answered with an error, or its connection ended with
+    /// one.
+    #[error("the call on {host} failed: {text}")]
+    BackendFailed {
+        /// The backend's host.
+        host: String,
+        /// The media engine's own text.
+        text: String,
+    },
+    /// The homeserver answered a request of the call with an error.
+    #[error("{server} answered {code}: {text}")]
+    HomeserverFailed {
+        /// The homeserver's name.
+        server: String,
+        /// The Matrix `errcode`, or the HTTP status.
+        code: String,
+        /// The homeserver's own text.
+        text: String,
+    },
     /// This machine has no audio output, or it couldn't be opened.
     #[error("the audio output couldn't be opened: {text}")]
     NoAudioOutput {
@@ -262,12 +311,10 @@ pub enum CallError {
     /// kicked or banned.
     #[error("no longer in the call's room")]
     LeftRoom,
-    /// Anything with no variant of its own, whole.
-    #[error("{text} ({code})")]
-    Other {
-        /// The code it came with.
-        code: String,
-        /// Its own text.
+    /// matrix-sdk failed on this device, as when its store can't be read.
+    #[error("matrix-sdk failed: {text}")]
+    Sdk {
+        /// matrix-sdk's own text.
         text: String,
     },
 }

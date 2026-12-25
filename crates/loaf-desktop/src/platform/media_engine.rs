@@ -168,7 +168,9 @@ fn media_end(reason: DisconnectReason) -> MediaEnd {
         | DisconnectReason::UserUnavailable
         | DisconnectReason::UserRejected
         | DisconnectReason::SipTrunkFailure
-        | DisconnectReason::AgentError) => MediaEnd::Other(format!("{other:?}")),
+        | DisconnectReason::AgentError) => MediaEnd::Other {
+            message: format!("{other:?}"),
+        },
     }
 }
 
@@ -212,7 +214,7 @@ mod unit_tests {
         assert_eq!(media_end(DisconnectReason::UnknownReason), MediaEnd::Unreachable);
         assert!(matches!(
             media_end(DisconnectReason::DuplicateIdentity),
-            MediaEnd::Other(_)
+            MediaEnd::Other { message: _ }
         ));
     }
 

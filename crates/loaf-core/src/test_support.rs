@@ -1167,6 +1167,11 @@ impl CallHomeserver {
         self.traffic().service_url = None;
     }
 
+    /// Advertises the call backend at `service_url` from here on.
+    pub fn advertise(&self, service_url: &str) {
+        self.traffic().service_url = Some(service_url.to_owned());
+    }
+
     /// Refuses every later event that joins a call with a 403 of the
     /// Matrix error `code` and `text`; events that leave are accepted.
     pub fn refuse_membership(&self, code: &str, text: &str) {
@@ -1239,8 +1244,7 @@ impl CallTraffic {
     /// Schedules a delayed leave and answers with its id.
     fn schedule_leave(&mut self) -> ResponseTemplate {
         if self.lacks_delayed_events {
-            return ResponseTemplate::new(404)
-                .set_body_json(json!({ "errcode": "M_UNRECOGNIZED", "error": "Unrecognized request" }));
+            return matrix_refusal(404, "M_UNRECOGNIZED", "Unrecognized request");
         }
         self.scheduled = self.scheduled.saturating_add(1);
         ResponseTemplate::new(200).set_body_json(json!({ "delay_id": format!("delay-{}", self.scheduled) }))
@@ -1341,14 +1345,13 @@ impl Respond for DelayUpdateAnswer {
 /// asked, for the test to read and to change the answers.
 pub async fn mount_call_backend(server: &MatrixMockServer, service_url: &str) -> CallHomeserver {
     let homeserver = CallHomeserver::default();
-    homeserver.traffic().service_url = Some(service_url.to_owned());
+    homeserver.advertise(service_url);
     let openid_token = json!({
         "access_token": "openid-token",
         "token_type": "Bearer",
         "matrix_server_name": VIA,
         "expires_in": 3_600_u32,
     });
-    let no_event = json!({ "errcode": "M_NOT_FOUND", "error": "Event not found" });
     let mocks = [
         Mock::given(method("GET"))
             .and(path("/_matrix/client/unstable/org.matrix.msc4143/rtc/transports"))
@@ -1360,7 +1363,7 @@ pub async fn mount_call_backend(server: &MatrixMockServer, service_url: &str) ->
             .and(path_regex(
                 "^/_matrix/client/v3/rooms/[^/]+/state/m\\.room\\.encryption/?$",
             ))
-            .respond_with(ResponseTemplate::new(404).set_body_json(no_event)),
+            .respond_with(matrix_refusal(404, "M_NOT_FOUND", "Event not found")),
         Mock::given(method("PUT"))
             .and(path_regex(
                 "^/_matrix/client/v3/rooms/[^/]+/state/org\\.matrix\\.msc3401\\.call\\.member/",
@@ -1384,8 +1387,8 @@ pub struct TokenService {
     server: MockServer,
     /// The body of each request it answered, oldest first.
     requests: Arc<Mutex<Vec<Value>>>,
-    /// What requests are refused with; `None` while they get a token.
-    refusal: Arc<Mutex<Option<ResponseTemplate>>>,
+    /// What requests are answered with; `None` while they get a token.
+    scripted: Arc<Mutex<Option<ResponseTemplate>>>,
     /// Whether requests get no answer.
     dark: Arc<AtomicBool>,
 }
@@ -1394,13 +1397,17 @@ impl TokenService {
     /// Refuses every later request with `status` and the Matrix error
     /// `code` and `text`.
     pub fn refuse(&self, status: u16, code: &str, text: &str) {
-        let refusal = matrix_refusal(status, code, text);
-        *self.refusal.lock().unwrap_or_else(PoisonError::into_inner) = Some(refusal);
+        self.answer(matrix_refusal(status, code, text));
+    }
+
+    /// Answers every later request with `answer`, whatever it asks.
+    pub fn answer(&self, answer: ResponseTemplate) {
+        *self.scripted.lock().unwrap_or_else(PoisonError::into_inner) = Some(answer);
     }
 
     /// Gives every later request a token again.
     pub fn accept(&self) {
-        *self.refusal.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        *self.scripted.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     /// Drops the connection of every later request until
@@ -1425,11 +1432,29 @@ impl TokenService {
         self.server.uri()
     }
 
+    /// The service's own host, with its port: what the core calls it.
+    #[must_use]
+    pub fn host(&self) -> String {
+        self.server.address().to_string()
+    }
+
+    /// The host of the `LiveKit` server its tokens are for.
+    #[must_use]
+    pub fn sfu_host(&self) -> String {
+        sfu_host_of(&self.server)
+    }
+
     /// The body of each request it answered, oldest first.
     #[must_use]
     pub fn requests(&self) -> Vec<Value> {
         self.requests.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
+}
+
+/// The host of the `LiveKit` server that the token service on `server` hands
+/// out tokens for: each service names one of its own.
+fn sfu_host_of(server: &MockServer) -> String {
+    format!("sfu.{}.test", server.address().port())
 }
 
 /// Hands out tokens for the `LiveKit` server at `sfu`.
@@ -1438,8 +1463,8 @@ struct TokenAnswer {
     sfu: String,
     /// The body of each request, oldest first.
     requests: Arc<Mutex<Vec<Value>>>,
-    /// What requests are refused with; `None` while they get a token.
-    refusal: Arc<Mutex<Option<ResponseTemplate>>>,
+    /// What requests are answered with; `None` while they get a token.
+    scripted: Arc<Mutex<Option<ResponseTemplate>>>,
 }
 
 impl Respond for TokenAnswer {
@@ -1448,8 +1473,8 @@ impl Respond for TokenAnswer {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(request.body_json().unwrap_or_default());
-        let refusal = self.refusal.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        refusal.unwrap_or_else(|| ResponseTemplate::new(200).set_body_json(json!({ "url": self.sfu, "jwt": "jwt" })))
+        let scripted = self.scripted.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        scripted.unwrap_or_else(|| ResponseTemplate::new(200).set_body_json(json!({ "url": self.sfu, "jwt": "jwt" })))
     }
 }
 
@@ -1459,11 +1484,11 @@ impl Respond for TokenAnswer {
 pub async fn start_token_service() -> TokenService {
     let server = MockServer::start().await;
     let requests = Arc::default();
-    let refusal = Arc::default();
+    let scripted = Arc::default();
     let answer = TokenAnswer {
-        sfu: format!("wss://sfu.{}.test", server.address().port()),
+        sfu: format!("wss://{}", sfu_host_of(&server)),
         requests: Arc::clone(&requests),
-        refusal: Arc::clone(&refusal),
+        scripted: Arc::clone(&scripted),
     };
     let dark = Arc::new(AtomicBool::new(false));
     let is_dark = Arc::clone(&dark);
@@ -1480,7 +1505,7 @@ pub async fn start_token_service() -> TokenService {
     TokenService {
         server,
         requests,
-        refusal,
+        scripted,
         dark,
     }
 }
@@ -1649,6 +1674,31 @@ pub async fn break_sends(account: &Account) -> Result<(), SeamError> {
 /// See [`SeamError`].
 pub async fn mend_sends(account: &Account) -> Result<(), SeamError> {
     account.set_broken(Seam::Sends, false).await
+}
+
+/// Makes reading who is in a call fail on `account`'s store, as a store
+/// that won't answer does, until [`mend_call_memberships`].
+///
+/// # Errors
+///
+/// The store wouldn't take the value that says so.
+pub async fn break_call_memberships(account: &Account) -> Result<(), StoreError> {
+    account.set_call_memberships_broken(true).await
+}
+
+/// Lets who is in a call be read from `account`'s store again.
+///
+/// # Errors
+///
+/// The store wouldn't drop the value that broke it.
+pub async fn mend_call_memberships(account: &Account) -> Result<(), StoreError> {
+    account.set_call_memberships_broken(false).await
+}
+
+/// Makes `account` not know whether the voice channel `room` is encrypted,
+/// as before sync has said, so that joining its call asks the homeserver.
+pub async fn forget_encryption(account: &Account, room: &RoomId) {
+    account.forget_encryption(room).await;
 }
 
 /// The rows `account`'s store keeps for `space`, read from the store

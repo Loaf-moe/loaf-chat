@@ -16,7 +16,9 @@ use super::sign_in::Server;
 use super::stored::StoredSession;
 use super::{DeviceId, UserId};
 #[cfg(any(test, feature = "test-support"))]
-use crate::calls::{CallError, extend_call_membership, restart_delayed_leave};
+use crate::calls::{
+    CallError, extend_call_membership, forget_encryption, restart_delayed_leave, set_call_memberships_broken,
+};
 use crate::rooms::{Profiles, Rooms};
 #[cfg(any(test, feature = "test-support"))]
 use crate::rooms::{RoomId, SpaceRow, kept_space_rows};
@@ -247,6 +249,34 @@ impl Account {
             .session
             .run(async move { client.forget_server_versions().await })
             .await?)
+    }
+
+    /// Makes reading who is in a call fail on this sign-in's store when
+    /// `broken`, and work again when not, for tests; nothing once it has
+    /// been signed out.
+    ///
+    /// # Errors
+    ///
+    /// The store wouldn't take the change.
+    pub(crate) async fn set_call_memberships_broken(&self, broken: bool) -> Result<(), matrix_sdk::StoreError> {
+        let Some(client) = self.session.client_of(&self.login.device) else {
+            return Ok(());
+        };
+        self.session
+            .run(async move { set_call_memberships_broken(&client, broken).await })
+            .await
+    }
+
+    /// Makes this sign-in not know whether the voice channel `room` is
+    /// encrypted, for tests; nothing once it has been signed out.
+    pub(crate) async fn forget_encryption(&self, room: &RoomId) {
+        let Some(client) = self.session.client_of(&self.login.device) else {
+            return;
+        };
+        let room = room.clone();
+        self.session
+            .run(async move { forget_encryption(&client, &room).await })
+            .await;
     }
 
     /// Puts the delayed leave `delay_id` of `room`'s call off once, for

@@ -56,8 +56,14 @@ pub enum MediaEnd {
     Removed,
     /// The backend closed the call.
     Closed,
-    /// Anything else, in the engine's own words.
-    Other(String),
+    /// This device joined the same call a second time, and the backend
+    /// keeps the newer connection.
+    JoinedElsewhere,
+    /// Anything else.
+    Other {
+        /// The engine's own words.
+        message: String,
+    },
 }
 
 /// Why a connection couldn't be made.
@@ -68,8 +74,14 @@ pub enum MediaError {
     Unreachable,
     /// This machine has no audio output, or it couldn't be opened.
     #[error("the audio output couldn't be opened: {message}")]
-    NoAudioOutput { message: String },
-    /// Anything else, in the engine's own words.
+    NoAudioOutput {
+        /// The engine's own words.
+        message: String,
+    },
+    /// Anything else.
     #[error("the call backend failed: {message}")]
-    Other { message: String },
+    Other {
+        /// The engine's own words.
+        message: String,
+    },
 }

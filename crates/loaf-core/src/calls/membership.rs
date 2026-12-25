@@ -370,7 +370,14 @@ impl<H: MembershipRequests> Membership<H> {
 ///
 /// `error`, when it is [`CallError::MembershipRefused`].
 fn pass_refusal(error: CallError, failure: &str) -> Result<(), CallError> {
-    if matches!(error, CallError::MembershipRefused { code: _, text: _ }) {
+    if matches!(
+        error,
+        CallError::MembershipRefused {
+            server: _,
+            code: _,
+            text: _,
+        }
+    ) {
         return Err(error);
     }
     tracing::warn!(%error, "{failure}");
@@ -531,6 +538,7 @@ mod unit_tests {
     /// The homeserver refused the membership.
     fn refused() -> CallError {
         CallError::MembershipRefused {
+            server: "x".to_owned(),
             code: "M_FORBIDDEN".to_owned(),
             text: "not in the room".to_owned(),
         }
