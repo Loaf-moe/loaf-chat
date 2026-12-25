@@ -252,6 +252,7 @@ too long to answer.", `NotMatrix` "it isn't answering as a Matrix server.",
 | `Refused { code, message }` | <name> said no: <message> (<code>) |
 | `CouldntReach(u)` | couldn't reach <name>. <cause> |
 | `CouldntFinish(Sdk { message })` | couldn't set up this device: <message> |
+| `CouldntFinish(SyncSetup(error))` | couldn't set up this device: <core's text for the error> |
 | `CouldntFinish(Secrets(Unavailable))` | couldn't save your sign-in: your keychain is locked |
 | `CouldntFinish(Secrets(Denied))` | couldn't save your sign-in: keychain access was denied |
 | `CouldntFinish(Secrets(Other { message }))` | couldn't save your sign-in: <message> |
@@ -269,10 +270,11 @@ body is the cause, in one sentence.
 | `SecretStore(Unavailable)` | Your keychain is locked or not running. |
 | `SecretStore(Denied)` | Keychain access was denied. |
 | `SecretStore(Other { message })` | Your keychain failed: <message>. |
-| `SyncSetup { message }` | <message> as a sentence: core's text already reads "couldn't set up sync on the account's store: …", so the first letter is capitalised and a full stop added |
-| `Unreadable { message }` | The saved session is unreadable. |
+| `SyncSetup(error)` | core's text for the error as a sentence: it already reads "couldn't set up sync on the account's store: …", so the first letter is capitalised and a full stop added |
+| `Unreadable(cause)` | The saved session is unreadable. |
 | `NoPassphrase` | The saved session's passphrase is missing. |
-| `WontRestore { message }` | The saved session wouldn't open: <message>. |
+| `StoreWontOpen { message }` | The saved session wouldn't open: <message>. |
+| `SessionRefused { message }` | core's text for the error as a sentence: "The Matrix store wouldn't take the stored session: <message>." |
 | `KeysMissing` | The saved session's encryption keys are missing. |
 
 Core logs the unreadable session's message.

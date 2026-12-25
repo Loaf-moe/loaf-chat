@@ -10,8 +10,8 @@ use gpui::{
     App, AppContext as _, Bounds, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
     Render, SharedString, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
-use loaf_core::rooms::{Channel, DirectRow, Reachability, Rooms, Space, SpaceRow, SyncState};
-use loaf_core::session::Account;
+use loaf_core::rooms::{Channel, DirectRow, LiveList, Reachability, Rooms, Space, SpaceRow, SyncState};
+use loaf_core::session::{Account, Ended};
 
 use crate::bridge::{Bridge, ListModel, ProfileModel, SyncModel};
 use crate::features::first_sync::copy::{TRYING_AGAIN, cant_reach};
@@ -83,6 +83,34 @@ enum ColumnContent {
 }
 
 impl ColumnContent {
+    /// Home, listing `direct` and `rooms` and showing the shell's column
+    /// again as either changes.
+    fn home(direct: LiveList<DirectRow>, rooms: LiveList<Channel>, cx: &mut Context<Shell>) -> Self {
+        let direct = Bridge::list_model(direct, cx);
+        let rooms = Bridge::list_model(rooms, cx);
+        let observing = [
+            cx.observe(&direct, |shell, _, cx| shell.show_rows(cx)),
+            cx.observe(&rooms, |shell, _, cx| shell.show_rows(cx)),
+        ];
+        Self::Home {
+            direct,
+            rooms,
+            _observing: observing,
+        }
+    }
+
+    /// `space`, listing `rows` and showing the shell's column again as they
+    /// change.
+    fn space_rows(space: Space, rows: LiveList<SpaceRow>, cx: &mut Context<Shell>) -> Self {
+        let rows = Bridge::list_model(rows, cx);
+        let observing = cx.observe(&rows, |shell, _, cx| shell.show_rows(cx));
+        Self::Space {
+            space,
+            rows,
+            _observing: observing,
+        }
+    }
+
     /// The open space; `None` is Home.
     const fn space(&self) -> Option<&Space> {
         match self {
@@ -145,72 +173,66 @@ impl From<&Space> for RailItem {
 
 impl Shell {
     /// The app for `account`, whose sync is `sync`, open on Home.
-    pub fn new(account: Account, sync: Entity<SyncModel>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// [`Ended`] when the account has already been signed out.
+    pub fn open(account: Account, sync: Entity<SyncModel>, cx: &mut App) -> Result<Entity<Self>, Ended> {
         let rooms = account.rooms();
-        let profile = Bridge::profile_model(&account, cx);
-        let spaces = Bridge::list_model(rooms.spaces(), cx);
-        let observing = [
-            cx.observe(&sync, |_, _, cx| cx.notify()),
-            cx.observe(&profile, |_, _, cx| cx.notify()),
-            cx.observe(&spaces, |this, _, cx| {
-                this.close_gone_space(cx);
-                cx.notify();
-            }),
-        ];
-        let column = cx.new(RowListState::new);
-        let content = Self::home_content(&rooms, cx);
-        let mut shell = Self {
-            account,
-            rooms,
-            sync,
-            profile,
-            spaces,
-            content,
-            column,
-            room_below: None,
-            _observing: observing,
-        };
-        shell.show_rows(cx);
-        shell
+        let profile = Bridge::profile_model(&account, cx)?;
+        let spaces = Bridge::list_model(rooms.spaces()?, cx);
+        let (direct, home_rooms) = Self::home_lists(&rooms)?;
+        Ok(cx.new(|cx: &mut Context<Self>| {
+            let observing = [
+                cx.observe(&sync, |_, _, cx| cx.notify()),
+                cx.observe(&profile, |_, _, cx| cx.notify()),
+                cx.observe(&spaces, |this, _, cx| {
+                    this.close_gone_space(cx);
+                    cx.notify();
+                }),
+            ];
+            let mut shell = Self {
+                account,
+                rooms,
+                sync,
+                profile,
+                spaces,
+                content: ColumnContent::home(direct, home_rooms, cx),
+                column: cx.new(RowListState::new),
+                room_below: None,
+                _observing: observing,
+            };
+            shell.show_rows(cx);
+            shell
+        }))
     }
 
-    /// Home's lists, each showing the column again as it changes.
-    fn home_content(rooms: &Rooms, cx: &mut Context<Self>) -> ColumnContent {
-        let direct = Bridge::list_model(rooms.direct_messages(), cx);
-        let home_rooms = Bridge::list_model(rooms.home_rooms(), cx);
-        let observing = [
-            cx.observe(&direct, |this, _, cx| this.show_rows(cx)),
-            cx.observe(&home_rooms, |this, _, cx| this.show_rows(cx)),
-        ];
-        ColumnContent::Home {
-            direct,
-            rooms: home_rooms,
-            _observing: observing,
-        }
-    }
-
-    /// `space`'s list, showing the column again as it changes.
-    fn space_content(rooms: &Rooms, space: Space, cx: &mut Context<Self>) -> ColumnContent {
-        let rows = Bridge::list_model(rooms.space(&space.id), cx);
-        let observing = cx.observe(&rows, |this, _, cx| this.show_rows(cx));
-        ColumnContent::Space {
-            space,
-            rows,
-            _observing: observing,
-        }
+    /// Home's direct messages and its rooms.
+    ///
+    /// # Errors
+    ///
+    /// [`Ended`] when the account has already been signed out.
+    fn home_lists(rooms: &Rooms) -> Result<(LiveList<DirectRow>, LiveList<Channel>), Ended> {
+        Ok((rooms.direct_messages()?, rooms.home_rooms()?))
     }
 
     /// Opens Home, or the space whose id is `id`, with nothing selected.
-    /// Picking what is open already changes nothing.
+    /// Picking what is open already changes nothing, and so does a pick
+    /// once the account has been signed out: the shell is being replaced.
     fn pick(&mut self, id: Option<&SharedString>, cx: &mut Context<Self>) {
         if self.open_space_id().as_ref() == id {
             return;
         }
         let picked = id.and_then(|id| self.space_on_rail(id, cx)).cloned();
-        self.content = match picked {
-            Some(space) => Self::space_content(&self.rooms, space, cx),
-            None => Self::home_content(&self.rooms, cx),
+        let opened = match picked {
+            Some(space) => self
+                .rooms
+                .space(&space.id)
+                .map(|rows| ColumnContent::space_rows(space, rows, cx)),
+            None => Self::home_lists(&self.rooms).map(|(direct, rooms)| ColumnContent::home(direct, rooms, cx)),
         };
+        let Ok(content) = opened else { return };
+        self.content = content;
         self.column.update(cx, RowListState::clear_selection);
         self.show_rows(cx);
         cx.notify();

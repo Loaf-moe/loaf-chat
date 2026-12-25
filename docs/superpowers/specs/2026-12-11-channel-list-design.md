@@ -308,8 +308,14 @@ homeserver, brought in by this feature.
   sync finishes meanwhile; it keeps showing the count and bar it last
   showed.
   `features/signed_in.rs` is deleted.
+  An account signed out before its page could be built (its handles answer
+  `Err(Ended)`) leaves the window blank until the session reports signed
+  out, which shows sign-in. A shell whose account is signed out as a space
+  or Home is picked keeps what it shows.
 - **`bridge.rs`** turns `rooms.sync()` into an entity like `SessionModel`,
   and each live list into an entity holding a `Vec` it applies diffs to.
+  The sync's and the profile's entities are `Err(Ended)` for an account
+  already signed out.
   The open space's entity is replaced when the selection changes.
 - **`features/first_sync/`** and **`features/shell/`** (rail, channel
   column, profile card, problem banner) hold views and UI state: the selected space

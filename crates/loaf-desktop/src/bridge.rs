@@ -6,8 +6,8 @@ use alloc::sync::Arc;
 use gpui::{App, AppContext as _, Context, Entity, Global, Task};
 use loaf_core::core::{Core, CoreConfig, StartError};
 use loaf_core::ports::secret_store::SecretStoreError;
-use loaf_core::rooms::{LiveList, Profile, Rooms, SyncState};
-use loaf_core::session::{Account, SessionState};
+use loaf_core::rooms::{LiveList, Rooms, SyncState};
+use loaf_core::session::{Account, Ended, Profile, SessionState};
 
 /// The running core.
 pub struct Bridge {
@@ -56,17 +56,21 @@ impl Bridge {
 
     /// The sync state of `rooms` as an entity, updated as the core publishes
     /// it. Stops following once the account is signed out.
-    pub fn sync_model(rooms: &Rooms, cx: &mut App) -> Entity<SyncModel> {
-        let mut states = rooms.sync();
+    ///
+    /// # Errors
+    ///
+    /// [`Ended`] when the account has already been signed out.
+    pub fn sync_model(rooms: &Rooms, cx: &mut App) -> Result<Entity<SyncModel>, Ended> {
+        let mut states = rooms.sync()?;
         let state = states.get();
-        cx.new(|cx| SyncModel {
+        Ok(cx.new(|cx| SyncModel {
             state,
             _listen: keep_current(
                 cx,
                 async move || states.next().await,
                 |model: &mut SyncModel, state| model.state = state,
             ),
-        })
+        }))
     }
 
     /// `list` as an entity holding its rows, updated with each batch of
@@ -94,17 +98,21 @@ impl Bridge {
 
     /// The profile of `account` as an entity, updated as the core publishes
     /// it. Stops following once the account is signed out.
-    pub fn profile_model(account: &Account, cx: &mut App) -> Entity<ProfileModel> {
-        let mut profiles = account.profile();
+    ///
+    /// # Errors
+    ///
+    /// [`Ended`] when the account has already been signed out.
+    pub fn profile_model(account: &Account, cx: &mut App) -> Result<Entity<ProfileModel>, Ended> {
+        let mut profiles = account.profile()?;
         let profile = profiles.get();
-        cx.new(|cx| ProfileModel {
+        Ok(cx.new(|cx| ProfileModel {
             profile,
             _listen: keep_current(
                 cx,
                 async move || profiles.next().await,
                 |model: &mut ProfileModel, profile| model.profile = profile,
             ),
-        })
+        }))
     }
 
     /// The core; views await its calls on GPUI's background executor.

@@ -200,7 +200,7 @@ async fn a_locked_store_keeps_its_data_and_restores_once_free() {
     let locked_core = device.launch().await;
     assert_eq!(
         restore_error(&locked_core),
-        Some(RestoreError::WontRestore {
+        Some(RestoreError::StoreWontOpen {
             message: "Failed to load database version: database is locked".into()
         })
     );
@@ -303,10 +303,7 @@ async fn launch_with_sync_setup_broken(homeserver: &MockHomeserver, device: &Tes
     break_sync_setup(&account(&core).unwrap()).await.unwrap();
     quit(core).await;
     let core = device.launch().await;
-    assert!(matches!(
-        restore_error(&core),
-        Some(RestoreError::SyncSetup { message: _ })
-    ));
+    assert!(matches!(restore_error(&core), Some(RestoreError::SyncSetup(_))));
     core
 }
 

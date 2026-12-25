@@ -36,7 +36,7 @@ async fn launch_locked(device: &TestDevice) -> Arc<Core> {
     let core = device.launch().await;
     assert!(matches!(
         restore_error(&core),
-        Some(RestoreError::WontRestore { message: _ })
+        Some(RestoreError::StoreWontOpen { message: _ })
     ));
     drop(lock);
     core

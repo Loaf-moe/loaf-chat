@@ -6,6 +6,7 @@ use gpui::{
     ScrollEvent, TestAppContext, VisualTestContext, point, px,
 };
 use loaf_core::rooms::SyncState;
+use loaf_core::session::Ended;
 use loaf_core::test_support::{RoomListAnswer, SyncedRoom, mount_hierarchy};
 use loaf_desktop::Bridge;
 
@@ -28,10 +29,28 @@ fn a_list_model_follows_its_list(cx: &mut TestAppContext) {
     let cx = open_app(cx, &ports, server.address());
     let account = sign_in(cx, &ports, &server);
 
-    let model = cx.update(|_, cx| Bridge::list_model(account.rooms().home_rooms(), cx));
+    let model = cx.update(|_, cx| Bridge::list_model(account.rooms().home_rooms().unwrap(), cx));
     wait_until(cx, |cx| model.read_with(cx, |model, _| model.rows().len()) == 2);
     answer.set(&[room("kitchen"), room("books"), room("garden")], 3);
     wait_until(cx, |cx| model.read_with(cx, |model, _| model.rows().len()) == 3);
+}
+
+#[gpui::test]
+fn an_account_that_signed_out_has_no_models(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let server = ports.block_on(async {
+        let server = Homeserver::new().await;
+        server.mount_synced_account(&[room("kitchen")], 1).await;
+        server
+    });
+    let cx = open_app(cx, &ports, server.address());
+    let account = sign_in(cx, &ports, &server);
+
+    ports.block_on(account.sign_out());
+    cx.update(|_, cx| {
+        assert_eq!(Bridge::sync_model(&account.rooms(), cx).err(), Some(Ended));
+        assert_eq!(Bridge::profile_model(&account, cx).err(), Some(Ended));
+    });
 }
 
 /// The server name of the account the mock homeserver signs in.
@@ -659,7 +678,7 @@ fn a_sync_that_finishes_while_signing_out_doesnt_open_the_shell(cx: &mut TestApp
     // The core finishes the first sync; the window hasn't run since, so the
     // page learns of it only after "sign out" is pressed.
     answer.set(&rooms, 3);
-    let mut states = account.rooms().sync();
+    let mut states = account.rooms().sync().unwrap();
     ports.block_on(async { while !matches!(states.next().await.unwrap(), SyncState::Ready { reachable: _ }) {} });
     click_before_pending_work(cx, "button sign out");
     cx.run_until_parked();
@@ -680,7 +699,7 @@ fn a_sync_that_finishes_while_signing_out_keeps_the_count(cx: &mut TestAppContex
 
     // The page learns the sync finished only after "sign out" is pressed.
     answer.set(&rooms, 3);
-    let mut states = account.rooms().sync();
+    let mut states = account.rooms().sync().unwrap();
     ports.block_on(async { while !matches!(states.next().await.unwrap(), SyncState::Ready { reachable: _ }) {} });
     click_before_pending_work(cx, "button sign out");
     cx.run_until_parked();

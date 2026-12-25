@@ -7,7 +7,7 @@ use gpui::{
 };
 
 use loaf_core::core::AppState;
-use loaf_core::session::{Account, SessionState};
+use loaf_core::session::{Account, Ended, SessionState};
 
 use crate::bridge::{Bridge, SessionModel, SyncModel};
 use crate::features::first_sync::FirstSync;
@@ -60,6 +60,9 @@ pub enum Page {
     },
     /// Signed in, and a sync has finished on this device.
     Shell(Entity<Shell>),
+    /// Signed in, but the account was signed out before its page could be
+    /// built: blank until the session reports signed out.
+    Ending,
 }
 
 impl Page {
@@ -71,7 +74,7 @@ impl Page {
             (SessionState::SignedOut(_), Self::SignIn(_))
                 | (
                     SessionState::SignedIn(_),
-                    Self::FirstSync { page: _, _following: _ } | Self::Shell(_)
+                    Self::FirstSync { page: _, _following: _ } | Self::Shell(_) | Self::Ending
                 )
         )
     }
@@ -102,7 +105,12 @@ impl Render for Root {
                 session: _,
                 _observing: _,
             } => shell.clone().into_any_element(),
-            Self::Starting { _task: _ } => Surface::new(div()).into_any_element(),
+            Self::Started {
+                page: Page::Ending,
+                session: _,
+                _observing: _,
+            }
+            | Self::Starting { _task: _ } => Surface::new(div()).into_any_element(),
             Self::Failed(failure) => {
                 let name = format!("start failure {}: {}", failure.heading, failure.detail);
                 Surface::new(
@@ -175,31 +183,34 @@ impl Root {
                 let home = cx.global::<Home>().0.clone();
                 Page::SignIn(cx.new(|cx| SignInScreen::new(home, signed_out, window, cx)))
             }
-            SessionState::SignedIn(account) => {
-                let sync = Bridge::sync_model(&account.rooms(), cx);
-                Self::build_signed_in_page(account, sync, window, cx)
-            }
+            SessionState::SignedIn(account) => Bridge::sync_model(&account.rooms(), cx)
+                .and_then(|sync| Self::build_signed_in_page(account, sync, window, cx))
+                .unwrap_or(Page::Ending),
         }
     }
 
     /// The page for `account` by its sync's state: the shell once it is
     /// ready, the first-sync page until then.
+    ///
+    /// # Errors
+    ///
+    /// [`Ended`] when the account has already been signed out.
     fn build_signed_in_page(
         account: Account,
         sync: Entity<SyncModel>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Page {
+    ) -> Result<Page, Ended> {
         if sync.read(cx).is_ready() {
-            return Page::Shell(cx.new(|cx| Shell::new(account, sync, window, cx)));
+            return Ok(Page::Shell(Shell::open(account, sync, cx)?));
         }
         let following = cx.observe_in(&sync, window, |this, _, window, cx| {
             this.show_shell_once_synced(window, cx);
         });
-        Page::FirstSync {
+        Ok(Page::FirstSync {
             page: cx.new(|cx| FirstSync::new(account, sync, cx)),
             _following: following,
-        }
+        })
     }
 
     /// The page that follows `first_sync`, for its account and its sync.
@@ -208,7 +219,7 @@ impl Root {
             let first_sync = first_sync.read(cx);
             (first_sync.account().clone(), first_sync.sync().clone())
         };
-        Self::build_signed_in_page(account, sync, window, cx)
+        Self::build_signed_in_page(account, sync, window, cx).unwrap_or(Page::Ending)
     }
 
     /// The first-sync page; `None` while another page, or none, is shown.
@@ -220,7 +231,7 @@ impl Root {
                 _observing: _,
             } => Some(page),
             Self::Started {
-                page: Page::SignIn(_) | Page::Shell(_),
+                page: Page::SignIn(_) | Page::Shell(_) | Page::Ending,
                 session: _,
                 _observing: _,
             }

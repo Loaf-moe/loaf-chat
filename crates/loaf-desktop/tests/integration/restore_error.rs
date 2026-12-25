@@ -15,7 +15,7 @@ const SMALLEST: Size<Pixels> = size(px(760.0), px(520.0));
 /// The room above and below a column taller than the window.
 const SPACE_3: Pixels = px(12.0);
 /// The banner's label for a stored session whose sync won't set up.
-const SYNC_SETUP: &str = "error: couldn't restore your session Couldn't set up sync on the account's store: the store holds loaf.test.fail_sync_setup.";
+const SYNC_SETUP: &str = "error: couldn't restore your session Couldn't set up sync on the account's store: the store wouldn't answer: a test broke the store here.";
 /// The banner's label for a keychain that was locked at launch.
 const LOCKED: &str = "error: couldn't restore your session Your keychain is locked or not running.";
 /// A keychain failure long enough that the password form under it is

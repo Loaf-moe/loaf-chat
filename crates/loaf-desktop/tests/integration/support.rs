@@ -437,7 +437,7 @@ impl Ports {
             let SessionState::SignedIn(account) = session.state().get() else {
                 panic!("not signed in");
             };
-            let mut states = account.rooms().sync();
+            let mut states = account.rooms().sync().unwrap();
             let mut ready = matches!(states.get(), SyncState::Ready { reachable: _ });
             while !ready {
                 let Some(state) = states.next().await else {

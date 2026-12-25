@@ -182,10 +182,10 @@ fn restore_cause(error: &RestoreError) -> String {
         }
         RestoreError::SecretStore(SecretStoreError::Denied) => "Keychain access was denied.".to_owned(),
         RestoreError::SecretStore(SecretStoreError::Other { message }) => format!("Your keychain failed: {message}."),
-        RestoreError::SyncSetup { message } => sentence(message),
-        RestoreError::Unreadable { message: _ } => "The saved session is unreadable.".to_owned(),
+        RestoreError::SyncSetup(_) | RestoreError::SessionRefused { message: _ } => sentence(&error.to_string()),
+        RestoreError::Unreadable(_) => "The saved session is unreadable.".to_owned(),
         RestoreError::NoPassphrase => "The saved session's passphrase is missing.".to_owned(),
-        RestoreError::WontRestore { message } => format!("The saved session wouldn't open: {message}."),
+        RestoreError::StoreWontOpen { message } => format!("The saved session wouldn't open: {message}."),
         RestoreError::KeysMissing => "The saved session's encryption keys are missing.".to_owned(),
     }
 }
