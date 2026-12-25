@@ -8,8 +8,8 @@ use futures_util::FutureExt as _;
 use futures_util::future::{Either, select};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
 use loaf_core::calls::{
-    AudioDevices, AudioDevicesError, CallSettings, CallStatus, Calls, CameraChoice, Cameras, DeviceChoice,
-    DeviceFallback, NotSeen, PersonVolume, Picture, Voice, Volume,
+    AudioDevices, CallError, CallSettings, CallStatus, Calls, CameraChoice, Cameras, DeviceChoice, DeviceFallback,
+    NotSeen, NotShared, PersonVolume, Picture, ScreenSharing, ShareFrameRate, ShareResolution, Voice, Volume,
 };
 use loaf_core::core::{Core, CoreConfig, StartError};
 use loaf_core::ports::secret_store::SecretStoreError;
@@ -179,8 +179,9 @@ impl Bridge {
         // The status now is ready at once; none is ready only once the
         // account has been signed out, which leaves it in no call.
         let status = statuses.next().now_or_never().flatten().unwrap_or(CallStatus::None);
-        let (mut settings, mut voices, mut fallbacks) = (calls.settings()?, calls.voices()?, calls.device_fallbacks()?);
-        let (mut pictures, mut camera_failures) = (calls.pictures()?, calls.camera_failures()?);
+        let (mut settings, mut voices, mut fallbacks) = (calls.settings(), calls.voices(), calls.device_fallbacks());
+        let (mut pictures, mut camera_failures) = (calls.pictures(), calls.camera_failures());
+        let mut share_failures = calls.share_failures();
         // The settings now are ready at once, as the status is.
         let settings_now = settings.next().now_or_never().flatten().unwrap_or_default();
         Ok(cx.new(|cx| ObservedCall {
@@ -227,6 +228,13 @@ impl Bridge {
                 }),
                 cx.spawn(async move |observed, cx| {
                     while let Some(failure) = camera_failures.next().await {
+                        if observed.update(cx, |_, cx| cx.emit(failure)).is_err() {
+                            break;
+                        }
+                    }
+                }),
+                cx.spawn(async move |observed, cx| {
+                    while let Some(failure) = share_failures.next().await {
                         if observed.update(cx, |_, cx| cx.emit(failure)).is_err() {
                             break;
                         }
@@ -371,9 +379,8 @@ pub struct ObservedCall {
     /// it.
     pictures: Vec<Picture>,
     /// Apply the core's statuses, settings, voices and pictures to this
-    /// entity, and emit each change of the voices, each device that falls
-    /// back and each failure of the camera.
-    _listen: [Task<()>; 6],
+    /// entity, and emit each device that falls back.
+    _listen: [Task<()>; 7],
 }
 
 impl EventEmitter<DeviceFallback> for ObservedCall {}
@@ -386,6 +393,8 @@ pub struct VoicesChange;
 impl EventEmitter<VoicesChange> for ObservedCall {}
 
 impl EventEmitter<NotSeen> for ObservedCall {}
+
+impl EventEmitter<NotShared> for ObservedCall {}
 
 impl ObservedCall {
     /// What the core last published.
@@ -444,6 +453,37 @@ impl ObservedCall {
     /// Captures from the camera `choice`.
     pub fn choose_camera(&self, choice: CameraChoice) {
         self.calls.choose_camera(choice);
+    }
+
+    /// Whether this machine's screen can be shared.
+    #[must_use]
+    pub fn screen_sharing(&self) -> ScreenSharing {
+        self.calls.screen_sharing()
+    }
+
+    /// Shares this device's screen; see [`Calls::share_screen`].
+    pub fn share_screen(&self) {
+        self.calls.share_screen();
+    }
+
+    /// Asks the person again what to share.
+    pub fn share_something_else(&self) {
+        self.calls.share_something_else();
+    }
+
+    /// Stops sharing this device's screen.
+    pub fn stop_sharing(&self) {
+        self.calls.stop_sharing();
+    }
+
+    /// Shares at `resolution`.
+    pub fn set_share_resolution(&self, resolution: ShareResolution) {
+        self.calls.set_share_resolution(resolution);
+    }
+
+    /// Shares at `frame_rate`.
+    pub fn set_share_frame_rate(&self, frame_rate: ShareFrameRate) {
+        self.calls.set_share_frame_rate(frame_rate);
     }
 
     /// How loud `person`'s screen share is heard in the call the account is

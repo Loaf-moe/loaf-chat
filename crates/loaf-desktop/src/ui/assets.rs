@@ -6,13 +6,17 @@ use gpui::{AssetSource, Result, SharedString};
 
 /// Loaf's own files, by the path they're served at: the logo, and the
 /// Lucide icons gpui-component's default set leaves out.
-const LOAF: [(&str, &[u8]); 12] = [
+const LOAF: [(&str, &[u8]); 13] = [
     ("logo/cat.svg", include_bytes!("../../assets/logo/cat.svg")),
     ("icons/hash.svg", include_bytes!("../../assets/icons/hash.svg")),
     ("icons/house.svg", include_bytes!("../../assets/icons/house.svg")),
     ("icons/lock.svg", include_bytes!("../../assets/icons/lock.svg")),
     ("icons/mic-off.svg", include_bytes!("../../assets/icons/mic-off.svg")),
     ("icons/monitor.svg", include_bytes!("../../assets/icons/monitor.svg")),
+    (
+        "icons/monitor-up.svg",
+        include_bytes!("../../assets/icons/monitor-up.svg"),
+    ),
     (
         "icons/phone-off.svg",
         include_bytes!("../../assets/icons/phone-off.svg"),

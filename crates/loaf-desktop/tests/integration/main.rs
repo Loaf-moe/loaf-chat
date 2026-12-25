@@ -22,6 +22,8 @@ mod password;
 #[cfg(test)]
 mod restore_error;
 #[cfg(test)]
+mod share;
+#[cfg(test)]
 mod sign_in;
 #[cfg(test)]
 mod support;

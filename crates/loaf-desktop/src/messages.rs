@@ -5,8 +5,8 @@
 
 use std::path::Path;
 
-use chrono::{NaiveDate, Timelike as _};
-use loaf_core::calls::{AudioDirection, CallError, CameraError, CameraStep, SessionPart};
+use chrono::{Datelike as _, Local, NaiveDate, TimeZone as _, Timelike as _};
+use loaf_core::calls::{AudioDirection, CallError, CameraError, CameraStep, ShareError};
 use loaf_core::ports::secret_store::SecretStoreError;
 use loaf_core::rooms::RequiredFeature;
 use loaf_core::session::{
@@ -404,6 +404,11 @@ pub const UNMUTE: &str = "unmute";
 pub const TURN_CAMERA_ON: &str = "turn camera on";
 /// The label and tooltip of the control that turns the camera off.
 pub const TURN_CAMERA_OFF: &str = "turn camera off";
+/// The label and tooltip of the control that shares the screen.
+pub const SHARE_SCREEN: &str = "share screen";
+/// The label and tooltip of the control that opens the share settings
+/// panel.
+pub const SHARE_SETTINGS: &str = "share settings";
 /// The label and tooltip of the control that opens the call settings
 /// panel.
 pub const CALL_SETTINGS: &str = "call settings";
@@ -544,6 +549,47 @@ pub fn camera_not_sent_again(host: &str) -> String {
     format!("{host} has no camera from this device after reconnecting.")
 }
 
+/// The banner's title when a screen share couldn't be started.
+pub const SHARE_DIDNT_START: &str = "screen share didn't start";
+/// The banner's title when a running screen share was stopped by a
+/// failure.
+pub const SHARE_STOPPED: &str = "screen share stopped";
+
+/// Why a screen isn't captured, for `error`: the line under its banner's
+/// title.
+#[must_use]
+pub fn share_error(error: &ShareError) -> String {
+    match error {
+        ShareError::Failed {
+            step: _,
+            domain,
+            code,
+            text,
+        } => format!(
+            "macOS failed the screen capture: {} ({domain} error {code}).",
+            text.trim_end_matches('.')
+        ),
+        ShareError::Unavailable => "loaf doesn't capture the screen on this system.".to_owned(),
+        ShareError::CaptureStopped { text } => {
+            format!("The screen capture stopped: {}.", text.trim_end_matches('.'))
+        }
+    }
+}
+
+/// The line under [`SHARE_DIDNT_START`] for a share the call backend at
+/// `host` didn't take, in the media engine's own `text`.
+#[must_use]
+pub fn share_not_sent(host: &str, text: &str) -> String {
+    format!("{host} didn't take the screen share: {}.", text.trim_end_matches('.'))
+}
+
+/// The line under [`SHARE_STOPPED`] for a share the call backend at `host`
+/// no longer has after the connection to it came back.
+#[must_use]
+pub fn share_not_sent_again(host: &str) -> String {
+    format!("{host} has no screen share from this device after reconnecting.")
+}
+
 /// A call backend at `host` that gave no answer.
 #[must_use]
 pub fn backend_unreachable(host: &str) -> String {
@@ -648,6 +694,31 @@ pub fn screen_of(name: &str) -> String {
 pub fn share_volume_of(name: &str) -> String {
     format!("{name}'s screen volume")
 }
+
+/// What this device's own screen share is called.
+pub const YOUR_SCREEN: &str = "your screen";
+/// The title over the largest picture a share is sent at.
+pub const RESOLUTION: &str = "resolution";
+/// The resolution of 720 rows.
+pub const P720: &str = "720p";
+/// The resolution of 1080 rows.
+pub const P1080: &str = "1080p";
+/// The resolution of 1440 rows.
+pub const P1440: &str = "1440p";
+/// The resolution that is the shared content's own size.
+pub const SOURCE: &str = "source";
+/// The title over the most frames a second a share is sent at.
+pub const FRAME_RATE: &str = "frame rate";
+/// 15 frames a second.
+pub const FPS_15: &str = "15";
+/// 30 frames a second.
+pub const FPS_30: &str = "30";
+/// 60 frames a second.
+pub const FPS_60: &str = "60";
+/// The button that asks again what to share.
+pub const SHARE_SOMETHING_ELSE: &str = "share something else";
+/// The button that stops the screen share.
+pub const STOP_SHARING: &str = "stop sharing";
 
 /// What the choice of how a picture sits in its tile is called.
 pub const PICTURE_FIT: &str = "picture";

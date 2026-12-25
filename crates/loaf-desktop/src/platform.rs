@@ -17,6 +17,7 @@ pub mod device_access;
 #[cfg(target_os = "linux")]
 pub mod loopback;
 pub mod media_engine;
+pub mod screen_capture;
 pub mod secret_store;
 
 /// The ports for this platform, and the frames of the pictures its media

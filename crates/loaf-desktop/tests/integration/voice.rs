@@ -593,7 +593,7 @@ fn leave_takes_the_section_away(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_click_on_leave_opens_no_row_behind_the_foot(cx: &mut TestAppContext) {
+fn a_click_on_the_call_section_opens_no_row_behind_the_foot(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let (cx, voice) = Voice::open_joinable(cx, &ports);
     join_hangout(cx, &ports, &voice);
@@ -601,19 +601,28 @@ fn a_click_on_leave_opens_no_row_behind_the_foot(cx: &mut TestAppContext) {
     // has loaded; they push the general row down.
     wait_for(cx, &list_row("Myra"));
 
-    // The window's height at which the general row lies behind the button.
+    // The call section's channel row, over the list: level with its
+    // speaker, above its leave control.
+    let over_channel_row = |cx: &mut VisualTestContext| {
+        let level = bounds(cx, "call-section speaker").center().y;
+        point(bounds(cx, &icon_button(messages::LEAVE_CALL)).center().x, level)
+    };
+    // The window's height at which the general row lies behind that; the
+    // rows end above the section's controls.
     let is_behind = |cx: &mut VisualTestContext, height: f32| {
         cx.simulate_resize(size(px(900.0), px(height)));
         cx.run_until_parked();
-        let leave = bounds(cx, &icon_button(messages::LEAVE_CALL)).center();
-        is_shown(cx, &list_row("general")) && bounds(cx, &list_row("general")).contains(&leave)
+        let over_row = over_channel_row(cx);
+        is_shown(cx, &list_row("general")) && bounds(cx, &list_row("general")).contains(&over_row)
     };
     let heights = [300.0, 316.0, 332.0, 348.0, 364.0, 380.0, 396.0];
-    assert!(heights.into_iter().any(|height| is_behind(cx, height)));
+    let behind = heights.into_iter().find(|height| is_behind(cx, *height));
+    assert!(behind.is_some_and(|height| is_behind(cx, height)));
 
-    click(cx, &icon_button(messages::LEAVE_CALL));
-    wait_until(cx, |cx| !is_shown(cx, &call_section("hangout")));
+    let over_row = over_channel_row(cx);
+    cx.simulate_click(over_row, Modifiers::none());
     cx.run_until_parked();
+    assert!(is_shown(cx, &call_section("hangout")));
     assert!(is_shown(cx, &pane_header("hangout")));
     assert!(!is_shown(cx, &pane_header("general")));
 }

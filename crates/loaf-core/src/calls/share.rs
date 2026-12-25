@@ -132,6 +132,9 @@ pub enum ShareError {
         /// The system's own text.
         text: String,
     },
+    /// What carries the call's media doesn't capture this system's screen.
+    #[error("this system's screen can't be captured")]
+    Unavailable,
     /// What captures the screen stopped without the system failing it.
     #[error("the screen capture stopped: {text}")]
     CaptureStopped {
@@ -151,6 +154,7 @@ impl ShareError {
                 code: _,
                 text: _,
             } => matches!(step, ShareStep::Capture),
+            Self::Unavailable => false,
             Self::CaptureStopped { text: _ } => true,
         }
     }
