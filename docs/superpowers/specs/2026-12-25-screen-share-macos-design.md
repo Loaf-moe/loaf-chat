@@ -138,7 +138,7 @@ the adapter is written (see "Order of the work").
    their screens.
 2. **Muted and kept**, as the camera's track is.
 
-### Resolution and frame rate (open with Chris)
+### Resolution and frame rate
 
 The capture does every value: ScreenCaptureKit scales to any size and
 rate, and changes both on a running stream. `livekit` 0.15.0 fixes a
@@ -148,7 +148,7 @@ public way to change them after; its own share presets end at 1920 by
 
 How a change reaches a running share:
 
-1. **Publish once with the caps of the largest choice** (60 frames a
+1. **Publish once with the caps of the largest choice (this doc's call)** (60 frames a
    second and that choice's bitrate); the capture's size and rate decide
    what is encoded. A change is applied at once with nothing seen by the
    others but the new picture. A small share may use more bitrate than a
@@ -410,7 +410,7 @@ reported.
   as it does for the camera.
 - How the share is published (codec, bitrate) and how a change of
   resolution or frame rate reaches a running share: see "Resolution and
-  frame rate" under Approaches; open with Chris.
+  frame rate" under Approaches.
 - The sharer's own share is drawn from the captured pixel buffer; it is
   never received back. Capture goes on while nothing draws it.
 - Each share is a new picture: stopping ends its picture and clears its
@@ -545,6 +545,8 @@ Marked so Chris can overrule them:
 - Capture goes on while the sharer's own pane doesn't draw the share.
 - This device's own share, while on, is the account's screen picture.
 - The bitrates for each resolution and frame rate.
+- The share is published once; a change of resolution or frame rate
+  changes the capture, and the others see only the new picture.
 - A share asked for while the own backend is down fails at once; it waits
   only while that backend's first connection is under way.
 - Whether this machine can share is asked of the engine, so Linux needs
