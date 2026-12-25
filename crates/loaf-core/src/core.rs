@@ -74,7 +74,7 @@ impl Core {
                     session_runtime,
                     config.platform,
                     config.device_name,
-                    config.data_dir.clone(),
+                    config.data_dir,
                 ));
                 session.restore_stored_session().await;
                 Ok(Arc::new(Self { session }))

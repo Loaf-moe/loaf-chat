@@ -76,13 +76,18 @@ struct StoreKey {
 }
 
 impl StoreKey {
+    /// The store in the directory `name`, encrypted with `passphrase`.
+    const fn new(name: StoreName, passphrase: String) -> Self {
+        Self { name, passphrase }
+    }
+
     /// A store no sign-in has used: a new directory name and a new random
     /// passphrase.
     fn new_random() -> Self {
-        Self {
-            name: StoreName::new_random(),
-            passphrase: Alphanumeric.sample_string(&mut rand::rng(), PASSPHRASE_LENGTH),
-        }
+        Self::new(
+            StoreName::new_random(),
+            Alphanumeric.sample_string(&mut rand::rng(), PASSPHRASE_LENGTH),
+        )
     }
 }
 
@@ -97,6 +102,19 @@ struct ReadyClient {
     store: StoreKey,
     /// Who it signed in.
     login: Login,
+}
+
+impl ReadyClient {
+    /// `client`, signed in as `session` says on `store`, with `services`
+    /// set up on it.
+    fn new(client: MatrixClient, services: AccountServices, store: StoreKey, session: StoredSession) -> Self {
+        Self {
+            client,
+            services,
+            store,
+            login: Login::from(session),
+        }
+    }
 }
 
 /// A signed-in client, its sync, its account's profile and the task writing
@@ -403,14 +421,8 @@ impl Session {
             Ok((session, services)) => {
                 self.delete_stores_except(Some(&store.name)).await;
                 self.delete_secret(PASSPHRASE_KEY).await;
-                let login = Login::from(session);
-                self.set_signed_in(ReadyClient {
-                    client,
-                    services,
-                    store,
-                    login,
-                })
-                .await;
+                self.set_signed_in(ReadyClient::new(client, services, store, session))
+                    .await;
                 Ok(())
             }
             Err(error) => {
@@ -498,10 +510,7 @@ impl Session {
         };
         let session = StoredSession::try_from(secret.as_str())?;
         self.delete_stores_except(Some(&session.store)).await;
-        let store = StoreKey {
-            name: session.store.clone(),
-            passphrase: self.stored_passphrase(&session).await?,
-        };
+        let store = StoreKey::new(session.store.clone(), self.stored_passphrase(&session).await?);
         let client = sdk::restore_client(&session, &self.store_path(&store.name), &store.passphrase).await?;
         // A store that is missing, or missing its keys, restores as a new,
         // empty one with new keys under the old device id: what a wipe that
@@ -511,12 +520,7 @@ impl Session {
             return Err(RestoreError::KeysMissing);
         }
         match self.set_up_sync(&client, &session.user).await {
-            Ok(services) => Ok(Some(ReadyClient {
-                client,
-                services,
-                store,
-                login: Login::from(session),
-            })),
+            Ok(services) => Ok(Some(ReadyClient::new(client, services, store, session))),
             Err(error) => {
                 client.close_stores().await;
                 Err(error.into())

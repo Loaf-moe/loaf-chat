@@ -20,6 +20,7 @@ pub use error::{SyncFailure, SyncSetupError};
 pub use live_list::{Keyed, LiveList};
 pub use room_id::{InvalidRoomId, RoomId};
 #[cfg(any(test, feature = "test-support"))]
+pub(crate) use rows::name_or_local_part;
 pub(crate) use sdk::kept_space_rows;
 pub(crate) use service::RoomsService;
 pub use sync::{Progress, Reachability, RequiredFeature, SyncState, SyncStates};
@@ -180,10 +181,13 @@ pub enum DirectRow {
 }
 
 /// Whether a conversation is with one person or several.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConversationKind {
     /// A direct room with one person.
-    Person,
+    Person {
+        /// The person.
+        user: UserId,
+    },
     /// A room with several people, or with none named as direct.
     Group,
 }

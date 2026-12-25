@@ -226,7 +226,8 @@ offline mode on.
 | `Ready { reachable }` | A sync has finished on this device, now or on an earlier start. The lists below are complete enough to show. |
 | `Unsupported { server, feature }` | The server lacks something Loaf requires. `feature` is an enum with one variant today, Simplified Sliding Sync, which carries its MSC number. |
 
-`reachable` is `Reachable` or `CantReach { server }`. A sync that stops
+`reachable` is `Reachable` or `CantReach { server }`;
+`reachable.unreachable_server()` is that server, or `None`. A sync that stops
 for any other reason is restarted by the core with backoff and reported as
 `CantReach` for as long as it isn't running; the cause is logged.
 
@@ -254,7 +255,7 @@ core's own immutable values.
 |---|---|
 | `rooms.spaces()` | `Space { id, name }`: top-level joined spaces, in the user's space order. |
 | `rooms.space(id)` | `SpaceRow`: `Category { id, path, joined }` (`path` is its name after its parents') or `Channel { id, name, joined }`, in display order. |
-| `rooms.direct_messages()` | `DirectRow`: `Conversation { room, name, kind }` (a person's only room, or a group chat; `kind` says which, since the two are drawn differently), `Person { user, name }` (the label over several rooms), `Nested { room, name }` (`name` is `None` for a room without one; the app says "direct message"). |
+| `rooms.direct_messages()` | `DirectRow`: `Conversation { room, name, kind }` (a person's only room, or a group chat; `kind` says which, since the two are drawn differently: `Person { user }` carries the person, so the app colours their avatar by their user id here and on their label, or `Group`), `Person { user, name }` (the label over several rooms), `Nested { room, name }` (`name` is `None` for a room without one; the app says "direct message"). |
 | `rooms.home_rooms()` | `Channel { id, name, joined }`. |
 
 - Every rule in "A space's rows" and "Home's rows" is the core's. The
@@ -293,7 +294,9 @@ delivers the account's own member event (a name change reaches every joined
 room that way, on any server); a different answer is kept with the store
 and then published. A name the store won't take is not published, so what
 shows is always what a later start shows; the next ask writes it again.
-The app shows the user id's local part until a name is known.
+`profile.shown_name(user)` is the name the account shows: its display name,
+or the user id's local part until one is known, the rule a person's name
+in the direct messages follows.
 
 ### Errors and MSCs
 

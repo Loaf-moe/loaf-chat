@@ -160,7 +160,7 @@ impl From<&DirectRow> for ListEntry {
                 key: room.as_str().to_owned().into(),
                 name: name.clone().into(),
                 lead: Lead::Avatar(match kind {
-                    ConversationKind::Person => Avatar::person(room.as_str().to_owned(), name.clone()),
+                    ConversationKind::Person { user: _ } => Avatar::person(room.as_str().to_owned(), name.clone()),
                     ConversationKind::Group => Avatar::room(room.as_str().to_owned(), name.clone()),
                 }),
                 nested: false,
