@@ -19,7 +19,7 @@ use crate::ui::icon_button::IconButton;
 use crate::ui::theme::{LINE_HAIRLINE, RADIUS_FULL, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_6, Scheme};
 
 /// How wide the rail is.
-const WIDTH: Pixels = px(64.0);
+pub const WIDTH: Pixels = px(64.0);
 /// The current marker's width.
 const MARKER_WIDTH: Pixels = px(4.0);
 /// The current marker's height.
@@ -45,7 +45,7 @@ pub struct RailItem {
 #[derive(IntoElement)]
 pub struct SpaceRail {
     /// The spaces, top to bottom.
-    spaces: Vec<RailItem>,
+    spaces: Rc<[RailItem]>,
     /// The current space's id; `None` is Home.
     current: Option<SharedString>,
     /// What a pick runs.
@@ -55,9 +55,10 @@ pub struct SpaceRail {
 }
 
 impl SpaceRail {
-    /// The rail over `spaces`, with Home current.
+    /// The rail over `spaces`, with Home current. The view keeps the
+    /// spaces and hands the same ones to each draw.
     #[must_use]
-    pub const fn new(spaces: Vec<RailItem>) -> Self {
+    pub const fn new(spaces: Rc<[RailItem]>) -> Self {
         Self {
             spaces,
             current: None,
@@ -238,7 +239,7 @@ mod unit_tests {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             let picked = Rc::clone(&self.picked);
             div().h(px(400.0)).child(
-                SpaceRail::new(vec![
+                SpaceRail::new(Rc::new([
                     RailItem {
                         id: "!loaf:x".into(),
                         name: "Loaf".into(),
@@ -247,7 +248,7 @@ mod unit_tests {
                         id: "!crumbs:x".into(),
                         name: "Crumbs".into(),
                     },
-                ])
+                ]))
                 .current(self.current.clone())
                 .on_pick(move |id, _, _| {
                     *picked.borrow_mut() = Some(id.map(ToString::to_string));

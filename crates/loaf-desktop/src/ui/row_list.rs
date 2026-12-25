@@ -28,7 +28,7 @@ pub enum ListEntry {
     /// A section header over the rows after it.
     Section(SharedString),
     /// A row that a click or a key selects, unless it is an unjoined channel
-    /// ([`RowAccess::Unjoined`]).
+    /// ([`RowSpec::unjoined`]).
     Row(RowSpec),
     /// A row drawn like the others that nothing selects: a person's name
     /// over their rooms.
@@ -43,31 +43,110 @@ pub enum ListEntry {
 }
 
 /// What a row shows that a click or a key selects, unless it is an
-/// unjoined channel ([`RowAccess::Unjoined`]).
+/// unjoined channel ([`RowSpec::unjoined`]).
 #[derive(Clone)]
 pub struct RowSpec {
     /// Identifies the row across updates; the selection is kept by it.
-    pub key: SharedString,
+    key: SharedString,
     /// The name it shows.
-    pub name: SharedString,
+    name: SharedString,
     /// What leads the name.
-    pub lead: Lead,
-    /// Indented under the row above.
-    pub nested: bool,
+    lead: Lead,
+    /// Where it sits under the rows above.
+    place: RowPlace,
     /// Whether it can be opened from here.
-    pub access: RowAccess,
+    access: RowAccess,
 }
 
 impl RowSpec {
+    /// An openable row keyed `key` and named `name`, at the list's edge
+    /// with nothing leading it.
+    pub fn new(key: impl Into<SharedString>, name: impl Into<SharedString>) -> Self {
+        Self {
+            key: key.into(),
+            name: name.into(),
+            lead: Lead::None,
+            place: RowPlace::Edge,
+            access: RowAccess::Open,
+        }
+    }
+
+    /// Sets what leads the name.
+    #[must_use]
+    pub fn lead(mut self, lead: Lead) -> Self {
+        self.lead = lead;
+        self
+    }
+
+    /// Indents it under the row above.
+    #[must_use]
+    pub const fn nested(mut self) -> Self {
+        self.place = RowPlace::Nested;
+        self
+    }
+
+    /// Makes it a channel not joined yet: muted, never selected, with a
+    /// disabled join plus at its end whose tooltip is `join_label`.
+    #[must_use]
+    pub fn unjoined(mut self, join_label: impl Into<SharedString>) -> Self {
+        self.access = RowAccess::Unjoined {
+            join_label: join_label.into(),
+        };
+        self
+    }
+
+    /// What identifies the row across updates.
+    #[must_use]
+    pub const fn key(&self) -> &SharedString {
+        &self.key
+    }
+
+    /// The name it shows.
+    #[must_use]
+    pub const fn name(&self) -> &SharedString {
+        &self.name
+    }
+
+    /// What leads the name.
+    #[must_use]
+    pub const fn leading(&self) -> &Lead {
+        &self.lead
+    }
+
+    /// Whether it is indented under the row above.
+    #[must_use]
+    pub const fn is_nested(&self) -> bool {
+        matches!(self.place, RowPlace::Nested)
+    }
+
     /// Whether a click or a key can select it.
-    const fn is_pickable(&self) -> bool {
+    #[must_use]
+    pub const fn is_pickable(&self) -> bool {
         matches!(self.access, RowAccess::Open)
     }
+
+    /// The join plus's tooltip; `None` for a row that can be opened.
+    #[must_use]
+    pub const fn join_label(&self) -> Option<&SharedString> {
+        match &self.access {
+            RowAccess::Open => None,
+            RowAccess::Unjoined { join_label } => Some(join_label),
+        }
+    }
+}
+
+/// Where a row sits under the rows above it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowPlace {
+    /// At the list's edge.
+    Edge,
+    /// Indented under the row above.
+    Nested,
 }
 
 /// Whether a row can be opened from here, and what its end shows when not.
 #[derive(Clone)]
-pub enum RowAccess {
+enum RowAccess {
     /// Openable: a click or a key selects it, and nothing sits at its end.
     Open,
     /// A channel not joined yet: muted, never selected, with a disabled join
@@ -182,8 +261,8 @@ impl RowListState {
         cx.notify();
     }
 
-    /// The pickable rows, as their entry index and key.
-    fn pickable_rows(&self) -> impl Iterator<Item = (usize, &SharedString)> {
+    /// The pickable rows, top to bottom, as their entry index and key.
+    fn pickable_rows(&self) -> impl DoubleEndedIterator<Item = (usize, &SharedString)> + Clone {
         self.entries
             .iter()
             .enumerate()
@@ -217,21 +296,26 @@ impl RowListState {
     /// key: the selection itself at an end, the first or last pickable row
     /// with nothing selected; `None` when no row can be picked.
     fn step_target(&self, step: Step) -> Option<(usize, SharedString)> {
-        let rows: Vec<(usize, &SharedString)> = self.pickable_rows().collect();
-        let position = self.selected.as_ref().and_then(|key| self.pickable_position(key));
-        let target = match (step, position) {
-            (Step::Down, None) => rows.first(),
-            (Step::Up, None) => rows.last(),
-            (Step::Down, Some(at)) => at
-                .checked_add(1)
-                .and_then(|next| rows.get(next))
-                .or_else(|| rows.get(at)),
-            (Step::Up, Some(at)) => at
-                .checked_sub(1)
-                .and_then(|next| rows.get(next))
-                .or_else(|| rows.get(at)),
+        let target = match step {
+            Step::Down => self.row_after_selection(self.pickable_rows()),
+            Step::Up => self.row_after_selection(self.pickable_rows().rev()),
         };
-        target.map(|&(index, key)| (index, key.clone()))
+        target.map(|(index, key)| (index, key.clone()))
+    }
+
+    /// The row after the selected one in `rows`, which a step walks in its
+    /// own direction: the selected row itself when it is the last, the
+    /// first row when none of them is selected.
+    fn row_after_selection<'rows>(
+        &self,
+        mut rows: impl Iterator<Item = (usize, &'rows SharedString)> + Clone,
+    ) -> Option<(usize, &'rows SharedString)> {
+        let first = rows.clone().next();
+        let selected = rows.find(|&(_, key)| Some(key) == self.selected.as_ref());
+        match selected {
+            Some(selected) => rows.next().or(Some(selected)),
+            None => first,
+        }
     }
 
     /// Selects the pickable row above the selection.
@@ -274,7 +358,7 @@ impl RowListState {
         let mut row = ListRow::new(spec.key.clone(), spec.name.clone())
             .lead(spec.lead.clone())
             .state(self.row_state(spec, focused));
-        if spec.nested {
+        if spec.is_nested() {
             row = row.nested();
         }
         if let RowAccess::Unjoined { join_label } = &spec.access {
@@ -396,13 +480,7 @@ mod unit_tests {
 
     /// A joined channel named `name`, as a row.
     fn joined(name: &str) -> RowSpec {
-        RowSpec {
-            key: format!("!{name}:x").into(),
-            name: SharedString::from(name.to_owned()),
-            lead: Lead::Icon(IconName::Hash),
-            nested: false,
-            access: RowAccess::Open,
-        }
+        RowSpec::new(format!("!{name}:x"), name.to_owned()).lead(Lead::Icon(IconName::Hash))
     }
 
     /// A joined channel named `name`.
@@ -412,12 +490,7 @@ mod unit_tests {
 
     /// A channel named `name` not joined yet.
     fn unjoined(name: &str) -> ListEntry {
-        ListEntry::Row(RowSpec {
-            access: RowAccess::Unjoined {
-                join_label: "join".into(),
-            },
-            ..joined(name)
-        })
+        ListEntry::Row(joined(name).unjoined("join"))
     }
 
     /// A label row: a person over their rooms.
@@ -523,6 +596,36 @@ mod unit_tests {
         cx.simulate_keystrokes("up");
         cx.run_until_parked();
         assert_eq!(selection(&list, cx).as_deref(), Some("!general:x"));
+    }
+
+    /// Moves `list`'s selection by `step` and returns the selected row's key.
+    fn step(list: &Entity<RowListState>, step: Step, cx: &mut VisualTestContext) -> Option<String> {
+        list.update(cx, |list, cx| list.move_selection(step, cx));
+        selection(list, cx)
+    }
+
+    #[gpui::test]
+    fn a_step_with_nothing_selected_starts_at_that_end(cx: &mut TestAppContext) {
+        let (list, cx) = open(cx, usual());
+        assert_eq!(step(&list, Step::Down, cx).as_deref(), Some("!general:x"));
+        list.update(cx, RowListState::clear_selection);
+        assert_eq!(step(&list, Step::Up, cx).as_deref(), Some("!design:x"));
+    }
+
+    #[gpui::test]
+    fn a_step_past_either_end_stays_on_the_end_row(cx: &mut TestAppContext) {
+        let (list, cx) = open(cx, usual());
+        assert_eq!(step(&list, Step::Up, cx).as_deref(), Some("!design:x"));
+        assert_eq!(step(&list, Step::Down, cx).as_deref(), Some("!design:x"));
+        assert_eq!(step(&list, Step::Up, cx).as_deref(), Some("!general:x"));
+        assert_eq!(step(&list, Step::Up, cx).as_deref(), Some("!general:x"));
+    }
+
+    #[gpui::test]
+    fn no_step_selects_in_a_list_with_nothing_to_pick(cx: &mut TestAppContext) {
+        let (list, cx) = open(cx, vec![section("Projects"), person("Adalind"), unjoined("infra")]);
+        assert_eq!(step(&list, Step::Down, cx), None);
+        assert_eq!(step(&list, Step::Up, cx), None);
     }
 
     #[gpui::test]

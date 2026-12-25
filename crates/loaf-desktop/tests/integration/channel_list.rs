@@ -2,15 +2,17 @@
 //! profile card, following what the account's sync brings in.
 
 use gpui::{
-    Bounds, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta,
-    ScrollEvent, TestAppContext, VisualTestContext, point, px,
+    Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent,
+    TestAppContext, VisualTestContext, point, px,
 };
 use loaf_core::rooms::SyncState;
 use loaf_core::session::Ended;
 use loaf_core::test_support::{RoomListAnswer, SyncedRoom, mount_hierarchy};
 use loaf_desktop::Bridge;
 
-use crate::support::{DisplayNameAnswer, Homeserver, Ports, click, is_shown, open_app, sign_in, wait_for, wait_until};
+use crate::support::{
+    DisplayNameAnswer, Homeserver, Ports, bounds, click, is_shown, open_app, sign_in, wait_for, wait_until,
+};
 
 /// A room outside every space, named `name`.
 fn room(name: &str) -> SyncedRoom {
@@ -321,12 +323,6 @@ impl Shell {
         synced.extend_from_slice(more);
         self.answer.set(&synced, u32::try_from(synced.len()).unwrap());
     }
-}
-
-/// Where the element labelled `label` is drawn.
-fn bounds(cx: &mut VisualTestContext, label: &str) -> Bounds<Pixels> {
-    cx.debug_bounds(Box::leak(label.to_owned().into_boxed_str()))
-        .unwrap_or_else(|| panic!("nothing labelled {label:?}"))
 }
 
 /// Asserts the elements labelled `labels` are drawn top to bottom.

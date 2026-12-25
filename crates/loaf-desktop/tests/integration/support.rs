@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use std::thread::sleep;
 use std::time::Instant;
 
-use gpui::{Modifiers, TestAppContext, VisualTestContext};
+use gpui::{Bounds, Modifiers, Pixels, TestAppContext, VisualTestContext};
 use loaf_core::core::{AppState, CoreConfig, Platform};
 use loaf_core::fakes::{FakeSecretStore, ScriptedAuthBrowser};
 use loaf_core::ports::secret_store::SecretStore as _;
@@ -528,12 +528,16 @@ pub fn wait_for(cx: &mut VisualTestContext, label: &str) {
     );
 }
 
+/// Where the element labelled `label` is drawn.
+pub fn bounds(cx: &mut VisualTestContext, label: &str) -> Bounds<Pixels> {
+    cx.debug_bounds(Box::leak(label.to_owned().into_boxed_str()))
+        .unwrap_or_else(|| panic!("nothing labelled {label:?}"))
+}
+
 /// Clicks the middle of the element labelled `label`.
 pub fn click(cx: &mut VisualTestContext, label: &str) {
-    let bounds = cx
-        .debug_bounds(Box::leak(label.to_owned().into_boxed_str()))
-        .unwrap_or_else(|| panic!("nothing labelled {label:?}"));
-    cx.simulate_click(bounds.center(), Modifiers::none());
+    let center = bounds(cx, label).center();
+    cx.simulate_click(center, Modifiers::none());
 }
 
 /// Select all, then delete, as gpui-component binds it on each OS.

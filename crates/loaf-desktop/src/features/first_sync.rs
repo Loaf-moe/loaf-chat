@@ -7,7 +7,7 @@ use gpui::{
     AnyElement, App, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Subscription, Task, Window,
     div, prelude::FluentBuilder as _, px,
 };
-use loaf_core::rooms::{Progress as RoomsProgress, Reachability, RequiredFeature, SyncState};
+use loaf_core::rooms::{Progress as RoomsProgress, RequiredFeature, SyncState};
 use loaf_core::session::Account;
 
 use crate::bridge::SyncModel;
@@ -89,14 +89,10 @@ impl TryFrom<&SyncState> for FirstSyncContent {
     /// `state` is `Ready`: the root replaces the page then, unless it is
     /// signing out, and the page keeps what it showed last.
     fn try_from(state: &SyncState) -> Result<Self, SyncIsReady> {
-        let cant_reach = |reachable: &Reachability| match reachable {
-            Reachability::Reachable => None,
-            Reachability::CantReach { server } => Some(server.clone()),
-        };
         match state {
             SyncState::Gathering { progress, reachable } => Ok(Self::Gathering {
                 progress: *progress,
-                cant_reach: cant_reach(reachable),
+                cant_reach: reachable.unreachable_server().map(str::to_owned),
             }),
             SyncState::Ready { reachable: _ } => Err(SyncIsReady),
             SyncState::Unsupported { server, feature } => Ok(Self::Unsupported {

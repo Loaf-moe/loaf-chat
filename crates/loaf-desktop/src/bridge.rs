@@ -43,15 +43,7 @@ impl Bridge {
     /// The session's state as an entity, updated as the core publishes it.
     pub fn session_model(&self, cx: &mut App) -> Entity<SessionModel> {
         let mut states = self.core.session().state();
-        let state = states.get();
-        cx.new(|cx| SessionModel {
-            state,
-            _listen: keep_current(
-                cx,
-                async move || states.next().await,
-                |model: &mut SessionModel, state| model.state = state,
-            ),
-        })
+        Latest::follow(states.get(), async move || states.next().await, cx)
     }
 
     /// The sync state of `rooms` as an entity, updated as the core publishes
@@ -62,15 +54,7 @@ impl Bridge {
     /// [`Ended`] when the account has already been signed out.
     pub fn sync_model(rooms: &Rooms, cx: &mut App) -> Result<Entity<SyncModel>, Ended> {
         let mut states = rooms.sync()?;
-        let state = states.get();
-        Ok(cx.new(|cx| SyncModel {
-            state,
-            _listen: keep_current(
-                cx,
-                async move || states.next().await,
-                |model: &mut SyncModel, state| model.state = state,
-            ),
-        }))
+        Ok(Latest::follow(states.get(), async move || states.next().await, cx))
     }
 
     /// `list` as an entity holding its rows, updated with each batch of
@@ -104,15 +88,7 @@ impl Bridge {
     /// [`Ended`] when the account has already been signed out.
     pub fn profile_model(account: &Account, cx: &mut App) -> Result<Entity<ProfileModel>, Ended> {
         let mut profiles = account.profile()?;
-        let profile = profiles.get();
-        Ok(cx.new(|cx| ProfileModel {
-            profile,
-            _listen: keep_current(
-                cx,
-                async move || profiles.next().await,
-                |model: &mut ProfileModel, profile| model.profile = profile,
-            ),
-        }))
+        Ok(Latest::follow(profiles.get(), async move || profiles.next().await, cx))
     }
 
     /// The core; views await its calls on GPUI's background executor.
@@ -122,19 +98,59 @@ impl Bridge {
     }
 }
 
-/// The session's latest state, for views to observe.
-pub struct SessionModel {
+/// The value the core published last, for views to observe.
+pub struct Latest<T> {
     /// What the core last published.
-    state: SessionState,
-    /// Applies the core's states to this entity.
+    value: T,
+    /// Applies the core's values to this entity.
     _listen: Task<()>,
 }
 
-impl SessionModel {
+/// The session's latest state.
+pub type SessionModel = Latest<SessionState>;
+/// An account's latest sync state.
+pub type SyncModel = Latest<SyncState>;
+/// The account's latest profile.
+pub type ProfileModel = Latest<Profile>;
+
+impl<T: 'static> Latest<T> {
+    /// An entity holding `first`, then each value `next` yields, until it
+    /// yields `None` or the entity is dropped.
+    fn follow(first: T, next: impl AsyncFnMut() -> Option<T> + 'static, cx: &mut App) -> Entity<Self> {
+        cx.new(|cx| Self {
+            value: first,
+            _listen: keep_current(cx, next, |latest: &mut Self, value| latest.value = value),
+        })
+    }
+}
+
+impl Latest<SessionState> {
     /// What the core last published.
     #[must_use]
     pub const fn state(&self) -> &SessionState {
-        &self.state
+        &self.value
+    }
+}
+
+impl Latest<SyncState> {
+    /// What the core last published.
+    #[must_use]
+    pub const fn state(&self) -> &SyncState {
+        &self.value
+    }
+
+    /// Whether the sync is ready: a sync has finished on this device.
+    #[must_use]
+    pub const fn is_ready(&self) -> bool {
+        matches!(self.value, SyncState::Ready { reachable: _ })
+    }
+}
+
+impl Latest<Profile> {
+    /// What the core last published.
+    #[must_use]
+    pub const fn profile(&self) -> &Profile {
+        &self.value
     }
 }
 
@@ -163,28 +179,6 @@ where
     })
 }
 
-/// An account's latest sync state, for views to observe.
-pub struct SyncModel {
-    /// What the core last published.
-    state: SyncState,
-    /// Applies the core's states to this entity.
-    _listen: Task<()>,
-}
-
-impl SyncModel {
-    /// What the core last published.
-    #[must_use]
-    pub const fn state(&self) -> &SyncState {
-        &self.state
-    }
-
-    /// Whether the sync is ready: a sync has finished on this device.
-    #[must_use]
-    pub const fn is_ready(&self) -> bool {
-        matches!(self.state, SyncState::Ready { reachable: _ })
-    }
-}
-
 /// A live list's rows, for views to observe.
 pub struct ListModel<T> {
     /// The rows after the latest batch of changes.
@@ -198,21 +192,5 @@ impl<T> ListModel<T> {
     #[must_use]
     pub fn rows(&self) -> &[T] {
         &self.rows
-    }
-}
-
-/// The account's latest profile, for views to observe.
-pub struct ProfileModel {
-    /// What the core last published.
-    profile: Profile,
-    /// Applies the core's profiles to this entity.
-    _listen: Task<()>,
-}
-
-impl ProfileModel {
-    /// What the core last published.
-    #[must_use]
-    pub const fn profile(&self) -> &Profile {
-        &self.profile
     }
 }

@@ -1,13 +1,13 @@
 //! A stored session that didn't restore: the sign-in page says why.
 
-use gpui::{Bounds, Pixels, ScrollDelta, ScrollEvent, Size, TestAppContext, VisualTestContext, point, px, size};
+use gpui::{Pixels, ScrollDelta, ScrollEvent, Size, TestAppContext, VisualTestContext, point, px, size};
 use loaf_core::ports::auth_browser::AuthBrowserError;
 use loaf_core::ports::secret_store::SecretStoreError;
 use serde_json::json;
 use url::Url;
 
 use crate::support::{
-    Homeserver, Ports, REDIRECT, click, is_shown, matrix_error, open_app, type_into, wait_for, wait_until,
+    Homeserver, Ports, REDIRECT, bounds, click, is_shown, matrix_error, open_app, type_into, wait_for, wait_until,
 };
 
 /// The window's smallest size.
@@ -50,12 +50,6 @@ fn open_with_locked_keychain(
     wait_for(cx, "button continue with GitHub");
     assert!(is_shown(cx, LOCKED));
     cx
-}
-
-/// The bounds of the element labelled `label`.
-fn bounds(cx: &mut VisualTestContext, label: &str) -> Bounds<Pixels> {
-    cx.debug_bounds(Box::leak(label.to_owned().into_boxed_str()))
-        .unwrap_or_else(|| panic!("nothing labelled {label:?}"))
 }
 
 /// Fails unless the banner labelled `banner` sits above the page's title.

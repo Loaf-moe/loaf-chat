@@ -11,7 +11,7 @@ use crate::ui::avatar::Avatar;
 use crate::ui::heading::Heading;
 use crate::ui::inset_panel::Divider;
 use crate::ui::list_row::{IconName, Lead};
-use crate::ui::row_list::{ListEntry, RowAccess, RowList, RowListState, RowSpec};
+use crate::ui::row_list::{ListEntry, RowList, RowListState, RowSpec};
 use crate::ui::text::TextStyle;
 use crate::ui::theme::{SPACE_3, SPACE_4};
 
@@ -135,18 +135,11 @@ fn channel_row(channel: &Channel, category: Option<&str>) -> RowSpec {
         || channel.id.as_str().to_owned(),
         |category| format!("{category} {}", channel.id.as_str()),
     );
-    RowSpec {
-        key: key.into(),
-        name: channel.name.clone().into(),
-        lead: Lead::Icon(IconName::Hash),
-        nested: false,
-        access: if channel.joined {
-            RowAccess::Open
-        } else {
-            RowAccess::Unjoined {
-                join_label: copy::join_unavailable(&channel.name).into(),
-            }
-        },
+    let row = RowSpec::new(key, channel.name.clone()).lead(Lead::Icon(IconName::Hash));
+    if channel.joined {
+        row
+    } else {
+        row.unjoined(copy::join_unavailable(&channel.name))
     }
 }
 
@@ -156,28 +149,24 @@ impl From<&DirectRow> for ListEntry {
     /// as rows nested under them.
     fn from(row: &DirectRow) -> Self {
         match row {
-            DirectRow::Conversation { room, name, kind } => Self::Row(RowSpec {
-                key: room.as_str().to_owned().into(),
-                name: name.clone().into(),
-                lead: Lead::Avatar(match kind {
+            DirectRow::Conversation { room, name, kind } => Self::Row(
+                RowSpec::new(room.as_str().to_owned(), name.clone()).lead(Lead::Avatar(match kind {
                     ConversationKind::Person { user } => Avatar::person(user.as_str().to_owned(), name.clone()),
                     ConversationKind::Group => Avatar::room(room.as_str().to_owned(), name.clone()),
-                }),
-                nested: false,
-                access: RowAccess::Open,
-            }),
+                })),
+            ),
             DirectRow::Person { user, name } => Self::Label {
                 key: user.as_str().to_owned().into(),
                 name: name.clone().into(),
                 lead: Lead::Avatar(Avatar::person(user.as_str().to_owned(), name.clone())),
             },
-            DirectRow::Nested { room, name } => Self::Row(RowSpec {
-                key: room.as_str().to_owned().into(),
-                name: name.as_deref().unwrap_or(copy::DIRECT_MESSAGE).to_owned().into(),
-                lead: Lead::None,
-                nested: true,
-                access: RowAccess::Open,
-            }),
+            DirectRow::Nested { room, name } => Self::Row(
+                RowSpec::new(
+                    room.as_str().to_owned(),
+                    name.as_deref().unwrap_or(copy::DIRECT_MESSAGE).to_owned(),
+                )
+                .nested(),
+            ),
         }
     }
 }
@@ -209,8 +198,24 @@ mod unit_tests {
             .iter()
             .map(|entry| match entry {
                 ListEntry::Section(label) => format!("# {label}"),
-                ListEntry::Row(row) => row.name.to_string(),
+                ListEntry::Row(row) => row.name().to_string(),
                 ListEntry::Label { key: _, name, lead: _ } => name.to_string(),
+            })
+            .collect()
+    }
+
+    /// The rows' keys in `entries`.
+    fn keys(entries: &[ListEntry]) -> Vec<String> {
+        entries
+            .iter()
+            .filter_map(|entry| match entry {
+                ListEntry::Row(row) => Some(row.key().to_string()),
+                ListEntry::Section(_)
+                | ListEntry::Label {
+                    key: _,
+                    name: _,
+                    lead: _,
+                } => None,
             })
             .collect()
     }
@@ -235,8 +240,10 @@ mod unit_tests {
         let Some(ListEntry::Row(row)) = entries.first() else {
             panic!("no row");
         };
-        assert!(
-            matches!(&row.access, RowAccess::Unjoined { join_label } if join_label == "Join infra (not available yet)")
+        assert!(!row.is_pickable());
+        assert_eq!(
+            row.join_label().map(AsRef::as_ref),
+            Some("Join infra (not available yet)")
         );
     }
 
@@ -253,18 +260,7 @@ mod unit_tests {
             category("b"),
             SpaceRow::Channel(channel("shared", true)),
         ]);
-        let keys: Vec<String> = entries
-            .iter()
-            .filter_map(|entry| match entry {
-                ListEntry::Row(row) => Some(row.key.to_string()),
-                ListEntry::Section(_)
-                | ListEntry::Label {
-                    key: _,
-                    name: _,
-                    lead: _,
-                } => None,
-            })
-            .collect();
+        let keys = keys(&entries);
         assert_eq!(keys, ["!a:x !shared:x", "!b:x !shared:x"]);
     }
 
@@ -282,36 +278,9 @@ mod unit_tests {
             archive("Ops"),
             SpaceRow::Channel(channel("old", true)),
         ]);
-        let keys: Vec<String> = entries
-            .iter()
-            .filter_map(|entry| match entry {
-                ListEntry::Row(row) => Some(row.key.to_string()),
-                ListEntry::Section(_)
-                | ListEntry::Label {
-                    key: _,
-                    name: _,
-                    lead: _,
-                } => None,
-            })
-            .collect();
+        let keys = keys(&entries);
         assert_eq!(keys.len(), 2);
         assert_ne!(keys.first(), keys.get(1), "{keys:?}");
-    }
-
-    /// The rows' keys in `entries`.
-    fn keys(entries: &[ListEntry]) -> Vec<String> {
-        entries
-            .iter()
-            .filter_map(|entry| match entry {
-                ListEntry::Row(row) => Some(row.key.to_string()),
-                ListEntry::Section(_)
-                | ListEntry::Label {
-                    key: _,
-                    name: _,
-                    lead: _,
-                } => None,
-            })
-            .collect()
     }
 
     #[test]
@@ -352,7 +321,7 @@ mod unit_tests {
     /// The colours of the avatar leading `entry`.
     fn avatar_pair(entry: &ListEntry) -> Pair {
         let lead = match entry {
-            ListEntry::Row(row) => &row.lead,
+            ListEntry::Row(row) => row.leading(),
             ListEntry::Label { key: _, name: _, lead } => lead,
             ListEntry::Section(_) => panic!("a section has no avatar"),
         };
@@ -411,7 +380,7 @@ mod unit_tests {
                 ListEntry::Section(_),
                 ListEntry::Label { key: _, name: _, lead: _ },
                 ListEntry::Row(nested),
-            ] if nested.nested && matches!(nested.access, RowAccess::Open)
+            ] if nested.is_nested() && nested.is_pickable()
         ));
     }
 }

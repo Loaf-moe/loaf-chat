@@ -315,8 +315,10 @@ homeserver, brought in by this feature.
   `Err(Ended)`) leaves the window blank until the session reports signed
   out, which shows sign-in. A shell whose account is signed out as a space
   or Home is picked keeps what it shows.
-- **`bridge.rs`** turns `rooms.sync()` into an entity like `SessionModel`,
-  and each live list into an entity holding a `Vec` it applies diffs to.
+- **`bridge.rs`** turns `rooms.sync()` and `account.profile()` into
+  entities like `SessionModel`: all three are one `Latest<T>`, holding the
+  value the core published last. Each live list becomes an entity holding a
+  `Vec` it applies diffs to.
   The sync's and the profile's entities are `Err(Ended)` for an account
   already signed out.
   The open space's entity is replaced when the selection changes.
