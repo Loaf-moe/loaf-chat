@@ -2127,6 +2127,7 @@ checksum = "1e0e367e4e7da84520dedcac1901e4da967309406d1e51017ae1abfb97adbd38"
 dependencies = [
  "bitflags 2.13.2",
  "block2 0.6.2",
+ "libc",
  "objc2 0.6.5",
 ]
 
@@ -4875,13 +4876,21 @@ dependencies = [
 [[package]]
 name = "libwebrtc"
 version = "0.5.2"
-source = "git+https://github.com/Loaf-moe/rust-sdks?rev=52a1eceea849bbe712b9e531728e4d4f26690d46#52a1eceea849bbe712b9e531728e4d4f26690d46"
+source = "git+https://github.com/Loaf-moe/rust-sdks?rev=29daec658aa82eada9560b17a0b7567adea9e7af#29daec658aa82eada9560b17a0b7567adea9e7af"
 dependencies = [
+ "block2 0.6.2",
  "cxx",
+ "dispatch2",
  "jni 0.21.1",
  "js-sys",
  "lazy_static",
  "log",
+ "objc2 0.6.5",
+ "objc2-av-foundation",
+ "objc2-core-foundation",
+ "objc2-core-media",
+ "objc2-core-video",
+ "objc2-foundation 0.3.2",
  "parking_lot",
  "rtrb",
  "serde",
@@ -6437,7 +6446,9 @@ checksum = "478ae33fcac9df0a18db8302387c666b8ef08a3e2d62b510ca4fc278a384b6c0"
 dependencies = [
  "bitflags 2.13.2",
  "block2 0.6.2",
+ "dispatch2",
  "objc2 0.6.5",
+ "objc2-core-media",
  "objc2-foundation 0.3.2",
 ]
 
@@ -6450,6 +6461,28 @@ dependencies = [
  "bitflags 2.13.2",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
+]
+
+[[package]]
+name = "objc2-core-audio"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1eebcea8b0dbff5f7c8504f3107c68fc061a3eb44932051c8cf8a68d969c3b2"
+dependencies = [
+ "dispatch2",
+ "objc2 0.6.5",
+ "objc2-core-audio-types",
+ "objc2-core-foundation",
+]
+
+[[package]]
+name = "objc2-core-audio-types"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5a89f2ec274a0cf4a32642b2991e8b351a404d290da87bb6a9a9d8632490bd1c"
+dependencies = [
+ "bitflags 2.13.2",
+ "objc2 0.6.5",
 ]
 
 [[package]]
@@ -6531,6 +6564,21 @@ checksum = "ca347214e24bc973fc025fd0d36ebb179ff30536ed1f80252706db19ee452009"
 dependencies = [
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
+]
+
+[[package]]
+name = "objc2-core-media"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "05ec576860167a15dd9fce7fbee7512beb4e31f532159d3482d1f9c6caedf31d"
+dependencies = [
+ "bitflags 2.13.2",
+ "dispatch2",
+ "objc2 0.6.5",
+ "objc2-core-audio",
+ "objc2-core-audio-types",
+ "objc2-core-foundation",
+ "objc2-core-video",
 ]
 
 [[package]]
@@ -10753,7 +10801,7 @@ dependencies = [
 [[package]]
 name = "webrtc-sys"
 version = "0.4.2"
-source = "git+https://github.com/Loaf-moe/rust-sdks?rev=52a1eceea849bbe712b9e531728e4d4f26690d46#52a1eceea849bbe712b9e531728e4d4f26690d46"
+source = "git+https://github.com/Loaf-moe/rust-sdks?rev=29daec658aa82eada9560b17a0b7567adea9e7af#29daec658aa82eada9560b17a0b7567adea9e7af"
 dependencies = [
  "cc",
  "cxx",
@@ -10767,7 +10815,7 @@ dependencies = [
 [[package]]
 name = "webrtc-sys-build"
 version = "0.3.22"
-source = "git+https://github.com/Loaf-moe/rust-sdks?rev=52a1eceea849bbe712b9e531728e4d4f26690d46#52a1eceea849bbe712b9e531728e4d4f26690d46"
+source = "git+https://github.com/Loaf-moe/rust-sdks?rev=29daec658aa82eada9560b17a0b7567adea9e7af#29daec658aa82eada9560b17a0b7567adea9e7af"
 dependencies = [
  "anyhow",
  "fs2",
