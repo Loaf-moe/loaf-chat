@@ -78,6 +78,7 @@ async fn turning_the_camera_on_starts_it_on_the_own_backend() {
     let fixture = account_in(lounge_room().in_call_on(&theirs.url(), &[myra()])).await;
     fixture.device.media.hold_camera_answers();
     fixture.join_lounge().await;
+    fixture.wait_for_connection_to(&theirs).await;
     fixture.wait_for_camera(CameraState::Off, None).await;
 
     fixture.calls().turn_camera_on();
@@ -86,7 +87,7 @@ async fn turning_the_camera_on_starts_it_on_the_own_backend() {
     fixture.wait_for_camera_calls(&[CameraCall::Start]).await;
     fixture.emit(&fixture.tokens, MediaEvent::CameraSent);
     fixture.wait_for_camera(CameraState::On, None).await;
-    assert_eq!(fixture.connection_to(&theirs).unwrap().camera_calls, []);
+    assert_eq!(fixture.connected_to(&theirs).await.camera_calls, []);
 }
 
 #[tokio::test]
@@ -309,6 +310,7 @@ async fn pictures_follow_the_connections() {
     let fixture = account_in(lounge_room().in_call_on(&theirs.url(), &[myra()])).await;
     fixture.join_lounge().await;
     assert_eq!(pictures_of(&fixture.calls()).await, []);
+    fixture.wait_for_connection_to(&theirs).await;
 
     fixture.emit(
         &theirs,
@@ -355,6 +357,7 @@ async fn a_share_is_heard_at_its_own_level_apart_from_its_persons_volume() {
     let theirs = start_token_service().await;
     let fixture = account_in(lounge_room().in_call_on(&theirs.url(), &[myra()])).await;
     fixture.join_lounge().await;
+    fixture.wait_for_connection_to(&theirs).await;
     let share_on = |service: &TokenService| {
         let connection = fixture.connection_to(service).unwrap();
         connection
@@ -368,8 +371,7 @@ async fn a_share_is_heard_at_its_own_level_apart_from_its_persons_volume() {
     fixture
         .calls()
         .set_volume_of(&myra_id(), PersonVolume::try_from(150).unwrap());
-    wait_until(async || volume_on(&fixture.connection_to(&theirs).unwrap(), MYRA_IDENTITY) == Some(played(100, 150)))
-        .await;
+    wait_until(async || volume_on(&fixture.connected_to(&theirs).await, MYRA_IDENTITY) == Some(played(100, 150))).await;
     assert_eq!(share_on(&theirs), Some(played(100, 100)));
 
     fixture
@@ -397,7 +399,7 @@ async fn a_share_is_heard_at_its_own_level_apart_from_its_persons_volume() {
     })
     .await;
     assert_eq!(
-        volume_on(&fixture.connection_to(&theirs).unwrap(), MYRA_IDENTITY),
+        volume_on(&fixture.connected_to(&theirs).await, MYRA_IDENTITY),
         Some(played(100, 150))
     );
     fixture.calls().set_playback_volume(Volume::try_from(50).unwrap());
