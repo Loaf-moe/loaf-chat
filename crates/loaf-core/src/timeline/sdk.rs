@@ -2,25 +2,23 @@
 //! a room's live timeline, built and followed, and its items converted
 //! into the core's own.
 
-use alloc::collections::VecDeque;
 use alloc::sync::Arc;
 
 use eyeball_im::Vector;
 use futures_util::{Stream, StreamExt as _, future, stream};
 use matrix_sdk::Room;
 use matrix_sdk::event_cache::{EventCacheError, PaginationStatus};
+use matrix_sdk::ruma::MilliSecondsSinceUnixEpoch;
 use matrix_sdk::ruma::events::room::message::MessageType;
-use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, OwnedRoomId, RoomId};
 use matrix_sdk_ui::room_list_service::RoomListService;
 use matrix_sdk_ui::timeline::{
     self, EventTimelineItem, PaginationError, TimelineBuilder, TimelineDetails, TimelineFocus, TimelineItem,
     TimelineItemKind, VirtualTimelineItem,
 };
 
-use tokio::sync::Mutex;
-
 use super::load::{LoadError, OlderLoad};
-use super::rows::{Content, Date, Event, EventId, Item, Notice, Sender, Text, Timestamp, Unknown};
+use super::rows::{Content, Date, Event, EventId, Item, MessageContent, Notice, Sender, Text, Timestamp, Unknown};
+use crate::rooms::RecentRooms;
 #[cfg(any(test, feature = "test-support"))]
 use crate::session::MatrixClient;
 use crate::session::{Refusal, Unreachable, UserId};
@@ -35,46 +33,31 @@ const PAGE: u16 = 50;
 #[cfg(any(test, feature = "test-support"))]
 const FAIL_TIMELINES: &[u8] = b"loaf.test.fail_timelines";
 
-/// Makes opening a timeline on `client`'s store fail when `broken`, and
-/// work again when not, for tests.
+/// Makes opening a timeline on `client`'s store fail, for tests, until
+/// [`mend_timelines`].
 ///
 /// # Errors
 ///
 /// The store wouldn't take the change.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) async fn set_timelines_broken(client: &MatrixClient, broken: bool) -> Result<(), StoreError> {
+pub(crate) async fn break_timelines(client: &MatrixClient) -> Result<(), StoreError> {
     let store = client.sdk().state_store();
-    if broken {
-        store
-            .set_custom_value(FAIL_TIMELINES, vec![1])
-            .await
-            .map(|_previous| ())
-    } else {
-        store.remove_custom_value(FAIL_TIMELINES).await.map(|_previous| ())
-    }
+    store
+        .set_custom_value(FAIL_TIMELINES, vec![1])
+        .await
+        .map(|_previous| ())
 }
 
-/// How many rooms sync brings every event of: the ones opened last.
-const SUBSCRIBED_ROOMS: usize = 5;
-
-/// The rooms an account opened last, newest first, which sync brings
-/// every event of.
-#[derive(Default)]
-pub(crate) struct RecentRooms(Mutex<VecDeque<OwnedRoomId>>);
-
-impl RecentRooms {
-    /// Puts `room` first and asks `room_list` to sync every event of the
-    /// [`SUBSCRIBED_ROOMS`] opened last. Rooms opened at once are asked
-    /// for one after the other, so what sync is asked for last holds
-    /// every one of them.
-    async fn open(&self, room: &RoomId, room_list: &RoomListService) {
-        let mut rooms = self.0.lock().await;
-        rooms.retain(|opened| opened != room);
-        rooms.push_front(room.to_owned());
-        rooms.truncate(SUBSCRIBED_ROOMS);
-        let subscribed: Vec<&RoomId> = rooms.iter().map(AsRef::as_ref).collect();
-        room_list.set_room_subscriptions(&subscribed).await;
-    }
+/// Lets timelines open on `client`'s store again after
+/// [`break_timelines`].
+///
+/// # Errors
+///
+/// The store wouldn't take the change.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) async fn mend_timelines(client: &MatrixClient) -> Result<(), StoreError> {
+    let store = client.sdk().state_store();
+    store.remove_custom_value(FAIL_TIMELINES).await.map(|_previous| ())
 }
 
 /// A room the account has joined, and the room list whose sync brings
@@ -98,6 +81,12 @@ impl JoinedRoom {
             recent,
         }
     }
+
+    /// Asks sync for every event of this room and of the rooms opened
+    /// just before it.
+    pub(crate) async fn subscribe(&self) {
+        self.recent.open(self.room.room_id(), &self.room_list).await;
+    }
 }
 
 /// matrix-sdk-ui's live timeline of a room: its newest events, kept
@@ -105,11 +94,10 @@ impl JoinedRoom {
 pub(crate) struct LiveTimeline(timeline::Timeline);
 
 impl LiveTimeline {
-    /// The live timeline of `room`, after asking sync for every event of
-    /// it and of the rooms opened just before it. Threaded messages sit in place, events that fail to
-    /// parse are kept, and every event has an item of its own but the ones
-    /// the SDK folds into the item they are about: edits, reactions and
-    /// deletions among them.
+    /// The live timeline of `room`. Threaded messages sit in place,
+    /// events that fail to parse are kept, and every event has an item
+    /// of its own but the ones the SDK folds into the item they are
+    /// about: edits, reactions and deletions among them.
     ///
     /// # Errors
     ///
@@ -121,7 +109,6 @@ impl LiveTimeline {
                 message: "the store holds loaf.test.fail_timelines".to_owned(),
             });
         }
-        room.recent.open(room.room.room_id(), &room.room_list).await;
         TimelineBuilder::new(&room.room)
             .with_focus(TimelineFocus::Live {
                 hide_threaded_events: false,
@@ -162,6 +149,15 @@ impl LiveTimeline {
         }
     }
 
+    /// Whether the timeline is short of the room's first event now, with
+    /// no page loading.
+    pub(crate) async fn is_short_of_start(&self) -> bool {
+        self.0
+            .live_back_pagination_status()
+            .await
+            .is_some_and(|(now, _later)| is_short_of_start(now))
+    }
+
     /// Yields each time the timeline is short of the room's first event
     /// with no page loading: after a page that has older events before
     /// it, and after a sync that skipped events, which makes the SDK
@@ -172,21 +168,22 @@ impl LiveTimeline {
             Some((_now, later)) => later.left_stream(),
             None => stream::empty().right_stream(),
         };
-        statuses.filter_map(|status| {
-            future::ready(
-                (status
-                    == PaginationStatus::Idle {
-                        hit_timeline_start: false,
-                    })
-                .then_some(()),
-            )
-        })
+        statuses.filter_map(|status| future::ready(is_short_of_start(status).then_some(())))
     }
+}
+
+/// Whether `status` is a timeline short of the room's first event with
+/// no page loading.
+fn is_short_of_start(status: PaginationStatus) -> bool {
+    status
+        == PaginationStatus::Idle {
+            hit_timeline_start: false,
+        }
 }
 
 /// The core's items for the SDK's, oldest first.
 fn core_items(items: &Vector<Arc<TimelineItem>>) -> Vec<Item> {
-    items.iter().filter_map(|item| item_of(item)).collect()
+    items.iter().filter_map(|item| Item::from_sdk(item)).collect()
 }
 
 impl From<&timeline::Error> for LoadError {
@@ -232,55 +229,67 @@ fn failed_request(error: &timeline::Error) -> Option<&matrix_sdk::Error> {
     None
 }
 
-/// The core's item for the SDK's: a day for a date divider, an event for
-/// an event that still has its content. The read marker, the start of the
-/// room and a deleted event have none.
-fn item_of(item: &TimelineItem) -> Option<Item> {
-    match item.kind() {
-        TimelineItemKind::Virtual(VirtualTimelineItem::DateDivider(start)) => {
-            Some(Item::Day(Date::local(Timestamp::from(*start))))
+impl Item {
+    /// The core's item for the SDK's: a day for a date divider, an event
+    /// for an event that still has its content. The read marker, the
+    /// start of the room and a deleted event have none.
+    fn from_sdk(item: &TimelineItem) -> Option<Self> {
+        match item.kind() {
+            TimelineItemKind::Virtual(VirtualTimelineItem::DateDivider(start)) => {
+                Some(Self::Day(Date::local(Timestamp::from(*start))))
+            }
+            TimelineItemKind::Virtual(VirtualTimelineItem::ReadMarker | VirtualTimelineItem::TimelineStart) => None,
+            TimelineItemKind::Event(event) => Event::from_sdk(event).map(Self::Event),
         }
-        TimelineItemKind::Virtual(VirtualTimelineItem::ReadMarker | VirtualTimelineItem::TimelineStart) => None,
-        TimelineItemKind::Event(event) => event_of(event).map(Item::Event),
     }
 }
 
-/// The core's event for the SDK's item; `None` for a deleted event, and
-/// for an item with no event id or no JSON, which a synced event always
-/// has.
-fn event_of(item: &EventTimelineItem) -> Option<Event> {
-    if item.content().is_redacted() {
-        return None;
+impl Event {
+    /// The core's event for the SDK's item; `None` for a deleted event,
+    /// and for an item with no event id or no content to show, which a
+    /// synced event always has.
+    fn from_sdk(item: &EventTimelineItem) -> Option<Self> {
+        if item.content().is_redacted() {
+            return None;
+        }
+        let (Some(id), Some(content)) = (item.event_id(), Content::from_sdk(item)) else {
+            tracing::warn!(item = ?item.identifier(), "skipping a timeline item with no event id or no JSON");
+            return None;
+        };
+        let name = match item.sender_profile() {
+            TimelineDetails::Ready(profile) => profile.display_name.clone(),
+            TimelineDetails::Unavailable | TimelineDetails::Pending | TimelineDetails::Error(_) => None,
+        };
+        Some(Self {
+            id: EventId::new(id.as_str()),
+            sender: Sender {
+                id: UserId::from(item.sender()),
+                name,
+            },
+            sent: Timestamp::from(item.timestamp()),
+            content,
+        })
     }
-    let (Some(id), Some(json)) = (item.event_id(), item.original_json()) else {
-        tracing::warn!(item = ?item.identifier(), "skipping a timeline item with no event id or no JSON");
-        return None;
-    };
-    let content = match item.content().as_message().map(timeline::Message::msgtype) {
-        Some(MessageType::Text(text)) => Content::Text(Text {
-            body: text.body.clone(),
-        }),
-        Some(MessageType::Notice(notice)) => Content::Notice(Notice {
-            body: notice.body.clone(),
-        }),
-        Some(MessageType::Emote(emote)) => Content::Emote(emote.body.clone()),
-        Some(_) | None => Content::Unknown(Unknown {
-            json: json.json().get().to_owned(),
-        }),
-    };
-    let name = match item.sender_profile() {
-        TimelineDetails::Ready(profile) => profile.display_name.clone(),
-        TimelineDetails::Unavailable | TimelineDetails::Pending | TimelineDetails::Error(_) => None,
-    };
-    Some(Event {
-        id: EventId::new(id.as_str()),
-        sender: Sender {
-            id: UserId::from(item.sender()),
-            name,
-        },
-        sent: Timestamp::from(item.timestamp()),
-        content,
-    })
+}
+
+impl Content {
+    /// What the SDK's item holds: a text, a notice or an emote by its
+    /// body, and any other event by its JSON. `None` for an event shown
+    /// by its JSON that has none.
+    fn from_sdk(item: &EventTimelineItem) -> Option<Self> {
+        Some(match item.content().as_message().map(timeline::Message::msgtype) {
+            Some(MessageType::Text(text)) => Self::Message(MessageContent::Text(Text {
+                body: text.body.clone(),
+            })),
+            Some(MessageType::Notice(notice)) => Self::Message(MessageContent::Notice(Notice {
+                body: notice.body.clone(),
+            })),
+            Some(MessageType::Emote(emote)) => Self::Emote(emote.body.clone()),
+            Some(_) | None => Self::Message(MessageContent::Unknown(Unknown {
+                json: item.original_json()?.json().get().to_owned(),
+            })),
+        })
+    }
 }
 
 impl From<MilliSecondsSinceUnixEpoch> for Timestamp {

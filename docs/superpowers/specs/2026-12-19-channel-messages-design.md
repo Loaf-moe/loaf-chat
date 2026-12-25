@@ -254,8 +254,13 @@ pub struct Sender {
   the slice that first draws it.
 - `Unknown` holds the event's JSON as the server sent it, unparsed and
   unformatted.
-- `Date` is a local calendar day (year, month, day). `Timestamp` is
-  milliseconds since the Unix epoch. `EventId` is a Matrix event id.
+- `Date` is a day on the calendar, held as chrono's `NaiveDate` so every
+  `Date` is a real day. It is built from a timestamp (`Date::local`),
+  from the clock (`Date::today`) or from a `NaiveDate`, gives the day
+  before it (`previous`), and converts into a `NaiveDate` to be
+  formatted. `Timestamp` is milliseconds since the Unix epoch;
+  `Timestamp::local` reads it in the device's time zone, and a moment
+  the calendar can't hold reads as now. `EventId` is a Matrix event id.
 - Rows are keyed for `LiveList`: a message or emote by its event id, a day
   by its date.
 - `place` is worked out by core: `Lead` when the row above is a day, an
@@ -276,8 +281,9 @@ pub struct Sender {
   whole set of subscriptions: core keeps the five rooms opened last
   subscribed, and opening a sixth drops the one opened longest ago.
 - Each batch of the SDK's diffs is applied to core's copy of the items,
-  the rows are worked out from the whole copy, and `reconcile` turns them
-  into inserts, removes and sets, as the space rows do.
+  the rows are worked out from the whole copy, which the rows take their
+  text from, and `reconcile` turns them into inserts, removes and sets,
+  as the space rows do.
 - An event item becomes `Text`, `Notice` or `Emote` when it is an
   `m.room.message` of that type. A redacted item becomes no row: the SDK
   drops a message's JSON when it is deleted (`RemoteEventTimelineItem::
@@ -313,6 +319,8 @@ pub enum OlderLoad { More, Loading, Failed(LoadError), Start }
   short of the room's first event. A sync that skipped events (`limited`,
   after the client was away for more than a sync holds) makes the SDK
   keep only the newest events, so the ones before them load again.
+  A page that reached the start reads the status once its wait for rows
+  is over, and is `More` when such a sync arrived during the wait.
 - A page's rows are published before `older` returns to `More` or
   reaches `Start`, so a caller that asks for the next page when it sees
   `More` has the page in hand, and one that sees `Start` with no rows
@@ -387,10 +395,15 @@ SDK module.
   from, since a channel's key also carries its category.
 - One bridge entity, `ObservedTimeline`, holds the `Timeline`, its rows and
   its `TimelineState`, and emits each batch of row changes as a
-  `TimelineChange`, so the list can splice. It makes each change to the
-  rows it holds, in place. One task takes both rows and states, rows
-  first when both wait, so a page's rows reach the pane before the state
-  that follows them. Core re-exports eyeball-im's `VectorDiff`, the
+  `TimelineChange`, so the list can splice; rows that arrive one under
+  the other, as a page's do, are one insert. It holds each row as the
+  type the view names, converted from core's row once, as the row
+  arrives or changes: the pane's `ShownRow` carries the id, name, time
+  and body as shared strings, so drawing a row copies no text. It makes
+  each change to the rows it holds, in place. Observers are notified of
+  each new load state. One task takes both rows and states, rows first
+  when both wait, so a page's rows reach the pane before the state that
+  follows them. Core re-exports eyeball-im's `VectorDiff`, the
   type `LiveList::next` already returns, so the bridge can name it.
 - The header shows the name and lead the room's row has now: the shell
   hands them to the open pane each time the column's rows change.
@@ -399,8 +412,8 @@ SDK module.
   rows), "No messages yet." (`Loaded`, no rows, `older` is `Start`), or
   the list. Above the list's first row: the small loaf and its label
   while `older` is `Loading`, the error line while it is `Failed`.
-- When the list is near its top and `older` is `More`, the pane calls
-  `load_older`. A list shorter than the pane is always near its top, so
+- When the list is near its top the pane calls `load_older`, which
+  does nothing unless `older` is `More`. A list shorter than the pane is always near its top, so
   pages load until the pane is full or the room's start is held.
 - A room that is loaded with no row to show but more to load (every held
   event folds into another message) shows the centred loaf and loads the
@@ -412,14 +425,14 @@ SDK module.
 
 - `NO_MESSAGES_YET`, `LOADING_OLDER_MESSAGES`.
 - `clock_time`: a timestamp as "9:12 AM" in the local zone.
-- `day_label`: a date as "Today", "Yesterday" or "Dec 10, 2026", given
-  today's date.
+- `near_day_label`: "Today" or "Yesterday" for a date that is one of
+  them, given today's date. `written_date`: a date as "Dec 10, 2026".
 - `emote`: a name and an action as "Mika waves".
 - `couldnt_load_messages` and `couldnt_load_older_messages`: a server name
   and a `LoadError` as one sentence.
 
-Desktop takes chrono as a direct dependency for the local clock time and
-today's date. It is already in the build through matrix-sdk-ui.
+Desktop takes chrono as a direct dependency to format the clock time and
+the written date. It is already in the build through matrix-sdk-ui.
 
 ## Tests
 
@@ -435,7 +448,9 @@ Core, against the mock server the room-list tests use:
   the `Lead` when the deleted one led the run.
 - `load_older` puts older rows above the ones held, as inserts, and
   `older` reaches `Start` at the room's first event.
-- After `Start`, a sync that skipped events sets `older` to `More`.
+- After `Start`, a sync that skipped events sets `older` to `More`, and
+  so does one that arrives while the page that reached the start waits
+  for its rows.
 - A page's rows are held by the time `older` is `More` again, and a
   second `load_older` while one runs sends one request.
 - A failed page sets `Failed` with the typed error, and a later try that
@@ -454,12 +469,15 @@ Day tests place events more than a day apart so they hold in any zone.
 
 Desktop:
 
-- `day_label` picks today, yesterday or the written date; `clock_time`
+- `near_day_label` picks today, yesterday or neither; `clock_time`
   renders morning, noon and midnight on the 12-hour clock.
+- A batch of row changes is made to the held rows in order, and rows
+  arriving one under the other are one insert.
 - Selecting a row shows its messages; clearing the selection shows the
   prompt again.
 - The pane shows the loaf, the error line, the empty line or the list for
-  each state.
+  each state, the error line also for an older page that fails under no
+  row; an event with no row of its own shows its JSON under its day.
 - The list stays at its end as a row arrives, and keeps its place as rows
   arrive above; at its top it stays put as a row arrives further down.
 - Nearing the top asks for older messages, before the first message

@@ -7,6 +7,7 @@
 
 use alloc::rc::Rc;
 use core::cell::{Cell, RefCell};
+use core::iter;
 
 use gpui::ListOffset;
 use gpui::{
@@ -28,10 +29,13 @@ type DrawSlot = Box<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 /// One change to the rows a list shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListChange {
-    /// A row arrived at `index`; the rows from there on moved down one.
+    /// `count` rows arrived at `index`, one under the other; the rows
+    /// from there on moved down.
     Insert {
-        /// Where the new row is.
+        /// Where the first new row is.
         index: usize,
+        /// How many rows arrived.
+        count: usize,
     },
     /// The row at `index` left; the rows after it moved up one.
     Remove {
@@ -79,21 +83,32 @@ impl Drawn {
     /// counts as the mean of the ones that were.
     #[expect(
         clippy::arithmetic_side_effects,
-        clippy::cast_precision_loss,
-        clippy::as_conversions,
-        reason = "pixel lengths and a count of drawn rows are small"
+        clippy::float_arithmetic,
+        reason = "pixel lengths and a count of rows are small"
     )]
     fn above(&self, top: ListOffset) -> Pixels {
-        let heights = self.heights.borrow();
-        let (sum, count) = heights
-            .iter()
-            .flatten()
-            .fold((px(0.0), 0_usize), |(sum, count), height| (sum + *height, count + 1));
-        let mean = if count == 0 { px(0.0) } else { sum / count as f32 };
-        heights
-            .iter()
-            .take(top.item_ix)
-            .fold(top.offset_in_item, |above, height| above + height.unwrap_or(mean))
+        // The drawn rows' heights and how many there are; then the same
+        // for the rows above the viewport, with how many of those are
+        // not drawn.
+        let (mut sum, mut drawn) = (px(0.0), 0.0_f32);
+        let (mut above, mut undrawn_above) = (top.offset_in_item, 0.0_f32);
+        for (index, height) in self.heights.borrow().iter().enumerate() {
+            match height {
+                Some(height) => {
+                    sum += *height;
+                    drawn += 1.0;
+                    if index < top.item_ix {
+                        above += *height;
+                    }
+                }
+                None if index < top.item_ix => undrawn_above += 1.0,
+                None => {}
+            }
+        }
+        if drawn > 0.0 {
+            above += sum / drawn * undrawn_above;
+        }
+        above
     }
 }
 
@@ -119,23 +134,26 @@ impl MessageListState {
     /// until a frame has drawn them and measured what is above.
     pub fn apply(&mut self, change: ListChange, cx: &mut Context<Self>) {
         self.forget_heights(change);
-        if matches!(change, ListChange::Insert { index: _ } | ListChange::Reset { count: _ }) {
+        if matches!(
+            change,
+            ListChange::Insert { index: _, count: _ } | ListChange::Reset { count: _ }
+        ) {
             self.near_top = false;
         }
         self.scroller.update(cx, |scroller, cx| match change {
-            ListChange::Insert { index } => {
+            ListChange::Insert { index, count } => {
                 let at = index.saturating_add(SLOT);
                 // The scroller keeps the row at the top of the viewport in
                 // place, which at the list's top is the slot or the first
-                // row: a row arriving right under it would push the rest
+                // row: rows arriving right under it would push the rest
                 // down.
                 let under_the_top = at <= SLOT.saturating_add(1)
                     && at < scroller.item_count()
                     && !scroller.is_following_tail()
                     && scroller.logical_scroll_top().item_ix < at;
-                scroller.splice(at..at, 1, cx);
+                scroller.splice(at..at, count, cx);
                 if under_the_top {
-                    scroller.scroll_to_item(at.saturating_add(1), cx);
+                    scroller.scroll_to_item(at.saturating_add(count), cx);
                 }
             }
             ListChange::Remove { index } => {
@@ -155,9 +173,9 @@ impl MessageListState {
     fn forget_heights(&self, change: ListChange) {
         let mut heights = self.drawn.heights.borrow_mut();
         match change {
-            ListChange::Insert { index } => {
+            ListChange::Insert { index, count } => {
                 let at = index.saturating_add(SLOT).min(heights.len());
-                heights.insert(at, None);
+                heights.splice(at..at, iter::repeat_n(None, count));
             }
             ListChange::Remove { index } => {
                 let at = index.saturating_add(SLOT);
@@ -219,29 +237,24 @@ pub struct MessageList {
     /// Draws the row at an index.
     row: DrawRow,
     /// Draws the slot over the first row.
-    above: Option<DrawSlot>,
+    above: DrawSlot,
 }
 
 impl MessageList {
-    /// The list `state` holds, drawing the row at each index with `row`.
+    /// The list `state` holds, drawing the row at each index with `row`
+    /// and `above` over the first one, where it scrolls with the rows.
     pub fn new(
         id: impl Into<ElementId>,
         state: &Entity<MessageListState>,
         row: impl Fn(usize, &mut Window, &mut App) -> AnyElement + 'static,
+        above: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
     ) -> Self {
         Self {
             id: id.into(),
             state: state.clone(),
             row: Box::new(row),
-            above: None,
+            above: Box::new(above),
         }
-    }
-
-    /// Draws `slot` over the first row; it scrolls with the rows.
-    #[must_use]
-    pub fn above(mut self, slot: impl Fn(&mut Window, &mut App) -> AnyElement + 'static) -> Self {
-        self.above = Some(Box::new(slot));
-        self
     }
 }
 
@@ -266,9 +279,7 @@ impl RenderOnce for MessageList {
         let list = MessageScroller::new(self.id, scroller, move |index, window, cx| {
             let content = match index.checked_sub(SLOT) {
                 Some(row_index) => row(row_index, window, cx),
-                None => above
-                    .as_ref()
-                    .map_or_else(|| div().into_any_element(), |slot| slot(window, cx)),
+                None => above(window, cx),
             };
             let rows = Rc::clone(&rows);
             div()
@@ -332,8 +343,10 @@ mod unit_tests {
             let rows = Rc::clone(&self.rows);
             let drawn = Rc::clone(&self.drawn);
             let slot = Rc::clone(&self.slot);
-            div().w(px(VIEWPORT)).h(px(VIEWPORT)).child(
-                MessageList::new("chat", &self.list, move |index, _, _| {
+            div().w(px(VIEWPORT)).h(px(VIEWPORT)).child(MessageList::new(
+                "chat",
+                &self.list,
+                move |index, _, _| {
                     drawn.borrow_mut().push(index);
                     let number = rows.borrow().get(index).copied().unwrap_or_default();
                     div()
@@ -341,9 +354,9 @@ mod unit_tests {
                         .w_full()
                         .h(height(number))
                         .into_any_element()
-                })
-                .above(move |_, _| div().debug_selector(|| "slot".into()).h(slot.get()).into_any_element()),
-            )
+                },
+                move |_, _| div().debug_selector(|| "slot".into()).h(slot.get()).into_any_element(),
+            ))
         }
     }
 
@@ -369,8 +382,9 @@ mod unit_tests {
         /// Puts the row numbered `number` at `index`.
         fn insert(&mut self, index: usize, number: u16) {
             self.rows.borrow_mut().insert(index, number);
-            self.list
-                .update(self.cx, |list, cx| list.apply(ListChange::Insert { index }, cx));
+            self.list.update(self.cx, |list, cx| {
+                list.apply(ListChange::Insert { index, count: 1 }, cx);
+            });
         }
 
         /// Turns the wheel `distance` toward the top.

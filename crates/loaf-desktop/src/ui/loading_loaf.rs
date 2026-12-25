@@ -7,6 +7,7 @@
 #![expect(clippy::float_arithmetic, reason = "the loop and its circle are float maths")]
 
 use core::f32::consts::SQRT_2;
+use core::iter;
 use core::time::Duration;
 use std::time::Instant;
 
@@ -115,30 +116,24 @@ fn loop_progress(elapsed: Duration) -> f32 {
 /// The parts of `bounds` inside the circle of `radius` centred on its
 /// bottom-right corner, as rows `step` tall from the top down. A circle
 /// that covers `bounds` is `bounds` itself.
-fn risen_rows(bounds: Bounds<Pixels>, radius: f32, step: f32) -> Vec<Bounds<Pixels>> {
+fn risen_rows(bounds: Bounds<Pixels>, radius: f32, step: f32) -> impl Iterator<Item = Bounds<Pixels>> {
     let width = f32::from(bounds.size.width);
     let height = f32::from(bounds.size.height);
-    if radius >= width.hypot(height) {
-        return vec![bounds];
-    }
+    let covered = radius >= width.hypot(height);
     let right = f32::from(bounds.right());
     let bottom = f32::from(bounds.bottom());
-    let mut rows = Vec::new();
-    let mut top = f32::from(bounds.top());
-    while top < bottom && step > 0.0 {
+    let tops = iter::successors(Some(f32::from(bounds.top())), move |top| Some(top + step))
+        .take_while(move |top| !covered && *top < bottom && step > 0.0);
+    let rows = tops.filter_map(move |top| {
         let tall = step.min(bottom - top);
         // The circle's half-width where it crosses the row's middle.
         let below = bottom - (top + tall / 2.0);
-        if below < radius {
+        (below < radius).then(|| {
             let across = (radius * radius - below * below).sqrt().min(width);
-            rows.push(Bounds::new(
-                point(px(right - across), px(top)),
-                size(px(across), px(tall)),
-            ));
-        }
-        top += step;
-    }
-    rows
+            Bounds::new(point(px(right - across), px(top)), size(px(across), px(tall)))
+        })
+    });
+    covered.then_some(bounds).into_iter().chain(rows)
 }
 
 impl RenderOnce for LoadingLoaf {
@@ -220,7 +215,7 @@ mod unit_tests {
 
     #[test]
     fn the_circle_rises_from_the_bottom_right_corner() {
-        let rows = risen_rows(mark(), 10.0, 1.0);
+        let rows: Vec<Bounds<Pixels>> = risen_rows(mark(), 10.0, 1.0).collect();
         assert_eq!(rows.len(), 10);
         for row in &rows {
             assert_eq!(row.right(), mark().right());
@@ -244,7 +239,7 @@ mod unit_tests {
 
     #[test]
     fn a_circle_past_the_far_corner_covers_the_mark() {
-        assert_eq!(risen_rows(mark(), 92.0, 1.0), [mark()]);
-        assert_eq!(risen_rows(mark(), 0.0, 1.0), []);
+        assert_eq!(risen_rows(mark(), 92.0, 1.0).collect::<Vec<_>>(), [mark()]);
+        assert_eq!(risen_rows(mark(), 0.0, 1.0).count(), 0);
     }
 }

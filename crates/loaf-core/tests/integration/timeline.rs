@@ -4,6 +4,7 @@
 use alloc::sync::Arc;
 use core::time::Duration;
 
+use chrono::NaiveDate;
 use eyeball_im::VectorDiff;
 use loaf_core::core::Core;
 use loaf_core::rooms::{LiveList, RoomId, SyncState};
@@ -113,8 +114,7 @@ fn event(id: &str, sent: u64, kind: &str, content: &Value, more: &Value) -> Sync
 
 /// The day label's row for the day `sent` falls on here.
 fn day(sent: u64) -> String {
-    let date = Date::local(Timestamp::from_millis(sent));
-    format!("day {}-{}-{}", date.year, date.month, date.day)
+    format!("day {}", NaiveDate::from(Date::local(Timestamp::from_millis(sent))))
 }
 
 /// Each row as a line: a day, an emote, or a message with its place, its
@@ -123,7 +123,7 @@ fn day(sent: u64) -> String {
 fn lines(rows: &[TimelineRow]) -> Vec<String> {
     rows.iter()
         .map(|row| match row {
-            TimelineRow::Day(date) => format!("day {}-{}-{}", date.year, date.month, date.day),
+            TimelineRow::Day(date) => format!("day {}", NaiveDate::from(*date)),
             TimelineRow::Emote(emote) => {
                 let name = emote.sender.name.as_deref().unwrap_or(emote.sender.id.as_str());
                 format!("emote {} {name} {}", emote.id.as_str(), emote.action)
@@ -844,6 +844,30 @@ async fn events_missed_after_the_start_can_be_loaded() {
     fixture.answer.set(&[newest], 1);
 
     wait_for_state(&mut states, &loaded(OlderLoad::More)).await;
+}
+
+#[tokio::test]
+async fn events_missed_while_a_page_waits_for_its_rows_can_be_loaded() {
+    let fixture = room_holding(&[text("$2", "mika", SENT + 1000, "two")]).await;
+    mount_messages(&fixture.homeserver.mock, ROOM, &[], None).await;
+    let timeline = fixture.timeline();
+    let mut states = timeline.states();
+    wait_for_state(&mut states, &loaded(OlderLoad::More)).await;
+    timeline.load_older();
+    wait_for_state(&mut states, &loaded(OlderLoad::Loading)).await;
+    // The page has reached the start and waits for rows it doesn't bring.
+    sleep(Duration::from_millis(300)).await;
+
+    let newest = room(&fixture.members, &[text("$9", "mika", SENT + 9000, "nine")]).limited();
+    fixture.answer.set(&[newest], 1);
+
+    wait_for_lines(
+        &mut timeline.rows(),
+        &[day(SENT + 9000), "lead $9 Mika text: nine".to_owned()],
+    )
+    .await;
+    sleep(Duration::from_millis(300)).await;
+    assert_eq!(states.get(), loaded(OlderLoad::More));
 }
 
 #[tokio::test]

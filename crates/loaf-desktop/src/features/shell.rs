@@ -202,8 +202,8 @@ impl From<&Space> for RailItem {
 }
 
 /// The row keyed `key` among `entries`.
-fn row_keyed(entries: Vec<ListEntry>, key: &str) -> Option<RowSpec> {
-    entries.into_iter().find_map(|entry| match entry {
+fn row_keyed<'entries>(entries: &'entries [ListEntry], key: &str) -> Option<&'entries RowSpec> {
+    entries.iter().find_map(|entry| match entry {
         ListEntry::Row(row) if row.key == key => Some(row),
         ListEntry::Row(_)
         | ListEntry::Section(_)
@@ -304,9 +304,10 @@ impl Shell {
     fn show_rows(&mut self, cx: &mut Context<Self>) {
         let entries = self.content.entries(cx);
         if let Some((key, conversation)) = &self.conversation
-            && let Some(row) = row_keyed(entries.clone(), key)
+            && let Some(row) = row_keyed(&entries, key)
         {
-            conversation.update(cx, |conversation, cx| conversation.show_as(row.name, row.lead, cx));
+            let (name, lead) = (row.name.clone(), row.lead.clone());
+            conversation.update(cx, |conversation, cx| conversation.show_as(name, lead, cx));
         }
         self.column.update(cx, |column, cx| column.show(entries, cx));
     }
@@ -321,9 +322,11 @@ impl Shell {
         }
         self.conversation = selected.and_then(|key| {
             let timeline = self.rooms.timeline(&self.content.room(&key, cx)?)?;
-            let row = row_keyed(self.content.entries(cx), &key)?;
+            let entries = self.content.entries(cx);
+            let row = row_keyed(&entries, &key)?;
+            let (name, lead) = (row.name.clone(), row.lead.clone());
             let server: SharedString = self.account.user().server_name().to_owned().into();
-            let conversation = cx.new(|cx| Conversation::new(timeline, row.name, row.lead, server, cx));
+            let conversation = cx.new(|cx| Conversation::new(timeline, name, lead, server, cx));
             Some((key, conversation))
         });
         cx.notify();

@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use chrono::{Datelike as _, Local, NaiveDate, TimeZone as _, Timelike as _};
+use chrono::{NaiveDate, Timelike as _};
 use loaf_core::ports::secret_store::SecretStoreError;
 use loaf_core::rooms::RequiredFeature;
 use loaf_core::session::{
@@ -394,10 +394,7 @@ const YESTERDAY: &str = "Yesterday";
 /// "9:12 AM". A moment the calendar can't hold reads as now.
 #[must_use]
 pub fn clock_time(sent: Timestamp) -> String {
-    let local = i64::try_from(sent.as_millis())
-        .ok()
-        .and_then(|millis| Local.timestamp_millis_opt(millis).single())
-        .unwrap_or_else(Local::now);
+    let local = sent.local();
     twelve_hour(local.hour(), local.minute())
 }
 
@@ -411,28 +408,23 @@ fn twelve_hour(hour: u32, minute: u32) -> String {
     format!("{shown}:{minute:02} {half}")
 }
 
-/// Today in this device's time zone.
+/// The label over `day`'s messages when it is `today` or the day before:
+/// "Today", "Yesterday". Any other day shows as [`written_date`].
 #[must_use]
-pub fn today() -> Date {
-    let now = Local::now();
-    Date::new(now.year(), now.month(), now.day())
+pub fn near_day_label(day: Date, today: Date) -> Option<&'static str> {
+    if day == today {
+        Some(TODAY)
+    } else if today.previous() == Some(day) {
+        Some(YESTERDAY)
+    } else {
+        None
+    }
 }
 
-/// The label over `day`'s messages when today is `today`: "Today",
-/// "Yesterday", or the date written "Dec 10, 2026".
+/// `day` written as the label over its messages: "Dec 10, 2026".
 #[must_use]
-pub fn day_label(day: Date, today: Date) -> String {
-    if day == today {
-        return TODAY.to_owned();
-    }
-    let on_calendar = |date: Date| NaiveDate::from_ymd_opt(date.year, date.month, date.day);
-    let Some(shown) = on_calendar(day) else {
-        return format!("{}-{:02}-{:02}", day.year, day.month, day.day);
-    };
-    if on_calendar(today).and_then(|date| date.pred_opt()) == Some(shown) {
-        return YESTERDAY.to_owned();
-    }
-    shown.format("%b %-d, %Y").to_string()
+pub fn written_date(day: Date) -> String {
+    NaiveDate::from(day).format("%b %-d, %Y").to_string()
 }
 
 /// An emote's line: the person's name, then what they did.
@@ -488,12 +480,17 @@ mod unit_tests {
 
     #[test]
     fn a_day_reads_today_yesterday_or_its_date() {
-        let today = Date::new(2026, 12, 19);
-        assert_eq!(day_label(Date::new(2026, 12, 19), today), "Today");
-        assert_eq!(day_label(Date::new(2026, 12, 18), today), "Yesterday");
-        assert_eq!(day_label(Date::new(2026, 12, 10), today), "Dec 10, 2026");
-        assert_eq!(day_label(Date::new(2026, 11, 30), Date::new(2026, 12, 1)), "Yesterday");
-        assert_eq!(day_label(Date::new(2026, 12, 31), Date::new(2027, 1, 1)), "Yesterday");
+        fn date(year: i32, month: u32, day: u32) -> Date {
+            NaiveDate::from_ymd_opt(year, month, day).unwrap().into()
+        }
+        let today = date(2026, 12, 19);
+        assert_eq!(near_day_label(date(2026, 12, 19), today), Some("Today"));
+        assert_eq!(near_day_label(date(2026, 12, 18), today), Some("Yesterday"));
+        assert_eq!(near_day_label(date(2026, 12, 10), today), None);
+        assert_eq!(near_day_label(date(2026, 12, 20), today), None);
+        assert_eq!(near_day_label(date(2026, 11, 30), date(2026, 12, 1)), Some("Yesterday"));
+        assert_eq!(near_day_label(date(2026, 12, 31), date(2027, 1, 1)), Some("Yesterday"));
+        assert_eq!(written_date(date(2026, 12, 10)), "Dec 10, 2026");
     }
 
     #[test]
@@ -518,13 +515,5 @@ mod unit_tests {
             "Couldn't load messages: loaf.moe answered M_FORBIDDEN: You are not in this room."
         );
         assert_eq!(sdk, "Couldn't load messages: database is locked.");
-    }
-
-    #[test]
-    fn a_failed_older_page_says_older_messages() {
-        assert_eq!(
-            couldnt_load_older_messages(NAME, &LoadError::CouldntReach(Unreachable::Connect)),
-            "Couldn't load older messages: can't reach loaf.moe."
-        );
     }
 }

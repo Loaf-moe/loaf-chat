@@ -14,8 +14,9 @@ pub use rows::{
     Unknown,
 };
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use sdk::set_timelines_broken;
-pub(crate) use sdk::{JoinedRoom, RecentRooms};
+pub(crate) use sdk::JoinedRoom;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use sdk::{break_timelines, mend_timelines};
 
 use alloc::sync::{Arc, Weak};
 use core::fmt;
@@ -24,7 +25,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use eyeball::SharedObservable;
 use eyeball_im::ObservableVector;
-use futures_util::future::{self, Either};
+use futures_util::future::{self, BoxFuture, Either};
 use futures_util::{StreamExt as _, pin_mut};
 use tokio::sync::{Notify, watch};
 use tokio::time::{sleep, timeout};
@@ -44,8 +45,8 @@ const ROWS_WAIT: Duration = Duration::from_secs(2);
 pub struct Timeline {
     /// What the task that follows the room keeps; gone once the task is.
     shared: Weak<Shared>,
-    /// The task that follows the room; `None` until it is spawned.
-    task: Option<AbortOnDrop>,
+    /// The task that follows the room, stopped when this is dropped.
+    _task: AbortOnDrop,
 }
 
 /// What a timeline's task keeps current.
@@ -61,27 +62,19 @@ struct Shared {
 }
 
 impl Timeline {
-    /// A timeline of `room` and the work that keeps it current, for the
-    /// caller to run in a task and hand back with [`Self::holding`].
-    pub(crate) fn following(room: JoinedRoom) -> (Self, impl Future<Output = ()> + Send + 'static) {
+    /// A timeline of `room`, kept current by work that `spawn` runs in a
+    /// task.
+    pub(crate) fn following(room: JoinedRoom, spawn: impl FnOnce(BoxFuture<'static, ()>) -> AbortOnDrop) -> Self {
         let shared = Arc::new(Shared {
             rows: Mutex::default(),
             state: SharedObservable::new(TimelineState::opening()),
             older_wanted: Notify::new(),
             oldest_shown: watch::Sender::new(None),
         });
-        let timeline = Self {
-            shared: Arc::downgrade(&shared),
-            task: None,
-        };
-        (timeline, async move { shared.follow(&room).await })
-    }
-
-    /// The same timeline, stopping `task` when it is dropped.
-    pub(crate) fn holding(self, task: AbortOnDrop) -> Self {
+        let held = Arc::downgrade(&shared);
         Self {
-            shared: self.shared,
-            task: Some(task),
+            shared: held,
+            _task: spawn(Box::pin(async move { shared.follow(&room).await })),
         }
     }
 
@@ -131,16 +124,18 @@ impl Timeline {
 impl fmt::Debug for Timeline {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Timeline")
-            .field("following", &self.task.is_some())
+            .field("following", &(self.shared.strong_count() > 0))
             .finish_non_exhaustive()
     }
 }
 
 impl Shared {
-    /// Keeps the rows and the state showing `room`'s messages until the
-    /// room's timeline ends. Dropping this future drops them, which ends
-    /// every list and every state handed out.
+    /// Asks sync for every event of `room`, then keeps the rows and the
+    /// state showing its messages for as long as it is polled. Dropping
+    /// this future drops them, which ends every list and every state
+    /// handed out.
     async fn follow(&self, room: &JoinedRoom) {
+        room.subscribe().await;
         let timeline = retried(
             || LiveTimeline::build(room),
             |error| self.set_newest(Load::Failed(error)),
@@ -148,13 +143,19 @@ impl Shared {
         .await;
         let (items, changes) = timeline.items().await;
         let holds_an_event = items.iter().any(|item| matches!(item, Item::Event(_)));
-        self.show(&items);
+        self.show(items);
         self.set_newest(if holds_an_event { Load::Loaded } else { Load::Loading });
         let show_changes = async {
             pin_mut!(changes);
             while let Some(items) = changes.next().await {
-                self.show(&items);
+                self.show(items);
             }
+        };
+        let load_pages = async {
+            if !holds_an_event {
+                self.load_newest(&timeline).await;
+            }
+            self.load_older_pages(&timeline).await
         };
         // Runs after `load_pages` on each wake, so a page that reached the
         // start is published before a later loss of it is.
@@ -171,16 +172,16 @@ impl Shared {
                 });
             }
         };
-        future::join3(show_changes, self.load_pages(&timeline, !holds_an_event), reopen_older).await;
+        future::join3(show_changes, load_pages, reopen_older).await;
     }
 
     /// Shows `items` as the room's rows.
-    fn show(&self, items: &[Item]) {
-        reconcile(&mut lock(&self.rows), rows_of(items));
+    fn show(&self, items: Vec<Item>) {
         let oldest = items.iter().find_map(|item| match item {
             Item::Event(event) => Some(event.id.clone()),
             Item::Day(_) => None,
         });
+        reconcile(&mut lock(&self.rows), rows_of(items));
         self.oldest_shown.send_if_modified(|shown| {
             let changed = *shown != oldest;
             *shown = oldest;
@@ -188,26 +189,28 @@ impl Shared {
         });
     }
 
-    /// Loads a page of older messages each time one is asked for, after
-    /// loading one unasked when `first_is_due`: a room that holds no
-    /// event has loaded its newest messages once a page has, or once
-    /// sync brings an event, which ends the tries of that page. A page
+    /// Loads the newest messages of a room that holds no event: they
+    /// have loaded once a page has, or once sync brings an event, which
+    /// ends the tries of that page. A page that fails is tried again
+    /// until it loads.
+    async fn load_newest(&self, timeline: &LiveTimeline) {
+        let mut oldest_shown = self.oldest_shown.subscribe();
+        let page = self.load_page(timeline, |error| self.set_newest(Load::Failed(error)));
+        let synced = async { drop(oldest_shown.wait_for(Option::is_some).await) };
+        pin_mut!(page, synced);
+        let older = match future::select(page, synced).await {
+            Either::Left((older, _synced)) => older,
+            Either::Right(((), _page)) => OlderLoad::More,
+        };
+        self.state.set(TimelineState {
+            newest: Load::Loaded,
+            older,
+        });
+    }
+
+    /// Loads a page of older messages each time one is asked for. A page
     /// that fails is tried again until it loads.
-    async fn load_pages(&self, timeline: &LiveTimeline, first_is_due: bool) -> ! {
-        if first_is_due {
-            let mut oldest_shown = self.oldest_shown.subscribe();
-            let page = self.load_page(timeline, |error| self.set_newest(Load::Failed(error)));
-            let synced = async { drop(oldest_shown.wait_for(Option::is_some).await) };
-            pin_mut!(page, synced);
-            let older = match future::select(page, synced).await {
-                Either::Left((older, _synced)) => older,
-                Either::Right(((), _page)) => OlderLoad::More,
-            };
-            self.state.set(TimelineState {
-                newest: Load::Loaded,
-                older,
-            });
-        }
+    async fn load_older_pages(&self, timeline: &LiveTimeline) -> ! {
         loop {
             self.older_wanted.notified().await;
             let older = self
@@ -223,14 +226,19 @@ impl Shared {
     /// when the page brings none: the SDK answers before its timeline
     /// holds the page, a caller told of more may ask for the next page
     /// at once, and one told of the start draws the rows as all there
-    /// are.
+    /// are. A page that reached the start says there are more when a
+    /// sync that skipped events has since left the timeline short of it.
     async fn load_page(&self, timeline: &LiveTimeline, report: impl FnMut(LoadError)) -> OlderLoad {
         let mut oldest_shown = self.oldest_shown.subscribe();
         let before = oldest_shown.borrow_and_update().clone();
         let older = retried(|| timeline.load_older(), report).await;
         // A timeout means the page brought no rows.
         drop(timeout(ROWS_WAIT, oldest_shown.wait_for(|oldest| *oldest != before)).await);
-        older
+        if older == OlderLoad::Start && timeline.is_short_of_start().await {
+            OlderLoad::More
+        } else {
+            older
+        }
     }
 
     /// Publishes `newest` as the state of the newest messages.

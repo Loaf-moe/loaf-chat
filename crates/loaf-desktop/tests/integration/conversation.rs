@@ -9,7 +9,7 @@ use loaf_core::test_support::{
     HeldResponse, MessagesAnswer, RoomListAnswer, SyncedEvent, SyncedRoom, break_timelines, mend_timelines,
     messages_answer, messages_requests, mount_hierarchy, mount_messages,
 };
-use loaf_core::timeline::LoadError;
+use loaf_core::timeline::{Date, LoadError, Timestamp};
 use loaf_desktop::messages;
 use serde_json::json;
 use tokio::time::{sleep, timeout};
@@ -209,6 +209,75 @@ fn a_room_with_no_messages_says_so(cx: &mut TestAppContext) {
 
     pick(cx, "general");
     wait_for(cx, &text(messages::NO_MESSAGES_YET));
+}
+
+#[gpui::test]
+fn a_room_that_is_loading_shows_the_loaf(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let mut held = None;
+    let (cx, _chat) = Chat::open_before(cx, &ports, &[room("general", &[])], async |server| {
+        held = Some(hold_older(server, &[], None).await);
+    });
+
+    pick(cx, "general");
+    wait_for(cx, "loading-loaf");
+    assert!(!is_shown(cx, &text(messages::NO_MESSAGES_YET)));
+
+    held.unwrap().release();
+    wait_for(cx, &text(messages::NO_MESSAGES_YET));
+    assert!(!is_shown(cx, "loading-loaf"));
+}
+
+#[gpui::test]
+fn an_older_page_that_fails_under_no_message_shows_why_and_recovers(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    // A reaction to a message the page doesn't hold has no row.
+    let reaction = SyncedEvent::raw(json!({
+        "type": "m.reaction",
+        "event_id": "$2",
+        "sender": "@mika:example.org",
+        "origin_server_ts": SENT,
+        "content": { "m.relates_to": { "rel_type": "m.annotation", "event_id": "$0", "key": "+1" } },
+    }));
+    let mut held = None;
+    let (cx, chat) = Chat::open_before(cx, &ports, &[room("general", &[])], async |server| {
+        held = Some(hold_older(server, &[reaction], Some("before the reaction")).await);
+    });
+    chat.older.refuse("M_FORBIDDEN", "You are not in this room");
+    let refused = LoadError::Refused(Refusal {
+        code: "M_FORBIDDEN".to_owned(),
+        message: "You are not in this room".to_owned(),
+    });
+    let sentence = text(&messages::couldnt_load_older_messages(SERVER, &refused));
+
+    pick(cx, "general");
+    held.unwrap().release();
+    wait_for(cx, &sentence);
+    assert!(!is_shown(cx, "loading-loaf"));
+
+    chat.older.set(&[wrote("$1", "mika", "morning")], None);
+    wait_for(cx, &text("morning"));
+    assert!(!is_shown(cx, &sentence));
+}
+
+#[gpui::test]
+fn an_event_with_no_row_of_its_own_shows_its_json_under_its_day(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let poll = json!({
+        "type": "moe.loaf.poll",
+        "event_id": "$1",
+        "sender": "@mika:example.org",
+        "origin_server_ts": SENT,
+        "content": { "question": "lunch?" },
+    });
+    let (cx, _chat) = Chat::open(cx, &ports, &[room("general", &[SyncedEvent::raw(poll.clone())])]);
+    let day = Date::local(Timestamp::from_millis(SENT));
+    let label = messages::near_day_label(day, Date::today()).map_or_else(|| messages::written_date(day), str::to_owned);
+
+    pick(cx, "general");
+    wait_for(cx, &text(&poll.to_string()));
+    assert!(is_shown(cx, &text(&label)));
+    assert!(is_shown(cx, &text("Mika")));
 }
 
 #[gpui::test]

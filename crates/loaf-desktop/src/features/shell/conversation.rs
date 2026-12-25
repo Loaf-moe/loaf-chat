@@ -6,7 +6,7 @@ use gpui::{
     Styled as _, Subscription, Window, div,
 };
 use loaf_core::timeline::{
-    Date, Load, Message, MessageContent, OlderLoad, RunPlace, Sender, Timeline, TimelineRow, TimelineState,
+    Date, Load, MessageContent, OlderLoad, RunPlace, Sender, Timeline, TimelineRow, TimelineState,
 };
 
 use crate::bridge::{Bridge, ObservedTimeline, TimelineChange};
@@ -26,7 +26,7 @@ pub struct Conversation {
     /// The server the messages come from, as errors name it.
     server: SharedString,
     /// The room's rows and how far they have loaded.
-    timeline: Entity<ObservedTimeline>,
+    timeline: Entity<ObservedTimeline<ShownRow>>,
     /// How far the rows are scrolled.
     list: Entity<MessageListState>,
     /// Applies the rows' changes to the list, and loads older messages as
@@ -54,10 +54,12 @@ impl Conversation {
         let following = [
             cx.subscribe(&timeline, |this, _, change: &TimelineChange, cx| {
                 this.list.update(cx, |list, cx| {
-                    for change in &change.0 {
+                    for change in change.changes() {
                         list.apply(*change, cx);
                     }
                 });
+                this.load_older_when_due(cx);
+                cx.notify();
             }),
             cx.observe(&timeline, |this, _, cx| {
                 // What is over the first row follows the load state.
@@ -84,14 +86,13 @@ impl Conversation {
         cx.notify();
     }
 
-    /// Asks for a page of older messages when there may be more and the
-    /// list is near its top, or shows no row at all: a room whose held
-    /// events all fold into other messages.
+    /// Asks for a page of older messages when the list is near its top,
+    /// or shows no row at all: a room whose held events all fold into
+    /// other messages. The timeline takes the ask only when there may be
+    /// more and none is loading.
     fn load_older_when_due(&self, cx: &App) {
         let timeline = self.timeline.read(cx);
-        let state = timeline.state();
-        let near_top = timeline.rows().is_empty() || self.list.read(cx).is_near_top();
-        if near_top && state.newest == Load::Loaded && state.older == OlderLoad::More {
+        if timeline.rows().is_empty() || self.list.read(cx).is_near_top() {
             timeline.load_older();
         }
     }
@@ -102,14 +103,18 @@ impl Conversation {
         let rows = self.timeline.clone();
         let slot = self.timeline.clone();
         let server = self.server.clone();
-        let today = messages::today();
-        MessageList::new("messages", &self.list, move |index, _, cx| {
-            rows.read(cx)
-                .rows()
-                .get(index)
-                .map_or_else(|| div().into_any_element(), |row| draw_row(row, today))
-        })
-        .above(move |_, cx| draw_older_notice(&slot.read(cx).state().older, &server))
+        let today = Date::today();
+        MessageList::new(
+            "messages",
+            &self.list,
+            move |index, _, cx| {
+                rows.read(cx)
+                    .rows()
+                    .get(index)
+                    .map_or_else(|| div().into_any_element(), |row| row.draw(today))
+            },
+            move |_, cx| draw_older_notice(&slot.read(cx).state().older, &server),
+        )
     }
 
     /// What fills the pane while the room shows no row: the loading loaf,
@@ -150,47 +155,109 @@ fn draw_older_notice(older: &OlderLoad, server: &str) -> AnyElement {
 
 /// The name a sender shows by: their display name, or their user id's
 /// local part when it is missing or blank.
-fn shown_name(sender: &Sender) -> String {
+fn shown_name(sender: &Sender) -> &str {
     sender
         .name
         .as_deref()
         .map(str::trim)
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| sender.id.local_part())
-        .to_owned()
 }
 
-/// `row` as it draws; day labels read against `today`.
-fn draw_row(row: &TimelineRow, today: Date) -> AnyElement {
-    match row {
-        TimelineRow::Day(day) => DayLabel::new(messages::day_label(*day, today)).into_any_element(),
-        TimelineRow::Message(message) => draw_message(message).into_any_element(),
-        TimelineRow::Emote(emote) => EmoteRow::new(
-            emote.id.as_str().to_owned(),
-            messages::emote(&shown_name(&emote.sender), &emote.action),
-        )
-        .into_any_element(),
+/// A row of the room with its words as the list draws them, worked out
+/// once, as the row arrives.
+enum ShownRow {
+    /// A day that has messages.
+    Day {
+        /// The day.
+        day: Date,
+        /// The day written out, which labels it once it is neither today
+        /// nor yesterday.
+        written: SharedString,
+    },
+    /// The first message of a run.
+    Lead {
+        /// The event's id, which names the row.
+        id: SharedString,
+        /// The sender's user id.
+        person: SharedString,
+        /// The name the sender shows by.
+        name: SharedString,
+        /// When it was sent, on the clock.
+        time: SharedString,
+        /// What it says.
+        body: MessageBody,
+    },
+    /// A message under another from the same sender.
+    Continued {
+        /// The event's id, which names the row.
+        id: SharedString,
+        /// What it says.
+        body: MessageBody,
+    },
+    /// An action someone sent.
+    Emote {
+        /// The event's id, which names the row.
+        id: SharedString,
+        /// The sender's name, then the action.
+        line: SharedString,
+    },
+}
+
+impl From<&TimelineRow> for ShownRow {
+    /// `row` with its words as the list draws them.
+    fn from(row: &TimelineRow) -> Self {
+        match row {
+            TimelineRow::Day(day) => Self::Day {
+                day: *day,
+                written: messages::written_date(*day).into(),
+            },
+            TimelineRow::Message(message) => {
+                let id = message.id.as_str().to_owned().into();
+                let body = match &message.content {
+                    MessageContent::Text(text) => MessageBody::Text(text.body.clone().into()),
+                    MessageContent::Notice(notice) => MessageBody::Text(notice.body.clone().into()),
+                    MessageContent::Unknown(unknown) => MessageBody::RawJson(unknown.json.clone().into()),
+                };
+                match message.place {
+                    RunPlace::Lead => Self::Lead {
+                        id,
+                        person: message.sender.id.as_str().to_owned().into(),
+                        name: shown_name(&message.sender).to_owned().into(),
+                        time: messages::clock_time(message.sent).into(),
+                        body,
+                    },
+                    RunPlace::Continued => Self::Continued { id, body },
+                }
+            }
+            TimelineRow::Emote(emote) => Self::Emote {
+                id: emote.id.as_str().to_owned().into(),
+                line: messages::emote(shown_name(&emote.sender), &emote.action).into(),
+            },
+        }
     }
 }
 
-/// `message` as its row: the first of a run under its sender's avatar,
-/// name and time, or a continued one.
-fn draw_message(message: &Message) -> MessageRow {
-    let id = message.id.as_str().to_owned();
-    let body = match &message.content {
-        MessageContent::Text(text) => MessageBody::Text(text.body.clone().into()),
-        MessageContent::Notice(notice) => MessageBody::Text(notice.body.clone().into()),
-        MessageContent::Unknown(unknown) => MessageBody::RawJson(unknown.json.clone().into()),
-    };
-    match message.place {
-        RunPlace::Lead => MessageRow::lead(
-            id,
-            message.sender.id.as_str().to_owned(),
-            shown_name(&message.sender),
-            messages::clock_time(message.sent),
-            body,
-        ),
-        RunPlace::Continued => MessageRow::continued(id, body),
+impl ShownRow {
+    /// The row as it draws; a day's label reads against `today`.
+    fn draw(&self, today: Date) -> AnyElement {
+        match self {
+            Self::Day { day, written } => {
+                let label =
+                    messages::near_day_label(*day, today).map_or_else(|| written.clone(), SharedString::new_static);
+                DayLabel::new(label).into_any_element()
+            }
+            Self::Lead {
+                id,
+                person,
+                name,
+                time,
+                body,
+            } => MessageRow::lead(id.clone(), person.clone(), name.clone(), time.clone(), body.clone())
+                .into_any_element(),
+            Self::Continued { id, body } => MessageRow::continued(id.clone(), body.clone()).into_any_element(),
+            Self::Emote { id, line } => EmoteRow::new(id.clone(), line.clone()).into_any_element(),
+        }
     }
 }
 

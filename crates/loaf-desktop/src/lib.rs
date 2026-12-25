@@ -30,7 +30,7 @@ mod test_support;
 pub mod ui;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-pub use bridge::{Bridge, BridgeError, Latest, ObservedRows, ObservedProfile, ObservedSync, TimelineChange, ObservedTimeline};
+pub use bridge::{Bridge, BridgeError, Latest, ObservedProfile, ObservedRows, ObservedSync};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use features::sign_in::LOAF_MOE;
 #[cfg(any(target_os = "macos", target_os = "linux"))]

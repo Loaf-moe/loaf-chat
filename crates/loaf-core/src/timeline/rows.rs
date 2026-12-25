@@ -1,7 +1,7 @@
 //! The rows a room's messages show as, and how days and runs are worked
 //! out.
 
-use chrono::{Datelike as _, Local, TimeZone as _};
+use chrono::{DateTime, Local, NaiveDate, TimeZone as _};
 
 use crate::rooms::Keyed;
 use crate::session::UserId;
@@ -150,35 +150,53 @@ impl Timestamp {
     pub const fn as_millis(self) -> u64 {
         self.0
     }
-}
 
-/// A calendar day.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Date {
-    /// The year, such as 2026.
-    pub year: i32,
-    /// The month, 1 to 12.
-    pub month: u32,
-    /// The day of the month, from 1.
-    pub day: u32,
-}
-
-impl Date {
-    /// The day `day` of `month` in `year`.
+    /// This moment in this device's time zone. A moment the calendar
+    /// can't hold reads as now.
     #[must_use]
-    pub const fn new(year: i32, month: u32, day: u32) -> Self {
-        Self { year, month, day }
-    }
-
-    /// The day `moment` falls on in this device's time zone. A moment the
-    /// calendar can't hold falls on today.
-    #[must_use]
-    pub fn local(moment: Timestamp) -> Self {
-        let local = i64::try_from(moment.as_millis())
+    pub fn local(self) -> DateTime<Local> {
+        i64::try_from(self.0)
             .ok()
             .and_then(|millis| Local.timestamp_millis_opt(millis).single())
-            .unwrap_or_else(Local::now);
-        Self::new(local.year(), local.month(), local.day())
+            .unwrap_or_else(Local::now)
+    }
+}
+
+/// A day on the calendar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Date(NaiveDate);
+
+impl Date {
+    /// The day `moment` falls on in this device's time zone.
+    #[must_use]
+    pub fn local(moment: Timestamp) -> Self {
+        Self(moment.local().date_naive())
+    }
+
+    /// Today in this device's time zone.
+    #[must_use]
+    pub fn today() -> Self {
+        Self(Local::now().date_naive())
+    }
+
+    /// The day before this one; `None` on the calendar's first day.
+    #[must_use]
+    pub fn previous(self) -> Option<Self> {
+        self.0.pred_opt().map(Self)
+    }
+}
+
+impl From<NaiveDate> for Date {
+    /// The calendar day `day`.
+    fn from(day: NaiveDate) -> Self {
+        Self(day)
+    }
+}
+
+impl From<Date> for NaiveDate {
+    /// The day as chrono writes it, to format.
+    fn from(day: Date) -> Self {
+        day.0
     }
 }
 
@@ -207,29 +225,25 @@ pub(crate) struct Event {
 /// What an event holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Content {
-    /// An `m.text` message.
-    Text(Text),
-    /// An `m.notice` message.
-    Notice(Notice),
+    /// What shows as a message: a text, a notice, or any other event.
+    Message(MessageContent),
     /// An `m.emote` message's action.
     Emote(String),
-    /// Any other event.
-    Unknown(Unknown),
 }
 
 /// `items` as rows: each day that has an event under it, each emote on its
 /// own line, and each other event as a message that leads its sender's run
 /// or continues it. A run is one sender's messages in a row; a day, an
 /// emote or another sender ends it.
-pub(crate) fn rows_of(items: &[Item]) -> Vec<TimelineRow> {
+pub(crate) fn rows_of(items: Vec<Item>) -> Vec<TimelineRow> {
     let mut rows: Vec<TimelineRow> = Vec::with_capacity(items.len());
     for item in items {
         let row = match item {
             Item::Day(day) => {
                 rows.pop_if(|above| matches!(above, TimelineRow::Day(_)));
-                TimelineRow::Day(*day)
+                TimelineRow::Day(day)
             }
-            Item::Event(event) => event.to_row(rows.last()),
+            Item::Event(event) => event.into_row(rows.last()),
         };
         rows.push(row);
     }
@@ -239,27 +253,23 @@ pub(crate) fn rows_of(items: &[Item]) -> Vec<TimelineRow> {
 
 impl Event {
     /// This event as the row under `above`.
-    fn to_row(&self, above: Option<&TimelineRow>) -> TimelineRow {
-        let content = match &self.content {
-            Content::Emote(action) => {
-                return TimelineRow::Emote(Emote {
-                    id: self.id.clone(),
-                    sender: self.sender.clone(),
-                    sent: self.sent,
-                    action: action.clone(),
-                });
-            }
-            Content::Text(text) => MessageContent::Text(text.clone()),
-            Content::Notice(notice) => MessageContent::Notice(notice.clone()),
-            Content::Unknown(unknown) => MessageContent::Unknown(unknown.clone()),
-        };
-        TimelineRow::Message(Message {
-            id: self.id.clone(),
-            sender: self.sender.clone(),
-            sent: self.sent,
-            place: self.place_under(above),
-            content,
-        })
+    fn into_row(self, above: Option<&TimelineRow>) -> TimelineRow {
+        let place = self.place_under(above);
+        match self.content {
+            Content::Emote(action) => TimelineRow::Emote(Emote {
+                id: self.id,
+                sender: self.sender,
+                sent: self.sent,
+                action,
+            }),
+            Content::Message(content) => TimelineRow::Message(Message {
+                id: self.id,
+                sender: self.sender,
+                sent: self.sent,
+                place,
+                content,
+            }),
+        }
     }
 
     /// Where this event's message sits under `above`: it continues a run
@@ -293,7 +303,16 @@ mod unit_tests {
     }
 
     fn text(id: &str, user: &str) -> Item {
-        said(id, user, Content::Text(Text { body: id.to_owned() }))
+        said(
+            id,
+            user,
+            Content::Message(MessageContent::Text(Text { body: id.to_owned() })),
+        )
+    }
+
+    /// The `day`th of December 2026.
+    fn december(day: u32) -> Date {
+        NaiveDate::from_ymd_opt(2026, 12, day).unwrap().into()
     }
 
     /// Each row as a word: a day, an emote, or a message's place.
@@ -312,7 +331,7 @@ mod unit_tests {
 
     #[test]
     fn one_persons_messages_lead_then_continue() {
-        let rows = rows_of(&[
+        let rows = rows_of(vec![
             text("$1", "@mika:x.org"),
             text("$2", "@mika:x.org"),
             text("$3", "@mika:x.org"),
@@ -322,7 +341,7 @@ mod unit_tests {
 
     #[test]
     fn another_sender_starts_a_run() {
-        let rows = rows_of(&[
+        let rows = rows_of(vec![
             text("$1", "@mika:x.org"),
             text("$2", "@mika:x.org"),
             text("$3", "@juno:x.org"),
@@ -333,30 +352,30 @@ mod unit_tests {
 
     #[test]
     fn a_day_starts_a_run() {
-        let rows = rows_of(&[
+        let rows = rows_of(vec![
             text("$1", "@mika:x.org"),
-            Item::Day(Date::new(2026, 12, 19)),
+            Item::Day(december(19)),
             text("$2", "@mika:x.org"),
         ]);
         assert_eq!(shape(&rows), ["lead", "day", "lead"]);
-        assert_eq!(rows.get(1), Some(&TimelineRow::Day(Date::new(2026, 12, 19))));
+        assert_eq!(rows.get(1), Some(&TimelineRow::Day(december(19))));
     }
 
     #[test]
     fn a_day_with_nothing_under_it_is_left_out() {
-        let rows = rows_of(&[
-            Item::Day(Date::new(2026, 12, 17)),
-            Item::Day(Date::new(2026, 12, 18)),
+        let rows = rows_of(vec![
+            Item::Day(december(17)),
+            Item::Day(december(18)),
             text("$1", "@mika:x.org"),
-            Item::Day(Date::new(2026, 12, 19)),
+            Item::Day(december(19)),
         ]);
         assert_eq!(shape(&rows), ["day", "lead"]);
-        assert_eq!(rows.first(), Some(&TimelineRow::Day(Date::new(2026, 12, 18))));
+        assert_eq!(rows.first(), Some(&TimelineRow::Day(december(18))));
     }
 
     #[test]
     fn an_emote_ends_the_run_and_the_next_message_leads() {
-        let rows = rows_of(&[
+        let rows = rows_of(vec![
             text("$1", "@mika:x.org"),
             said("$2", "@mika:x.org", Content::Emote("waves".to_owned())),
             text("$3", "@mika:x.org"),
@@ -367,9 +386,13 @@ mod unit_tests {
     #[test]
     fn an_unknown_event_sits_in_a_run() {
         let json = Unknown { json: "{}".to_owned() };
-        let rows = rows_of(&[
+        let rows = rows_of(vec![
             text("$1", "@juno:x.org"),
-            said("$2", "@juno:x.org", Content::Unknown(json.clone())),
+            said(
+                "$2",
+                "@juno:x.org",
+                Content::Message(MessageContent::Unknown(json.clone())),
+            ),
         ]);
         assert_eq!(shape(&rows), ["lead", "continued"]);
         let Some(TimelineRow::Message(second)) = rows.get(1) else {
@@ -380,9 +403,16 @@ mod unit_tests {
 
     #[test]
     fn a_removed_lead_hands_the_lead_on() {
-        let both = rows_of(&[text("$1", "@mika:x.org"), text("$2", "@mika:x.org")]);
-        let one = rows_of(&[text("$2", "@mika:x.org")]);
+        let both = rows_of(vec![text("$1", "@mika:x.org"), text("$2", "@mika:x.org")]);
+        let one = rows_of(vec![text("$2", "@mika:x.org")]);
         assert_eq!(shape(&both), ["lead", "continued"]);
         assert_eq!(shape(&one), ["lead"]);
+    }
+
+    #[test]
+    fn a_moment_the_calendar_cant_hold_reads_as_now() {
+        let before = Local::now();
+        let read = Timestamp::from_millis(u64::MAX).local();
+        assert!(before <= read && read <= Local::now());
     }
 }

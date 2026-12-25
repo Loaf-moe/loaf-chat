@@ -46,7 +46,7 @@ impl PaneHeader {
 impl RenderOnce for PaneHeader {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = *cx.global::<Scheme>();
-        let label = format!("pane-header {}", self.name);
+        let name = self.name.clone();
         let lead = match self.lead {
             Lead::None => None,
             Lead::Icon(icon) => Some(
@@ -58,7 +58,7 @@ impl RenderOnce for PaneHeader {
             Lead::Avatar(avatar) => Some(avatar.size(AvatarSize::Xs).into_any_element()),
         };
         div()
-            .debug_selector(move || label)
+            .debug_selector(move || format!("pane-header {name}"))
             .flex()
             .flex_col()
             .flex_none()

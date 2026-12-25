@@ -366,8 +366,12 @@ fn room_list_answer_counting(rooms: &[SyncedRoom], total: Option<u32>) -> Respon
 /// The body of the room list's sliding sync answer when nothing has
 /// changed since the last one: the count of rooms and no room.
 fn unchanged_room_list_body(total: Option<u32>) -> Value {
-    let lists = total.map_or_else(|| json!({}), |total| json!({ "all_rooms": { "count": total } }));
-    json!({ "pos": "0", "lists": lists, "rooms": {} })
+    json!({ "pos": "0", "lists": counted_lists(total), "rooms": {} })
+}
+
+/// An answer's `lists`: the one list counting `total` rooms, or none.
+fn counted_lists(total: Option<u32>) -> Value {
+    total.map_or_else(|| json!({}), |total| json!({ "all_rooms": { "count": total } }))
 }
 
 /// The body of [`room_list_answer_counting`].
@@ -389,10 +393,9 @@ fn room_list_body(rooms: &[SyncedRoom], total: Option<u32>) -> Value {
         })
         .collect();
     let synced: Map<String, Value> = rooms.iter().map(|room| (room.id.clone(), room.to_json())).collect();
-    let lists = total.map_or_else(|| json!({}), |total| json!({ "all_rooms": { "count": total } }));
     json!({
         "pos": "0",
-        "lists": lists,
+        "lists": counted_lists(total),
         "rooms": synced,
         "extensions": {
             "account_data": {
@@ -877,7 +880,7 @@ pub async fn forget_server_versions(account: &Account) -> Result<(), SeamError> 
 ///
 /// The store wouldn't take the value that says so.
 pub async fn break_timelines(account: &Account) -> Result<(), StoreError> {
-    account.set_timelines_broken(true).await
+    account.break_timelines().await
 }
 
 /// Lets timelines open on `account`'s store again.
@@ -886,7 +889,7 @@ pub async fn break_timelines(account: &Account) -> Result<(), StoreError> {
 ///
 /// The store wouldn't drop the value that broke them.
 pub async fn mend_timelines(account: &Account) -> Result<(), StoreError> {
-    account.set_timelines_broken(false).await
+    account.mend_timelines().await
 }
 
 /// The rows `account`'s store keeps for `space`, read from the store

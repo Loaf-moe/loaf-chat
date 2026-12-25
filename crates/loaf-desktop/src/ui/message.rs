@@ -4,8 +4,8 @@
 //! left with no bubble; names, text, emotes and raw JSON can be selected.
 
 use gpui::{
-    App, Div, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce,
-    SharedString, Stateful, Styled as _, Window, div, px,
+    App, Div, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    RenderOnce, SharedString, Stateful, Styled as _, Window, div, px,
 };
 use gpui_base::SelectableText as Selectable;
 use gpui_component::{Icon, IconName};
@@ -99,7 +99,7 @@ impl MessageRow {
 /// starting `left` in. Under the pointer it fills with `surface-hover`;
 /// `id` names it, which is what has it draw again as the pointer comes
 /// and goes.
-fn row(id: &SharedString, left: Pixels, scheme: &Scheme) -> Stateful<Div> {
+fn draw_row(id: &SharedString, left: Pixels, scheme: &Scheme) -> Stateful<Div> {
     let fill = scheme.surface_hover;
     div()
         .id(part_key(&ElementId::Name(id.clone()), "row"))
@@ -109,6 +109,11 @@ fn row(id: &SharedString, left: Pixels, scheme: &Scheme) -> Stateful<Div> {
         .pl(left)
         .pr(SPACE_4)
         .hover(move |row| row.bg(fill))
+}
+
+/// The alert icon beside what failed, in `color`.
+fn draw_alert(color: Hsla) -> Icon {
+    Icon::new(IconName::CircleAlert).size(ICON_SM).text_color(color)
 }
 
 /// `body` as it draws under a name: text, or raw JSON on its block.
@@ -134,12 +139,7 @@ fn draw_body(id: &SharedString, body: MessageBody, scheme: &Scheme) -> Div {
             .px(SPACE_3)
             .rounded(RADIUS_LG)
             .bg(scheme.danger_soft)
-            .child(
-                div()
-                    .flex_none()
-                    .mt(ROW_PAD)
-                    .child(Icon::new(IconName::CircleAlert).size(ICON_SM).text_color(scheme.danger)),
-            )
+            .child(div().flex_none().mt(ROW_PAD).child(draw_alert(scheme.danger)))
             .child(
                 div()
                     .flex_1()
@@ -154,7 +154,7 @@ impl RenderOnce for MessageRow {
         let scheme = *cx.global::<Scheme>();
         let named = self.id.clone();
         let body = draw_body(&self.id, self.body, &scheme);
-        let hovering = row(&self.id, if self.head.is_some() { SPACE_4 } else { INDENT }, &scheme)
+        let hovering = draw_row(&self.id, if self.head.is_some() { SPACE_4 } else { INDENT }, &scheme)
             .debug_selector(move || format!("message-row {named}"));
         let Some(head) = self.head else {
             return div().w_full().child(hovering.child(body));
@@ -223,7 +223,7 @@ impl RenderOnce for EmoteRow {
         let scheme = *cx.global::<Scheme>();
         let named = self.id.clone();
         let words = self.line.clone();
-        let hovering = row(&self.id, INDENT, &scheme);
+        let hovering = draw_row(&self.id, INDENT, &scheme);
         let key = part_key(&ElementId::Name(self.id), "text");
         div().w_full().pt(SPACE_4).child(
             hovering.child(
@@ -280,8 +280,8 @@ impl RenderOnce for DayLabel {
     }
 }
 
-/// What a notice says.
-enum Notice {
+/// What a load notice says.
+enum Said {
     /// Messages are loading; an older page names what loads beside the loaf.
     Loading(Option<SharedString>),
     /// They didn't load: one sentence naming what failed and why.
@@ -303,7 +303,7 @@ pub struct LoadNotice {
     /// Names the loaf's loop or the sentence's selection.
     id: ElementId,
     /// What it says.
-    notice: Notice,
+    notice: Said,
     /// Where it sits.
     place: Place,
 }
@@ -313,7 +313,7 @@ impl LoadNotice {
     pub fn loading(id: impl Into<ElementId>) -> Self {
         Self {
             id: id.into(),
-            notice: Notice::Loading(None),
+            notice: Said::Loading(None),
             place: Place::Pane,
         }
     }
@@ -323,7 +323,7 @@ impl LoadNotice {
     pub fn loading_older(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
-            notice: Notice::Loading(Some(label.into())),
+            notice: Said::Loading(Some(label.into())),
             place: Place::AboveOldest,
         }
     }
@@ -332,7 +332,7 @@ impl LoadNotice {
     pub fn failed(id: impl Into<ElementId>, sentence: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
-            notice: Notice::Failed(sentence.into()),
+            notice: Said::Failed(sentence.into()),
             place: Place::Pane,
         }
     }
@@ -341,7 +341,7 @@ impl LoadNotice {
     pub fn failed_older(id: impl Into<ElementId>, sentence: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
-            notice: Notice::Failed(sentence.into()),
+            notice: Said::Failed(sentence.into()),
             place: Place::AboveOldest,
         }
     }
@@ -356,21 +356,15 @@ impl RenderOnce for LoadNotice {
             Place::AboveOldest => (frame.w_full().pt(SPACE_4).px(SPACE_4), TextStyle::Caption),
         };
         match self.notice {
-            Notice::Loading(None) => frame.child(LoadingLoaf::new(self.id)),
-            Notice::Loading(Some(label)) => frame
+            Said::Loading(None) => frame.child(LoadingLoaf::new(self.id)),
+            Said::Loading(Some(label)) => frame
                 .child(LoadingLoaf::new(self.id).small())
                 .child(Text::new(style, label).tone(Tone::Muted)),
-            Notice::Failed(sentence) => frame
-                .child(
-                    div()
-                        .flex_none()
-                        .child(Icon::new(IconName::CircleAlert).size(ICON_SM).text_color(scheme.danger)),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .child(SelectableText::new(self.id, style, sentence).tone(Tone::Body)),
-                ),
+            Said::Failed(sentence) => frame.child(div().flex_none().child(draw_alert(scheme.danger))).child(
+                div()
+                    .min_w_0()
+                    .child(SelectableText::new(self.id, style, sentence).tone(Tone::Body)),
+            ),
         }
     }
 }

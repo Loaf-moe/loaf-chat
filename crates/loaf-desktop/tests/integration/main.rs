@@ -16,7 +16,7 @@ mod browser;
 #[cfg(test)]
 mod channel_list;
 #[cfg(test)]
-mod messages;
+mod conversation;
 #[cfg(test)]
 mod password;
 #[cfg(test)]
