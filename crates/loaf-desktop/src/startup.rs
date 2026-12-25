@@ -137,12 +137,15 @@ fn log_writer(dir: &Path) -> Option<(NonBlocking, WorkerGuard)> {
 ///
 /// - `LiveKit`'s engine at every level: its lines hold the call token, TURN
 ///   credentials and ICE passwords;
+/// - `LiveKit`'s room below info: at debug it logs the sync state it sends
+///   when a call is resumed, with the ICE passwords in it;
 /// - a websocket's handshake below info: at trace it is the whole request,
 ///   with the call token in it;
 /// - `WebRTC` below error: it warns about every frame whose key doesn't
 ///   fit, and its debug lines can hold media keys.
 fn is_withheld(target: &str, level: Level) -> bool {
     target.starts_with("livekit::rtc_engine")
+        || (target.starts_with("livekit::room") && level > Level::INFO)
         || (target.starts_with("tungstenite") && level > Level::INFO)
         || (target.starts_with("libwebrtc") && level > Level::ERROR)
 }
@@ -316,7 +319,6 @@ mod unit_tests {
     use std::path::{Path, PathBuf};
 
     use tempfile::TempDir;
-
     use tracing::Level;
 
     use super::{is_withheld, log_writer};
@@ -365,8 +367,18 @@ mod unit_tests {
             assert!(is_withheld("livekit::rtc_engine", level));
             assert!(is_withheld("livekit::rtc_engine::rtc_session", level));
         }
-        assert!(!is_withheld("livekit::room", Level::DEBUG));
         assert!(!is_withheld("livekit_signaling::signal_stream", Level::INFO));
+    }
+
+    #[test]
+    fn a_calls_room_is_logged_without_its_sync_state() {
+        // The sync state, with the ICE passwords in it, is logged at debug.
+        for level in [Level::DEBUG, Level::TRACE] {
+            assert!(is_withheld("livekit::room", level));
+        }
+        for level in [Level::INFO, Level::ERROR] {
+            assert!(!is_withheld("livekit::room", level));
+        }
     }
 
     #[test]

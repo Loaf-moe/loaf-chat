@@ -75,9 +75,11 @@ slice lets a person join a voice channel's call, hear the others, and leave.
   LiveKit's and libwebrtc's log lines land in the app's log. Kept out of
   it whatever `RUST_LOG` asks for: LiveKit's engine (`livekit::rtc_engine`)
   at every level, whose lines hold the call token, TURN credentials and ICE
-  passwords; `tungstenite` below info, whose trace line is the handshake
-  request with the call token; `libwebrtc` below error, which warns about
-  every frame whose key doesn't fit.
+  passwords; its room (`livekit::room`) below info, whose debug line is the
+  sync state of a resumed call with the ICE passwords; `tungstenite` below
+  info, whose trace line is the handshake request with the call token;
+  `libwebrtc` below error, which warns about every frame whose key doesn't
+  fit.
 - The foot (toasts, call section, profile card) takes the clicks made on
   it: the lists scroll behind it, and a click on leave reaches no row
   there. The wheel over the foot still scrolls them.
