@@ -713,7 +713,10 @@ impl From<request_openid_token::v3::Response> for OpenIdToken {
 mod unit_tests {
     use futures_util::FutureExt as _;
     use matrix_sdk::deserialized_responses::TimelineEvent;
+    use matrix_sdk::ruma::api::EndpointError as _;
+    use matrix_sdk::ruma::api::client::uiaa::UiaaResponse;
     use matrix_sdk::ruma::events::AnySyncTimelineEvent;
+    use matrix_sdk::ruma::exports::http::Response;
     use matrix_sdk::ruma::room_id;
     use matrix_sdk::sync::{LeftRoomUpdate, Timeline};
     use matrix_sdk::test_utils::mocks::MatrixMockServer;
@@ -743,6 +746,43 @@ mod unit_tests {
                 ..Timeline::default()
             },
             ..JoinedRoomUpdate::default()
+        }
+    }
+
+    /// The error of a request the homeserver answered with `status` and
+    /// `body`.
+    fn answered(status: u16, body: &Value) -> HttpError {
+        let body = body.to_string();
+        let answer = Response::builder().status(status).body(body.as_bytes());
+        let error = UiaaResponse::from_http_response(answer.unwrap());
+        HttpError::Api(Box::new(FromHttpResponseError::Server(error)))
+    }
+
+    #[test]
+    fn an_answer_that_may_change_ends_a_call_as_it_came() {
+        let failed = |code: &str| CallError::HomeserverFailed {
+            server: "example.org".to_owned(),
+            code: code.to_owned(),
+            text: "no".to_owned(),
+        };
+        let unreachable = CallError::HomeserverUnreachable {
+            server: "example.org".to_owned(),
+        };
+        for (status, code, expected) in [
+            (500, "M_UNKNOWN", failed("M_UNKNOWN")),
+            (429, "M_LIMIT_EXCEEDED", failed("M_LIMIT_EXCEEDED")),
+            (502, "", unreachable),
+        ] {
+            let body = if code.is_empty() {
+                Value::Null
+            } else {
+                json!({ "errcode": code, "error": "no" })
+            };
+            let error = answered(status, &body);
+            assert!(!lacks_delayed_events(&error), "{status}");
+            let error = Error::from(error);
+            assert!(membership_refusal(&error).is_none(), "{status}");
+            assert_eq!(CallError::from_homeserver(&error, "example.org".to_owned()), expected);
         }
     }
 

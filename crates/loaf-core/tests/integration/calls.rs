@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use tokio::time::timeout;
 use wiremock::http::Method;
 use wiremock::matchers::{body_json, body_partial_json, method, path_regex, query_param, query_param_is_missing};
-use wiremock::{Mock, MockBuilder, ResponseTemplate};
+use wiremock::{Mock, MockBuilder, MockServer, ResponseTemplate};
 
 use crate::lists::{rooms, wait_until_ready};
 use crate::support::{MockHomeserver, TestDevice, account, empty_ok, launch_signed_in, matrix_error, wait_until};
@@ -298,6 +298,22 @@ fn delay_cancel() -> MockBuilder {
     Mock::given(method("POST")).and(path_regex("/delayed_events/"))
 }
 
+/// The answer of a homeserver with too much to do, as `text` says. The SDK
+/// asks again at once.
+fn busy(text: &str) -> ResponseTemplate {
+    let body = json!({ "errcode": "M_LIMIT_EXCEEDED", "error": text, "retry_after_ms": 0_u8 });
+    ResponseTemplate::new(429).set_body_json(body)
+}
+
+/// What a homeserver that answers each try with [`busy`] ends a call with.
+fn too_busy(text: &str) -> CallError {
+    CallError::HomeserverFailed {
+        server: "example.org".to_owned(),
+        code: "M_LIMIT_EXCEEDED".to_owned(),
+        text: text.to_owned(),
+    }
+}
+
 /// The next status, or `None` once they have ended; fails the test after
 /// five seconds without either.
 async fn next(statuses: &mut CallStatuses) -> Option<CallStatus> {
@@ -548,7 +564,7 @@ async fn a_text_channel_has_no_call_to_join() {
 async fn a_membership_this_device_left_behind_is_replaced() {
     let old = start_token_service().await;
     let left_behind = CallDevice::joined_ago("@alice:example.org", "DEVICE1", 60_000);
-    let fixture = account_in(SyncedRoom::voice(LOUNGE, "Lounge").in_call_on(&old.url(), &[left_behind])).await;
+    let fixture = account_in(lounge_room().in_call_on(&old.url(), &[left_behind])).await;
     fixture.join_lounge().await;
 
     assert_eq!(old.requests(), NONE);
@@ -563,8 +579,7 @@ async fn a_membership_this_device_left_behind_is_replaced() {
 #[tokio::test]
 async fn another_persons_backend_is_the_one_connected_to() {
     let theirs = start_token_service().await;
-    let myra = CallDevice::joined_ago("@myra:example.org", "MYRA", 60_000);
-    let fixture = account_in(SyncedRoom::voice(LOUNGE, "Lounge").in_call_on(&theirs.url(), &[myra])).await;
+    let fixture = account_in(lounge_room().in_call_on(&theirs.url(), &[myra()])).await;
     fixture.join_lounge().await;
 
     assert_eq!(theirs.requests().len(), 1);
@@ -655,8 +670,9 @@ async fn a_join_tries_a_failed_homeserver_request_again() {
     let fixture = account_in_lounge().await;
     let openid = Mock::given(method("POST")).and(path_regex("/openid/request_token$"));
     for request in [openid, membership()] {
-        let failure = request.respond_with(ResponseTemplate::new(500)).up_to_n_times(1);
-        fixture.answer(failure).await;
+        fixture
+            .answer(request.respond_with(busy("later")).up_to_n_times(1))
+            .await;
     }
 
     fixture.join_lounge().await;
@@ -685,28 +701,15 @@ async fn a_homeserver_that_refuses_the_delayed_leave_is_joined_without_it() {
 
 #[tokio::test]
 async fn a_delayed_leave_with_no_usable_answer_ends_the_join() {
-    let unreachable = CallError::HomeserverUnreachable {
-        server: "example.org".to_owned(),
-    };
-    let other = |code: &str| CallError::HomeserverFailed {
-        server: "example.org".to_owned(),
-        code: code.to_owned(),
-        text: "no".to_owned(),
-    };
-    for (answer, error) in [
-        (ResponseTemplate::new(502), unreachable),
-        (matrix_error(500, "M_UNKNOWN", "no"), other("M_UNKNOWN")),
-        (matrix_error(429, "M_LIMIT_EXCEEDED", "no"), other("M_LIMIT_EXCEEDED")),
-    ] {
-        let fixture = account_in_lounge().await;
-        fixture.answer(delayed_leave().respond_with(answer)).await;
+    let fixture = account_in_lounge().await;
+    fixture.answer(delayed_leave().respond_with(busy("too fast"))).await;
 
-        assert_eq!(fixture.fail_to_join_lounge().await, error);
+    assert_eq!(fixture.fail_to_join_lounge().await, too_busy("too fast"));
 
-        assert_eq!(fixture.requests_to("call.member").await, 3);
-        assert_eq!(fixture.memberships(), NONE);
-        assert!(fixture.device.media.connections()[0].disconnected);
-    }
+    // The SDK's short retry asks three times.
+    assert_eq!(fixture.requests_to("call.member").await, 3);
+    assert_eq!(fixture.memberships(), NONE);
+    assert!(fixture.device.media.connections()[0].disconnected);
 }
 
 #[tokio::test]
@@ -853,18 +856,18 @@ async fn a_refused_token_ends_the_join() {
 }
 
 #[tokio::test]
-async fn a_token_service_that_comes_back_is_joined_on() {
+async fn a_call_is_joining_while_its_token_service_is_tried_again() {
     let fixture = account_in_lounge().await;
     fixture.tokens.go_dark();
     fixture.calls().join(&lounge());
     wait_until(async || fixture.tokens.tries().await == 1).await;
+
+    let _elapsed = timeout(Duration::from_millis(100), fixture.wait_for_end())
+        .await
+        .unwrap_err();
+
     let status = next(&mut fixture.calls().status()).await.unwrap();
     assert_eq!(connection(&status), Some(CallConnection::Joining));
-
-    fixture.tokens.come_back();
-
-    wait_for_connection(&mut fixture.calls().status(), CallConnection::Connected).await;
-    assert_eq!(fixture.tokens.requests().len(), 1);
 }
 
 #[tokio::test]
@@ -1058,7 +1061,7 @@ async fn a_key_that_comes_before_the_connection_is_kept() {
 }
 
 #[tokio::test]
-async fn a_key_for_another_room_or_from_outside_the_call_is_dropped() {
+async fn a_key_for_another_room_or_from_outside_the_call_never_reaches_the_engine() {
     let theirs = start_token_service().await;
     let fixture = account_in(lounge_room().in_call_on(&theirs.url(), &[myra()])).await;
     fixture.join_lounge().await;
@@ -1070,6 +1073,20 @@ async fn a_key_for_another_room_or_from_outside_the_call_is_dropped() {
 
     wait_until(async || !fixture.connection_to(&theirs).unwrap().keys.is_empty()).await;
     let expected = [("@myra:example.org:MYRA".to_owned(), 2, KEY.to_vec())];
+    assert_eq!(fixture.connection_to(&theirs).unwrap().keys, expected);
+}
+
+#[tokio::test]
+async fn a_key_that_doesnt_read_leaves_the_next_one_be() {
+    let theirs = start_token_service().await;
+    let fixture = account_in(lounge_room().in_call_on(&theirs.url(), &[myra()])).await;
+    fixture.join_lounge().await;
+
+    fixture.to_device.send(SyncedToDevice::empty_call_key(myra().user));
+    fixture.to_device.send(key_of(&myra(), LOUNGE, 0));
+
+    fixture.wait_for_key_on(&theirs).await;
+    let expected = [("@myra:example.org:MYRA".to_owned(), 0, KEY.to_vec())];
     assert_eq!(fixture.connection_to(&theirs).unwrap().keys, expected);
 }
 
@@ -1160,6 +1177,19 @@ async fn a_connection_that_gives_up_ends_the_call() {
     fixture.calls().leave().await;
     assert_eq!(fixture.memberships().last(), Some(&json!({})));
     assert_eq!(fixture.call_homeserver.delay_cancels(), 1);
+}
+
+#[tokio::test]
+async fn a_connection_that_ends_without_a_word_was_lost() {
+    let fixture = account_in_lounge().await;
+    fixture.join_lounge().await;
+
+    fixture.device.media.cut_events_from(&fixture.tokens.sfu_host());
+
+    let unreachable = CallError::BackendUnreachable {
+        host: fixture.tokens.sfu_host(),
+    };
+    assert_eq!(fixture.wait_for_end().await, unreachable);
 }
 
 #[tokio::test]
@@ -1488,19 +1518,12 @@ async fn a_rate_limited_membership_is_not_a_refused_one() {
     let fixture = account_in_lounge().await;
     let account = account(&fixture.core).unwrap();
     let extend = async || extend_call_membership(&account, &lounge(), &fixture.tokens.url(), 2).await;
-    let limited = ResponseTemplate::new(429)
-        .set_body_json(json!({ "errcode": "M_LIMIT_EXCEEDED", "error": "too fast", "retry_after_ms": 0_u8 }));
     // The SDK's short retry asks three times.
     fixture
-        .answer(membership().respond_with(limited).up_to_n_times(3))
+        .answer(membership().respond_with(busy("too fast")).up_to_n_times(3))
         .await;
 
-    let limited = CallError::HomeserverFailed {
-        server: "example.org".to_owned(),
-        code: "M_LIMIT_EXCEEDED".to_owned(),
-        text: "too fast".to_owned(),
-    };
-    assert_eq!(extend().await, Err(limited));
+    assert_eq!(extend().await, Err(too_busy("too fast")));
 
     fixture
         .call_homeserver
@@ -1516,10 +1539,11 @@ async fn a_rate_limited_membership_is_not_a_refused_one() {
 #[tokio::test]
 async fn a_call_is_connected_while_another_backend_is_still_tried() {
     let first = start_token_service().await;
-    let dark = start_token_service().await;
-    dark.go_dark();
+    let slow = MockServer::start().await;
+    let (held, refusal) = HeldResponse::new(matrix_error(403, "M_FORBIDDEN", "not here"));
+    Mock::given(method("POST")).respond_with(refusal).mount(&slow).await;
     let room = lounge_room()
-        .in_call_on(&dark.url(), &[myra()])
+        .in_call_on(&slow.uri(), &[myra()])
         .in_call_on(&first.url(), &[carol()]);
     let fixture = account_in(room).await;
 
@@ -1530,10 +1554,13 @@ async fn a_call_is_connected_while_another_backend_is_still_tried() {
     assert_eq!(fixture.device.media.connections().len(), 1);
     fixture.to_device.send(key_of(&carol(), LOUNGE, 0));
     fixture.wait_for_key_on(&first).await;
-    // A refusal is where the tries end.
-    dark.refuse(403, "M_FORBIDDEN", "not here");
-    dark.come_back();
-    fixture.wait_for_unheard(&[refused_by(&dark)]).await;
+    held.release();
+    let refused = CallError::TokenRefused {
+        service: slow.address().to_string(),
+        code: "M_FORBIDDEN".to_owned(),
+        text: "not here".to_owned(),
+    };
+    fixture.wait_for_unheard(&[refused]).await;
 }
 
 #[tokio::test]

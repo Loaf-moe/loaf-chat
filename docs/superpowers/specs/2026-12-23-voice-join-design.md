@@ -566,8 +566,11 @@ with the call or the session.
 
 ## Tests
 
-- **Core, pure:** which updates of the room are a change of its call; the
-  backends to connect to from a set of memberships; the
+- **Core, pure:** which updates of the room are a change of its call; a
+  token service that comes back while it is retried (paused clock); what a
+  429, a 500 and a proxy's 502 end a call with; a membership that isn't
+  taken back, whose delayed leave stays; a membership refused during the
+  call; the backends to connect to from a set of memberships; the
   membership's content and state key; a key event's identity and index;
   which errors a refusal or an unreachable host becomes; under a paused
   clock, a token service that can't be reached is given up on after the try
@@ -581,7 +584,10 @@ with the call or the session.
     output; membership refused: each ends with its error and leaves no
     membership behind and no connection up; after a refused membership the
     call can be joined again;
-  - a token service that comes back while it is retried is joined on;
+  - each request of the join refused by the homeserver, and a store that
+    can't say who is in the call, end the join; the same store during the
+    call leaves the connections as they are;
+  - a call is joining while its token service is tried again;
   - a homeserver without delayed events still joins;
   - a restart and an extension as the homeserver receives them (when they
     are sent is a pure test under a paused clock: the core's own runtime
@@ -591,7 +597,7 @@ with the call or the session.
     the call; one for another room, from someone not in the room, or in the
     clear to an encrypted call, is dropped; one whose device leaves the call
     and is back is on its new connection; one from a device outside the
-    call never reaches the engine;
+    call never reaches the engine; one that doesn't read is passed over;
   - reconnecting and back; a connection that gives up, a removal and a
     closed room each end the call with their error and send the leave;
   - a person whose membership names no backend, or one whose URL doesn't

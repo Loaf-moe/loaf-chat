@@ -238,8 +238,8 @@ struct MadeConnection {
     disconnected: AtomicBool,
     /// Whether disconnecting it never finishes.
     hangs: AtomicBool,
-    /// Feeds the connection its events.
-    events: UnboundedSender<MediaEvent>,
+    /// Feeds the connection its events; `None` once they are over.
+    events: Mutex<Option<UnboundedSender<MediaEvent>>>,
 }
 
 /// A connection the fake engine made, as a test reads it.
@@ -279,7 +279,15 @@ impl FakeMediaEngine {
     /// next. Nothing when there is none.
     pub fn emit(&self, host: &str, event: MediaEvent) {
         if let Some(connection) = lock(&self.made).iter().rev().find(|made| made.url.contains(host)) {
-            drop(connection.events.send(event));
+            drop(lock(&connection.events).as_ref().map(|events| events.send(event)));
+        }
+    }
+
+    /// The events of every connection made so far to a URL containing
+    /// `host` are over, with no [`MediaEvent::Ended`] to say why.
+    pub fn cut_events_from(&self, host: &str) {
+        for connection in lock(&self.made).iter().filter(|made| made.url.contains(host)) {
+            *lock(&connection.events) = None;
         }
     }
 
@@ -359,7 +367,7 @@ impl MediaEngine for FakeMediaEngine {
             keys: Mutex::new(Vec::new()),
             disconnected: AtomicBool::new(false),
             hangs: AtomicBool::new(false),
-            events,
+            events: Mutex::new(Some(events)),
         });
         lock(&self.made).push(Arc::clone(&made));
         Ok(Box::new(FakeMediaConnection { made, events: receiver }))
