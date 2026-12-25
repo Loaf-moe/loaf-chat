@@ -46,6 +46,22 @@ pub(crate) struct Connections {
     received_keys: MediaKeys,
 }
 
+/// The media of a call that is going on.
+pub(crate) trait CallMedia {
+    /// Waits for the next thing to happen to the call's media and takes it
+    /// in: someone came or went, a key arrived, or a connection changed.
+    /// Nothing is lost when this stops being awaited.
+    ///
+    /// # Errors
+    ///
+    /// A connection that was up ended, or the account isn't in the room any
+    /// more.
+    fn step(&mut self) -> impl Future<Output = Result<(), CallError>> + Send;
+
+    /// How the call's media stands.
+    fn health(&self) -> MediaHealth;
+}
+
 /// How a call's media stands.
 pub(crate) struct MediaHealth {
     /// Whether every connection that was made is up, or one is being made
@@ -128,52 +144,6 @@ impl Connections {
                 done = &mut work => return Ok(done),
                 stepped = self.step() => stepped?,
             }
-        }
-    }
-
-    /// Waits for the next thing to happen to the call's media and takes it
-    /// in: someone came or went, a key arrived, or a connection changed.
-    /// Nothing is lost when this stops being awaited.
-    ///
-    /// # Errors
-    ///
-    /// A connection that was up ended, or the account isn't in the room any
-    /// more.
-    pub(crate) async fn step(&mut self) -> Result<(), CallError> {
-        if self.is_outdated {
-            return self.read_room().await;
-        }
-        select! {
-            () = self.changes.next() => self.is_outdated = true,
-            key = self.received_keys.next() => self.take_key(key),
-            advanced = advance_first(&mut self.links) => {
-                if let (index, LinkChange::CameUp) = advanced? {
-                    self.hand_keys_to(index);
-                }
-            }
-            Some((sender, standing)) = self.sender_checks.next() => self.judge_keys_of(&sender, &standing),
-            Some(()) = self.closing.next() => {}
-        }
-        Ok(())
-    }
-
-    /// How the call's media stands.
-    pub(crate) fn health(&self) -> MediaHealth {
-        let mut connections = self.links.iter().filter_map(Link::connection);
-        MediaHealth {
-            connection: if connections.any(BackendConnection::is_reconnecting) {
-                CallConnection::Reconnecting
-            } else {
-                CallConnection::Connected
-            },
-            unheard: self
-                .links
-                .iter()
-                .filter(|link| link.has_people())
-                .filter_map(Link::error)
-                .chain(self.others.iter().filter_map(|member| member.backend.as_ref().err()))
-                .cloned()
-                .collect(),
         }
     }
 
@@ -301,6 +271,45 @@ impl Connections {
             for key in self.keys.keys_of(|identity| includes(&self.others, identity)) {
                 connection.set_key(key);
             }
+        }
+    }
+}
+
+impl CallMedia for Connections {
+    async fn step(&mut self) -> Result<(), CallError> {
+        if self.is_outdated {
+            return self.read_room().await;
+        }
+        select! {
+            () = self.changes.next() => self.is_outdated = true,
+            key = self.received_keys.next() => self.take_key(key),
+            advanced = advance_first(&mut self.links) => {
+                if let (index, LinkChange::CameUp) = advanced? {
+                    self.hand_keys_to(index);
+                }
+            }
+            Some((sender, standing)) = self.sender_checks.next() => self.judge_keys_of(&sender, &standing),
+            Some(()) = self.closing.next() => {}
+        }
+        Ok(())
+    }
+
+    fn health(&self) -> MediaHealth {
+        let mut connections = self.links.iter().filter_map(Link::connection);
+        MediaHealth {
+            connection: if connections.any(BackendConnection::is_reconnecting) {
+                CallConnection::Reconnecting
+            } else {
+                CallConnection::Connected
+            },
+            unheard: self
+                .links
+                .iter()
+                .filter(|link| link.has_people())
+                .filter_map(Link::error)
+                .chain(self.others.iter().filter_map(|member| member.backend.as_ref().err()))
+                .cloned()
+                .collect(),
         }
     }
 }
