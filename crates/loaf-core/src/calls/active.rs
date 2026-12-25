@@ -385,7 +385,7 @@ async fn stay_joined(
     membership: &mut Membership<CallRoom>,
     report: &mut CallReport,
 ) -> Result<Infallible, CallError> {
-    connections.settle().await?;
+    connections.wait_until_connected().await?;
     let announce = async {
         for mut call in earlier {
             call.wait_until_settled().await;

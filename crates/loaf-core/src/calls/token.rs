@@ -184,7 +184,7 @@ pub(crate) async fn request_token(
 ) -> Result<CallToken, TokenError> {
     let body = json!({ "room": room, "openid_token": openid, "device_id": device });
     let response = http
-        .post(backend.token_url())
+        .post(backend.token_url().clone())
         .header(CONTENT_TYPE, "application/json")
         .body(body.to_string())
         .send()
