@@ -122,17 +122,10 @@ mod unit_tests {
     }
 
     #[gpui::test]
-    #[expect(clippy::arithmetic_side_effects, reason = "pixel positions are small")]
     fn text_on_a_surface_can_be_selected(cx: &mut TestAppContext) {
         let (_, cx) = themed_window(cx, WindowAppearance::Light, |_, _| Page::new("fresh from the oven"));
         cx.run_until_parked();
-        let line = cx.debug_bounds("line").unwrap();
-        let from = point(line.left() + px(1.0), line.center().y);
-        let to = point(line.right(), line.center().y);
-        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
-        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
-        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
-        cx.run_until_parked();
+        select_the_line(cx);
         cx.update(|window, cx| assert_eq!(TextSelection::selected_text(window, cx), "fresh from the oven"));
     }
 }

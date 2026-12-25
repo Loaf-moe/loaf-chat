@@ -1,6 +1,7 @@
 //! Lora, Outfit, IBM Plex Mono and Noto Color Emoji, embedded in the binary.
 
 use alloc::borrow::Cow;
+use std::sync::LazyLock;
 
 use gpui::{App, FontFallbacks};
 
@@ -54,9 +55,12 @@ pub fn register(cx: &App) -> Result<(), FontError> {
         })
 }
 
+/// The one list every text style shares.
+static EMOJI_FALLBACKS: LazyLock<FontFallbacks> = LazyLock::new(|| FontFallbacks::from_fonts(vec![EMOJI.to_owned()]));
+
 /// The fonts that draw what a family lacks, in order: the emoji family, so
 /// an emoji looks the same on every platform.
 #[must_use]
 pub fn emoji_fallbacks() -> FontFallbacks {
-    FontFallbacks::from_fonts(vec![EMOJI.to_owned()])
+    EMOJI_FALLBACKS.clone()
 }

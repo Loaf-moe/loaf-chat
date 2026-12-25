@@ -9,10 +9,8 @@ publish.workspace = true
 [lints]
 workspace = true
 
-[dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.14" }
-
 [dev-dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.14" }
 gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.14" }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]

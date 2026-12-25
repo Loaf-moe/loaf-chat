@@ -8,3 +8,5 @@ extern crate alloc;
 mod apple;
 #[cfg(test)]
 mod cosmic;
+#[cfg(test)]
+mod support;

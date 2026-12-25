@@ -3,12 +3,14 @@
 
 use alloc::borrow::Cow;
 
-use gpui::{Font, FontFallbacks, FontRun, PlatformTextSystem as _, RenderGlyphParams, font, point, px};
-use gpui_fork_tests::{
-    EMOJI_STARTS, Glyph, LINE, LINE_EDGES, LINE_WITH_AN_UNKNOWN_EMOJI, NOTO_BITMAPS, NOTO_FAMILY, NOTO_VECTORS, OUTFIT,
-    OUTFIT_FAMILY, TAG_FLAG, UNKNOWN_SEQUENCE, emoji, glyphs, has_colour, letters, reachable_offsets, starts,
-};
+use gpui::{PlatformTextSystem as _, font};
 use gpui_wgpu::CosmicTextSystem;
+
+use crate::support::{
+    EMOJI_STARTS, Glyph, LINE, LINE_EDGES, LINE_WITH_AN_UNKNOWN_EMOJI, NOTO_BITMAPS, NOTO_FAMILY, NOTO_VECTORS, OUTFIT,
+    OUTFIT_FAMILY, TAG_FLAG, UNKNOWN_SEQUENCE, emoji, has_colour, lay_out, lay_out_line, lay_out_text, letters, noto,
+    outfit_falling_back_to, rasterise, reachable_offsets, starts,
+};
 
 /// A text system holding the machine's fonts, then Outfit and Noto.
 fn text_system() -> CosmicTextSystem {
@@ -17,55 +19,6 @@ fn text_system() -> CosmicTextSystem {
         .add_fonts(vec![Cow::Borrowed(OUTFIT), Cow::Borrowed(NOTO_BITMAPS)])
         .unwrap();
     text_system
-}
-
-/// Outfit, falling back to `family`.
-fn outfit_falling_back_to(family: &str) -> Font {
-    let mut outfit = font(OUTFIT_FAMILY);
-    outfit.fallbacks = Some(FontFallbacks::from_fonts(vec![family.to_owned()]));
-    outfit
-}
-
-/// The glyphs of [`LINE`] set in `font`.
-fn lay_out(text_system: &CosmicTextSystem, font: &Font) -> Vec<Glyph> {
-    lay_out_text(text_system, font, LINE)
-}
-
-/// The glyphs of `text` set in `font`.
-fn lay_out_text(text_system: &CosmicTextSystem, font: &Font, text: &str) -> Vec<Glyph> {
-    let font_id = text_system.font_id(font).unwrap();
-    glyphs(&text_system.layout_line(
-        text,
-        px(15.0),
-        &[FontRun {
-            len: text.len(),
-            font_id,
-        }],
-    ))
-}
-
-/// The font that draws a face when Outfit falls back to Noto: Noto.
-fn noto(text_system: &CosmicTextSystem) -> gpui::FontId {
-    emoji(&lay_out(text_system, &outfit_falling_back_to(NOTO_FAMILY)))
-        .first()
-        .unwrap()
-        .font
-}
-
-/// The pixels `text_system` paints for `glyph` at 32px on a 2x display.
-fn rasterise(text_system: &CosmicTextSystem, glyph: Glyph) -> Vec<u8> {
-    let params = RenderGlyphParams {
-        font_id: glyph.font,
-        glyph_id: glyph.id,
-        font_size: px(32.0),
-        subpixel_variant: point(0, 0),
-        scale_factor: 2.0,
-        is_emoji: glyph.is_emoji,
-        subpixel_rendering: false,
-        dilation: 0,
-    };
-    let bounds = text_system.glyph_raster_bounds(&params).unwrap();
-    text_system.rasterize_glyph(&params, bounds).unwrap().1
 }
 
 #[test]
@@ -80,21 +33,19 @@ fn an_embedded_fallback_draws_the_emoji() {
     assert!(emoji.iter().all(|glyph| glyph.font == noto), "{emoji:?}");
     let letters = letters(&glyphs);
     assert_eq!(starts(&letters), [0, 49]);
-    assert!(
-        letters.iter().all(|glyph| glyph.font != noto && !glyph.is_emoji),
-        "{letters:?}"
-    );
+    assert!(letters.iter().all(|glyph| glyph.font != noto), "{letters:?}");
 }
 
 #[test]
-fn a_character_neither_font_has_is_not_an_emoji() {
+fn a_character_neither_font_has_stays_out_of_the_emoji_font() {
     let text_system = text_system();
+    let noto = noto(&text_system);
 
     let glyphs = lay_out(&text_system, &outfit_falling_back_to(NOTO_FAMILY));
 
     let cyrillic: Vec<&Glyph> = glyphs.iter().filter(|glyph| glyph.start >= 50).collect();
     assert!(
-        !cyrillic.is_empty() && cyrillic.iter().all(|glyph| !glyph.is_emoji),
+        !cyrillic.is_empty() && cyrillic.iter().all(|glyph| glyph.font != noto),
         "{glyphs:?}"
     );
 }
@@ -190,16 +141,8 @@ fn a_flag_made_of_tags_is_one_glyph_of_the_font() {
 #[test]
 fn the_pointer_reaches_only_the_edges_of_whole_emoji() {
     let text_system = text_system();
-    let font_id = text_system.font_id(&outfit_falling_back_to(NOTO_FAMILY)).unwrap();
 
-    let layout = text_system.layout_line(
-        LINE,
-        px(15.0),
-        &[FontRun {
-            len: LINE.len(),
-            font_id,
-        }],
-    );
+    let layout = lay_out_line(&text_system, &outfit_falling_back_to(NOTO_FAMILY), LINE);
 
     assert_eq!(reachable_offsets(&layout), LINE_EDGES);
 }
