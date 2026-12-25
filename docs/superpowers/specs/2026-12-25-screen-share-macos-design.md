@@ -159,13 +159,15 @@ How a change reaches a running share:
 
 Which encoder:
 
-1. **VP8, as the camera.** Software. Not measured: 2560 by 1440 or a
-   Retina screen's own size (4112 by 2580 here) at 60 frames a second is
-   expected to be more than it encodes in time, and frames would be
-   dropped.
-2. **H.264 through VideoToolbox** for the share: hardware, and it reads
-   the pixel buffer with no conversion. Whether Element Call and the
-   call server take an H.264 share from this client isn't known yet.
+1. **H.264 through VideoToolbox (Chris, 2026-12-25: "Why would you even
+   suggest VP8?").** Hardware, and it reads the pixel buffer with no
+   conversion; nearly every machine decodes it in hardware. Hardware
+   H.264 commonly stops near 4096 by 2304, so "source" is the content's
+   own size scaled down to fit that. That the call server and Element
+   Call take the share is checked in the real call.
+2. **VP8, as the camera.** Software: a conversion to I420 and a software
+   encode per frame, and not enough for the larger sizes at 60 frames a
+   second.
 
 Bitrates beyond LiveKit's presets are ours to set: this doc's numbers are
 1.5 Mbit/s for 720p, 3 for 1080p, 5 for 1440p and 8 for source at 30
@@ -175,7 +177,7 @@ frames a second, 0.6 times that at 15 and 1.5 times at 60.
 
 | Path | Copies and conversions |
 |---|---|
-| The share to the encoder | none of ours. The system scales the content to the size asked for on the GPU. A software encoder (VP8) converts the pixel buffer to I420 once, inside WebRTC |
+| The share to the encoder | none: the system scales the content to the size asked for on the GPU, and VideoToolbox encodes the pixel buffer as it is |
 | The share to the sharer's own screen | none: the same pixel buffer is drawn |
 | The share's sound | one pass per 20 ms buffer: 32-bit float in two planes to interleaved 16-bit, the only form `NativeAudioSource` takes |
 | A screen that isn't changing | nothing: the system sends no frame |
