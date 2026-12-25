@@ -12,6 +12,8 @@ workspace = true
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.14" }
 gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.14" }
+# The version wgpu validates the renderer's shaders with.
+naga = { version = "=30.0.2", features = ["wgsl-in"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 gpui_apple = { package = "gpui-pre-apple", version = "=0.3.14", features = ["font-kit", "runtime_shaders"] }

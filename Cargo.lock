@@ -3223,6 +3223,7 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-apple",
  "gpui-pre-wgpu",
+ "naga",
 ]
 
 [[package]]
