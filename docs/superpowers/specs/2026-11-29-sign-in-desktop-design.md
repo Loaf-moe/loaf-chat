@@ -212,10 +212,11 @@ The states are the approved mockups 1–7; the signed-in placeholder is 8.
   the form column, above the page's title, on every page (discovering,
   choose, browser, password, server entry, unreachable, no way in). It
   stands outside the page fade, so changing page doesn't fade it again,
-  and it has no dismiss button. The view reads it from `signed_out` at
-  each render. It goes once a sign-in attempt starts, password or browser:
-  core clears the restore error as the attempt starts, answers `None`
-  and publishes `SignedOut` again, which redraws the screen. The stored
+  and it has no dismiss button. The screen observes `SessionModel` and keeps
+  the restore error the session last reported. It goes once a sign-in
+  attempt starts, password or browser: core clears the restore error as the
+  attempt starts and publishes `SignedOut` again, and the screen, seeing
+  it changed, redraws without it. The stored
   session and its store stay as they are unless the attempt succeeds,
   which replaces them. The banner stays gone whether
   the attempt is refused, fails, is cancelled or succeeds. An attempt
@@ -271,13 +272,14 @@ body is the cause, in one sentence.
 | `SecretStore(Denied)` | Keychain access was denied. |
 | `SecretStore(Other { message })` | Your keychain failed: <message>. |
 | `SyncSetup(error)` | core's text for the error as a sentence: it already reads "couldn't set up sync on the account's store: …", so the first letter is capitalised and a full stop added |
-| `Unreadable(cause)` | The saved session is unreadable. |
+| `Unreadable(cause)` | The saved session is unreadable: <core's text for the cause>. As in "The saved session is unreadable: the text is cut short at line 1, column 1." |
 | `NoPassphrase` | The saved session's passphrase is missing. |
 | `StoreWontOpen { message }` | The saved session wouldn't open: <message>. |
 | `SessionRefused { message }` | core's text for the error as a sentence: "The Matrix store wouldn't take the stored session: <message>." |
 | `KeysMissing` | The saved session's encryption keys are missing. |
 
-Core logs the unreadable session's message.
+The unreadable session's cause says how and where it failed to parse and
+never quotes a stored value.
 
 Every error face keeps a way forward: the form or buttons it sits above,
 "try again", or "use another server".

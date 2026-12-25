@@ -4,7 +4,7 @@ use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
-use loaf_core::session::{Server, SignedOut};
+use loaf_core::session::{RestoreError, Server};
 
 use super::copy::{
     self, ANOTHER_SERVER, COULDNT_SIGN_IN, NO_WAY_IN, USE_A_PASSWORD, cant_sign_in_to, continue_with, finish_on, found,
@@ -90,7 +90,7 @@ impl Render for SignInScreen {
                     .flex()
                     .flex_col()
                     .gap(SPACE_3)
-                    .children(restore_banner(&self.signed_out))
+                    .children(self.restore_error.as_ref().map(restore_banner))
                     .child(PageFade::new(page, div().flex().flex_col().gap(SPACE_3).children(form))),
             )),
         )
@@ -119,13 +119,11 @@ fn scrolling_pane(column: impl IntoElement) -> impl IntoElement {
         )
 }
 
-/// Why the stored session didn't restore, if it didn't: it stays on every
-/// page until a sign-in attempt starts.
-fn restore_banner(signed_out: &SignedOut) -> Option<Banner> {
-    signed_out.restore_error().map(|error| {
-        let (title, body) = copy::restore_banner(&error);
-        Banner::new(BannerTone::Danger, title).body(body)
-    })
+/// Why the stored session didn't restore: it stays on every page until a
+/// sign-in attempt starts.
+fn restore_banner(error: &RestoreError) -> Banner {
+    let (title, body) = copy::restore_banner(error);
+    Banner::new(BannerTone::Danger, title).body(body)
 }
 
 /// A server's ways in: a button per browser method, the password form, and

@@ -234,6 +234,12 @@ impl Avatar {
         self
     }
 
+    /// The fill and initials pair it draws in, picked by its id.
+    #[must_use]
+    pub fn pair(&self) -> Pair {
+        Pair::for_id(&self.id)
+    }
+
     /// The initials this avatar draws: a room's are lowercase, and a 24px
     /// avatar draws only the first.
     fn shown_initials(&self) -> SharedString {
@@ -257,7 +263,7 @@ impl RenderOnce for Avatar {
             Shape::Person => RADIUS_FULL,
             Shape::Room => measure.room_radius,
         };
-        let (fill, ink) = Pair::for_id(&self.id).colors(&scheme);
+        let (fill, ink) = self.pair().colors(&scheme);
         let shown = self.shown_initials();
         let face = div()
             .size(measure.side)

@@ -22,7 +22,8 @@ const LOCKED: &str = "error: couldn't restore your session Your keychain is lock
 /// taller than the smallest window.
 const LONG_KEYCHAIN_FAILURE: &str = "The user name or passphrase you entered is not correct, so the login keychain at ~/Library/Keychains/login.keychain-db stayed locked and loaf couldn't read the saved session";
 /// The banner's label for an unreadable stored session.
-const UNREADABLE: &str = "error: couldn't restore your session The saved session is unreadable.";
+const UNREADABLE: &str =
+    "error: couldn't restore your session The saved session is unreadable: the text is cut short at line 1, column 1.";
 
 /// A server with two browser sign-ins and password, which takes alice and
 /// lets her sign out.

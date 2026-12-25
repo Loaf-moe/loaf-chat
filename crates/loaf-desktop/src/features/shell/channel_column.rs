@@ -160,7 +160,7 @@ impl From<&DirectRow> for ListEntry {
                 key: room.as_str().to_owned().into(),
                 name: name.clone().into(),
                 lead: Lead::Avatar(match kind {
-                    ConversationKind::Person { user: _ } => Avatar::person(room.as_str().to_owned(), name.clone()),
+                    ConversationKind::Person { user } => Avatar::person(user.as_str().to_owned(), name.clone()),
                     ConversationKind::Group => Avatar::room(room.as_str().to_owned(), name.clone()),
                 }),
                 nested: false,
@@ -187,6 +187,7 @@ mod unit_tests {
     use loaf_core::session::UserId;
 
     use super::*;
+    use crate::ui::avatar::Pair;
 
     /// The room `!{name}:x`.
     fn id(name: &str) -> RoomId {
@@ -346,6 +347,36 @@ mod unit_tests {
             ])
         };
         assert_eq!(keys(&projects("Projects")), keys(&projects("Plans and projects")));
+    }
+
+    /// The colours of the avatar leading `entry`.
+    fn avatar_pair(entry: &ListEntry) -> Pair {
+        let lead = match entry {
+            ListEntry::Row(row) => &row.lead,
+            ListEntry::Label { key: _, name: _, lead } => lead,
+            ListEntry::Section(_) => panic!("a section has no avatar"),
+        };
+        let Lead::Avatar(avatar) = lead else {
+            panic!("no avatar leads the entry");
+        };
+        avatar.pair()
+    }
+
+    #[test]
+    fn a_person_keeps_their_colour_when_a_second_room_with_them_appears() {
+        let bob = UserId::try_from("@bob:x").unwrap();
+        let room = id("lounge");
+        assert_ne!(Pair::for_id(room.as_str()), Pair::for_id(bob.as_str()));
+        let only_room = ListEntry::from(&DirectRow::Conversation {
+            room,
+            name: "Bob".to_owned(),
+            kind: ConversationKind::Person { user: bob.clone() },
+        });
+        let label = ListEntry::from(&DirectRow::Person {
+            user: bob,
+            name: "Bob".to_owned(),
+        });
+        assert_eq!(avatar_pair(&only_room), avatar_pair(&label));
     }
 
     #[test]

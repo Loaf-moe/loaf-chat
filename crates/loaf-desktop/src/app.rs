@@ -2,8 +2,8 @@
 
 use alloc::sync::Arc;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, Global, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, Task, Window, div, px,
+    AnyElement, AppContext as _, Context, Entity, Global, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, Styled as _, Subscription, Task, Window, div, px,
 };
 
 use loaf_core::core::AppState;
@@ -78,13 +78,6 @@ impl Page {
                 )
         )
     }
-
-    /// Redraws the sign-in screen; does nothing on the other pages.
-    fn redraw_sign_in(&self, cx: &mut App) {
-        if let Self::SignIn(screen) = self {
-            screen.update(cx, |_, cx| cx.notify());
-        }
-    }
 }
 
 impl Render for Root {
@@ -158,7 +151,7 @@ impl Root {
     fn from_bridge(bridge: Bridge, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let session = bridge.session_model(cx);
         cx.set_global(bridge);
-        let page = Self::build_page(session.read(cx).state().clone(), window, cx);
+        let page = Self::build_page(&session, window, cx);
         let observing = cx.observe_in(&session, window, |this, _, window, cx| {
             this.show_page_for_session(window, cx);
         });
@@ -176,12 +169,12 @@ impl Root {
         }
     }
 
-    /// The page for `state`.
-    fn build_page(state: SessionState, window: &mut Window, cx: &mut Context<Self>) -> Page {
-        match state {
+    /// The page for the state `session` holds.
+    fn build_page(session: &Entity<SessionModel>, window: &mut Window, cx: &mut Context<Self>) -> Page {
+        match session.read(cx).state().clone() {
             SessionState::SignedOut(signed_out) => {
                 let home = cx.global::<Home>().0.clone();
-                Page::SignIn(cx.new(|cx| SignInScreen::new(home, signed_out, window, cx)))
+                Page::SignIn(cx.new(|cx| SignInScreen::new(home, signed_out, session, cx)))
             }
             SessionState::SignedIn(account) => Bridge::sync_model(&account.rooms(), cx)
                 .and_then(|sync| Self::build_signed_in_page(account, sync, window, cx))
@@ -269,8 +262,7 @@ impl Root {
     }
 
     /// Swaps the page when the session signs in or out. A page already
-    /// showing its state stays; a sign-in screen redraws, since it reads
-    /// the restore error, which a sign-in attempt clears, as it draws.
+    /// showing its state stays.
     fn show_page_for_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Self::Started {
             session,
@@ -280,12 +272,11 @@ impl Root {
         else {
             return;
         };
-        let state = session.read(cx).state().clone();
-        if page.is_for(&state) {
-            page.redraw_sign_in(cx);
+        if page.is_for(session.read(cx).state()) {
             return;
         }
-        let page = Self::build_page(state, window, cx);
+        let session = session.clone();
+        let page = Self::build_page(&session, window, cx);
         self.show(page, cx);
     }
 
