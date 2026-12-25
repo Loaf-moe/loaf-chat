@@ -253,6 +253,19 @@ impl Fixture {
         }
     }
 
+    /// Waits until the call is connected on `service` too; the call is
+    /// connected once its own backend is.
+    async fn wait_for_connection_to(&self, service: &TokenService) {
+        wait_until(async || self.connection_to(service).is_some()).await;
+    }
+
+    /// The latest connection to `service`, once the call has one: a call
+    /// is connected as soon as its own backend is.
+    async fn connected_to(&self, service: &TokenService) -> FakeConnection {
+        self.wait_for_connection_to(service).await;
+        self.connection_to(service).unwrap()
+    }
+
     /// The latest connection to the homeserver's own backend.
     fn own_connection(&self) -> FakeConnection {
         self.connection_to(&self.tokens).unwrap()
@@ -1122,6 +1135,7 @@ async fn a_persons_key_reaches_the_backend_under_their_identity() {
     fixture.emit(&theirs, MediaEvent::Reconnecting);
     wait_for_connection(&mut fixture.calls().status().unwrap(), CallConnection::Reconnecting).await;
     assert_eq!(fixture.connection_to(&theirs).unwrap().keys, expected);
+    assert_eq!(fixture.connected_to(&theirs).await.keys, expected);
 }
 
 #[tokio::test]
@@ -1138,7 +1152,7 @@ async fn a_key_that_comes_before_the_connection_is_kept() {
 
     fixture.wait_for_key_on(&theirs).await;
     let expected = [("@myra:example.org:MYRA".to_owned(), 0, KEY.to_vec())];
-    assert_eq!(fixture.connection_to(&theirs).unwrap().keys, expected);
+    assert_eq!(fixture.connected_to(&theirs).await.keys, expected);
 }
 
 #[tokio::test]
@@ -1155,7 +1169,7 @@ async fn a_key_for_another_room_or_from_outside_the_call_never_reaches_the_engin
 
     fixture.wait_for_key_on(&theirs).await;
     let expected = [("@myra:example.org:MYRA".to_owned(), 2, KEY.to_vec())];
-    assert_eq!(fixture.connection_to(&theirs).unwrap().keys, expected);
+    assert_eq!(fixture.connected_to(&theirs).await.keys, expected);
 }
 
 #[tokio::test]
@@ -1189,7 +1203,7 @@ async fn a_key_that_comes_before_its_senders_membership_is_kept() {
     fixture.sync.set(&[room.in_call_on(&theirs.url(), &[carol()])], 1);
 
     let of_carol = ("@carol:example.org:CAROL".to_owned(), 0, KEY.to_vec());
-    wait_until(async || fixture.connection_to(&theirs).unwrap().keys.contains(&of_carol)).await;
+    wait_until(async || fixture.connected_to(&theirs).await.keys.contains(&of_carol)).await;
 }
 
 #[tokio::test]
@@ -1207,6 +1221,7 @@ async fn a_key_sent_in_the_clear_to_an_encrypted_call_is_dropped() {
     fixture.emit(&theirs, MediaEvent::Reconnecting);
     wait_for_connection(&mut fixture.calls().status().unwrap(), CallConnection::Reconnecting).await;
     assert_eq!(fixture.connection_to(&theirs).unwrap().keys, []);
+    assert_eq!(fixture.connected_to(&theirs).await.keys, []);
 }
 
 #[tokio::test]
@@ -1317,8 +1332,8 @@ async fn a_person_on_another_backend_gets_a_connection_and_loses_it() {
     assert_eq!(fixture.device.media.connections().len(), 3);
 
     fixture.sync.set(&[joined.left_call("@carol:example.org", "CAROL")], 1);
-    wait_until(async || fixture.connection_to(&second).unwrap().disconnected).await;
-    assert!(!fixture.connection_to(&first).unwrap().disconnected);
+    wait_until(async || fixture.connected_to(&second).await.disconnected).await;
+    assert!(!fixture.connected_to(&first).await.disconnected);
     fixture.wait_for_unheard(&[]).await;
 }
 
@@ -1350,7 +1365,7 @@ async fn one_backend_failing_leaves_the_call_up() {
 
     fixture.sync.set(&[room.left_call("@carol:example.org", "CAROL")], 1);
     fixture.wait_for_unheard(&[unreachable]).await;
-    assert!(!fixture.connection_to(&first).unwrap().disconnected);
+    assert!(!fixture.connected_to(&first).await.disconnected);
 }
 
 #[tokio::test]
@@ -1561,6 +1576,8 @@ async fn a_key_from_someone_who_isnt_in_the_room_is_dropped() {
     wait_for_connection(&mut fixture.calls().status().unwrap(), CallConnection::Reconnecting).await;
     assert_eq!(fixture.connection_to(&theirs).unwrap().keys, []);
     assert_eq!(fixture.connection_to(&second).unwrap().keys, []);
+    assert_eq!(fixture.connected_to(&theirs).await.keys, []);
+    assert_eq!(fixture.connected_to(&second).await.keys, []);
 }
 
 #[tokio::test]
@@ -1574,14 +1591,14 @@ async fn a_key_outlasts_its_device_leaving_the_call() {
     fixture.to_device.send(key_of(&carol(), LOUNGE, 0));
     fixture.wait_for_key_on(&second).await;
     fixture.sync.set(&[alone.left_call("@carol:example.org", "CAROL")], 1);
-    wait_until(async || fixture.connection_to(&second).unwrap().disconnected).await;
+    wait_until(async || fixture.connected_to(&second).await.disconnected).await;
 
     fixture.sync.set(&[both], 1);
 
     // The connection they are on now is a new one.
-    wait_until(async || !fixture.connection_to(&second).unwrap().disconnected).await;
+    wait_until(async || !fixture.connected_to(&second).await.disconnected).await;
     let expected = [("@carol:example.org:CAROL".to_owned(), 0, KEY.to_vec())];
-    wait_until(async || fixture.connection_to(&second).unwrap().keys == expected).await;
+    wait_until(async || fixture.connected_to(&second).await.keys == expected).await;
 }
 
 #[tokio::test]
@@ -1693,7 +1710,7 @@ async fn a_held_key_outlasts_a_member_list_that_cant_be_read() {
     fixture.to_device.send(key_of(&carol(), LOUNGE, 0));
     fixture.wait_for_key_on(&second).await;
     fixture.sync.set(&[alone.left_call("@carol:example.org", "CAROL")], 1);
-    wait_until(async || fixture.connection_to(&second).unwrap().disconnected).await;
+    wait_until(async || fixture.connected_to(&second).await.disconnected).await;
     let unproven = SyncedToDevice::call_key("@carol:example.org", "CAROL", LOUNGE, 0, &[9]);
     fixture.to_device.send(unproven);
     wait_until(async || members.answered() == 1).await;
@@ -1704,9 +1721,9 @@ async fn a_held_key_outlasts_a_member_list_that_cant_be_read() {
 
     fixture.sync.set(&[both], 1);
 
-    wait_until(async || !fixture.connection_to(&second).unwrap().disconnected).await;
+    wait_until(async || !fixture.connected_to(&second).await.disconnected).await;
     let expected = [("@carol:example.org:CAROL".to_owned(), 0, KEY.to_vec())];
-    wait_until(async || fixture.connection_to(&second).unwrap().keys == expected).await;
+    wait_until(async || fixture.connected_to(&second).await.keys == expected).await;
 }
 
 #[tokio::test]
@@ -2021,7 +2038,7 @@ async fn joining_publishes_the_microphone_on_the_own_backend() {
     fixture.join_lounge().await;
 
     fixture.wait_for_published(&[false]).await;
-    assert_eq!(fixture.connection_to(&theirs).unwrap().published, [false; 0]);
+    assert_eq!(fixture.connected_to(&theirs).await.published, [false; 0]);
     fixture.wait_for_unsent(&[]).await;
 }
 
@@ -2236,14 +2253,14 @@ async fn each_persons_volume_reaches_every_connection_that_carries_them() {
         .set_volume_of(&myra_id(), PersonVolume::try_from(150).unwrap());
 
     wait_until(async || {
-        let on_first = fixture.connection_to(&first).unwrap();
-        let on_second = fixture.connection_to(&second).unwrap();
+        let on_first = fixture.connected_to(&first).await;
+        let on_second = fixture.connected_to(&second).await;
         volume_on(&on_first, "@myra:example.org:MYRA") == Some(played(100, 150))
             && volume_on(&on_second, "@myra:example.org:LAPTOP") == Some(played(100, 150))
     })
     .await;
     // Carol is played as she is sent.
-    let on_first = fixture.connection_to(&first).unwrap();
+    let on_first = fixture.connected_to(&first).await;
     assert_eq!(volume_on(&on_first, "@carol:example.org:CAROL"), Some(played(100, 100)));
 }
 
@@ -2255,11 +2272,12 @@ async fn playback_volume_reaches_everyone() {
         .calls()
         .set_volume_of(&carol_id(), PersonVolume::try_from(200).unwrap());
     fixture.join_lounge().await;
+    fixture.wait_for_connection_to(&theirs).await;
 
     fixture.calls().set_playback_volume(Volume::try_from(50).unwrap());
 
     wait_until(async || {
-        let connection = fixture.connection_to(&theirs).unwrap();
+        let connection = fixture.connected_to(&theirs).await;
         volume_on(&connection, "@myra:example.org:MYRA") == Some(played(50, 100))
             && volume_on(&connection, "@carol:example.org:CAROL") == Some(played(50, 200))
     })
