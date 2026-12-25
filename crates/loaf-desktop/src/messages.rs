@@ -436,13 +436,13 @@ pub fn emote(name: &str, action: &str) -> String {
 /// Why `server` didn't hand over a channel's newest messages.
 #[must_use]
 pub fn couldnt_load_messages(server: &str, error: &LoadError) -> String {
-    format!("Couldn't load messages: {}", load_cause(server, error))
+    format!("Couldn't load messages: {}.", request_cause(server, error))
 }
 
 /// Why `server` didn't hand over a page of older messages.
 #[must_use]
 pub fn couldnt_load_older_messages(server: &str, error: &LoadError) -> String {
-    format!("Couldn't load older messages: {}", load_cause(server, error))
+    format!("Couldn't load older messages: {}.", request_cause(server, error))
 }
 
 /// The send button's label.
@@ -465,18 +465,7 @@ pub fn conversation_placeholder(name: &str) -> String {
 /// Why a message didn't reach `server`.
 #[must_use]
 pub fn couldnt_send(server: &str, error: &SendError) -> String {
-    let cause = match error {
-        SendError::CouldntReach(_) => cant_reach(server),
-        SendError::Refused(refusal) => {
-            format!(
-                "{server} answered {}: {}",
-                refusal.code,
-                refusal.message.trim_end_matches('.')
-            )
-        }
-        SendError::Sdk { message } => message.trim_end_matches('.').to_owned(),
-    };
-    format!("Couldn't send: {cause}.")
+    format!("Couldn't send: {}.", request_cause(server, error))
 }
 
 /// Why a message wasn't put in the room's queue: its store's `cause`.
@@ -492,16 +481,46 @@ pub fn couldnt_delete(cause: &str) -> String {
     format!("Couldn't delete: {}.", cause.trim_end_matches('.'))
 }
 
-/// Why messages from `server` didn't load, ending in a full stop.
-fn load_cause(server: &str, error: &LoadError) -> String {
-    match error {
-        LoadError::CouldntReach(_) => format!("{}.", cant_reach(server)),
-        LoadError::Refused(refusal) => format!(
-            "{server} answered {}: {}.",
+/// What stopped a request to a server.
+enum RequestCause<'error> {
+    /// The server gave no Matrix answer.
+    CouldntReach,
+    /// The server's answer.
+    Refused(&'error Refusal),
+    /// matrix-sdk's own text.
+    Sdk(&'error str),
+}
+
+impl<'error> From<&'error LoadError> for RequestCause<'error> {
+    fn from(error: &'error LoadError) -> Self {
+        match error {
+            LoadError::CouldntReach(_) => Self::CouldntReach,
+            LoadError::Refused(refusal) => Self::Refused(refusal),
+            LoadError::Sdk { message } => Self::Sdk(message),
+        }
+    }
+}
+
+impl<'error> From<&'error SendError> for RequestCause<'error> {
+    fn from(error: &'error SendError) -> Self {
+        match error {
+            SendError::CouldntReach(_) => Self::CouldntReach,
+            SendError::Refused(refusal) => Self::Refused(refusal),
+            SendError::Sdk { message } => Self::Sdk(message),
+        }
+    }
+}
+
+/// What stopped a request to `server`, with no full stop.
+fn request_cause<'error>(server: &str, cause: impl Into<RequestCause<'error>>) -> String {
+    match cause.into() {
+        RequestCause::CouldntReach => cant_reach(server),
+        RequestCause::Refused(refusal) => format!(
+            "{server} answered {}: {}",
             refusal.code,
             refusal.message.trim_end_matches('.')
         ),
-        LoadError::Sdk { message } => format!("{}.", message.trim_end_matches('.')),
+        RequestCause::Sdk(message) => message.trim_end_matches('.').to_owned(),
     }
 }
 

@@ -242,8 +242,17 @@ pub(crate) struct UnsentText {
     pub sent: Timestamp,
     /// What it says.
     pub body: String,
-    /// Why the last try at sending it failed, when it did.
-    pub failure: Option<SendError>,
+    /// What became of the last try at sending it.
+    pub attempt: Attempt,
+}
+
+/// What became of the last try at sending an unsent text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Attempt {
+    /// It is queued or on its way.
+    Pending,
+    /// It failed.
+    Failed(SendError),
 }
 
 /// An event a room's timeline holds.
@@ -316,9 +325,9 @@ impl UnsentText {
     fn into_message(self, above: Option<&TimelineRow>) -> Message {
         let place = place_under(&self.sender, above);
         Message {
-            delivery: match self.failure {
-                None => Delivery::Sending(self.unsent),
-                Some(error) => Delivery::Failed(self.unsent, error),
+            delivery: match self.attempt {
+                Attempt::Pending => Delivery::Sending(self.unsent),
+                Attempt::Failed(error) => Delivery::Failed(self.unsent, error),
             },
             sender: self.sender,
             sent: self.sent,

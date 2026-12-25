@@ -14,7 +14,7 @@ use gpui_component::{Colorize as _, Sizable as _, Size as EditorSize};
 
 use crate::messages::SEND;
 use crate::ui::icon_button::{IconButton, IconVariant, Size};
-use crate::ui::input::{EDITOR_PAD, EDITOR_SIZE, FieldFocus, field_error};
+use crate::ui::input::{EDITOR_PAD, EDITOR_SIZE, FieldFocus, Validity, field_error};
 use crate::ui::text::TextStyle;
 use crate::ui::theme::{CONTROL_MD, LINE_CONTROL, SPACE_2, Scheme};
 
@@ -29,7 +29,7 @@ const PAD_LEFT: Pixels = px(18.0);
 const PAD: Pixels = px(2.5);
 
 /// The height of a line of typed text: `body`'s.
-const LINE: Pixels = px(22.0);
+const LINE: Pixels = TextStyle::Body.face().line_height;
 /// The space above and below the typed text which, with the 2px the
 /// editor adds itself, makes one line as tall as the send button.
 const TEXT_PAD: Pixels = px(3.0);
@@ -96,7 +96,8 @@ impl RenderOnce for MessageBox {
         let state = self.state.read(cx);
         let focused = state.focus_handle(cx).is_focused(window);
         let value = state.value();
-        let focus = FieldFocus::new(self.state.entity_id(), focused, self.error.is_some(), window, cx);
+        let validity = Validity::of(self.error.as_ref());
+        let focus = FieldFocus::new(self.state.entity_id(), focused, validity, window, cx);
         let edge = focus.edge();
         let glow = focus
             .glow(CORNER)

@@ -718,10 +718,14 @@ fn a_failed_message_the_store_wont_delete_or_send_again_says_why(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn a_room_still_opening_keeps_what_is_typed(cx: &mut TestAppContext) {
+fn a_message_sent_in_a_room_still_opening_goes_once_it_opens(cx: &mut TestAppContext) {
     let ports = Ports::new();
+    let sends = RefCell::new(None);
     let general = room("general", &[wrote("$1", "mika", "morning")]);
-    let (cx, chat) = Chat::open(cx, &ports, &[general]);
+    let (cx, chat) = Chat::open_before(cx, &ports, &[general], async |server| {
+        *sends.borrow_mut() = Some(mount_sends(&server.mock, GENERAL, "$sent").await);
+    });
+    let sends = sends.into_inner().unwrap();
     ports.block_on(break_timelines(&chat.account)).unwrap();
     pick(cx, "general");
     wait_for(cx, &header("general"));
@@ -729,6 +733,11 @@ fn a_room_still_opening_keeps_what_is_typed(cx: &mut TestAppContext) {
     type_message(cx, "hello");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
+    assert!(is_shown(cx, &box_holding("")));
+    assert!(sends.bodies().is_empty(), "{:?}", sends.bodies());
 
-    assert!(is_shown(cx, &box_holding("hello")));
+    ports.block_on(mend_timelines(&chat.account)).unwrap();
+
+    wait_for(cx, &text("hello"));
+    wait_until(cx, |_| sends.bodies() == ["hello"]);
 }

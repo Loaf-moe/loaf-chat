@@ -6,7 +6,7 @@ use alloc::rc::Rc;
 use gpui::{App, Entity, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div, px};
 use loaf_core::rooms::{Channel, ConversationKind, DirectRow, RoomId, SpaceRow};
 
-use super::conversation::RoomKind;
+use super::room::RoomKind;
 use crate::messages;
 use crate::ui::avatar::Avatar;
 use crate::ui::heading::Heading;
@@ -64,12 +64,12 @@ impl RenderOnce for ChannelColumn {
 }
 
 /// The room the row keyed `key` opens, among a space's `rows`: a channel.
-pub fn space_room(rows: &[SpaceRow], key: &str) -> Option<RoomId> {
+pub fn space_room(rows: &[SpaceRow], key: &str) -> Option<(RoomId, RoomKind)> {
     rows.iter().zip(category_keys(rows)).find_map(|(row, category)| {
         let SpaceRow::Channel(channel) = row else {
             return None;
         };
-        (channel_row(channel, category.as_deref()).key().as_ref() == key).then(|| channel.id.clone())
+        (channel_row(channel, category.as_deref()).key().as_ref() == key).then(|| (channel.id.clone(), RoomKind::Channel))
     })
 }
 

@@ -164,8 +164,7 @@ impl Timeline {
     /// # Errors
     ///
     /// [`QueueError::Gone`] when the message was sent or deleted
-    /// meanwhile; [`QueueError::Ended`] and [`QueueError::Sdk`] as for
-    /// [`Self::send`].
+    /// meanwhile; the others as for [`Self::send`].
     pub fn send_again(&self, unsent: &Unsent) -> impl Future<Output = Result<(), QueueError>> + Send + use<> {
         self.ask(Action::SendAgain(unsent.clone()))
     }

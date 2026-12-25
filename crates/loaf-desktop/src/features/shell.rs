@@ -5,6 +5,7 @@
 mod channel_column;
 mod conversation;
 mod profile_card;
+mod room;
 
 use alloc::rc::Rc;
 use std::collections::HashMap;
@@ -27,8 +28,9 @@ use crate::ui::text::{Text, TextStyle, Tone};
 use crate::ui::theme::SPACE_2;
 use crate::ui::window_chrome::TitleBarRow;
 use channel_column::{ChannelColumn, home_entries, home_room, space_entries, space_room};
-use conversation::{Conversation, Room, RoomKind};
+use conversation::Conversation;
 use profile_card::ProfileCard;
+use room::{Room, RoomKind};
 
 /// How far the foot (the profile card and the problem banner) sits in from
 /// the window's left and bottom edges.
@@ -172,7 +174,7 @@ impl ColumnContent {
                 id: _,
                 rows,
                 _observing: _,
-            } => space_room(rows.read(cx).rows(), key).map(|room| (room, RoomKind::Channel)),
+            } => space_room(rows.read(cx).rows(), key),
         }
     }
 
@@ -329,9 +331,10 @@ impl Shell {
             return;
         }
         if let Some((_, closing)) = &self.conversation {
-            let (room, draft) = closing.read(cx).draft(cx);
+            let closing = closing.read(cx);
+            let draft = closing.draft(cx);
             if !draft.is_empty() {
-                self.drafts.insert(room, draft);
+                self.drafts.insert(closing.room().clone(), draft);
             }
         }
         self.conversation = selected.and_then(|key| {
