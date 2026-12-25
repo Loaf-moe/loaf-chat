@@ -11,18 +11,18 @@ use loaf_core::ports::media_engine::{MediaEnd, MediaError, MediaEvent};
 use loaf_core::rooms::RoomId;
 use loaf_core::test_support::{
     CallDevice, CallHomeserver, HeldResponse, MembersAnswer, RoomListAnswer, SyncedRoom, SyncedToDevice,
-    ToDeviceAnswer, TokenService, extend_call_membership, mount_call_backend, mount_members, mount_sliding_sync,
-    mount_to_device, restart_delayed_leave, start_token_service,
+    ToDeviceAnswer, TokenService, break_call_memberships, extend_call_membership, forget_encryption,
+    mend_call_memberships, mount_call_backend, mount_members, mount_sliding_sync, mount_to_device,
+    restart_delayed_leave, start_token_service,
 };
 use serde_json::{Value, json};
 use tokio::time::timeout;
-use url::Url;
 use wiremock::http::Method;
 use wiremock::matchers::{body_json, body_partial_json, method, path_regex, query_param, query_param_is_missing};
 use wiremock::{Mock, MockBuilder, ResponseTemplate};
 
 use crate::lists::{rooms, wait_until_ready};
-use crate::support::{MockHomeserver, TestDevice, account, empty_ok, launch_signed_in, wait_until};
+use crate::support::{MockHomeserver, TestDevice, account, empty_ok, launch_signed_in, matrix_error, wait_until};
 
 /// The voice channel the tests join.
 const LOUNGE: &str = "!v:x";
@@ -97,16 +97,10 @@ fn dave() -> CallDevice<'static> {
     CallDevice::joined_ago("@dave:example.org", "DAVE", 10_000)
 }
 
-/// The host of the `LiveKit` server `service` names.
-fn sfu_host(service: &TokenService) -> String {
-    let url = Url::parse(&service.url()).unwrap();
-    format!("sfu.{}.test", url.port().unwrap())
-}
-
 /// The refusal of `service`, told to refuse with "not here".
 fn refused_by(service: &TokenService) -> CallError {
     CallError::TokenRefused {
-        service: service.url().trim_start_matches("http://").to_owned(),
+        service: service.host(),
         code: "M_FORBIDDEN".to_owned(),
         text: "not here".to_owned(),
     }
@@ -173,19 +167,9 @@ impl Fixture {
         }
     }
 
-    /// The token service's host, with its port.
-    fn token_host(&self) -> String {
-        self.tokens.url().trim_start_matches("http://").to_owned()
-    }
-
-    /// The host of the `LiveKit` server the token service names.
-    fn sfu_host(&self) -> String {
-        sfu_host(&self.tokens)
-    }
-
     /// The latest connection to the `LiveKit` server `service` names.
     fn connection_to(&self, service: &TokenService) -> Option<FakeConnection> {
-        let host = sfu_host(service);
+        let host = service.sfu_host();
         let mut made = self.device.media.connections();
         made.retain(|connection| connection.url.contains(&host));
         made.pop()
@@ -203,7 +187,7 @@ impl Fixture {
 
     /// Has the lounge's call, connected on `service`, report `event`.
     fn emit(&self, service: &TokenService, event: MediaEvent) {
-        self.device.media.emit(&sfu_host(service), event);
+        self.device.media.emit(&service.sfu_host(), event);
     }
 
     /// Reads the statuses until a connected call has `unheard`.
@@ -268,7 +252,7 @@ enum Fault {
 impl Fault {
     /// Makes every later join in `fixture` meet this fault.
     fn cause(self, fixture: &Fixture) {
-        let fail_connects = |error| fixture.device.media.fail_connects_to(&fixture.sfu_host(), error);
+        let fail_connects = |error| fixture.device.media.fail_connects_to(&fixture.tokens.sfu_host(), error);
         match self {
             Self::NoBackend => fixture.call_homeserver.advertise_nothing(),
             Self::RefusedToken => fixture.tokens.refuse(403, "M_FORBIDDEN", "not in room"),
@@ -311,11 +295,6 @@ fn leave() -> MockBuilder {
 /// Matches the cancelling of a delayed leave.
 fn delay_cancel() -> MockBuilder {
     Mock::given(method("POST")).and(path_regex("/delayed_events/"))
-}
-
-/// A refusal in Matrix's standard form.
-fn refusal(status: u16, errcode: &str) -> ResponseTemplate {
-    ResponseTemplate::new(status).set_body_json(json!({ "errcode": errcode, "error": "no" }))
 }
 
 /// The next status, or `None` once they have ended; fails the test after
@@ -649,7 +628,7 @@ async fn leaving_disconnects_while_the_delayed_leave_is_scheduled() {
 async fn joining_again_waits_out_a_delayed_leave_that_wasnt_cancelled() {
     let fixture = account_in_lounge().await;
     fixture
-        .answer(delay_cancel().respond_with(refusal(403, "M_FORBIDDEN")))
+        .answer(delay_cancel().respond_with(matrix_error(403, "M_FORBIDDEN", "no")))
         .await;
     fixture.join_lounge().await;
     // Leaving doesn't wait the delay out.
@@ -686,9 +665,9 @@ async fn a_join_tries_a_failed_homeserver_request_again() {
 async fn a_homeserver_that_refuses_the_delayed_leave_is_joined_without_it() {
     let no_delay_id = ResponseTemplate::new(200).set_body_json(json!({ "event_id": "$sent-at-once" }));
     for answer in [
-        refusal(400, "M_UNKNOWN"),
+        matrix_error(400, "M_UNKNOWN", "no"),
         ResponseTemplate::new(404),
-        refusal(403, "M_FORBIDDEN"),
+        matrix_error(403, "M_FORBIDDEN", "no"),
         no_delay_id,
     ] {
         let fixture = account_in_lounge().await;
@@ -705,14 +684,15 @@ async fn a_delayed_leave_with_no_usable_answer_ends_the_join() {
     let unreachable = CallError::HomeserverUnreachable {
         server: "example.org".to_owned(),
     };
-    let other = |code: &str| CallError::Other {
+    let other = |code: &str| CallError::HomeserverFailed {
+        server: "example.org".to_owned(),
         code: code.to_owned(),
         text: "no".to_owned(),
     };
     for (answer, error) in [
         (ResponseTemplate::new(502), unreachable),
-        (refusal(500, "M_UNKNOWN"), other("M_UNKNOWN")),
-        (refusal(429, "M_LIMIT_EXCEEDED"), other("M_LIMIT_EXCEEDED")),
+        (matrix_error(500, "M_UNKNOWN", "no"), other("M_UNKNOWN")),
+        (matrix_error(429, "M_LIMIT_EXCEEDED", "no"), other("M_LIMIT_EXCEEDED")),
     ] {
         let fixture = account_in_lounge().await;
         fixture.answer(delayed_leave().respond_with(answer)).await;
@@ -729,7 +709,7 @@ async fn a_delayed_leave_with_no_usable_answer_ends_the_join() {
 async fn a_failed_join_ends_before_its_leave_is_answered() {
     let fixture = account_in_lounge().await;
     fixture
-        .answer(membership().respond_with(refusal(403, "M_FORBIDDEN")))
+        .answer(membership().respond_with(matrix_error(403, "M_FORBIDDEN", "no")))
         .await;
     let never = ResponseTemplate::new(200).set_delay(Duration::from_secs(60));
     fixture.answer(leave().respond_with(never)).await;
@@ -737,6 +717,7 @@ async fn a_failed_join_ends_before_its_leave_is_answered() {
     assert_eq!(
         fixture.fail_to_join_lounge().await,
         CallError::MembershipRefused {
+            server: "example.org".to_owned(),
             code: "M_FORBIDDEN".to_owned(),
             text: "no".to_owned(),
         }
@@ -764,13 +745,85 @@ async fn a_homeserver_that_knows_nothing_of_backends_has_none() {
     let fixture = account_in_lounge().await;
     let transports = Mock::given(method("GET")).and(path_regex("/rtc/transports$"));
     fixture
-        .answer(transports.respond_with(refusal(404, "M_UNRECOGNIZED")))
+        .answer(transports.respond_with(matrix_error(404, "M_UNRECOGNIZED", "no")))
         .await;
 
     assert_eq!(
         fixture.fail_to_join_lounge().await,
         CallError::NoBackend {
             server: "example.org".to_owned(),
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_homeserver_whose_backends_url_doesnt_read_says_so() {
+    let fixture = account_in_lounge().await;
+    fixture.call_homeserver.advertise("livekit.example.org/jwt");
+
+    assert_eq!(
+        fixture.fail_to_join_lounge().await,
+        CallError::InvalidBackend {
+            server: "example.org".to_owned(),
+            url: "livekit.example.org/jwt".to_owned(),
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_request_of_the_join_the_homeserver_refuses_ends_it() {
+    let transports = || Mock::given(method("GET")).and(path_regex("/rtc/transports$"));
+    let encryption = || Mock::given(method("GET")).and(path_regex("/state/m\\.room\\.encryption/?$"));
+    let openid = || Mock::given(method("POST")).and(path_regex("/openid/request_token$"));
+    let refused = CallError::HomeserverFailed {
+        server: "example.org".to_owned(),
+        code: "M_FORBIDDEN".to_owned(),
+        text: "no".to_owned(),
+    };
+    let unreachable = CallError::HomeserverUnreachable {
+        server: "example.org".to_owned(),
+    };
+    let forbidden = || matrix_error(403, "M_FORBIDDEN", "no");
+    for (request, answer, error) in [
+        (transports(), forbidden(), &refused),
+        (encryption(), forbidden(), &refused),
+        (encryption(), ResponseTemplate::new(502), &unreachable),
+        (openid(), forbidden(), &refused),
+    ] {
+        let fixture = account_in_lounge().await;
+        forget_encryption(&account(&fixture.core).unwrap(), &lounge()).await;
+        fixture.answer(request.respond_with(answer)).await;
+
+        assert_eq!(fixture.fail_to_join_lounge().await, *error);
+        assert_eq!(fixture.memberships(), NONE);
+    }
+}
+
+#[tokio::test]
+async fn a_join_asks_the_homeserver_whether_a_room_it_doesnt_know_is_encrypted() {
+    let fixture = account_in_lounge().await;
+    forget_encryption(&account(&fixture.core).unwrap(), &lounge()).await;
+    let encryption = Mock::given(method("GET")).and(path_regex("/state/m\\.room\\.encryption/?$"));
+    let encrypted = ResponseTemplate::new(200).set_body_json(json!({ "algorithm": "m.megolm.v1.aes-sha2" }));
+    fixture.answer(encryption.respond_with(encrypted)).await;
+
+    fixture.join_lounge().await;
+
+    assert!(fixture.device.media.connections()[0].encrypted);
+}
+
+#[tokio::test]
+async fn a_token_answer_with_no_token_ends_the_join() {
+    let fixture = account_in_lounge().await;
+    let no_token = json!({ "url": "wss://sfu.example" });
+    fixture
+        .tokens
+        .answer(ResponseTemplate::new(200).set_body_json(no_token));
+
+    assert_eq!(
+        fixture.fail_to_join_lounge().await,
+        CallError::TokenUnreadable {
+            service: fixture.tokens.host(),
         }
     );
 }
@@ -783,7 +836,7 @@ async fn a_refused_token_ends_the_join() {
     assert_eq!(
         fixture.fail_to_join_lounge().await,
         CallError::TokenRefused {
-            service: fixture.token_host(),
+            service: fixture.tokens.host(),
             code: "M_FORBIDDEN".to_owned(),
             text: "not in room".to_owned(),
         }
@@ -815,9 +868,67 @@ async fn a_backend_that_cant_be_reached_ends_the_join() {
     assert_eq!(
         fixture.fail_to_join_lounge().await,
         CallError::BackendUnreachable {
-            host: fixture.sfu_host(),
+            host: fixture.tokens.sfu_host(),
         }
     );
+}
+
+#[tokio::test]
+async fn a_backend_that_answers_with_an_error_is_named() {
+    let fixture = account_in_lounge().await;
+    let failing = MediaError::Other {
+        message: "503 draining".to_owned(),
+    };
+    fixture
+        .device
+        .media
+        .fail_connects_to(&fixture.tokens.sfu_host(), failing);
+
+    assert_eq!(
+        fixture.fail_to_join_lounge().await,
+        CallError::BackendFailed {
+            host: fixture.tokens.sfu_host(),
+            text: "503 draining".to_owned(),
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_store_that_cant_say_who_is_in_the_call_ends_the_join() {
+    let fixture = account_in_lounge().await;
+    break_call_memberships(&account(&fixture.core).unwrap()).await.unwrap();
+
+    assert_eq!(
+        fixture.fail_to_join_lounge().await,
+        CallError::Sdk {
+            text: "the store holds loaf.test.fail_call_memberships".to_owned(),
+        }
+    );
+    assert_eq!(fixture.device.media.connections().len(), 0);
+}
+
+#[tokio::test]
+async fn a_store_that_cant_say_who_is_in_the_call_leaves_it_as_it_is() {
+    let first = start_token_service().await;
+    let second = start_token_service().await;
+    let room = lounge_room().in_call_on(&first.url(), &[myra()]);
+    let fixture = account_in(room.clone()).await;
+    fixture.join_lounge().await;
+    let account = account(&fixture.core).unwrap();
+    break_call_memberships(&account).await.unwrap();
+
+    let room = room.in_call_on(&second.url(), &[carol()]);
+    fixture.sync.set(from_ref(&room), 1);
+    // The change has long been read by the end of these syncs.
+    for _ in 0_u8..3 {
+        fixture.wait_for_to_device().await;
+    }
+
+    assert!(fixture.connection_to(&second).is_none());
+    assert!(!fixture.connection_to(&first).unwrap().disconnected);
+    mend_call_memberships(&account).await.unwrap();
+    fixture.sync.set(&[room.in_call_on(&second.url(), &[dave()])], 1);
+    wait_until(async || fixture.connection_to(&second).is_some()).await;
 }
 
 #[tokio::test]
@@ -841,6 +952,7 @@ async fn a_refused_membership_ends_the_join() {
     assert_eq!(
         fixture.fail_to_join_lounge().await,
         CallError::MembershipRefused {
+            server: "example.org".to_owned(),
             code: "M_FORBIDDEN".to_owned(),
             text: "no power".to_owned(),
         }
@@ -888,7 +1000,7 @@ async fn each_failed_join_leaves_no_membership_and_no_connection() {
 #[tokio::test]
 async fn a_failed_join_can_be_joined_again() {
     let fixture = account_in_lounge().await;
-    let refused = membership().respond_with(refusal(403, "M_FORBIDDEN"));
+    let refused = membership().respond_with(matrix_error(403, "M_FORBIDDEN", "no"));
     fixture.answer(refused.up_to_n_times(1)).await;
     fixture.fail_to_join_lounge().await;
 
@@ -1033,7 +1145,7 @@ async fn a_connection_that_gives_up_ends_the_call() {
     fixture.emit(&fixture.tokens, MediaEvent::Ended(MediaEnd::Unreachable));
 
     let unreachable = CallError::BackendUnreachable {
-        host: fixture.sfu_host(),
+        host: fixture.tokens.sfu_host(),
     };
     assert_eq!(fixture.wait_for_end().await, unreachable);
     assert!(fixture.device.media.connections()[0].disconnected);
@@ -1044,17 +1156,19 @@ async fn a_connection_that_gives_up_ends_the_call() {
 }
 
 #[tokio::test]
-async fn being_removed_and_a_closed_room_end_the_call() {
+async fn an_end_by_the_backend_names_it() {
     let fixture = account_in_lounge().await;
-    let host = fixture.sfu_host();
+    let host = || fixture.tokens.sfu_host();
+    let agent_error = || "AgentError".to_owned();
     for (end, error) in [
-        (MediaEnd::Removed, CallError::Removed),
-        (MediaEnd::Closed, CallError::CallClosed),
+        (MediaEnd::Removed, CallError::Removed { host: host() }),
+        (MediaEnd::Closed, CallError::CallClosed { host: host() }),
+        (MediaEnd::JoinedElsewhere, CallError::JoinedElsewhere { host: host() }),
         (
-            MediaEnd::Other("DuplicateIdentity".to_owned()),
-            CallError::Other {
-                code: host,
-                text: "DuplicateIdentity".to_owned(),
+            MediaEnd::Other { message: agent_error() },
+            CallError::BackendFailed {
+                host: host(),
+                text: agent_error(),
             },
         ),
     ] {
@@ -1098,11 +1212,11 @@ async fn one_backend_failing_leaves_the_call_up() {
     fixture
         .device
         .media
-        .fail_connects_to(&sfu_host(&dark), MediaError::Unreachable);
+        .fail_connects_to(&dark.sfu_host(), MediaError::Unreachable);
     fixture.join_lounge().await;
 
     let refused = refused_by(&refusing);
-    let unreachable = CallError::BackendUnreachable { host: sfu_host(&dark) };
+    let unreachable = CallError::BackendUnreachable { host: dark.sfu_host() };
     let room = room.in_call_on(&refusing.url(), &[carol()]);
     fixture.sync.set(from_ref(&room), 1);
     fixture.wait_for_unheard(from_ref(&refused)).await;
@@ -1129,11 +1243,11 @@ async fn one_backend_failing_at_join_leaves_the_call_up() {
     fixture
         .device
         .media
-        .fail_connects_to(&sfu_host(&dark), MediaError::Unreachable);
+        .fail_connects_to(&dark.sfu_host(), MediaError::Unreachable);
 
     fixture.calls().join(&lounge());
 
-    let unreachable = CallError::BackendUnreachable { host: sfu_host(&dark) };
+    let unreachable = CallError::BackendUnreachable { host: dark.sfu_host() };
     fixture.wait_for_unheard(&[unreachable]).await;
     assert_eq!(fixture.memberships().len(), 1);
 }
@@ -1169,11 +1283,11 @@ async fn every_backend_failing_at_join_ends_the_call() {
         fixture
             .device
             .media
-            .fail_connects_to(&sfu_host(service), MediaError::Unreachable);
+            .fail_connects_to(&service.sfu_host(), MediaError::Unreachable);
     }
 
     // The error is that of the backend whose people joined first.
-    let unreachable = CallError::BackendUnreachable { host: sfu_host(&first) };
+    let unreachable = CallError::BackendUnreachable { host: first.sfu_host() };
     assert_eq!(fixture.fail_to_join_lounge().await, unreachable);
     fixture.calls().leave().await;
     assert_eq!(fixture.memberships(), NONE);
@@ -1351,7 +1465,8 @@ async fn a_rate_limited_membership_is_not_a_refused_one() {
         .answer(membership().respond_with(limited).up_to_n_times(3))
         .await;
 
-    let limited = CallError::Other {
+    let limited = CallError::HomeserverFailed {
+        server: "example.org".to_owned(),
         code: "M_LIMIT_EXCEEDED".to_owned(),
         text: "too fast".to_owned(),
     };
@@ -1361,6 +1476,7 @@ async fn a_rate_limited_membership_is_not_a_refused_one() {
         .call_homeserver
         .refuse_membership("M_FORBIDDEN", "not in the room");
     let refused = CallError::MembershipRefused {
+        server: "example.org".to_owned(),
         code: "M_FORBIDDEN".to_owned(),
         text: "not in the room".to_owned(),
     };
@@ -1398,7 +1514,7 @@ async fn leaving_while_a_backend_still_connects_leaves_nothing_connected() {
         .in_call_on(&first.url(), &[myra()])
         .in_call_on(&slow.url(), &[carol()]);
     let fixture = account_in(room).await;
-    fixture.device.media.hold_connects_to(&sfu_host(&slow));
+    fixture.device.media.hold_connects_to(&slow.sfu_host());
     fixture.join_lounge().await;
     wait_until(async || slow.requests().len() == 1).await;
 
@@ -1462,7 +1578,7 @@ async fn leaving_the_room_ends_its_call() {
 async fn leaving_waits_for_no_media_connection_to_close() {
     let fixture = account_in_lounge().await;
     fixture.join_lounge().await;
-    fixture.device.media.hang_disconnects_from(&fixture.sfu_host());
+    fixture.device.media.hang_disconnects_from(&fixture.tokens.sfu_host());
 
     timeout(Duration::from_secs(5), fixture.calls().leave()).await.unwrap();
 
@@ -1484,11 +1600,12 @@ async fn a_connection_that_ends_is_reported_while_another_still_closes() {
     let fixture = account_in(room).await;
     fixture.join_lounge().await;
     wait_until(async || fixture.device.media.connections().len() == 2).await;
-    fixture.device.media.hang_disconnects_from(&sfu_host(&second));
+    fixture.device.media.hang_disconnects_from(&second.sfu_host());
 
     fixture.emit(&first, MediaEvent::Ended(MediaEnd::Removed));
 
-    assert_eq!(fixture.wait_for_end().await, CallError::Removed);
+    let removed = CallError::Removed { host: first.sfu_host() };
+    assert_eq!(fixture.wait_for_end().await, removed);
     // Resolves once the homeserver has answered the ended call's leave.
     timeout(Duration::from_secs(5), fixture.calls().leave()).await.unwrap();
     assert!(fixture.device.media.connections().iter().all(|made| made.disconnected));
@@ -1500,7 +1617,7 @@ async fn signing_out_waits_for_no_media_connection_to_close() {
     let fixture = account_in_lounge().await;
     fixture.homeserver.mount_logout(empty_ok(), 1).await;
     fixture.join_lounge().await;
-    fixture.device.media.hang_disconnects_from(&fixture.sfu_host());
+    fixture.device.media.hang_disconnects_from(&fixture.tokens.sfu_host());
     let mut statuses = fixture.calls().status();
 
     let account = account(&fixture.core).unwrap();
@@ -1537,10 +1654,10 @@ async fn someone_who_joins_a_failed_backend_is_unheard_once_it_fails_for_them() 
     fixture
         .device
         .media
-        .fail_connects_to(&fixture.sfu_host(), MediaError::Unreachable);
+        .fail_connects_to(&fixture.tokens.sfu_host(), MediaError::Unreachable);
     fixture.device.media.release_connects();
     let unreachable = CallError::BackendUnreachable {
-        host: fixture.sfu_host(),
+        host: fixture.tokens.sfu_host(),
     };
     fixture.wait_for_unheard(&[unreachable]).await;
 }
@@ -1558,7 +1675,7 @@ async fn a_backend_tried_again_stays_unheard_while_someone_it_failed_for_is_on_i
     let refused = refused_by(&second);
     fixture.wait_for_unheard(from_ref(&refused)).await;
     second.accept();
-    fixture.device.media.hold_connects_to(&sfu_host(&second));
+    fixture.device.media.hold_connects_to(&second.sfu_host());
 
     let room = room.in_call_on(&second.url(), &[dave()]);
     fixture.sync.set(from_ref(&room), 1);
@@ -1582,7 +1699,7 @@ async fn a_call_that_ends_while_reconnecting_had_been_joined() {
 
     // The end says that the call had been joined, as `wait_for_end` checks.
     let unreachable = CallError::BackendUnreachable {
-        host: fixture.sfu_host(),
+        host: fixture.tokens.sfu_host(),
     };
     assert_eq!(fixture.wait_for_end().await, unreachable);
 }

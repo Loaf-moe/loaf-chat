@@ -1,10 +1,14 @@
-//! The only place in `calls` that touches matrix-sdk's types: a voice
-//! channel's encryption, call backends and memberships, and what the
-//! homeserver is asked for to join its call and leave it.
+//! Where `calls` talks to matrix-sdk's client and rooms: a voice channel's
+//! encryption, call backends and memberships, and what the homeserver is
+//! asked for to join its call and leave it.
 
 use core::future::{pending, ready};
+#[cfg(any(test, feature = "test-support"))]
+use core::iter::empty;
 use core::time::Duration;
 
+#[cfg(any(test, feature = "test-support"))]
+use matrix_sdk::StoreError;
 use matrix_sdk::config::RequestConfig;
 use matrix_sdk::deserialized_responses::{EncryptionInfo, RawSyncOrStrippedState, SyncOrStrippedState};
 use matrix_sdk::event_handler::EventHandlerDropGuard;
@@ -15,7 +19,7 @@ use matrix_sdk::ruma::api::client::delayed_events::delayed_state_event::unstable
 use matrix_sdk::ruma::api::client::delayed_events::update_delayed_event::{UpdateAction, unstable_v1 as update_delay};
 use matrix_sdk::ruma::api::client::rtc::RtcTransport;
 use matrix_sdk::ruma::api::client::state::send_state_event;
-use matrix_sdk::ruma::api::error::{ErrorKind, FromHttpResponseError};
+use matrix_sdk::ruma::api::error::{Error as ApiError, ErrorKind, FromHttpResponseError};
 use matrix_sdk::ruma::events::call::member::{
     ActiveFocus, ActiveLivekitFocus, Application, CallApplicationContent, CallMemberEventContent, CallMemberStateKey,
     CallScope, Focus, LivekitFocus, MembershipData,
@@ -39,9 +43,10 @@ use super::token::{CallToken, OpenIdToken, request_token_until_reached};
 use crate::rooms::RoomId;
 use crate::session::{MatrixClient, Refusal, Unreachable, UserId, server_error};
 
-/// The code of a [`CallError::Other`] that matrix-sdk reports about this
-/// device, which has none of its own.
-const SDK_FAILURE: &str = "matrix-sdk";
+/// The store's custom value that makes reading a call's memberships fail,
+/// as a store that won't answer does; only test builds read it.
+#[cfg(any(test, feature = "test-support"))]
+const FAIL_MEMBERSHIPS: &[u8] = b"loaf.test.fail_call_memberships";
 
 /// A voice channel the account has joined, as this device takes part in
 /// its call.
@@ -155,16 +160,25 @@ impl CallRoom {
     ///
     /// # Errors
     ///
-    /// [`CallError::NoBackend`] when it advertises none; otherwise the
-    /// homeserver couldn't be reached or refused to say.
+    /// [`CallError::NoBackend`] when it advertises none;
+    /// [`CallError::InvalidBackend`] when it advertises some, and the URL of
+    /// none reads; otherwise the homeserver couldn't be reached or refused to
+    /// say.
     pub(crate) async fn own_backend(&self) -> Result<Backend, CallError> {
         let transports = self.room.client().discover_rtc_transports().await;
-        transports
+        let transports = transports
             .map_err(|error| self.homeserver_error(&error.into()))?
-            .unwrap_or_default()
-            .iter()
-            .find_map(livekit_backend)
-            .ok_or_else(|| CallError::NoBackend { server: self.server() })
+            .unwrap_or_default();
+        let urls: Vec<&str> = transports.iter().filter_map(livekit_url).collect();
+        urls.iter()
+            .find_map(|url| read_backend(url))
+            .ok_or_else(|| match urls.first() {
+                Some(url) => CallError::InvalidBackend {
+                    server: self.server(),
+                    url: (*url).to_owned(),
+                },
+                None => CallError::NoBackend { server: self.server() },
+            })
     }
 
     /// Every device in the call but this one, who joined first first. A
@@ -174,6 +188,18 @@ impl CallRoom {
     ///
     /// The store couldn't read the memberships.
     pub(crate) async fn other_members(&self) -> Result<Vec<OtherMember>, CallError> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Ok(Some(_)) = self
+            .room
+            .client()
+            .state_store()
+            .get_custom_value(FAIL_MEMBERSHIPS)
+            .await
+        {
+            return Err(CallError::Sdk {
+                text: "the store holds loaf.test.fail_call_memberships".to_owned(),
+            });
+        }
         let events = self.room.get_state_events_static::<CallMemberEventContent>().await;
         let mut others: Vec<OtherMember> = events
             .map_err(|error| self.homeserver_error(&error))?
@@ -296,13 +322,16 @@ impl CallRoom {
     /// [`CallError::MembershipRefused`] when the homeserver refuses it;
     /// otherwise it couldn't be reached, or couldn't take it just now.
     async fn send_as_member(&self, membership: &CallMemberEventContent) -> Result<(), CallError> {
-        self.send_member_event(membership).await.map_err(|error| {
-            let is_refused = matches!(&error, Error::Http(http) if refuses(http));
-            refusal_of(&error).filter(|_| is_refused).map_or_else(
-                || self.homeserver_error(&error),
-                |Refusal { code, message }| CallError::MembershipRefused { code, text: message },
-            )
-        })
+        self.send_member_event(membership)
+            .await
+            .map_err(|error| match membership_refusal(&error) {
+                Some(Refusal { code, message }) => CallError::MembershipRefused {
+                    server: self.server(),
+                    code,
+                    text: message,
+                },
+                None => self.homeserver_error(&error),
+            })
     }
 
     /// Has the homeserver do `action` to `leave`, giving up after the SDK's
@@ -375,16 +404,7 @@ impl CallRoom {
     /// What `error`, from asking the account's homeserver, ends a call
     /// with.
     fn homeserver_error(&self, error: &Error) -> CallError {
-        if Unreachable::try_from(error).is_ok() {
-            return CallError::HomeserverUnreachable { server: self.server() };
-        }
-        refusal_of(error).map_or_else(
-            || CallError::Other {
-                code: SDK_FAILURE.to_owned(),
-                text: error.to_string(),
-            },
-            CallError::from,
-        )
+        CallError::from_homeserver(error, self.server())
     }
 }
 
@@ -478,6 +498,40 @@ fn is_key_for(key: &MediaKey, room: &str, is_exposed: bool) -> bool {
     !is_exposed
 }
 
+/// Makes reading who is in a call on `client`'s store fail when `broken`,
+/// and work again when not, for tests.
+///
+/// # Errors
+///
+/// The store wouldn't take the change.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) async fn set_call_memberships_broken(client: &MatrixClient, broken: bool) -> Result<(), StoreError> {
+    let store = client.sdk().state_store();
+    if broken {
+        store
+            .set_custom_value(FAIL_MEMBERSHIPS, vec![1])
+            .await
+            .map(|_previous| ())
+    } else {
+        store.remove_custom_value(FAIL_MEMBERSHIPS).await.map(|_previous| ())
+    }
+}
+
+/// Makes `client` not know whether the voice channel `room` is encrypted,
+/// for tests; does nothing for any other room.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) async fn forget_encryption(client: &MatrixClient, room: &RoomId) {
+    if let Some(room) = CallRoom::find(client, room) {
+        room.room
+            .update_room_info(|mut info| {
+                info.mark_encryption_state_missing();
+                // No reason given: matrix-sdk doesn't export the type.
+                (info, empty().collect())
+            })
+            .await;
+    }
+}
+
 /// Puts the delayed leave `delay_id` of `room`'s call off once; returns
 /// whether the homeserver did.
 #[cfg(any(test, feature = "test-support"))]
@@ -512,13 +566,13 @@ fn no_membership() -> CallMemberEventContent {
     CallMemberEventContent::new_empty(None)
 }
 
-/// The backend `transport` names; `None` when it isn't a `LiveKit` one or
-/// its URL doesn't read (logged).
-fn livekit_backend(transport: &RtcTransport) -> Option<Backend> {
+/// The `livekit_service_url` of `transport`; `None` when it isn't a
+/// `LiveKit` one.
+fn livekit_url(transport: &RtcTransport) -> Option<&str> {
     let RtcTransport::LiveKit(livekit) = transport else {
         return None;
     };
-    read_backend(&livekit.service_url)
+    Some(&livekit.service_url)
 }
 
 /// The backend `membership` prefers; `None` when it names none, or one
@@ -547,36 +601,44 @@ fn lacks_delayed_events(error: &HttpError) -> bool {
     {
         return true;
     }
-    refuses(error)
+    server_error(error).is_some_and(refuses)
 }
 
-/// Whether `error` is the homeserver saying no to the request itself: any
-/// 4xx but "too many requests". The same request may be taken after any
-/// other answer.
-fn refuses(error: &HttpError) -> bool {
-    server_error(error).is_some_and(|refusal| {
-        refusal.status_code.is_client_error() && refusal.status_code != StatusCode::TOO_MANY_REQUESTS
-    })
-}
-
-/// The homeserver's refusal in `error`; `None` when it gave no Matrix
-/// answer or the failure was on this device.
-fn refusal_of(error: &Error) -> Option<Refusal> {
-    if Unreachable::try_from(error).is_ok() {
-        return None;
-    }
+/// The homeserver's refusal of the membership in `error`, from sending it;
+/// `None` for any other failure, after which it may be taken yet.
+fn membership_refusal(error: &Error) -> Option<Refusal> {
     let Error::Http(http) = error else {
         return None;
     };
-    server_error(http).map(Refusal::from)
+    server_error(http).filter(|answer| refuses(answer)).map(Refusal::from)
 }
 
-impl From<Refusal> for CallError {
-    /// A refusal with no variant of its own, whole.
-    fn from(refusal: Refusal) -> Self {
-        Self::Other {
-            code: refusal.code,
-            text: refusal.message,
+/// Whether `answer` is the homeserver saying no to the request itself: any
+/// 4xx but "too many requests". The same request may be taken after any
+/// other answer.
+fn refuses(answer: &ApiError) -> bool {
+    answer.status_code.is_client_error() && answer.status_code != StatusCode::TOO_MANY_REQUESTS
+}
+
+impl CallError {
+    /// What `error`, from asking the homeserver `server` or from matrix-sdk
+    /// itself, ends a call with.
+    fn from_homeserver(error: &Error, server: String) -> Self {
+        if Unreachable::try_from(error).is_ok() {
+            return Self::HomeserverUnreachable { server };
+        }
+        if let Error::Http(http) = error
+            && let Some(answer) = server_error(http)
+        {
+            let Refusal { code, message } = Refusal::from(answer);
+            return Self::HomeserverFailed {
+                server,
+                code,
+                text: message,
+            };
+        }
+        Self::Sdk {
+            text: error.to_string(),
         }
     }
 }

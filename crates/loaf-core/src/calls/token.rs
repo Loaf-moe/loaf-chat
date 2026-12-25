@@ -4,7 +4,7 @@
 use core::time::Duration;
 
 use matrix_sdk::reqwest::header::CONTENT_TYPE;
-use matrix_sdk::reqwest::{Client, StatusCode};
+use matrix_sdk::reqwest::{Client, Response, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::time::{Instant, sleep, timeout};
@@ -16,6 +16,10 @@ use crate::retry::next_retry;
 /// How long a token service that gives no answer is tried, from the first
 /// request on: about as long as `LiveKit` tries to reconnect.
 const TRY_LIMIT: Duration = Duration::from_secs(60);
+
+/// The most characters of a token service's plain text that are kept as its
+/// error: a sentence or two.
+const LONGEST_TEXT: usize = 200;
 
 /// A homeserver's proof of who the account is, as the token service takes
 /// it.
@@ -40,10 +44,66 @@ pub(crate) struct CallToken {
     pub jwt: String,
 }
 
+/// What a token service answered a request with.
+struct ServiceAnswer {
+    /// The HTTP status.
+    status: StatusCode,
+    /// The `Content-Type`; empty when it came with none that reads.
+    content_type: String,
+    /// The body, which may hold the token.
+    body: String,
+}
+
+impl ServiceAnswer {
+    /// Reads `response` to its end.
+    ///
+    /// # Errors
+    ///
+    /// [`TokenError::Unreachable`] when it breaks off.
+    async fn read(response: Response) -> Result<Self, TokenError> {
+        let status = response.status();
+        let content_type = response.headers().get(CONTENT_TYPE);
+        let content_type = content_type.and_then(|kind| kind.to_str().ok()).unwrap_or_default();
+        let content_type = content_type.to_owned();
+        let body = response.text().await.map_err(|error| {
+            tracing::warn!(%error, "the token service's answer broke off");
+            TokenError::Unreachable
+        })?;
+        Ok(Self {
+            status,
+            content_type,
+            body,
+        })
+    }
+
+    /// The first [`LONGEST_TEXT`] characters of a plain text body; `None`
+    /// for a body of another type, such as a proxy's HTML, or a blank one.
+    fn plain_text(&self) -> Option<String> {
+        if !self.content_type.starts_with("text/plain") {
+            return None;
+        }
+        let text: String = self.body.trim().chars().take(LONGEST_TEXT).collect();
+        (!text.is_empty()).then_some(text)
+    }
+}
+
+impl TryFrom<ServiceAnswer> for CallToken {
+    type Error = TokenError;
+
+    /// The token in `answer`, or the error it is.
+    fn try_from(answer: ServiceAnswer) -> Result<Self, TokenError> {
+        if !answer.status.is_success() {
+            return Err(TokenError::from(answer));
+        }
+        // serde's own message can quote the answer, which holds the token.
+        serde_json::from_str(&answer.body).map_err(|_quoting| TokenError::Unreadable)
+    }
+}
+
 /// Why a token service gave no token.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum TokenError {
-    /// It answered with an error, or with something that is no token.
+    /// It answered with an error.
     #[error("{text} ({code})")]
     Refused {
         /// The Matrix `errcode`, or the HTTP status.
@@ -51,6 +111,9 @@ pub(crate) enum TokenError {
         /// The service's own text, or the status's reason.
         text: String,
     },
+    /// It took the request, and its answer holds no token.
+    #[error("the answer holds no call token")]
+    Unreadable,
     /// It gave no answer, or a proxy answered for it with a 5xx.
     #[error("no answer")]
     Unreachable,
@@ -66,12 +129,14 @@ struct ErrorAnswer {
     error: String,
 }
 
-impl TokenError {
-    /// The error in an answer with `status` and `body`: the body's Matrix
-    /// error. A body that holds none is a refusal named by the status, but
-    /// for a 5xx: that is a proxy speaking for a service it can't reach.
-    fn from_answer(status: StatusCode, body: &str) -> Self {
-        if let Ok(ErrorAnswer { errcode, error }) = serde_json::from_str(body) {
+impl From<ServiceAnswer> for TokenError {
+    /// The error `answer` is: the body's Matrix error. A body that holds
+    /// none is a refusal named by the status, with the body's plain text or
+    /// the status's reason; but for a 5xx, which is a proxy speaking for a
+    /// service it can't reach.
+    fn from(answer: ServiceAnswer) -> Self {
+        let status = answer.status;
+        if let Ok(ErrorAnswer { errcode, error }) = serde_json::from_str(&answer.body) {
             return Self::Refused {
                 code: errcode,
                 text: error,
@@ -81,9 +146,10 @@ impl TokenError {
             tracing::warn!(%status, "the token service couldn't be reached behind its proxy");
             return Self::Unreachable;
         }
+        let text = answer.plain_text();
         Self::Refused {
             code: status.as_str().to_owned(),
-            text: status.canonical_reason().unwrap_or_default().to_owned(),
+            text: text.unwrap_or_else(|| status.canonical_reason().unwrap_or_default().to_owned()),
         }
     }
 }
@@ -94,6 +160,7 @@ impl CallError {
     pub(crate) fn from_token(error: TokenError, service: String) -> Self {
         match error {
             TokenError::Refused { code, text } => Self::TokenRefused { service, code, text },
+            TokenError::Unreadable => Self::TokenUnreadable { service },
             TokenError::Unreachable => Self::TokenServiceUnreachable { service },
         }
     }
@@ -105,8 +172,8 @@ impl CallError {
 ///
 /// # Errors
 ///
-/// As [`TokenError::from_answer`] reads an answer that is an error;
-/// [`TokenError::Refused`] for a success that holds no token;
+/// [`TokenError::Refused`] for an answer that is an error;
+/// [`TokenError::Unreadable`] for a success that holds no token;
 /// [`TokenError::Unreachable`] when the service gives no answer.
 pub(crate) async fn request_token(
     http: &Client,
@@ -126,19 +193,7 @@ pub(crate) async fn request_token(
             tracing::warn!(%error, "the token service didn't answer");
             TokenError::Unreachable
         })?;
-    let status = response.status();
-    let answer = response.text().await.map_err(|error| {
-        tracing::warn!(%error, "the token service's answer broke off");
-        TokenError::Unreachable
-    })?;
-    if !status.is_success() {
-        return Err(TokenError::from_answer(status, &answer));
-    }
-    // serde's own message can quote the answer, which holds the token.
-    serde_json::from_str(&answer).map_err(|_quoting| TokenError::Refused {
-        code: status.as_str().to_owned(),
-        text: "the answer holds no call token".to_owned(),
-    })
+    ServiceAnswer::read(response).await?.try_into()
 }
 
 /// Asks as [`request_token`] does, and again after each wait of
@@ -184,9 +239,22 @@ mod unit_tests {
     use std::io;
     use std::sync::Mutex;
 
+    use futures_util::future::join;
     use matrix_sdk::reqwest::dns::{Name, Resolve, Resolving};
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::net::TcpListener;
 
     use super::*;
+
+    /// The homeserver's proof of who the account is.
+    fn openid() -> OpenIdToken {
+        OpenIdToken {
+            access_token: "openid-token".to_owned(),
+            token_type: "Bearer".to_owned(),
+            matrix_server_name: "example.org".to_owned(),
+            expires_in: 3_600,
+        }
+    }
 
     /// A network that leads nowhere: it records when each host is looked
     /// up, and finds none.
@@ -214,13 +282,7 @@ mod unit_tests {
         async fn request_token(self: Arc<Self>) -> Result<CallToken, TokenError> {
             let http = Client::builder().no_proxy().dns_resolver(self).build().unwrap();
             let backend = Backend::try_from("http://livekit.example.org").unwrap();
-            let openid = OpenIdToken {
-                access_token: "openid-token".to_owned(),
-                token_type: "Bearer".to_owned(),
-                matrix_server_name: "example.org".to_owned(),
-                expires_in: 3_600,
-            };
-            request_token_until_reached(&http, &backend, "!v:x", &openid, "DEVICE1").await
+            request_token_until_reached(&http, &backend, "!v:x", &openid(), "DEVICE1").await
         }
     }
 
@@ -257,47 +319,83 @@ mod unit_tests {
         assert_eq!(late.unwrap().err(), Some(TokenError::Unreachable));
     }
 
-    #[test]
-    fn a_proxys_server_error_is_no_answer() {
-        for status in [502, 503, 504] {
-            let status = StatusCode::from_u16(status).unwrap();
-            assert_eq!(TokenError::from_answer(status, "<html>"), TokenError::Unreachable);
+    /// The answer with `status`, `content_type` and `body`.
+    fn answer(status: StatusCode, content_type: &str, body: &str) -> ServiceAnswer {
+        ServiceAnswer {
+            status,
+            content_type: content_type.to_owned(),
+            body: body.to_owned(),
+        }
+    }
+
+    /// The refusal `code` and `text`.
+    fn refused(code: &str, text: &str) -> TokenError {
+        TokenError::Refused {
+            code: code.to_owned(),
+            text: text.to_owned(),
         }
     }
 
     #[test]
-    fn a_server_error_in_matrixs_form_is_a_refusal() {
-        let refused = TokenError::from_answer(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            r#"{"errcode":"M_UNKNOWN","error":"no SFU"}"#,
-        );
-        let expected = TokenError::Refused {
-            code: "M_UNKNOWN".to_owned(),
-            text: "no SFU".to_owned(),
-        };
-        assert_eq!(refused, expected);
+    fn a_proxys_server_error_is_no_answer() {
+        for status in [502, 503, 504] {
+            let status = StatusCode::from_u16(status).unwrap();
+            let error = TokenError::from(answer(status, "text/html", "<html>"));
+            assert_eq!(error, TokenError::Unreachable);
+        }
     }
 
     #[test]
-    fn a_refusal_keeps_the_services_code_and_text() {
-        let refused = TokenError::from_answer(
-            StatusCode::FORBIDDEN,
-            r#"{"errcode":"M_FORBIDDEN","error":"not in room"}"#,
-        );
-        let expected = TokenError::Refused {
-            code: "M_FORBIDDEN".to_owned(),
-            text: "not in room".to_owned(),
+    fn a_success_with_no_token_is_unreadable_and_quotes_nothing() {
+        let body = r#"{"url":"wss://sfu.example","token":"secret"}"#;
+        let error = CallToken::try_from(answer(StatusCode::OK, "application/json", body)).err();
+        assert_eq!(error, Some(TokenError::Unreadable));
+        assert!(!error.unwrap().to_string().contains("secret"));
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_breaks_off_is_no_answer() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let service = format!("http://{}", listener.local_addr().unwrap());
+        let serve = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0; 1024];
+            assert!(stream.read(&mut request).await.unwrap() > 0);
+            let head = "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n";
+            stream.write_all(format!("{head}{{\"url\":").as_bytes()).await.unwrap();
+            stream.shutdown().await.unwrap();
         };
-        assert_eq!(refused, expected);
+        let http = Client::builder().no_proxy().build().unwrap();
+        let backend = Backend::try_from(service.as_str()).unwrap();
+        let openid = openid();
+        let (token, ()) = join(request_token(&http, &backend, "!v:x", &openid, "DEVICE1"), serve).await;
+        assert_eq!(token.err(), Some(TokenError::Unreachable));
     }
 
     #[test]
-    fn a_refusal_that_is_no_matrix_error_is_its_status() {
-        let refused = TokenError::from_answer(StatusCode::NOT_FOUND, "<html>");
-        let expected = TokenError::Refused {
-            code: "404".to_owned(),
-            text: "Not Found".to_owned(),
-        };
-        assert_eq!(refused, expected);
+    fn a_matrix_error_keeps_the_services_code_and_text() {
+        for (status, code, text) in [
+            (StatusCode::INTERNAL_SERVER_ERROR, "M_UNKNOWN", "no SFU"),
+            (StatusCode::FORBIDDEN, "M_FORBIDDEN", "not in room"),
+        ] {
+            let body = json!({ "errcode": code, "error": text }).to_string();
+            let error = TokenError::from(answer(status, "application/json", &body));
+            assert_eq!(error, refused(code, text));
+        }
+    }
+
+    #[test]
+    fn a_refusal_that_is_no_matrix_error_keeps_its_plain_text() {
+        let long = "x".repeat(5_000);
+        for (content_type, body, text) in [
+            ("text/plain; charset=utf-8", "room is full\n", "room is full"),
+            ("text/plain", &long, &"x".repeat(LONGEST_TEXT)),
+            ("text/plain", " \n", "Not Found"),
+            ("text/html", "<html>", "Not Found"),
+            ("", "room is full", "Not Found"),
+        ] {
+            let error = TokenError::from(answer(StatusCode::NOT_FOUND, content_type, body));
+            assert_eq!(error, refused("404", text));
+        }
     }
 }

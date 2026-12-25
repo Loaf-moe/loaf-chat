@@ -510,7 +510,7 @@ impl Shell {
 
     /// Shows `failure` for five seconds, beside any shown before it.
     fn show_call_failure(&mut self, failure: &CallFailure, cx: &mut Context<Self>) {
-        let banner = failure.banner(self.account.user().server_name(), |room| self.call_channel(room));
+        let banner = failure.banner(&self.call_channel(failure.room()));
         let key = ToastKey::from(format!("call error {}", self.call_errors_shown));
         self.call_errors_shown = self.call_errors_shown.saturating_add(1);
         self.toasts

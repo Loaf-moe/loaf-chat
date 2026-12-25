@@ -473,7 +473,7 @@ fn call_section(channel: &str) -> String {
 /// The debug label of the red banner titled `title` for `error` in the
 /// hangout's call.
 fn call_error_banner(title: &str, error: &CallError) -> String {
-    error_banner(title, &messages::call_error(SERVER, "hangout", error))
+    error_banner(title, &messages::call_error("hangout", error))
 }
 
 /// The debug label of the banner for a call whose connection dropped.
@@ -672,7 +672,10 @@ fn a_call_that_ends_with_an_error_shows_it_for_five_seconds(cx: &mut TestAppCont
     join_hangout(cx, &ports, &voice);
 
     ports.media.emit("sfu.", MediaEvent::Ended(MediaEnd::Removed));
-    let ended = call_error_banner(messages::CALL_ENDED, &CallError::Removed);
+    let removed = CallError::Removed {
+        host: voice.tokens.sfu_host(),
+    };
+    let ended = call_error_banner(messages::CALL_ENDED, &removed);
     wait_for(cx, &ended);
     assert!(!is_shown(cx, &call_section("hangout")));
     assert!(!is_shown(cx, &icon_button(messages::DISMISS)));
@@ -718,6 +721,7 @@ fn a_membership_refused_at_the_join_is_a_failed_join(cx: &mut TestAppContext) {
     pick(cx, "hangout");
 
     let refused = CallError::MembershipRefused {
+        server: SERVER.to_owned(),
         code: "M_FORBIDDEN".to_owned(),
         text: "Not in this room".to_owned(),
     };
@@ -728,7 +732,7 @@ fn a_membership_refused_at_the_join_is_a_failed_join(cx: &mut TestAppContext) {
 /// The error of a call token `tokens` refused with `M_FORBIDDEN`.
 fn refused_by(tokens: &TokenService) -> CallError {
     CallError::TokenRefused {
-        service: tokens.url().trim_start_matches("http://").to_owned(),
+        service: tokens.host(),
         code: "M_FORBIDDEN".to_owned(),
         text: "Not on the list".to_owned(),
     }

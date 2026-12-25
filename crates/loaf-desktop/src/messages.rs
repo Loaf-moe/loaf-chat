@@ -415,20 +415,31 @@ pub fn couldnt_join(channel: &str) -> String {
     format!("couldn't join {channel}")
 }
 
-/// What failed in a call, and why, in one sentence. `server` is the
-/// account's homeserver, and `channel` the voice channel's name.
+/// What failed in a call, and why, in one sentence. `channel` is the voice
+/// channel's name.
 #[must_use]
-pub fn call_error(server: &str, channel: &str, error: &CallError) -> String {
+pub fn call_error(channel: &str, error: &CallError) -> String {
     match error {
-        CallError::NoBackend { server: homeserver } => format!("{homeserver} advertises no call backend (MSC4143)."),
+        CallError::NoBackend { server } => format!("{server} advertises no call backend (MSC4143)."),
+        CallError::InvalidBackend { server, url } => {
+            format!("{server} advertises a call backend with an invalid URL: {url}.")
+        }
         CallError::TokenRefused { service, code, text } => {
             format!("{service} refused the call token: {}.", refusal(code, text))
         }
-        CallError::MembershipRefused { code, text } => {
+        CallError::TokenUnreadable { service } => format!("{service} answered with no call token."),
+        CallError::MembershipRefused { server, code, text } => {
             format!("{server} refused the call membership: {}.", refusal(code, text))
         }
-        CallError::Removed => "The call backend removed this device from the call.".to_owned(),
-        CallError::CallClosed => "The call backend closed the call.".to_owned(),
+        CallError::Removed { host } => format!("{host} removed this device from the call."),
+        CallError::CallClosed { host } => format!("{host} closed the call."),
+        CallError::JoinedElsewhere { host } => format!("This device joined the call on {host} a second time."),
+        CallError::BackendFailed { host, text } => {
+            format!("The call on {host} failed: {}.", text.trim_end_matches('.'))
+        }
+        CallError::HomeserverFailed { server, code, text } => {
+            format!("{server} answered with an error: {}.", refusal(code, text))
+        }
         CallError::HomeserverUnreachable { server: unreachable }
         | CallError::TokenServiceUnreachable { service: unreachable }
         | CallError::BackendUnreachable { host: unreachable } => format!("Can't reach {unreachable}."),
@@ -438,7 +449,7 @@ pub fn call_error(server: &str, channel: &str, error: &CallError) -> String {
         },
         CallError::NotAVoiceChannel => "It isn't a voice channel you've joined.".to_owned(),
         CallError::LeftRoom => format!("You're no longer in {channel}."),
-        CallError::Other { code, text } => format!("The call failed: {}.", refusal(code, text)),
+        CallError::Sdk { text } => format!("The call failed in matrix-sdk: {}.", text.trim_end_matches('.')),
     }
 }
 
@@ -679,8 +690,21 @@ mod unit_tests {
         let owned = str::to_owned;
         let refused = || (owned("M_FORBIDDEN"), owned("Not on the list"));
         let (service, host) = ("livekit-jwt.loaf.example", "livekit.loaf.example:7880");
-        let errors: [(CallError, &[&str]); 12] = [
+        let errors: [(CallError, &[&str]); 16] = [
             (CallError::NoBackend { server: owned(NAME) }, &[NAME, "MSC4143"]),
+            (
+                CallError::InvalidBackend {
+                    server: owned(NAME),
+                    url: owned("livekit"),
+                },
+                &[NAME, "URL", "livekit"],
+            ),
+            (
+                CallError::TokenUnreadable {
+                    service: owned(service),
+                },
+                &[service],
+            ),
             (
                 CallError::TokenRefused {
                     service: owned(service),
@@ -691,13 +715,30 @@ mod unit_tests {
             ),
             (
                 CallError::MembershipRefused {
+                    server: owned(NAME),
                     code: refused().0,
                     text: refused().1,
                 },
                 &[NAME, "membership", "M_FORBIDDEN", "Not on the list"],
             ),
-            (CallError::Removed, &["backend", "removed", "device"]),
-            (CallError::CallClosed, &["backend", "closed"]),
+            (CallError::Removed { host: owned(host) }, &[host]),
+            (CallError::CallClosed { host: owned(host) }, &[host]),
+            (CallError::JoinedElsewhere { host: owned(host) }, &[host]),
+            (
+                CallError::BackendFailed {
+                    host: owned(host),
+                    text: owned("protocol mismatch"),
+                },
+                &[host, "protocol mismatch"],
+            ),
+            (
+                CallError::HomeserverFailed {
+                    server: owned(NAME),
+                    code: refused().0,
+                    text: refused().1,
+                },
+                &[NAME, "M_FORBIDDEN", "Not on the list"],
+            ),
             (CallError::HomeserverUnreachable { server: owned(NAME) }, &[NAME]),
             (
                 CallError::TokenServiceUnreachable {
@@ -712,18 +753,16 @@ mod unit_tests {
                 },
                 &["audio output", "no output device"],
             ),
-            (CallError::NotAVoiceChannel, &["voice channel"]),
-            (CallError::LeftRoom, &["no longer", "hangout"]),
+            (CallError::LeftRoom, &["hangout"]),
             (
-                CallError::Other {
-                    code: owned("M_UNKNOWN"),
-                    text: owned("protocol mismatch"),
+                CallError::Sdk {
+                    text: owned("database is locked"),
                 },
-                &["M_UNKNOWN", "protocol mismatch"],
+                &["database is locked"],
             ),
         ];
         for (error, names) in errors {
-            let sentence = call_error(NAME, "hangout", &error);
+            let sentence = call_error("hangout", &error);
             for name in names {
                 assert!(sentence.contains(name), "{sentence:?} doesn't name {name:?}");
             }
@@ -739,7 +778,6 @@ mod unit_tests {
     #[test]
     fn a_refusal_with_no_text_gives_its_code_alone() {
         let refused = call_error(
-            NAME,
             "hangout",
             &CallError::TokenRefused {
                 service: "livekit-jwt.loaf.example".to_owned(),
@@ -753,7 +791,7 @@ mod unit_tests {
     #[test]
     fn an_audio_failure_with_no_text_ends_at_what_failed() {
         for text in ["", "."] {
-            let failed = call_error(NAME, "hangout", &CallError::NoAudioOutput { text: text.to_owned() });
+            let failed = call_error("hangout", &CallError::NoAudioOutput { text: text.to_owned() });
             assert_eq!(failed, "Couldn't open the audio output.");
         }
     }
@@ -761,9 +799,9 @@ mod unit_tests {
     #[test]
     fn a_refusal_whose_text_ends_in_a_full_stop_has_one() {
         let refused = call_error(
-            NAME,
             "hangout",
             &CallError::MembershipRefused {
+                server: NAME.to_owned(),
                 code: "M_FORBIDDEN".to_owned(),
                 text: "You are not in this room.".to_owned(),
             },

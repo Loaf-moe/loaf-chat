@@ -59,16 +59,20 @@ impl CallFailure {
         }
     }
 
-    /// The red banner that says what went wrong. `server` is the account's
-    /// homeserver, and `channel_name` gives a voice channel's name.
-    pub fn banner(&self, server: &str, channel_name: impl FnOnce(&RoomId) -> SharedString) -> Banner {
-        let channel = channel_name(&self.room);
+    /// The voice channel's room.
+    pub const fn room(&self) -> &RoomId {
+        &self.room
+    }
+
+    /// The red banner that says what went wrong in the call of the voice
+    /// channel named `channel`.
+    pub fn banner(&self, channel: &str) -> Banner {
         let title = match self.effect {
-            FailureEffect::NotJoined => messages::couldnt_join(&channel).into(),
+            FailureEffect::NotJoined => messages::couldnt_join(channel).into(),
             FailureEffect::Ended => SharedString::from(messages::CALL_ENDED),
             FailureEffect::Unheard => messages::CANT_HEAR_EVERYONE.into(),
         };
-        Banner::new(BannerTone::Danger, title).body(messages::call_error(server, &channel, &self.error))
+        Banner::new(BannerTone::Danger, title).body(messages::call_error(channel, &self.error))
     }
 }
 
