@@ -348,7 +348,8 @@ impl Capture {
                     }
                 }
             })
-            .map_err(|error| CameraError::CaptureStopped {
+            .map_err(|error| CameraError::ThreadNotStarted {
+                camera: node.name.clone(),
                 text: error.to_string(),
             })?;
         Ok(Self {

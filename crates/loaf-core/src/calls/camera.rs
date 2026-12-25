@@ -183,12 +183,23 @@ pub enum CameraError {
         /// How many bytes a whole frame has.
         whole: usize,
     },
-    /// What captures the camera stopped without the camera failing.
-    #[error("the camera's capture stopped: {text}")]
-    CaptureStopped {
-        /// The reason, in the capture's own words.
+    /// The system stopped capturing `camera` and gave no error.
+    #[error("the system stopped capturing {camera} and gave no error")]
+    StoppedWithoutError {
+        /// The camera's name.
+        camera: String,
+    },
+    /// The system couldn't start the thread that reads `camera`.
+    #[error("the thread that reads {camera} couldn't be started: {text}")]
+    ThreadNotStarted {
+        /// The camera's name.
+        camera: String,
+        /// The system's own text.
         text: String,
     },
+    /// The code that captures the camera ended without reporting why.
+    #[error("the camera's capture ended without reporting why")]
+    CaptureLost,
 }
 
 /// Each time this device's camera couldn't be started or stopped being

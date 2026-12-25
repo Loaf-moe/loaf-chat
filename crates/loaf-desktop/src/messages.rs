@@ -464,6 +464,10 @@ pub const NO_CAMERA_HERE: &str = "This computer has no camera.";
 /// The banner's title when the camera couldn't be opened or sent.
 pub const CAMERA_DIDNT_START: &str = "camera didn't start";
 
+/// The line under [`CAMERA_DIDNT_START`] for a capture that ended without
+/// reporting why.
+pub const CAMERA_CAPTURE_LOST: &str = "The camera's capture ended without reporting an error.";
+
 /// Why a camera isn't captured, for `error`: the line under its banner's
 /// title.
 #[must_use]
@@ -499,9 +503,14 @@ pub fn camera_error(error: &CameraError) -> String {
         CameraError::ShortFrame { camera, bytes, whole } => {
             format!("{camera} stopped: it gave a frame of {bytes} bytes, not {whole}.")
         }
-        CameraError::CaptureStopped { text } => {
-            format!("The camera's capture stopped: {}.", text.trim_end_matches('.'))
+        CameraError::StoppedWithoutError { camera } => format!("{camera} stopped: the system gave no error."),
+        CameraError::ThreadNotStarted { camera, text } => {
+            format!(
+                "{camera} couldn't be opened: the thread that reads it didn't start ({}).",
+                text.trim_end_matches('.')
+            )
         }
+        CameraError::CaptureLost => CAMERA_CAPTURE_LOST.to_owned(),
     }
 }
 

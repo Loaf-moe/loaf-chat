@@ -1,9 +1,12 @@
 //! This device's camera on a connection.
 
 use alloc::sync::Arc;
+use core::mem;
 use core::task::{Context, Poll};
 use std::sync::Mutex;
 
+use futures_util::FutureExt as _;
+use futures_util::future::BoxFuture;
 use livekit::RoomError;
 use livekit::options::TrackPublishOptions;
 use livekit::participant::LocalParticipant;
@@ -12,6 +15,7 @@ use livekit::webrtc::video_source::native::NativeVideoSource;
 use livekit::webrtc::video_source::{RtcVideoSource, VideoResolution};
 use loaf_core::calls::{CameraChoice, CameraError};
 use loaf_core::ports::media_engine::{CameraUnsent, MediaError};
+use sync_wrapper::SyncWrapper;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::task::spawn_blocking;
 
@@ -123,6 +127,55 @@ impl<Track: Mutable + Clone> CameraSwitch<Track> {
     }
 }
 
+/// A camera being started: `None` when it was turned off meanwhile.
+pub(super) type StartingCamera = BoxFuture<'static, Result<Option<StartedCamera>, CameraUnsent>>;
+
+/// This device's camera on a connection.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) enum Camera<Starting = SyncWrapper<StartingCamera>, Started = SyncWrapper<StartedCamera>> {
+    /// It is off, and nothing of it runs.
+    #[default]
+    Off,
+    /// Its capture is starting.
+    Starting(Starting),
+    /// It was turned off while it started. The start runs to its end, so
+    /// that a track it publishes is kept, and what it captured is dropped.
+    Ending(Starting),
+    /// It is captured and sent.
+    On(Started),
+}
+
+impl<Starting, Started> Camera<Starting, Started> {
+    /// Turns the camera on: `start` starts a capture unless one is
+    /// starting or runs. A start that was ending is wanted again.
+    pub(super) fn turn_on(&mut self, start: impl FnOnce() -> Starting) {
+        *self = match mem::take(self) {
+            Self::Off => Self::Starting(start()),
+            Self::Starting(starting) | Self::Ending(starting) => Self::Starting(starting),
+            on @ Self::On(_) => on,
+        };
+    }
+
+    /// Turns the camera off: a capture that runs is dropped, and one
+    /// that is starting ends when it has started.
+    pub(super) fn turn_off(&mut self) {
+        *self = match mem::take(self) {
+            Self::Starting(starting) | Self::Ending(starting) => Self::Ending(starting),
+            Self::Off | Self::On(_) => Self::Off,
+        };
+    }
+}
+
+/// Starts capturing the camera `choice` stands for and sending it through
+/// `participant`, as [`start_camera`] does.
+pub(super) fn begin_camera(
+    participant: LocalParticipant,
+    choice: CameraChoice,
+    switch: Arc<CameraSwitch>,
+) -> SyncWrapper<StartingCamera> {
+    SyncWrapper::new(start_camera(participant, choice, switch).boxed())
+}
+
 /// A camera whose capture has started.
 pub(super) struct StartedCamera {
     /// The capture; held so that the camera runs.
@@ -157,13 +210,11 @@ struct StopReports(UnboundedReceiver<CameraError>);
 
 impl StopReports {
     /// Resolves with why the capture stopped, once it has. A capture that
-    /// ended without saying why has lost its thread.
+    /// ended without saying why is lost.
     fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<CameraError> {
-        self.0.poll_recv(cx).map(|stopped| {
-            stopped.unwrap_or_else(|| CameraError::CaptureStopped {
-                text: "its thread ended".to_owned(),
-            })
-        })
+        self.0
+            .poll_recv(cx)
+            .map(|stopped| stopped.unwrap_or(CameraError::CaptureLost))
     }
 }
 
@@ -177,7 +228,7 @@ impl StopReports {
 /// # Errors
 ///
 /// Why the camera isn't captured, or why the backend has no track of it.
-pub(super) async fn start_camera(
+async fn start_camera(
     participant: LocalParticipant,
     choice: CameraChoice,
     switch: Arc<CameraSwitch>,
@@ -211,8 +262,10 @@ pub(super) async fn start_camera(
         })
     })
     .await
-    .map_err(|error| CameraError::CaptureStopped {
-        text: error.to_string(),
+    .map_err(|error| {
+        // The task that opens the camera panicked or was cancelled.
+        tracing::error!(%error, "the camera's capture ended while it started");
+        CameraError::CaptureLost
     })??;
     // Turned off while the camera opened: dropping the capture stops it,
     // and nothing is published.
@@ -264,7 +317,7 @@ mod unit_tests {
     use tokio::sync::mpsc::unbounded_channel;
 
     use super::super::{Mutable, lock};
-    use super::{CameraSwitch, StopReports};
+    use super::{Camera, CameraSwitch, StopReports};
 
     /// A track that keeps whether it was muted last.
     #[derive(Clone, Default)]
@@ -333,6 +386,54 @@ mod unit_tests {
         assert_eq!(camera.published().and_then(|track| track.muted()), Some(true));
     }
 
+    /// A camera whose start is a number and whose capture is a name.
+    type FakeCamera = Camera<u8, &'static str>;
+
+    #[test]
+    fn a_camera_turned_on_starts() {
+        let mut camera = FakeCamera::Off;
+
+        camera.turn_on(|| 1);
+
+        assert_eq!(camera, Camera::Starting(1));
+    }
+
+    #[test]
+    fn a_camera_turned_off_while_it_starts_lets_the_start_end() {
+        let mut camera = FakeCamera::Starting(1);
+
+        camera.turn_off();
+
+        assert_eq!(camera, Camera::Ending(1));
+    }
+
+    #[test]
+    fn a_camera_turned_on_again_while_its_start_ends_keeps_that_start() {
+        let mut camera = FakeCamera::Ending(1);
+
+        camera.turn_on(|| 2);
+
+        assert_eq!(camera, Camera::Starting(1));
+    }
+
+    #[test]
+    fn a_camera_that_is_on_is_not_started_again() {
+        let mut camera = FakeCamera::On("FaceTime HD Camera");
+
+        camera.turn_on(|| 2);
+
+        assert_eq!(camera, Camera::On("FaceTime HD Camera"));
+    }
+
+    #[test]
+    fn a_camera_turned_off_drops_its_capture() {
+        let mut camera = FakeCamera::On("FaceTime HD Camera");
+
+        camera.turn_off();
+
+        assert_eq!(camera, Camera::Off);
+    }
+
     #[tokio::test]
     async fn a_capture_that_stops_says_why() {
         let (report, stopped) = unbounded_channel();
@@ -347,15 +448,12 @@ mod unit_tests {
     }
 
     #[tokio::test]
-    async fn a_capture_whose_thread_ended_without_a_reason_has_stopped() {
+    async fn a_capture_that_ended_without_a_reason_is_lost() {
         let (report, stopped) = unbounded_channel::<CameraError>();
         let mut stopped = StopReports(stopped);
 
         drop(report);
 
-        assert!(matches!(
-            poll_fn(|cx| stopped.poll_next(cx)).await,
-            CameraError::CaptureStopped { text: _ }
-        ));
+        assert_eq!(poll_fn(|cx| stopped.poll_next(cx)).await, CameraError::CaptureLost);
     }
 }
