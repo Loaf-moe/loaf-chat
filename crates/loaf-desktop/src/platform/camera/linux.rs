@@ -553,7 +553,7 @@ mod unit_tests {
             Ok(Layout {
                 width: 640,
                 height: 480,
-                size: (640, 480),
+                size: (640_i32, 480_i32),
                 stride: 1280,
                 bytes: 614_400,
             })
