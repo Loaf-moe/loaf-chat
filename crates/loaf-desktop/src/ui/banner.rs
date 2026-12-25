@@ -5,11 +5,12 @@
 use alloc::rc::Rc;
 use std::time::Instant;
 
+use crate::ui::icon::IconName;
 use gpui::{
     App, ClickEvent, ElementId, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
     SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
-use gpui_component::{Icon, IconName};
+use gpui_component::Icon;
 
 use crate::messages;
 use crate::ui::button::{Button, Size, Variant};

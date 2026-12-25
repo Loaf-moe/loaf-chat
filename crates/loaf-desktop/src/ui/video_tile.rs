@@ -1,12 +1,12 @@
 //! The design system's video tile: one picture in the Video grid, with
 //! its name and the marks of who sends it.
 
+use crate::ui::icon::IconName;
 use gpui::{
     App, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce,
     SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{Icon, Sizable as _};
-use gpui_kit_assets::IconName;
 
 use crate::ui::avatar::{Avatar, AvatarSize, HALO_OPACITY, halo_reach};
 use crate::ui::fonts;

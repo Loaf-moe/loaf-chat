@@ -1,12 +1,12 @@
 //! The design system's Call section: the call the person is in, as the top
 //! row of the profile card.
 
+use crate::ui::icon::IconName;
 use gpui::{
     App, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString, Styled as _,
     Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::Icon;
-use gpui_kit_assets::IconName;
 
 use crate::messages;
 use crate::ui::icon_button::{IconButton, IconVariant, Size};

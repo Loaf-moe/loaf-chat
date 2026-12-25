@@ -11,7 +11,7 @@ use loaf_core::session::UserId;
 use crate::bridge::ObservedCall;
 use crate::messages;
 use crate::ui::avatar::{Avatar, AvatarSize};
-use crate::ui::list_row::IconName;
+use crate::ui::icon::IconName;
 use crate::ui::popover::{Alignment, Anchoring, Popover};
 use crate::ui::slider::Slider;
 use crate::ui::text::{Text, TextStyle};

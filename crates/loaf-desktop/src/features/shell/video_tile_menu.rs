@@ -9,7 +9,7 @@ use loaf_core::calls::{PersonVolume, Picture, PictureKind};
 use super::person_volume::draw_person_volume;
 use crate::bridge::ObservedCall;
 use crate::messages;
-use crate::ui::list_row::IconName;
+use crate::ui::icon::IconName;
 use crate::ui::popover::{Anchoring, Popover};
 use crate::ui::segmented::Segmented;
 use crate::ui::slider::Slider;
