@@ -1,7 +1,8 @@
 # Sharing your screen in a call, on macOS
 
 Date: 2026-12-25
-Status: draft, for Chris's approval
+Status: approved by Chris 2026-12-25
+Plan: [screen share on macOS](../plans/2026-12-25-screen-share-macos.md)
 Stacked on: `claude/voice-video-efe75e` (PR 51)
 Wires: the "Voice channels" page of the Loaf Chat wires canvas
 (https://claude.ai/artifact/RNoJvwxyFrXHeyutm3Dgbf), version
