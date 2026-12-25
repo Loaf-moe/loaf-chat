@@ -116,10 +116,19 @@ impl From<Failure<'_>> for CameraError {
             CaptureError::Refused => Self::AccessRefused,
             CaptureError::InUse => Self::InUse { camera },
             CaptureError::Disconnected | CaptureError::NotFound { unique_id: _ } => Self::Disconnected { camera },
-            CaptureError::Other { code, message } => Self::Failed {
+            refused @ (CaptureError::InputRefused | CaptureError::OutputRefused) => Self::Failed {
+                camera,
+                step: CameraStep::Configure,
+                code: "AVCaptureSession".to_owned(),
+                text: refused.to_string(),
+            },
+            stopped @ CaptureError::StoppedWithoutError => Self::CaptureStopped {
+                text: stopped.to_string(),
+            },
+            CaptureError::Other { domain, code, message } => Self::Failed {
                 camera,
                 step: failure.step,
-                code: format!("AVFoundation error {code}"),
+                code: format!("{domain} error {code}"),
                 text: message,
             },
         }
@@ -171,6 +180,7 @@ mod unit_tests {
     #[test]
     fn a_failure_with_no_variant_keeps_its_step_code_and_text() {
         let unknown = CaptureError::Other {
+            domain: "AVFoundationErrorDomain".to_owned(),
             code: -11800,
             message: "The operation could not be completed".to_owned(),
         };
@@ -180,10 +190,31 @@ mod unit_tests {
             CameraError::Failed {
                 camera: "FaceTime HD Camera".to_owned(),
                 step: CameraStep::Capture,
-                code: "AVFoundation error -11800".to_owned(),
+                code: "AVFoundationErrorDomain error -11800".to_owned(),
                 text: "The operation could not be completed".to_owned(),
             }
         );
+    }
+
+    #[test]
+    fn a_session_that_refuses_the_camera_failed_while_it_was_set_up() {
+        assert_eq!(
+            failed(CameraStep::Open, CaptureError::InputRefused),
+            CameraError::Failed {
+                camera: "FaceTime HD Camera".to_owned(),
+                step: CameraStep::Configure,
+                code: "AVCaptureSession".to_owned(),
+                text: CaptureError::InputRefused.to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn a_session_that_stops_with_no_error_is_a_capture_that_stopped() {
+        assert!(matches!(
+            failed(CameraStep::Capture, CaptureError::StoppedWithoutError),
+            CameraError::CaptureStopped { text: _ }
+        ));
     }
 
     #[test]
