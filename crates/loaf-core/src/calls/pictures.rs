@@ -16,7 +16,7 @@ pub enum PictureKind {
 
 /// Names a picture to whatever draws it. The media engine makes it and
 /// hands out the frames it names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PictureId(u64);
 
 impl PictureId {

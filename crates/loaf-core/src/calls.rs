@@ -331,8 +331,11 @@ pub struct Call {
     /// This device's camera.
     pub camera: CameraState,
     /// Why the camera last couldn't be started or stopped being sent in
-    /// this call, until it is sent.
+    /// this call, until it is started again.
     pub unseen: Option<NotSeen>,
+    /// How loud each person's screen share is heard, for those it was set
+    /// for in this call.
+    pub share_volumes: Vec<(UserId, PersonVolume)>,
 }
 
 impl Call {
@@ -346,7 +349,18 @@ impl Call {
             unsent: Vec::new(),
             camera: CameraState::Off,
             unseen: None,
+            share_volumes: Vec::new(),
         }
+    }
+
+    /// How loud `person`'s screen share is heard: 100% unless it was set
+    /// in this call.
+    #[must_use]
+    pub fn share_volume_of(&self, person: &UserId) -> PersonVolume {
+        self.share_volumes
+            .iter()
+            .find(|(user, _)| user == person)
+            .map_or_else(PersonVolume::default, |&(_, volume)| volume)
     }
 }
 

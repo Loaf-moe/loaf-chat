@@ -400,8 +400,13 @@ pub const JOINING: &str = "joining";
 pub const MUTE: &str = "mute";
 /// The label and tooltip of the control that unmutes the microphone.
 pub const UNMUTE: &str = "unmute";
-/// The label and tooltip of the control that opens the audio panel.
-pub const AUDIO_SETTINGS: &str = "audio settings";
+/// The label and tooltip of the control that turns the camera on.
+pub const TURN_CAMERA_ON: &str = "turn camera on";
+/// The label and tooltip of the control that turns the camera off.
+pub const TURN_CAMERA_OFF: &str = "turn camera off";
+/// The label and tooltip of the control that opens the call settings
+/// panel.
+pub const CALL_SETTINGS: &str = "call settings";
 /// The label and tooltip of the control that leaves the call.
 pub const LEAVE_CALL: &str = "leave call";
 /// The banner's title while the call's connection is being made again.
@@ -444,6 +449,37 @@ pub const CANT_BE_HEARD: &str = "you can't be heard";
 pub const NOT_EVERYONE_HEARS: &str = "not everyone can hear you";
 /// The banner's title when the machine's audio devices can't be listed.
 pub const COULDNT_LIST_DEVICES: &str = "couldn't list audio devices";
+/// The banner's title when the machine's cameras can't be listed.
+pub const COULDNT_LIST_CAMERAS: &str = "couldn't list cameras";
+/// The banner's title when the operating system refused the camera.
+pub const CAMERA_BLOCKED: &str = "camera blocked";
+/// The line under [`CAMERA_BLOCKED`].
+pub const CAMERA_REFUSED: &str = "macOS denied loaf access to the camera.";
+/// The banner's title when the machine has no camera.
+pub const NO_CAMERA: &str = "no camera";
+/// The line under [`NO_CAMERA`].
+#[cfg(target_os = "macos")]
+pub const NO_CAMERA_HERE: &str = "This Mac has no camera.";
+/// The line under [`NO_CAMERA`].
+#[cfg(not(target_os = "macos"))]
+pub const NO_CAMERA_HERE: &str = "This computer has no camera.";
+/// The banner's title when the camera couldn't be opened or sent.
+pub const CAMERA_DIDNT_START: &str = "camera didn't start";
+
+/// The line under [`CAMERA_DIDNT_START`] for a camera that couldn't be
+/// opened or stopped giving frames: `text` is the media engine's own, which
+/// names the camera.
+#[must_use]
+pub fn camera_failed(text: &str) -> String {
+    format!("{}.", text.trim_end_matches('.'))
+}
+
+/// The line under [`CAMERA_DIDNT_START`] for a camera the call backend at
+/// `host` didn't take, in the media engine's own `text`.
+#[must_use]
+pub fn camera_not_sent(host: &str, text: &str) -> String {
+    format!("{host} didn't take the camera: {}.", text.trim_end_matches('.'))
+}
 
 /// The machine's input couldn't be opened, in the media engine's words
 /// `text`.
@@ -505,6 +541,10 @@ pub const SOUND: &str = "sound";
 pub const MICROPHONE_VOLUME: &str = "microphone volume";
 /// The label of the slider that sets how loud every call is heard.
 pub const SOUND_VOLUME: &str = "sound volume";
+/// The title over the camera a call captures from.
+pub const CAMERA: &str = "camera";
+/// The camera select on a machine with no camera.
+pub const NO_CAMERA_DEVICE: &str = "No camera";
 /// The input select on a machine with no input device.
 pub const NO_INPUT_DEVICE: &str = "No input device";
 /// The output select on a machine with no output device.
@@ -526,6 +566,26 @@ pub fn system_default(device: Option<&str>) -> String {
 pub fn volume_of(name: &str) -> String {
     format!("{name}'s volume")
 }
+
+/// What the screen share of the person named `name` is called.
+#[must_use]
+pub fn screen_of(name: &str) -> String {
+    format!("{name}'s screen")
+}
+
+/// The label of the slider that sets how loud the screen share of the
+/// person named `name` is heard.
+#[must_use]
+pub fn share_volume_of(name: &str) -> String {
+    format!("{name}'s screen volume")
+}
+
+/// What the choice of how a picture sits in its tile is called.
+pub const PICTURE_FIT: &str = "picture";
+/// The choice that crops a picture to cover its tile.
+pub const FILL: &str = "fill";
+/// The choice that shows a picture whole, with bars.
+pub const FIT: &str = "fit";
 
 /// The banner's title when the call of `channel` couldn't be joined.
 #[must_use]

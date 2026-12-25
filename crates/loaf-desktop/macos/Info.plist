@@ -20,6 +20,8 @@
 	<string>0.1.0</string>
 	<key>CFBundleVersion</key>
 	<string>0.1.0</string>
+	<key>NSCameraUsageDescription</key>
+	<string>loaf uses the camera so the people in your call can see you.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>loaf uses the microphone so the people in your call can hear you.</string>
 	<key>NSHighResolutionCapable</key>

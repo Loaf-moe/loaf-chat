@@ -31,6 +31,7 @@ pub mod people_grid;
 pub mod popover;
 pub mod progress;
 pub mod row_list;
+pub mod segmented;
 pub mod select;
 pub mod selectable_text;
 pub mod slider;
@@ -41,6 +42,9 @@ pub mod tabs;
 pub mod text;
 pub mod theme;
 pub mod tooltip;
+pub mod video;
+pub mod video_grid;
+pub mod video_tile;
 pub mod window_chrome;
 
 /// The UI kit renders in both appearances, and buttons honour `disabled`.
@@ -60,7 +64,7 @@ mod unit_tests {
     use super::avatar::Avatar;
     use super::brand_panel::BrandPanel;
     use super::button::{Button, Variant};
-    use super::call_section::{CallControls, CallSection, CallStage, MicrophoneControl};
+    use super::call_section::{CallControls, CallSection, CallStage, CameraControl, MicrophoneControl};
     use super::heading::Heading;
     use super::input::Input;
     use super::inset_panel::{Divider, InsetPanel};

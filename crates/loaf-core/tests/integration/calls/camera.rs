@@ -117,16 +117,17 @@ async fn a_join_leaves_the_camera_off_after_a_call_that_had_it_on() {
 
 #[tokio::test]
 async fn a_camera_that_cant_be_sent_leaves_the_call_connected_and_the_camera_off() {
-    let no_camera = "no camera was found".to_owned();
+    let in_use = "FaceTime HD Camera is in use".to_owned();
     let refused_track = "track limit reached".to_owned();
     let fixture = account_in_lounge().await;
     let refusals = [
         (MediaError::CameraRefused, NotSeen::CameraRefused),
+        (MediaError::NoCamera, NotSeen::NoCamera),
         (
-            MediaError::NoCamera {
-                message: no_camera.clone(),
+            MediaError::CameraFailed {
+                message: in_use.clone(),
             },
-            NotSeen::NoCamera { text: no_camera },
+            NotSeen::CameraFailed { text: in_use },
         ),
         (
             MediaError::Other {
@@ -153,6 +154,23 @@ async fn a_camera_that_cant_be_sent_leaves_the_call_connected_and_the_camera_off
 }
 
 #[tokio::test]
+async fn starting_the_camera_again_forgets_why_it_wasnt_seen() {
+    let fixture = account_in_lounge().await;
+    fixture.join_lounge().await;
+    fixture.device.media.refuse_camera(MediaError::NoCamera);
+    fixture.calls().turn_camera_on();
+    fixture
+        .wait_for_camera(CameraState::Off, Some(&NotSeen::NoCamera))
+        .await;
+
+    // A second failure for the same reason is then a change of its own.
+    fixture.device.media.hold_camera_answers();
+    fixture.calls().turn_camera_on();
+
+    fixture.wait_for_camera(CameraState::Starting, None).await;
+}
+
+#[tokio::test]
 async fn a_camera_that_stops_giving_frames_is_off() {
     let fixture = account_in_lounge().await;
     fixture.join_with_camera_on().await;
@@ -160,13 +178,13 @@ async fn a_camera_that_stops_giving_frames_is_off() {
 
     fixture.emit(
         &fixture.tokens,
-        MediaEvent::CameraNotSent(MediaError::NoCamera {
+        MediaEvent::CameraNotSent(MediaError::CameraFailed {
             message: unplugged.clone(),
         }),
     );
 
     fixture
-        .wait_for_camera(CameraState::Off, Some(&NotSeen::NoCamera { text: unplugged }))
+        .wait_for_camera(CameraState::Off, Some(&NotSeen::CameraFailed { text: unplugged }))
         .await;
 }
 
@@ -321,6 +339,21 @@ async fn a_share_is_heard_at_its_own_level_apart_from_its_persons_volume() {
         .calls()
         .set_share_volume_of(&myra_id(), PersonVolume::try_from(50).unwrap());
 
+    // The call says so, for whatever shows the level.
+    let half = PersonVolume::try_from(50).unwrap();
+    let mut statuses = fixture.calls().status();
+    loop {
+        match next(&mut statuses).await.unwrap() {
+            CallStatus::Active(call) if call.share_volume_of(&myra_id()) == half => break,
+            CallStatus::None
+            | CallStatus::Active(_)
+            | CallStatus::Ended {
+                room: _,
+                error: _,
+                during: _,
+            } => {}
+        }
+    }
     // Every connection is told, as with a person's volume.
     wait_until(async || {
         share_on(&theirs) == Some(played(100, 50)) && share_on(&fixture.tokens) == Some(played(100, 50))

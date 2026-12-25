@@ -299,6 +299,23 @@ The component specs are the standard for every value.
   Select reads, with no row ticked.
 - A camera that stops giving frames while on (unplugged) turns the
   control off and shows "camera didn't start" with its sentence.
+- "camera blocked" shows for as long as the call's camera is refused. It
+  goes when the camera is turned on again and comes back if macOS still
+  refuses. The 5-second banners show each time a start fails, the same
+  failure twice included.
+- While the camera starts, its disabled control is labelled "turn camera
+  off": the wires give its icon and no label.
+- A picture's fill or fit is kept by picture: a camera turned off and on
+  again is a new picture and starts as fill.
+- With two shares the older one isn't drawn anywhere; its sharer is in the
+  column like anyone else.
+- A right-click on a person in the video grid's column opens nothing: the
+  wires give popovers to tiles only. Their volume is on their row under
+  the voice channel.
+- A tile's popover closes when its picture ends, when another popover
+  opens, and when the pane shows another room.
+- The call settings panel's popover is named "call settings" and its
+  module `call_settings_panel.rs`; the audio panel's name is gone.
 
 ## The GPUI fork
 
@@ -423,7 +440,14 @@ pub enum PictureKind { Camera, Screen }
 
 - `Call` gains `camera: CameraState` and `unseen: Option<NotSeen>`, why
   the camera last failed to start in this call; it is cleared when the
-  camera starts. A failed start leaves the camera `Off`, as the wires say.
+  camera is turned on again, so a second failure for the same reason is a
+  change of its own. A failed start leaves the camera `Off`, as the wires
+  say.
+- `Call` gains `share_volumes` and `share_volume_of(person)`, how loud
+  each share is heard where that was set in this call, for the slider
+  that sets it to read back.
+- `Cameras::chosen(choice)` is the camera a choice is captured from: the
+  chosen one when the machine has it, else the system's default.
   `AudioSettings` gains the chosen camera, kept in the same stored value
   (the settings type's name is the builder's to revisit).
 - A screen share's sound is played at playback volume times the share's
@@ -447,7 +471,8 @@ Why this device isn't seen is its own type, `NotSeen`. None ends the call:
 | Variant | When |
 |---|---|
 | `CameraRefused` | the OS refused camera access |
-| `NoCamera { text }` | the machine has no camera, or the chosen one can't be opened or stopped giving frames |
+| `NoCamera` | the machine has no camera |
+| `CameraFailed { text }` | the camera can't be opened, or stopped giving frames; the text names the camera |
 | `CameraNotSent { host, text }` | the backend refused the published track, whole |
 
 `NotSeen` also has `Backend(CallError)`: the camera was turned on while
@@ -470,7 +495,7 @@ whose text is the media engine's.
   Turning it off mutes the track and stops capture, so the camera's light
   goes out.
 - Choosing another camera while on switches capture; the track stays.
-- A camera that stops giving frames (unplugged) is `NotSeen(NoCamera)`;
+- A camera that stops giving frames (unplugged) is `NotSeen::CameraFailed`;
   nothing falls back to another camera. Turning it on again uses the
   choice, or the default when the chosen one is absent.
 - Leaving the call turns the camera off, and so does the call ending by
@@ -531,7 +556,9 @@ pub enum MediaEvent {
 pub struct MediaPicture { pub identity: String, pub kind: PictureKind, pub id: PictureId }
 ```
 
-`MediaError` gains `CameraRefused` and `NoCamera { message }`. The fake
+`MediaError` gains `CameraRefused`, `NoCamera` and
+`CameraFailed { message }`: the wires give "no camera" and "camera didn't
+start" banners of their own. The fake
 engine gains scripted cameras, refusals and pictures, and a record of the
 camera being started, stopped and chosen.
 
@@ -552,7 +579,16 @@ camera being started, stopped and chosen.
 - macOS: `Info.plist` gains `NSCameraUsageDescription` (the design
   system's sentence). Access goes through `macos-privacy`, as the
   microphone's does.
-- Linux: V4L2 through `v4l`; nothing asks for permission.
+- Linux: V4L2 through `v4l`; nothing asks for permission. Not built yet:
+  Linux lists no camera and a start fails with "no camera". Webcams give
+  YUYV or MJPEG, and the fork's `yuv_helper` converts neither to I420
+  (libyuv has both; reaching them is new C++ in the fork's bridge header,
+  and MJPEG also links libjpeg). How they are converted is Chris's call.
+- The bridge carries the engine's `PictureFrames` beside the core
+  (`Bridge::start(config, frames)`, `Bridge::picture_frames()`): the shell
+  asks it for a picture's `VideoFeed` by `PictureId`, and tells it which
+  pictures the pane draws (all of the call's while its voice channel is
+  the open room, none otherwise) so the backend stops sending the rest.
 - `ui/video.rs`: `VideoFeed`, a handle a producer writes its newest frame
   into from any thread, and `Video`, the element that draws a feed with
   `surface(frame)` and redraws when a frame arrives. Neither knows about
@@ -560,7 +596,11 @@ camera being started, stopped and chosen.
   for other use cases in the future."): a later source of frames draws by
   writing into a feed.
 - `ui/`: the components the wires name; the video tile is a `Video` with
-  the call's marks over it.
+  the call's marks over it. `VideoGrid::tiles(tiles, column)` draws
+  everyone's cameras and `VideoGrid::stage(share, column)` a share, so the
+  two can't be given together; a tile's place (`TilePlace::{Grid, Column,
+  Stage}`) picks its size, ring and marks. `Text::lead(icon)` draws the
+  icon before a title, and `Segmented` marks its chosen option.
 - `features/shell/`: the camera control, the camera picker in the panel,
   the grid in the voice pane, the banners; drawn from `pictures()`,
   `voices()`, the call's `camera` and `cameras()`.
@@ -634,3 +674,11 @@ Marked so Chris can overrule them:
   it fails at once with the banner.
 - A share's sound level is kept until the call ends and no longer follows
   the sharer's own volume.
+- "No camera" and a camera that failed are separate errors in the port
+  and in core.
+- Why the camera wasn't seen is forgotten when it is turned on again.
+- The starting camera's control is labelled "turn camera off".
+- A video track that doesn't say what it is is taken for a camera; a
+  muted video track is no picture.
+- After a reconnect that didn't republish the camera, the camera is
+  reported not sent, so the control goes back to off.

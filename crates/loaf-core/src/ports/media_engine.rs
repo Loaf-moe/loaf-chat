@@ -140,8 +140,8 @@ pub enum MediaEvent {
     CameraSent,
     /// This device's camera isn't sent: [`MediaError::CameraRefused`] when
     /// the operating system refuses the camera, [`MediaError::NoCamera`]
-    /// when the machine has no camera, the chosen one can't be opened or
-    /// it stopped giving frames, [`MediaError::Other`] when the backend
+    /// when the machine has no camera, [`MediaError::CameraFailed`] when
+    /// the camera can't be opened or stopped giving frames, [`MediaError::Other`] when the backend
     /// refuses the track.
     CameraNotSent(MediaError),
     /// The pictures the connection carries, this device's included: all of

@@ -4,7 +4,7 @@
 
 use alloc::rc::Rc;
 
-use gpui::{App, Entity, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div, px};
+use gpui::{App, Div, Entity, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div, px};
 use loaf_core::calls::PersonVolume;
 use loaf_core::session::UserId;
 
@@ -76,6 +76,7 @@ impl VolumeShown {
         Some(Rc::new(move |anchor, _, cx| {
             let percent = call.read(cx).audio().volume_of(&target.user).percent();
             let (close, call, user) = (Rc::clone(&on_close), call.clone(), target.user.clone());
+            let close = Rc::clone(&on_close);
             let popover = Popover::new(target.popover_name(), anchor)
                 .open(is_open)
                 .width(px(WIDTH))
@@ -125,4 +126,33 @@ impl VolumeTarget {
             VolumePlace::Row(_) => format!("row volume of {}", self.user.as_str()),
         }
     }
+}
+
+/// A person's volume as a popover shows it: the avatar and name of `user`,
+/// who is called `name`, and a slider that sets how loud `call` plays
+/// them.
+pub fn draw_person_volume(call: &Entity<ObservedCall>, user: &UserId, name: &SharedString, cx: &App) -> (Div, Slider) {
+    let percent = call.read(cx).audio().volume_of(user).percent();
+    let who = div()
+        .flex()
+        .items_center()
+        .gap(SPACE_2)
+        .min_w_0()
+        .child(Avatar::person(user.as_str().to_owned(), name.clone()).size(AvatarSize::Xs))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .child(Text::new(TextStyle::TitleSm, name.clone())),
+        );
+    let (call, user) = (call.clone(), user.clone());
+    let volume = Slider::new(messages::volume_of(name), percent, PersonVolume::TOP)
+        .icon(IconName::Volume2)
+        .notch(PersonVolume::AS_SENT)
+        .on_change(move |percent, _, cx| {
+            if let Ok(volume) = PersonVolume::try_from(percent) {
+                call.read(cx).set_volume_of(&user, volume);
+            }
+        });
+    (who, volume)
 }
