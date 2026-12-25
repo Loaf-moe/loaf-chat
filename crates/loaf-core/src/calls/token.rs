@@ -196,10 +196,8 @@ pub(crate) async fn request_token(
     ServiceAnswer::read(response).await?.try_into()
 }
 
-/// Asks as [`request_token`] does, and again after each wait of
-/// [`next_retry`] while the service can't be reached. Gives up as soon as
-/// the next try would come more than [`TRY_LIMIT`] after the first, or when
-/// a try is still waiting for its answer by then.
+/// Asks as [`request_token`] does, and again while the service can't be
+/// reached, as [`ask_until_reached`] says.
 ///
 /// # Errors
 ///
@@ -212,11 +210,27 @@ pub(crate) async fn request_token_until_reached(
     openid: &OpenIdToken,
     device: &str,
 ) -> Result<CallToken, TokenError> {
+    ask_until_reached(|| request_token(http, backend, room, openid, device)).await
+}
+
+/// What `ask` resolves with, called again after each wait of [`next_retry`]
+/// while the service can't be reached. Gives up as soon as the next try
+/// would come more than [`TRY_LIMIT`] after the first, or when a try is
+/// still waiting for its answer by then.
+///
+/// # Errors
+///
+/// What `ask` fails with; [`TokenError::Unreachable`] when no answer came
+/// in time.
+async fn ask_until_reached<T, F>(mut ask: impl FnMut() -> F) -> Result<T, TokenError>
+where
+    F: Future<Output = Result<T, TokenError>>,
+{
     let answer = async {
         let start = Instant::now();
         let mut wait = None;
         loop {
-            let token = request_token(http, backend, room, openid, device).await;
+            let token = ask().await;
             if !matches!(token, Err(TokenError::Unreachable)) {
                 return token;
             }
@@ -317,6 +331,25 @@ mod unit_tests {
         assert!(early.is_err(), "gave up within 59 s");
         let late = timeout(Duration::from_secs(2), &mut token).await;
         assert_eq!(late.unwrap().err(), Some(TokenError::Unreachable));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_token_service_that_comes_back_is_asked_no_more() {
+        let start = Instant::now();
+        let mut tries = 0_u32;
+        let answer = ask_until_reached(|| {
+            tries += 1;
+            let is_back = tries == 3;
+            ready(if is_back {
+                Ok("jwt")
+            } else {
+                Err(TokenError::Unreachable)
+            })
+        });
+
+        assert_eq!(answer.await, Ok("jwt"));
+        assert_eq!(tries, 3);
+        assert_eq!(start.elapsed(), Duration::from_secs(3));
     }
 
     /// The answer with `status`, `content_type` and `body`.

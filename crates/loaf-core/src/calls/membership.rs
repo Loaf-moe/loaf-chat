@@ -720,6 +720,22 @@ mod unit_tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_membership_that_isnt_taken_back_keeps_its_delayed_leave() {
+        let homeserver = FakeHomeserver::new();
+        let (membership, mut end) = announced_on(&homeserver).await;
+        homeserver.fail_next(Asked::TakeBack, unreachable());
+
+        membership.withdraw().await;
+
+        assert_eq!(homeserver.times_of(Asked::TakeBack), [0]);
+        assert_eq!(homeserver.times_of(Asked::Cancel), Vec::<u64>::new());
+        assert_eq!(homeserver.traffic().held, ["1"]);
+        let left = Instant::now();
+        end.wait_until_settled().await;
+        assert_eq!(left.elapsed(), LEAVE_DELAY);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn an_uncancelled_leave_may_come_until_its_last_delay_is_over() {
         let homeserver = FakeHomeserver::new();
         let (mut membership, mut end) = announced_on(&homeserver).await;

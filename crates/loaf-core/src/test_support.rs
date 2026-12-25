@@ -729,6 +729,16 @@ impl SyncedToDevice {
             },
         }))
     }
+
+    /// An event from `sender` of the type media keys have, that holds none.
+    #[must_use]
+    pub fn empty_call_key(sender: &str) -> Self {
+        Self(json!({
+            "type": "io.element.call.encryption_keys",
+            "sender": sender,
+            "content": {},
+        }))
+    }
 }
 
 /// The to-device events the mock homeserver has for this device, each
@@ -1418,15 +1428,9 @@ impl TokenService {
         *self.scripted.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
-    /// Drops the connection of every later request until
-    /// [`Self::come_back`].
+    /// Drops the connection of every later request.
     pub fn go_dark(&self) {
         self.dark.store(true, Ordering::SeqCst);
-    }
-
-    /// Answers every later request again.
-    pub fn come_back(&self) {
-        self.dark.store(false, Ordering::SeqCst);
     }
 
     /// How many requests came, answered or not.
