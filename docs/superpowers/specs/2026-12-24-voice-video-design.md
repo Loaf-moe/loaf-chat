@@ -411,8 +411,12 @@ On the fork's branch, beside the volume patch, Rust only:
   `on_event` gets `CaptureEvent::Frame(CapturedFrame)` for each frame and
   `CaptureEvent::Stopped(CaptureError)` once, when the camera is
   disconnected or its session fails. `CaptureError` is `NotFound`,
-  `Refused`, `InUse`, `Disconnected`, or `Other` with AVFoundation's code
-  and text.
+  `Refused`, `InUse`, `Disconnected` (each only for an error of
+  AVFoundation's own domain), `InputRefused`, `OutputRefused`,
+  `StoppedWithoutError`, or `Other` with the error's domain, code and
+  text. The app reads a refused input or output as `Failed` at the
+  `Configure` step, a stop with no error as `CaptureStopped`, and `Other`
+  as `Failed` with "<domain> error <code>".
 - Camera access is asked by the app before a capture starts: with access
   not yet asked, a capture starts and no frame arrives.
 - The bindings it adds to the build: `objc2-core-media` (new to the lock
