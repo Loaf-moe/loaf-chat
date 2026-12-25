@@ -19,6 +19,17 @@ pub enum SurfaceSource {
     Frame(Arc<crate::VideoFrame>),
 }
 
+// SAFETY: A decoded frame is `Send + Sync` already. A pixel buffer is a Core
+// Foundation object whose retain, release and size reads are safe from any
+// thread; capture and decode hand these buffers between threads themselves.
+// A `SurfaceSource` only retains the buffer and reads its size; its pixels
+// are read by the renderer on the thread that draws.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+unsafe impl Send for SurfaceSource {}
+// SAFETY: As above.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+unsafe impl Sync for SurfaceSource {}
+
 impl From<Arc<crate::VideoFrame>> for SurfaceSource {
     fn from(value: Arc<crate::VideoFrame>) -> Self {
         SurfaceSource::Frame(value)
@@ -29,6 +40,21 @@ impl From<Arc<crate::VideoFrame>> for SurfaceSource {
 impl From<CFRetained<CVPixelBuffer>> for SurfaceSource {
     fn from(value: CFRetained<CVPixelBuffer>) -> Self {
         SurfaceSource::Surface(value)
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+impl SurfaceSource {
+    /// `buffer` as a surface's content when it is in the format the renderer
+    /// draws pixel buffers in (two planes, 8 bits, full range); `None` for a
+    /// buffer in any other format, which has to be converted first.
+    pub fn drawable(buffer: CFRetained<CVPixelBuffer>) -> Option<Self> {
+        use objc2_core_video::{
+            CVPixelBufferGetPixelFormatType, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+        };
+        (CVPixelBufferGetPixelFormatType(&buffer)
+            == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)
+            .then_some(SurfaceSource::Surface(buffer))
     }
 }
 
