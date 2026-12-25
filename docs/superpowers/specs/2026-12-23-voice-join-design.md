@@ -527,12 +527,14 @@ with the call or the session.
 ## Desktop
 
 - `platform/`: `LiveKitEngine`, the `MediaEngine` over `livekit`. It
-  creates `PlatformAudio` for playout when the first connection is made and
-  releases it as the last starts to disconnect; ends the connect with
-  `NoAudioOutput` when that fails or lists no output device; takes a room
-  LiveKit has already closed as closed; maps `RoomEvent::Reconnecting`,
-  `Reconnected` and `Disconnected { reason }` to `MediaEvent`; builds the `KeyProvider`
-  with Element Call's settings. Nothing else in the app names `livekit`.
+  creates `PlatformAudio` for playout before the first connection is dialled
+  and releases it as the last starts to disconnect; ends the connect with
+  `NoAudioOutput`, nothing dialled, when that fails or lists no output
+  device; takes a room LiveKit has already closed as closed; maps
+  `RoomEvent::Reconnecting`, `Reconnected` and `Disconnected { reason }`,
+  whatever the reason, to `MediaEvent`, with `DuplicateIdentity` as
+  `JoinedElsewhere`; logs LiveKit's own error or reason; builds the
+  `KeyProvider` with Element Call's settings. Nothing else in the app names `livekit`.
 - `features/shell/`: the call section in the foot, drawn from the call's
   status and the channel's name; the toasts (`features/shell/toasts.rs`):
   the list of toasts on show, each permanent or timed, with a timed one's
