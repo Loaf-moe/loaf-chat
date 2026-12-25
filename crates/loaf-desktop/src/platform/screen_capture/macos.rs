@@ -2,12 +2,13 @@
 //! the capture in the `rust-sdks` fork. The system's picker needs no
 //! Screen Recording permission.
 
-use livekit::webrtc::screen_capture::{self, CaptureLimits, CapturedFrame, CapturedSound, ShareEvent, ShareFailure};
+use livekit::webrtc::screen_capture::{self, CaptureFailure, CaptureLimits, CapturedFrame};
+pub use livekit::webrtc::screen_capture::{SOUND_CHANNELS, SOUND_RATE};
 use livekit::webrtc::video_frame::{VideoFrame, VideoRotation};
 use livekit::webrtc::video_source::native::NativeVideoSource;
 use loaf_core::calls::{ScreenSharing, ShareError, ShareQuality, ShareStep};
 
-use super::{CaptureEvent, ShareEnd, ShareSound};
+use super::{CaptureEnd, CaptureEvent};
 
 /// Whether this system's screen can be shared.
 pub const SCREEN_SHARING: ScreenSharing = ScreenSharing::Available;
@@ -17,9 +18,10 @@ pub struct ScreenFrame(CapturedFrame);
 
 impl ScreenFrame {
     /// Hands the frame to `source` to encode and send; the frame's pixels
-    /// are shared with it.
+    /// are shared with it. A source may leave a frame out to keep to its
+    /// rate, which calls for nothing here.
     pub fn send_to(&self, source: &NativeVideoSource) {
-        source.capture_frame(&VideoFrame {
+        let _was_taken = source.capture_frame(&VideoFrame {
             rotation: VideoRotation::VideoRotation0,
             timestamp_us: self.0.timestamp_us(),
             frame_metadata: None,
@@ -44,7 +46,10 @@ impl ScreenCapture {
     /// `quality`, with its sound and the cursor. `on_event` gets
     /// [`CaptureEvent::Sized`] once the first pick is captured, then frames
     /// and sound, and [`CaptureEvent::Ended`] once.
-    pub fn pick(quality: ShareQuality, on_event: impl Fn(CaptureEvent) + Send + Sync + 'static) -> Self {
+    pub fn pick(
+        quality: ShareQuality,
+        on_event: impl for<'sound> Fn(CaptureEvent<'sound>) + Send + Sync + 'static,
+    ) -> Self {
         Self(screen_capture::ScreenCapture::pick(limits_of(quality), move |event| {
             on_event(CaptureEvent::from(event));
         }))
@@ -70,45 +75,35 @@ fn limits_of(quality: ShareQuality) -> CaptureLimits {
     }
 }
 
-impl From<ShareEvent> for CaptureEvent {
+impl<'sound> From<screen_capture::CaptureEvent<'sound>> for CaptureEvent<'sound> {
     /// What the fork's capture reported, as the app takes it.
-    fn from(event: ShareEvent) -> Self {
+    fn from(event: screen_capture::CaptureEvent<'sound>) -> Self {
         match event {
-            ShareEvent::Sized { width, height } => Self::Sized { width, height },
-            ShareEvent::Frame(frame) => Self::Frame(ScreenFrame(frame)),
-            ShareEvent::Sound(sound) => Self::Sound(sound.into()),
-            ShareEvent::Ended(end) => Self::Ended(end.into()),
+            screen_capture::CaptureEvent::Sized { width, height } => Self::Sized { width, height },
+            screen_capture::CaptureEvent::Frame(frame) => Self::Frame(ScreenFrame(frame)),
+            screen_capture::CaptureEvent::Sound(samples) => Self::Sound(samples),
+            screen_capture::CaptureEvent::Ended(end) => Self::Ended(end.into()),
         }
     }
 }
 
-impl From<CapturedSound> for ShareSound {
-    fn from(sound: CapturedSound) -> Self {
-        Self {
-            samples: sound.samples,
-            sample_rate: sound.sample_rate,
-            channels: sound.channels,
-        }
-    }
-}
-
-impl From<screen_capture::ShareEnd> for ShareEnd {
+impl From<screen_capture::CaptureEnd> for CaptureEnd {
     /// A picker closed with nothing picked and a capture stopped from the
     /// system's controls are both the person's doing; a failure is the
     /// system's, kept whole.
-    fn from(end: screen_capture::ShareEnd) -> Self {
+    fn from(end: screen_capture::CaptureEnd) -> Self {
         match end {
-            screen_capture::ShareEnd::NotPicked | screen_capture::ShareEnd::ByPerson => Self::ByPerson,
-            screen_capture::ShareEnd::Failed(ShareFailure {
+            screen_capture::CaptureEnd::NotPicked | screen_capture::CaptureEnd::ByPerson => Self::ByPerson,
+            screen_capture::CaptureEnd::Failed(CaptureFailure {
                 step,
                 domain,
                 code,
                 message,
             }) => Self::Failed(ShareError::Failed {
                 step: match step {
-                    screen_capture::ShareStep::Pick => ShareStep::Pick,
-                    screen_capture::ShareStep::Start => ShareStep::Start,
-                    screen_capture::ShareStep::Capture => ShareStep::Capture,
+                    screen_capture::CaptureStep::Pick => ShareStep::Pick,
+                    screen_capture::CaptureStep::Start => ShareStep::Start,
+                    screen_capture::CaptureStep::Capture => ShareStep::Capture,
                 },
                 domain,
                 code,
@@ -124,16 +119,16 @@ mod unit_tests {
 
     #[test]
     fn a_failure_keeps_its_step_domain_code_and_text() {
-        let failure = ShareFailure {
-            step: screen_capture::ShareStep::Capture,
+        let failure = CaptureFailure {
+            step: screen_capture::CaptureStep::Capture,
             domain: "com.apple.ScreenCaptureKit.SCStreamErrorDomain".to_owned(),
             code: -3805,
             message: "The stream was interrupted".to_owned(),
         };
 
         assert_eq!(
-            ShareEnd::from(screen_capture::ShareEnd::Failed(failure)),
-            ShareEnd::Failed(ShareError::Failed {
+            CaptureEnd::from(screen_capture::CaptureEnd::Failed(failure)),
+            CaptureEnd::Failed(ShareError::Failed {
                 step: ShareStep::Capture,
                 domain: "com.apple.ScreenCaptureKit.SCStreamErrorDomain".to_owned(),
                 code: -3805,
@@ -144,7 +139,13 @@ mod unit_tests {
 
     #[test]
     fn a_picker_closed_with_nothing_picked_was_ended_by_the_person() {
-        assert_eq!(ShareEnd::from(screen_capture::ShareEnd::NotPicked), ShareEnd::ByPerson);
-        assert_eq!(ShareEnd::from(screen_capture::ShareEnd::ByPerson), ShareEnd::ByPerson);
+        assert_eq!(
+            CaptureEnd::from(screen_capture::CaptureEnd::NotPicked),
+            CaptureEnd::ByPerson
+        );
+        assert_eq!(
+            CaptureEnd::from(screen_capture::CaptureEnd::ByPerson),
+            CaptureEnd::ByPerson
+        );
     }
 }

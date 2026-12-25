@@ -187,22 +187,19 @@ impl CallControls {
             }
         })
     }
-}
 
-impl CallControls {
     /// The share control.
     fn draw_share(share: ShareControl, press: OnPress) -> IconButton {
+        let label = match share {
+            ShareControl::Sharing => messages::SHARE_SETTINGS,
+            ShareControl::Off | ShareControl::Starting | ShareControl::Unavailable => messages::SHARE_SCREEN,
+        };
+        let control = IconButton::new("share", IconName::MonitorUp, label);
         let control = match share {
-            ShareControl::Off => IconButton::new("share", IconName::MonitorUp, messages::SHARE_SCREEN),
-            ShareControl::Starting => {
-                IconButton::new("share", IconName::MonitorUp, messages::SHARE_SCREEN).disabled(true)
-            }
-            ShareControl::Sharing => {
-                IconButton::new("share", IconName::MonitorUp, messages::SHARE_SETTINGS).active(true)
-            }
-            ShareControl::Unavailable => IconButton::new("share", IconName::MonitorUp, messages::SHARE_SCREEN)
-                .disabled(true)
-                .without_tooltip(),
+            ShareControl::Off => control,
+            ShareControl::Starting => control.disabled(true),
+            ShareControl::Sharing => control.active(true),
+            ShareControl::Unavailable => control.disabled(true).without_tooltip(),
         };
         control.size(Size::Sm).on_click(move |_, window, cx| press(window, cx))
     }

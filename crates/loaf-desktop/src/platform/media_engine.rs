@@ -16,6 +16,7 @@ mod voices;
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
 use core::future::poll_fn;
+use core::mem;
 use core::pin::pin;
 use core::task::Poll;
 use std::collections::HashMap;
@@ -321,10 +322,8 @@ impl MediaEngine for LiveKitEngine {
             camera_choice: self.camera.subscribe(),
             starting_camera: None,
             captured: None,
-            share: Arc::new(ShareSwitch::default()),
+            share: Share::Off,
             share_quality: self.share_quality.subscribe(),
-            starting_share: None,
-            shared: None,
             pictures: ConnectionPictures::new(self.pictures.clone()),
             voices: Vec::new(),
             pending: VecDeque::new(),
@@ -542,14 +541,10 @@ struct LiveKitConnection {
     starting_camera: Option<SyncWrapper<StartingCamera>>,
     /// The camera being captured; `None` while none is.
     captured: Option<SyncWrapper<StartedCamera>>,
-    /// Whether a share is wanted.
-    share: Arc<ShareSwitch>,
+    /// This device's share.
+    share: Share,
     /// How a share is sent, and each change of it.
     share_quality: watch::Receiver<ShareQuality>,
-    /// The share being started; `None` while none is.
-    starting_share: Option<SyncWrapper<StartingShare>>,
-    /// The share being captured and sent; `None` while none is.
-    shared: Option<SyncWrapper<StartedShare>>,
     /// The pictures the connection carries.
     pictures: ConnectionPictures,
     /// The voices as last reported.
@@ -563,6 +558,24 @@ type StartingCamera = BoxFuture<'static, Result<Option<StartedCamera>, CameraUns
 
 /// A share being started.
 type StartingShare = BoxFuture<'static, Result<ShareStart, ShareUnsent>>;
+
+/// This device's share on a connection.
+#[derive(Default)]
+enum Share {
+    /// Nothing is shared.
+    #[default]
+    Off,
+    /// The person is picking, or what they picked is being published.
+    Starting {
+        /// Resolves with how starting it went.
+        starting: SyncWrapper<StartingShare>,
+        /// Whether it is still wanted: turned off, it ends without being
+        /// sent.
+        wanted: Arc<ShareSwitch>,
+    },
+    /// It is captured and sent.
+    On(SyncWrapper<StartedShare>),
+}
 
 /// What a connection waits for next.
 enum Next {
@@ -578,9 +591,9 @@ enum Next {
     CameraStopped(CameraError),
     /// Another camera was chosen.
     CameraChosen,
-    /// Starting the share ended: it is sent, the person picked nothing, it
-    /// was stopped meanwhile, or it couldn't be sent.
-    ShareStarted(Result<ShareStart, ShareUnsent>),
+    /// Starting the share ended: it is sent, the person ended it, it was
+    /// stopped meanwhile, or it couldn't be sent.
+    ShareStartEnded(Result<ShareStart, ShareUnsent>),
     /// The share is over.
     ShareOver(ShareOver),
     /// The share is to be sent another way.
@@ -639,22 +652,27 @@ impl MediaConnection for LiveKitConnection {
     }
 
     fn start_share(&mut self) {
-        self.share.turn_on();
-        // One still being started is sent when the person has picked.
-        if self.starting_share.is_none() && self.shared.is_none() {
-            self.pick_share();
+        match &self.share {
+            Share::Off => self.begin_share(),
+            // One being stopped is asked for again once it has stopped.
+            Share::Starting { starting: _, wanted } => wanted.turn_on(),
+            Share::On(_) => {}
         }
     }
 
     fn pick_share_again(&mut self) {
-        if let Some(shared) = &mut self.shared {
+        if let Share::On(shared) = &mut self.share {
             shared.get_mut().pick_again();
         }
     }
 
     fn stop_share(&mut self) {
-        self.share.turn_off();
-        self.release_share();
+        match &self.share {
+            Share::Off => {}
+            // It ends by itself, with nothing left sent.
+            Share::Starting { starting: _, wanted } => wanted.turn_off(),
+            Share::On(_) => self.end_share(),
+        }
     }
 
     fn set_share_volume(&self, identity: &str, volume: PlayedVolume) {
@@ -694,13 +712,9 @@ impl MediaConnection for LiveKitConnection {
                         self.capture_camera();
                     }
                 }
-                Next::ShareStarted(started) => {
-                    self.starting_share = None;
-                    self.take_in_started_share(started);
-                }
+                Next::ShareStartEnded(started) => self.take_in_share_start(started),
                 Next::ShareOver(over) => {
-                    self.share.turn_off();
-                    self.release_share();
+                    self.end_share();
                     self.pending.push_back(match over {
                         ShareOver::ByPerson => MediaEvent::ShareEnded,
                         ShareOver::Unsent(unsent) => MediaEvent::ShareNotSent(unsent),
@@ -708,7 +722,7 @@ impl MediaConnection for LiveKitConnection {
                 }
                 Next::ShareQualityChosen => {
                     let quality = *self.share_quality.borrow_and_update();
-                    if let Some(shared) = &mut self.shared {
+                    if let Share::On(shared) = &mut self.share {
                         shared.get_mut().set_quality(quality);
                     }
                 }
@@ -719,8 +733,7 @@ impl MediaConnection for LiveKitConnection {
     async fn disconnect(mut self: Box<Self>) {
         // LiveKit can take a while to close a room; its audio stops now,
         // and so do the share's picker and capture.
-        self.starting_share = None;
-        self.shared = None;
+        self.share = Share::Off;
         drop(self.audio);
         close(&self.room).await;
     }
@@ -764,8 +777,7 @@ impl LiveKitConnection {
         let starting_camera = &mut self.starting_camera;
         let captured = &mut self.captured;
         let mut quality = pin!(self.share_quality.changed().fuse());
-        let starting_share = &mut self.starting_share;
-        let shared = &mut self.shared;
+        let share = &mut self.share;
         poll_fn(|cx| {
             if let Poll::Ready(event) = room.as_mut().poll(cx) {
                 return Poll::Ready(Next::Room(event.map(Box::new)));
@@ -795,15 +807,18 @@ impl LiveKitConnection {
             if matches!(chosen.as_mut().poll(cx), Poll::Ready(Ok(()))) {
                 return Poll::Ready(Next::CameraChosen);
             }
-            if let Some(starting) = starting_share
-                && let Poll::Ready(started) = starting.get_mut().as_mut().poll(cx)
-            {
-                return Poll::Ready(Next::ShareStarted(started));
-            }
-            if let Some(shared) = shared
-                && let Poll::Ready(over) = shared.get_mut().poll_over(cx)
-            {
-                return Poll::Ready(Next::ShareOver(over));
+            match share {
+                Share::Off => {}
+                Share::Starting { starting, wanted: _ } => {
+                    if let Poll::Ready(started) = starting.get_mut().as_mut().poll(cx) {
+                        return Poll::Ready(Next::ShareStartEnded(started));
+                    }
+                }
+                Share::On(shared) => {
+                    if let Poll::Ready(over) = shared.get_mut().poll_over(cx) {
+                        return Poll::Ready(Next::ShareOver(over));
+                    }
+                }
             }
             if matches!(quality.as_mut().poll(cx), Poll::Ready(Ok(()))) {
                 return Poll::Ready(Next::ShareQualityChosen);
@@ -861,51 +876,66 @@ impl LiveKitConnection {
     }
 
     /// Asks the person what to share, then captures and sends it.
-    fn pick_share(&mut self) {
+    fn begin_share(&mut self) {
         let quality = *self.share_quality.borrow();
-        let starting = start_share(self.room.local_participant(), quality, Arc::clone(&self.share));
-        self.starting_share = Some(SyncWrapper::new(starting.boxed()));
+        let wanted = Arc::new(ShareSwitch::on());
+        let starting = start_share(self.room.local_participant(), quality, Arc::clone(&wanted));
+        self.share = Share::Starting {
+            starting: SyncWrapper::new(starting.boxed()),
+            wanted,
+        };
     }
 
-    /// Stops capturing the share, takes its tracks away from the backend
-    /// and its picture away.
-    fn release_share(&mut self) {
-        if let Some(shared) = self.shared.take() {
-            shared.into_inner().stop();
+    /// Stops capturing a share that is sent, takes its tracks away from
+    /// the backend and its picture away.
+    fn end_share(&mut self) {
+        match mem::take(&mut self.share) {
+            Share::On(shared) => {
+                shared.into_inner().stop();
+                self.pictures.hide_own_share();
+                self.report_pictures();
+            }
+            other @ (Share::Off | Share::Starting { starting: _, wanted: _ }) => self.share = other,
         }
-        self.pictures.hide_own_share();
-        self.report_pictures();
     }
 
     /// Takes in how starting the share went: keeps one that is still
     /// wanted and reports it, and stops one that isn't.
-    fn take_in_started_share(&mut self, started: Result<ShareStart, ShareUnsent>) {
+    fn take_in_share_start(&mut self, started: Result<ShareStart, ShareUnsent>) {
+        let Share::Starting { starting: _, wanted } = mem::take(&mut self.share) else {
+            return;
+        };
         match started {
-            Ok(ShareStart::Started(started)) if self.share.is_on() => {
+            Ok(ShareStart::Started(started)) if wanted.is_on() => {
                 // The quality may have changed while the person picked.
                 started.set_quality(*self.share_quality.borrow_and_update());
                 let identity = self.room.local_participant().identity();
                 self.pictures.show_own_share(identity.as_str(), started.feed().clone());
-                self.shared = Some(SyncWrapper::new(started));
+                self.share = Share::On(SyncWrapper::new(started));
                 self.pending.push_back(MediaEvent::ShareSent);
                 self.report_pictures();
             }
             Ok(ShareStart::Started(started)) => started.stop(),
-            Ok(ShareStart::NotPicked) => {
-                self.share.turn_off();
-                self.pending.push_back(MediaEvent::ShareEnded);
-            }
+            Ok(ShareStart::EndedByPerson) => self.pending.push_back(MediaEvent::ShareEnded),
             // Stopped, then asked for again while it was stopping.
             Ok(ShareStart::StoppedMeanwhile) => {
-                if self.share.is_on() {
-                    self.pick_share();
+                if wanted.is_on() {
+                    self.begin_share();
                 }
             }
-            Err(error) => {
-                self.share.turn_off();
-                self.pending.push_back(MediaEvent::ShareNotSent(error));
-            }
+            Err(error) => self.pending.push_back(MediaEvent::ShareNotSent(error)),
         }
+    }
+
+    /// Whether the backend lacks a track of a share that is sent. A
+    /// picture being published again isn't counted: it reports its own
+    /// failure.
+    fn has_lost_share(&mut self) -> bool {
+        let Share::On(shared) = &mut self.share else {
+            return false;
+        };
+        let has_picture = shared.get_mut().has_picture_published();
+        (has_picture && !self.publishes(TrackSource::Screenshare)) || !self.publishes(TrackSource::ScreenshareAudio)
     }
 
     /// Queues the pictures when they differ from the ones reported last.
@@ -932,15 +962,8 @@ impl LiveKitConnection {
                     self.give_up_camera(CameraUnsent::NotSentAgain);
                 }
             }
-            // A picture being published again reports its own failure.
-            let republishing = self.shared.as_mut().map(|shared| shared.get_mut().is_republishing());
-            let lost_share = republishing.is_some_and(|republishing| {
-                !(republishing || self.publishes(TrackSource::Screenshare))
-                    || !self.publishes(TrackSource::ScreenshareAudio)
-            });
-            if lost_share {
-                self.share.turn_off();
-                self.release_share();
+            if self.has_lost_share() {
+                self.end_share();
                 self.pending
                     .push_back(MediaEvent::ShareNotSent(ShareUnsent::NotSentAgain));
             }

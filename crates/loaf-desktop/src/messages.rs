@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use chrono::{Datelike as _, Local, NaiveDate, TimeZone as _, Timelike as _};
-use loaf_core::calls::{AudioDirection, CallError, CameraError, CameraStep, ShareError};
+use loaf_core::calls::{AudioDirection, CallError, CameraError, CameraStep, ShareError, ShareStep};
 use loaf_core::ports::secret_store::SecretStoreError;
 use loaf_core::rooms::RequiredFeature;
 use loaf_core::session::{
@@ -555,28 +555,28 @@ pub const SHARE_DIDNT_START: &str = "screen share didn't start";
 /// failure.
 pub const SHARE_STOPPED: &str = "screen share stopped";
 
-/// Why a capture stopped when its queue ended without a word from the
-/// system.
-pub const QUEUE_ENDED: &str = "its queue ended";
-
 /// Why a screen isn't captured, for `error`: the line under its banner's
 /// title.
 #[must_use]
 pub fn share_error(error: &ShareError) -> String {
     match error {
         ShareError::Failed {
-            step: _,
+            step,
             domain,
             code,
             text,
-        } => format!(
-            "macOS failed the screen capture: {} ({domain} error {code}).",
-            text.trim_end_matches('.')
-        ),
-        ShareError::Unavailable => "loaf doesn't capture the screen on this system.".to_owned(),
-        ShareError::CaptureStopped { text } => {
-            format!("The screen capture stopped: {}.", text.trim_end_matches('.'))
+        } => {
+            let text = text.trim_end_matches('.');
+            match step {
+                ShareStep::Pick => format!("macOS couldn't show the screen picker: {text} ({domain} error {code})."),
+                ShareStep::Start => {
+                    format!("macOS couldn't start the screen capture: {text} ({domain} error {code}).")
+                }
+                ShareStep::Capture => format!("macOS stopped the screen capture: {text} ({domain} error {code})."),
+            }
         }
+        ShareError::Unavailable => "loaf doesn't capture the screen on this system.".to_owned(),
+        ShareError::CaptureLost => "The screen capture stopped, and macOS gave no error.".to_owned(),
     }
 }
 

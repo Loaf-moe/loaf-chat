@@ -174,15 +174,33 @@ impl Choices<CameraId> {
     }
 }
 
-/// A group titled `title`: a select, over a slider when it has one.
-fn draw_group(title: &'static str, select: Select, slider: Option<Slider>) -> Div {
+/// The id of the device a select reports as `key`; `None` for the system's
+/// default.
+fn id_keyed<Id>(key: &str) -> Option<Id>
+where
+    Id: From<String>,
+{
+    key.strip_prefix(DEVICE_KEY).map(|id| Id::from(id.to_owned()))
+}
+
+/// The audio device a select reports as `key`.
+fn choice_keyed(key: &str) -> DeviceChoice {
+    id_keyed(key).map_or(DeviceChoice::SystemDefault, DeviceChoice::Device)
+}
+
+/// The camera a select reports as `key`.
+fn camera_keyed(key: &str) -> CameraChoice {
+    id_keyed(key).map_or(CameraChoice::SystemDefault, CameraChoice::Camera)
+}
+
+/// A group of a settings panel, titled `title` over `control`.
+pub(super) fn draw_group(title: &'static str, control: impl IntoElement) -> Div {
     div()
         .flex()
         .flex_col()
         .gap(SPACE_2)
         .child(Text::new(TextStyle::TitleSm, title))
-        .child(select)
-        .children(slider)
+        .child(control)
 }
 
 impl RenderOnce for CallSettingsPanel {
@@ -203,16 +221,14 @@ impl RenderOnce for CallSettingsPanel {
             .flex()
             .flex_col()
             .gap(SPACE_4)
-            .child(draw_group(
-                messages::MICROPHONE,
-                Select::new("input", inputs.label, inputs.rows, inputs.chosen)
-                    .on_open(move |window, cx| list_inputs(window, cx))
-                    .on_choose(move |place, _, cx| {
-                        input
-                            .read(cx)
-                            .choose_input(Choices::device_at(&input_devices, place).into());
-                    }),
-                Some(
+            .child(
+                draw_group(
+                    messages::MICROPHONE,
+                    Select::new("input", inputs.label, inputs.options, inputs.chosen)
+                        .on_open(move |window, cx| list_inputs(window, cx))
+                        .on_choose(move |key, _, cx| input.read(cx).choose_input(choice_keyed(key))),
+                )
+                .child(
                     Slider::new(
                         messages::MICROPHONE_VOLUME,
                         self.microphone_volume.percent(),
@@ -226,18 +242,16 @@ impl RenderOnce for CallSettingsPanel {
                         }
                     }),
                 ),
-            ))
-            .child(draw_group(
-                messages::SOUND,
-                Select::new("output", outputs.label, outputs.rows, outputs.chosen)
-                    .on_open(move |window, cx| list_outputs(window, cx))
-                    .on_choose(move |place, _, cx| {
-                        output
-                            .read(cx)
-                            .choose_output(Choices::device_at(&output_devices, place).into());
-                    }),
-                Some(
-                    Slider::new(messages::SOUND_VOLUME, self.playback_volume.percent(), Volume::TOP)
+            )
+            .child(
+                draw_group(
+                    messages::SOUND,
+                    Select::new("output", outputs.label, outputs.options, outputs.chosen)
+                        .on_open(move |window, cx| list_outputs(window, cx))
+                        .on_choose(move |key, _, cx| output.read(cx).choose_output(choice_keyed(key))),
+                )
+                .child(
+                    Slider::new(messages::SOUND_VOLUME, settings.playback_volume.percent(), Volume::TOP)
                         .icon(IconName::Volume2)
                         .on_change(move |percent, _, cx| {
                             if let Ok(volume) = Volume::try_from(percent) {
@@ -245,17 +259,12 @@ impl RenderOnce for CallSettingsPanel {
                             }
                         }),
                 ),
-            ))
+            )
             .child(draw_group(
                 messages::CAMERA,
                 Select::new("camera", cameras.label, cameras.rows, cameras.chosen)
                     .on_open(move |window, cx| list_cameras(window, cx))
-                    .on_choose(move |place, _, cx| {
-                        camera
-                            .read(cx)
-                            .choose_camera(Choices::device_at(&camera_devices, place).into());
-                    }),
-                None,
+                    .on_choose(move |key, _, cx| camera.read(cx).choose_camera(camera_keyed(key))),
             ))
     }
 }

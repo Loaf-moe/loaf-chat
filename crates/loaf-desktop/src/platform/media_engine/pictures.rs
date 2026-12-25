@@ -162,6 +162,15 @@ struct OwnPicture {
     feed: VideoFeed,
 }
 
+impl OwnPicture {
+    /// Ends the picture, which is no longer captured: its feed shows
+    /// nothing and `frames` lets its frames go.
+    fn end(self, frames: &PictureFrames) {
+        self.feed.clear();
+        frames.remove(self.picture.id);
+    }
+}
+
 /// A picture someone else sends.
 struct RemotePicture {
     /// Who sends what.
@@ -207,8 +216,7 @@ impl ConnectionPictures {
     /// captured.
     pub(super) fn hide_own_share(&mut self) {
         if let Some(own) = self.own_share.take() {
-            own.feed.clear();
-            self.frames.remove(own.picture.id);
+            own.end(&self.frames);
         }
     }
 
@@ -229,8 +237,7 @@ impl ConnectionPictures {
     /// captured.
     pub(super) fn hide_own_camera(&mut self) {
         if let Some(own) = self.own_camera.take() {
-            own.feed.clear();
-            self.frames.remove(own.picture.id);
+            own.end(&self.frames);
         }
     }
 

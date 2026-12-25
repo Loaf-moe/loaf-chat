@@ -63,9 +63,12 @@ fn failed_at(step: ShareStep) -> ShareError {
     }
 }
 
-/// The line a banner says for [`failed_at`].
-const FAILED: &str =
-    "macOS failed the screen capture: The stream failed (com.apple.ScreenCaptureKit.SCStreamErrorDomain error -3801).";
+/// The line a banner says for a capture [`failed_at`] its start.
+const START_FAILED: &str = "macOS couldn't start the screen capture: The stream failed (com.apple.ScreenCaptureKit.SCStreamErrorDomain error -3801).";
+
+/// The line a banner says for a capture [`failed_at`] capturing.
+const CAPTURE_FAILED: &str =
+    "macOS stopped the screen capture: The stream failed (com.apple.ScreenCaptureKit.SCStreamErrorDomain error -3801).";
 
 #[gpui::test]
 fn the_share_control_asks_what_to_share_and_is_disabled_meanwhile(cx: &mut TestAppContext) {
@@ -178,7 +181,7 @@ fn a_share_that_didnt_start_names_what_failed_for_five_seconds(cx: &mut TestAppC
     let ports = Ports::new();
     ports.media.refuse_share(failed_at(ShareStep::Start));
     let (cx, voice) = open_in_call(cx, &ports);
-    let failed = error_banner(messages::SHARE_DIDNT_START, FAILED);
+    let failed = error_banner(messages::SHARE_DIDNT_START, START_FAILED);
 
     click(cx, &icon_button(messages::SHARE_SCREEN));
     wait_for(cx, &failed);
@@ -214,7 +217,7 @@ fn a_share_macos_stops_says_it_stopped_and_why(cx: &mut TestAppContext) {
         .media
         .emit("sfu.", MediaEvent::ShareNotSent(failed_at(ShareStep::Capture).into()));
 
-    wait_for(cx, &error_banner(messages::SHARE_STOPPED, FAILED));
+    wait_for(cx, &error_banner(messages::SHARE_STOPPED, CAPTURE_FAILED));
     wait_for(cx, &icon_button(messages::SHARE_SCREEN));
 }
 
@@ -229,7 +232,7 @@ fn a_share_that_fails_with_the_panel_open_closes_it_and_says_why(cx: &mut TestAp
         .media
         .emit("sfu.", MediaEvent::ShareNotSent(failed_at(ShareStep::Capture).into()));
 
-    wait_for(cx, &error_banner(messages::SHARE_STOPPED, FAILED));
+    wait_for(cx, &error_banner(messages::SHARE_STOPPED, CAPTURE_FAILED));
     wait_for(cx, &icon_button(messages::SHARE_SCREEN));
     assert!(!is_shown(cx, SHARE_SETTINGS_PANEL));
 }
@@ -239,7 +242,7 @@ fn the_same_failure_twice_is_said_twice(cx: &mut TestAppContext) {
     let ports = Ports::new();
     ports.media.refuse_share(failed_at(ShareStep::Start));
     let (cx, _voice) = open_in_call(cx, &ports);
-    let failed = error_banner(messages::SHARE_DIDNT_START, FAILED);
+    let failed = error_banner(messages::SHARE_DIDNT_START, START_FAILED);
 
     click(cx, &icon_button(messages::SHARE_SCREEN));
     wait_for(cx, &failed);

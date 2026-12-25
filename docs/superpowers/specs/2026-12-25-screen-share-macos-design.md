@@ -207,7 +207,7 @@ frames a second, 0.6 times that at 15 and 1.5 times at 60.
 | The share to the encoder | none: the system scales the content to the size asked for on the GPU, and VideoToolbox encodes the pixel buffer as it is |
 | A share longer than 4096 pixels on a side | one conversion to I420 and a software VP8 encode for each frame |
 | The share to the sharer's own screen | none: the same pixel buffer is drawn |
-| The share's sound | one pass per 20 ms buffer: 32-bit float in two planes to interleaved 16-bit, the only form `NativeAudioSource` takes |
+| The share's sound | one pass per buffer, read where the system put it: 32-bit float in two planes to interleaved 16-bit, the only form `NativeAudioSource` takes, into a buffer the capture keeps. No allocation per buffer and no queue of ours: each 10 ms goes to the track from the capture's queue, and WebRTC copies it once |
 | A screen that isn't changing | nothing: the system sends no frame |
 
 ## What the user sees
@@ -278,10 +278,12 @@ The component specs are the standard for every value.
 
 ### As the shell builds it
 
-- The sentence under a capture failure carries the system's text as well
-  as its code: "macOS failed the screen capture: <text> (<domain>
-  <code>)." The wires' sentence has the code alone; `CLAUDE.md` asks for
-  code and text.
+- The sentence under a capture failure says what macOS was doing, and
+  carries the system's text as well as its code: "macOS couldn't show
+  the screen picker: <text> (<domain> error <code>).", "macOS couldn't
+  start the screen capture: …", "macOS stopped the screen capture: …".
+  The wires' sentence has the code alone; `CLAUDE.md` asks for code and
+  text.
 - The sentences for the backend name the server, as the camera's do:
   "<host> didn't take the screen share: <text>.", "<host> has no screen
   share from this device after reconnecting.", "Can't reach <host>.",
@@ -310,16 +312,21 @@ On the fork's branch, beside the camera capture, Rust only: the module
 - A pick made from macOS's menu-bar item replaces the content the same
   way.
 - `on_event` gets:
-  - `ShareEvent::Sized { width, height }` when the first pick's capture
-    runs, and again when a new pick or new limits are taken: the size in
-    pixels the content is captured at from there on;
-  - `ShareEvent::Frame(CapturedFrame)` for each frame, the camera's type:
-    a `libwebrtc` native buffer wrapping the pixel buffer, and the
+  - `CaptureEvent::Sized { width, height }` when the first pick's capture
+    runs, and again once the stream has taken a new pick or new limits:
+    the size in pixels the content is captured at from there on. A
+    change the stream doesn't take reports nothing, and the stream goes
+    on as it was;
+  - `CaptureEvent::Frame(CapturedFrame)` for each frame, the camera's
+    type: a `libwebrtc` native buffer wrapping the pixel buffer, and the
     retained `CVPixelBuffer`;
-  - `ShareEvent::Sound(CapturedSound)` for each buffer of sound, as
-    interleaved 16-bit samples with their rate and channel count;
-  - `ShareEvent::Ended(ShareEnd)` once, after which nothing more comes.
-- `ShareEnd` is `NotPicked` (the picker was closed before a first pick),
+  - `CaptureEvent::Sound(&[i16])` for each 10 ms of sound, the length
+    WebRTC takes: interleaved 16-bit samples at `SOUND_RATE` in
+    `SOUND_CHANNELS` channels, borrowed from a buffer the capture keeps.
+    Sound left over from a system buffer waits for the next;
+  - `CaptureEvent::Ended(CaptureEnd)` once; a frame or sound on its way
+    as the capture ends can follow it.
+- `CaptureEnd` is `NotPicked` (the picker was closed before a first pick),
   `ByPerson` (stopped from macOS: `SCStreamErrorUserStopped`), or
   `Failed` with the
   step (`Pick`, `Start`, `Capture`), ScreenCaptureKit's domain, code and
@@ -376,8 +383,8 @@ pub enum ShareState {
 - `Call` gains `share: ShareState` and `unshared: Option<ShareFailure>`,
   how the share last failed in this call; it is cleared when a share is
   started again.
-- `ShareFailure` is why (`NotShared`) and what the share was doing
-  (`FailedShare::Starting` or `Running`): core knows whether the share
+- `ShareFailure` is why (`NotShared`) and how far the share was
+  (`during: SharePhase::Starting` or `Running`): core knows whether the share
   was sent when it failed, and the banner's title follows it ("screen
   share stopped" for one that was sent, "didn't start" otherwise).
 - `ShareFailures` is `Reports<ShareFailure>`, as the camera's failures
@@ -414,7 +421,7 @@ ends the call:
 | Variant | When |
 |---|---|
 | `Failed { step, domain, code, text }` | the system failed it at `ShareStep::{Pick, Start, Capture}`, with the system's domain, code and text |
-| `CaptureStopped { text }` | what captures it stopped without the system failing it |
+| `CaptureLost` | the capture stopped reporting, and the system failed nothing |
 
 A share the person ended (the picker closed, stopped from macOS, the
 shared content gone) is no error: the share is `Off` and nothing is
@@ -448,6 +455,12 @@ reported.
   refuses.
 - While the connection is closed for leaving, the picker and the capture
   are dropped first.
+- The connection holds one share state: off, starting (with whether it
+  is still wanted) or on. A share that is on owns the task that keeps
+  its picture published with the encoder that takes it; stopping lets a
+  publish in flight finish, then takes the tracks away.
+- The share's sound track has no queue: the capture hands over 10 ms at
+  a time as it is heard, and the track takes it on the capture's queue.
 - Changing the content keeps the tracks; the picture's size may change.
   A size that moves across 4096 pixels on a side publishes the picture
   again with the other encoder (see "Source" under Approaches); if the
@@ -514,7 +527,7 @@ again and stopped.
 
 - `platform/screen_capture.rs` (macOS): one type over the fork's capture,
   as `platform/camera/macos.rs` is: a frame sends itself to a video
-  source and gives its surface; `ShareEnd` and the fork's failure become
+  source and gives its surface; `CaptureEnd` and the fork's failure become
   `ShareError` or "the person ended it" through `From`.
 - `platform/media_engine/share.rs`: the share's two tracks and its
   switch. Frames go to the track's `NativeVideoSource` and to the share's
@@ -552,7 +565,7 @@ again and stopped.
   keeps it; this device's share is the account's screen picture, marked
   `ThisDevice`; camera and share are on together.
 - **Desktop, adapter:** the share's switch (stopped before its capture
-  started, it is not published); each fork `ShareEnd` as "ended by the
+  started, it is not published); each fork `CaptureEnd` as "ended by the
   person" or its `ShareError`; a failure with no variant keeps its step,
   domain, code and text; the sound's samples from float planes to
   interleaved 16-bit (in the fork).

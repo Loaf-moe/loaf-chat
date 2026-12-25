@@ -24,8 +24,8 @@ use super::pictures::pictures_of;
 use super::sdk::{CallRoom, MediaKeys, OtherMember, RoomChanges, Standing};
 use super::voices::voices_of;
 use super::{
-    CallConnection, CallError, CallSettings, CameraState, FailedShare, NotHeard, NotSeen, NotShared, PersonVolume,
-    PersonVolumes, Picture, ShareFailure, ShareState, Voice,
+    CallConnection, CallError, CallSettings, CameraState, NotHeard, NotSeen, NotShared, PersonVolume, PersonVolumes,
+    Picture, ShareFailure, SharePhase, ShareState, Voice,
 };
 use crate::ports::media_engine::{
     CameraUnsent, MediaEncryption, MediaEngine, MediaEvent, MediaPicture, MediaVoice, MicrophoneError,
@@ -262,6 +262,25 @@ enum Outgoing {
     Starting,
     /// It is captured and sent.
     On,
+}
+
+impl Outgoing {
+    /// Turns it off. Whether the own connection was asked to start it, and
+    /// so is to be asked to stop it.
+    fn turn_off(&mut self) -> bool {
+        matches!(mem::replace(self, Self::Off), Self::Starting | Self::On)
+    }
+}
+
+impl From<&Outgoing> for SharePhase {
+    /// How far a share is when it fails: one that isn't sent yet is
+    /// starting.
+    fn from(share: &Outgoing) -> Self {
+        match share {
+            Outgoing::On => Self::Running,
+            Outgoing::Off | Outgoing::Waiting | Outgoing::Starting => Self::Starting,
+        }
+    }
 }
 
 impl From<&Outgoing> for ShareState {
@@ -570,8 +589,7 @@ impl Connections {
     /// Turns the camera off: the own connection stops one it was asked to
     /// start.
     fn turn_camera_off(&mut self) {
-        let camera = mem::replace(&mut self.camera, Outgoing::Off);
-        if matches!(camera, Outgoing::Starting | Outgoing::On)
+        if self.camera.turn_off()
             && let Some(connected) = self.own_connected_mut()
         {
             connection.stop_camera();
@@ -614,12 +632,7 @@ impl Connections {
     /// Ends the share because of `why`, and reports it.
     fn fail_share(&mut self, why: NotShared) {
         tracing::warn!(error = %why, "the screen share isn't sent");
-        let share = if matches!(self.share, Outgoing::On) {
-            FailedShare::Running
-        } else {
-            FailedShare::Starting
-        };
-        let failure = ShareFailure { why, share };
+        let failure = ShareFailure::new(why, SharePhase::from(&self.share));
         self.share = Outgoing::Off;
         self.unshared = Some(failure.clone());
         // Nobody may be listening.
@@ -651,8 +664,7 @@ impl Connections {
     /// Stops sharing: the own connection stops a share it was asked to
     /// start.
     fn stop_sharing(&mut self) {
-        let share = mem::replace(&mut self.share, Outgoing::Off);
-        if matches!(share, Outgoing::Starting | Outgoing::On)
+        if self.share.turn_off()
             && let Some(connected) = self.own_connected_mut()
         {
             connected.connection.stop_share();

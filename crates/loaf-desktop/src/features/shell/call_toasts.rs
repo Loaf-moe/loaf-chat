@@ -4,8 +4,8 @@
 
 use gpui::SharedString;
 use loaf_core::calls::{
-    CallError, CallStage, CallStatus, CameraError, DeviceFallback, FailedShare, NotHeard, NotSeen, NotShared,
-    ShareFailure,
+    CallError, CallStage, CallStatus, CameraError, DeviceFallback, NotHeard, NotSeen, NotShared, ShareFailure,
+    SharePhase,
 };
 use loaf_core::rooms::RoomId;
 use loaf_core::session::UserId;
@@ -284,9 +284,9 @@ pub fn camera_banner(why: &NotSeen, channel: &str) -> Banner {
 /// sent stopped, and one that was starting didn't start. `server` is the
 /// account's homeserver, and `channel` the voice channel's name.
 pub fn share_banner(failure: &ShareFailure, server: &str, channel: &str) -> Banner {
-    let title = match failure.share {
-        FailedShare::Running => messages::SHARE_STOPPED,
-        FailedShare::Starting => messages::SHARE_DIDNT_START,
+    let title = match failure.during {
+        SharePhase::Running => messages::SHARE_STOPPED,
+        SharePhase::Starting => messages::SHARE_DIDNT_START,
     };
     let body = match &failure.why {
         NotShared::Capture(error) => messages::share_error(error),
