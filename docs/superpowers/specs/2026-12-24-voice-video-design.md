@@ -1,8 +1,10 @@
 # Video in a call: the webcam and the video grid
 
 Date: 2026-12-24
-Status: for Chris's approval. No code before the emoji branch is on top of
-the stack.
+Status: approved by Chris 2026-12-24
+Plan: [voice video](../plans/2026-12-24-voice-video.md)
+Stacked on: `claude/one-person-rooms` (PR 50), which is on the emoji
+branch (PR 49) and PR 48
 Wires: the "Voice channels" page of the Loaf Chat wires canvas
 (https://claude.ai/artifact/RNoJvwxyFrXHeyutm3Dgbf), version
 1798171181-3213, boards approved by Chris 2026-12-24: VideoStarting,
@@ -325,8 +327,9 @@ video patch is a diff from it.
   `PaintSurface` carries them and the two surface shaders call the
   `quad_sdf` the image shaders already use, on the tile's visible bounds
   (a filled picture is larger than its tile). About 40 lines in files the
-  patch already changes; no cost per frame worth naming. Asked of Chris:
-  the wires draw rounded; if he defers it, tiles are square in this build.
+  patch already changes; no cost per frame worth naming. Built in this
+  slice: the wires draw rounded and Chris approved this doc without
+  deferring it.
 
 ## The capture code in the rust-sdks fork
 
