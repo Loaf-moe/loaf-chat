@@ -46,7 +46,7 @@ use sync_wrapper::SyncWrapper;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::watch;
 
-use self::camera::{CameraSwitch, StartedCamera, start_camera};
+use self::camera::{Camera, CameraSwitch, StartedCamera, begin_camera};
 use self::devices::{DeviceChange, InUse, Listed};
 use self::pictures::ConnectionPictures;
 #[cfg(target_os = "linux")]
@@ -311,9 +311,9 @@ impl MediaEngine for LiveKitEngine {
             own_key_index: Arc::new(Mutex::new(None)),
             share_volumes: Mutex::new(HashMap::new()),
             camera: Arc::new(CameraSwitch::default()),
+            camera: Camera::Off,
+            camera_switch: Arc::new(CameraSwitch::default()),
             camera_choice: self.camera.subscribe(),
-            starting_camera: None,
-            captured: None,
             pictures: ConnectionPictures::new(self.pictures.clone()),
             voices: Vec::new(),
             pending: VecDeque::new(),
@@ -513,9 +513,6 @@ struct LiveKitConnection {
     pending: VecDeque<MediaEvent>,
 }
 
-/// A camera being started: `None` when it was turned off meanwhile.
-type StartingCamera = BoxFuture<'static, Result<Option<StartedCamera>, CameraUnsent>>;
-
 /// What a connection waits for next.
 enum Next {
     /// Something happened to the room; `None` once it is gone.
@@ -565,16 +562,17 @@ impl MediaConnection for LiveKitConnection {
     }
 
     fn start_camera(&mut self) {
-        self.camera.turn_on();
-        // One still being started is sent when its capture has started.
-        if self.starting_camera.is_none() && self.captured.is_none() {
-            self.capture_camera();
-        }
+        self.camera_switch.turn_on();
+        let (room, choice, switch) = (&self.room, &self.camera_choice, &self.camera_switch);
+        self.camera
+            .turn_on(|| begin_camera(room.local_participant(), choice.borrow().clone(), Arc::clone(switch)));
     }
 
     fn stop_camera(&mut self) {
+        self.camera_switch.turn_off();
         self.camera.turn_off();
-        self.release_camera();
+        self.pictures.hide_own_camera();
+        self.report_pictures();
     }
 
     fn set_share_volume(&self, identity: &str, volume: PlayedVolume) {
@@ -606,14 +604,11 @@ impl MediaConnection for LiveKitConnection {
                         Err(error) => MediaEvent::MicrophoneNotSent(error),
                     });
                 }
-                Next::CameraStarted(started) => {
-                    self.starting_camera = None;
-                    self.take_in_started_camera(started);
-                }
+                Next::CameraStarted(started) => self.take_in_camera_start(started),
                 Next::CameraStopped(error) => self.give_up_camera(error.into()),
                 Next::CameraChosen => {
                     // One still being started moves when it has started.
-                    if self.captured.take().is_some() {
+                    if matches!(self.camera, Camera::On(_)) {
                         self.capture_camera();
                     }
                 }
@@ -663,8 +658,7 @@ impl LiveKitConnection {
         // Fused: the engine, and with it the choice's changes, may be gone.
         let mut chosen = pin!(self.camera_choice.changed().fuse());
         let publishing = &mut self.publishing;
-        let starting_camera = &mut self.starting_camera;
-        let captured = &mut self.captured;
+        let camera = &mut self.camera;
         poll_fn(|cx| {
             if let Poll::Ready(event) = room.as_mut().poll(cx) {
                 return Poll::Ready(Next::Room(event.map(Box::new)));
@@ -678,15 +672,18 @@ impl LiveKitConnection {
             {
                 return Poll::Ready(Next::Published(published));
             }
-            if let Some(starting) = starting_camera
-                && let Poll::Ready(started) = starting.get_mut().as_mut().poll(cx)
-            {
-                return Poll::Ready(Next::CameraStarted(started));
-            }
-            if let Some(captured) = captured
-                && let Poll::Ready(error) = captured.get_mut().poll_stopped(cx)
-            {
-                return Poll::Ready(Next::CameraStopped(error));
+            match camera {
+                Camera::Off => {}
+                Camera::Starting(starting) | Camera::Ending(starting) => {
+                    if let Poll::Ready(started) = starting.get_mut().as_mut().poll(cx) {
+                        return Poll::Ready(Next::CameraStarted(started));
+                    }
+                }
+                Camera::On(captured) => {
+                    if let Poll::Ready(error) = captured.get_mut().poll_stopped(cx) {
+                        return Poll::Ready(Next::CameraStopped(error));
+                    }
+                }
             }
             if matches!(chosen.as_mut().poll(cx), Poll::Ready(Ok(()))) {
                 return Poll::Ready(Next::CameraChosen);
@@ -696,48 +693,47 @@ impl LiveKitConnection {
         .await
     }
 
-    /// Starts capturing the chosen camera and sending it.
+    /// Starts capturing the chosen camera and sending it, in place of
+    /// whatever of the camera ran.
     fn capture_camera(&mut self) {
         let choice = self.camera_choice.borrow().clone();
-        let starting = start_camera(self.room.local_participant(), choice, Arc::clone(&self.camera));
-        self.starting_camera = Some(SyncWrapper::new(starting.boxed()));
-    }
-
-    /// Stops capturing the camera and takes its picture away.
-    fn release_camera(&mut self) {
-        self.captured = None;
-        self.pictures.hide_own_camera();
-        self.report_pictures();
+        self.camera = Camera::Starting(begin_camera(
+            self.room.local_participant(),
+            choice,
+            Arc::clone(&self.camera_switch),
+        ));
     }
 
     /// Turns the camera off because of `error`, and reports it.
     fn give_up_camera(&mut self, error: CameraUnsent) {
-        self.camera.turn_off();
-        self.release_camera();
+        self.stop_camera();
         self.pending.push_back(MediaEvent::CameraNotSent(error));
     }
 
-    /// Takes in how starting the camera went: keeps a capture that is
-    /// still wanted and reports it, and drops one that isn't.
-    fn take_in_started_camera(&mut self, started: Result<Option<StartedCamera>, CameraUnsent>) {
+    /// Takes in how the camera's start went, which ends it: keeps a
+    /// capture that is still wanted and reports it, and drops one that
+    /// isn't.
+    fn take_in_camera_start(&mut self, started: Result<Option<StartedCamera>, CameraUnsent>) {
+        let wanted = matches!(self.camera, Camera::Starting(_));
+        self.camera = Camera::Off;
         let started = match started {
             Ok(started) => started,
             Err(error) => return self.give_up_camera(error),
         };
-        if !self.camera.is_on() {
+        if !wanted {
             // Turned off while it started: the capture ends here.
-            return self.release_camera();
+            return;
         }
         match started {
             Some(started) if *started.choice() == *self.camera_choice.borrow() => {
                 // Sent again when it was turned off and on since its
                 // capture started.
-                if let Some(track) = self.camera.published() {
-                    self.camera.keep_track(track);
+                if let Some(track) = self.camera_switch.published() {
+                    self.camera_switch.keep_track(track);
                 }
                 let identity = self.room.local_participant().identity();
                 self.pictures.show_own_camera(identity.as_str(), started.feed().clone());
-                self.captured = Some(SyncWrapper::new(started));
+                self.camera = Camera::On(SyncWrapper::new(started));
                 self.pending.push_back(MediaEvent::CameraSent);
                 self.report_pictures();
             }
@@ -764,8 +760,8 @@ impl LiveKitConnection {
             // one it couldn't. A track it dropped is forgotten, so the
             // next start publishes a new one.
             if !self.publishes_camera() {
-                self.camera.forget_track();
-                if self.captured.is_some() {
+                self.camera_switch.forget_track();
+                if matches!(self.camera, Camera::On(_)) {
                     self.give_up_camera(CameraUnsent::NotSentAgain);
                 }
             }

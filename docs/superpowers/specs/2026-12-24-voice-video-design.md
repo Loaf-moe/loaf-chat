@@ -415,7 +415,7 @@ On the fork's branch, beside the volume patch, Rust only:
   AVFoundation's own domain), `InputRefused`, `OutputRefused`,
   `StoppedWithoutError`, or `Other` with the error's domain, code and
   text. The app reads a refused input or output as `Failed` at the
-  `Configure` step, a stop with no error as `CaptureStopped`, and `Other`
+  `Configure` step, a stop with no error as `StoppedWithoutError`, and `Other`
   as `Failed` with "<domain> error <code>".
 - Camera access is asked by the app before a capture starts: with access
   not yet asked, a capture starts and no frame arrives.
@@ -530,7 +530,15 @@ apps word differently, and what has no variant arrives whole:
 | `WrongFormat { camera, format }` | it gives no format that is captured |
 | `ShortFrame { camera, bytes, whole }` | it gave less than a whole frame |
 | `Failed { camera, step, code, text }` | the system failed it at `CameraStep::{Open, Configure, Capture}`, with the system's code and text |
-| `CaptureStopped { text }` | what captures it stopped without the camera failing (a thread that couldn't start or ended) |
+| `StoppedWithoutError { camera }` | the system stopped capturing it and gave no error (macOS) |
+| `ThreadNotStarted { camera, text }` | the system couldn't start the thread that reads it, with the system's text (Linux) |
+| `CaptureLost` | the code that captures it ended without reporting why: a start that panicked or was cancelled (logged), or a capture whose reports ended |
+
+The adapter holds the camera of a connection as one value,
+`Camera::{Off, Starting(start), Ending(start), On(capture)}`. `Ending` is
+a start whose camera was turned off meanwhile: it runs to its end, so a
+track it publishes is kept, and what it captured is dropped; turned on
+again before then, it is `Starting` again with the same start.
 
 `Starting` covers macOS's prompt, the camera opening and the track being
 published. It also covers a camera turned on while the own backend is
@@ -645,7 +653,8 @@ started, stopped and chosen.
   for a frame runs out every 50 ms so the thread can see it was stopped.
   Stopping waits for the reading thread, at most those 50 ms, so the
   node is closed before it is opened again. A capture whose thread ended
-  without a reason is `CaptureStopped`. Not run on a real camera in this
+  without a reason is `CaptureLost`, and a thread the system couldn't
+  start is `ThreadNotStarted`. Not run on a real camera in this
   slice: it was compiled, linted and its conversion and errors tested on
   Linux, with no camera to open.
 - `platform/device_access.rs`: `GuardedDevice::{Microphone, Camera}`

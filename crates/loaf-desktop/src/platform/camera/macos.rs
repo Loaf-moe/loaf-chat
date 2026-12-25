@@ -122,9 +122,7 @@ impl From<Failure<'_>> for CameraError {
                 code: "AVCaptureSession".to_owned(),
                 text: refused.to_string(),
             },
-            stopped @ CaptureError::StoppedWithoutError => Self::CaptureStopped {
-                text: stopped.to_string(),
-            },
+            CaptureError::StoppedWithoutError => Self::StoppedWithoutError { camera },
             CaptureError::Other { domain, code, message } => Self::Failed {
                 camera,
                 step: failure.step,
@@ -210,10 +208,10 @@ mod unit_tests {
     }
 
     #[test]
-    fn a_session_that_stops_with_no_error_is_a_capture_that_stopped() {
+    fn a_session_that_stops_with_no_error_stopped_without_one() {
         assert!(matches!(
             failed(CameraStep::Capture, CaptureError::StoppedWithoutError),
-            CameraError::CaptureStopped { text: _ }
+            CameraError::StoppedWithoutError { camera: _ }
         ));
     }
 
