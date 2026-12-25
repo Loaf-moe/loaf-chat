@@ -3,6 +3,7 @@
 //! into the core's own.
 
 use alloc::sync::Arc;
+use core::fmt;
 
 use eyeball_im::Vector;
 use futures_util::{Stream, StreamExt as _, future, stream};
@@ -19,7 +20,7 @@ use matrix_sdk_ui::timeline::{
 
 use super::load::{LoadError, OlderLoad};
 use super::rows::{
-    Content, Date, Event, EventId, Item, MessageContent, Notice, Sender, Text, Timestamp, Unknown, UnsentText,
+    Attempt, Content, Date, Event, EventId, Item, MessageContent, Notice, Sender, Text, Timestamp, Unknown, UnsentText,
 };
 use super::send::{QueueError, SendError, Unsent};
 use crate::rooms::RecentRooms;
@@ -173,6 +174,8 @@ impl LiveTimeline {
     /// [`QueueError::Sdk`] when the store failed. A message still unsent
     /// is tried again however often this is called, and sent once.
     pub(crate) async fn send_again(&self, unsent: &Unsent) -> Result<(), QueueError> {
+        #[cfg(any(test, feature = "test-support"))]
+        self.fail_when_sends_are_broken().await?;
         let queued = self.queued(unsent).await?;
         queued.unwedge().await?;
         self.resume_sending();
@@ -187,6 +190,8 @@ impl LiveTimeline {
     /// [`QueueError::Gone`] when the message was sent or deleted;
     /// [`QueueError::Sdk`] when the store failed.
     pub(crate) async fn delete(&self, unsent: &Unsent) -> Result<(), QueueError> {
+        #[cfg(any(test, feature = "test-support"))]
+        self.fail_when_sends_are_broken().await?;
         let queued = self.queued(unsent).await?;
         if !queued.abort().await? {
             return Err(QueueError::Gone);
@@ -202,8 +207,6 @@ impl LiveTimeline {
     /// [`QueueError::Gone`] when the timeline holds no unsent message of
     /// that name: it was sent or deleted.
     async fn queued(&self, unsent: &Unsent) -> Result<SendHandle, QueueError> {
-        #[cfg(any(test, feature = "test-support"))]
-        self.fail_when_sends_are_broken().await?;
         self.0
             .items()
             .await
@@ -230,6 +233,7 @@ impl LiveTimeline {
             }),
             Ok(None) | Err(_) => Ok(()),
         }
+        Ok(())
     }
 }
 
@@ -263,13 +267,31 @@ impl From<&timeline::Error> for LoadError {
 impl From<&matrix_sdk::Error> for LoadError {
     /// Why a request for a room's events failed.
     fn from(error: &matrix_sdk::Error) -> Self {
+        match RequestError::from(error) {
+            RequestError::CouldntReach(unreachable) => Self::CouldntReach(unreachable),
+            RequestError::Refused(refusal) => Self::Refused(refusal),
+            RequestError::Sdk(message) => Self::Sdk { message },
+        }
+    }
+}
+
+/// Why a request to the server failed.
+enum RequestError {
+    /// The server gave no Matrix answer.
+    CouldntReach(Unreachable),
+    /// The server's answer, kept whole.
+    Refused(Refusal),
+    /// matrix-sdk failed on this device; this is its own text.
+    Sdk(String),
+}
+
+impl From<&matrix_sdk::Error> for RequestError {
+    fn from(error: &matrix_sdk::Error) -> Self {
         if let Ok(unreachable) = Unreachable::try_from(error) {
-            return unreachable.into();
+            return Self::CouldntReach(unreachable);
         }
         error.as_client_api_error().map_or_else(
-            || Self::Sdk {
-                message: error.to_string(),
-            },
+            || Self::Sdk(error.to_string()),
             |refusal| Self::Refused(Refusal::from(refusal)),
         )
     }
@@ -331,19 +353,21 @@ impl UnsentText {
             tracing::warn!(item = ?item.identifier(), "skipping a queued event that is no text");
             return None;
         };
-        let failure = match item.send_state() {
+        let attempt = match item.send_state() {
             Some(EventSendState::SendingFailed {
                 error,
                 is_recoverable: _,
-            }) => Some(SendError::from(&**error)),
-            Some(EventSendState::NotSentYet { progress: _ } | EventSendState::Sent { event_id: _ }) | None => None,
+            }) => Attempt::Failed(SendError::from(&**error)),
+            Some(EventSendState::NotSentYet { progress: _ } | EventSendState::Sent { event_id: _ }) | None => {
+                Attempt::Pending
+            }
         };
         Some(Self {
             unsent: Unsent::new(transaction.as_str()),
             sender: Sender::from_sdk(item),
             sent: Timestamp::from(item.timestamp()),
             body: text.body.clone(),
-            failure,
+            attempt,
         })
     }
 }
@@ -403,24 +427,27 @@ impl Sender {
 impl From<timeline::Error> for QueueError {
     /// Why the timeline didn't queue a message.
     fn from(error: timeline::Error) -> Self {
-        Self::Sdk {
-            message: error.to_string(),
-        }
+        Self::sdk(&error)
     }
 }
 
 impl From<RoomSendQueueError> for QueueError {
     /// Why the room's queue didn't take a message back.
     fn from(error: RoomSendQueueError) -> Self {
-        Self::Sdk {
-            message: error.to_string(),
-        }
+        Self::sdk(&error)
     }
 }
 
 impl From<RoomSendQueueStorageError> for QueueError {
     /// Why the queue's store didn't drop a message.
     fn from(error: RoomSendQueueStorageError) -> Self {
+        Self::sdk(&error)
+    }
+}
+
+impl QueueError {
+    /// The SDK's failure `error`, as its own text.
+    fn sdk(error: &impl fmt::Display) -> Self {
         Self::Sdk {
             message: error.to_string(),
         }
@@ -430,15 +457,11 @@ impl From<RoomSendQueueStorageError> for QueueError {
 impl From<&matrix_sdk::Error> for SendError {
     /// Why a message wasn't sent.
     fn from(error: &matrix_sdk::Error) -> Self {
-        if let Ok(unreachable) = Unreachable::try_from(error) {
-            return unreachable.into();
+        match RequestError::from(error) {
+            RequestError::CouldntReach(unreachable) => Self::CouldntReach(unreachable),
+            RequestError::Refused(refusal) => Self::Refused(refusal),
+            RequestError::Sdk(message) => Self::Sdk { message },
         }
-        error.as_client_api_error().map_or_else(
-            || Self::Sdk {
-                message: error.to_string(),
-            },
-            |refusal| Self::Refused(Refusal::from(refusal)),
-        )
     }
 }
 

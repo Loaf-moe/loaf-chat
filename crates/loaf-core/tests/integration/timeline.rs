@@ -1011,7 +1011,6 @@ async fn a_sent_message_is_sending_then_sent() {
     fixture.sync(&[own_text("$sent", SENT + 1000, "hello")]);
     sleep(Duration::from_millis(300)).await;
     assert_eq!(deliveries(rows.rows()), ["sent $1: morning", "sent $sent: hello"]);
-    wait_for_deliveries(&mut rows, &["sent $1: morning", "sent $sent: hello"]).await;
 }
 
 #[tokio::test]
@@ -1094,6 +1093,22 @@ async fn a_message_sent_before_the_timeline_opens_is_queued() {
 }
 
 #[tokio::test]
+async fn a_message_is_queued_in_a_room_whose_messages_didnt_load() {
+    let fixture = room_holding(&[]).await;
+    let page = mount_messages(&fixture.homeserver.mock, ROOM, &[], None).await;
+    page.fail_with_status(502);
+    let sends = mount_sends(&fixture.homeserver.mock, ROOM, "$sent").await;
+    let timeline = fixture.timeline();
+    let states = timeline.states();
+    wait_until(async || matches!(states.get().newest, Load::Failed(_))).await;
+
+    timeline.send("hello").await.unwrap();
+
+    wait_for_deliveries(&mut timeline.rows(), &["sent $sent: hello"]).await;
+    assert_eq!(sends.bodies(), ["hello"]);
+}
+
+#[tokio::test]
 async fn sending_after_signing_out_says_the_timeline_ended() {
     let fixture = room_holding(&[text("$1", "mika", SENT, "morning")]).await;
     fixture.homeserver.mount_logout(empty_ok(), 1).await;
@@ -1125,8 +1140,7 @@ fn unsent(rows: &[TimelineRow], body: &str) -> Unsent {
 }
 
 /// A room holding Mika's "morning" whose server answers a sent message
-/// with the bare status 502, on an account that tries a message again
-/// for `window`.
+/// with the bare status 502.
 async fn room_behind_a_stopped_server() -> (Fixture, SendAnswer) {
     let fixture = room_holding(&[text("$1", "mika", SENT, "morning")]).await;
     let sends = mount_sends(&fixture.homeserver.mock, ROOM, "$sent").await;
@@ -1215,13 +1229,7 @@ async fn sending_again_sends_a_message_the_server_didnt_answer() {
     let timeline = fixture.timeline();
     let mut rows = timeline.rows();
     timeline.send("hello").await.unwrap();
-    let failed = timeout(Duration::from_secs(20), async {
-        while deliveries(rows.rows()) != ["sent $1: morning", "failed unreachable: hello"] {
-            assert!(rows.next().await.is_some(), "the rows ended");
-        }
-    })
-    .await;
-    assert!(failed.is_ok(), "never failed: {:?}", deliveries(rows.rows()));
+    wait_for_deliveries(&mut rows, &["sent $1: morning", "failed unreachable: hello"]).await;
 
     sends.accept("$sent");
     timeline.send_again(&unsent(rows.rows(), "hello")).await.unwrap();
@@ -1338,13 +1346,13 @@ async fn a_failed_message_is_there_after_a_restart() {
         while !rows
             .rows()
             .iter()
-            .any(|row| matches!(row, TimelineRow::Message(message) if matches!(message.delivery, Delivery::Failed(..))))
+            .any(|row| matches!(row, TimelineRow::Message(message) if matches!(message.delivery, Delivery::Failed(_, SendError::Sdk { message: _ }))))
         {
             assert!(rows.next().await.is_some(), "the rows ended");
         }
     })
     .await
-    .unwrap_or_else(|_| panic!("no failed message: {:?}", rows.rows()));
+    .unwrap_or_else(|_| panic!("no message failed with the SDK's stored text: {:?}", rows.rows()));
 
     sends.accept("$sent");
     timeline.send_again(&unsent(rows.rows(), "hello")).await.unwrap();

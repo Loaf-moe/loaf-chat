@@ -171,7 +171,11 @@ In `timeline`, with every SDK type kept inside `timeline/sdk.rs`.
   draws the same. The glow is an element over the field, since a GPUI
   spread shadow keeps the field's own corner.
 - **`ui/message`**: a message row takes its delivery: usual, muted, or
-  failed with the sentence and the two buttons, on the error fill.
+  failed with the sentence and the two buttons, on the error fill. A
+  click on either button runs the row's one handler with a `Remedy`
+  (`SendAgain` or `Delete`).
+- **`ui/alert_line`**: the alert icon and a `danger` sentence, which a
+  failed row and the line under a field both draw.
 - **`features/shell/conversation`**: the box under the list, focused
   when the room opens. A send calls `Timeline::send`, empties the box
   and scrolls to the end. The two buttons call `send_again` and
@@ -182,9 +186,14 @@ In `timeline`, with every SDK type kept inside `timeline/sdk.rs`.
   `Gone` say nothing there: a timeline that ended may have stored the
   message, and a message already sent or deleted shows so in its row.
   The line clears at the next send, send again or delete. The box sends
-  once the room's timeline has opened; until then Enter and the button
-  do nothing and the text stays. The pane knows a channel from a
-  conversation by the list its row came from.
+  from the moment the room is picked: core holds a message sent before
+  the room's timeline has opened and queues it once it has. While the
+  store can't open the timeline, that message has no row, and leaving
+  the room drops it.
+- **`features/shell/room`**: `Room` is the open room as its row lists
+  it (id, `RoomKind`, name, lead) and gives the box's placeholder. The
+  pane knows a channel from a conversation by the list its row came
+  from.
 - **Drafts**: the shell keeps each room's unsent text while it runs, and
   hands it to the room's box when the room opens, with the cursor after
   it.
@@ -220,7 +229,12 @@ Desktop:
 - A message the queue's store won't take is back in the box with the
   reason under it, and so do a send again and a delete it won't do.
   Core's test build can make the store refuse (`break_sends`,
-  `mend_sends`), as it can for opening a timeline.
+  `mend_sends`), as it can for opening a timeline; both set a `Fault`
+  on the store.
+- A message sent while the room's timeline is still opening goes once
+  it has opened.
+- A message is queued in a room whose first page of messages didn't
+  load (core).
 
 No test checks a label or a fixed sentence against its own text.
 

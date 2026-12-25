@@ -59,7 +59,7 @@ pub enum QueueError {
     #[error("the message was already sent or deleted")]
     Gone,
     /// matrix-sdk failed on this device; `message` is its own text.
-    #[error("couldn't queue the message: {message}")]
+    #[error("the send queue failed: {message}")]
     Sdk {
         /// The SDK's own text.
         message: String,

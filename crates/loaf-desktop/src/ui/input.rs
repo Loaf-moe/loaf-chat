@@ -10,9 +10,9 @@ use gpui::{
 use gpui_component::input::{Input as Editor, InputState};
 use gpui_component::{Colorize as _, Icon, IconName, Sizable as _, Size as EditorSize};
 
+use crate::ui::alert_line::alert_line;
 pub use crate::ui::button::Size;
 use crate::ui::motion::{Curve, DURATION_QUICK, Timing, Transition, mix};
-use crate::ui::selectable_text::SelectableText;
 use crate::ui::text::{Text, TextStyle, Tone};
 use crate::ui::theme::{ICON_SM, LINE_CONTROL, OPACITY_DISABLED, RADIUS_LG, SPACE_1, SPACE_2, SPACE_3, Scheme};
 
@@ -99,10 +99,13 @@ impl RenderOnce for Input {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = *cx.global::<Scheme>();
         let focused = self.state.read(cx).focus_handle(cx).is_focused(window);
-        let focus = FieldFocus::new(self.state.entity_id(), focused, self.error.is_some(), window, cx);
+        let validity = Validity::of(self.error.as_ref());
+        let focus = FieldFocus::new(self.state.entity_id(), focused, validity, window, cx);
         let edge = focus.edge();
-        let glow_name = format!("field {} glow", self.label);
-        let glow = focus.glow(RADIUS_LG).map(|glow| glow.debug_selector(move || glow_name));
+        let glow = focus.glow(RADIUS_LG).map(|glow| {
+            let label = self.label.clone();
+            glow.debug_selector(move || format!("field {label} glow"))
+        });
 
         let label = self.label.clone();
         let value = self.state.read(cx).value();
@@ -178,16 +181,27 @@ fn marker(name: impl FnOnce() -> String + 'static) -> Div {
 /// The line under the field named `field` that says what went wrong:
 /// an alert icon, then `error`.
 pub(crate) fn field_error(field: EntityId, error: SharedString, scheme: &Scheme) -> Div {
-    div()
-        .debug_selector({
-            let error = error.clone();
-            move || format!("error: {error}")
-        })
-        .flex()
-        .gap(SPACE_1)
-        .items_center()
-        .child(Icon::new(IconName::CircleAlert).size(ICON_SM).text_color(scheme.danger))
-        .child(SelectableText::new(("field error", field), TextStyle::BodySm, error).tone(Tone::Danger))
+    let named = error.clone();
+    alert_line(("field error", field), error, SPACE_1, scheme).debug_selector(move || format!("error: {named}"))
+}
+
+/// Whether a field's value stands or has an error under it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Validity {
+    /// Nothing is wrong with it.
+    Valid,
+    /// An error is shown under it.
+    Invalid,
+}
+
+impl Validity {
+    /// Invalid when the field shows `error`.
+    pub(crate) const fn of(error: Option<&SharedString>) -> Self {
+        match error {
+            Some(_) => Self::Invalid,
+            None => Self::Valid,
+        }
+    }
 }
 
 /// How far a focused field's glow reaches past its edge.
@@ -205,10 +219,10 @@ pub(crate) struct FieldFocus {
 }
 
 impl FieldFocus {
-    /// The look of the field named `field`: its edge `danger` while it
-    /// `failed`, and otherwise `border-strong` turning `focus` as it gains
+    /// The look of the field named `field`: its edge `danger` while it is
+    /// invalid, and otherwise `border-strong` turning `focus` as it gains
     /// the focus, the glow coming with it.
-    pub(crate) fn new(field: EntityId, focused: bool, failed: bool, window: &mut Window, cx: &mut App) -> Self {
+    pub(crate) fn new(field: EntityId, focused: bool, validity: Validity, window: &mut Window, cx: &mut App) -> Self {
         let scheme = *cx.global::<Scheme>();
         let focus = window.use_keyed_state(("field focus", field), cx, |_, _| Transition::at(0.0));
         let target = if focused { 1.0 } else { 0.0 };
@@ -224,10 +238,9 @@ impl FieldFocus {
         }
         let gained = focus.value(now, reduce);
         Self {
-            edge: if failed {
-                scheme.danger
-            } else {
-                mix(scheme.border_strong, scheme.focus, gained)
+            edge: match validity {
+                Validity::Invalid => scheme.danger,
+                Validity::Valid => mix(scheme.border_strong, scheme.focus, gained),
             },
             glow: mix(scheme.focus.opacity(0.0), scheme.focus.opacity(GLOW_OPACITY), gained),
         }

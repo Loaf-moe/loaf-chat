@@ -3,14 +3,17 @@
 //! that messages are loading or didn't load. Every message sits on the
 //! left with no bubble; names, text, emotes and raw JSON can be selected.
 
+use alloc::rc::Rc;
+
 use gpui::{
     App, Div, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
     RenderOnce, SharedString, Stateful, Styled as _, Window, div, px,
 };
 use gpui_base::SelectableText as Selectable;
-use gpui_component::{Icon, IconName};
+use gpui_component::{Colorize as _, Icon, IconName};
 
 use crate::messages::{DELETE, TRY_AGAIN};
+use crate::ui::alert_line::alert_line;
 use crate::ui::avatar::Avatar;
 use crate::ui::button::{Button, Size, Variant};
 use crate::ui::fonts;
@@ -46,17 +49,24 @@ pub enum MessageBody {
     RawJson(SharedString),
 }
 
-/// What a click on one of a failed message's buttons runs.
-type OnPress = Box<dyn Fn(&mut Window, &mut App)>;
+/// What a failed message's buttons offer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Remedy {
+    /// "try again": send the message once more.
+    SendAgain,
+    /// "delete": take the message out of the queue.
+    Delete,
+}
+
+/// What a click on one of a failed message's buttons runs, told which.
+type OnRemedy = Rc<dyn Fn(Remedy, &mut Window, &mut App)>;
 
 /// What a failed message shows under its text.
 struct FailureNotice {
     /// One sentence naming what failed.
     sentence: SharedString,
-    /// What "try again" runs.
-    on_send_again: OnPress,
-    /// What "delete" runs.
-    on_delete: OnPress,
+    /// What a click on either button runs, told which.
+    on_remedy: OnRemedy,
 }
 
 /// What became of a message, as its row shows it.
@@ -133,19 +143,17 @@ impl MessageRow {
     }
 
     /// Shows the message as one that couldn't be sent: `sentence` names
-    /// what failed, over a "try again" button running `on_send_again`
-    /// and a "delete" button running `on_delete`.
+    /// what failed, over a "try again" and a "delete" button; a click on
+    /// either runs `on_remedy` with which.
     #[must_use]
     pub fn failed(
         mut self,
         sentence: impl Into<SharedString>,
-        on_send_again: impl Fn(&mut Window, &mut App) + 'static,
-        on_delete: impl Fn(&mut Window, &mut App) + 'static,
+        on_remedy: impl Fn(Remedy, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.delivery = Delivery::Failed(FailureNotice {
             sentence: sentence.into(),
-            on_send_again: Box::new(on_send_again),
-            on_delete: Box::new(on_delete),
+            on_remedy: Rc::new(on_remedy),
         });
         self
     }
@@ -156,30 +164,15 @@ fn draw_failure_notice(id: &SharedString, notice: FailureNotice, scheme: &Scheme
     let key = part_key(&ElementId::Name(id.clone()), "problem");
     let (named, sentence) = (id.clone(), notice.sentence.clone());
     let (retried, deleted) = (id.clone(), id.clone());
-    let (on_send_again, on_delete) = (notice.on_send_again, notice.on_delete);
+    let (on_send_again, on_delete) = (Rc::clone(&notice.on_remedy), notice.on_remedy);
     div()
         .flex()
         .flex_col()
         .gap(SPACE_2)
         .mt(SPACE_2)
         .child(
-            div()
-                .debug_selector(move || format!("message-problem {named}: {sentence}"))
-                .flex()
-                .items_start()
-                .gap(PROBLEM_GAP)
-                .child(
-                    div()
-                        .flex_none()
-                        .mt(AVATAR_DROP)
-                        .child(Icon::new(IconName::CircleAlert).size(ICON_SM).text_color(scheme.danger)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(SelectableText::new(key, TextStyle::BodySm, notice.sentence).tone(Tone::Danger)),
-                ),
+            alert_line(key, notice.sentence, PROBLEM_GAP, scheme)
+                .debug_selector(move || format!("message-problem {named}: {sentence}")),
         )
         .child(
             div()
@@ -192,7 +185,7 @@ fn draw_failure_notice(id: &SharedString, notice: FailureNotice, scheme: &Scheme
                             Button::new(part_key(&ElementId::Name(id.clone()), "try again"), TRY_AGAIN)
                                 .variant(Variant::Outline)
                                 .size(Size::Sm)
-                                .on_click(move |_, window, cx| on_send_again(window, cx)),
+                                .on_click(move |_, window, cx| on_send_again(Remedy::SendAgain, window, cx)),
                         ),
                 )
                 .child(
@@ -200,7 +193,7 @@ fn draw_failure_notice(id: &SharedString, notice: FailureNotice, scheme: &Scheme
                         Button::new(part_key(&ElementId::Name(id.clone()), "delete"), DELETE)
                             .variant(Variant::Danger)
                             .size(Size::Sm)
-                            .on_click(move |_, window, cx| on_delete(window, cx)),
+                            .on_click(move |_, window, cx| on_delete(Remedy::Delete, window, cx)),
                     ),
                 ),
         )
@@ -280,10 +273,13 @@ impl RenderOnce for MessageRow {
             Delivery::Sent => (draw_body(&self.id, self.body, Tone::Body, &scheme), RowFill::Hover),
             Delivery::Sending => {
                 let sending = self.id.clone();
-                let muted = draw_body(&self.id, self.body, Tone::Muted, &scheme);
+                let tone = Tone::Muted;
+                let muted = draw_body(&self.id, self.body, tone, &scheme);
                 (
                     div()
-                        .debug_selector(move || format!("message-sending {sending}"))
+                        .debug_selector(move || {
+                            format!("message-sending {sending} in {}", tone.color(&scheme).to_hex())
+                        })
                         .w_full()
                         .min_w_0()
                         .child(muted),
@@ -523,6 +519,7 @@ mod unit_tests {
 
     use super::*;
     use crate::test_support::themed_window;
+    use crate::ui::theme::Theme;
 
     /// A word no line can hold.
     fn long_word() -> SharedString {
@@ -585,8 +582,13 @@ mod unit_tests {
                 .child(
                     MessageRow::continued("failed", MessageBody::Text("who has the good dice?".into())).failed(
                         "Couldn't send: can't reach loaf.example.",
-                        move |_, _| again.set(again.get().saturating_add(1)),
-                        move |_, _| deleted.set(deleted.get().saturating_add(1)),
+                        move |remedy, _, _| {
+                            let presses = match remedy {
+                                Remedy::SendAgain => &again,
+                                Remedy::Delete => &deleted,
+                            };
+                            presses.set(presses.get().saturating_add(1));
+                        },
                     ),
                 )
         }
@@ -628,7 +630,19 @@ mod unit_tests {
         let column = cx.debug_bounds("column").unwrap();
         let row = cx.debug_bounds("message-row failed").unwrap();
         assert_eq!((row.left(), row.right()), (column.left(), column.right()));
-        assert!(cx.debug_bounds("message-sending sending").is_some());
+    }
+
+    #[gpui::test]
+    fn a_sending_messages_text_is_muted(cx: &mut TestAppContext) {
+        let unsent = Unsent {
+            again: Rc::default(),
+            deleted: Rc::default(),
+        };
+        let (_, cx) = themed_window(cx, WindowAppearance::Light, move |_, _| unsent);
+        cx.run_until_parked();
+        let muted = Theme::matcha().light.ink_muted.to_hex();
+        let selector: &'static str = Box::leak(format!("message-sending sending in {muted}").into_boxed_str());
+        assert!(cx.debug_bounds(selector).is_some());
     }
 
     #[gpui::test]

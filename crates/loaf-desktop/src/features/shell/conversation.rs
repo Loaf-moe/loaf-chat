@@ -6,6 +6,8 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
     Styled as _, Subscription, Task, WeakEntity, Window, div,
 };
+
+use super::room::Room;
 use gpui_component::input::TextareaState;
 use loaf_core::rooms::RoomId;
 use loaf_core::timeline::{
@@ -16,57 +18,17 @@ use loaf_core::timeline::{
 use crate::bridge::{Bridge, ObservedTimeline, TimelineChange};
 use crate::messages;
 use crate::ui::list_row::Lead;
-use crate::ui::message::{DayLabel, EmoteRow, LoadNotice, MessageBody, MessageRow};
+use crate::ui::message::{DayLabel, EmoteRow, LoadNotice, MessageBody, MessageRow, Remedy};
 use crate::ui::message_box::MessageBox;
 use crate::ui::message_list::{ListChange, MessageList, MessageListState};
 use crate::ui::pane_header::PaneHeader;
-use crate::ui::row_list::RowSpec;
 use crate::ui::text::{Text, TextStyle, Tone};
 use crate::ui::theme::SPACE_4;
 
-/// What kind of room is open.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RoomKind {
-    /// A channel, named with its hash.
-    Channel,
-    /// A conversation with a person or a group.
-    Conversation,
-}
-
-/// A room as the column lists it.
-pub struct Room {
-    /// The room.
-    id: RoomId,
-    /// A channel or a conversation.
-    kind: RoomKind,
-    /// The name its row shows.
-    name: SharedString,
-    /// What leads its row.
-    lead: Lead,
-}
-
-impl Room {
-    /// The room `id`, of `kind`, as `row` lists it.
-    pub fn new(id: RoomId, kind: RoomKind, row: &RowSpec) -> Self {
-        Self {
-            id,
-            kind,
-            name: row.name().clone(),
-            lead: row.leading().clone(),
-        }
-    }
-}
-
 /// One room's messages, beside the column its row was picked in.
 pub struct Conversation {
-    /// The room.
-    room: RoomId,
-    /// A channel or a conversation.
-    kind: RoomKind,
-    /// The room's name, as its row shows it now.
-    name: SharedString,
-    /// What leads the row: a channel's hash, a person's avatar.
-    lead: Lead,
+    /// The room, as its row lists it now.
+    room: Room,
     /// The server the messages come from, as errors name it.
     server: SharedString,
     /// The room's rows and how far they have loaded.
@@ -75,8 +37,8 @@ pub struct Conversation {
     list: Entity<MessageListState>,
     /// The message being written.
     message_box: Entity<TextareaState>,
-    /// What the empty box reads: the room's name when it was last drawn.
-    placeholder: String,
+    /// The room's name in what the empty box reads.
+    name_in_placeholder: SharedString,
     /// Why the room's queue didn't take the last thing asked of it.
     queue_error: Option<SharedString>,
     /// Applies the rows' changes to the list, and loads older messages as
@@ -105,11 +67,9 @@ impl Conversation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let Room { id, kind, name, lead } = room;
         let timeline = Bridge::observe_timeline(timeline, cx);
-        let placeholder = placeholder(kind, &name);
         let message_box = cx.new(|cx| {
-            let mut state = MessageBox::state(placeholder.clone(), window, cx);
+            let mut state = MessageBox::state(room.placeholder(), window, cx);
             // Typing goes on after the draft.
             state.insert(draft, window, cx);
             state.focus(window, cx);
@@ -140,15 +100,12 @@ impl Conversation {
             cx.observe(&list, |this, _, cx| this.load_older_when_due(cx)),
         ];
         Self {
-            room: id,
-            kind,
-            name,
-            lead,
+            name_in_placeholder: room.name().clone(),
+            room,
             server,
             timeline,
             list,
             message_box,
-            placeholder,
             queue_error: None,
             _following: following,
         }
@@ -156,52 +113,54 @@ impl Conversation {
 
     /// Shows the room under `name` led by `lead`, as its row now does.
     pub fn show_as(&mut self, name: SharedString, lead: Lead, cx: &mut Context<Self>) {
-        self.name = name;
-        self.lead = lead;
+        self.room.show_as(name, lead);
         cx.notify();
     }
 
-    /// The room, and what is written in its box and not sent.
-    pub fn draft(&self, cx: &App) -> (RoomId, String) {
-        (self.room.clone(), self.message_box.read(cx).value().into())
+    /// The room.
+    pub const fn room(&self) -> &RoomId {
+        self.room.id()
+    }
+
+    /// What is written in the box and not sent.
+    pub fn draft(&self, cx: &App) -> String {
+        self.message_box.read(cx).value().into()
     }
 
     /// Sends what the box holds, empties the box and shows the newest
-    /// message. An empty box sends nothing.
+    /// message.
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.message_box.read(cx).value();
-        if text.is_empty() {
-            return;
-        }
         self.message_box.update(cx, |state, cx| state.set_value("", window, cx));
         self.list.update(cx, MessageListState::scroll_to_end);
         self.show_queue_error(None, cx);
         let sending = self.timeline.read(cx).send(&text, cx);
-        Self::follow_outcome(Ask::Send(text), sending, window, cx);
+        Self::show_queue_failure(Ask::Send(text), sending, window, cx);
     }
 
     /// Tries the failed message `unsent` again.
     fn send_again(&mut self, unsent: &Unsent, window: &mut Window, cx: &mut Context<Self>) {
         self.show_queue_error(None, cx);
         let sending = self.timeline.read(cx).send_again(unsent, cx);
-        Self::follow_outcome(Ask::SendAgain, sending, window, cx);
+        Self::show_queue_failure(Ask::SendAgain, sending, window, cx);
     }
 
     /// Drops the failed message `unsent`.
     fn delete(&mut self, unsent: &Unsent, window: &mut Window, cx: &mut Context<Self>) {
         self.show_queue_error(None, cx);
         let deleting = self.timeline.read(cx).delete(unsent, cx);
-        Self::follow_outcome(Ask::Delete, deleting, window, cx);
+        Self::show_queue_failure(Ask::Delete, deleting, window, cx);
     }
 
     /// Once `outcome` says the queue's store failed at `ask`, says so
     /// under the box and puts back a message the queue didn't take. A
     /// timeline that ended may have stored the message, and one already
     /// sent or deleted shows so in its row: neither is said here.
-    fn follow_outcome(ask: Ask, outcome: Task<Result<(), QueueError>>, window: &Window, cx: &mut Context<Self>) {
+    fn show_queue_failure(ask: Ask, outcome: Task<Result<(), QueueError>>, window: &Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
-            let Err(QueueError::Sdk { message }) = outcome.await else {
-                return;
+            let message = match outcome.await {
+                Ok(()) | Err(QueueError::Ended | QueueError::Gone) => return,
+                Err(QueueError::Sdk { message }) => message,
             };
             drop(this.update_in(cx, |this, window, cx| {
                 let sentence = match ask {
@@ -222,12 +181,7 @@ impl Conversation {
     /// box holds, with the cursor after it.
     fn put_back(&self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.message_box.update(cx, |state, cx| {
-            let held = state.value();
-            let all = if held.is_empty() {
-                text.to_owned()
-            } else {
-                format!("{held}\n{text}")
-            };
+            let all = under(&state.value(), text);
             state.set_value("", window, cx);
             state.insert(all, window, cx);
         });
@@ -251,9 +205,9 @@ impl Conversation {
     }
 
     /// The rows in their list, with what loads older messages over the
-    /// first one. A failed message's buttons act on `conversation`, this
-    /// one.
-    fn list(&self, conversation: WeakEntity<Self>) -> MessageList {
+    /// first one.
+    fn list(&self, cx: &Context<Self>) -> MessageList {
+        let conversation = cx.weak_entity();
         let rows = self.timeline.clone();
         let slot = self.timeline.clone();
         let server = self.server.clone();
@@ -321,11 +275,13 @@ fn shown_name(sender: &Sender) -> &str {
         .unwrap_or_else(|| sender.id.local_part())
 }
 
-/// What an empty box reads in the room of `kind` shown as `name`.
-fn placeholder(kind: RoomKind, name: &str) -> String {
-    match kind {
-        RoomKind::Channel => messages::channel_placeholder(name),
-        RoomKind::Conversation => messages::conversation_placeholder(name),
+/// `text` on a line of its own under `held`, or alone when `held` is
+/// empty.
+fn under(held: &str, text: &str) -> String {
+    if held.is_empty() {
+        text.to_owned()
+    } else {
+        format!("{held}\n{text}")
     }
 }
 
@@ -368,17 +324,13 @@ impl ShownDelivery {
             Self::Sent => row,
             Self::Sending => row.sending(),
             Self::Failed { unsent, error } => {
-                let (retried, dropped) = (unsent.clone(), unsent.clone());
-                let (retrying, dropping) = (conversation.clone(), conversation.clone());
-                row.failed(
-                    messages::couldnt_send(server, error),
-                    move |window, cx| {
-                        drop(retrying.update(cx, |conversation, cx| conversation.send_again(&retried, window, cx)));
-                    },
-                    move |window, cx| {
-                        drop(dropping.update(cx, |conversation, cx| conversation.delete(&dropped, window, cx)));
-                    },
-                )
+                let (unsent, conversation) = (unsent.clone(), conversation.clone());
+                row.failed(messages::couldnt_send(server, error), move |remedy, window, cx| {
+                    drop(conversation.update(cx, |conversation, cx| match remedy {
+                        Remedy::SendAgain => conversation.send_again(&unsent, window, cx),
+                        Remedy::Delete => conversation.delete(&unsent, window, cx),
+                    }));
+                })
             }
         }
     }
@@ -497,9 +449,9 @@ impl ShownRow {
 
 impl Render for Conversation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let placeholder = placeholder(self.kind, &self.name);
-        if self.placeholder != placeholder {
-            self.placeholder.clone_from(&placeholder);
+        if self.name_in_placeholder != *self.room.name() {
+            self.name_in_placeholder = self.room.name().clone();
+            let placeholder = self.room.placeholder();
             self.message_box
                 .update(cx, |state, cx| state.set_placeholder(placeholder, window, cx));
         }
@@ -507,21 +459,19 @@ impl Render for Conversation {
         let content = if timeline.rows().is_empty() {
             self.draw_empty(timeline.state())
         } else {
-            self.list(cx.weak_entity()).into_any_element()
+            self.list(cx).into_any_element()
         };
-        // A message is taken once the room's timeline has opened.
-        let conversation = (timeline.state().newest == Load::Loaded).then(|| cx.weak_entity());
-        let mut message_box = MessageBox::new(&self.message_box).error(self.queue_error.clone());
-        if let Some(conversation) = conversation {
-            message_box = message_box.on_send(move |window, cx| {
+        let conversation = cx.weak_entity();
+        let message_box = MessageBox::new(&self.message_box)
+            .error(self.queue_error.clone())
+            .on_send(move |window, cx| {
                 drop(conversation.update(cx, |conversation, cx| conversation.send(window, cx)));
             });
-        }
         div()
             .size_full()
             .flex()
             .flex_col()
-            .child(PaneHeader::new(self.name.clone()).lead(self.lead.clone()))
+            .child(PaneHeader::new(self.room.name().clone()).lead(self.room.lead().clone()))
             .child(div().flex_1().min_h_0().child(content))
             .child(div().flex_none().px(SPACE_4).pb(SPACE_4).child(message_box))
     }
@@ -547,5 +497,11 @@ mod unit_tests {
         assert_eq!(shown_name(&mika(Some(" Mika "))), "Mika");
         assert_eq!(shown_name(&mika(Some("  "))), "mika");
         assert_eq!(shown_name(&mika(None)), "mika");
+    }
+
+    #[test]
+    fn a_message_put_back_goes_on_its_own_line_under_what_was_typed_since() {
+        assert_eq!(under("", "hello"), "hello");
+        assert_eq!(under("typed since", "hello"), "typed since\nhello");
     }
 }
