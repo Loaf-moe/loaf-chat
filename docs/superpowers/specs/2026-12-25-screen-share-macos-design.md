@@ -1,11 +1,19 @@
 # Sharing your screen in a call, on macOS
 
 Date: 2026-12-25
-Status: draft; the parts under "What the user sees" wait for the wires
+Status: draft, for Chris's approval
 Stacked on: `claude/voice-video-efe75e` (PR 51)
-Wires: asked of the Loaf Design System session 2026-12-25 (brief:
-`design-system-brief-screenshare-macos.md` in the shared notes folder);
-not published yet
+Wires: the "Voice channels" page of the Loaf Chat wires canvas
+(https://claude.ai/artifact/RNoJvwxyFrXHeyutm3Dgbf), version
+1798196955-b45a, boards approved by Chris 2026-12-25: ShareStarting,
+ShareAlone, ShareOthers, ShareCamera, ShareMenu, ShareSettings,
+ShareNotStarted, ShareStopped, ShareRefused, and every Call*, Audio* and
+Video* board redrawn with the controls row and the share control, each
+light and dark
+Component specs: CallSection ("Sharing a screen", the controls row),
+Popover ("Share settings panel") and VideoGrid (changed) in the Loaf
+design system (https://claude.ai/artifact/VLqWvdRRxLSKTmU7Gy7Bkx),
+version 1798196890-e346
 Card: https://app.basecamp.com/6302925/buckets/49261264/card_tables/cards/10505316176
 Builds on: [video in a call](2026-12-24-voice-video-design.md)
 
@@ -22,13 +30,15 @@ screenshare on macos."
   in macOS's own picker; the others receive it, in encrypted calls too.
 - The share's sound is sent with it.
 - The person changes what is shared without stopping, and stops.
+- The person picks the share's resolution and frame rate.
+- The call section's controls sit in their own row, on macOS and Linux.
 - The sharer sees their own share as they see anyone's.
 
 ## Non-goals
 
 - Sharing from Linux or Windows.
 - A picker Loaf draws, thumbnails, or the name of what is shared.
-- A choice about the share's sound, resolution, frame rate or codec.
+- A choice about the share's sound or codec.
 - macOS versions before the current one (Chris, 2026-12-25: "We're on
   macos 26 my dude. I don't care. Just use the latest API.").
 - Anything the wires don't draw.
@@ -128,6 +138,39 @@ the adapter is written (see "Order of the work").
    their screens.
 2. **Muted and kept**, as the camera's track is.
 
+### Resolution and frame rate (open with Chris)
+
+The capture does every value: ScreenCaptureKit scales to any size and
+rate, and changes both on a running stream. `livekit` 0.15.0 fixes a
+track's bitrate and frame-rate caps when it is published and has no
+public way to change them after; its own share presets end at 1920 by
+1080, 30 frames a second, 3 Mbit/s.
+
+How a change reaches a running share:
+
+1. **Publish once with the caps of the largest choice** (60 frames a
+   second and that choice's bitrate); the capture's size and rate decide
+   what is encoded. A change is applied at once with nothing seen by the
+   others but the new picture. A small share may use more bitrate than a
+   preset would give it, up to what the connection allows.
+2. **Publish again on each change**, with caps for the chosen values.
+   The others see the share end and a new one start, and their fill or
+   fit and sound level for it start over.
+
+Which encoder:
+
+1. **VP8, as the camera.** Software. Not measured: 2560 by 1440 or a
+   Retina screen's own size (4112 by 2580 here) at 60 frames a second is
+   expected to be more than it encodes in time, and frames would be
+   dropped.
+2. **H.264 through VideoToolbox** for the share: hardware, and it reads
+   the pixel buffer with no conversion. Whether Element Call and the
+   call server take an H.264 share from this client isn't known yet.
+
+Bitrates beyond LiveKit's presets are ours to set: this doc's numbers are
+1.5 Mbit/s for 720p, 3 for 1080p, 5 for 1440p and 8 for source at 30
+frames a second, 0.6 times that at 15 and 1.5 times at 60.
+
 ## Copies per frame
 
 | Path | Copies and conversions |
@@ -139,9 +182,7 @@ the adapter is written (see "Order of the work").
 
 ## What the user sees
 
-Decided by Chris 2026-12-25. Where the control sits, its look, the words
-and the sharer's own share on the stage are the Loaf Design System
-session's; this section is completed from the published wires.
+Decided by Chris 2026-12-25.
 
 - **Sharing** is started by the person, in a call. macOS's picker opens;
   they pick a screen, a window or an app.
@@ -159,6 +200,71 @@ session's; this section is completed from the published wires.
   leaving the call each end the share with no message.
 - **A share that fails** while the call goes on says what failed and why,
   in one sentence; the call continues.
+
+### As the wires draw it
+
+Chris's picks on the boards, as the design system session reported them.
+The component specs are the standard for every value.
+
+- **The controls row**: the call section's controls move to their own
+  row, on every call board and both systems. "Row one: speaker icon,
+  channel name, lock. Row two: mute, camera, share, call settings, leave,
+  spread across the card."
+- **Share control**: Lucide `monitor-up`. Off: ghost, tooltip "share
+  screen", opens macOS's picker. Starting (the picker open): disabled.
+  Sharing: the active fill held, tooltip "share settings". "Closing the
+  picker without picking returns it to off with no message."
+- **While sharing the control opens share settings**; it doesn't stop the
+  share (Chris: "clicking the share button again (which brings up the
+  share settings). In the share settings you should be able to change
+  your stream resolution, what you're sharing and framerate.").
+- **Share settings panel**: header "your screen"; resolution as a
+  Segmented of 720p, 1080p, 1440p, source, starting at 1080p; frame rate
+  as a Segmented of 15, 30, 60, starting at 30; a secondary button "share
+  something else", which opens macOS's picker again; a danger button
+  "stop sharing". "Changes apply to the running share at once and both
+  values are kept for the next share."
+- **Your own share**: on the stage like anyone's, its pill "your screen".
+  You stay in the column as your avatar, or as your camera tile when the
+  camera is on. With two shares the newest takes the stage, your own
+  included.
+- **Right-click on your own share**: header "your screen" and the fill /
+  fit Segmented, no sound slider (Chris: "fit and fill belongs on the
+  display of the screenshare. It does not belong with the sharing
+  settings.").
+- **Banners**, all Danger, 5 seconds, the call going on, the control back
+  to off:
+  - the capture failed as it started: "screen share didn't start" /
+    "macOS failed the screen capture (error -3801)." with the system's
+    own code;
+  - the capture failed while running: "screen share stopped" / the same
+    sentence;
+  - the call server didn't take it: "screen share didn't start" / "The
+    call server refused the screen share track."
+- **No message** when the person ended the share (stop sharing, leaving,
+  macOS's menu-bar item, closing the shared window).
+- **Linux**: the share control is there, disabled. It has no tooltip (not
+  decided, so not drawn).
+
+### As the shell builds it
+
+- The sentence under a capture failure carries the system's text as well
+  as its code: "macOS failed the screen capture: <text> (<domain>
+  <code>)." The wires' sentence has the code alone; `CLAUDE.md` asks for
+  code and text.
+- The sentences for the backend name the server, as the camera's do:
+  "<host> didn't take the screen share: <text>.", "<host> has no screen
+  share from this device after reconnecting.", "Can't reach <host>.",
+  under "screen share didn't start" (the second under "screen share
+  stopped"). The wires' "The call server refused the screen share
+  track." is not used: it names no server.
+- The share settings panel is one more of the shell's popovers
+  (`OpenPopover`): opening it closes the others, and it closes when the
+  share ends.
+- "share something else" closes the panel and opens macOS's picker;
+  closing that picker without picking leaves the share as it was.
+- Each failure shows for 5 seconds each time it happens, the same one
+  twice included, from `Calls::share_failures()`.
 
 ## The capture code in the rust-sdks fork
 
@@ -188,9 +294,12 @@ On the fork's branch, beside the camera capture, Rust only: the module
   step (`Pick`, `Start`, `Capture`), ScreenCaptureKit's domain, code and
   text.
 - The capture asks for NV12 full range, the cursor shown, the content's
-  sound without this process's own, at most 30 frames a second, and the
-  content's pixel size scaled down to fit 1920 by 1080 with its shape
-  kept. A new pick sets the size again.
+  sound without this process's own, and the frame rate and size it is
+  given: `ScreenCapture::set_limits(max_height, frames_a_second)`, where
+  no height means the content's own pixel size. The content is scaled
+  down to fit with its shape kept, never up, and a new pick or new
+  limits set the size again on the running stream
+  (`SCStream.updateConfiguration`).
 - The bindings it adds: `objc2-screen-capture-kit`, and the
   `objc2-core-media` features the sound needs.
 - The pinned commit in `Cargo.toml` moves; pushing the fork's branch is
@@ -212,7 +321,17 @@ impl Calls {
     /// Each time the share couldn't be started or stopped being sent
     /// without the person ending it, with the reason, as it happens.
     pub fn share_failures(&self) -> ShareFailures;
+    /// Shares at `resolution`, now and in later shares.
+    pub fn set_share_resolution(&self, resolution: ShareResolution);
+    /// Shares at `frame_rate`, now and in later shares.
+    pub fn set_share_frame_rate(&self, frame_rate: ShareFrameRate);
 }
+
+/// The largest picture a share is sent at; smaller content is sent at
+/// its own size.
+pub enum ShareResolution { P720, P1080, P1440, Source }
+/// The most frames a second a share is sent at.
+pub enum ShareFrameRate { Fps15, Fps30, Fps60 }
 
 /// This device's screen share in the call.
 pub enum ShareState {
@@ -231,11 +350,13 @@ pub enum ShareState {
   `PictureSender::ThisDevice` in `pictures()`. For the account's own
   person this device's share, while on, is their screen picture, as this
   device's camera is their camera picture.
+- `CallSettings` gains the share's resolution and frame rate, kept in the
+  same stored value; they start at 1080p and 30.
 - Sharing with no call does nothing: the control exists in a call only.
 - Whether this device can share at all is the engine's to say
   (`MediaEngine::screen_sharing() -> ScreenSharing`, `Available` or
-  `Unavailable`), read by the app for the control. Its shape follows what
-  the wires draw for Linux (absent or disabled).
+  `Unavailable`), read by the app for the control, which is disabled
+  where it is `Unavailable`.
 
 ### Errors
 
@@ -285,8 +406,9 @@ reported.
   goes on; when the room is connected again the adapter reads whether
   both tracks are still published and reports `ShareNotSentAgain` if not,
   as it does for the camera.
-- Published with the SDK's defaults for a screen share: VP8, its share
-  presets, one extra simulcast layer.
+- How the share is published (codec, bitrate) and how a change of
+  resolution or frame rate reaches a running share: see "Resolution and
+  frame rate" under Approaches; open with Chris.
 - The sharer's own share is drawn from the captured pixel buffer; it is
   never received back. Capture goes on while nothing draws it.
 - Each share is a new picture: stopping ends its picture and clears its
@@ -299,7 +421,12 @@ pub trait MediaEngine {
     // as today, and:
     /// Whether this machine's screen can be shared.
     fn screen_sharing(&self) -> ScreenSharing;
+    /// Shares at `quality` from here on, in a share under way too.
+    fn set_share_quality(&self, quality: ShareQuality);
 }
+
+/// How a share is sent.
+pub struct ShareQuality { pub resolution: ShareResolution, pub frame_rate: ShareFrameRate }
 
 pub trait MediaConnection {
     // as today, and:
@@ -338,9 +465,13 @@ again and stopped.
   The share is in `Pictures` as this device's screen while it is on.
 - On Linux `screen_sharing()` is `Unavailable` and `start_share` is never
   reached.
-- `ui/` and `features/shell/`: the share control and whatever else the
-  wires draw, from the call's `share`, `share_failures()` and
-  `pictures()`.
+- `ui/call_section.rs`: the controls row and the share control.
+  `ui/popover.rs` or its panel module: the share settings panel, from
+  Segmented and Button. `ui/video_grid.rs`: the pill "your screen".
+- `features/shell/`: the share control's press (share, or open share
+  settings), `share_settings_panel.rs`, the own share's popover (fill /
+  fit only), the banners; from the call's `share`, `share_failures()`,
+  `settings()` and `pictures()`.
 - `messages.rs`: every new word, and one sentence per `NotShared` and
   `ShareError`, naming what failed and the cause ("macOS stopped the
   screen share: <text> (<domain> <code>).", "<host> didn't take the
@@ -371,7 +502,11 @@ again and stopped.
 - **Desktop, `TestAppContext`, fake engine:** the control's states; each
   failure shows its message and leaves the control off, the same one
   twice included; a share the person ended shows nothing; the own share
-  takes the stage; whatever else the wires draw.
+  takes the stage with its pill; the control opens share settings while
+  sharing; each resolution and frame rate reaches the engine and is kept
+  for the next share; "share something else" asks again; "stop sharing"
+  stops; the own share's popover has fill / fit and no slider; the
+  control is disabled where sharing is unavailable; the controls row.
 - **By running the app:** a real call with a second client: Chris's share
   is seen and heard on the other side; a window, a screen and an app;
   changing the content from the app and from the menu bar; stopping by
@@ -400,15 +535,14 @@ Marked so Chris can overrule them:
 
 - A stopped share's tracks are unpublished; each share is a new
   publication.
-- The share is captured scaled to fit 1920 by 1080 at up to 30 frames a
-  second, LiveKit's largest share preset: a Retina screen's full size
-  (4112 by 2580 here) would be encoded in software by VP8.
+- A capture failure's sentence carries the system's text beside the
+  code the wires show, and the backend's sentences name the server.
 - A share whose sound track isn't taken fails whole.
 - A share the person ended by any route, a closed picker included, is not
   an error and reports nothing.
 - Capture goes on while the sharer's own pane doesn't draw the share.
 - This device's own share, while on, is the account's screen picture.
-- VP8 with LiveKit's share presets, the SDK's defaults.
+- The bitrates for each resolution and frame rate.
 - A share asked for while the own backend is down fails at once; it waits
   only while that backend's first connection is under way.
 - Whether this machine can share is asked of the engine, so Linux needs
