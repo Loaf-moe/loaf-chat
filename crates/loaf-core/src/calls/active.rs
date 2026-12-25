@@ -11,9 +11,10 @@ use futures_util::FutureExt as _;
 use futures_util::future::{BoxFuture, join, ready};
 use tokio::select;
 use tokio::sync::watch;
+use tokio_util::sync::{CancellationToken, DropGuard};
 
 use super::backends::Backend;
-use super::connections::{Connections, MediaHealth};
+use super::connections::{CallMedia, Connections, MediaHealth};
 use super::membership::Membership;
 use super::run::{CallEnd, CallRun};
 use super::sdk::CallRoom;
@@ -50,9 +51,9 @@ struct RunningCalls {
 
 /// A call the account hasn't left.
 struct JoinedCall {
-    /// Keeps the call's task in the call.
-    hold: Hold,
-    /// The call, once `hold` is let go of.
+    /// Keeps the call's task in the call until it is dropped.
+    hold: DropGuard,
+    /// The call, once `hold` is dropped.
     leaving: LeavingCall,
 }
 
@@ -81,47 +82,6 @@ impl RunningCalls {
             .filter(|call| call.room == *room)
             .map(|call| call.end.clone())
             .collect()
-    }
-}
-
-/// Something held for as long as this is kept: dropping it releases every
-/// [`Released`] made with it.
-struct Hold {
-    /// Dropped with the hold, which is what its receivers wait for.
-    _held: watch::Sender<()>,
-}
-
-/// Says when the [`Hold`] it was made with is let go of.
-#[derive(Clone)]
-struct Released(watch::Receiver<()>);
-
-impl Hold {
-    /// A hold, and what says when it is let go of.
-    fn new() -> (Self, Released) {
-        let (held, released) = watch::channel(());
-        (Self { _held: held }, Released(released))
-    }
-}
-
-impl Released {
-    /// Whether the hold has been let go of.
-    fn is_released(&self) -> bool {
-        self.0.has_changed().is_err()
-    }
-
-    /// Resolves once the hold has been let go of.
-    async fn wait(&mut self) {
-        while self.0.changed().await.is_ok() {}
-    }
-
-    /// Runs `work` while the hold is kept; `None` once it is let go of,
-    /// with `work` dropped where it stood.
-    async fn run_until<T>(&mut self, work: impl Future<Output = T>) -> Option<T> {
-        select! {
-            biased;
-            () = self.wait() => None,
-            done = work => Some(done),
-        }
     }
 }
 
@@ -162,26 +122,10 @@ impl CallsService {
             });
             return;
         };
-        let call = Call::joining(id.clone(), room.known_encryption());
-        self.status.send_replace(CallStatus::Active(call.clone()));
-        let (hold, released) = Hold::new();
-        let (run, end) = CallRun::new();
-        let task = CallTask {
-            room,
-            media: Arc::clone(&self.media),
-            report: CallReport {
-                call,
-                status: self.status.clone(),
-                released,
-            },
-            earlier: calls.ends_in(id),
-            run,
-        };
+        let media = Arc::clone(&self.media);
+        let (task, joined) = CallTask::new(room, media, self.status.clone(), calls.ends_in(id));
         self.runtime.spawn(task.run());
-        calls.joined = Some(JoinedCall {
-            hold,
-            leaving: LeavingCall { room: id.clone(), end },
-        });
+        calls.joined = Some(joined);
     }
 
     /// Leaves the call the account is in or is joining: its status is
@@ -221,11 +165,18 @@ struct CallReport {
     call: Call,
     /// The status the apps observe.
     status: watch::Sender<CallStatus>,
-    /// Released once the account has left the call.
-    released: Released,
+    /// Cancelled once the account has left the call.
+    left: CancellationToken,
 }
 
 impl CallReport {
+    /// Reports `call` to `status`, as the one the account is in, until
+    /// `left` is cancelled.
+    fn new(call: Call, status: watch::Sender<CallStatus>, left: CancellationToken) -> Self {
+        status.send_replace(CallStatus::Active(call.clone()));
+        Self { call, status, left }
+    }
+
     /// Reports how the call's media is encrypted.
     fn set_encryption(&mut self, encryption: MediaEncryption) {
         self.call.encryption = encryption;
@@ -249,11 +200,11 @@ impl CallReport {
     }
 
     /// Publishes `status` when it is news and the account holds the call.
-    /// The hold is checked with the status locked, and the account lets go
-    /// of it before it changes the status itself.
+    /// Whether it does is checked with the status locked, and the account
+    /// lets go of the call before it changes the status itself.
     fn publish(&self, status: CallStatus) {
         self.status.send_if_modified(|current| {
-            if self.released.is_released() || *current == status {
+            if self.left.is_cancelled() || *current == status {
                 return false;
             }
             *current = status;
@@ -280,6 +231,35 @@ struct CallTask {
 }
 
 impl CallTask {
+    /// The task that joins the call of `room`, with media carried by `media`,
+    /// once the calls of `earlier` are over; and the call as the account
+    /// holds it. Its join is reported to `status` from here on.
+    fn new(
+        room: CallRoom,
+        media: Arc<dyn MediaEngine>,
+        status: watch::Sender<CallStatus>,
+        earlier: Vec<CallEnd>,
+    ) -> (Self, JoinedCall) {
+        let left = CancellationToken::new();
+        let (run, end) = CallRun::new();
+        let joined = JoinedCall {
+            hold: left.clone().drop_guard(),
+            leaving: LeavingCall {
+                room: room.id().clone(),
+                end,
+            },
+        };
+        let call = Call::joining(room.id().clone(), room.known_encryption());
+        let task = Self {
+            room,
+            media,
+            report: CallReport::new(call, status, left),
+            earlier,
+            run,
+        };
+        (task, joined)
+    }
+
     /// Joins the call and stays in it until the account leaves or it ends
     /// by itself, then gives back what it held. Every connection starts to
     /// close first; the end is then reported and the homeserver asked while
@@ -336,17 +316,27 @@ async fn take_part(
     membership: &mut Membership<CallRoom>,
     report: &mut CallReport,
 ) -> CallExit {
-    let mut released = report.released.clone();
-    let (own, mut connections) = match released.run_until(open_connections(room, media, report)).await {
+    let left = report.left.clone();
+    let (own, mut connections) = match run_until(&left, open_connections(room, media, report)).await {
         Some(Ok(opened)) => opened,
         Some(Err(error)) => return CallExit::unconnected(Some(error)),
         None => return CallExit::unconnected(None),
     };
     let stay = stay_joined(&mut connections, &own, earlier, membership, report);
-    let ended = released.run_until(stay).await;
+    let ended = run_until(&left, stay).await;
     CallExit {
         error: ended.and_then(Result::err),
         closing: connections.disconnect(),
+    }
+}
+
+/// Runs `work` until `left` is cancelled: `None` then, with `work` dropped
+/// where it stood, even when both are ready.
+async fn run_until<T>(left: &CancellationToken, work: impl Future<Output = T>) -> Option<T> {
+    select! {
+        biased;
+        () = left.cancelled() => None,
+        done = work => Some(done),
     }
 }
 
@@ -393,27 +383,44 @@ async fn stay_joined(
         membership.announce(own).await
     };
     connections.run_while(announce).await??;
-    let mut keep = pin!(membership.keep(own));
+    stay_connected(connections, membership.keep(own), report).await
+}
+
+/// Keeps `media` going, and reports how it stands, for as long as
+/// `membership` is kept.
+///
+/// # Errors
+///
+/// What `membership` resolves with, once the homeserver refuses it; or what
+/// ended `media`.
+async fn stay_connected(
+    media: &mut impl CallMedia,
+    membership: impl Future<Output = CallError>,
+    report: &mut CallReport,
+) -> Result<Infallible, CallError> {
+    let mut membership = pin!(membership);
     loop {
-        report.set_health(connections.health());
+        report.set_health(media.health());
         select! {
-            refused = &mut keep => return Err(refused),
-            stepped = connections.step() => stepped?,
+            refused = &mut membership => return Err(refused),
+            stepped = media.step() => stepped?,
         }
     }
 }
 
 #[cfg(test)]
 mod unit_tests {
+    use core::future::pending;
     use core::time::Duration;
 
     use tokio::time::Instant;
 
     use super::*;
+    use crate::calls::CallConnection;
 
     /// A call in `room` that was joined, and its task.
     fn joined(room: &RoomId) -> (RunningCalls, CallRun) {
-        let (hold, _) = Hold::new();
+        let hold = CancellationToken::new().drop_guard();
         let (run, end) = CallRun::new();
         let leaving = LeavingCall {
             room: room.clone(),
@@ -438,6 +445,46 @@ mod unit_tests {
             end.wait_until_settled().await;
         }
         start.elapsed()
+    }
+
+    /// Media that is up, and stays so.
+    struct SteadyMedia;
+
+    impl CallMedia for SteadyMedia {
+        fn step(&mut self) -> impl Future<Output = Result<(), CallError>> + Send {
+            pending()
+        }
+
+        fn health(&self) -> MediaHealth {
+            MediaHealth {
+                connection: CallConnection::Connected,
+                unheard: Vec::new(),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_membership_refused_during_the_call_ends_a_call_that_was_joined() {
+        let refused = CallError::MembershipRefused {
+            server: "x".to_owned(),
+            code: "M_FORBIDDEN".to_owned(),
+            text: "not in the room".to_owned(),
+        };
+        let status = watch::Sender::new(CallStatus::None);
+        let call = Call::joining(room("!a:x"), MediaEncryption::None);
+        let mut report = CallReport::new(call, status.clone(), CancellationToken::new());
+
+        let Err(error) = stay_connected(&mut SteadyMedia, ready(refused.clone()), &mut report).await;
+        report.end(error);
+
+        assert_eq!(
+            *status.borrow(),
+            CallStatus::Ended {
+                room: room("!a:x"),
+                error: refused,
+                during: CallStage::Joined,
+            }
+        );
     }
 
     #[tokio::test(start_paused = true)]

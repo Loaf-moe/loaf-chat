@@ -54,6 +54,8 @@ const FAIL_MEMBERSHIPS: &[u8] = b"loaf.test.fail_call_memberships";
 /// its call.
 #[derive(Clone)]
 pub(crate) struct CallRoom {
+    /// The channel's room id.
+    id: RoomId,
     /// The channel's room.
     room: Room,
     /// The account.
@@ -139,10 +141,16 @@ impl CallRoom {
             .filter(is_joined_voice_channel)?;
         let meta = client.session_meta()?;
         Some(Self {
+            id: id.clone(),
             room,
             user: meta.user_id.clone(),
             device: meta.device_id.clone(),
         })
+    }
+
+    /// The channel's room id.
+    pub(crate) const fn id(&self) -> &RoomId {
+        &self.id
     }
 
     /// Whether the account is in the room.
