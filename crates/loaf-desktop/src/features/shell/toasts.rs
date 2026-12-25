@@ -4,7 +4,7 @@
 use core::time::Duration;
 
 use gpui::{
-    Context, ElementId, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Task, Window, div,
+    Context, ElementId, IntoElement, ParentElement as _, Render, Styled as _, Task, Window, div,
     prelude::FluentBuilder as _,
 };
 
@@ -15,50 +15,38 @@ use crate::ui::theme::SPACE_2;
 /// How long a timed toast shows, from the moment it is shown.
 const TIMED: Duration = Duration::from_secs(5);
 
-/// How long a toast stays.
+/// What a toast that stays until its cause clears is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ToastLife {
-    /// Until its cause clears and [`Toasts::clear`] takes it away.
-    UntilCleared,
-    /// Five seconds.
-    Timed,
-}
-
-/// Names a toast's cause.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ToastKey(SharedString);
-
-impl From<&'static str> for ToastKey {
-    fn from(cause: &'static str) -> Self {
-        Self(cause.into())
-    }
-}
-
-impl From<String> for ToastKey {
-    fn from(cause: String) -> Self {
-        Self(cause.into())
-    }
+pub enum ToastCause {
+    /// The server can't be reached.
+    Sync,
+    /// The call's connection dropped.
+    CallConnection,
 }
 
 /// One toast.
 struct Toast {
     /// Its number, never used again: names its slot and what its timers end.
     id: u64,
-    /// Its cause.
-    key: ToastKey,
     /// Whether it shows or is on its way out.
     state: ToastState,
 }
 
 /// Where a toast is in its life.
 enum ToastState {
-    /// On show.
-    Shown {
+    /// On show until its cause clears.
+    UntilCleared {
+        /// Its cause.
+        cause: ToastCause,
         /// What it says.
         banner: Banner,
-        /// Takes a timed toast away once its time is up; `None` until its
-        /// cause clears.
-        _countdown: Option<Task<()>>,
+    },
+    /// On show for five seconds.
+    Timed {
+        /// What it says.
+        banner: Banner,
+        /// Takes it away once its time is up.
+        _countdown: Task<()>,
     },
     /// Fading out in its slot.
     Leaving {
@@ -68,22 +56,17 @@ enum ToastState {
 }
 
 impl Toast {
-    /// Whether it is the toast on show under `key`.
-    fn is_shown_as(&self, key: &ToastKey) -> bool {
-        self.key == *key
-            && matches!(
-                self.state,
-                ToastState::Shown {
-                    banner: _,
-                    _countdown: _
-                }
-            )
+    /// Whether it is on show until `cause` clears.
+    fn is_shown_for(&self, cause: ToastCause) -> bool {
+        matches!(&self.state, ToastState::UntilCleared { cause: shown, banner: _ } if *shown == cause)
     }
 
     /// Its banner in its slot, or the empty slot its banner fades out of.
     fn draw(&self) -> BannerSlot {
         let banner = match &self.state {
-            ToastState::Shown { banner, _countdown: _ } => Some(banner.clone()),
+            ToastState::UntilCleared { cause: _, banner } | ToastState::Timed { banner, _countdown: _ } => {
+                Some(banner.clone())
+            }
             ToastState::Leaving { _fade: _ } => None,
         };
         BannerSlot::new(ElementId::NamedInteger("toast".into(), self.id), banner)
@@ -101,36 +84,44 @@ pub struct Toasts {
 }
 
 impl Toasts {
-    /// Shows `banner` under `key` for `life`: in the place of the toast
-    /// with that key, whose time it starts again, or on top.
-    pub fn show(&mut self, key: ToastKey, life: ToastLife, banner: Banner, cx: &mut Context<Self>) {
-        let place = self.toasts.iter().position(|toast| toast.is_shown_as(&key));
-        let id = place
-            .and_then(|place| self.toasts.get(place))
-            .map_or(self.next_id, |toast| toast.id);
-        let countdown = match life {
-            ToastLife::UntilCleared => None,
-            ToastLife::Timed => Some(Self::run_after(TIMED, cx, move |toasts, cx| toasts.take_away(id, cx))),
-        };
-        let state = ToastState::Shown {
-            banner,
-            _countdown: countdown,
-        };
-        if let Some(toast) = place.and_then(|place| self.toasts.get_mut(place)) {
+    /// Shows `banner` until [`Self::clear`] is told `cause` has cleared: in
+    /// the place of the toast on show for `cause`, or on top.
+    pub fn show_until_cleared(&mut self, cause: ToastCause, banner: Banner, cx: &mut Context<Self>) {
+        let state = ToastState::UntilCleared { cause, banner };
+        if let Some(toast) = self.toasts.iter_mut().find(|toast| toast.is_shown_for(cause)) {
             toast.state = state;
         } else {
-            self.toasts.insert(0, Toast { id, key, state });
-            self.next_id = self.next_id.saturating_add(1);
+            let id = self.take_id();
+            self.toasts.insert(0, Toast { id, state });
         }
         cx.notify();
     }
 
-    /// Takes the toast `key` away; nothing when there is none.
-    pub fn clear(&mut self, key: &ToastKey, cx: &mut Context<Self>) {
+    /// Shows `banner` on top for five seconds.
+    pub fn show_timed(&mut self, banner: Banner, cx: &mut Context<Self>) {
+        let id = self.take_id();
+        let countdown = Self::run_after(TIMED, cx, move |toasts, cx| toasts.take_away(id, cx));
+        let state = ToastState::Timed {
+            banner,
+            _countdown: countdown,
+        };
+        self.toasts.insert(0, Toast { id, state });
+        cx.notify();
+    }
+
+    /// Takes the next toast's number.
+    const fn take_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id = id.saturating_add(1);
+        id
+    }
+
+    /// Takes the toast on show for `cause` away; nothing when there is none.
+    pub fn clear(&mut self, cause: ToastCause, cx: &mut Context<Self>) {
         if let Some(id) = self
             .toasts
             .iter()
-            .find(|toast| toast.is_shown_as(key))
+            .find(|toast| toast.is_shown_for(cause))
             .map(|toast| toast.id)
         {
             self.take_away(id, cx);
@@ -200,28 +191,25 @@ mod unit_tests {
         (toasts, cx)
     }
 
-    /// Shows a toast keyed and titled `name` for `life`.
-    fn show(toasts: &Entity<Toasts>, name: &'static str, life: ToastLife, cx: &mut VisualTestContext) {
-        show_titled(toasts, name, name, life, cx);
-    }
-
-    /// Shows a toast keyed `key` and titled `title` for `life`.
-    fn show_titled(
-        toasts: &Entity<Toasts>,
-        key: &'static str,
-        title: &'static str,
-        life: ToastLife,
-        cx: &mut VisualTestContext,
-    ) {
+    /// Shows a toast titled `title` until `cause` clears.
+    fn show_until_cleared(toasts: &Entity<Toasts>, cause: ToastCause, title: &'static str, cx: &mut VisualTestContext) {
         toasts.update(cx, |toasts, cx| {
-            toasts.show(key.into(), life, Banner::new(BannerTone::Info, title), cx);
+            toasts.show_until_cleared(cause, Banner::new(BannerTone::Info, title), cx);
         });
         cx.run_until_parked();
     }
 
-    /// Takes the toast keyed `key` away.
-    fn clear(toasts: &Entity<Toasts>, key: &'static str, cx: &mut VisualTestContext) {
-        toasts.update(cx, |toasts, cx| toasts.clear(&key.into(), cx));
+    /// Shows a toast titled `title` for five seconds.
+    fn show_timed(toasts: &Entity<Toasts>, title: &'static str, cx: &mut VisualTestContext) {
+        toasts.update(cx, |toasts, cx| {
+            toasts.show_timed(Banner::new(BannerTone::Info, title), cx);
+        });
+        cx.run_until_parked();
+    }
+
+    /// Takes the toast for `cause` away.
+    fn clear(toasts: &Entity<Toasts>, cause: ToastCause, cx: &mut VisualTestContext) {
+        toasts.update(cx, |toasts, cx| toasts.clear(cause, cx));
         cx.run_until_parked();
     }
 
@@ -245,8 +233,8 @@ mod unit_tests {
     #[gpui::test]
     fn a_timed_toast_leaves_after_five_seconds_and_a_permanent_one_stays(cx: &mut TestAppContext) {
         let (toasts, cx) = open(cx);
-        show(&toasts, "a", ToastLife::UntilCleared, cx);
-        show(&toasts, "b", ToastLife::Timed, cx);
+        show_until_cleared(&toasts, ToastCause::Sync, "a", cx);
+        show_timed(&toasts, "b", cx);
 
         advance(cx, Duration::from_millis(4_999));
         assert_eq!(drawn(cx), ["b", "a"]);
@@ -259,9 +247,9 @@ mod unit_tests {
     #[gpui::test]
     fn two_timed_toasts_each_keep_their_own_five_seconds(cx: &mut TestAppContext) {
         let (toasts, cx) = open(cx);
-        show(&toasts, "a", ToastLife::Timed, cx);
+        show_timed(&toasts, "a", cx);
         advance(cx, Duration::from_secs(3));
-        show(&toasts, "b", ToastLife::Timed, cx);
+        show_timed(&toasts, "b", cx);
         assert_eq!(drawn(cx), ["b", "a"]);
 
         advance(cx, Duration::from_secs(2));
@@ -274,9 +262,9 @@ mod unit_tests {
     #[expect(clippy::arithmetic_side_effects, reason = "pixel positions are small")]
     fn the_newest_toast_is_on_top(cx: &mut TestAppContext) {
         let (toasts, cx) = open(cx);
-        for name in ["a", "b", "c"] {
-            show(&toasts, name, ToastLife::UntilCleared, cx);
-        }
+        show_until_cleared(&toasts, ToastCause::Sync, "a", cx);
+        show_timed(&toasts, "b", cx);
+        show_until_cleared(&toasts, ToastCause::CallConnection, "c", cx);
         assert_eq!(drawn(cx), ["c", "b", "a"]);
         // A banner's words are 14px in from its top and bottom.
         let (above, below) = (bounds(cx, "banner: c"), bounds(cx, "banner: b"));
@@ -284,45 +272,37 @@ mod unit_tests {
     }
 
     #[gpui::test]
-    fn showing_a_key_again_replaces_that_toast_only(cx: &mut TestAppContext) {
+    fn showing_a_cause_again_replaces_its_toast_in_place(cx: &mut TestAppContext) {
         let (toasts, cx) = open(cx);
-        show(&toasts, "sync", ToastLife::UntilCleared, cx);
-        show_titled(&toasts, "sync", "a", ToastLife::Timed, cx);
-        show(&toasts, "b", ToastLife::UntilCleared, cx);
-        advance(cx, Duration::from_secs(3));
+        show_until_cleared(&toasts, ToastCause::Sync, "a", cx);
+        show_until_cleared(&toasts, ToastCause::CallConnection, "b", cx);
 
-        show_titled(&toasts, "sync", "c", ToastLife::Timed, cx);
+        show_until_cleared(&toasts, ToastCause::Sync, "c", cx);
         assert_eq!(drawn(cx), ["b", "c"], "c takes a's place");
-        assert!(cx.debug_bounds("banner: sync").is_none());
-        // The five seconds start again with the new banner.
-        advance(cx, Duration::from_secs(3));
-        assert_eq!(drawn(cx), ["b", "c"]);
-        advance(cx, Duration::from_secs(2));
-        assert_eq!(drawn(cx), ["b"]);
     }
 
     #[gpui::test]
-    fn clearing_takes_only_that_toast(cx: &mut TestAppContext) {
+    fn clearing_takes_only_that_causes_toast(cx: &mut TestAppContext) {
         let (toasts, cx) = open(cx);
-        for name in ["a", "b", "c"] {
-            show(&toasts, name, ToastLife::UntilCleared, cx);
-        }
-        clear(&toasts, "b", cx);
+        show_until_cleared(&toasts, ToastCause::Sync, "a", cx);
+        show_until_cleared(&toasts, ToastCause::CallConnection, "b", cx);
+        show_timed(&toasts, "c", cx);
+        clear(&toasts, ToastCause::CallConnection, cx);
         assert_eq!(drawn(cx), ["c", "a"]);
-        clear(&toasts, "nothing", cx);
+        clear(&toasts, ToastCause::CallConnection, cx);
         assert_eq!(drawn(cx), ["c", "a"]);
     }
 
     #[gpui::test]
-    fn a_toast_fades_before_it_goes_and_its_key_can_show_again(cx: &mut TestAppContext) {
+    fn a_toast_fades_before_it_goes_and_its_cause_can_show_again(cx: &mut TestAppContext) {
         let (toasts, cx) = open(cx);
         cx.update(|_, cx| cx.set_reduce_motion(false));
-        show(&toasts, "a", ToastLife::UntilCleared, cx);
-        show(&toasts, "b", ToastLife::UntilCleared, cx);
-        clear(&toasts, "a", cx);
+        show_until_cleared(&toasts, ToastCause::Sync, "a", cx);
+        show_until_cleared(&toasts, ToastCause::CallConnection, "b", cx);
+        clear(&toasts, ToastCause::Sync, cx);
         assert_eq!(drawn(cx), ["b", "a"], "gone at once");
 
-        show_titled(&toasts, "a", "c", ToastLife::UntilCleared, cx);
+        show_until_cleared(&toasts, ToastCause::Sync, "c", cx);
         assert_eq!(drawn(cx), ["c", "b", "a"]);
         advance(cx, DURATION_BASE);
         assert_eq!(drawn(cx), ["c", "b"]);
@@ -332,9 +312,9 @@ mod unit_tests {
     fn two_toasts_with_one_title_are_both_drawn_in_full(cx: &mut TestAppContext) {
         let (toasts, cx) = open(cx);
         toasts.update(cx, |toasts, cx| {
-            for (key, body) in [("first", "one"), ("second", "two")] {
+            for body in ["one", "two"] {
                 let banner = Banner::new(BannerTone::Danger, "can't hear everyone").body(body);
-                toasts.show(key.into(), ToastLife::Timed, banner, cx);
+                toasts.show_timed(banner, cx);
             }
         });
         cx.run_until_parked();

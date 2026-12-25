@@ -1,12 +1,27 @@
-//! What a change in the account's call says in toasts: each error it
-//! brings.
+//! What a change in the account's call says in toasts: that its connection
+//! dropped, and each error it brings.
 
 use gpui::SharedString;
-use loaf_core::calls::{CallError, CallStage, CallStatus};
+use loaf_core::calls::{CallConnection, CallError, CallStage, CallStatus};
 use loaf_core::rooms::RoomId;
 
 use crate::messages;
 use crate::ui::banner::{Banner, BannerTone};
+
+/// The banner that says the call's connection dropped and is being made
+/// again; `None` when `status` is anything else.
+pub fn lost_connection_banner(status: &CallStatus) -> Option<Banner> {
+    match status {
+        CallStatus::Active(call) => (call.connection == CallConnection::Reconnecting)
+            .then(|| Banner::new(BannerTone::Warning, messages::LOST_CONNECTION).body(messages::RECONNECTING)),
+        CallStatus::None
+        | CallStatus::Ended {
+            room: _,
+            error: _,
+            during: _,
+        } => None,
+    }
+}
 
 /// Something that went wrong with the account's call.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,7 +114,7 @@ fn newly_unheard(room: &RoomId, before: &[CallError], now: &[CallError]) -> Vec<
 
 #[cfg(test)]
 mod unit_tests {
-    use loaf_core::calls::{Call, CallConnection};
+    use loaf_core::calls::Call;
     use loaf_core::ports::media_engine::MediaEncryption;
 
     use super::*;
