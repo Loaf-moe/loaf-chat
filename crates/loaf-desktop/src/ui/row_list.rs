@@ -38,9 +38,18 @@ pub enum ListEntry {
         name: SharedString,
         /// What leads the name.
         lead: Lead,
-        /// Muted and indented under the row above.
-        nested: bool,
+        /// Where it sits among the rows.
+        place: LabelPlace,
     },
+}
+
+/// Where a label sits among the rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LabelPlace {
+    /// Over the rows after it, drawn like a row.
+    Over,
+    /// Under the row above it: muted and indented.
+    Under,
 }
 
 /// What a row shows that a click or a key selects, unless it is an
@@ -275,7 +284,7 @@ impl RowListState {
                     key: _,
                     name: _,
                     lead: _,
-                    nested: _,
+                    place: _,
                 } => None,
             })
     }
@@ -335,17 +344,11 @@ impl RowListState {
         Some(match self.entries.get(index)? {
             ListEntry::Section(label) => ListSection::new(label.clone()).first(index == 0).into_any_element(),
             ListEntry::Row(spec) => self.draw_row(spec, focused, cx).into_any_element(),
-            ListEntry::Label {
-                key,
-                name,
-                lead,
-                nested,
-            } => {
+            ListEntry::Label { key, name, lead, place } => {
                 let row = ListRow::new(key.clone(), name.clone()).lead(lead.clone());
-                let row = if *nested {
-                    row.nested().state(RowState::Muted)
-                } else {
-                    row
+                let row = match place {
+                    LabelPlace::Over => row,
+                    LabelPlace::Under => row.nested().state(RowState::Muted),
                 };
                 row.into_any_element()
             }
@@ -412,7 +415,7 @@ fn entry_height(index: usize, entry: &ListEntry) -> Pixels {
             key: _,
             name: _,
             lead: _,
-            nested: _,
+            place: _,
         } => CONTROL_SM,
     }
 }
@@ -514,7 +517,7 @@ mod unit_tests {
             key: format!("!{name}:x").into(),
             name: SharedString::from(name.to_owned()),
             lead: Lead::None,
-            nested: false,
+            place: LabelPlace::Over,
         }
     }
 
@@ -710,6 +713,7 @@ mod unit_tests {
         assert!(cx.debug_bounds("list-row row 900").is_some());
         assert!(cx.debug_bounds("list-row row 0").is_none());
     }
+
     /// A person in the call of the channel above, as a nested entry led by
     /// their avatar.
     fn in_call(name: &str) -> ListEntry {
@@ -717,7 +721,7 @@ mod unit_tests {
             key: format!("@{name}:x").into(),
             name: SharedString::from(name.to_owned()),
             lead: Lead::Avatar(Avatar::person(format!("@{name}:x"), name.to_owned())),
-            nested: true,
+            place: LabelPlace::Under,
         }
     }
 
@@ -732,7 +736,7 @@ mod unit_tests {
                 key: "more".into(),
                 name: "4 more".into(),
                 lead: Lead::Blank,
-                nested: true,
+                place: LabelPlace::Under,
             },
             channel("general"),
         ]

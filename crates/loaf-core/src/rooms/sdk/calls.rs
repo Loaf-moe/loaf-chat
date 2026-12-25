@@ -2,9 +2,9 @@
 //! the call memberships (MSC4143, with MSC3401's member event) sync keeps
 //! in the store.
 
-use core::mem;
 use core::time::Duration;
-use std::collections::HashSet;
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::time::SystemTime;
 
 use futures_util::future::BoxFuture;
@@ -13,7 +13,7 @@ use futures_util::{FutureExt as _, StreamExt as _, future, stream};
 use matrix_sdk::deserialized_responses::{RawSyncOrStrippedState, SyncOrStrippedState};
 use matrix_sdk::ruma::events::SyncStateEvent;
 use matrix_sdk::ruma::events::call::member::{CallMemberEventContent, MembershipData};
-use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, OwnedRoomId, OwnedUserId, RoomId as SdkRoomId};
+use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, OwnedRoomId, OwnedUserId};
 use matrix_sdk::{Client, Room};
 use tokio::select;
 use tokio::sync::broadcast::Receiver;
@@ -21,7 +21,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{Instant, sleep_until};
 
 use super::super::rows::{Person, participants};
-use super::super::{Channel, ChannelKind, RoomId};
+use super::super::{Channel, ChannelKind, Participant, RoomId};
 use crate::session::UserId;
 
 /// How long after a membership's last moment the list looks again, so the
@@ -32,17 +32,63 @@ const EXPIRY_MARGIN: Duration = Duration::from_millis(50);
 pub(crate) struct ListedCalls {
     /// The client whose store holds the calls' memberships.
     client: Client,
-    /// Yields each time sync touches a voice room the list shows.
-    updates: SelectAll<BoxStream<'static, ()>>,
-    /// The watched rooms with someone in their call the store has no name
-    /// for, whose members haven't been loaded.
-    unnamed: Vec<Room>,
-    /// Loads rooms' members; resolves to whether any loaded. `None` while
-    /// nothing is loading.
-    loading: Option<BoxFuture<'static, bool>>,
+    /// The voice rooms the list shows.
+    watched: HashSet<OwnedRoomId>,
+    /// Yields a watched room each time sync touches it.
+    updates: SelectAll<BoxStream<'static, OwnedRoomId>>,
+    /// Each watched room's call as the store last had it; a room sync has
+    /// touched since, whose members have loaded since or with a
+    /// membership that has run out since has none.
+    calls: HashMap<OwnedRoomId, Call>,
+    /// The watched rooms whose members wouldn't load; sync touching one
+    /// takes it out.
+    refused: HashSet<OwnedRoomId>,
+    /// Loads rooms' members. `None` while nothing is loading.
+    loading: Option<BoxFuture<'static, Vec<MembersLoad>>>,
     /// When the next call membership of a watched room runs out, which no
     /// sync says; `None` with none ahead.
     expiry: Option<Instant>,
+}
+
+/// A room's call as the store has it.
+struct Call {
+    /// The room the call is in.
+    room: Room,
+    /// The people in it.
+    people: Vec<Participant>,
+    /// When its next membership runs out; `None` when none says.
+    expiry: Option<SystemTime>,
+    /// Whether the store has no name for someone in it and the room's
+    /// members haven't been loaded.
+    lacks_names: bool,
+}
+
+impl Call {
+    /// `room`'s call, read from the store.
+    async fn read(room: Room) -> Self {
+        let people = people_in_call(&room).await;
+        let lacks_names = !room.are_members_synced() && people.iter().any(|person| person.name.is_none());
+        // A call with nobody in it has no membership left to run out.
+        let expiry = if people.is_empty() {
+            None
+        } else {
+            earliest_after(membership_expiries(&room).await, SystemTime::now())
+        };
+        Self {
+            room,
+            people: participants(people),
+            expiry,
+            lacks_names,
+        }
+    }
+}
+
+/// How loading one room's members went.
+enum MembersLoad {
+    /// The store has the room's members.
+    Loaded(OwnedRoomId),
+    /// The server wouldn't give them.
+    Refused(OwnedRoomId),
 }
 
 impl ListedCalls {
@@ -50,68 +96,99 @@ impl ListedCalls {
     pub(crate) fn new(client: Client) -> Self {
         Self {
             client,
+            watched: HashSet::new(),
             updates: SelectAll::new(),
-            unnamed: Vec::new(),
+            calls: HashMap::new(),
+            refused: HashSet::new(),
             loading: None,
             expiry: None,
         }
     }
 
     /// Puts the people in its call on each joined voice channel of
-    /// `channels`, from the store, and watches those rooms from here on in
-    /// place of the rooms watched before.
-    pub(crate) async fn fill<'list>(&mut self, channels: impl IntoIterator<Item = &'list mut Channel>) {
-        self.updates = SelectAll::new();
-        self.unnamed.clear();
-        let mut expiries = Vec::new();
-        let mut watched = HashSet::new();
-        for channel in channels {
-            let ChannelKind::Voice { in_call } = &mut channel.kind else {
-                continue;
-            };
-            let Some(room) = room_of(&self.client, &channel.id) else {
-                continue;
-            };
-            // Watched before it is read, so no change after is missed.
-            if watched.insert(room.room_id().to_owned()) {
-                self.watch(room.room_id());
-            }
-            let people = people_in_call(&room).await;
-            if !room.are_members_synced() && people.iter().any(|person| person.name.is_none()) {
-                self.unnamed.push(room.clone());
-            }
-            // A call with nobody in it has no membership left to run out.
-            if !people.is_empty() {
-                expiries.extend(membership_expiries(&room).await);
-            }
-            *in_call = participants(people);
+    /// `channels` and watches those rooms from here on. A room's call is
+    /// read from the store only when it may have changed since it was
+    /// last read.
+    pub(crate) async fn show<'list>(&mut self, channels: impl IntoIterator<Item = &'list mut Channel>) {
+        let listed: Vec<(Room, &mut Vec<Participant>)> = channels
+            .into_iter()
+            .filter_map(|channel| {
+                let ChannelKind::Voice { in_call } = &mut channel.kind else {
+                    return None;
+                };
+                Some((room_of(&self.client, &channel.id)?, in_call))
+            })
+            .collect();
+        self.watch(listed.iter().map(|(room, _)| room.room_id().to_owned()).collect());
+        for (room, in_call) in listed {
+            in_call.clone_from(self.people_in(room).await);
         }
-        self.expiry = earliest(expiries, SystemTime::now())
-            .and_then(|wait| Instant::now().checked_add(wait.saturating_add(EXPIRY_MARGIN)));
+        self.expiry = self.next_expiry();
+    }
+
+    /// Watches `rooms` in place of the rooms watched before, when they
+    /// aren't the same rooms. Every call is then read again, since a
+    /// change between the two watches would be missed.
+    fn watch(&mut self, rooms: HashSet<OwnedRoomId>) {
+        if rooms == self.watched {
+            return;
+        }
+        self.updates = rooms
+            .iter()
+            .map(|room| {
+                let id = room.clone();
+                changes_of(self.client.subscribe_to_room_updates(room))
+                    .map(move |()| id.clone())
+                    .boxed()
+            })
+            .collect();
+        self.calls.clear();
+        self.refused.retain(|room| rooms.contains(room));
+        self.watched = rooms;
+    }
+
+    /// The people in `room`'s call, read from the store unless its call
+    /// is as it was last read.
+    async fn people_in(&mut self, room: Room) -> &Vec<Participant> {
+        let call = match self.calls.entry(room.room_id().to_owned()) {
+            Entry::Occupied(call) => call.into_mut(),
+            Entry::Vacant(unread) => unread.insert(Call::read(room).await),
+        };
+        &call.people
+    }
+
+    /// When the next membership of a call runs out, a margin on.
+    fn next_expiry(&self) -> Option<Instant> {
+        let next = self.calls.values().filter_map(|call| call.expiry).min()?;
+        let wait = next.duration_since(SystemTime::now()).unwrap_or_default();
+        Instant::now().checked_add(wait.saturating_add(EXPIRY_MARGIN))
     }
 
     /// Starts loading the members of each watched room that has someone in
-    /// its call the store doesn't name, unless a load is under way.
-    /// [`Self::changed`] resolves once any has loaded. A room's members are
-    /// loaded once: the SDK keeps them in the store.
+    /// its call the store doesn't name, unless a load is under way or the
+    /// room's members wouldn't load. [`Self::changed`] resolves once any
+    /// has loaded. A room's members are loaded once: the SDK keeps them
+    /// in the store.
     pub(crate) fn load_missing_names(&mut self) {
-        if self.loading.is_some() || self.unnamed.is_empty() {
+        if self.loading.is_some() {
             return;
         }
-        let rooms = mem::take(&mut self.unnamed);
-        self.loading = Some(load_members(rooms).boxed());
-    }
-
-    /// Makes [`Self::changed`] resolve each time sync touches `room`.
-    fn watch(&mut self, room: &SdkRoomId) {
-        let updates = self.client.subscribe_to_room_updates(room);
-        self.updates.push(changes_of(updates).boxed());
+        let rooms: Vec<Room> = self
+            .calls
+            .iter()
+            .filter(|(room, call)| call.lacks_names && !self.refused.contains(*room))
+            .map(|(_, call)| call.room.clone())
+            .collect();
+        if !rooms.is_empty() {
+            self.loading = Some(load_members(rooms).boxed());
+        }
     }
 
     /// Resolves when sync next touches a watched room, a room's members
     /// have loaded, or a call membership has run out: a call or its
-    /// people's names may have changed. `None` with no room watched and
-    /// nothing loading, or once the client is gone.
+    /// people's names may have changed, and [`Self::show`] reads it
+    /// again. `None` with no room watched and nothing loading, or once
+    /// the client is gone.
     pub(crate) async fn changed(&mut self) -> Option<()> {
         loop {
             let is_watching = !self.updates.is_empty();
@@ -119,19 +196,50 @@ impl ListedCalls {
                 return None;
             }
             select! {
-                update = self.updates.next(), if is_watching => return update,
-                loaded = or_pending(self.loading.as_mut()) => {
+                touched = self.updates.next(), if is_watching => {
+                    let room = touched?;
+                    self.refused.remove(&room);
+                    self.calls.remove(&room);
+                    return Some(());
+                }
+                loads = or_pending(self.loading.as_mut()) => {
                     self.loading = None;
-                    if loaded {
+                    if self.forget_loaded(loads) {
                         return Some(());
                     }
                 }
                 () = or_pending(self.expiry.map(sleep_until)) => {
                     self.expiry = None;
+                    self.forget_run_out(SystemTime::now());
                     return Some(());
                 }
             }
         }
+    }
+
+    /// Forgets the call of each room whose members loaded, so its names
+    /// are read again, and marks each that wouldn't load. Returns whether
+    /// any loaded.
+    fn forget_loaded(&mut self, loads: Vec<MembersLoad>) -> bool {
+        let mut any_loaded = false;
+        for load in loads {
+            match load {
+                MembersLoad::Loaded(room) => {
+                    self.calls.remove(&room);
+                    any_loaded = true;
+                }
+                MembersLoad::Refused(room) => {
+                    self.refused.insert(room);
+                }
+            }
+        }
+        any_loaded
+    }
+
+    /// Forgets each call with a membership that has run out by `now`.
+    fn forget_run_out(&mut self, now: SystemTime) {
+        self.calls
+            .retain(|_, call| call.expiry.is_none_or(|expiry| expiry > now));
     }
 }
 
@@ -177,23 +285,24 @@ fn expiries_of(event: &RawSyncOrStrippedState<CallMemberEventContent>) -> Vec<Sy
         .collect()
 }
 
-/// The wait from `now` to the earliest of `times` that is still ahead;
-/// `None` when none is.
-fn earliest(times: impl IntoIterator<Item = SystemTime>, now: SystemTime) -> Option<Duration> {
-    times.into_iter().filter_map(|time| time.duration_since(now).ok()).min()
+/// The earliest of `times` that is after `now`; `None` when none is.
+fn earliest_after(times: impl IntoIterator<Item = SystemTime>, now: SystemTime) -> Option<SystemTime> {
+    times.into_iter().filter(|time| *time > now).min()
 }
 
-/// Loads the members of each of `rooms` from the server into the store;
-/// all at once; returns whether any loaded. One that won't load is logged.
-async fn load_members(rooms: Vec<Room>) -> bool {
-    let loaded = future::join_all(rooms.iter().map(|room| async move {
-        room.sync_members()
-            .await
-            .inspect_err(|error| tracing::warn!(%error, room = %room.room_id(), "couldn't load a room's members"))
-            .is_ok()
+/// Loads the members of each of `rooms` from the server into the store,
+/// all at once, and says how each went. One that won't load is logged.
+async fn load_members(rooms: Vec<Room>) -> Vec<MembersLoad> {
+    future::join_all(rooms.iter().map(|room| async move {
+        match room.sync_members().await {
+            Ok(()) => MembersLoad::Loaded(room.room_id().to_owned()),
+            Err(error) => {
+                tracing::warn!(%error, room = %room.room_id(), "couldn't load a room's members");
+                MembersLoad::Refused(room.room_id().to_owned())
+            }
+        }
     }))
-    .await;
-    loaded.contains(&true)
+    .await
 }
 
 /// The room `id` names, when the client knows it.
@@ -248,20 +357,20 @@ mod unit_tests {
     use super::*;
 
     #[test]
-    fn the_wait_is_to_the_earliest_time_still_ahead() {
+    fn the_earliest_time_after_now_is_picked() {
         let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
         let times = [
             now + Duration::from_secs(5),
             now + Duration::from_secs(2),
             now - Duration::from_secs(1),
         ];
-        assert_eq!(earliest(times, now), Some(Duration::from_secs(2)));
+        assert_eq!(earliest_after(times, now), Some(now + Duration::from_secs(2)));
     }
 
     #[test]
-    fn no_time_ahead_is_no_wait() {
+    fn no_time_after_now_is_none() {
         let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
-        assert_eq!(earliest([now - Duration::from_secs(1)], now), None);
+        assert_eq!(earliest_after([now - Duration::from_secs(1), now], now), None);
     }
 
     #[test]

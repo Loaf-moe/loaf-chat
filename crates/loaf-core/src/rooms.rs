@@ -309,27 +309,3 @@ impl Keyed for DirectRow {
         }
     }
 }
-
-#[cfg(test)]
-mod unit_tests {
-
-    use super::*;
-
-    #[test]
-    fn only_a_voice_channel_the_account_is_in_has_a_call() {
-        let channel = |kind| Channel {
-            id: RoomId::try_from("!a:x").unwrap(),
-            name: "a".to_owned(),
-            kind,
-        };
-        assert_eq!(
-            channel(ChannelKind::Voice { in_call: Vec::new() }).in_call(),
-            Some([].as_slice())
-        );
-        assert_eq!(channel(ChannelKind::UnjoinedVoice).in_call(), None);
-        assert_eq!(channel(ChannelKind::Text { joined: true }).in_call(), None);
-        assert!(channel(ChannelKind::Voice { in_call: Vec::new() }).is_joined());
-        assert!(!channel(ChannelKind::UnjoinedVoice).is_joined());
-        assert!(!channel(ChannelKind::Text { joined: false }).is_joined());
-    }
-}

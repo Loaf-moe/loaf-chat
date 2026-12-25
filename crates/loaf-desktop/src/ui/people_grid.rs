@@ -7,6 +7,7 @@ use gpui::{
 };
 use gpui_component::scroll::ScrollableElement as _;
 
+use crate::messages;
 use crate::ui::avatar::{Avatar, AvatarSize};
 use crate::ui::text::{Text, TextStyle, Tone};
 use crate::ui::theme::{SPACE_2, SPACE_8};
@@ -14,7 +15,8 @@ use crate::ui::theme::{SPACE_2, SPACE_8};
 /// How wide a person is: their name ends in an ellipsis past it.
 const PERSON_WIDTH: Pixels = px(88.0);
 
-/// Someone the grid shows.
+/// Someone the grid shows: their avatar over their name.
+#[derive(IntoElement)]
 pub struct GridPerson {
     /// Their user id, which picks their avatar's colours.
     pub id: SharedString,
@@ -22,43 +24,40 @@ pub struct GridPerson {
     pub name: SharedString,
 }
 
+impl RenderOnce for GridPerson {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let label = format!("person {}", self.name);
+        div()
+            .debug_selector(move || label)
+            .flex()
+            .flex_col()
+            .flex_none()
+            .items_center()
+            .gap(SPACE_2)
+            .w(PERSON_WIDTH)
+            .child(Avatar::person(self.id, self.name.clone()).size(AvatarSize::Xl))
+            .child(
+                div()
+                    .max_w_full()
+                    .truncate()
+                    .child(Text::new(TextStyle::TitleSm, self.name)),
+            )
+    }
+}
+
 /// The people in a call, or the line that says nobody is in it.
 #[derive(IntoElement)]
 pub struct PeopleGrid {
     /// The people, in the order they joined.
     people: Vec<GridPerson>,
-    /// What it says with nobody to show.
-    nobody: SharedString,
 }
 
 impl PeopleGrid {
-    /// `people` in order; `nobody` is what it says with none.
-    pub fn new(people: Vec<GridPerson>, nobody: impl Into<SharedString>) -> Self {
-        Self {
-            people,
-            nobody: nobody.into(),
-        }
+    /// `people` in order.
+    #[must_use]
+    pub const fn new(people: Vec<GridPerson>) -> Self {
+        Self { people }
     }
-}
-
-/// `person` as the grid draws them: their avatar over their name.
-fn draw_person(person: GridPerson) -> impl IntoElement {
-    let label = format!("person {}", person.name);
-    div()
-        .debug_selector(move || label)
-        .flex()
-        .flex_col()
-        .flex_none()
-        .items_center()
-        .gap(SPACE_2)
-        .w(PERSON_WIDTH)
-        .child(Avatar::person(person.id, person.name.clone()).size(AvatarSize::Xl))
-        .child(
-            div()
-                .max_w_full()
-                .truncate()
-                .child(Text::new(TextStyle::TitleSm, person.name)),
-        )
 }
 
 impl RenderOnce for PeopleGrid {
@@ -77,9 +76,9 @@ impl RenderOnce for PeopleGrid {
             .w_full()
             .min_h_full();
         let grid = if self.people.is_empty() {
-            grid.child(Text::new(TextStyle::Body, self.nobody).tone(Tone::Muted))
+            grid.child(Text::new(TextStyle::Body, messages::NOBODY_IN_CALL).tone(Tone::Muted))
         } else {
-            grid.children(self.people.into_iter().map(draw_person))
+            grid.children(self.people)
         };
         div().id("people-grid").size_full().overflow_y_scrollbar().child(grid)
     }
@@ -112,7 +111,7 @@ mod unit_tests {
                 .debug_selector(|| "pane".to_owned())
                 .w(self.width)
                 .h(self.height)
-                .child(PeopleGrid::new(people, "nobody here"))
+                .child(PeopleGrid::new(people))
         }
     }
 
@@ -197,10 +196,7 @@ mod unit_tests {
                     name: "b".into(),
                 },
             ];
-            div()
-                .w(px(800.0))
-                .h(px(600.0))
-                .child(PeopleGrid::new(people, "nobody here"))
+            div().w(px(800.0)).h(px(600.0)).child(PeopleGrid::new(people))
         }
     }
 
@@ -209,7 +205,7 @@ mod unit_tests {
     fn nobody_says_so(cx: &mut TestAppContext) {
         let cx = open(cx, 0, 800.0, 600.0);
         let pane = bounds(cx, "pane");
-        let line = bounds(cx, "text nobody here");
+        let line = bounds(cx, &format!("text {}", messages::NOBODY_IN_CALL));
         assert_eq!(line.left() - pane.left(), pane.right() - line.right());
         assert_eq!(line.top() - pane.top(), pane.bottom() - line.bottom());
     }
