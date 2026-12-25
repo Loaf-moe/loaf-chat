@@ -332,6 +332,14 @@ impl MediaEngine for LiveKitEngine {
             self.audio.apply_microphone_volume();
         }
     }
+
+    // The camera is captured from the next change on: until then the
+    // machine is reported with none.
+    fn cameras(&self) -> Result<Cameras, MediaError> {
+        Ok(Cameras::default())
+    }
+
+    fn choose_camera(&self, _choice: &CameraChoice) {}
 }
 
 impl LiveKitEngine {
@@ -522,6 +530,18 @@ impl MediaConnection for LiveKitConnection {
             play_at(participant, volume);
         }
     }
+
+    // The camera is captured from the next change on: until then it is
+    // reported as not there.
+    fn start_camera(&mut self) {
+        self.pending.push_back(MediaEvent::CameraNotSent(MediaError::NoCamera {
+            message: "this build captures no camera".to_owned(),
+        }));
+    }
+
+    fn stop_camera(&mut self) {}
+
+    fn set_share_volume(&self, _identity: &str, _volume: PlayedVolume) {}
 
     async fn next_event(&mut self) -> Option<MediaEvent> {
         loop {

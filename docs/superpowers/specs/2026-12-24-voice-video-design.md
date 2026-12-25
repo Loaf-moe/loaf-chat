@@ -357,10 +357,25 @@ On the fork's branch, beside the volume patch, Rust only:
   (for `NativeVideoSource::capture_frame`) and as a retained
   `CVPixelBuffer` (for GPUI), through safe methods.
 - A safe method that gives a received frame's pixel buffer retained, when
-  the frame has one (today `get_cv_pixel_buffer` returns a raw pointer).
-- Where this lives in the fork (a module of `libwebrtc` or a crate beside
-  it) is settled at plan time. The pinned commit in `Cargo.toml` moves;
-  pushing the fork's branch is asked of Chris.
+  the frame has one: `NativeBuffer::retained_pixel_buffer` (today
+  `get_cv_pixel_buffer` returns a raw pointer).
+- It is the module `libwebrtc::camera_capture` (macOS only), reached as
+  `livekit::webrtc::camera_capture`: `cameras()`, `default_camera()` (the
+  system's preferred camera), and `CameraCapture::start(unique_id,
+  on_event)`, stopped when dropped. It captures at 1280 by 720 where the
+  camera has that size, at the camera's own frame rate, and AVFoundation
+  drops a frame that arrives while the one before is still being handled.
+  `on_event` gets `CaptureEvent::Frame(CapturedFrame)` for each frame and
+  `CaptureEvent::Stopped(CaptureError)` once, when the camera is
+  disconnected or its session fails. `CaptureError` is `NotFound`,
+  `Refused`, `InUse`, `Disconnected`, or `Other` with AVFoundation's code
+  and text.
+- Camera access is asked by the app before a capture starts: with access
+  not yet asked, a capture starts and no frame arrives.
+- The bindings it adds to the build: `objc2-core-media` (new to the lock
+  file) beside the `objc2` crates already there.
+- The pinned commit in `Cargo.toml` moves; pushing the fork's branch is
+  asked of Chris.
 
 ## Core
 

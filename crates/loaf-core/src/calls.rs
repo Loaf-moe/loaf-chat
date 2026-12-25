@@ -7,6 +7,8 @@ mod active;
 mod audio;
 /// Call backends and which of them a call's people are on.
 mod backends;
+/// This device's camera in a call, and the machine's cameras.
+mod camera;
 /// A call's media connections, and who and what they carry.
 mod connections;
 /// The devices a call uses where they aren't the ones chosen.
@@ -21,6 +23,8 @@ mod link;
 mod membership;
 /// This device's media key: when it changes and who is sent it.
 mod own_key;
+/// Who in the call sends which picture.
+mod pictures;
 /// When a call's leave is answered, and its delayed leave sent.
 mod run;
 /// Where `calls` talks to matrix-sdk's client and rooms.
@@ -42,7 +46,9 @@ pub use audio::{
     AudioDevices, AudioDevicesError, AudioDirection, AudioSettings, DeviceChoice, DeviceName, Level, PercentOutOfRange,
     PersonVolume, PlayedVolume, Voice, Volume,
 };
+pub use camera::{Camera, CameraChoice, CameraId, CameraState, Cameras, NotSeen};
 pub use devices::{DeviceFallback, DeviceFallbacks};
+pub use pictures::{Picture, PictureId, PictureKind, Pictures};
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use sdk::{extend_call_membership, forget_encryption, keep_call_audio, restart_delayed_leave};
 pub use settings::AudioSettingsChanges;
