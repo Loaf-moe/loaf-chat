@@ -12,11 +12,11 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard, Notify, watch};
 use url::Url;
 
-use crate::calls::{AudioDevices, AudioDevicesError, CameraChoice, Cameras, DeviceChoice, PlayedVolume, Volume};
-use crate::ports::auth_browser::{AuthBrowser, AuthBrowserError};
-use crate::ports::media_engine::{
-    CameraUnsent, DeviceNotUsed, MediaConnection, MediaEncryption, MediaEngine, MediaError, MediaEvent, MicrophoneError,
+use crate::calls::{
+    AudioDevices, CameraChoice, Cameras, DeviceChoice, PlayedVolume, ScreenSharing, ShareQuality, Volume,
 };
+use crate::ports::auth_browser::{AuthBrowser, AuthBrowserError};
+use crate::ports::media_engine::{CameraUnsent, MediaConnection, MediaEngine, MediaError, MediaEvent, ShareUnsent};
 use crate::ports::secret_store::{SecretStore, SecretStoreError};
 
 /// A `SecretStore` in memory that fails when a test says so.
@@ -229,6 +229,32 @@ pub struct FakeMediaEngine {
     audio: Arc<Mutex<FakeAudio>>,
     /// The machine's cameras, as every connection sees them.
     camera: Arc<Mutex<FakeCamera>>,
+    /// The machine's screen sharing, as every connection sees it.
+    share: Arc<Mutex<FakeShare>>,
+}
+
+/// The machine's screen sharing as a test set it and as the core left it.
+#[derive(Default)]
+struct FakeShare {
+    /// Whether the machine's screen can't be shared.
+    is_unavailable: bool,
+    /// Why starting a share fails; `None` while it works.
+    refusal: Option<ShareUnsent>,
+    /// Whether a start is left unanswered, for a test to answer.
+    holds_answers: bool,
+    /// How a share was last told to be sent.
+    quality: ShareQuality,
+}
+
+/// What the core told a connection to do with the screen share.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShareCall {
+    /// To ask what to share and start it.
+    Start,
+    /// To ask again what to share.
+    PickAgain,
+    /// To stop it.
+    Stop,
 }
 
 /// The machine's cameras as a test set them and as the core left them.
@@ -292,6 +318,10 @@ struct MadeConnection {
     share_volumes: Mutex<Vec<(String, PlayedVolume)>>,
     /// What it was told to do with the camera, oldest first.
     camera_calls: Mutex<Vec<CameraCall>>,
+    /// What it was told to do with the screen share, oldest first.
+    share_calls: Mutex<Vec<ShareCall>>,
+    /// The machine's screen sharing.
+    share: Arc<Mutex<FakeShare>>,
     /// The machine's audio.
     audio: Arc<Mutex<FakeAudio>>,
     /// The machine's cameras.
@@ -325,6 +355,8 @@ pub struct FakeConnection {
     pub share_volumes: Vec<(String, PlayedVolume)>,
     /// What it was told to do with the camera, oldest first.
     pub camera_calls: Vec<CameraCall>,
+    /// What it was told to do with the screen share, oldest first.
+    pub share_calls: Vec<ShareCall>,
     /// Whether it has been told to disconnect.
     pub disconnected: bool,
 }
@@ -340,12 +372,40 @@ impl FakeMediaEngine {
             connect_arrived: Notify::new(),
             audio: Arc::default(),
             camera: Arc::default(),
+            share: Arc::default(),
         })
     }
 
     /// The machine has `cameras` from here on.
     pub fn set_cameras(&self, cameras: Cameras) {
         lock(&self.camera).cameras = cameras;
+    }
+
+    /// Starting a screen share fails with `error` from here on.
+    pub fn refuse_share(&self, error: impl Into<ShareUnsent>) {
+        lock(&self.share).refusal = Some(error.into());
+    }
+
+    /// Starting a screen share works from here on.
+    pub fn allow_share(&self) {
+        lock(&self.share).refusal = None;
+    }
+
+    /// A share that is started gets no answer from here on: a test gives
+    /// the connection's answer itself.
+    pub fn hold_share_answers(&self) {
+        lock(&self.share).holds_answers = true;
+    }
+
+    /// The machine's screen can't be shared from here on.
+    pub fn forbid_screen_sharing(&self) {
+        lock(&self.share).is_unavailable = true;
+    }
+
+    /// How the core last said a share is sent.
+    #[must_use]
+    pub fn share_quality(&self) -> ShareQuality {
+        lock(&self.share).quality
     }
 
     /// Starting the camera fails with `error` from here on.
@@ -485,6 +545,7 @@ impl FakeMediaEngine {
                 volumes: lock(&made.volumes).clone(),
                 share_volumes: lock(&made.share_volumes).clone(),
                 camera_calls: lock(&made.camera_calls).clone(),
+                share_calls: lock(&made.share_calls).clone(),
                 disconnected: made.disconnected.load(Ordering::SeqCst),
             })
             .collect()
@@ -524,6 +585,8 @@ impl MediaEngine for FakeMediaEngine {
             volumes: Mutex::new(Vec::new()),
             share_volumes: Mutex::new(Vec::new()),
             camera_calls: Mutex::new(Vec::new()),
+            share_calls: Mutex::new(Vec::new()),
+            share: Arc::clone(&self.share),
             audio: Arc::clone(&self.audio),
             camera: Arc::clone(&self.camera),
             disconnected: AtomicBool::new(false),
@@ -570,6 +633,18 @@ impl MediaEngine for FakeMediaEngine {
 
     fn choose_camera(&self, choice: &CameraChoice) {
         lock(&self.camera).chosen = choice.clone();
+    }
+
+    fn screen_sharing(&self) -> ScreenSharing {
+        if lock(&self.share).is_unavailable {
+            ScreenSharing::Unavailable
+        } else {
+            ScreenSharing::Available
+        }
+    }
+
+    fn set_share_quality(&self, quality: ShareQuality) {
+        lock(&self.share).quality = quality;
     }
 }
 
@@ -629,6 +704,27 @@ impl MediaConnection for FakeMediaConnection {
 
     fn stop_camera(&mut self) {
         lock(&self.made.camera_calls).push(CameraCall::Stop);
+    }
+
+    fn start_share(&mut self) {
+        lock(&self.made.share_calls).push(ShareCall::Start);
+        let (refusal, holds_answers) = {
+            let share = lock(&self.made.share);
+            (share.refusal.clone(), share.holds_answers)
+        };
+        if !holds_answers {
+            let outcome = refusal.map_or(MediaEvent::ShareSent, MediaEvent::ShareNotSent);
+            // The connection holds the receiver, so the send can't fail.
+            drop(self.made.events.send(outcome));
+        }
+    }
+
+    fn pick_share_again(&mut self) {
+        lock(&self.made.share_calls).push(ShareCall::PickAgain);
+    }
+
+    fn stop_share(&mut self) {
+        lock(&self.made.share_calls).push(ShareCall::Stop);
     }
 
     fn set_share_volume(&self, identity: &str, volume: PlayedVolume) {

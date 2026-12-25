@@ -3,8 +3,8 @@
 use async_trait::async_trait;
 
 use crate::calls::{
-    AudioDevices, AudioDevicesError, AudioDirection, CameraChoice, CameraError, Cameras, DeviceChoice, Level,
-    PictureId, PictureKind, PlayedVolume, Volume,
+    AudioDevices, AudioDirection, CameraChoice, CameraError, Cameras, DeviceChoice, Level, PictureId, PictureKind,
+    PlayedVolume, ScreenSharing, ShareError, ShareQuality, Volume,
 };
 
 /// Carries a call's media: connects to a call backend and plays what the
@@ -60,6 +60,12 @@ pub trait MediaEngine: Send + Sync {
 
     /// Captures from `choice` from here on, in a call under way too.
     fn choose_camera(&self, choice: &CameraChoice);
+
+    /// Whether this machine's screen can be shared.
+    fn screen_sharing(&self) -> ScreenSharing;
+
+    /// Shares at `quality` from here on, in a share under way too.
+    fn set_share_quality(&self, quality: ShareQuality);
 }
 
 /// How a call's media is encrypted between the people in it.
@@ -100,6 +106,15 @@ pub trait MediaConnection: Send + Sync {
     /// is yet to be answered may get no answer, or
     /// [`MediaEvent::CameraNotSent`].
     fn stop_camera(&mut self);
+    /// Asks the person what to share, then captures it with its sound and
+    /// sends both on the connection. How it went comes as
+    /// [`MediaEvent::ShareSent`], [`MediaEvent::ShareNotSent`] or
+    /// [`MediaEvent::ShareEnded`], however long the person takes.
+    fn start_share(&mut self);
+    /// Asks the person again what to share, the share going on.
+    fn pick_share_again(&mut self);
+    /// Stops capturing this device's share and sending it.
+    fn stop_share(&mut self);
     /// Plays the sound of the participant `identity`'s screen share at
     /// `volume` from here on, also when they aren't sharing yet.
     fn set_share_volume(&self, identity: &str, volume: PlayedVolume);
@@ -145,6 +160,13 @@ pub enum MediaEvent {
     /// The pictures the connection carries, this device's included: all of
     /// them, whole, each time one changes.
     Pictures(Vec<MediaPicture>),
+    /// This device's screen share is captured and sent.
+    ShareSent,
+    /// This device's screen share isn't sent, or stopped being sent.
+    ShareNotSent(ShareUnsent),
+    /// The person ended this device's screen share outside the app, or
+    /// picked nothing to share.
+    ShareEnded,
 }
 
 /// A picture one participant on a connection sends.
@@ -254,5 +276,28 @@ impl From<CameraError> for CameraUnsent {
     /// A camera that isn't captured isn't sent.
     fn from(error: CameraError) -> Self {
         Self::Camera(error)
+    }
+}
+
+/// Why this device's screen share isn't sent on a connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShareUnsent {
+    /// The screen isn't captured.
+    Share(ShareError),
+    /// The backend gave no answer when it was sent the share's tracks.
+    Unreachable,
+    /// The backend didn't take one of the share's tracks.
+    NotTaken {
+        /// The engine's own text.
+        message: String,
+    },
+    /// The backend has no share's tracks after the connection came back.
+    NotSentAgain,
+}
+
+impl From<ShareError> for ShareUnsent {
+    /// A screen that isn't captured isn't sent.
+    fn from(error: ShareError) -> Self {
+        Self::Share(error)
     }
 }
