@@ -33,7 +33,7 @@ pub(crate) struct Connections {
     /// The homeserver's own backend, where this device sends its media.
     own: Backend,
     /// The account's audio, as the call takes it.
-    audio: CallAudio,
+    context: CallContext,
     /// The call settings the call runs on.
     settings: CallSettings,
     /// How far sending the microphone is.
@@ -45,7 +45,7 @@ pub(crate) struct Connections {
     unseen: Option<NotSeen>,
     /// The people whose screen share isn't heard as sent, and how loud it
     /// is heard.
-    share_volumes: Vec<(UserId, PersonVolume)>,
+    share_volumes: PersonVolumes,
     /// What the account asks of the call.
     commands: UnboundedReceiver<CallCommand>,
     /// Everyone else in the call, who joined first first.
@@ -170,9 +170,8 @@ pub(crate) struct MediaHealth {
     /// Why the camera last couldn't be started or stopped being sent,
     /// until it is started again.
     pub unseen: Option<NotSeen>,
-    /// How loud each person's screen share is heard, for those it was set
-    /// for.
-    pub share_volumes: Vec<(UserId, PersonVolume)>,
+    /// How loud each person's screen share is heard.
+    pub share_volumes: PersonVolumes,
 }
 
 /// Something the account asks of the call it is in.
@@ -191,17 +190,22 @@ pub(crate) enum CallCommand {
     },
 }
 
-/// What a call takes of the account's audio.
+/// What a call takes of the account: its call settings, and where the
+/// call reports its devices.
 #[derive(Clone)]
 pub(crate) struct CallAudio {
     /// The audio settings, now and as they change.
     pub settings: watch::Receiver<AudioSettings>,
     /// Notified each time the microphone may be publishable again.
     pub microphone_retries: Arc<Notify>,
+pub(crate) struct CallContext {
     /// The call settings, now and as they change.
     pub settings: watch::Receiver<CallSettings>,
     /// Where a device that falls back is reported.
     pub fallbacks: broadcast::Sender<DeviceFallback>,
+    /// Where a camera that couldn't be started or stopped being sent is
+    /// reported.
+    pub camera_failures: broadcast::Sender<NotSeen>,
 }
 
 /// How far sending this device's microphone is.
@@ -235,13 +239,14 @@ impl Connections {
         own: Backend,
         encryption: MediaEncryption,
         mut audio: CallAudio,
+        mut context: CallContext,
         commands: UnboundedReceiver<CallCommand>,
     ) -> Result<Self, CallError> {
         // Watched before it is read, so no change after is missed.
         let changes = room.changes();
         let received_keys = room.media_keys(encryption);
         let others = room.other_members().await?;
-        let settings = audio.settings.borrow_and_update().clone();
+        let settings = context.settings.borrow_and_update().clone();
         let mut connections = Self {
             connector: Connector {
                 room,
@@ -249,12 +254,12 @@ impl Connections {
                 encryption,
             },
             own,
-            audio,
+            context,
             settings,
             microphone: Microphone::Unpublished,
             camera: Camera::Off,
             unseen: None,
-            share_volumes: Vec::new(),
+            share_volumes: PersonVolumes::default(),
             commands,
             others: Vec::new(),
             keys: KeyRing::default(),
@@ -325,6 +330,7 @@ impl Connections {
                     .iter()
                     .find(|(user, _)| *user == member.user)
                     .map_or_else(PersonVolume::default, |&(_, volume)| volume);
+                let share = self.share_volumes.of(&member.user);
                 connected
                     .connection
                     .set_share_volume(&member.identity, self.settings.playback_volume.played_with(share));
@@ -338,8 +344,7 @@ impl Connections {
             CallCommand::TurnCameraOn => self.turn_camera_on(),
             CallCommand::TurnCameraOff => self.turn_camera_off(),
             CallCommand::SetShareVolume { person, volume } => {
-                self.share_volumes.retain(|(user, _)| *user != person);
-                self.share_volumes.push((person, volume));
+                self.share_volumes.set(&person, volume);
                 self.set_volumes();
             }
         }
@@ -357,12 +362,31 @@ impl Connections {
             .filter(|link| link.connected().is_none())
             .and_then(|link| link.last_error.clone());
         if let Some(error) = own_failure {
-            self.unseen = Some(NotSeen::Backend(error));
-            return;
+            return self.fail_camera(NotSeen::Backend(error));
         }
         self.unseen = None;
         self.camera = Camera::Waiting;
         self.start_camera();
+    }
+
+    /// Turns off a camera that waits for the own connection when that
+    /// connection couldn't be made, for that reason.
+    fn stop_waiting_camera(&mut self) {
+        if !matches!(self.camera, Camera::Waiting) {
+            return;
+        }
+        if let Some(error) = self.own_link().and_then(|link| link.last_error.clone()) {
+            self.fail_camera(NotSeen::Backend(error));
+        }
+    }
+
+    /// Turns the camera off because of `why`, and reports it.
+    fn fail_camera(&mut self, why: NotSeen) {
+        tracing::warn!(error = %why, "the camera isn't sent");
+        self.camera = Camera::Off;
+        self.unseen = Some(why.clone());
+        // Nobody may be listening.
+        drop(self.context.camera_failures.send(why));
     }
 
     /// Asks the own connection, when it is up, to start a camera that
@@ -497,7 +521,7 @@ impl Connections {
         if self.own_key.as_ref().is_some_and(|own| own.first == FirstKey::Waiting) {
             return;
         }
-        let muted = self.audio.settings.borrow().muted;
+        let muted = self.context.settings.borrow().muted;
         // What the track is published as is what a later mute is compared
         // with.
         self.settings.muted = muted;
@@ -532,7 +556,7 @@ impl Connections {
     /// mute reaches the own connection, and a changed input publishes a
     /// microphone that had none to capture from.
     fn apply_settings(&mut self) {
-        let settings = self.audio.settings.borrow_and_update().clone();
+        let settings = self.context.settings.borrow_and_update().clone();
         let before = mem::replace(&mut self.settings, settings);
         if before.muted != self.settings.muted
             && let Some(connection) = self.own_link().and_then(Link::connection)
@@ -562,19 +586,16 @@ impl Connections {
                 self.camera = Camera::On;
                 self.unseen = None;
             }
-            MediaEvent::CameraNotSent(error) if is_own && matches!(self.camera, Camera::Starting | Camera::On) => {
-                let host = self
-                    .own_link()
-                    .and_then(Link::connected)
-                    .map(|connected| connected.host.clone());
-                let error = NotSeen::from_camera(error, &host.unwrap_or_default());
-                tracing::warn!(%error, "the camera isn't sent");
-                self.camera = Camera::Off;
-                self.unseen = Some(error);
+            MediaEvent::CameraNotSent(unsent) if is_own && matches!(self.camera, Camera::Starting | Camera::On) => {
+                // The link that reported it is up.
+                if let Some(connected) = self.links.get(index).and_then(Link::connected) {
+                    let why = NotSeen::from_unsent(unsent, &connected.host);
+                    self.fail_camera(why);
+                }
             }
             MediaEvent::DeviceFellBack { direction, gone, now } => {
                 // Nobody may be listening.
-                drop(self.audio.fallbacks.send(DeviceFallback { direction, gone, now }));
+                drop(self.context.fallbacks.send(DeviceFallback { direction, gone, now }));
             }
             MediaEvent::InputsChanged => {
                 if matches!(

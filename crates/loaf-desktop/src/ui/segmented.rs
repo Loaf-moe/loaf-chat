@@ -20,33 +20,33 @@ const OPTION_HEIGHT: f32 = 28.0;
 /// The track's padding, and the space between options.
 const TRACK_GAP: f32 = 2.0;
 
-/// What choosing an option runs, with its index.
-type OnChange = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+/// What choosing an option runs, with what it stands for.
+type OnChange<Choice> = Rc<dyn Fn(Choice, &mut Window, &mut App)>;
 
 /// The options side by side in a pill, one of them chosen. It fills the
 /// width it is given.
 #[derive(IntoElement)]
-pub struct Segmented {
+pub struct Segmented<Choice: Clone + PartialEq + 'static> {
     /// Identifies it for its state.
     id: ElementId,
     /// What the choice is of, which names it to tests.
     label: SharedString,
-    /// The options, in order.
-    options: Vec<SharedString>,
-    /// Which one is chosen.
-    chosen: usize,
+    /// The options, in order: what each stands for, and what it reads.
+    options: Vec<(Choice, SharedString)>,
+    /// What the chosen one stands for.
+    chosen: Choice,
     /// What choosing an option runs.
-    on_change: Option<OnChange>,
+    on_change: Option<OnChange<Choice>>,
 }
 
-impl Segmented {
-    /// The choice of `label` between `options`, the one at `chosen`
-    /// chosen.
+impl<Choice: Clone + PartialEq + 'static> Segmented<Choice> {
+    /// The choice of `label` between `options`, each what it stands for
+    /// and what it reads, with the one that stands for `chosen` chosen.
     pub fn new(
         id: impl Into<ElementId>,
         label: impl Into<SharedString>,
-        options: impl IntoIterator<Item = SharedString>,
-        chosen: usize,
+        options: impl IntoIterator<Item = (Choice, SharedString)>,
+        chosen: Choice,
     ) -> Self {
         Self {
             id: id.into(),
@@ -57,25 +57,36 @@ impl Segmented {
         }
     }
 
-    /// Runs `handler` with an option's index when it is chosen, by a click
-    /// or by the left and right arrows.
+    /// Runs `handler` with what an option stands for when it is chosen, by
+    /// a click or by the left and right arrows.
     #[must_use]
-    pub fn on_change(mut self, handler: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
+    pub fn on_change(mut self, handler: impl Fn(Choice, &mut Window, &mut App) + 'static) -> Self {
         self.on_change = Some(Rc::new(handler));
         self
     }
 }
 
-impl RenderOnce for Segmented {
+impl<Choice: Clone + PartialEq + 'static> RenderOnce for Segmented<Choice> {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = *cx.global::<Scheme>();
-        let (chosen, last) = (self.chosen, self.options.len().saturating_sub(1));
+        let chosen = self.options.iter().position(|(choice, _)| *choice == self.chosen);
+        // The options the left and right arrows move the choice to.
+        let neighbour = |step: fn(usize) -> Option<usize>| {
+            chosen
+                .and_then(step)
+                .and_then(|index| self.options.get(index))
+                .map(|(choice, _)| choice.clone())
+        };
+        let (before, after) = (
+            neighbour(|index| index.checked_sub(1)),
+            neighbour(|index| index.checked_add(1)),
+        );
         let options: Vec<AnyElement> = self
             .options
             .into_iter()
             .enumerate()
-            .map(|(index, option)| {
-                let is_chosen = index == chosen;
+            .map(|(index, (choice, option))| {
+                let is_chosen = Some(index) == chosen;
                 let key =
                     ElementId::NamedChild(Arc::new(self.id.clone()), SharedString::from(format!("option {index}")));
                 let name = format!("segmented {} {option}", self.label);
@@ -113,7 +124,7 @@ impl RenderOnce for Segmented {
                         chip.cursor_pointer()
                             .track_focus(&focus.tab_stop(true))
                             .focus_visible(move |style| style.shadow(focused))
-                            .on_click(move |_, window, cx| handler(index, window, cx))
+                            .on_click(move |_, window, cx| handler(choice.clone(), window, cx))
                     })
                     .into_any_element()
             })
@@ -129,8 +140,8 @@ impl RenderOnce for Segmented {
             .when_some(self.on_change, |track, handler| {
                 track.on_key_down(move |event: &KeyDownEvent, window, cx| {
                     let moved = match event.keystroke.key.as_str() {
-                        "left" => chosen.checked_sub(1),
-                        "right" => Some(chosen.saturating_add(1)).filter(|next| *next <= last),
+                        "left" => before.clone(),
+                        "right" => after.clone(),
                         _ => None,
                     };
                     if let Some(next) = moved {
@@ -163,12 +174,16 @@ mod unit_tests {
             let chosen = Rc::clone(&self.chosen);
             let view = cx.entity();
             div().w(px(240.0)).child(
-                Segmented::new("picture", "picture", ["fill".into(), "fit".into()], self.chosen.get()).on_change(
-                    move |index, _, cx| {
-                        chosen.set(index);
-                        view.update(cx, |_, cx| cx.notify());
-                    },
-                ),
+                Segmented::new(
+                    "picture",
+                    "picture",
+                    [(0_usize, "fill".into()), (1, "fit".into())],
+                    self.chosen.get(),
+                )
+                .on_change(move |index, _, cx| {
+                    chosen.set(index);
+                    view.update(cx, |_, cx| cx.notify());
+                }),
             )
         }
     }

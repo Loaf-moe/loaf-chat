@@ -172,40 +172,10 @@ impl Redraw {
 
 #[cfg(test)]
 mod unit_tests {
-    use alloc::sync::Arc;
-
-    use gpui::{
-        I420Planes, Render, TestAppContext, VideoRotation, VideoStream, VisualTestContext, WindowAppearance, YuvMatrix,
-        YuvRange,
-    };
+    use gpui::{Render, TestAppContext, VisualTestContext, WindowAppearance};
 
     use super::*;
-    use crate::test_support::themed_window;
-
-    /// A grey picture of four pixels.
-    struct Grey;
-
-    impl I420Planes for Grey {
-        fn width(&self) -> u32 {
-            2
-        }
-
-        fn height(&self) -> u32 {
-            2
-        }
-
-        fn plane(&self, index: usize) -> (&[u8], u32) {
-            if index == 0 { (&[128; 4], 2) } else { (&[128; 1], 1) }
-        }
-    }
-
-    /// One frame of a grey picture.
-    fn frame() -> SurfaceSource {
-        VideoStream::new()
-            .frame(Arc::new(Grey), YuvMatrix::Bt709, YuvRange::Limited, VideoRotation::None)
-            .unwrap()
-            .into()
-    }
+    use crate::test_support::{grey_frame, themed_window};
 
     /// A feed's video in a box of 160 by 90.
     struct Screen(VideoFeed);
@@ -237,7 +207,7 @@ mod unit_tests {
         let feed = VideoFeed::new();
         let cx = open(cx, &feed);
 
-        feed.show(frame());
+        feed.show(grey_frame());
         cx.run_until_parked();
 
         let drawn = cx.debug_bounds("video frame").unwrap();
@@ -247,7 +217,7 @@ mod unit_tests {
     #[gpui::test]
     fn a_feed_that_was_cleared_draws_nothing(cx: &mut TestAppContext) {
         let feed = VideoFeed::new();
-        feed.show(frame());
+        feed.show(grey_frame());
         let cx = open(cx, &feed);
 
         feed.clear();
@@ -259,7 +229,7 @@ mod unit_tests {
     #[gpui::test]
     fn a_frame_shown_before_the_video_is_drawn_shows_at_once(cx: &mut TestAppContext) {
         let feed = VideoFeed::new();
-        feed.show(frame());
+        feed.show(grey_frame());
         let cx = open(cx, &feed);
 
         assert!(cx.debug_bounds("video frame").is_some());

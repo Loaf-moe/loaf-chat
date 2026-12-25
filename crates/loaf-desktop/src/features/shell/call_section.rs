@@ -54,6 +54,7 @@ pub fn draw_call_section(
         .audio(audio)
         .on_mute(move |_, cx| {
     let (leaving, filming) = (calls.clone(), calls.clone());
+    let (in_call, with_camera) = (calls.clone(), calls.clone());
     let camera = call.camera;
         CameraControl::from(camera),
             let calls = calls.read(cx);

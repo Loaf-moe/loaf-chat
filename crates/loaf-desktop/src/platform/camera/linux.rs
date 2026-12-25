@@ -6,16 +6,15 @@ use alloc::sync::Arc;
 use core::sync::atomic::{AtomicBool, Ordering};
 use core::time::Duration;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::thread::{self, JoinHandle};
 
 use gpui::{I420Planes, SurfaceSource, VideoStream, YuvMatrix, YuvRange};
 use livekit::webrtc::native::yuv_helper;
 use livekit::webrtc::video_frame::{I420Buffer, VideoBuffer, VideoFrame, VideoRotation};
 use livekit::webrtc::video_source::native::NativeVideoSource;
-use loaf_core::calls::{Camera, CameraChoice, CameraId, Cameras};
-use loaf_core::ports::media_engine::MediaError;
-use v4l::buffer::Type;
+use loaf_core::calls::{Camera, CameraChoice, CameraError, CameraId, CameraStep, Cameras};
+use v4l::buffer::{Flags as BufferFlags, Type};
 use v4l::capability::Flags;
 use v4l::context::{self, Node as DeviceNode};
 use v4l::io::mmap::Stream;
@@ -24,12 +23,9 @@ use v4l::video::Capture as _;
 use v4l::video::capture::Parameters;
 use v4l::{Device, Format, FourCC};
 
-use super::Captured;
+use super::{CAPTURE_HEIGHT, CAPTURE_WIDTH, Captured};
+use crate::platform::media_engine::plane_of;
 
-/// The width a camera is asked for.
-const WIDTH: u32 = 1280;
-/// The height a camera is asked for.
-const HEIGHT: u32 = 720;
 /// The frames a second a camera is asked for.
 const FRAMES_A_SECOND: u32 = 30;
 /// The packed 4:2:2 format a camera is asked for.
@@ -37,12 +33,8 @@ const YUYV: [u8; 4] = *b"YUYV";
 /// How many of the driver's buffers the capture maps.
 const BUFFERS: u32 = 4;
 /// How long the capture waits for a frame before it looks whether it was
-/// stopped.
-const FRAME_WAIT: Duration = Duration::from_millis(200);
-/// The error number of a device another program holds (`EBUSY`).
-const BUSY: i32 = 16;
-/// The error number of a device that is gone (`ENODEV`).
-const GONE: i32 = 19;
+/// stopped: stopping a camera takes at most this long.
+const FRAME_WAIT: Duration = Duration::from_millis(50);
 
 /// A `Video4Linux` node that captures video.
 struct Node {
@@ -52,53 +44,83 @@ struct Node {
     path: PathBuf,
 }
 
-/// The nodes that capture video, lowest numbered first. A camera's second
-/// node, which carries only metadata, isn't one.
-fn capture_nodes() -> Vec<Node> {
-    let mut nodes = context::enum_devices();
-    nodes.sort_by_key(DeviceNode::index);
-    nodes
-        .into_iter()
-        .filter_map(|node| {
-            let capabilities = Device::with_path(node.path()).ok()?.query_caps().ok()?;
-            capabilities.capabilities.contains(Flags::VIDEO_CAPTURE).then(|| Node {
-                name: node.name().unwrap_or(capabilities.card),
-                path: node.path().to_owned(),
-            })
-        })
-        .collect()
+/// The machine's `Video4Linux` nodes that capture video.
+struct Nodes {
+    /// The nodes that can be opened, lowest numbered first. A camera's
+    /// second node, which carries only metadata, isn't one.
+    cameras: Vec<Node>,
+    /// The first node the system doesn't let this account open.
+    denied: Option<PathBuf>,
 }
 
-/// `nodes` as the core lists them, each known by its name; the first is
-/// the default, since Linux names none.
-fn cameras_of(nodes: &[Node]) -> Cameras {
-    Cameras {
-        cameras: nodes
-            .iter()
-            .map(|node| Camera {
-                id: CameraId::from(node.name.clone()),
-                name: node.name.clone(),
+impl Nodes {
+    /// The nodes as they are now.
+    fn read() -> Self {
+        let mut nodes = context::enum_devices();
+        nodes.sort_by_key(DeviceNode::index);
+        let mut read = Self {
+            cameras: Vec::new(),
+            denied: None,
+        };
+        for node in nodes {
+            match Device::with_path(node.path()).and_then(|device| device.query_caps()) {
+                Ok(capabilities) if capabilities.capabilities.contains(Flags::VIDEO_CAPTURE) => {
+                    read.cameras.push(Node {
+                        name: node.name().unwrap_or(capabilities.card),
+                        path: node.path().to_owned(),
+                    });
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                    read.denied.get_or_insert_with(|| node.path().to_owned());
+                }
+                Err(error) => tracing::debug!(%error, path = %node.path().display(), "a video node can't be read"),
+            }
+        }
+        read
+    }
+
+    /// The nodes as the core lists them, each known by its name; the
+    /// first is the default, since Linux names none.
+    fn listed(&self) -> Cameras {
+        Cameras::new(
+            self.cameras
+                .iter()
+                .map(|node| Camera::new(node.name.as_str(), node.name.as_str()))
+                .collect(),
+            self.cameras.first().map(|node| CameraId::from(node.name.as_str())),
+        )
+    }
+
+    /// The node `choice` is captured from.
+    ///
+    /// # Errors
+    ///
+    /// [`CameraError::NotPermitted`] when the only cameras are ones the
+    /// system doesn't let this account open; [`CameraError::NoCamera`]
+    /// when the machine has none.
+    fn chosen(&self, choice: &CameraChoice) -> Result<&Node, CameraError> {
+        self.listed()
+            .chosen_index(choice)
+            .and_then(|index| self.cameras.get(index))
+            .ok_or_else(|| {
+                self.denied
+                    .as_ref()
+                    .map_or(CameraError::NoCamera, |path| CameraError::NotPermitted {
+                        path: path.display().to_string(),
+                    })
             })
-            .collect(),
-        default: nodes.first().map(|node| node.name.clone()),
     }
 }
 
 /// The machine's cameras as they are now, each known by its name.
 #[must_use]
 pub fn list() -> Cameras {
-    cameras_of(&capture_nodes())
+    Nodes::read().listed()
 }
 
-/// A frame's I420 pixels, shared by what sends them and what draws them.
-#[derive(Clone)]
-struct Pixels(Arc<I420Buffer>);
-
-impl AsRef<dyn VideoBuffer> for Pixels {
-    fn as_ref(&self) -> &(dyn VideoBuffer + 'static) {
-        &*self.0
-    }
-}
+/// A frame's I420 pixels.
+struct Pixels(I420Buffer);
 
 impl I420Planes for Pixels {
     fn width(&self) -> u32 {
@@ -110,51 +132,99 @@ impl I420Planes for Pixels {
     }
 
     fn plane(&self, index: usize) -> (&[u8], u32) {
-        let (luma, blue, red) = self.0.data();
-        let (luma_stride, blue_stride, red_stride) = self.0.strides();
-        match index {
-            0 => (luma, luma_stride),
-            1 => (blue, blue_stride),
-            _ => (red, red_stride),
-        }
+        plane_of(&self.0, index)
     }
 }
 
-/// The I420 picture of `yuyv`, a frame `width` by `height` whose rows are
-/// `stride` bytes apart; `None` when `yuyv` is shorter than such a frame,
-/// as a frame the driver cut short is.
-fn convert(yuyv: &[u8], width: u32, height: u32, stride: u32) -> Option<I420Buffer> {
-    let row = usize::try_from(width.div_ceil(2).checked_mul(4)?).ok()?;
-    let rows_before_last = usize::try_from(height.checked_sub(1)?).ok()?;
-    let needed = usize::try_from(stride)
-        .ok()?
-        .checked_mul(rows_before_last)?
-        .checked_add(row)?;
-    if width == 0 || usize::try_from(stride).ok()? < row || yuyv.len() < needed {
-        return None;
+/// A frame's pixels, shared by what sends them and what draws them.
+#[derive(Clone)]
+struct SharedPixels(Arc<Pixels>);
+
+impl AsRef<dyn VideoBuffer> for SharedPixels {
+    fn as_ref(&self) -> &(dyn VideoBuffer + 'static) {
+        &self.0.0
     }
-    let mut picture = I420Buffer::new(width, height);
-    let (luma_stride, blue_stride, red_stride) = picture.strides();
-    let (luma, blue, red) = picture.data_mut();
-    yuv_helper::yuy2_to_i420(
-        yuyv,
-        stride,
-        luma,
-        luma_stride,
-        blue,
-        blue_stride,
-        red,
-        red_stride,
-        i32::try_from(width).ok()?,
-        i32::try_from(height).ok()?,
-    );
-    Some(picture)
+}
+
+/// How a camera lays out the YUYV frames it gives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Layout {
+    /// A frame's width in pixels.
+    width: u32,
+    /// A frame's height in pixels.
+    height: u32,
+    /// How many bytes apart a frame's rows are.
+    stride: u32,
+    /// How many bytes a whole frame takes.
+    bytes: usize,
+}
+
+impl Layout {
+    /// A frame `width` by `height` whose rows are `stride` bytes apart;
+    /// `None` for a size no frame has, or rows closer than their pixels.
+    fn new(width: u32, height: u32, stride: u32) -> Option<Self> {
+        let row = usize::try_from(width.div_ceil(2).checked_mul(4)?).ok()?;
+        let rows_before_last = usize::try_from(height.checked_sub(1)?).ok()?;
+        let apart = usize::try_from(stride).ok()?;
+        let bytes = apart.checked_mul(rows_before_last)?.checked_add(row)?;
+        // The conversion takes sizes as `i32`.
+        let fits = i32::try_from(width).is_ok() && i32::try_from(height).is_ok();
+        (width > 0 && apart >= row && fits).then_some(Self {
+            width,
+            height,
+            stride,
+            bytes,
+        })
+    }
+
+    /// How the camera named `camera` lays out frames of `format`, which
+    /// it settled on.
+    ///
+    /// # Errors
+    ///
+    /// [`CameraError::WrongFormat`] for a format that isn't YUYV, or whose
+    /// size no frame has.
+    fn of(format: &Format, camera: &str) -> Result<Self, CameraError> {
+        Self::new(format.width, format.height, format.stride)
+            .filter(|_| format.fourcc.repr == YUYV)
+            .ok_or_else(|| CameraError::WrongFormat {
+                camera: camera.to_owned(),
+                format: format!(
+                    "{} {} by {} with {}-byte rows",
+                    format.fourcc, format.width, format.height, format.stride
+                ),
+            })
+    }
+
+    /// The I420 picture of `yuyv`, a frame of this layout; `None` when
+    /// `yuyv` is shorter than a whole frame.
+    fn convert(self, yuyv: &[u8]) -> Option<I420Buffer> {
+        if yuyv.len() < self.bytes {
+            return None;
+        }
+        let mut picture = I420Buffer::new(self.width, self.height);
+        let (luma_stride, blue_stride, red_stride) = picture.strides();
+        let (luma, blue, red) = picture.data_mut();
+        yuv_helper::yuy2_to_i420(
+            yuyv,
+            self.stride,
+            luma,
+            luma_stride,
+            blue,
+            blue_stride,
+            red,
+            red_stride,
+            i32::try_from(self.width).ok()?,
+            i32::try_from(self.height).ok()?,
+        );
+        Some(picture)
+    }
 }
 
 /// One frame a camera took.
 pub struct CameraFrame {
     /// Its pixels.
-    pixels: Pixels,
+    pixels: SharedPixels,
     /// The stream of frames it is one of, as GPUI draws them.
     stream: Arc<VideoStream>,
 }
@@ -175,16 +245,20 @@ impl CameraFrame {
     /// The frame as GPUI draws it, its pixels shared with it; `None` for a
     /// frame GPUI can't draw.
     #[must_use]
-    pub fn drawn(&self) -> Option<SurfaceSource> {
-        self.stream
-            .frame(
-                Arc::new(self.pixels.clone()),
-                YuvMatrix::default(),
-                YuvRange::default(),
-                gpui::VideoRotation::None,
-            )
-            .ok()
-            .map(SurfaceSource::from)
+    pub fn surface(&self) -> Option<SurfaceSource> {
+        let pixels: Arc<dyn I420Planes> = Arc::<Pixels>::clone(&self.pixels.0);
+        match self.stream.frame(
+            pixels,
+            YuvMatrix::default(),
+            YuvRange::default(),
+            gpui::VideoRotation::None,
+        ) {
+            Ok(frame) => Some(frame.into()),
+            Err(error) => {
+                tracing::debug!(%error, "the camera's frame can't be drawn");
+                None
+            }
+        }
     }
 }
 
@@ -204,63 +278,79 @@ impl Capture {
     ///
     /// # Errors
     ///
-    /// [`MediaError::NoCamera`] when the machine has no camera;
-    /// [`MediaError::CameraFailed`] when the camera can't be opened or
-    /// gives no YUYV.
+    /// [`CameraError::NoCamera`] when the machine has no camera, and
+    /// otherwise why the camera couldn't be opened or gives no YUYV.
     pub fn start(
         choice: &CameraChoice,
         on_event: impl Fn(Captured) + Send + Sync + 'static,
-    ) -> Result<Self, MediaError> {
-        let nodes = capture_nodes();
-        let node = cameras_of(&nodes)
-            .chosen(choice)
-            .and_then(|chosen| nodes.iter().find(|node| node.name == chosen.name))
-            .ok_or(MediaError::NoCamera)?;
-        let name = node.name.clone();
-        let failed = |error: io::Error| camera_error(&name, &error);
+    ) -> Result<Self, CameraError> {
+        let nodes = Nodes::read();
+        let node = nodes.chosen(choice)?;
+        let failed_to = |step: CameraStep| {
+            move |error: io::Error| Failure {
+                camera: &node.name,
+                path: &node.path,
+                step,
+                error,
+            }
+        };
 
-        let device = Device::with_path(&node.path).map_err(failed)?;
+        let device = Device::with_path(&node.path).map_err(failed_to(CameraStep::Open))?;
         let format = device
-            .set_format(&Format::new(WIDTH, HEIGHT, FourCC::new(&YUYV)))
-            .map_err(failed)?;
-        if format.fourcc.repr != YUYV {
-            return Err(MediaError::CameraFailed {
-                message: format!("{name} gives no YUYV picture (it gives {}).", format.fourcc),
-            });
-        }
+            .set_format(&Format::new(CAPTURE_WIDTH, CAPTURE_HEIGHT, FourCC::new(&YUYV)))
+            .map_err(failed_to(CameraStep::Configure))?;
+        let layout = Layout::of(&format, &node.name)?;
         // A camera that can't change its rate keeps its own.
         if let Err(error) = device.set_params(&Parameters::with_fps(FRAMES_A_SECOND)) {
             tracing::debug!(%error, "the camera keeps its own frame rate");
         }
-        let mut frames = Stream::with_buffers(&device, Type::VideoCapture, BUFFERS).map_err(failed)?;
+        let mut frames =
+            Stream::with_buffers(&device, Type::VideoCapture, BUFFERS).map_err(failed_to(CameraStep::Configure))?;
         frames.set_timeout(FRAME_WAIT);
 
         let stopped = Arc::new(AtomicBool::new(false));
         let (is_stopped, stream) = (Arc::clone(&stopped), Arc::new(VideoStream::new()));
+        let (name, path) = (node.name.clone(), node.path.clone());
         let reader = thread::Builder::new()
             .name("camera".to_owned())
             .spawn(move || {
                 // Held so that the node stays open while its frames are read.
                 let _device = device;
                 while !is_stopped.load(Ordering::Relaxed) {
-                    match frames.next() {
-                        Ok((yuyv, _)) => {
-                            if let Some(picture) = convert(yuyv, format.width, format.height, format.stride) {
+                    let stop = match frames.next() {
+                        // A frame the driver marks as damaged is skipped.
+                        Ok((_, about)) if about.flags.contains(BufferFlags::ERROR) => None,
+                        Ok((yuyv, _)) => match layout.convert(yuyv) {
+                            Some(picture) => {
                                 on_event(Captured::Frame(CameraFrame {
-                                    pixels: Pixels(Arc::new(picture)),
+                                    pixels: SharedPixels(Arc::new(Pixels(picture))),
                                     stream: Arc::clone(&stream),
                                 }));
+                                None
                             }
+                            None => Some(CameraError::ShortFrame {
+                                camera: name.clone(),
+                                bytes: yuyv.len(),
+                                whole: layout.bytes,
+                            }),
+                        },
+                        Err(error) => Failure {
+                            camera: &name,
+                            path: &path,
+                            step: CameraStep::Capture,
+                            error,
                         }
-                        Err(error) if error.kind() == io::ErrorKind::TimedOut => {}
-                        Err(error) => {
-                            on_event(Captured::Stopped(camera_error(&name, &error)));
-                            return;
-                        }
+                        .while_reading(),
+                    };
+                    if let Some(why) = stop {
+                        on_event(Captured::Stopped(why));
+                        return;
                     }
                 }
             })
-            .map_err(|error| camera_error(&node.name, &error))?;
+            .map_err(|error| CameraError::CaptureStopped {
+                text: error.to_string(),
+            })?;
         Ok(Self {
             stopped,
             reader: Some(reader),
@@ -280,26 +370,89 @@ impl Drop for Capture {
     }
 }
 
-/// Why the camera `name` isn't captured, from the system's `error`.
-fn camera_error(name: &str, error: &io::Error) -> MediaError {
-    let message = match error.raw_os_error() {
-        Some(BUSY) => format!("{name} is in use by another app."),
-        Some(GONE) => format!("{name} was disconnected."),
-        Some(_) | None => format!("{name} failed: {error}."),
-    };
-    MediaError::CameraFailed { message }
+/// A camera the system failed.
+struct Failure<'node> {
+    /// The camera's name.
+    camera: &'node str,
+    /// The node's path.
+    path: &'node Path,
+    /// What the camera was being asked to do.
+    step: CameraStep,
+    /// The system's error.
+    error: io::Error,
+}
+
+impl Failure<'_> {
+    /// Why the capture stops after this failure to read a frame; `None`
+    /// for a wait that ran out, after which the next frame is waited for.
+    fn while_reading(self) -> Option<CameraError> {
+        (self.error.kind() != io::ErrorKind::TimedOut).then(|| self.into())
+    }
+}
+
+impl From<Failure<'_>> for CameraError {
+    /// Why the camera isn't captured, as the core names it. A node that
+    /// is gone when it is opened was disconnected since it was listed.
+    fn from(failure: Failure<'_>) -> Self {
+        let camera = failure.camera.to_owned();
+        let number = failure.error.raw_os_error();
+        let kind = failure.error.kind();
+        if kind == io::ErrorKind::PermissionDenied {
+            Self::NotPermitted {
+                path: failure.path.display().to_string(),
+            }
+        } else if kind == io::ErrorKind::ResourceBusy {
+            Self::InUse { camera }
+        } else if kind == io::ErrorKind::NotFound || number == Some(libc::ENODEV) {
+            Self::Disconnected { camera }
+        } else {
+            let code = number.map_or_else(|| kind.to_string(), |number| format!("os error {number}"));
+            let whole = failure.error.to_string();
+            // The system's text ends in its code.
+            let text = whole.strip_suffix(&format!(" ({code})")).unwrap_or(&whole).to_owned();
+            Self::Failed {
+                camera,
+                step: failure.step,
+                code,
+                text,
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod unit_tests {
     use super::*;
 
+    /// The integrated camera's node.
+    const NODE: &str = "/dev/video0";
+
+    /// Why the integrated camera isn't captured after the system's error
+    /// numbered `code` at `step`.
+    fn failed(step: CameraStep, code: i32) -> CameraError {
+        Failure {
+            camera: "Integrated Camera",
+            path: Path::new(NODE),
+            step,
+            error: io::Error::from_raw_os_error(code),
+        }
+        .into()
+    }
+
+    /// The node of the camera named `name`.
+    fn node(name: &str) -> Node {
+        Node {
+            name: name.to_owned(),
+            path: PathBuf::from(NODE),
+        }
+    }
+
     #[test]
     fn yuyv_becomes_a_picture_of_its_size() {
         // Two rows of two pixels, each row padded to six bytes.
         let yuyv = [10, 100, 20, 200, 0, 0, 30, 110, 40, 210];
 
-        let picture = convert(&yuyv, 2, 2, 6).unwrap();
+        let picture = Layout::new(2, 2, 6).unwrap().convert(&yuyv).unwrap();
 
         assert_eq!((picture.width(), picture.height()), (2, 2));
         let (luma, blue, red) = picture.data();
@@ -314,42 +467,144 @@ mod unit_tests {
 
     #[test]
     fn a_frame_cut_short_is_no_picture() {
-        assert!(convert(&[0; 9], 2, 2, 6).is_none());
-        assert!(convert(&[0; 16], 2, 2, 3).is_none(), "rows closer than their pixels");
-        assert!(convert(&[], 0, 0, 0).is_none());
+        assert!(Layout::new(2, 2, 6).unwrap().convert(&[0; 9]).is_none());
     }
 
     #[test]
-    fn a_camera_that_cant_be_captured_is_named() {
-        let failed = |code: i32, message: &str| {
-            assert_eq!(
-                camera_error("Integrated Camera", &io::Error::from_raw_os_error(code)),
-                MediaError::CameraFailed {
-                    message: message.to_owned()
-                }
-            );
+    fn a_size_no_frame_has_is_no_layout() {
+        assert_eq!(Layout::new(2, 2, 3), None, "rows closer than their pixels");
+        assert_eq!(Layout::new(0, 0, 0), None);
+        assert_eq!(Layout::new(2, 0, 4), None);
+    }
+
+    #[test]
+    fn a_camera_the_system_fails_is_named_by_what_happened() {
+        let camera = "Integrated Camera".to_owned();
+
+        assert_eq!(
+            failed(CameraStep::Configure, libc::EBUSY),
+            CameraError::InUse { camera: camera.clone() }
+        );
+        assert_eq!(
+            failed(CameraStep::Capture, libc::ENODEV),
+            CameraError::Disconnected { camera: camera.clone() }
+        );
+        assert_eq!(
+            failed(CameraStep::Open, libc::ENOENT),
+            CameraError::Disconnected { camera }
+        );
+        assert_eq!(
+            failed(CameraStep::Open, libc::EACCES),
+            CameraError::NotPermitted { path: NODE.to_owned() }
+        );
+    }
+
+    #[test]
+    fn a_failure_with_no_variant_keeps_its_step_code_and_text() {
+        assert_eq!(
+            failed(CameraStep::Capture, libc::EIO),
+            CameraError::Failed {
+                camera: "Integrated Camera".to_owned(),
+                step: CameraStep::Capture,
+                code: "os error 5".to_owned(),
+                text: "Input/output error".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn a_camera_that_gives_no_yuyv_is_named_with_its_format() {
+        let mut motion_jpeg = Format::new(1280, 720, FourCC::new(b"MJPG"));
+        motion_jpeg.stride = 0;
+
+        assert_eq!(
+            Layout::of(&motion_jpeg, "Integrated Camera"),
+            Err(CameraError::WrongFormat {
+                camera: "Integrated Camera".to_owned(),
+                format: "MJPG 1280 by 720 with 0-byte rows".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn a_yuyv_format_is_laid_out_as_the_camera_gives_it() {
+        let mut yuyv = Format::new(640, 480, FourCC::new(&YUYV));
+        yuyv.stride = 1280;
+
+        assert_eq!(
+            Layout::of(&yuyv, "Integrated Camera"),
+            Ok(Layout {
+                width: 640,
+                height: 480,
+                stride: 1280,
+                bytes: 614_400,
+            })
+        );
+    }
+
+    #[test]
+    fn a_wait_for_a_frame_that_runs_out_doesnt_stop_the_capture() {
+        let waiting = Failure {
+            camera: "Integrated Camera",
+            path: Path::new(NODE),
+            step: CameraStep::Capture,
+            error: io::Error::new(io::ErrorKind::TimedOut, "VIDIOC_DQBUF"),
         };
 
-        failed(BUSY, "Integrated Camera is in use by another app.");
-        failed(GONE, "Integrated Camera was disconnected.");
-        failed(13_i32, "Integrated Camera failed: Permission denied (os error 13).");
+        assert_eq!(waiting.while_reading(), None);
+    }
+
+    #[test]
+    fn a_frame_that_cant_be_read_stops_the_capture() {
+        let unplugged = Failure {
+            camera: "Integrated Camera",
+            path: Path::new(NODE),
+            step: CameraStep::Capture,
+            error: io::Error::from_raw_os_error(libc::ENODEV),
+        };
+
+        assert_eq!(
+            unplugged.while_reading(),
+            Some(CameraError::Disconnected {
+                camera: "Integrated Camera".to_owned()
+            })
+        );
     }
 
     #[test]
     fn the_first_camera_is_the_default() {
-        let node = |name: &str| Node {
-            name: name.to_owned(),
-            path: PathBuf::from("/dev/video0"),
+        let nodes = Nodes {
+            cameras: vec![node("Integrated Camera"), node("HD Webcam")],
+            denied: None,
         };
 
-        let cameras = cameras_of(&[node("Integrated Camera"), node("HD Webcam")]);
+        assert_eq!(
+            nodes
+                .chosen(&CameraChoice::SystemDefault)
+                .map(|node| node.name.as_str()),
+            Ok("Integrated Camera")
+        );
+    }
+
+    #[test]
+    fn cameras_the_account_cant_open_arent_no_camera() {
+        let denied = Nodes {
+            cameras: Vec::new(),
+            denied: Some(PathBuf::from(NODE)),
+        };
+        let none = Nodes {
+            cameras: Vec::new(),
+            denied: None,
+        };
 
         assert_eq!(
-            cameras
-                .chosen(&CameraChoice::SystemDefault)
-                .map(|camera| camera.name.as_str()),
-            Some("Integrated Camera")
+            denied.chosen(&CameraChoice::SystemDefault).err(),
+            Some(CameraError::NotPermitted { path: NODE.to_owned() })
         );
-        assert_eq!(cameras_of(&[]), Cameras::default());
+        assert_eq!(
+            none.chosen(&CameraChoice::SystemDefault).err(),
+            Some(CameraError::NoCamera)
+        );
+        assert_eq!(none.listed(), Cameras::default());
     }
 }

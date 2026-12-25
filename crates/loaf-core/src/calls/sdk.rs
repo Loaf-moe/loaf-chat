@@ -50,7 +50,7 @@ use crate::session::{MatrixClient, Refusal, Unreachable, UserId, server_error};
 
 /// The key the account's store keeps the audio settings under.
 /// The key the account's store keeps the call settings under.
-const CALL_AUDIO: &[u8] = b"moe.loaf.call_audio";
+const CALL_SETTINGS: &[u8] = b"moe.loaf.call_audio";
 
 /// The call settings as the account's store keeps them. Sign-out deletes
 /// the store, and them with it.
@@ -68,7 +68,7 @@ impl StoredSettings {
     pub(crate) async fn read(&self) -> Option<Vec<u8>> {
         self.0
             .state_store()
-            .get_custom_value(CALL_AUDIO)
+            .get_custom_value(CALL_SETTINGS)
             .await
             .inspect_err(|error| tracing::warn!(%error, "the store couldn't read the kept audio settings"))
             .inspect_err(|error| tracing::warn!(%error, "couldn't read the kept call settings"))
@@ -84,7 +84,7 @@ impl StoredSettings {
     pub(crate) async fn write(&self, settings: Vec<u8>) -> Result<(), StoreError> {
         self.0
             .state_store()
-            .set_custom_value_no_read(CALL_AUDIO, settings)
+            .set_custom_value_no_read(CALL_SETTINGS, settings)
             .await
     }
 }

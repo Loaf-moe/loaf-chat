@@ -13,11 +13,10 @@ use self::media_engine::PictureFrames;
 #[cfg(target_os = "macos")]
 pub mod auth_browser;
 pub mod camera;
-pub mod camera_access;
+pub mod device_access;
 #[cfg(target_os = "linux")]
 pub mod loopback;
 pub mod media_engine;
-pub mod microphone_access;
 pub mod secret_store;
 
 /// The ports for this platform, and the frames of the pictures its media

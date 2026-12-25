@@ -182,7 +182,7 @@ What each frame goes through, and why what stays, stays:
 |---|---|
 | Own camera to the encoder, macOS | none of ours. A hardware encoder reads the pixel buffer; a software encoder (VP8) converts it to I420 once, inside WebRTC |
 | Own camera to the screen, macOS | none: the same pixel buffer is drawn |
-| Own camera, Linux | one conversion from the camera's format (YUYV, or MJPEG decoded) into I420, which the encoder needs; that I420 buffer is the one sent and the one drawn |
+| Own camera, Linux | one conversion from the camera's format (YUYV) into I420, which the encoder needs; that I420 buffer is the one sent and the one drawn |
 | Received video decoded in software (VP8), both platforms | one upload of the planes to the GPU per new frame. No conversion: the shader does it |
 | Received video decoded in hardware, macOS | none: the pixel buffer is drawn |
 | A window repainting faster than the video | nothing: a frame is uploaded once, by its generation |
@@ -295,10 +295,12 @@ The component specs are the standard for every value.
   picture whenever it is on, so the person always sees the camera that is
   capturing, mirrored; a camera or share from their other device shows as
   anyone else's does.
-- Turning the camera on while the homeserver's own call backend isn't
-  connected fails at once: the control goes back to off and "camera
-  didn't start" shows with that backend's sentence. The camera never
-  waits for a backend, so it can't come on long after the press.
+- Turning the camera on while the homeserver's own call backend is down
+  (its connection failed) fails at once: the control goes back to off
+  and "camera didn't start" shows with that backend's sentence, each
+  time it is pressed. Turned on while that backend is still being
+  connected to for the first time, the camera waits as `Starting`; if
+  the connection then fails, the camera is off with the same banner.
 - A share's sound level is kept until the call ends, as its fill or fit
   is. It starts at 100%.
 - The call settings panel lists the cameras when it opens, as it does the
@@ -308,19 +310,33 @@ The component specs are the standard for every value.
   control off and shows "camera didn't start" with its sentence.
 - "camera blocked" shows for as long as the call's camera is refused. It
   goes when the camera is turned on again and comes back if macOS still
-  refuses. The 5-second banners show each time a start fails, the same
-  failure twice included.
+  refuses. Every other failure shows for 5 seconds each time it happens,
+  the same failure twice included: each is an event from
+  `Calls::camera_failures()`, so none is lost between two reads of the
+  call's status.
+- The sentence under "camera didn't start" is one per `CameraError`,
+  written in `messages.rs`, naming the camera and the cause: "<camera>
+  is in use by another app.", "<camera> was disconnected.", "<camera>
+  couldn't be opened: <text> (<code>).", "<camera> couldn't be set up:
+  <text> (<code>).", "<camera> stopped: <text> (<code>).", "<camera>
+  gives <format> pictures, which loaf doesn't capture.", "<camera>
+  stopped: it gave a frame of <n> bytes, not <m>.", "Linux denied loaf
+  access to the camera at <path>.", "macOS couldn't be asked for the
+  camera: <text>.", "The camera's capture stopped: <text>."; and for the
+  backend, "<host> didn't take the camera: <text>.", "<host> has no
+  camera from this device after reconnecting.", "Can't reach <host>.".
+  The wires' "The call server refused the camera track." is not used:
+  it names no server.
 - While the camera starts, its disabled control is labelled "turn camera
   off": the wires give its icon and no label.
 - A picture's fill or fit is kept by picture: a camera turned off and on
   again is a new picture and starts as fill.
 - With two shares the older one isn't drawn anywhere; its sharer is in the
   column like anyone else.
-- A right-click on a person in the video grid's column opens nothing: the
-  wires give popovers to tiles only. Their volume is on their row under
-  the voice channel.
 - A tile's popover closes when its picture ends, when another popover
-  opens, and when the pane shows another room.
+  opens, and when the pane shows another room. One popover is open at a
+  time: the call settings panel, someone's volume, or a tile's popover
+  (`OpenPopover` in the shell); opening one closes the other.
 - The call settings panel's popover is named "call settings" and its
   module `call_settings_panel.rs`; the audio panel's name is gone.
 
@@ -417,7 +433,10 @@ impl Calls {
     /// Uses `choice` as the camera, now and in later calls.
     pub fn choose_camera(&self, choice: CameraChoice);
     /// The machine's cameras as they are now.
-    pub fn cameras(&self) -> Result<Cameras, CallError>;
+    pub fn cameras(&self) -> Cameras;
+    /// Each time the camera couldn't be started or stopped being sent,
+    /// with the reason, as it happens.
+    pub fn camera_failures(&self) -> CameraFailures;
     /// Who in the account's call sends which picture, this device's
     /// included, now and as it changes.
     pub fn pictures(&self) -> Pictures;
@@ -426,7 +445,7 @@ impl Calls {
 }
 
 pub enum CameraChoice { SystemDefault, Camera(CameraId) }
-pub struct Cameras { pub cameras: Vec<Camera>, pub default: Option<String> }
+pub struct Cameras { pub cameras: Vec<Camera>, pub default: Option<CameraId> }
 pub struct Camera { pub id: CameraId, pub name: String }
 
 /// This device's camera in the call.
@@ -442,20 +461,27 @@ pub struct Picture {
     pub kind: PictureKind,
     /// Names the picture to whatever draws it.
     pub id: PictureId,
-    /// Whether it is this device's own.
-    pub own: bool,
+    /// Which device sends it.
+    pub sender: PictureSender,
 }
 pub enum PictureKind { Camera, Screen }
+pub enum PictureSender { ThisDevice, AnotherDevice }
 ```
 
 - `Call` gains `camera: CameraState` and `unseen: Option<NotSeen>`, why
   the camera last failed to start in this call; it is cleared when the
-  camera is turned on again, so a second failure for the same reason is a
-  change of its own. A failed start leaves the camera `Off`, as the wires
-  say.
+  camera is turned on again. A failed start leaves the camera `Off`, as
+  the wires say. Each failure is also sent on `camera_failures()`
+  (`Reports<NotSeen>`, the broadcast the device fallbacks use), which is
+  what the apps show: the status is a `watch` and drops states that are
+  replaced before they are read.
 - `Call` gains `share_volumes` and `share_volume_of(person)`, how loud
   each share is heard where that was set in this call, for the slider
-  that sets it to read back.
+  that sets it to read back. People's volumes and their shares' volumes
+  are both a `PersonVolumes`.
+- `Cameras::new`, `Camera::new` build the list; listing the cameras
+  can't fail (a platform that can't read its cameras lists none, and the
+  start says why).
 - `Cameras::chosen(choice)` is the camera a choice is captured from: the
   chosen one when the machine has it, else the system's default.
   `CallSettings` gains the chosen camera, kept in the same stored value
@@ -480,20 +506,33 @@ Why this device isn't seen is its own type, `NotSeen`. None ends the call:
 
 | Variant | When |
 |---|---|
-| `CameraRefused` | the OS refused camera access |
-| `NoCamera` | the machine has no camera |
-| `CameraFailed { text }` | the camera can't be opened, or stopped giving frames; the text names the camera |
+| `Camera(CameraError)` | the camera isn't captured, for the reason held |
+| `BackendUnreachable { host }` | the backend gave no answer when it was sent the camera |
 | `CameraNotSent { host, text }` | the backend refused the published track, whole |
+| `CameraNotSentAgain { host }` | after a reconnect the backend no longer has the camera |
+| `Backend(CallError)` | the own backend isn't connected, for the reason held |
 
-`NotSeen` also has `Backend(CallError)`: the camera was turned on while
-the own backend couldn't be connected; the camera stays off. `Starting`
-covers macOS's prompt, the camera opening and the track being published.
-It also covers a camera turned on while the own backend is being connected
-to for the first time, or before an encrypted call's first key is sent: the
-camera starts once that is done.
+`CameraError` says why a camera isn't captured; each is an outcome the
+apps word differently, and what has no variant arrives whole:
 
-`Calls::cameras` fails with `CallError::Other` whose code is `camera` and
-whose text is the media engine's.
+| Variant | When |
+|---|---|
+| `AccessRefused` | the OS refused this app the camera |
+| `AccessNotAsked { text }` | the OS couldn't be asked (no answer, or no usage description) |
+| `NoCamera` | the machine has no camera |
+| `NotPermitted { path }` | the system doesn't let this account open the camera's node (Linux) |
+| `InUse { camera }` | another app holds it |
+| `Disconnected { camera }` | unplugged, or gone since it was listed |
+| `WrongFormat { camera, format }` | it gives no format that is captured |
+| `ShortFrame { camera, bytes, whole }` | it gave less than a whole frame |
+| `Failed { camera, step, code, text }` | the system failed it at `CameraStep::{Open, Configure, Capture}`, with the system's code and text |
+| `CaptureStopped { text }` | what captures it stopped without the camera failing (a thread that couldn't start or ended) |
+
+`Starting` covers macOS's prompt, the camera opening and the track being
+published. It also covers a camera turned on while the own backend is
+being connected to for the first time, or before an encrypted call's
+first key is sent: the camera starts once that is done, and is `Off`
+with `NotSeen::Backend` if that connection fails.
 
 ### In a call
 
@@ -505,8 +544,9 @@ whose text is the media engine's.
   Turning it off mutes the track and stops capture, so the camera's light
   goes out.
 - Choosing another camera while on switches capture; the track stays.
-- A camera that stops giving frames (unplugged) is `NotSeen::CameraFailed`;
-  nothing falls back to another camera. Turning it on again uses the
+- A camera that stops giving frames (unplugged) is
+  `NotSeen::Camera(CameraError::Disconnected)`, or the `Failed` of the
+  `Capture` step; nothing falls back to another camera. Turning it on again uses the
   choice, or the default when the chosen one is absent.
 - Leaving the call turns the camera off, and so does the call ending by
   itself. An answer to a start that comes after the camera was turned off
@@ -522,9 +562,7 @@ whose text is the media engine's.
   whose publication has a new id. A track it fails to publish again is
   only logged, so when the room is connected again the adapter reads
   whether the camera's track is still published and reports
-  `CameraNotSent` if it is not. When core connects to the
-  own backend anew within the same call, a camera that was on is started
-  on the new connection.
+  `CameraNotSent(CameraUnsent::NotSentAgain)` if it is not.
 - Published with the SDK's defaults: VP8, simulcast on, the layers it
   computes (this doc's call: VP8 is what Element Call sends; checked in the
   real call).
@@ -547,7 +585,7 @@ whose text is the media engine's.
 pub trait MediaEngine {
     // as today, and:
     /// The machine's cameras as they are now.
-    fn cameras(&self) -> Result<Cameras, MediaError>;
+    fn cameras(&self) -> Cameras;
     /// Captures from `choice` from here on, in a call under way too.
     fn choose_camera(&self, choice: &CameraChoice);
 }
@@ -566,18 +604,18 @@ pub trait MediaConnection {
 pub enum MediaEvent {
     // as today, and:
     CameraSent,
-    CameraNotSent(MediaError),
+    CameraNotSent(CameraUnsent),
     /// The pictures the connection carries, whole, each time one changes.
     Pictures(Vec<MediaPicture>),
 }
 pub struct MediaPicture { pub identity: String, pub kind: PictureKind, pub id: PictureId }
 ```
 
-`MediaError` gains `CameraRefused`, `NoCamera` and
-`CameraFailed { message }`: the wires give "no camera" and "camera didn't
-start" banners of their own. The fake
-engine gains scripted cameras, refusals and pictures, and a record of the
-camera being started, stopped and chosen.
+`CameraUnsent` is why the camera isn't sent, apart from the audio's
+`MediaError`: `Camera(CameraError)`, `Unreachable`, `NotTaken { message }`
+(the backend's refusal, whole) and `NotSentAgain`. The fake engine gains
+scripted cameras, refusals and pictures, and a record of the camera being
+started, stopped and chosen.
 
 ## Desktop
 
@@ -589,15 +627,26 @@ camera being started, stopped and chosen.
   second and gives the nearest it has; a thread reads its mapped buffers
   and converts each once into an I420 buffer with the fork's
   `yuv_helper::yuy2_to_i420` (libyuv's `YUY2ToI420`; the C++ is Chris's
-  yes), and that buffer is both sent and drawn. A camera that gives no
-  YUYV (MJPEG only) fails with "<name> gives no YUYV picture (it gives
-  MJPG)."; one another program holds, "<name> is in use by another app.";
-  one unplugged, "<name> was disconnected."; anything else, "<name>
-  failed: <the system's error>.". Stopping waits for the reading thread,
-  at most 200 ms, so the node is closed before it is opened again. Not
-  run on a real camera in this slice: it was compiled, linted and its
-  conversion and errors tested on Linux, with no camera to open. Asked for 1280 by 720 at 30 frames a second, or the
-  nearest the camera offers (this doc's call).
+  yes), and that buffer is both sent and drawn. The format the camera
+  settles on is checked once, at the start: anything but YUYV of a real
+  size is `WrongFormat` (an MJPEG-only camera). Each failure is the
+  `CameraError` of the step it happened at (opening the node, setting it
+  up, reading a frame): `EBUSY` is `InUse`, `ENODEV` and a node that is
+  gone are `Disconnected`, `EACCES`/`EPERM` are `NotPermitted` with the
+  node's path, and anything else is `Failed` with the step, `os error
+  <n>` and the system's text. A machine whose only video nodes can't be
+  opened by this account says `NotPermitted`, not "no camera". A read
+  that fails, or a frame shorter than a whole one, stops the capture
+  with its reason; a frame the driver marks damaged is skipped; a wait
+  for a frame runs out every 50 ms so the thread can see it was stopped.
+  Stopping waits for the reading thread, at most those 50 ms, so the
+  node is closed before it is opened again. A capture whose thread ended
+  without a reason is `CaptureStopped`. Not run on a real camera in this
+  slice: it was compiled, linted and its conversion and errors tested on
+  Linux, with no camera to open.
+- `platform/device_access.rs`: `GuardedDevice::{Microphone, Camera}`
+  asks macOS for either and gives `Access::{Allowed, Refused, NotAsked}`;
+  Linux always allows.
 - `platform/media_engine.rs`: the camera's frames go to the track's
   `NativeVideoSource` and to the person's own picture; each remote video
   track gets a `NativeVideoStream`; `Pictures` from the track events;
@@ -608,16 +657,18 @@ camera being started, stopped and chosen.
 - macOS: `Info.plist` gains `NSCameraUsageDescription` (the design
   system's sentence). Access goes through `macos-privacy`, as the
   microphone's does.
-- Linux: V4L2 through `v4l`; nothing asks for permission. Not built yet:
-  Linux lists no camera and a start fails with "no camera". Webcams give
-  YUYV or MJPEG, and the fork's `yuv_helper` converts neither to I420
-  (libyuv has both; reaching them is new C++ in the fork's bridge header,
-  and MJPEG also links libjpeg). How they are converted is Chris's call.
+- Linux: V4L2 through `v4l`; nothing asks for permission. A camera that
+  gives only MJPEG isn't captured (decoding it links libjpeg; Chris's
+  call when one turns up).
 - The bridge carries the engine's `PictureFrames` beside the core
   (`Bridge::start(config, frames)`, `Bridge::picture_frames()`): the shell
   asks it for a picture's `VideoFeed` by `PictureId`, and tells it which
-  pictures the pane draws (all of the call's while its voice channel is
-  the open room, none otherwise) so the backend stops sending the rest.
+  pictures the pane draws (the cameras and the share on the stage while
+  the call's voice channel is the open room, none otherwise) so the
+  backend stops sending the rest. A picture that starts while it isn't
+  drawn is switched off as it is subscribed. Which share is on the stage
+  is decided in one place (`voice_pane::staged`), for the pane and for
+  what is received.
 - `ui/video.rs`: `VideoFeed`, a handle a producer writes its newest frame
   into from any thread, and `Video`, the element that draws a feed with
   `surface(frame)` and redraws when a frame arrives. Neither knows about
@@ -628,8 +679,10 @@ camera being started, stopped and chosen.
   the call's marks over it. `VideoGrid::tiles(tiles, column)` draws
   everyone's cameras and `VideoGrid::stage(share, column)` a share, so the
   two can't be given together; a tile's place (`TilePlace::{Grid, Column,
-  Stage}`) picks its size, ring and marks. `Text::lead(icon)` draws the
-  icon before a title, and `Segmented` marks its chosen option.
+  Stage}`) picks its size, ring and marks. The grid takes `VideoTile`s
+  and each tile runs its own right-click. `Text::lead(icon)` draws the
+  icon before a title, and `Segmented` holds what each option stands for
+  and reports that when one is chosen.
   `ui/icon.rs` names every icon Loaf draws and each ships in the app's
   assets; a test loads each one, and the lint refuses the kit's own names.
 - `features/shell/`: the camera control, the camera picker in the panel,
@@ -646,15 +699,24 @@ camera being started, stopped and chosen.
   macOS, both renderers draw colour-bar frames that are read back.
 - **Core, on `MatrixMockServer` with `FakeMediaEngine`:** turning the
   camera on starts it on the own backend, and in an encrypted call only
-  after the key went out; off stops it; a refused camera, no camera and a
-  refused track each leave the call connected with the reason in `camera`;
-  leaving stops the camera; a connection that drops and comes back keeps
-  the camera on; `pictures` names each person's camera and screen share
+  after the key went out; off stops it; each `CameraUnsent` leaves the
+  call connected, the camera off, the reason in `unseen` and one event on
+  `camera_failures()`; the same failure twice is two events; a camera
+  that is off takes no failure; turned on while the own backend is down
+  it fails each time, and one waiting for that backend is off when the
+  connection fails; leaving stops the camera; a connection that drops and
+  comes back keeps the camera on; `pictures` names each person's camera and screen share
   from the connections' identities, the own one marked; a share's level
   reaches the engine apart from its person's volume; the
   chosen camera reaches the engine and survives a restart of the session.
 - **Desktop, adapter:** the conversions between LiveKit's and the port's
-  types, and on Linux from a camera frame's format to I420.
+  types; a picture is received only while it is drawn, one that starts
+  undrawn included; a capture that stops says why, and one whose thread
+  ended has stopped; macOS's answers as `Access`; each AVFoundation
+  failure as its `CameraError`. On Linux: a camera frame's format to
+  I420, each system error at each step as its `CameraError`, a format
+  that isn't YUYV, a wait that runs out against a read that fails, and
+  nodes the account can't open.
 - **Desktop, pure:** the grid's column count and tile size for a pane and
   a number of tiles.
 - **Desktop, `TestAppContext`, fake engine:** the camera control's three
@@ -662,7 +724,9 @@ camera being started, stopped and chosen.
   when a picture exists and goes back when none does; people without
   video are in the column; a share takes the stage; each tile's popover
   has its parts and fill or fit changes the tile; each failure shows its
-  banner and leaves the control off.
+  banner and leaves the control off, the same one twice, a camera that
+  stops mid-call and the own backend being down included; pictures are
+  received only while the pane draws them, through real subscriptions.
 - **By running the app:** a real call with a second client: Chris's camera
   is seen by the other side; the other side's video shows in the grid;
   off and on; switching cameras; an encrypted room; a screen share from
@@ -701,13 +765,16 @@ Marked so Chris can overrule them:
 - The camera is asked for 1280 by 720 at 30 frames a second.
 - A person shows once; their picture is their first device's, and this
   device's own camera wins for the account's own person.
-- The camera never waits for the own backend: turned on while it is down,
-  it fails at once with the banner.
+- The camera fails at once with the banner when the own backend is down;
+  it waits only while that backend's first connection is under way.
 - A share's sound level is kept until the call ends and no longer follows
   the sharer's own volume.
 - "No camera" and a camera that failed are separate errors in the port
-  and in core.
-- Why the camera wasn't seen is forgotten when it is turned on again.
+  and in core, and each way a camera fails is its own `CameraError`.
+- Why the camera wasn't seen is forgotten when it is turned on again;
+  each failure is an event as well, so the same one twice shows twice.
+- Listing the cameras can't fail.
+- One popover at a time in the shell.
 - The starting camera's control is labelled "turn camera off".
 - A video track that doesn't say what it is is taken for a camera; a
   muted video track is no picture.

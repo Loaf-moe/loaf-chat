@@ -16,43 +16,11 @@ pub use crate::ui::people_grid::GridPerson;
 use crate::ui::popover::Anchoring;
 use crate::ui::text::TextStyle;
 use crate::ui::theme::{SPACE_2, SPACE_4};
-use crate::ui::video::{Fit, VideoFeed};
-use crate::ui::video_tile::{TilePlace, VideoTile};
+use crate::ui::video_tile::TilePlace;
+pub use crate::ui::video_tile::VideoTile;
 
 /// How wide the column beside the tiles is.
 const COLUMN_WIDTH: Pixels = px(88.0);
-
-/// A picture the grid shows.
-pub struct GridTile {
-    /// Names the tile: what a right-click on it reports.
-    pub id: SharedString,
-    /// The user id of who sends it, which picks their avatar's colours.
-    pub person: SharedString,
-    /// What the tile reads: the person's name, or whose screen it is.
-    pub name: SharedString,
-    /// The picture's frames.
-    pub feed: VideoFeed,
-    /// How the picture sits in the tile.
-    pub fit: Fit,
-    /// Whether the picture is flipped left to right.
-    pub mirrored: bool,
-    /// How loud the person is, 0 to 100, while they speak.
-    pub speaking: Option<u8>,
-    /// Whether the person's microphone is off.
-    pub muted: bool,
-}
-
-impl GridTile {
-    /// The tile as it is drawn at `place`.
-    fn draw(self, place: TilePlace) -> VideoTile {
-        VideoTile::new(self.id, self.person, self.name, self.feed)
-            .fit(self.fit)
-            .mirrored(self.mirrored)
-            .speaking(self.speaking)
-            .muted(self.muted)
-            .place(place)
-    }
-}
 
 /// Someone in the column beside the tiles.
 pub enum ColumnEntry {
@@ -60,19 +28,19 @@ pub enum ColumnEntry {
     Person(GridPerson),
     /// Someone on video beside a screen share: a small tile over their
     /// name.
-    Tile(GridTile),
+    Tile(VideoTile),
 }
 
 /// What the tile area holds.
 enum Shown {
     /// Everyone on video, each a tile of one size.
-    Tiles(Vec<GridTile>),
+    Tiles(Vec<VideoTile>),
     /// A screen share, alone.
-    Stage(GridTile),
+    Stage(VideoTile),
 }
 
-/// What a right-click on a tile runs, with the tile's id and where the
-/// pointer is in the window.
+/// What a right-click on a person in the column runs, with their user id
+/// and where the pointer is in the window.
 type OnSecondaryClick = Rc<dyn Fn(&SharedString, Point<Pixels>, &mut Window, &mut App)>;
 
 /// The pictures of a call, with the people who send none in a column at
@@ -83,10 +51,7 @@ pub struct VideoGrid {
     shown: Shown,
     /// The people in the column, in order.
     column: Vec<ColumnEntry>,
-    /// What a right-click on a tile runs.
-    on_secondary_click: Option<OnSecondaryClick>,
-    /// What a right-click on a person in the column runs, with their user
-    /// id.
+    /// What a right-click on a person in the column runs.
     on_person_secondary_click: Option<OnSecondaryClick>,
     /// Where in the window something floats, and what anchors it there.
     anchored: Option<(Point<Pixels>, Anchoring)>,
@@ -96,11 +61,10 @@ impl VideoGrid {
     /// `tiles` in the order their people joined, all one size, with the
     /// people who send no picture in `column`.
     #[must_use]
-    pub fn tiles(tiles: Vec<GridTile>, column: Vec<ColumnEntry>) -> Self {
+    pub fn tiles(tiles: Vec<VideoTile>, column: Vec<ColumnEntry>) -> Self {
         Self {
             shown: Shown::Tiles(tiles),
             column,
-            on_secondary_click: None,
             on_person_secondary_click: None,
             anchored: None,
         }
@@ -109,25 +73,13 @@ impl VideoGrid {
     /// The screen share `share` over the whole tile area, with everyone in
     /// `column`, the sharer first.
     #[must_use]
-    pub fn stage(share: GridTile, column: Vec<ColumnEntry>) -> Self {
+    pub fn stage(share: VideoTile, column: Vec<ColumnEntry>) -> Self {
         Self {
             shown: Shown::Stage(share),
             column,
-            on_secondary_click: None,
             on_person_secondary_click: None,
             anchored: None,
         }
-    }
-
-    /// Runs `handler` with the id of a tile that is right-clicked and
-    /// where the pointer is in the window.
-    #[must_use]
-    pub fn on_secondary_click(
-        mut self,
-        handler: impl Fn(&SharedString, Point<Pixels>, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_secondary_click = Some(Rc::new(handler));
-        self
     }
 
     /// Runs `handler` with the user id of a person in the column who is
@@ -150,26 +102,13 @@ impl VideoGrid {
     }
 }
 
-/// `tile` in a box of `box_size`, drawn as at `place`; a right-click on it
-/// runs `on_secondary_click`.
-fn draw_tile(
-    tile: GridTile,
-    place: TilePlace,
-    box_size: Size<Pixels>,
-    on_secondary_click: Option<OnSecondaryClick>,
-) -> impl IntoElement {
-    let id = tile.id.clone();
-    let boxed = div()
+/// `tile` in a box of `box_size`, drawn as at `place`.
+fn draw_tile(tile: VideoTile, place: TilePlace, box_size: Size<Pixels>) -> impl IntoElement {
+    div()
         .flex_none()
         .w(box_size.width)
         .h(box_size.height)
-        .child(tile.draw(place));
-    match on_secondary_click {
-        Some(handler) => boxed.on_mouse_down(MouseButton::Right, move |event: &MouseDownEvent, window, cx| {
-            handler(&id, event.position, window, cx);
-        }),
-        None => boxed,
-    }
+        .child(tile.place(place))
 }
 
 /// `name` under `over`, as the column draws a person.
@@ -204,11 +143,10 @@ fn draw_column_entry(
         .into_any_element()
 }
 
-/// The size left for the tiles in a pane of `pane`, beside the column
-/// when there is one.
+/// The size left for the tiles in a pane of `pane`, with `beside` of its
+/// width taken by what is beside them.
 #[expect(clippy::arithmetic_side_effects, reason = "pixel sizes are small")]
-fn tile_area(pane: Size<Pixels>, has_column: bool) -> Size<Pixels> {
-    let beside = if has_column { COLUMN_WIDTH + SPACE_4 } else { px(0.0) };
+fn tile_area(pane: Size<Pixels>, beside: Pixels) -> Size<Pixels> {
     size(
         (pane.width - SPACE_4 - SPACE_4 - beside).max(px(0.0)),
         (pane.height - SPACE_4 - SPACE_4).max(px(0.0)),
@@ -217,18 +155,18 @@ fn tile_area(pane: Size<Pixels>, has_column: bool) -> Size<Pixels> {
 
 /// What the tile area of size `area` holds, top to bottom: the share, or
 /// the tiles' lines.
-fn draw_shown(shown: Shown, area: Size<Pixels>, handler: Option<&OnSecondaryClick>) -> Vec<AnyElement> {
+fn draw_shown(shown: Shown, area: Size<Pixels>) -> Vec<AnyElement> {
     match shown {
-        Shown::Stage(share) => vec![draw_tile(share, TilePlace::Stage, area, handler.cloned()).into_any_element()],
+        Shown::Stage(share) => vec![draw_tile(share, TilePlace::Stage, area).into_any_element()],
         Shown::Tiles(tiles) => {
-            let layout = layout(area, tiles.len());
+            let layout = GridLayout::of(area, tiles.len());
             let mut lines = Vec::new();
             let mut tiles = tiles.into_iter().peekable();
             while tiles.peek().is_some() {
                 let line = tiles
                     .by_ref()
                     .take(layout.columns)
-                    .map(|tile| draw_tile(tile, TilePlace::Grid, layout.tile, handler.cloned()));
+                    .map(|tile| draw_tile(tile, TilePlace::Grid, layout.tile));
                 lines.push(
                     div()
                         .flex()
@@ -246,11 +184,7 @@ fn draw_shown(shown: Shown, area: Size<Pixels>, handler: Option<&OnSecondaryClic
 
 /// The people of `column`, top to bottom.
 #[expect(clippy::arithmetic_side_effects, reason = "pixel sizes are small")]
-fn draw_column(
-    column: Vec<ColumnEntry>,
-    handler: Option<&OnSecondaryClick>,
-    person_handler: Option<&OnSecondaryClick>,
-) -> Vec<AnyElement> {
+fn draw_column(column: Vec<ColumnEntry>, person_handler: Option<&OnSecondaryClick>) -> Vec<AnyElement> {
     let tile_size = size(COLUMN_WIDTH, COLUMN_WIDTH * 9.0 / 16.0);
     column
         .into_iter()
@@ -264,9 +198,8 @@ fn draw_column(
                 draw_column_entry(person.name, avatar, on_secondary_click)
             }
             ColumnEntry::Tile(tile) => {
-                let name = tile.name.clone();
-                let small = draw_tile(tile, TilePlace::Column, tile_size, handler.cloned());
-                draw_column_entry(name, small, None)
+                let name = tile.name().clone();
+                draw_column_entry(name, draw_tile(tile, TilePlace::Column, tile_size), None)
             }
         })
         .collect()
@@ -279,12 +212,10 @@ impl RenderOnce for VideoGrid {
         // size follows it. Nothing is drawn before the first measure.
         let measured = window.use_keyed_state("video-grid pane", cx, |_, _| None::<Bounds<Pixels>>);
         let pane = *measured.read(cx);
-        let handler = self.on_secondary_click;
         let has_column = !self.column.is_empty();
-        let tiles = pane.map_or_else(Vec::new, |pane| {
-            draw_shown(self.shown, tile_area(pane.size, has_column), handler.as_ref())
-        });
-        let column = draw_column(self.column, handler.as_ref(), self.on_person_secondary_click.as_ref());
+        let beside = if has_column { COLUMN_WIDTH + SPACE_4 } else { px(0.0) };
+        let tiles = pane.map_or_else(Vec::new, |pane| draw_shown(self.shown, tile_area(pane.size, beside)));
+        let column = draw_column(self.column, self.on_person_secondary_click.as_ref());
         let floating = self.anchored.zip(pane).map(|((point, anchoring), pane)| {
             let anchor = div().size_0().into_any_element();
             div()
@@ -355,37 +286,40 @@ pub struct GridLayout {
 /// The smallest a tile's side gets, in a pane too small for one.
 const SMALLEST_SIDE: f32 = 1.0;
 
-/// The layout of `tiles` tiles in `pane`: the number of columns that makes
-/// the tiles biggest while every tile fits, `space-2` apart.
-#[must_use]
-#[expect(
-    clippy::float_arithmetic,
-    clippy::cast_precision_loss,
-    clippy::as_conversions,
-    reason = "a tile's size is a share of the pane's, and a call has few tiles"
-)]
-pub fn layout(pane: Size<Pixels>, tiles: usize) -> GridLayout {
-    let (pane_width, pane_height, gap) = (f32::from(pane.width), f32::from(pane.height), f32::from(SPACE_2));
-    let tiles = tiles.max(1);
-    // How wide a tile is with `columns` in a line: as wide as its share of
-    // the pane's width, or as its share of the pane's height allows.
-    let width_with = |columns: usize| {
-        let lines = tiles.div_ceil(columns);
-        let across = (pane_width - gap * columns.saturating_sub(1) as f32) / columns as f32;
-        let down = (pane_height - gap * lines.saturating_sub(1) as f32) / lines as f32;
-        across.min(down * 16.0 / 9.0)
-    };
-    let (columns, width) =
-        (1..=tiles)
-            .map(|columns| (columns, width_with(columns)))
-            .fold(
-                (1, f32::MIN),
-                |best, candidate| if candidate.1 > best.1 { candidate } else { best },
-            );
-    let width = width.max(SMALLEST_SIDE * 16.0 / 9.0);
-    GridLayout {
-        columns,
-        tile: size(px(width), px(width * 9.0 / 16.0)),
+/// `count` as a number of pixels can be multiplied by; a call has far
+/// fewer tiles than the most this holds.
+fn as_factor(count: usize) -> f32 {
+    f32::from(u16::try_from(count).unwrap_or(u16::MAX))
+}
+
+impl GridLayout {
+    /// The layout of `tiles` tiles in `pane`: the number of columns that
+    /// makes the tiles biggest while every tile fits, `space-2` apart.
+    #[must_use]
+    #[expect(clippy::float_arithmetic, reason = "a tile's size is a share of the pane's")]
+    pub fn of(pane: Size<Pixels>, tiles: usize) -> Self {
+        let (pane_width, pane_height, gap) = (f32::from(pane.width), f32::from(pane.height), f32::from(SPACE_2));
+        let tiles = tiles.max(1);
+        // How wide a tile is with `columns` in a line: as wide as its share
+        // of the pane's width, or as its share of the pane's height allows.
+        let width_with = |columns: usize| {
+            let lines = tiles.div_ceil(columns);
+            let across = (pane_width - gap * as_factor(columns.saturating_sub(1))) / as_factor(columns);
+            let down = (pane_height - gap * as_factor(lines.saturating_sub(1))) / as_factor(lines);
+            across.min(down * 16.0 / 9.0)
+        };
+        let (columns, width) =
+            (1..=tiles)
+                .map(|columns| (columns, width_with(columns)))
+                .fold(
+                    (1, f32::MIN),
+                    |best, candidate| if candidate.1 > best.1 { candidate } else { best },
+                );
+        let width = width.max(SMALLEST_SIDE * 16.0 / 9.0);
+        Self {
+            columns,
+            tile: size(px(width), px(width * 9.0 / 16.0)),
+        }
     }
 }
 
@@ -399,19 +333,11 @@ mod unit_tests {
     use super::*;
     use crate::test_support::{bounds, draw_frame, themed_window};
     use crate::ui::popover::Popover;
+    use crate::ui::video::VideoFeed;
 
     /// The tile `id` of the person of the same name.
-    fn tile(id: &str) -> GridTile {
-        GridTile {
-            id: id.to_owned().into(),
-            person: format!("@{id}:x").into(),
-            name: id.to_owned().into(),
-            feed: VideoFeed::new(),
-            fit: Fit::Fill,
-            mirrored: false,
-            speaking: None,
-            muted: false,
-        }
+    fn tile(id: &str) -> VideoTile {
+        VideoTile::new(id.to_owned(), format!("@{id}:x"), id.to_owned(), VideoFeed::new())
     }
 
     /// The person `name`, who sends no picture.
@@ -447,13 +373,17 @@ mod unit_tests {
                 .map(|id| ColumnEntry::Tile(tile(id)))
                 .chain(self.column.iter().map(|name| person(name)))
                 .collect();
-            let grid = match self.stage {
-                Some(share) => VideoGrid::stage(tile(share), column),
-                None => VideoGrid::tiles(self.tiles.iter().map(|id| tile(id)).collect(), column),
+            let grid = if let Some(share) = self.stage {
+                VideoGrid::stage(tile(share), column)
+            } else {
+                let tiles = self.tiles.iter().copied().map(|id| {
+                    let clicked = Rc::clone(&self.clicked);
+                    tile(id).on_secondary_click(move |position, _, _| {
+                        *clicked.borrow_mut() = Some((id.into(), position));
+                    })
+                });
+                VideoGrid::tiles(tiles.collect(), column)
             };
-            let clicked = Rc::clone(&self.clicked);
-            let grid =
-                grid.on_secondary_click(move |id, position, _, _| *clicked.borrow_mut() = Some((id.clone(), position)));
             let grid = match self.floats {
                 Some(at) => grid.anchor(
                     at,
@@ -633,7 +563,7 @@ mod unit_tests {
         reason = "sizes are compared to a tenth of a pixel"
     )]
     fn assert_layout((width, height): (f32, f32), tiles: usize, columns: usize, wide: i32, tall: i32) {
-        let layout = layout(size(px(width), px(height)), tiles);
+        let layout = GridLayout::of(size(px(width), px(height)), tiles);
         let tenths = |length: Pixels| (f32::from(length) * 10.0).round() as i32;
         assert_eq!(
             (layout.columns, tenths(layout.tile.width), tenths(layout.tile.height)),
@@ -667,13 +597,13 @@ mod unit_tests {
     #[test]
     fn a_pane_smaller_than_a_tile_still_gets_a_size() {
         for tiles in [1, 3, 9] {
-            let layout = layout(size(px(10.0), px(4.0)), tiles);
+            let layout = GridLayout::of(size(px(10.0), px(4.0)), tiles);
             assert!(
                 layout.tile.width > px(0.0) && layout.tile.height > px(0.0),
                 "{layout:?}"
             );
         }
-        let empty = layout(size(px(0.0), px(0.0)), 2);
+        let empty = GridLayout::of(size(px(0.0), px(0.0)), 2);
         assert!(empty.tile.width > px(0.0) && empty.tile.height > px(0.0), "{empty:?}");
     }
 }

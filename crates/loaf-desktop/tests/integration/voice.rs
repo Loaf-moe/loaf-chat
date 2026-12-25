@@ -771,6 +771,29 @@ fn one_persons_backend_failing_shows_the_error_and_keeps_the_call(cx: &mut TestA
 }
 
 #[gpui::test]
+fn a_camera_turned_on_while_the_own_backend_is_down_says_so_each_time(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (tokens, theirs) = ports.block_on(async { (start_token_service().await, start_token_service().await) });
+    tokens.refuse(403, "M_FORBIDDEN", "Not on the list");
+    let down = call_error_banner(messages::CAMERA_DIDNT_START, &refused_by(&tokens));
+    let hangout = hangout_on(&theirs, &[device("@myra:example.org", 2_000)]);
+    let (cx, voice) = Voice::open_with(cx, &ports, hangout, tokens);
+    join_hangout(cx, &ports, &voice);
+
+    click(cx, &icon_button(messages::TURN_CAMERA_ON));
+    wait_for(cx, &down);
+    assert!(
+        is_shown(cx, &icon_button(messages::TURN_CAMERA_ON)),
+        "the camera is off"
+    );
+    cx.executor().advance_clock(ERROR_SHOWS);
+    wait_until_gone(cx, &down);
+
+    click(cx, &icon_button(messages::TURN_CAMERA_ON));
+    wait_for(cx, &down);
+}
+
+#[gpui::test]
 fn cant_reach_still_shows_while_sync_is_down(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let (cx, voice) = Voice::open_joinable(cx, &ports);

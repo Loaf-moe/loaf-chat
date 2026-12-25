@@ -25,6 +25,8 @@ mod membership;
 mod own_key;
 /// Who in the call sends which picture.
 mod pictures;
+/// What the calls report as it happens.
+mod reports;
 /// When a call's leave is answered, and its delayed leave sent.
 mod run;
 /// Where `calls` talks to matrix-sdk's client and rooms.
@@ -46,14 +48,17 @@ pub use audio::{
     AudioDevices, AudioDevicesError, AudioDirection, AudioSettings, DeviceChoice, DeviceName, Level, PercentOutOfRange,
     PersonVolume, PlayedVolume, Voice, Volume,
 };
-pub use camera::{Camera, CameraChoice, CameraId, CameraState, Cameras, NotSeen};
+pub use camera::{
+    Camera, CameraChoice, CameraError, CameraFailures, CameraId, CameraState, CameraStep, Cameras, NotSeen,
+};
 pub use devices::{DeviceFallback, DeviceFallbacks};
-pub use pictures::{Picture, PictureId, PictureKind, Pictures};
+pub use pictures::{Picture, PictureId, PictureKind, PictureSender, Pictures};
+pub use reports::Reports;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use sdk::{extend_call_membership, forget_encryption, keep_call_audio, restart_delayed_leave};
 pub use settings::AudioSettingsChanges;
 pub(crate) use sdk::{extend_call_membership, keep_call_settings, restart_delayed_leave};
-pub use settings::CallSettingsChanges;
+pub use settings::{CallSettings, CallSettingsChanges};
 pub use voices::Voices;
 
 use crate::ports::media_engine::MediaEncryption;
@@ -161,14 +166,21 @@ impl Calls {
 
     /// The machine's cameras as they are now; none once the account has
     /// been signed out.
-    ///
-    /// # Errors
-    ///
-    /// The machine's cameras couldn't be read.
-    pub fn cameras(&self) -> Result<Cameras, CallError> {
+    #[must_use]
+    pub fn cameras(&self) -> Cameras {
         self.session
             .rooms_of(&self.device)
-            .map_or_else(|| Ok(Cameras::default()), |rooms| rooms.calls().cameras())
+            .map_or_else(Cameras::default, |rooms| rooms.calls().cameras())
+    }
+
+    /// Each time this device's camera couldn't be started or stopped
+    /// being sent, with the reason, as it happens: a failure that repeats
+    /// is reported each time.
+    #[must_use]
+    pub fn camera_failures(&self) -> CameraFailures {
+        self.session
+            .rooms_of(&self.device)
+            .map_or_else(CameraFailures::ended, |rooms| rooms.calls().camera_failures())
     }
 
     /// Who in the account's call sends which picture, this device's
@@ -338,9 +350,8 @@ pub struct Call {
     /// Why the camera last couldn't be started or stopped being sent in
     /// this call, until it is started again.
     pub unseen: Option<NotSeen>,
-    /// How loud each person's screen share is heard, for those it was set
-    /// for in this call.
-    pub share_volumes: Vec<(UserId, PersonVolume)>,
+    /// How loud each person's screen share is heard, as set in this call.
+    pub share_volumes: PersonVolumes,
 }
 
 impl Call {
@@ -354,7 +365,7 @@ impl Call {
             unsent: Vec::new(),
             camera: CameraState::Off,
             unseen: None,
-            share_volumes: Vec::new(),
+            share_volumes: PersonVolumes::none(),
         }
     }
 
@@ -362,10 +373,7 @@ impl Call {
     /// in this call.
     #[must_use]
     pub fn share_volume_of(&self, person: &UserId) -> PersonVolume {
-        self.share_volumes
-            .iter()
-            .find(|(user, _)| user == person)
-            .map_or_else(PersonVolume::default, |&(_, volume)| volume)
+        self.share_volumes.of(person)
     }
 }
 

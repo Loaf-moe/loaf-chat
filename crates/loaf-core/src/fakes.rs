@@ -237,7 +237,7 @@ struct FakeCamera {
     /// The cameras the machine has.
     cameras: Cameras,
     /// Why starting the camera fails; `None` while it works.
-    refusal: Option<MediaError>,
+    refusal: Option<CameraUnsent>,
     /// Whether a start is left unanswered, for a test to answer.
     holds_answers: bool,
     /// The camera chosen last.
@@ -349,8 +349,8 @@ impl FakeMediaEngine {
     }
 
     /// Starting the camera fails with `error` from here on.
-    pub fn refuse_camera(&self, error: MediaError) {
-        lock(&self.camera).refusal = Some(error);
+    pub fn refuse_camera(&self, error: impl Into<CameraUnsent>) {
+        lock(&self.camera).refusal = Some(error.into());
     }
 
     /// Starting the camera works from here on.
@@ -417,7 +417,12 @@ impl FakeMediaEngine {
     }
 
     /// The latest connection to a URL containing `host` reports `event`
-    /// next. Nothing when there is none.
+    /// next.
+    ///
+    /// # Panics
+    ///
+    /// No connection to `host` was made yet: the event would be lost.
+    #[expect(clippy::panic, reason = "a test that emits too early fails where it does so")]
     pub fn emit(&self, host: &str, event: MediaEvent) {
         if let Some(connection) = lock(&self.made).iter().rev().find(|made| made.url.contains(host)) {
             drop(lock(&connection.events).as_ref().map(|events| events.send(event)));
@@ -556,8 +561,8 @@ impl MediaEngine for FakeMediaEngine {
         lock(&self.audio).microphone_volume = volume;
     }
 
-    fn cameras(&self) -> Result<Cameras, MediaError> {
-        Ok(lock(&self.camera).cameras.clone())
+    fn cameras(&self) -> Cameras {
+        lock(&self.camera).cameras.clone()
     }
 
     fn choose_camera(&self, choice: &CameraChoice) {

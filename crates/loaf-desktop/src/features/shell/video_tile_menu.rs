@@ -4,7 +4,7 @@
 use alloc::rc::Rc;
 
 use gpui::{App, Entity, IntoElement as _, Pixels, Point, SharedString, Window, px};
-use loaf_core::calls::{PersonVolume, Picture, PictureKind};
+use loaf_core::calls::{PersonVolume, Picture, PictureKind, PictureSender};
 
 use super::person_volume::draw_person_volume;
 use crate::bridge::ObservedCall;
@@ -18,19 +18,6 @@ use crate::ui::video::Fit;
 
 /// How wide the popover is.
 const WIDTH: f32 = 240.0;
-/// The ways a picture sits in its tile, in the order they are offered.
-const FITS: [Fit; 2] = [Fit::Fill, Fit::Fit];
-
-impl From<PictureKind> for Fit {
-    /// How a picture of `kind` sits in its tile until that is changed: a
-    /// camera covers it, a screen share shows whole.
-    fn from(kind: PictureKind) -> Self {
-        match kind {
-            PictureKind::Camera => Self::Fill,
-            PictureKind::Screen => Self::Fit,
-        }
-    }
-}
 
 /// The tile whose popover is open.
 #[derive(Debug, Clone, PartialEq)]
@@ -66,30 +53,25 @@ impl TileMenu {
                 .open(true)
                 .width(px(WIDTH))
                 .on_close(move |window, cx| close(window, cx));
-            let popover = match (target.picture.own, target.picture.kind) {
-                (true, PictureKind::Camera | PictureKind::Screen) => popover,
-                (false, PictureKind::Camera) => {
+            let popover = match (target.picture.sender, target.picture.kind) {
+                (PictureSender::ThisDevice, PictureKind::Camera | PictureKind::Screen) => popover,
+                (PictureSender::AnotherDevice, PictureKind::Camera) => {
                     let (who, volume) = draw_person_volume(&call, &target.picture.user, &target.name, cx);
                     popover.child(who).child(volume)
                 }
-                (false, PictureKind::Screen) => popover
+                (PictureSender::AnotherDevice, PictureKind::Screen) => popover
                     .child(Text::new(TextStyle::TitleSm, messages::screen_of(&target.name)).lead(IconName::Monitor))
                     .child(target.draw_share_volume(&call, cx)),
             };
-            let chosen = FITS.iter().position(|offered| *offered == fit).unwrap_or_default();
             popover
                 .child(
                     Segmented::new(
                         ("tile fit", number),
                         messages::PICTURE_FIT,
-                        [messages::FILL.into(), messages::FIT.into()],
-                        chosen,
+                        [(Fit::Fill, messages::FILL.into()), (Fit::Fit, messages::FIT.into())],
+                        fit,
                     )
-                    .on_change(move |index, window, cx| {
-                        if let Some(fit) = FITS.get(index) {
-                            choose(*fit, window, cx);
-                        }
-                    }),
+                    .on_change(move |fit, window, cx| choose(fit, window, cx)),
                 )
                 .into_any_element()
         })

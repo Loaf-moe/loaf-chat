@@ -27,7 +27,19 @@ pub enum CallStage {
 }
 
 /// What pressing a control runs.
-type OnPress = Box<dyn Fn(&mut Window, &mut App)>;
+pub type OnPress = Box<dyn Fn(&mut Window, &mut App)>;
+
+/// What pressing each of a call's controls runs.
+pub struct CallActions {
+    /// Mutes or unmutes.
+    pub mute: OnPress,
+    /// Turns the camera on or off.
+    pub turn_camera: OnPress,
+    /// Opens or closes the call settings panel.
+    pub open_settings: OnPress,
+    /// Leaves the call.
+    pub leave: OnPress,
+}
 
 /// How the microphone stands, as the mute control shows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,6 +83,8 @@ pub struct CallControls {
     on_settings: OnPress,
     /// What leaves the call.
     on_leave: Option<OnPress>,
+    /// What pressing each control runs.
+    actions: CallActions,
 }
 
 impl CallControls {
@@ -155,14 +169,14 @@ impl CallControls {
 
 impl RenderOnce for CallControls {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let (open_settings, leave) = (self.on_settings, self.on_leave);
+        let (open_settings, leave) = (self.actions.open_settings, self.actions.leave);
         div()
             .flex()
             .flex_none()
             .items_center()
             .gap(SPACE_2)
-            .child(Self::draw_mute(self.microphone, self.on_mute))
-            .child(Self::draw_camera(self.camera, self.on_camera))
+            .child(Self::draw_mute(self.microphone, self.actions.mute))
+            .child(Self::draw_camera(self.camera, self.actions.turn_camera))
             .child(
                 IconButton::new("call settings", IconName::SlidersHorizontal, messages::CALL_SETTINGS)
                     .size(Size::Sm)
@@ -339,6 +353,12 @@ mod unit_tests {
                 .on_leave(counting(&self.presses, |presses| &presses.leave));
                 self.camera,
                 counting(&self.presses, |presses| &presses.camera),
+                CallActions {
+                    mute: Box::new(counting(&self.presses, |presses| &presses.mute)),
+                    turn_camera: Box::new(counting(&self.presses, |presses| &presses.camera)),
+                    open_settings: Box::new(counting(&self.presses, |presses| &presses.settings)),
+                    leave: Box::new(counting(&self.presses, |presses| &presses.leave)),
+                },
             .settings_open(self.settings_open);
             div()
                 .w(px(306.0))

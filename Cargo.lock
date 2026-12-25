@@ -5223,6 +5223,7 @@ dependencies = [
  "gpui-pre-platform",
  "http",
  "keyring-core",
+ "libc",
  "livekit",
  "livekit-signaling",
  "loaf-core",
