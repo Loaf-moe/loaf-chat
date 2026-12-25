@@ -161,13 +161,27 @@ Which encoder:
 
 1. **H.264 through VideoToolbox (Chris, 2026-12-25: "Why would you even
    suggest VP8?").** Hardware, and it reads the pixel buffer with no
-   conversion; nearly every machine decodes it in hardware. Hardware
-   H.264 commonly stops near 4096 by 2304, so "source" is the content's
-   own size scaled down to fit that. That the call server and Element
-   Call take the share is checked in the real call.
+   conversion; nearly every machine decodes it in hardware. That the
+   call server and Element Call take the share is checked in the real
+   call.
 2. **VP8, as the camera.** Software: a conversion to I420 and a software
    encode per frame, and not enough for the larger sizes at 60 frames a
    second.
+
+"Source" is the content's own size, never scaled (Chris, 2026-12-25:
+"Source means source. If you can't display source don't offer it. If the
+limitation is hardware encoder, just fall back to software."):
+
+- Content larger than the hardware encoder takes (H.264's levels commonly
+  stop near 4096 by 2304; a Retina screen can be larger) is encoded in
+  software at its own size.
+- Where no encoder in the build takes the content's size, "source" isn't
+  among the resolutions offered for that share.
+- What VideoToolbox and the software encoders each take is read in the
+  fork's throwaway run, before the adapter is written; how the share
+  moves between hardware and software (WebRTC's own fallback, or a
+  publication in the codec that takes the size) follows from it and is
+  told to Chris with the numbers.
 
 Bitrates beyond LiveKit's presets are ours to set: this doc's numbers are
 1.5 Mbit/s for 720p, 3 for 1080p, 5 for 1440p and 8 for source at 30
@@ -298,8 +312,8 @@ On the fork's branch, beside the camera capture, Rust only: the module
 - The capture asks for NV12 full range, the cursor shown, the content's
   sound without this process's own, and the frame rate and size it is
   given: `ScreenCapture::set_limits(max_height, frames_a_second)`, where
-  no height means the content's own pixel size. The content is scaled
-  down to fit with its shape kept, never up, and a new pick or new
+  no height means the content's own pixel size, unscaled. Under a height
+  the content is scaled down to fit with its shape kept, never up, and a new pick or new
   limits set the size again on the running stream
   (`SCStream.updateConfiguration`).
 - The bindings it adds: `objc2-screen-capture-kit`, and the
