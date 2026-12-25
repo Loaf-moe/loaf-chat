@@ -421,7 +421,9 @@ its answer is still awaited.
   follow; that is logged.
 - **People coming and going:** a member whose backend has no connection
   yet gets one (token, connect); a connection nobody is on any more is
-  dropped.
+  dropped. The memberships are read again when sync brings a call member
+  event or a redaction in the room, or more updates than were kept;
+  messages, receipts and other state leave them as they are.
 - **Keys:** a to-device `io.element.call.encryption_keys` for the call's
   room, from a device with a membership in it, is handed to the engine for
   identity `{sender}:{claimed_device_id}`, on every connection: an older
@@ -564,7 +566,8 @@ with the call or the session.
 
 ## Tests
 
-- **Core, pure:** the backends to connect to from a set of memberships; the
+- **Core, pure:** which updates of the room are a change of its call; the
+  backends to connect to from a set of memberships; the
   membership's content and state key; a key event's identity and index;
   which errors a refusal or an unreachable host becomes; under a paused
   clock, a token service that can't be reached is given up on after the try
