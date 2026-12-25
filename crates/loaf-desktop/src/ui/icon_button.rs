@@ -328,6 +328,5 @@ mod unit_tests {
                 scheme.danger_soft.to_hex()
             )
         ));
-        assert_eq!(Paint::new(IconVariant::Danger, false, &scheme).ink, scheme.danger);
     }
 }

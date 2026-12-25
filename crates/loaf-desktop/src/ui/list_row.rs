@@ -314,7 +314,6 @@ mod unit_tests {
     use core::cell::Cell;
 
     use gpui::{Context, Hsla, Modifiers, Render, TestAppContext, VisualTestContext, WindowAppearance};
-
     use gpui_component::ActiveTheme as _;
 
     use super::*;

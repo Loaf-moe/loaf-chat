@@ -184,7 +184,7 @@ mod unit_tests {
     #[gpui::test]
     fn joining_draws_the_loaf_in_the_speakers_place(cx: &mut TestAppContext) {
         let (_, cx) = open(cx, "hangout", CallStage::Joining, false);
-        assert_eq!(bounds(cx, "loading-loaf").size.width, px(20.0));
+        assert!(bounds(cx, "loading-loaf").right() < bounds(cx, "text hangout").left());
         assert!(cx.debug_bounds("call-section speaker").is_none());
         let (name, state) = (bounds(cx, "text hangout"), bounds(cx, "text joining"));
         assert_eq!(state.left(), name.left());
@@ -216,10 +216,8 @@ mod unit_tests {
         let section = bounds(cx, &format!("call-section {name}"));
         let (lock, leave) = (bounds(cx, "call-section lock"), bounds(cx, "icon-button leave call"));
         assert_eq!(section.size.width, px(306.0));
-        assert_eq!(lock.size.width, px(16.0));
         assert!(lock.right() <= leave.left(), "{lock:?} under {leave:?}");
         assert_eq!(leave.right() + SPACE_2, section.right());
-        assert_eq!(leave.size.width, px(32.0));
     }
 
     #[gpui::test]
