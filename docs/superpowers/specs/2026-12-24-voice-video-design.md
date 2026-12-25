@@ -282,7 +282,14 @@ The component specs are the standard for every value.
   camera, so "camera blocked" can't occur there.
 - A person who joined from two devices shows once, as the People grid
   says: their picture is the camera of the first of their devices that
-  sends one.
+  sends one. For the account's own person, this device's camera is the
+  picture whenever it is on, so the person always sees the camera that is
+  capturing, mirrored; a camera or share from their other device shows as
+  anyone else's does.
+- Turning the camera on while the homeserver's own call backend isn't
+  connected fails at once: the control goes back to off and "camera
+  didn't start" shows with that backend's sentence. The camera never
+  waits for a backend, so it can't come on long after the press.
 - A share's sound level is kept until the call ends, as its fill or fit
   is. It starts at 100%.
 - The call settings panel lists the cameras when it opens, as it does the
@@ -303,6 +310,8 @@ video patch is a diff from it.
   a frame, on every platform. New: a surface can be mirrored left to
   right, pixel-buffer surfaces included, and fills its bounds cropped or
   fits whole (`ObjectFit`, which `Surface` already takes).
+- A frame carries the rotation its sender marked it with (phones send
+  one); both shaders apply it, so no frame is rotated on the CPU.
 - `gpui-pre-wgpu`: the proof of concept's `wgpu_video.rs` and its hunks in
   `shaders.wgsl` and `wgpu_renderer.rs`, replayed on 0.3.14.
 - `gpui-pre-apple`: the same primitive in `metal_renderer.rs` and its
@@ -391,7 +400,8 @@ pub enum PictureKind { Camera, Screen }
 - A camera is known by its name, as an audio device is.
 - `pictures` is empty outside a call. A person has at most one camera
   picture and one screen picture: those of the first of their devices
-  that sends each.
+  that sends each, except that this device's own camera, when on, is the
+  account's camera picture.
 - `PictureId` is opaque to core's callers: the desktop's media engine made
   it and hands out the frames it names.
 - Turning the camera on with no call does nothing: the control exists in a
@@ -407,8 +417,9 @@ Why this device isn't seen is its own type, `NotSeen`. None ends the call:
 | `NoCamera { text }` | the machine has no camera, or the chosen one can't be opened or stopped giving frames |
 | `CameraNotSent { host, text }` | the backend refused the published track, whole |
 
-A camera turned on while the own backend is down is `Starting` until that
-backend is back; the audio slice's "you can't be heard" already says why.
+`NotSeen` also has `Backend(CallError)`: the camera was turned on while
+the own backend wasn't connected. `Starting` covers macOS's prompt, the
+camera opening and the track being published, and nothing else.
 
 ### In a call
 
@@ -561,6 +572,9 @@ Marked so Chris can overrule them:
 - VP8 with simulcast, the SDK's defaults.
 - Pictures nobody draws are switched off at the backend.
 - The camera is asked for 1280 by 720 at 30 frames a second.
-- A person shows once; their picture is their first device's.
+- A person shows once; their picture is their first device's, and this
+  device's own camera wins for the account's own person.
+- The camera never waits for the own backend: turned on while it is down,
+  it fails at once with the banner.
 - A share's sound level is kept until the call ends and no longer follows
   the sharer's own volume.
