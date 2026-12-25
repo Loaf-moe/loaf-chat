@@ -7,8 +7,7 @@ use async_trait::async_trait;
 #[async_trait]
 pub trait MediaEngine: Send + Sync {
     /// Connects to the backend at `url` with `token`, subscribes to
-    /// everyone's audio and plays it. `encrypted` turns frame encryption
-    /// on, with each sender's key set by [`MediaConnection::set_key`].
+    /// everyone's audio and plays it, decrypting it as `encryption` says.
     /// Resolves once connected, after the engine's own tries. Dropping the
     /// future before it resolves gives the connection up and leaves nothing
     /// connected: that is how a join is abandoned.
@@ -19,7 +18,22 @@ pub trait MediaEngine: Send + Sync {
     /// [`MediaError::NoAudioOutput`] when this machine has no audio output
     /// or it can't be opened;
     /// [`MediaError::Other`] for anything else the engine reports.
-    async fn connect(&self, url: &str, token: &str, encrypted: bool) -> Result<Box<dyn MediaConnection>, MediaError>;
+    async fn connect(
+        &self,
+        url: &str,
+        token: &str,
+        encryption: MediaEncryption,
+    ) -> Result<Box<dyn MediaConnection>, MediaError>;
+}
+
+/// How a call's media is encrypted between the people in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaEncryption {
+    /// It isn't: the backends can hear the call.
+    None,
+    /// Each sender encrypts its frames with a key of its own, which
+    /// [`MediaConnection::set_key`] sets.
+    PerSender,
 }
 
 /// A connection to one call backend.

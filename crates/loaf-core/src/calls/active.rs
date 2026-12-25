@@ -19,7 +19,7 @@ use super::run::{CallEnd, CallRun};
 use super::sdk::CallRoom;
 use super::{Call, CallError, CallStage, CallStatus, CallStatuses};
 use crate::core::CoreRuntime;
-use crate::ports::media_engine::MediaEngine;
+use crate::ports::media_engine::{MediaEncryption, MediaEngine};
 use crate::rooms::RoomId;
 use crate::session::MatrixClient;
 
@@ -162,7 +162,7 @@ impl CallsService {
             });
             return;
         };
-        let call = Call::joining(id.clone(), room.is_known_encrypted());
+        let call = Call::joining(id.clone(), room.known_encryption());
         self.status.send_replace(CallStatus::Active(call.clone()));
         let (hold, released) = Hold::new();
         let (run, end) = CallRun::new();
@@ -226,9 +226,9 @@ struct CallReport {
 }
 
 impl CallReport {
-    /// Reports whether the call's media is encrypted.
-    fn set_encrypted(&mut self, encrypted: bool) {
-        self.call.encrypted = encrypted;
+    /// Reports how the call's media is encrypted.
+    fn set_encryption(&mut self, encryption: MediaEncryption) {
+        self.call.encryption = encryption;
         self.publish(CallStatus::Active(self.call.clone()));
     }
 
@@ -351,7 +351,7 @@ async fn take_part(
 }
 
 /// Starts connecting to the backends the call of `room` needs, and reports
-/// whether it is encrypted. Returns the homeserver's own backend with the
+/// how it is encrypted. Returns the homeserver's own backend with the
 /// connections.
 ///
 /// # Errors
@@ -363,9 +363,9 @@ async fn open_connections(
     report: &mut CallReport,
 ) -> Result<(Backend, Connections), CallError> {
     let own = room.own_backend().await?;
-    let encrypted = room.is_encrypted().await?;
-    report.set_encrypted(encrypted);
-    let connections = Connections::open(room, media, own.clone(), encrypted).await?;
+    let encryption = room.encryption().await?;
+    report.set_encryption(encryption);
+    let connections = Connections::open(room, media, own.clone(), encryption).await?;
     Ok((own, connections))
 }
 

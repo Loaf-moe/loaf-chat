@@ -2,6 +2,7 @@
 
 use gpui::{Entity, SharedString};
 use loaf_core::calls::{Call, CallConnection};
+use loaf_core::ports::media_engine::MediaEncryption;
 
 use crate::bridge::ObservedCall;
 use crate::ui::call_section::{CallSection, CallStage};
@@ -23,5 +24,5 @@ pub fn draw_call_section(call: &Call, channel: SharedString, calls: Entity<Obser
     CallSection::new(channel, CallStage::from(call.connection), move |_, cx| {
         calls.read(cx).leave(cx).detach();
     })
-    .encrypted(call.encrypted)
+    .encrypted(call.encryption == MediaEncryption::PerSender)
 }

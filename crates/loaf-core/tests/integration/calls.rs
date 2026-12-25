@@ -7,7 +7,7 @@ use core::time::Duration;
 use loaf_core::calls::{CallConnection, CallError, CallStage, CallStatus, CallStatuses, Calls};
 use loaf_core::core::Core;
 use loaf_core::fakes::FakeConnection;
-use loaf_core::ports::media_engine::{MediaEnd, MediaError, MediaEvent};
+use loaf_core::ports::media_engine::{MediaEncryption, MediaEnd, MediaError, MediaEvent};
 use loaf_core::rooms::RoomId;
 use loaf_core::session::UserId;
 use loaf_core::test_support::{
@@ -348,7 +348,7 @@ async fn joining_reports_joining_then_connected() {
     assert_eq!(connection(&connected), Some(CallConnection::Connected));
     let connections = fixture.device.media.connections();
     assert_eq!(connections.len(), 1);
-    assert!(!connections[0].encrypted);
+    assert_eq!(connections[0].encryption, MediaEncryption::None);
     assert_eq!(connections[0].token, "jwt");
 }
 
@@ -415,10 +415,13 @@ async fn an_encrypted_rooms_call_is_encrypted() {
     let Some(CallStatus::Active(call)) = next(&mut statuses).await else {
         panic!("no call is being joined");
     };
-    assert!(call.encrypted);
+    assert_eq!(call.encryption, MediaEncryption::PerSender);
     fixture.device.media.release_connects();
     wait_for_connection(&mut statuses, CallConnection::Connected).await;
-    assert!(fixture.device.media.connections()[0].encrypted);
+    assert_eq!(
+        fixture.device.media.connections()[0].encryption,
+        MediaEncryption::PerSender
+    );
 }
 
 #[tokio::test]
@@ -810,7 +813,10 @@ async fn a_join_asks_the_homeserver_whether_a_room_it_doesnt_know_is_encrypted()
 
     fixture.join_lounge().await;
 
-    assert!(fixture.device.media.connections()[0].encrypted);
+    assert_eq!(
+        fixture.device.media.connections()[0].encryption,
+        MediaEncryption::PerSender
+    );
 }
 
 #[tokio::test]

@@ -1,6 +1,7 @@
 //! Media keys: what each sender in an encrypted call encrypts its frames
 //! with, sent to the call's devices as `io.element.call.encryption_keys`.
 
+use matrix_sdk::ruma::RoomId as SdkRoomId;
 use matrix_sdk::ruma::serde::Base64;
 use serde::Deserialize;
 use serde_json::Value;
@@ -69,6 +70,11 @@ impl MediaKey {
             index: content.keys.index,
             key: content.keys.key.into_inner(),
         })
+    }
+
+    /// Whether the key is for the call of `room`.
+    pub(crate) fn is_for(&self, room: &SdkRoomId) -> bool {
+        self.room.as_str() == room.as_str()
     }
 }
 
