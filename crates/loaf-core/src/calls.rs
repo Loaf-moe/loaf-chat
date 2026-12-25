@@ -7,8 +7,12 @@ mod active;
 mod backends;
 /// A call's media connections, and who and what they carry.
 mod connections;
+/// Who a device in a call is to its backends.
+mod identity;
 /// The keys an encrypted call's senders encrypt with.
 mod keys;
+/// A call's link to one backend.
+mod link;
 /// This device's membership in a call, kept at the homeserver.
 mod membership;
 /// When a call's leave is answered, and its delayed leave sent.

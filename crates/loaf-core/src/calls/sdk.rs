@@ -25,10 +25,10 @@ use matrix_sdk::ruma::events::call::member::{
     CallScope, Focus, LivekitFocus, MembershipData,
 };
 use matrix_sdk::ruma::events::room::member::MembershipState;
-use matrix_sdk::ruma::events::{AnyToDeviceEvent, SyncStateEvent};
+use matrix_sdk::ruma::events::{AnyToDeviceEvent, OriginalSyncStateEvent, SyncStateEvent};
 use matrix_sdk::ruma::room::RoomType;
 use matrix_sdk::ruma::serde::Raw;
-use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedRoomId, OwnedUserId, UserId as SdkUserId};
+use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedRoomId, OwnedUserId};
 use matrix_sdk::sync::RoomUpdate;
 use matrix_sdk::{EncryptionState, Error, HttpError, Room, RoomState};
 use serde_json::Value;
@@ -37,6 +37,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use super::CallError;
 use super::backends::Backend;
+use super::identity::MediaIdentity;
 use super::keys::{MEDIA_KEY_EVENT, MediaKey};
 use super::membership::{DelayError, DelayedLeave, LEAVE_DELAY, MEMBERSHIP_LIFETIME, MembershipRequests};
 use super::token::{CallToken, OpenIdToken, request_token_until_reached};
@@ -63,12 +64,24 @@ pub(crate) struct CallRoom {
 
 /// Another device in a call.
 pub(crate) struct OtherMember {
-    /// Its identity on the backend: `{user_id}:{device_id}`.
-    pub identity: String,
+    /// Its identity on the backend.
+    pub identity: MediaIdentity,
     /// The backend it is on, or why its membership names none.
     pub backend: Result<Backend, CallError>,
     /// When it joined, by its homeserver's clock.
     pub since: MilliSecondsSinceUnixEpoch,
+}
+
+impl OtherMember {
+    /// The device whose `membership` is one of those in `event`.
+    fn new(event: &OriginalSyncStateEvent<CallMemberEventContent>, membership: &MembershipData<'_>) -> Self {
+        let user = UserId::from(&*event.sender);
+        Self {
+            identity: MediaIdentity::new(&user, membership.device_id().as_str()),
+            since: membership.created_ts().unwrap_or(event.origin_server_ts),
+            backend: preferred_backend(membership, user),
+        }
+    }
 }
 
 /// How a user stands in a room.
@@ -244,7 +257,7 @@ impl CallRoom {
                 if !key.is_for(&room) {
                     tracing::info!(room = key.room.as_str(), "dropping a media key for another room");
                 } else if encryption == MediaEncryption::PerSender && olm.is_none() {
-                    tracing::warn!(identity = key.identity, "dropping a media key sent in the clear");
+                    tracing::warn!(identity = %key.identity, "dropping a media key sent in the clear");
                 } else {
                     // Nobody receives once the call has ended.
                     drop(sender.send(key));
@@ -271,11 +284,7 @@ impl CallRoom {
             .iter()
             .filter(|membership| membership.is_room_call())
             .filter(|membership| !(event.sender == self.user && membership.device_id() == self.device))
-            .map(|membership| OtherMember {
-                identity: format!("{}:{}", event.sender, membership.device_id()),
-                since: membership.created_ts().unwrap_or(event.origin_server_ts),
-                backend: preferred_backend(membership, &event.sender),
-            })
+            .map(|membership| OtherMember::new(&event, membership))
             .collect()
     }
 
@@ -442,9 +451,7 @@ impl MembershipRequests for CallRoom {
         .map_err(|error| self.homeserver_error(&error.into()))?;
         let sent = self.room.client().send(request);
         match sent.with_request_config(RequestConfig::short_retry()).await {
-            Ok(answer) => Ok(Some(DelayedLeave {
-                delay_id: answer.delay_id,
-            })),
+            Ok(answer) => Ok(Some(answer.into())),
             Err(error) if lacks_delayed_events(&error) => {
                 tracing::warn!(%error, "no delayed leave: a crash would leave this device in the call until its membership runs out");
                 Ok(None)
@@ -486,6 +493,15 @@ fn read_media_key(event: &Raw<AnyToDeviceEvent>) -> Option<MediaKey> {
         tracing::warn!("dropping a media key that doesn't read");
     }
     key
+}
+
+impl From<delayed_state_event::Response> for DelayedLeave {
+    /// The delayed leave a homeserver answers it has scheduled.
+    fn from(scheduled: delayed_state_event::Response) -> Self {
+        Self {
+            delay_id: scheduled.delay_id,
+        }
+    }
 }
 
 impl From<EncryptionState> for MediaEncryption {
@@ -576,13 +592,12 @@ fn livekit_url(transport: &RtcTransport) -> Option<&str> {
     Some(&livekit.service_url)
 }
 
-/// The backend `membership`, which is `sender`'s, prefers.
+/// The backend `membership`, which is `user`'s, prefers.
 ///
 /// # Errors
 ///
 /// It names none, or one whose URL doesn't read (logged).
-fn preferred_backend(membership: &MembershipData<'_>, sender: &SdkUserId) -> Result<Backend, CallError> {
-    let user = UserId::from(sender);
+fn preferred_backend(membership: &MembershipData<'_>, user: UserId) -> Result<Backend, CallError> {
     let Some(Focus::Livekit(livekit)) = membership.foci_preferred().first() else {
         return Err(CallError::PersonWithoutBackend { user });
     };

@@ -7,8 +7,9 @@ use url::Url;
 /// in front of it (`livekit_service_url`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Backend {
-    /// The token service's URL.
-    url: Url,
+    /// Where the token service exchanges an `OpenID` token for a `LiveKit`
+    /// one: `sfu/get` under the service's own path.
+    token_url: Url,
     /// The URL as it was advertised, which other clients compare as text.
     service_url: String,
 }
@@ -17,7 +18,7 @@ impl Backend {
     /// The token service's host, with any port: what the app calls the
     /// backend.
     pub(crate) fn host(&self) -> String {
-        url_host(&self.url)
+        url_host(&self.token_url)
     }
 
     /// The token service's URL as it was advertised: the
@@ -29,16 +30,13 @@ impl Backend {
     /// Whether `other` is the same backend, however its URL is spelled:
     /// both take their tokens from one address.
     pub(crate) fn is_same_as(&self, other: &Self) -> bool {
-        self.token_url() == other.token_url()
+        self.token_url == other.token_url
     }
 
     /// Where the token service exchanges an `OpenID` token for a `LiveKit`
     /// one: `sfu/get` under the service's own path.
-    pub(crate) fn token_url(&self) -> Url {
-        let mut url = self.url.clone();
-        let path = format!("{}/sfu/get", url.path().trim_end_matches('/'));
-        url.set_path(&path);
-        url
+    pub(crate) const fn token_url(&self) -> &Url {
+        &self.token_url
     }
 }
 
@@ -47,12 +45,14 @@ impl TryFrom<&str> for Backend {
 
     /// Reads a `livekit_service_url`: an `http` or `https` URL with a host.
     fn try_from(service_url: &str) -> Result<Self, InvalidServiceUrl> {
-        let url = Url::parse(service_url)?;
+        let mut url = Url::parse(service_url)?;
         if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
             return Err(InvalidServiceUrl::NotHttp);
         }
+        let path = format!("{}/sfu/get", url.path().trim_end_matches('/'));
+        url.set_path(&path);
         Ok(Self {
-            url,
+            token_url: url,
             service_url: service_url.to_owned(),
         })
     }
@@ -86,15 +86,18 @@ pub(crate) fn host_with_port(url: &str) -> String {
 /// backend of `others` (every other member's first preferred one, `None`
 /// for a member that names none), in the order given, or `own` alone when
 /// nobody else names one.
-pub(crate) fn backends_to_connect(own: &Backend, others: impl IntoIterator<Item = Option<Backend>>) -> Vec<Backend> {
-    let mut backends = Vec::new();
+pub(crate) fn backends_to_connect<'backend>(
+    own: &'backend Backend,
+    others: impl IntoIterator<Item = Option<&'backend Backend>>,
+) -> Vec<&'backend Backend> {
+    let mut backends: Vec<&Backend> = Vec::new();
     for backend in others.into_iter().flatten() {
-        if !backends.iter().any(|known: &Backend| known.is_same_as(&backend)) {
+        if !backends.iter().any(|known| known.is_same_as(backend)) {
             backends.push(backend);
         }
     }
     if backends.is_empty() {
-        backends.push(own.clone());
+        backends.push(own);
     }
     backends
 }
@@ -110,15 +113,15 @@ mod unit_tests {
     #[test]
     fn an_empty_call_connects_to_the_homeservers_own_backend() {
         let own = backend("https://rtc.home.example");
-        assert_eq!(backends_to_connect(&own, []), [own]);
+        assert_eq!(backends_to_connect(&own, []), [&own]);
     }
 
     #[test]
     fn people_on_one_backend_need_one_connection() {
         let own = backend("https://rtc.home.example");
         let theirs = backend("https://rtc.away.example");
-        let others = [Some(theirs.clone()), Some(theirs.clone())];
-        assert_eq!(backends_to_connect(&own, others), [theirs]);
+        let others = [Some(&theirs), Some(&theirs)];
+        assert_eq!(backends_to_connect(&own, others), [&theirs]);
     }
 
     #[test]
@@ -126,15 +129,15 @@ mod unit_tests {
         let own = backend("https://rtc.home.example");
         let first = backend("https://rtc.one.example");
         let second = backend("https://rtc.two.example");
-        let others = [Some(first.clone()), Some(second.clone()), Some(first.clone())];
-        assert_eq!(backends_to_connect(&own, others), [first, second]);
+        let others = [Some(&first), Some(&second), Some(&first)];
+        assert_eq!(backends_to_connect(&own, others), [&first, &second]);
     }
 
     #[test]
     fn a_member_with_no_backend_is_skipped() {
         let own = backend("https://rtc.home.example");
         let theirs = backend("https://rtc.away.example");
-        assert_eq!(backends_to_connect(&own, [None, Some(theirs.clone())]), [theirs]);
+        assert_eq!(backends_to_connect(&own, [None, Some(&theirs)]), [&theirs]);
     }
 
     #[test]
@@ -158,7 +161,7 @@ mod unit_tests {
         let own = backend("https://rtc.home.example");
         let bare = backend("https://rtc.example/jwt");
         let slashed = backend("https://rtc.example/jwt/");
-        assert_eq!(backends_to_connect(&own, [Some(bare.clone()), Some(slashed)]), [bare]);
+        assert_eq!(backends_to_connect(&own, [Some(&bare), Some(&slashed)]), [&bare]);
     }
 
     #[test]

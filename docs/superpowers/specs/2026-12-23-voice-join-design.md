@@ -515,9 +515,10 @@ disconnects) behind `test-support`.
 ### Where it lives
 
 A `calls` module in `loaf-core` beside `rooms` (`calls.rs`, `calls/`): the
-API and errors, the membership (`calls/sdk/…` for what touches SDK types),
-the token exchange, the keys, and one task per active call that owns its
-connections and timers and ends with the call or the session.
+API and errors, the membership, the token exchange, the key ring, a link to
+each backend, the requests to matrix-sdk's client and rooms (`calls/sdk.rs`),
+and one task per active call that owns its connections and timers and ends
+with the call or the session.
 
 ## Desktop
 
