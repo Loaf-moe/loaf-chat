@@ -153,6 +153,8 @@ struct Layout {
     width: u32,
     /// A frame's height in pixels.
     height: u32,
+    /// The width and the height as the conversion takes them.
+    size: (i32, i32),
     /// How many bytes apart a frame's rows are.
     stride: u32,
     /// How many bytes a whole frame takes.
@@ -167,11 +169,11 @@ impl Layout {
         let rows_before_last = usize::try_from(height.checked_sub(1)?).ok()?;
         let apart = usize::try_from(stride).ok()?;
         let bytes = apart.checked_mul(rows_before_last)?.checked_add(row)?;
-        // The conversion takes sizes as `i32`.
-        let fits = i32::try_from(width).is_ok() && i32::try_from(height).is_ok();
-        (width > 0 && apart >= row && fits).then_some(Self {
+        let size = (i32::try_from(width).ok()?, i32::try_from(height).ok()?);
+        (width > 0 && apart >= row).then_some(Self {
             width,
             height,
+            size,
             stride,
             bytes,
         })
@@ -182,18 +184,21 @@ impl Layout {
     ///
     /// # Errors
     ///
-    /// [`CameraError::WrongFormat`] for a format that isn't YUYV, or whose
-    /// size no frame has.
+    /// [`CameraError::WrongFormat`] for a format that isn't YUYV, and
+    /// [`CameraError::UnusableFrameSize`] for a size no frame has.
     fn of(format: &Format, camera: &str) -> Result<Self, CameraError> {
-        Self::new(format.width, format.height, format.stride)
-            .filter(|_| format.fourcc.repr == YUYV)
-            .ok_or_else(|| CameraError::WrongFormat {
+        if format.fourcc.repr != YUYV {
+            return Err(CameraError::WrongFormat {
                 camera: camera.to_owned(),
-                format: format!(
-                    "{} {} by {} with {}-byte rows",
-                    format.fourcc, format.width, format.height, format.stride
-                ),
-            })
+                format: format.fourcc.to_string(),
+            });
+        }
+        Self::new(format.width, format.height, format.stride).ok_or_else(|| CameraError::UnusableFrameSize {
+            camera: camera.to_owned(),
+            width: format.width,
+            height: format.height,
+            stride: format.stride,
+        })
     }
 
     /// The I420 picture of `yuyv`, a frame of this layout; `None` when
@@ -214,8 +219,8 @@ impl Layout {
             blue_stride,
             red,
             red_stride,
-            i32::try_from(self.width).ok()?,
-            i32::try_from(self.height).ok()?,
+            self.size.0,
+            self.size.1,
         );
         Some(picture)
     }
@@ -247,18 +252,13 @@ impl CameraFrame {
     #[must_use]
     pub fn surface(&self) -> Option<SurfaceSource> {
         let pixels: Arc<dyn I420Planes> = Arc::<Pixels>::clone(&self.pixels.0);
-        match self.stream.frame(
+        let frame = self.stream.frame(
             pixels,
             YuvMatrix::default(),
             YuvRange::default(),
             gpui::VideoRotation::None,
-        ) {
-            Ok(frame) => Some(frame.into()),
-            Err(error) => {
-                tracing::debug!(%error, "the camera's frame can't be drawn");
-                None
-            }
-        }
+        );
+        frame.ok().map(SurfaceSource::from)
     }
 }
 
@@ -522,7 +522,23 @@ mod unit_tests {
             Layout::of(&motion_jpeg, "Integrated Camera"),
             Err(CameraError::WrongFormat {
                 camera: "Integrated Camera".to_owned(),
-                format: "MJPG 1280 by 720 with 0-byte rows".to_owned(),
+                format: "MJPG".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn a_yuyv_format_of_a_size_no_frame_has_is_named_with_its_size() {
+        let mut narrow_rows = Format::new(640, 480, FourCC::new(&YUYV));
+        narrow_rows.stride = 100;
+
+        assert_eq!(
+            Layout::of(&narrow_rows, "Integrated Camera"),
+            Err(CameraError::UnusableFrameSize {
+                camera: "Integrated Camera".to_owned(),
+                width: 640,
+                height: 480,
+                stride: 100,
             })
         );
     }
@@ -537,6 +553,7 @@ mod unit_tests {
             Ok(Layout {
                 width: 640,
                 height: 480,
+                size: (640, 480),
                 stride: 1280,
                 bytes: 614_400,
             })

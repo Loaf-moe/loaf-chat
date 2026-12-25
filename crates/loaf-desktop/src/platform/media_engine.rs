@@ -46,7 +46,7 @@ use sync_wrapper::SyncWrapper;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::watch;
 
-use self::camera::{Camera, CameraSwitch, StartedCamera, begin_camera};
+use self::camera::{Camera, CameraStart, CameraTrack, begin_camera};
 use self::devices::{DeviceChange, InUse, Listed};
 use self::pictures::ConnectionPictures;
 #[cfg(target_os = "linux")]
@@ -312,7 +312,7 @@ impl MediaEngine for LiveKitEngine {
             share_volumes: Mutex::new(HashMap::new()),
             camera: Arc::new(CameraSwitch::default()),
             camera: Camera::Off,
-            camera_switch: Arc::new(CameraSwitch::default()),
+            camera_track: None,
             camera_choice: self.camera.subscribe(),
             pictures: ConnectionPictures::new(self.pictures.clone()),
             voices: Vec::new(),
@@ -522,6 +522,8 @@ enum Next {
     /// The microphone was published, or couldn't be.
     Published(Result<(), MicrophoneError>),
     CameraStarted(Result<Option<StartedCamera>, CameraUnsent>),
+    /// The camera's start ended.
+    CameraStarted(Result<CameraStart, CameraUnsent>),
     CameraStopped(CameraError),
 }
 
@@ -562,15 +564,16 @@ impl MediaConnection for LiveKitConnection {
     }
 
     fn start_camera(&mut self) {
-        self.camera_switch.turn_on();
-        let (room, choice, switch) = (&self.room, &self.camera_choice, &self.camera_switch);
+        let (room, choice, track) = (&self.room, &self.camera_choice, &self.camera_track);
         self.camera
-            .turn_on(|| begin_camera(room.local_participant(), choice.borrow().clone(), Arc::clone(switch)));
+            .turn_on(|wanted| begin_camera(room.local_participant(), choice.borrow().clone(), track.clone(), wanted));
     }
 
     fn stop_camera(&mut self) {
-        self.camera_switch.turn_off();
         self.camera.turn_off();
+        if let Some(track) = &self.camera_track {
+            track.set_muted(true);
+        }
         self.pictures.hide_own_camera();
         self.report_pictures();
     }
@@ -674,7 +677,7 @@ impl LiveKitConnection {
             }
             match camera {
                 Camera::Off => {}
-                Camera::Starting(starting) | Camera::Ending(starting) => {
+                Camera::Starting { starting, wanted: _ } => {
                     if let Poll::Ready(started) = starting.get_mut().as_mut().poll(cx) {
                         return Poll::Ready(Next::CameraStarted(started));
                     }
@@ -697,11 +700,8 @@ impl LiveKitConnection {
     /// whatever of the camera ran.
     fn capture_camera(&mut self) {
         let choice = self.camera_choice.borrow().clone();
-        self.camera = Camera::Starting(begin_camera(
-            self.room.local_participant(),
-            choice,
-            Arc::clone(&self.camera_switch),
-        ));
+        let (participant, track) = (self.room.local_participant(), self.camera_track.clone());
+        self.camera = Camera::starting(|wanted| begin_camera(participant, choice, track, wanted));
     }
 
     /// Turns the camera off because of `error`, and reports it.
@@ -712,35 +712,35 @@ impl LiveKitConnection {
 
     /// Takes in how the camera's start went, which ends it: keeps a
     /// capture that is still wanted and reports it, and drops one that
-    /// isn't.
-    fn take_in_camera_start(&mut self, started: Result<Option<StartedCamera>, CameraUnsent>) {
-        let wanted = matches!(self.camera, Camera::Starting(_));
+    /// isn't. A track the start published is kept either way.
+    fn take_in_camera_start(&mut self, started: Result<CameraStart, CameraUnsent>) {
+        let wanted = self.camera.wants_start();
         self.camera = Camera::Off;
         let started = match started {
-            Ok(started) => started,
+            Ok(CameraStart::Started(started)) => started,
+            // Turned off and on again while it started.
+            Ok(CameraStart::TurnedOff) if wanted => return self.capture_camera(),
+            Ok(CameraStart::TurnedOff) => return,
             Err(error) => return self.give_up_camera(error),
         };
+        let track = started.track().clone();
+        let is_chosen = *started.choice() == *self.camera_choice.borrow();
+        // Sent only once the camera that is wanted is captured.
+        track.set_muted(!(wanted && is_chosen));
+        self.camera_track = Some(track);
         if !wanted {
             // Turned off while it started: the capture ends here.
             return;
         }
-        match started {
-            Some(started) if *started.choice() == *self.camera_choice.borrow() => {
-                // Sent again when it was turned off and on since its
-                // capture started.
-                if let Some(track) = self.camera_switch.published() {
-                    self.camera_switch.keep_track(track);
-                }
-                let identity = self.room.local_participant().identity();
-                self.pictures.show_own_camera(identity.as_str(), started.feed().clone());
-                self.camera = Camera::On(SyncWrapper::new(started));
-                self.pending.push_back(MediaEvent::CameraSent);
-                self.report_pictures();
-            }
-            // Another camera was chosen while this one started, or it was
-            // turned off and on again.
-            Some(_) | None => self.capture_camera(),
+        if !is_chosen {
+            // Another camera was chosen while this one started.
+            return self.capture_camera();
         }
+        let identity = self.room.local_participant().identity();
+        self.pictures.show_own_camera(identity.as_str(), started.feed().clone());
+        self.camera = Camera::On(SyncWrapper::new(started));
+        self.pending.push_back(MediaEvent::CameraSent);
+        self.report_pictures();
     }
 
     /// Queues the pictures when they differ from the ones reported last.
@@ -760,7 +760,7 @@ impl LiveKitConnection {
             // one it couldn't. A track it dropped is forgotten, so the
             // next start publishes a new one.
             if !self.publishes_camera() {
-                self.camera_switch.forget_track();
+                self.camera_track = None;
                 if matches!(self.camera, Camera::On(_)) {
                     self.give_up_camera(CameraUnsent::NotSentAgain);
                 }
@@ -802,7 +802,9 @@ impl LiveKitConnection {
                 self.pending.push_back(MediaEvent::Voices(voices));
             }
         }
-        if let Some(pictures) = self.pictures.follow(&self.room) {
+        if changes_pictures(event)
+            && let Some(pictures) = self.pictures.follow(&self.room)
+        {
             self.pending.push_back(MediaEvent::Pictures(pictures));
         }
     }
@@ -899,6 +901,10 @@ impl NewMicrophone {
     match GuardedDevice::Microphone.access().await {
         Access::Allowed => {}
         Access::Refused => return Err(MediaError::MicrophoneRefused),
+        Access::Unanswered => {
+            tracing::error!("macOS gave no answer about the microphone");
+            return Err(MediaError::MicrophoneRefused);
+        }
         Access::NotAsked { text } => {
             tracing::error!(error = text, "macOS couldn't be asked for the microphone");
             return Err(MediaError::MicrophoneRefused);
@@ -1122,20 +1128,53 @@ fn media_end(reason: DisconnectReason) -> MediaEnd {
 /// gave no answer is unreachable, and one that answered, with any HTTP
 /// status, is kept in `LiveKit`'s words.
 fn media_error(error: &RoomError) -> MediaError {
-    match error {
+    if is_unanswered(error) {
+        MediaError::Unreachable
+    } else {
+        MediaError::Other {
+            message: error.to_string(),
+        }
+    }
+}
+
+/// Whether `event` can change the pictures the room carries: a track of
+/// someone else's starts, ends, or is muted or unmuted, someone leaves, or
+/// the connection comes back.
+const fn changes_pictures(event: &RoomEvent) -> bool {
+    matches!(
+        event,
+        RoomEvent::TrackSubscribed {
+            track: _,
+            publication: _,
+            participant: _
+        } | RoomEvent::TrackUnsubscribed {
+            track: _,
+            publication: _,
+            participant: _
+        } | RoomEvent::TrackUnpublished {
+            publication: _,
+            participant: _
+        } | RoomEvent::TrackMuted {
+            participant: _,
+            publication: _
+        } | RoomEvent::TrackUnmuted {
+            participant: _,
+            publication: _
+        } | RoomEvent::ParticipantDisconnected(_)
+            | RoomEvent::Reconnected
+    )
+}
+
+/// Whether `error` is the backend giving no answer: no connection to it,
+/// or one that timed out or closed.
+const fn is_unanswered(error: &RoomError) -> bool {
+    matches!(
+        error,
         RoomError::Engine(
             EngineError::Connection(_)
-            | EngineError::Signal(SignalError::Connection(_) | SignalError::Timeout(_) | SignalError::Closed),
-        ) => MediaError::Unreachable,
-        other @ (RoomError::Engine(_)
-        | RoomError::Internal(_)
-        | RoomError::Rtc(_)
-        | RoomError::TrackAlreadyPublished
-        | RoomError::AlreadyClosed
-        | RoomError::Request { reason: _, message: _ }) => MediaError::Other {
-            message: other.to_string(),
-        },
-    }
+                | EngineError::Signal(SignalError::Connection(_) | SignalError::Timeout(_) | SignalError::Closed),
+        )
+    )
 }
 
 #[cfg(test)]

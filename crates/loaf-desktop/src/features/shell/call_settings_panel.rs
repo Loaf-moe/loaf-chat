@@ -213,7 +213,7 @@ impl RenderOnce for AudioPanel {
 
 #[cfg(test)]
 mod unit_tests {
-    use loaf_core::calls::AudioDeviceId;
+    use loaf_core::calls::{AudioDeviceId, Camera};
 
     use super::*;
 
@@ -246,5 +246,44 @@ mod unit_tests {
             Choices::choice_at(&devices, 2),
             DeviceChoice::Device(DeviceName::from("Yeti Nano"))
         );
+    }
+
+    #[test]
+    fn the_cameras_are_listed_under_the_systems_default_with_the_chosen_one_ticked() {
+        let cameras = Cameras::new(
+            vec![
+                Camera::new("FaceTime HD Camera", "FaceTime HD Camera"),
+                Camera::new("Studio Display Camera", "Studio Display Camera"),
+            ],
+            Some("FaceTime HD Camera".into()),
+        );
+
+        let chosen = CameraChoice::Camera("Studio Display Camera".into());
+        let choices = Choices::of_cameras(&cameras, &chosen);
+        assert_eq!(choices.options.len(), 3);
+        assert_eq!(
+            (choices.chosen, choices.label.as_ref()),
+            (Some(2), "Studio Display Camera")
+        );
+
+        let gone = CameraChoice::Camera("Unplugged Webcam".into());
+        let choices = Choices::of_cameras(&cameras, &gone);
+        assert_eq!((choices.chosen, choices.label.as_ref()), (None, "Unplugged Webcam"));
+
+        assert_eq!(
+            Choices::of_cameras(&cameras, &CameraChoice::SystemDefault).chosen,
+            Some(0)
+        );
+        assert_eq!(Choices::of_cameras(&Cameras::default(), &chosen).options.len(), 0);
+    }
+
+    #[test]
+    fn a_reported_key_is_the_camera_it_was_listed_for() {
+        let listed = format!("{DEVICE_KEY}Studio Display Camera");
+        assert_eq!(
+            camera_keyed(&listed),
+            CameraChoice::Camera("Studio Display Camera".into())
+        );
+        assert_eq!(camera_keyed(DEFAULT_KEY), CameraChoice::SystemDefault);
     }
 }

@@ -182,9 +182,9 @@ What each frame goes through, and why what stays, stays:
 |---|---|
 | Own camera to the encoder, macOS | none of ours. A hardware encoder reads the pixel buffer; a software encoder (VP8) converts it to I420 once, inside WebRTC |
 | Own camera to the screen, macOS | none: the same pixel buffer is drawn |
-| Own camera, Linux | one conversion from the camera's format (YUYV) into I420, which the encoder needs; that I420 buffer is the one sent and the one drawn |
+| Own camera, Linux | one conversion from the camera's format (YUYV) into I420, which the encoder needs; that I420 buffer is the one sent and the one drawn, with one upload of its planes to the GPU per frame drawn |
 | Received video decoded in software (VP8), both platforms | one upload of the planes to the GPU per new frame. No conversion: the shader does it |
-| Received video decoded in hardware, macOS | none: the pixel buffer is drawn |
+| Received video decoded in hardware, macOS | none: the pixel buffer is drawn, turned in the shader when the sender marked a rotation |
 | A window repainting faster than the video | nothing: a frame is uploaded once, by its generation |
 
 The upload of software-decoded frames goes away only with hardware decode
@@ -322,7 +322,13 @@ The component specs are the standard for every value.
   gives <format> pictures, which loaf doesn't capture.", "<camera>
   stopped: it gave a frame of <n> bytes, not <m>.", "Linux denied loaf
   access to the camera at <path>.", "macOS couldn't be asked for the
-  camera: <text>.", "The camera's capture stopped: <text>."; and for the
+  camera: <text>.", "macOS asked for the camera and got no answer.",
+  "<camera> gives frames of <w> by <h> with <n>-byte rows, which no
+  frame has.", "<camera> couldn't be set up: the capture session refused
+  its input." (or "its output."), "<camera> stopped: the system gave no
+  error.", "<camera> couldn't be opened: the thread that reads it didn't
+  start (<text>).", "The camera's capture ended without reporting an
+  error."; and for the
   backend, "<host> didn't take the camera: <text>.", "<host> has no
   camera from this device after reconnecting.", "Can't reach <host>.".
   The wires' "The call server refused the camera track." is not used:
@@ -359,7 +365,10 @@ video patch is a diff from it.
   one) as a `VideoRotation`, the fourth argument of `VideoStream::frame`.
   `VideoFrame::display_size` is the upright size layout fits, and
   `VideoRotation::texture_rows` gives both shaders the rows that turn and
-  flip the texture coordinates, so no frame is rotated on the CPU.
+  flip the texture coordinates, so no frame is rotated on the CPU. A
+  pixel buffer carries its rotation too (`SurfaceSource::Surface(buffer,
+  rotation)`, made by `SurfaceSource::drawable(buffer, rotation)`), and
+  `VideoRotation::upright(size)` is the upright size of either.
   A frame may be of any size but zero: a simulcast layer can be odd, and
   its chroma planes are then half its size rounded up.
 - `gpui-pre-wgpu`: the proof of concept's `wgpu_video.rs` and its hunks in
@@ -369,7 +378,9 @@ video patch is a diff from it.
   generation, BT.601 or BT.709, limited or full range, streams not painted
   in a frame evicted (`metal_video.rs`). A stream holds two sets of
   textures and a newer frame goes into the set the frame before it wasn't
-  drawn from, so the GPU never reads a texture the CPU is writing. Its
+  drawn from, so the CPU never writes the textures the newest command
+  buffer reads. A renderer keeps one frame's textures per stream, so a
+  scene draws one frame of a stream. Its
   `CVPixelBuffer` path stays and shares the vertex shader, the corners
   and the flip.
 - `crates/gpui-fork-tests` (the emoji branch's) gains frame validation and
@@ -414,9 +425,10 @@ On the fork's branch, beside the volume patch, Rust only:
   `Refused`, `InUse`, `Disconnected` (each only for an error of
   AVFoundation's own domain), `InputRefused`, `OutputRefused`,
   `StoppedWithoutError`, or `Other` with the error's domain, code and
-  text. The app reads a refused input or output as `Failed` at the
-  `Configure` step, a stop with no error as `StoppedWithoutError`, and `Other`
-  as `Failed` with "<domain> error <code>".
+  text. The app reads a refused input or output as `SessionRefused` with
+  the part, a stop with no error as `StoppedWithoutError`, and `Other`
+  as `Failed` with "<domain> error <code>". Every event, a stop
+  included, is reported on the capture's own queue.
 - Camera access is asked by the app before a capture starts: with access
   not yet asked, a capture starts and no frame arrives.
 - The bindings it adds to the build: `objc2-core-media` (new to the lock
@@ -454,7 +466,9 @@ pub struct Camera { pub id: CameraId, pub name: String }
 
 /// This device's camera in the call.
 pub enum CameraState {
-    Off,
+    /// `unseen`: why it last couldn't be started or stopped being sent
+    /// in this call.
+    Off { unseen: Option<NotSeen> },
     /// Turned on; not sent yet.
     Starting,
     On,
@@ -472,10 +486,11 @@ pub enum PictureKind { Camera, Screen }
 pub enum PictureSender { ThisDevice, AnotherDevice }
 ```
 
-- `Call` gains `camera: CameraState` and `unseen: Option<NotSeen>`, why
-  the camera last failed to start in this call; it is cleared when the
-  camera is turned on again. A failed start leaves the camera `Off`, as
-  the wires say. Each failure is also sent on `camera_failures()`
+- `Call` gains `camera: CameraState`. `CameraState::Off` holds
+  `unseen`, why the camera last failed to start or stopped in this call:
+  a reason exists only while the camera is off, and turning the camera
+  on or off by hand leaves none. A failed start leaves the camera `Off`,
+  as the wires say. Each failure is also sent on `camera_failures()`
   (`Reports<NotSeen>`, the broadcast the device fallbacks use), which is
   what the apps show: the status is a `watch` and drops states that are
   replaced before they are read.
@@ -487,7 +502,9 @@ pub enum PictureSender { ThisDevice, AnotherDevice }
   can't fail (a platform that can't read its cameras lists none, and the
   start says why).
 - `Cameras::chosen(choice)` is the camera a choice is captured from: the
-  chosen one when the machine has it, else the system's default.
+  chosen one when the machine has it, else the system's default;
+  `Cameras::chosen_index(choice)` is where it is in the list, which the
+  platforms' captures index their own list of devices by.
   `CallSettings` gains the chosen camera, kept in the same stored value
   (the settings type's name is the builder's to revisit).
 - A screen share's sound is played at playback volume times the share's
@@ -522,12 +539,15 @@ apps word differently, and what has no variant arrives whole:
 | Variant | When |
 |---|---|
 | `AccessRefused` | the OS refused this app the camera |
-| `AccessNotAsked { text }` | the OS couldn't be asked (no answer, or no usage description) |
+| `AccessUnanswered` | the OS asked the person and got no answer |
+| `AccessNotAsked { text }` | the OS couldn't be asked (no usage description), with its text |
 | `NoCamera` | the machine has no camera |
 | `NotPermitted { path }` | the system doesn't let this account open the camera's node (Linux) |
 | `InUse { camera }` | another app holds it |
 | `Disconnected { camera }` | unplugged, or gone since it was listed |
-| `WrongFormat { camera, format }` | it gives no format that is captured |
+| `WrongFormat { camera, format }` | it gives no format that is captured; `format` is the format's four-character code |
+| `UnusableFrameSize { camera, width, height, stride }` | it settled on a size or row length no frame has (Linux) |
+| `SessionRefused { camera, part }` | the system's capture session refused its `SessionPart::{Input, Output}` (macOS) |
 | `ShortFrame { camera, bytes, whole }` | it gave less than a whole frame |
 | `Failed { camera, step, code, text }` | the system failed it at `CameraStep::{Open, Configure, Capture}`, with the system's code and text |
 | `StoppedWithoutError { camera }` | the system stopped capturing it and gave no error (macOS) |
@@ -535,10 +555,14 @@ apps word differently, and what has no variant arrives whole:
 | `CaptureLost` | the code that captures it ended without reporting why: a start that panicked or was cancelled (logged), or a capture whose reports ended |
 
 The adapter holds the camera of a connection as one value,
-`Camera::{Off, Starting(start), Ending(start), On(capture)}`. `Ending` is
-a start whose camera was turned off meanwhile: it runs to its end, so a
-track it publishes is kept, and what it captured is dropped; turned on
-again before then, it is `Starting` again with the same start.
+`Camera::{Off, Starting { starting, wanted }, On(capture)}`. `wanted` is
+shared with the start and is the only place that says whether a
+starting camera is still on: a start whose camera was turned off runs
+to its end, so a track it publishes is kept, and what it captured is
+dropped; turned on again before then, the same start is wanted again.
+A start ends as `CameraStart::{Started, TurnedOff}`. The published
+track is kept beside the camera and isn't sent while the camera is off.
+A start made while one is yet to be answered gets that one's answer.
 
 `Starting` covers macOS's prompt, the camera opening and the track being
 published. It also covers a camera turned on while the own backend is
@@ -640,8 +664,9 @@ started, stopped and chosen.
   and converts each once into an I420 buffer with the fork's
   `yuv_helper::yuy2_to_i420` (libyuv's `YUY2ToI420`; the C++ is Chris's
   yes), and that buffer is both sent and drawn. The format the camera
-  settles on is checked once, at the start: anything but YUYV of a real
-  size is `WrongFormat` (an MJPEG-only camera). Each failure is the
+  settles on is checked once, at the start: anything but YUYV is
+  `WrongFormat` (an MJPEG-only camera), and YUYV of a size no frame has
+  is `UnusableFrameSize`. Each failure is the
   `CameraError` of the step it happened at (opening the node, setting it
   up, reading a frame): `EBUSY` is `InUse`, `ENODEV` and a node that is
   gone are `Disconnected`, `EACCES`/`EPERM` are `NotPermitted` with the
@@ -713,7 +738,7 @@ started, stopped and chosen.
 - **Core, on `MatrixMockServer` with `FakeMediaEngine`:** turning the
   camera on starts it on the own backend, and in an encrypted call only
   after the key went out; off stops it; each `CameraUnsent` leaves the
-  call connected, the camera off, the reason in `unseen` and one event on
+  call connected, the camera off with the reason in it and one event on
   `camera_failures()`; the same failure twice is two events; a camera
   that is off takes no failure; turned on while the own backend is down
   it fails each time, and one waiting for that backend is off when the

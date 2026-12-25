@@ -371,7 +371,8 @@ pub struct ObservedCall {
     /// it.
     pictures: Vec<Picture>,
     /// Apply the core's statuses, settings, voices and pictures to this
-    /// entity, and emit each device that falls back.
+    /// entity, and emit each device that falls back and each failure of
+    /// the camera.
     _listen: [Task<()>; 6],
 }
 

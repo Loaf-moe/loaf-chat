@@ -119,8 +119,18 @@ impl VideoResources {
         if needed > self.param_slots {
             self.param_slots = needed.next_power_of_two();
             self.params = params_buffer(device, self.param_slots * self.param_stride);
-            // Every bind group points at the old buffer.
-            self.streams.clear();
+            // Every bind group points at the old buffer: each is made anew
+            // over the textures its stream keeps.
+            let bind_groups: Vec<(u64, wgpu::BindGroup)> = self
+                .streams
+                .iter()
+                .map(|(id, textures)| (*id, self.bind_group(device, layout, &textures.planes)))
+                .collect();
+            for (id, bind_group) in bind_groups {
+                if let Some(textures) = self.streams.get_mut(&id) {
+                    textures.bind_group = bind_group;
+                }
+            }
         }
 
         self.streams.retain(|id, _| {
@@ -303,6 +313,6 @@ fn frame_of(surface: &PaintSurface) -> Option<&VideoFrame> {
     match &surface.source {
         SurfaceSource::Frame(frame) => Some(frame),
         #[cfg(any(target_os = "macos", target_os = "ios"))]
-        SurfaceSource::Surface(_) => None,
+        SurfaceSource::Surface(..) => None,
     }
 }

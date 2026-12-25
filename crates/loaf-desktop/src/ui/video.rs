@@ -51,6 +51,12 @@ impl VideoFeed {
         self.newest.send_replace(None);
     }
 
+    /// Whether the feed has a frame to draw.
+    #[must_use]
+    pub fn has_frame(&self) -> bool {
+        self.newest.borrow().is_some()
+    }
+
     /// The newest frame; `None` until the first is shown.
     #[must_use]
     pub fn latest(&self) -> Option<SurfaceSource> {

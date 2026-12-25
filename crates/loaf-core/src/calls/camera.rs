@@ -1,5 +1,7 @@
 //! This device's camera in a call, and the machine's cameras.
 
+use core::fmt;
+
 use super::CallError;
 use super::reports::Reports;
 
@@ -98,11 +100,14 @@ pub enum CameraChoice {
 }
 
 /// This device's camera in the call.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CameraState {
     /// Not captured.
-    #[default]
-    Off,
+    Off {
+        /// Why it last couldn't be started or stopped being sent in this
+        /// call; `None` when it was never on, or was turned off.
+        unseen: Option<NotSeen>,
+    },
     /// Turned on; not sent yet.
     Starting,
     /// Captured and sent.
@@ -120,12 +125,34 @@ pub enum CameraStep {
     Capture,
 }
 
+/// A part of a capture session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionPart {
+    /// The camera, which the session reads.
+    Input,
+    /// Where the session delivers the camera's frames.
+    Output,
+}
+
+impl fmt::Display for SessionPart {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Input => "input",
+            Self::Output => "output",
+        })
+    }
+}
+
 /// Why a camera isn't captured.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum CameraError {
     /// The operating system refused this app the camera.
     #[error("the operating system refused access to the camera")]
     AccessRefused,
+    /// The operating system asked the person for the camera and got no
+    /// answer.
+    #[error("the operating system got no answer about the camera")]
+    AccessUnanswered,
     /// The operating system couldn't be asked for the camera.
     #[error("the operating system couldn't be asked for the camera: {text}")]
     AccessNotAsked {
@@ -160,6 +187,27 @@ pub enum CameraError {
         camera: String,
         /// The format it gives, as the system names it.
         format: String,
+    },
+    /// `camera` settled on frames `width` by `height` whose rows are
+    /// `stride` bytes apart, a size no frame has.
+    #[error("{camera} gives frames of {width} by {height} with {stride}-byte rows, which no frame has")]
+    UnusableFrameSize {
+        /// The camera's name.
+        camera: String,
+        /// A frame's width in pixels.
+        width: u32,
+        /// A frame's height in pixels.
+        height: u32,
+        /// How many bytes apart a frame's rows are.
+        stride: u32,
+    },
+    /// The system's capture session refused `part` of `camera`.
+    #[error("the capture session refused {camera}'s {part}")]
+    SessionRefused {
+        /// The camera's name.
+        camera: String,
+        /// What the session refused.
+        part: SessionPart,
     },
     /// `camera` failed at `step` for a reason with no variant of its own.
     #[error("{camera} failed: {text} ({code})")]

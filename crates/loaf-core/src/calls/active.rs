@@ -419,7 +419,6 @@ impl CallReport {
         self.call.unheard = health.unheard;
         self.call.unsent = health.unsent;
         self.call.camera = health.camera;
-        self.call.unseen = health.unseen;
         self.call.share_volumes = health.share_volumes;
         self.publish(CallStatus::Active(self.call.clone()));
     }

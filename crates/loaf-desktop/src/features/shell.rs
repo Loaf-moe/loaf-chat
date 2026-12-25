@@ -177,6 +177,10 @@ impl AudioPanelShown {
             }
         }
     }
+    /// says which device took over from one that went away and why the
+    /// camera isn't seen, opens the volume of a person whose row is
+    /// right-clicked, and tries the microphone again when the window
+    /// becomes active.
     _observing: [Subscription; 10],
 }
 
@@ -696,6 +700,7 @@ impl Shell {
             ) => None,
         };
         self.show_while(ToastCause::Microphone, banner, cx);
+        let blocked = CameraTrouble::of(status).map(CameraTrouble::banner);
     }
 
     /// Shows, for five seconds each, the errors the call has now that it

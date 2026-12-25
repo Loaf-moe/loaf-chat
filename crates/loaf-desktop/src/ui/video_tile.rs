@@ -175,9 +175,9 @@ impl VideoTile {
             TilePlace::Stage => Some((IconName::Monitor, "screen")),
             TilePlace::Grid | TilePlace::Column => self.muted.then_some((IconName::MicOff, "muted")),
         };
-        let name = format!("video tile {} name", self.id);
+        let id = self.id.clone();
         div()
-            .debug_selector(move || name)
+            .debug_selector(move || format!("video tile {id} name"))
             .absolute()
             .left(SPACE_2)
             .bottom(SPACE_2)
@@ -195,9 +195,9 @@ impl VideoTile {
             .text_size(px(12.0))
             .line_height(px(16.0))
             .children(mark.map(|(icon, mark_name)| {
-                let selector = format!("video tile {} {mark_name}", self.id);
+                let id = self.id.clone();
                 div()
-                    .debug_selector(move || selector)
+                    .debug_selector(move || format!("video tile {id} {mark_name}"))
                     .flex_none()
                     .child(Icon::new(icon).with_size(MARK).text_color(cream_100()))
             }))
@@ -225,9 +225,9 @@ impl RenderOnce for VideoTile {
         });
         let id = self.id.clone();
         let around = |reach: f32, name: &'static str, fill: Hsla| {
-            let selector = format!("video tile {id} {name}");
+            let id = id.clone();
             div()
-                .debug_selector(move || selector)
+                .debug_selector(move || format!("video tile {id} {name}"))
                 .absolute()
                 .top(px(-reach))
                 .left(px(-reach))
@@ -240,10 +240,10 @@ impl RenderOnce for VideoTile {
             TilePlace::Stage => forest_900(),
             TilePlace::Grid | TilePlace::Column => scheme.surface_sunken,
         };
-        let waiting = self.feed.latest().is_none().then(|| {
-            let selector = format!("video tile {} avatar", self.id);
+        let waiting = (!self.feed.has_frame()).then(|| {
+            let id = self.id.clone();
             div()
-                .debug_selector(move || selector)
+                .debug_selector(move || format!("video tile {id} avatar"))
                 .absolute()
                 .inset_0()
                 .flex()
@@ -253,13 +253,13 @@ impl RenderOnce for VideoTile {
                 .child(Avatar::person(self.person.clone(), self.name.clone()).size(AvatarSize::Lg))
         });
         let pill = (self.place != TilePlace::Column).then(|| self.draw_pill());
-        let selector = format!("video tile {}", self.id);
+        let tile_id = self.id.clone();
         let picture = Video::new(self.feed)
             .fit(self.fit)
             .mirrored(self.mirrored)
             .rounded(radius);
         div()
-            .debug_selector(move || selector)
+            .debug_selector(move || format!("video tile {tile_id}"))
             .relative()
             .size_full()
             .when_some(self.on_secondary_click, |tile, handler| {

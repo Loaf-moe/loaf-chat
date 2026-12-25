@@ -49,7 +49,7 @@ pub use audio::{
     PersonVolume, PlayedVolume, Voice, Volume,
 };
 pub use camera::{
-    Camera, CameraChoice, CameraError, CameraFailures, CameraId, CameraState, CameraStep, Cameras, NotSeen,
+    Camera, CameraChoice, CameraError, CameraFailures, CameraId, CameraState, CameraStep, Cameras, NotSeen, SessionPart,
 };
 pub use devices::{DeviceFallback, DeviceFallbacks};
 pub use pictures::{Picture, PictureId, PictureKind, PictureSender, Pictures};
@@ -147,8 +147,8 @@ impl Calls {
     }
 
     /// Turns this device's camera on in the call the account is in or is
-    /// joining; how it goes is in the call's [`Call::camera`] and
-    /// [`Call::unseen`]. Nothing outside a call: each call starts with the
+    /// joining; how it goes is in the call's [`Call::camera`].
+    /// Nothing outside a call: each call starts with the
     /// camera off.
     pub fn turn_camera_on(&self) {
         self.tell_calls(CallsService::turn_camera_on);
@@ -347,9 +347,6 @@ pub struct Call {
     pub unsent: Vec<NotHeard>,
     /// This device's camera.
     pub camera: CameraState,
-    /// Why the camera last couldn't be started or stopped being sent in
-    /// this call, until it is started again.
-    pub unseen: Option<NotSeen>,
     /// How loud each person's screen share is heard, as set in this call.
     pub share_volumes: PersonVolumes,
 }
@@ -363,8 +360,7 @@ impl Call {
             connection: CallConnection::Joining,
             unheard: Vec::new(),
             unsent: Vec::new(),
-            camera: CameraState::Off,
-            unseen: None,
+            camera: CameraState::Off { unseen: None },
             share_volumes: PersonVolumes::none(),
         }
     }
