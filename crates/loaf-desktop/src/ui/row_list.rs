@@ -197,13 +197,13 @@ impl RowListState {
     pub fn show(&mut self, entries: Vec<ListEntry>, cx: &mut Context<Self>) {
         self.sizes = Rc::new(sizes_of(&entries));
         self.entries = entries;
-        self.selected = self.selected.take().filter(|key| self.is_listed(key));
-        self.highlighted = self.highlighted.take().filter(|key| self.is_listed(key));
+        self.selected = self.selected.take().filter(|key| self.is_pickable_key(key));
+        self.highlighted = self.highlighted.take().filter(|key| self.is_pickable_key(key));
         cx.notify();
     }
 
     /// Whether `key` is a pickable row's.
-    fn is_listed(&self, key: &SharedString) -> bool {
+    fn is_pickable_key(&self, key: &SharedString) -> bool {
         self.pickable_position(key).is_some()
     }
 
