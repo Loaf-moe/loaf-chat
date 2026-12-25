@@ -93,8 +93,8 @@ opt-level = 1
 # playout volume for each remote track, a capture gain, a report when the
 # machine's audio devices change, camera capture on macOS, and a decoded
 # frame's pixel buffer. Two commits on livekit/rust-sdks.
-libwebrtc = { git = "https://github.com/Loaf-moe/rust-sdks", rev = "29daec658aa82eada9560b17a0b7567adea9e7af" }
-webrtc-sys = { git = "https://github.com/Loaf-moe/rust-sdks", rev = "29daec658aa82eada9560b17a0b7567adea9e7af" }
+libwebrtc = { git = "https://github.com/Loaf-moe/rust-sdks", rev = "661124ce7423de9ce29503d9b692b60a3880a3bb" }
+webrtc-sys = { git = "https://github.com/Loaf-moe/rust-sdks", rev = "661124ce7423de9ce29503d9b692b60a3880a3bb" }
 # The GPUI fork: crates.io's sources at the pinned version, with Loaf's
 # patches (docs/superpowers/specs/2026-11-21-rust-rewrite-architecture-design.md).
 gpui-pre = { path = "vendor/gpui-pre" }
