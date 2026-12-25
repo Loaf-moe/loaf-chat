@@ -25,11 +25,11 @@ use matrix_sdk::ruma::events::call::member::{
     CallScope, Focus, LivekitFocus, MembershipData,
 };
 use matrix_sdk::ruma::events::room::member::MembershipState;
-use matrix_sdk::ruma::events::{AnyToDeviceEvent, OriginalSyncStateEvent, SyncStateEvent};
+use matrix_sdk::ruma::events::{AnyToDeviceEvent, OriginalSyncStateEvent, SyncStateEvent, TimelineEventType};
 use matrix_sdk::ruma::room::RoomType;
 use matrix_sdk::ruma::serde::Raw;
 use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedRoomId, OwnedUserId};
-use matrix_sdk::sync::RoomUpdate;
+use matrix_sdk::sync::{JoinedRoomUpdate, RoomUpdate, State};
 use matrix_sdk::{EncryptionState, Error, HttpError, Room, RoomState};
 use serde_json::Value;
 use tokio::sync::broadcast::{self, error::RecvError};
@@ -96,17 +96,22 @@ pub(crate) enum Standing {
     Unreadable,
 }
 
-/// Says when sync has changed a room.
+/// Says when sync has changed who is in a room's call, or whether the
+/// account is in the room.
 pub(crate) struct RoomChanges(broadcast::Receiver<RoomUpdate>);
 
 impl RoomChanges {
-    /// Resolves when sync has next changed the room, with the change
-    /// already in the store. Nothing is lost when this stops being awaited.
+    /// Resolves when sync has next made such a change, or may have, with the
+    /// change already in the store. Nothing is lost when this stops being
+    /// awaited.
     pub(crate) async fn next(&mut self) {
-        match self.0.recv().await {
-            Ok(_) | Err(RecvError::Lagged(_)) => {}
-            // The client is gone, and the call goes with it.
-            Err(RecvError::Closed) => pending().await,
+        loop {
+            match self.0.recv().await {
+                Ok(RoomUpdate::Joined { room: _, updates }) if !changes_call(&updates) => {}
+                Ok(_) | Err(RecvError::Lagged(_)) => return,
+                // The client is gone, and the call goes with it.
+                Err(RecvError::Closed) => pending().await,
+            }
         }
     }
 }
@@ -480,6 +485,26 @@ impl MembershipRequests for CallRoom {
     }
 }
 
+/// Whether `updates` may have changed who is in the room's call: they hold
+/// a call member event, or a redaction, which may be of one.
+fn changes_call(updates: &JoinedRoomUpdate) -> bool {
+    let (State::Before(state) | State::After(state)) = &updates.state;
+    let mut in_state = state.iter().map(event_type);
+    let mut in_timeline = updates.timeline.events.iter().map(|event| event_type(event.raw()));
+    in_state.any(|kind| kind == Some(TimelineEventType::CallMember))
+        || in_timeline.any(|kind| {
+            matches!(
+                kind,
+                Some(TimelineEventType::CallMember | TimelineEventType::RoomRedaction)
+            )
+        })
+}
+
+/// The type of `event`; `None` when it has none.
+fn event_type<T>(event: &Raw<T>) -> Option<TimelineEventType> {
+    event.get_field("type").ok().flatten()
+}
+
 /// Whether `room` is a voice channel the account has joined.
 fn is_joined_voice_channel(room: &Room) -> bool {
     room.state() == RoomState::Joined && room.room_type() == Some(RoomType::Call)
@@ -681,5 +706,111 @@ impl From<request_openid_token::v3::Response> for OpenIdToken {
             matrix_server_name: answer.matrix_server_name.to_string(),
             expires_in: answer.expires_in.as_secs(),
         }
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use futures_util::FutureExt as _;
+    use matrix_sdk::deserialized_responses::TimelineEvent;
+    use matrix_sdk::ruma::events::AnySyncTimelineEvent;
+    use matrix_sdk::ruma::room_id;
+    use matrix_sdk::sync::{LeftRoomUpdate, Timeline};
+    use matrix_sdk::test_utils::mocks::MatrixMockServer;
+    use serde_json::json;
+
+    use super::*;
+
+    /// A room the account is in, on a homeserver of its own.
+    async fn joined_room() -> Room {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        server.sync_joined_room(&client, room_id!("!v:example.org")).await
+    }
+
+    /// The state event of type `kind` as sync brings it, with no content.
+    fn state_event<T>(kind: &str) -> Raw<T> {
+        Raw::new(&json!({ "type": kind, "state_key": "", "content": {} }))
+            .unwrap()
+            .cast_unchecked()
+    }
+
+    /// `event` in a joined room's timeline.
+    fn in_timeline(event: Raw<AnySyncTimelineEvent>) -> JoinedRoomUpdate {
+        JoinedRoomUpdate {
+            timeline: Timeline {
+                events: vec![TimelineEvent::from_plaintext(event)],
+                ..Timeline::default()
+            },
+            ..JoinedRoomUpdate::default()
+        }
+    }
+
+    /// Whether `changes` says the room has changed.
+    fn has_changed(changes: &mut RoomChanges) -> bool {
+        changes.next().now_or_never().is_some()
+    }
+
+    #[tokio::test]
+    async fn only_a_change_of_the_call_or_of_being_in_the_room_is_a_change() {
+        let room = joined_room().await;
+        let (updates, receiver) = broadcast::channel(16);
+        let mut changes = RoomChanges(receiver);
+        let joined = |updates| RoomUpdate::Joined {
+            room: room.clone(),
+            updates,
+        };
+        let in_state = |state| JoinedRoomUpdate {
+            state,
+            ..JoinedRoomUpdate::default()
+        };
+        let receipt = Raw::new(&json!({ "type": "m.receipt", "content": {} })).unwrap();
+        let receipt = JoinedRoomUpdate {
+            ephemeral: vec![receipt.cast_unchecked()],
+            ..JoinedRoomUpdate::default()
+        };
+        let member = "org.matrix.msc3401.call.member";
+        let left = RoomUpdate::Left {
+            room: room.clone(),
+            updates: LeftRoomUpdate::default(),
+        };
+
+        for (index, (update, is_change)) in [
+            (joined(in_timeline(state_event("m.room.message"))), false),
+            (joined(receipt), false),
+            (
+                joined(in_state(State::Before(vec![state_event("m.room.topic")]))),
+                false,
+            ),
+            (joined(in_timeline(state_event(member))), true),
+            (joined(in_state(State::Before(vec![state_event(member)]))), true),
+            (joined(in_state(State::After(vec![state_event(member)]))), true),
+            // Redacting a membership takes its device out of the call.
+            (joined(in_timeline(state_event("m.room.redaction"))), true),
+            (left, true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            updates.send(update).unwrap();
+            assert_eq!(has_changed(&mut changes), is_change, "update {index}");
+        }
+    }
+
+    #[tokio::test]
+    async fn updates_that_were_missed_are_a_change() {
+        let room = joined_room().await;
+        let (updates, receiver) = broadcast::channel(1);
+        let mut changes = RoomChanges(receiver);
+        for _ in 0_u8..2 {
+            let update = RoomUpdate::Joined {
+                room: room.clone(),
+                updates: JoinedRoomUpdate::default(),
+            };
+            updates.send(update).unwrap();
+        }
+
+        assert!(has_changed(&mut changes));
+        assert!(!has_changed(&mut changes));
     }
 }
