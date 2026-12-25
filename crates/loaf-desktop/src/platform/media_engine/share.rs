@@ -172,13 +172,33 @@ pub(super) enum ShareStart {
 }
 
 /// The share's picture on its way out: where its frames go to be sent, and
-/// the newest of them.
+/// what is known of them.
 #[derive(Clone)]
 struct Picture {
     /// Where the frames go to be sent.
     frames: NativeVideoSource,
+    /// The newest frame and what encodes it.
+    outgoing: Arc<Mutex<OutgoingFrames>>,
+}
+
+/// The newest frame of a picture, and whether the encoder the picture is
+/// published with takes the frames now captured.
+#[derive(Default)]
+struct OutgoingFrames {
     /// The newest frame.
-    newest: Arc<Mutex<Option<ScreenFrame>>>,
+    newest: Option<ScreenFrame>,
+    /// What encodes the frames now captured, once the capture said.
+    needed: Option<PictureEncoder>,
+    /// What the picture is published with, while it is.
+    published: Option<PictureEncoder>,
+}
+
+impl OutgoingFrames {
+    /// Whether the frames now captured are sent: the picture is published
+    /// with the encoder that takes them.
+    fn are_sent(&self) -> bool {
+        self.published.is_some() && self.published == self.needed
+    }
 }
 
 impl Picture {
@@ -186,38 +206,51 @@ impl Picture {
     fn new() -> Self {
         Self {
             frames: NativeVideoSource::new(FIRST_SIZE, true),
-            newest: Arc::default(),
+            outgoing: Arc::default(),
         }
     }
 
-    /// Sends `frame` and keeps it as the newest.
+    /// Keeps `frame` as the newest, and sends it when the picture is
+    /// published with the encoder that takes it.
     fn send(&self, frame: ScreenFrame) {
-        frame.send_to(&self.frames);
-        *self.newest() = Some(frame);
-    }
-
-    /// Sends the newest frame again.
-    fn send_newest_again(&self) {
-        if let Some(frame) = self.newest().as_ref() {
+        let mut outgoing = self.outgoing();
+        if outgoing.are_sent() {
             frame.send_to(&self.frames);
         }
+        outgoing.newest = Some(frame);
     }
 
-    /// The newest frame; a lock poisoned by a panic still holds it.
-    fn newest(&self) -> MutexGuard<'_, Option<ScreenFrame>> {
-        self.newest.lock().unwrap_or_else(PoisonError::into_inner)
+    /// Takes the frames captured from here on as ones `encoder` encodes.
+    fn encode_with(&self, encoder: PictureEncoder) {
+        self.outgoing().needed = Some(encoder);
+    }
+
+    /// What is known of the frames; a lock poisoned by a panic still holds it.
+    fn outgoing(&self) -> MutexGuard<'_, OutgoingFrames> {
+        self.outgoing.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Publishes the picture through `participant`, encoded by `encoder`,
-    /// and sends its newest frame again: the system takes no other frame
-    /// until the content changes, and the one sent before reached no one.
+    /// and sends its newest frame: the system takes no other frame until
+    /// the content changes, and none was sent while it wasn't published.
     async fn publish(&self, participant: &LocalParticipant, encoder: PictureEncoder) -> Result<(), RoomError> {
         let track = LocalVideoTrack::create_video_track(SHARE_TRACK, RtcVideoSource::Native(self.frames.clone()));
         participant
             .publish_track(LocalTrack::Video(track), encoder.options())
             .await?;
-        self.send_newest_again();
+        let mut outgoing = self.outgoing();
+        outgoing.published = Some(encoder);
+        if let (true, Some(frame)) = (outgoing.are_sent(), outgoing.newest.as_ref()) {
+            frame.send_to(&self.frames);
+        }
         Ok(())
+    }
+
+    /// Takes the picture away from the backend; frames are kept, not sent,
+    /// until it is published again.
+    async fn unpublish(&self, participant: &LocalParticipant) {
+        self.outgoing().published = None;
+        unpublish(participant, &[TrackSource::Screenshare]).await;
     }
 }
 
@@ -325,7 +358,7 @@ async fn republish(
     picture: Picture,
     encoder: PictureEncoder,
 ) -> Result<PictureEncoder, RoomError> {
-    unpublish(&participant, &[TrackSource::Screenshare]).await;
+    picture.unpublish(&participant).await;
     picture.publish(&participant, encoder).await?;
     Ok(encoder)
 }
@@ -449,7 +482,10 @@ fn route_events(
         // The share may be gone by now.
         CaptureEvent::Sound(heard) => drop(sound.send(heard)),
         CaptureEvent::Sized { width, height } => {
-            drop(report.send(CaptureReport::Encoded(PictureEncoder::taking(width, height))));
+            let encoder = PictureEncoder::taking(width, height);
+            // Frames no longer fit for the published encoder wait for the next.
+            picture.encode_with(encoder);
+            drop(report.send(CaptureReport::Encoded(encoder)));
         }
         CaptureEvent::Ended(end) => drop(report.send(CaptureReport::Ended(end))),
     }
@@ -546,6 +582,25 @@ mod unit_tests {
 
         timeout(Duration::from_secs(5), switch.turned_off()).await.unwrap();
         assert!(!switch.is_on());
+    }
+
+    #[test]
+    fn frames_are_sent_only_while_the_published_encoder_takes_them() {
+        let mut outgoing = OutgoingFrames::default();
+        assert!(!outgoing.are_sent());
+
+        outgoing.needed = Some(PictureEncoder::Hardware);
+        assert!(!outgoing.are_sent());
+
+        outgoing.published = Some(PictureEncoder::Hardware);
+        assert!(outgoing.are_sent());
+
+        // The content grew past what the hardware encodes.
+        outgoing.needed = Some(PictureEncoder::Software);
+        assert!(!outgoing.are_sent());
+
+        outgoing.published = Some(PictureEncoder::Software);
+        assert!(outgoing.are_sent());
     }
 
     #[test]

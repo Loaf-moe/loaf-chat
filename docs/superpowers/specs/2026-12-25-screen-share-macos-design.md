@@ -442,6 +442,10 @@ reported.
 - The newest frame is kept and sent again once the picture is published
   (and published again): the system takes no new frame until the content
   changes, and a frame sent before the track existed reached no one.
+- A frame is sent only while the picture is published with the encoder
+  that takes its size; otherwise it is kept as the newest and sent once
+  the picture is published again, so no encoder is handed a frame it
+  refuses.
 - While the connection is closed for leaving, the picker and the capture
   are dropped first.
 - Changing the content keeps the tracks; the picture's size may change.
