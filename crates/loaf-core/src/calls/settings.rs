@@ -8,6 +8,39 @@ use super::audio::{AudioSettings, DeviceName, PercentOutOfRange, PersonVolume, V
 use super::sdk::StoredAudio;
 use crate::session::UserId;
 
+/// The account's call settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CallSettings {
+    /// Whether this device's microphone is muted.
+    pub muted: bool,
+    /// How loud the microphone is sent.
+    pub microphone_volume: Volume,
+    /// How loud every call is heard.
+    pub playback_volume: Volume,
+    /// What is captured from.
+    pub input: DeviceChoice,
+    /// What is played on.
+    pub output: DeviceChoice,
+    /// Which camera is captured from.
+    pub camera: CameraChoice,
+    /// How loud each person is heard.
+    pub volumes: PersonVolumes,
+}
+
+impl CallSettings {
+    /// How loud `person` is heard: 100% unless it was set.
+    #[must_use]
+    pub fn volume_of(&self, person: &UserId) -> PersonVolume {
+        self.volumes.of(person)
+    }
+
+    /// What `person` is played at: the playback volume times their own.
+    #[must_use]
+    pub fn played_volume_of(&self, person: &UserId) -> PlayedVolume {
+        self.playback_volume.played_with(self.volume_of(person))
+    }
+}
+
 /// The account's call settings as they change. Settings replaced before
 /// they were read are skipped.
 #[derive(Debug)]
@@ -87,6 +120,7 @@ impl From<&CallSettings> for KeptSettings {
                 CameraChoice::SystemDefault => None,
                 CameraChoice::Camera(id) => Some(id.as_str().to_owned()),
             },
+            camera: kept_camera(&settings.camera),
             volumes: settings
                 .volumes
                 .iter()
@@ -116,9 +150,11 @@ impl TryFrom<KeptSettings> for CallSettings {
                 CameraChoice::Camera(CameraId::from(name))
             }),
             volumes: Vec::new(),
+            camera: camera_choice(kept.camera),
+            volumes: PersonVolumes::default(),
         };
         for (person, percent) in kept.volumes {
-            settings.set_volume_of(&person, PersonVolume::try_from(percent)?);
+            settings.volumes.set(&person, PersonVolume::try_from(percent)?);
         }
         Ok(settings)
     }

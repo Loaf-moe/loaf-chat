@@ -1,33 +1,29 @@
 //! The machine's cameras and their capture through `AVFoundation`, by the
-//! capture in the `rust-sdks` fork.
+//! capture in the `rust-sdks` fork, which captures at 1280 by 720.
 
 use livekit::webrtc::camera_capture::{self, CameraCapture, CameraInfo, CaptureError, CaptureEvent, CapturedFrame};
 use livekit::webrtc::video_frame::{VideoFrame, VideoRotation};
 use livekit::webrtc::video_source::native::NativeVideoSource;
-use loaf_core::calls::{Camera, CameraChoice, CameraId, Cameras};
-use loaf_core::ports::media_engine::MediaError;
+use loaf_core::calls::{Camera, CameraChoice, CameraError, CameraId, CameraStep, Cameras};
 
 use super::Captured;
 
 /// The machine's cameras as they are now, each known by its name.
 #[must_use]
 pub fn list() -> Cameras {
-    cameras_of(&camera_capture::cameras())
+    listed(&camera_capture::cameras())
 }
 
 /// `cameras` as the core lists them, each known by its name, with the
-/// system's default.
-fn cameras_of(cameras: &[CameraInfo]) -> Cameras {
-    Cameras {
-        cameras: cameras
+/// system's default as it is now.
+fn listed(cameras: &[CameraInfo]) -> Cameras {
+    Cameras::new(
+        cameras
             .iter()
-            .map(|camera| Camera {
-                id: CameraId::from(camera.name.clone()),
-                name: camera.name.clone(),
-            })
+            .map(|camera| Camera::new(camera.name.as_str(), camera.name.as_str()))
             .collect(),
-        default: camera_capture::default_camera().map(|camera| camera.name),
-    }
+        camera_capture::default_camera().map(|camera| CameraId::from(camera.name)),
+    )
 }
 
 /// One frame a camera took.
@@ -48,80 +44,153 @@ impl CameraFrame {
     /// The frame as GPUI draws it, its pixels shared with it; `None` for a
     /// frame in a format GPUI doesn't draw.
     #[must_use]
-    pub fn drawn(&self) -> Option<gpui::SurfaceSource> {
+    pub fn surface(&self) -> Option<gpui::SurfaceSource> {
         gpui::SurfaceSource::drawable(self.0.pixel_buffer())
     }
 }
 
 /// A camera being captured. Dropping it stops the camera.
-pub struct Capture(#[expect(dead_code, reason = "held so that the camera runs")] CameraCapture);
+pub struct Capture {
+    /// The capture; held so that the camera runs.
+    _capture: CameraCapture,
+}
 
 impl Capture {
-    /// Starts capturing the camera `choice` stands for at 1280 by 720: the
-    /// chosen one when the machine has it, the system's default otherwise.
-    /// `on_event` gets each frame and, once, why the camera stopped. This
-    /// takes about a second: call it off the thread that draws.
+    /// Starts capturing the camera `choice` stands for: the chosen one
+    /// when the machine has it, the system's default otherwise. `on_event`
+    /// gets each frame and, once, why the camera stopped. This takes about
+    /// a second: call it off the thread that draws.
     ///
     /// # Errors
     ///
-    /// [`MediaError::NoCamera`] when the machine has no camera;
-    /// [`MediaError::CameraFailed`] when the camera can't be opened;
-    /// [`MediaError::CameraRefused`] when the operating system refuses this
-    /// app the camera.
+    /// [`CameraError::NoCamera`] when the machine has no camera, and
+    /// otherwise why the camera couldn't be opened.
     pub fn start(
         choice: &CameraChoice,
         on_event: impl Fn(Captured) + Send + Sync + 'static,
-    ) -> Result<Self, MediaError> {
+    ) -> Result<Self, CameraError> {
         let cameras = camera_capture::cameras();
-        let camera = cameras_of(&cameras)
-            .chosen(choice)
-            .and_then(|chosen| cameras.iter().find(|camera| camera.name == chosen.name))
-            .ok_or(MediaError::NoCamera)?;
-        let name = camera.name.clone();
-        let stopped_name = name.clone();
-        CameraCapture::start(&camera.unique_id, move |event| {
+        let camera = listed(&cameras)
+            .chosen_index(choice)
+            .and_then(|index| cameras.get(index))
+            .ok_or(CameraError::NoCamera)?;
+        let stopped = camera.name.clone();
+        let capture = CameraCapture::start(&camera.unique_id, move |event| {
             on_event(match event {
                 CaptureEvent::Frame(frame) => Captured::Frame(CameraFrame(frame)),
-                CaptureEvent::Stopped(error) => Captured::Stopped(camera_error(&stopped_name, &error)),
+                CaptureEvent::Stopped(error) => Captured::Stopped(
+                    Failure {
+                        camera: &stopped,
+                        step: CameraStep::Capture,
+                        error,
+                    }
+                    .into(),
+                ),
             });
         })
-        .map(Self)
-        .map_err(|error| camera_error(&name, &error))
+        .map_err(|error| Failure {
+            camera: &camera.name,
+            step: CameraStep::Open,
+            error,
+        })?;
+        Ok(Self { _capture: capture })
     }
 }
 
-/// Why the camera `name` isn't captured, from the capture's `error`.
-fn camera_error(name: &str, error: &CaptureError) -> MediaError {
-    let message = match error {
-        CaptureError::Refused => return MediaError::CameraRefused,
-        CaptureError::InUse => format!("{name} is in use by another app."),
-        CaptureError::Disconnected => format!("{name} was disconnected."),
-        CaptureError::NotFound { unique_id: _ } => format!("{name} isn't connected."),
-        CaptureError::Other { code, message } => {
-            format!(
-                "{name} failed: {} (AVFoundation error {code}).",
-                message.trim_end_matches('.')
-            )
+/// A camera that isn't captured.
+struct Failure<'camera> {
+    /// The camera's name.
+    camera: &'camera str,
+    /// What it was being asked to do.
+    step: CameraStep,
+    /// Why it isn't captured, as the capture has it.
+    error: CaptureError,
+}
+
+impl From<Failure<'_>> for CameraError {
+    /// Why the camera isn't captured, as the core names it. A camera that
+    /// is gone when it is opened was disconnected since it was listed.
+    fn from(failure: Failure<'_>) -> Self {
+        let camera = failure.camera.to_owned();
+        match failure.error {
+            CaptureError::Refused => Self::AccessRefused,
+            CaptureError::InUse => Self::InUse { camera },
+            CaptureError::Disconnected | CaptureError::NotFound { unique_id: _ } => Self::Disconnected { camera },
+            CaptureError::Other { code, message } => Self::Failed {
+                camera,
+                step: failure.step,
+                code: format!("AVFoundation error {code}"),
+                text: message,
+            },
         }
-    };
-    MediaError::CameraFailed { message }
+    }
 }
 
 #[cfg(test)]
 mod unit_tests {
     use super::*;
 
+    /// Why the built-in camera isn't captured after `error` at `step`.
+    fn failed(step: CameraStep, error: CaptureError) -> CameraError {
+        Failure {
+            camera: "FaceTime HD Camera",
+            step,
+            error,
+        }
+        .into()
+    }
+
     #[test]
     fn a_camera_that_cant_be_captured_is_named() {
+        let camera = "FaceTime HD Camera".to_owned();
+
         assert_eq!(
-            camera_error("FaceTime HD Camera", &CaptureError::InUse),
-            MediaError::CameraFailed {
-                message: "FaceTime HD Camera is in use by another app.".to_owned(),
-            }
+            failed(CameraStep::Open, CaptureError::InUse),
+            CameraError::InUse { camera: camera.clone() }
         );
         assert_eq!(
-            camera_error("FaceTime HD Camera", &CaptureError::Refused),
-            MediaError::CameraRefused
+            failed(CameraStep::Capture, CaptureError::Disconnected),
+            CameraError::Disconnected { camera }
+        );
+    }
+
+    #[test]
+    fn a_camera_that_is_gone_when_it_is_opened_was_disconnected() {
+        let gone = CaptureError::NotFound {
+            unique_id: "0x1420000005ac8600".to_owned(),
+        };
+
+        assert_eq!(
+            failed(CameraStep::Open, gone),
+            CameraError::Disconnected {
+                camera: "FaceTime HD Camera".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn a_failure_with_no_variant_keeps_its_step_code_and_text() {
+        let unknown = CaptureError::Other {
+            code: -11800,
+            message: "The operation could not be completed".to_owned(),
+        };
+
+        assert_eq!(
+            failed(CameraStep::Capture, unknown),
+            CameraError::Failed {
+                camera: "FaceTime HD Camera".to_owned(),
+                step: CameraStep::Capture,
+                code: "AVFoundation error -11800".to_owned(),
+                text: "The operation could not be completed".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn a_camera_the_system_refuses_is_refused() {
+        assert_eq!(
+            failed(CameraStep::Open, CaptureError::Refused),
+            CameraError::AccessRefused
         );
     }
 }

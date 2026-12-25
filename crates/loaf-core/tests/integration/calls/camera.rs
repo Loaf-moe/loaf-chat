@@ -1,9 +1,12 @@
 //! This device's camera in a call, the pictures the call's people send,
 //! and how loud a screen share is heard.
 
-use loaf_core::calls::{Camera, CameraId, CameraState, Cameras, NotSeen, Picture, PictureId, PictureKind};
+use loaf_core::calls::{
+    Camera, CameraError, CameraFailures, CameraId, CameraState, Cameras, NotSeen, Picture, PictureId, PictureKind,
+    PictureSender,
+};
 use loaf_core::fakes::CameraCall;
-use loaf_core::ports::media_engine::MediaPicture;
+use loaf_core::ports::media_engine::{CameraUnsent, MediaPicture};
 
 use super::*;
 
@@ -116,29 +119,43 @@ async fn a_join_leaves_the_camera_off_after_a_call_that_had_it_on() {
     assert_eq!(fixture.own_connection().camera_calls, []);
 }
 
+/// The next camera failure the account's calls report.
+async fn next_failure(failures: &mut CameraFailures) -> NotSeen {
+    timeout(Duration::from_secs(5), failures.next()).await.unwrap().unwrap()
+}
+
+/// The built-in camera, held by another app.
+fn in_use() -> CameraError {
+    CameraError::InUse {
+        camera: "FaceTime HD Camera".to_owned(),
+    }
+}
+
 #[tokio::test]
 async fn a_camera_that_cant_be_sent_leaves_the_call_connected_and_the_camera_off() {
-    let in_use = "FaceTime HD Camera is in use".to_owned();
     let refused_track = "track limit reached".to_owned();
     let fixture = account_in_lounge().await;
+    let host = fixture.sfu_host();
     let refusals = [
-        (MediaError::CameraRefused, NotSeen::CameraRefused),
-        (MediaError::NoCamera, NotSeen::NoCamera),
         (
-            MediaError::CameraFailed {
-                message: in_use.clone(),
-            },
-            NotSeen::CameraFailed { text: in_use },
+            CameraUnsent::from(CameraError::AccessRefused),
+            NotSeen::Camera(CameraError::AccessRefused),
+        ),
+        (CameraUnsent::from(in_use()), NotSeen::Camera(in_use())),
+        (
+            CameraUnsent::Unreachable,
+            NotSeen::BackendUnreachable { host: host.clone() },
         ),
         (
-            MediaError::Other {
+            CameraUnsent::NotTaken {
                 message: refused_track.clone(),
             },
             NotSeen::CameraNotSent {
-                host: fixture.sfu_host(),
+                host: host.clone(),
                 text: refused_track,
             },
         ),
+        (CameraUnsent::NotSentAgain, NotSeen::CameraNotSentAgain { host }),
     ];
     fixture.join_lounge().await;
 
@@ -155,42 +172,56 @@ async fn a_camera_that_cant_be_sent_leaves_the_call_connected_and_the_camera_off
 }
 
 #[tokio::test]
-async fn starting_the_camera_again_forgets_why_it_wasnt_seen() {
+async fn a_camera_that_fails_twice_for_one_reason_is_reported_twice() {
     let fixture = account_in_lounge().await;
     fixture.join_lounge().await;
-    fixture.device.media.refuse_camera(MediaError::NoCamera);
-    fixture.calls().turn_camera_on();
-    fixture
-        .wait_for_camera(CameraState::Off, Some(&NotSeen::NoCamera))
-        .await;
+    let mut failures = fixture.calls().camera_failures();
+    fixture.device.media.refuse_camera(CameraError::NoCamera);
 
-    // A second failure for the same reason is then a change of its own.
-    fixture.device.media.hold_camera_answers();
-    fixture.calls().turn_camera_on();
+    let no_camera = NotSeen::Camera(CameraError::NoCamera);
 
-    fixture.wait_for_camera(CameraState::Starting, None).await;
+    // A press while the camera is being started does nothing, so the
+    // second comes after the first has failed.
+    fixture.calls().turn_camera_on();
+    assert_eq!(next_failure(&mut failures).await, no_camera);
+    fixture.calls().turn_camera_on();
+    assert_eq!(next_failure(&mut failures).await, no_camera);
 }
 
 #[tokio::test]
 async fn a_camera_that_stops_giving_frames_is_off() {
     let fixture = account_in_lounge().await;
     fixture.join_with_camera_on().await;
-    let unplugged = "the camera was disconnected".to_owned();
+    let mut failures = fixture.calls().camera_failures();
+    let unplugged = CameraError::Disconnected {
+        camera: "FaceTime HD Camera".to_owned(),
+    };
 
-    fixture.emit(
-        &fixture.tokens,
-        MediaEvent::CameraNotSent(MediaError::CameraFailed {
-            message: unplugged.clone(),
-        }),
-    );
+    fixture.emit(&fixture.tokens, MediaEvent::CameraNotSent(unplugged.clone().into()));
 
-    fixture
-        .wait_for_camera(CameraState::Off, Some(&NotSeen::CameraFailed { text: unplugged }))
-        .await;
+    let unplugged = NotSeen::Camera(unplugged);
+    fixture.wait_for_camera(CameraState::Off, Some(&unplugged)).await;
+    assert_eq!(next_failure(&mut failures).await, unplugged);
 }
 
 #[tokio::test]
-async fn turning_the_camera_on_while_the_own_backend_is_down_fails_at_once() {
+async fn a_camera_that_is_off_takes_no_failure() {
+    let fixture = account_in_lounge().await;
+    fixture.join_lounge().await;
+
+    fixture.emit(&fixture.tokens, MediaEvent::CameraNotSent(in_use().into()));
+    // Taken in before what the connection reports next.
+    fixture.emit(
+        &fixture.tokens,
+        MediaEvent::Pictures(vec![sent_by(OWN_IDENTITY, PictureKind::Camera, 9)]),
+    );
+
+    wait_until(async || !pictures_of(&fixture.calls()).await.is_empty()).await;
+    fixture.wait_for_camera(CameraState::Off, None).await;
+}
+
+#[tokio::test]
+async fn turning_the_camera_on_while_the_own_backend_is_down_fails_each_time() {
     let theirs = start_token_service().await;
     let fixture = account_in(lounge_room().in_call_on(&theirs.url(), &[myra()])).await;
     fixture
@@ -202,12 +233,49 @@ async fn turning_the_camera_on_while_the_own_backend_is_down_fails_at_once() {
         host: fixture.sfu_host(),
     };
     fixture.wait_for_unsent(&[NotHeard::Backend(unreachable.clone())]).await;
+    let mut failures = fixture.calls().camera_failures();
 
     fixture.calls().turn_camera_on();
+    fixture.calls().turn_camera_on();
+
+    let down = NotSeen::Backend(unreachable);
+    fixture.wait_for_camera(CameraState::Off, Some(&down)).await;
+    assert_eq!(next_failure(&mut failures).await, down);
+    assert_eq!(next_failure(&mut failures).await, down);
+}
+
+#[tokio::test]
+async fn a_camera_that_waits_for_the_own_backend_is_off_when_it_cant_be_connected() {
+    let theirs = start_token_service().await;
+    let fixture = account_in(lounge_room().in_call_on(&theirs.url(), &[myra()])).await;
+    fixture.device.media.hold_connects_to(&fixture.sfu_host());
+    fixture.join_lounge().await;
+    fixture.calls().turn_camera_on();
+    fixture.wait_for_camera(CameraState::Starting, None).await;
 
     fixture
-        .wait_for_camera(CameraState::Off, Some(&NotSeen::Backend(unreachable)))
-        .await;
+        .device
+        .media
+        .fail_connects_to(&fixture.sfu_host(), MediaError::Unreachable);
+    fixture.device.media.release_connects();
+
+    let down = NotSeen::Backend(CallError::BackendUnreachable {
+        host: fixture.sfu_host(),
+    });
+    fixture.wait_for_camera(CameraState::Off, Some(&down)).await;
+}
+
+#[tokio::test]
+async fn a_connection_that_drops_and_comes_back_keeps_the_camera_on() {
+    let fixture = account_in_lounge().await;
+    fixture.join_with_camera_on().await;
+
+    fixture.emit(&fixture.tokens, MediaEvent::Reconnecting);
+    wait_for_connection(&mut fixture.calls().status(), CallConnection::Reconnecting).await;
+    fixture.emit(&fixture.tokens, MediaEvent::Reconnected);
+
+    fixture.wait_for_camera(CameraState::On, None).await;
+    assert_eq!(fixture.own_connection().camera_calls, [CameraCall::Start]);
 }
 
 #[tokio::test]
@@ -265,8 +333,7 @@ async fn the_camera_turned_on_off_and_on_again_ends_on() {
     fixture
         .wait_for_camera_calls(&[CameraCall::Start, CameraCall::Stop, CameraCall::Start])
         .await;
-    // The first start's answer is dropped; the second's turns it on.
-    fixture.emit(&fixture.tokens, MediaEvent::CameraSent);
+    // The connection, asked to start last, answers once.
     fixture.emit(&fixture.tokens, MediaEvent::CameraSent);
     fixture.wait_for_camera(CameraState::On, None).await;
 }
@@ -311,6 +378,7 @@ async fn pictures_follow_the_connections() {
     fixture.join_lounge().await;
     assert_eq!(pictures_of(&fixture.calls()).await, []);
     fixture.wait_for_connection_to(&theirs).await;
+    fixture.wait_for_connection_to(&fixture.tokens).await;
 
     fixture.emit(
         &theirs,
@@ -330,19 +398,19 @@ async fn pictures_follow_the_connections() {
             user: alice,
             kind: PictureKind::Camera,
             id: PictureId::from(3),
-            own: true,
+            sender: PictureSender::ThisDevice,
         },
         Picture {
             user: myra_id(),
             kind: PictureKind::Camera,
             id: PictureId::from(1),
-            own: false,
+            sender: PictureSender::AnotherDevice,
         },
         Picture {
             user: myra_id(),
             kind: PictureKind::Screen,
             id: PictureId::from(2),
-            own: false,
+            sender: PictureSender::AnotherDevice,
         },
     ];
     wait_until(async || pictures_of(&fixture.calls()).await == all).await;
@@ -441,14 +509,11 @@ async fn the_chosen_camera_reaches_the_engine_and_outlasts_the_session() {
 #[tokio::test]
 async fn the_machines_cameras_are_the_engines() {
     let fixture = account_in_lounge().await;
-    let cameras = Cameras {
-        cameras: vec![Camera {
-            id: CameraId::from("FaceTime HD Camera".to_owned()),
-            name: "FaceTime HD Camera".to_owned(),
-        }],
-        default: Some("FaceTime HD Camera".to_owned()),
-    };
+    let cameras = Cameras::new(
+        vec![Camera::new("FaceTime HD Camera", "FaceTime HD Camera")],
+        Some("FaceTime HD Camera".into()),
+    );
     fixture.device.media.set_cameras(cameras.clone());
 
-    assert_eq!(fixture.calls().cameras(), Ok(cameras));
+    assert_eq!(fixture.calls().cameras(), cameras);
 }

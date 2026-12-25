@@ -449,8 +449,6 @@ pub const CANT_BE_HEARD: &str = "you can't be heard";
 pub const NOT_EVERYONE_HEARS: &str = "not everyone can hear you";
 /// The banner's title when the machine's audio devices can't be listed.
 pub const COULDNT_LIST_DEVICES: &str = "couldn't list audio devices";
-/// The banner's title when the machine's cameras can't be listed.
-pub const COULDNT_LIST_CAMERAS: &str = "couldn't list cameras";
 /// The banner's title when the operating system refused the camera.
 pub const CAMERA_BLOCKED: &str = "camera blocked";
 /// The line under [`CAMERA_BLOCKED`].
@@ -466,12 +464,45 @@ pub const NO_CAMERA_HERE: &str = "This computer has no camera.";
 /// The banner's title when the camera couldn't be opened or sent.
 pub const CAMERA_DIDNT_START: &str = "camera didn't start";
 
-/// The line under [`CAMERA_DIDNT_START`] for a camera that couldn't be
-/// opened or stopped giving frames: `text` is the media engine's own, which
-/// names the camera.
+/// Why a camera isn't captured, for `error`: the line under its banner's
+/// title.
 #[must_use]
-pub fn camera_failed(text: &str) -> String {
-    format!("{}.", text.trim_end_matches('.'))
+pub fn camera_error(error: &CameraError) -> String {
+    match error {
+        CameraError::AccessRefused => CAMERA_REFUSED.to_owned(),
+        CameraError::AccessNotAsked { text } => {
+            format!(
+                "macOS couldn't be asked for the camera: {}.",
+                text.trim_end_matches('.')
+            )
+        }
+        CameraError::NoCamera => NO_CAMERA_HERE.to_owned(),
+        CameraError::NotPermitted { path } => format!("Linux denied loaf access to the camera at {path}."),
+        CameraError::InUse { camera } => format!("{camera} is in use by another app."),
+        CameraError::Disconnected { camera } => format!("{camera} was disconnected."),
+        CameraError::WrongFormat { camera, format } => {
+            format!("{camera} gives {format} pictures, which loaf doesn't capture.")
+        }
+        CameraError::Failed {
+            camera,
+            step,
+            code,
+            text,
+        } => {
+            let text = text.trim_end_matches('.');
+            match step {
+                CameraStep::Open => format!("{camera} couldn't be opened: {text} ({code})."),
+                CameraStep::Configure => format!("{camera} couldn't be set up: {text} ({code})."),
+                CameraStep::Capture => format!("{camera} stopped: {text} ({code})."),
+            }
+        }
+        CameraError::ShortFrame { camera, bytes, whole } => {
+            format!("{camera} stopped: it gave a frame of {bytes} bytes, not {whole}.")
+        }
+        CameraError::CaptureStopped { text } => {
+            format!("The camera's capture stopped: {}.", text.trim_end_matches('.'))
+        }
+    }
 }
 
 /// The line under [`CAMERA_DIDNT_START`] for a camera the call backend at
@@ -630,6 +661,7 @@ pub fn call_error(channel: &str, error: &CallError) -> String {
                 user.as_str()
             )
         }
+        | CallError::BackendUnreachable { host: unreachable } => backend_unreachable(unreachable),
         CallError::NoAudioOutput { text } => match text.trim_end_matches('.') {
             "" => "Couldn't open the audio output.".to_owned(),
             text => format!("Couldn't open the audio output: {text}."),

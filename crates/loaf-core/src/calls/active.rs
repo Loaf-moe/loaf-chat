@@ -50,12 +50,16 @@ pub(crate) struct CallsService {
     microphone_retries: Arc<Notify>,
     /// The call settings the apps observe, which the store keeps.
     audio: watch::Sender<CallSettings>,
+    settings: watch::Sender<CallSettings>,
     /// Who in the call is speaking and who is muted, as the apps observe it.
     voices: watch::Sender<Vec<Voice>>,
     /// Who in the call sends which picture, as the apps observe it.
     pictures: watch::Sender<Vec<Picture>>,
     /// Where the calls report a device that fell back.
     fallbacks: broadcast::Sender<DeviceFallback>,
+    /// Where the calls report a camera that couldn't be started or
+    /// stopped being sent.
+    camera_failures: broadcast::Sender<NotSeen>,
     /// The calls the homeserver may still hold something of.
     calls: Mutex<RunningCalls>,
 }
@@ -125,8 +129,8 @@ impl CallsService {
         choose_device(&*media, AudioDirection::Input, &settings.input);
         choose_device(&*media, AudioDirection::Output, &settings.output);
         media.choose_camera(&settings.camera);
-        let audio = watch::Sender::new(settings);
-        runtime.spawn(keep_settings(stored, audio.subscribe()));
+        let settings = watch::Sender::new(settings);
+        runtime.spawn(keep_settings(stored, settings.subscribe()));
         Self {
             runtime,
             client: client.clone(),
@@ -137,6 +141,7 @@ impl CallsService {
             voices: watch::Sender::new(Vec::new()),
             pictures: watch::Sender::new(Vec::new()),
             fallbacks: DeviceFallbacks::sender(),
+            camera_failures: CameraFailures::sender(),
             calls: Mutex::default(),
         }
     }
@@ -154,7 +159,7 @@ impl CallsService {
 
     /// The call settings now and as they change.
     pub(crate) fn settings(&self) -> CallSettingsChanges {
-        CallSettingsChanges::new(self.audio.subscribe())
+        CallSettingsChanges::new(self.settings.subscribe())
     }
 
     /// The machine's audio devices as they are now.
@@ -184,7 +189,7 @@ impl CallsService {
 
     /// Sets how loud `person` is heard.
     pub(crate) fn set_volume_of(&self, person: &UserId, volume: PersonVolume) {
-        self.change_settings(|settings| settings.set_volume_of(person, volume));
+        self.change_settings(|settings| settings.volumes.set(person, volume));
     }
 
     /// Captures from `choice`.
@@ -206,15 +211,13 @@ impl CallsService {
     }
 
     /// The machine's cameras as they are now.
-    ///
-    /// # Errors
-    ///
-    /// The machine's cameras couldn't be read.
-    pub(crate) fn cameras(&self) -> Result<Cameras, CallError> {
-        self.media.cameras().map_err(|error| CallError::Other {
-            code: CAMERA_FAILURE.to_owned(),
-            text: error.to_string(),
-        })
+    pub(crate) fn cameras(&self) -> Cameras {
+        self.media.cameras()
+    }
+
+    /// Each camera failure of a call, from here on.
+    pub(crate) fn camera_failures(&self) -> CameraFailures {
+        CameraFailures::of(&self.camera_failures)
     }
 
     /// Who in the account's call sends which picture, now and as it
@@ -256,7 +259,7 @@ impl CallsService {
     /// now, for tests that quit the app.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn are_settings_kept(&self) -> bool {
-        let now = KeptSettings::from(&*self.audio.borrow());
+        let now = KeptSettings::from(&*self.settings.borrow());
         KeptSettings::load(&StoredSettings::new(&self.client)).await == Some(now)
     }
 
@@ -269,7 +272,7 @@ impl CallsService {
     /// Makes `change` to the call settings, and tells whoever observes
     /// them when it changed something.
     fn change_settings(&self, change: impl FnOnce(&mut CallSettings)) {
-        self.audio.send_if_modified(|settings| {
+        self.settings.send_if_modified(|settings| {
             let before = settings.clone();
             change(settings);
             *settings != before
@@ -308,7 +311,10 @@ impl CallsService {
             audio: CallAudio {
                 settings: self.audio.subscribe(),
                 microphone_retries: Arc::clone(&self.microphone_retries),
+            context: CallContext {
+                settings: self.settings.subscribe(),
                 fallbacks: self.fallbacks.clone(),
+                camera_failures: self.camera_failures.clone(),
             },
         };
         let observed = Observed {
@@ -483,6 +489,8 @@ struct CallTask {
     room: CallRoom,
     /// Carries the call's media, on the account's audio.
     media: CallEngine,
+    /// The account's settings and reports, as the call takes them.
+    context: CallContext,
     /// What the account asks of the call.
     commands: UnboundedReceiver<CallCommand>,
     /// Reports the call's status.
@@ -549,10 +557,11 @@ impl CallTask {
 
 /// What carries a call's media, and the audio it runs on.
 struct CallEngine {
+/// What carries a call's media, and what the call takes of the account.
     /// Carries the media.
     engine: Arc<dyn MediaEngine>,
-    /// The account's audio, as the call takes it.
-    audio: CallAudio,
+    /// The account's settings and reports, as the call takes them.
+    context: CallContext,
     /// What the account asks of the call.
     commands: UnboundedReceiver<CallCommand>,
 }

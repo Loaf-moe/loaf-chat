@@ -1944,7 +1944,9 @@ fn changed_settings(muted: bool) -> CallSettings {
         input: device_named("Yeti Nano"),
         output: device_named("Headphones"),
         camera: CameraChoice::SystemDefault,
-        volumes: vec![(carol_id(), PersonVolume::try_from(150).unwrap())],
+        volumes: [(carol_id(), PersonVolume::try_from(150).unwrap())]
+            .into_iter()
+            .collect(),
     }
 }
 
@@ -1967,7 +1969,7 @@ async fn a_person_set_back_to_as_sent_is_no_longer_listed() {
 
     calls.set_volume_of(&carol_id(), PersonVolume::default());
 
-    assert_eq!(settings_of(&calls).await.volumes, vec![]);
+    assert_eq!(settings_of(&calls).await.volumes, PersonVolumes::none());
 }
 
 #[tokio::test]

@@ -3,16 +3,18 @@
 //! the camera in the call settings panel.
 
 use alloc::sync::Arc;
+use core::sync::atomic::{AtomicBool, Ordering};
 use core::time::Duration;
 
 use gpui::{
     I420Planes, MouseButton, PaintSurface, SurfaceSource, TestAppContext, VideoRotation, VideoStream,
     VisualTestContext, YuvMatrix, YuvRange, px,
 };
-use loaf_core::calls::{Camera, CameraChoice, CameraId, Cameras, PictureId, PictureKind};
+use loaf_core::calls::{Camera, CameraChoice, CameraError, Cameras, PictureId, PictureKind};
 use loaf_core::fakes::CameraCall;
-use loaf_core::ports::media_engine::{MediaError, MediaEvent, MediaPicture};
-use loaf_desktop::messages;
+use loaf_core::ports::media_engine::{CameraUnsent, MediaEvent, MediaPicture};
+use loaf_desktop::ui::video::VideoFeed;
+use loaf_desktop::{PictureSubscription, messages};
 
 #[cfg(target_os = "macos")]
 use crate::support::button;
@@ -105,7 +107,7 @@ fn the_camera_control_turns_the_camera_on_and_off(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_refused_camera_shows_its_banner_until_the_camera_starts(cx: &mut TestAppContext) {
     let ports = Ports::new();
-    ports.media.refuse_camera(MediaError::CameraRefused);
+    ports.media.refuse_camera(CameraError::AccessRefused);
     let (cx, _voice) = open_in_call(cx, &ports);
     let blocked = banner(messages::CAMERA_BLOCKED, messages::CAMERA_REFUSED);
 
@@ -137,7 +139,7 @@ fn a_refused_camera_shows_its_banner_until_the_camera_starts(cx: &mut TestAppCon
 #[gpui::test]
 fn a_refused_cameras_banner_goes_with_the_call(cx: &mut TestAppContext) {
     let ports = Ports::new();
-    ports.media.refuse_camera(MediaError::CameraRefused);
+    ports.media.refuse_camera(CameraError::AccessRefused);
     let (cx, _voice) = open_in_call(cx, &ports);
     let blocked = banner(messages::CAMERA_BLOCKED, messages::CAMERA_REFUSED);
     click(cx, &icon_button(messages::TURN_CAMERA_ON));
@@ -151,7 +153,7 @@ fn a_refused_cameras_banner_goes_with_the_call(cx: &mut TestAppContext) {
 #[gpui::test]
 fn no_camera_shows_its_banner_for_five_seconds_each_time(cx: &mut TestAppContext) {
     let ports = Ports::new();
-    ports.media.refuse_camera(MediaError::NoCamera);
+    ports.media.refuse_camera(CameraError::NoCamera);
     let (cx, _voice) = open_in_call(cx, &ports);
     let none = banner(messages::NO_CAMERA, messages::NO_CAMERA_HERE);
 
@@ -168,25 +170,23 @@ fn no_camera_shows_its_banner_for_five_seconds_each_time(cx: &mut TestAppContext
     wait_until_gone(cx, &none);
 
     // The same failure again is said again.
-    ports.media.hold_camera_answers();
     click(cx, &icon_button(messages::TURN_CAMERA_ON));
-    wait_for(cx, &icon_button(messages::TURN_CAMERA_OFF));
-    ports
-        .media
-        .emit("sfu.", MediaEvent::CameraNotSent(MediaError::NoCamera));
     wait_for(cx, &none);
 }
+
+/// The built-in camera's name.
+const BUILT_IN: &str = "FaceTime HD Camera";
 
 #[gpui::test]
 fn a_camera_that_didnt_start_names_what_failed_for_five_seconds(cx: &mut TestAppContext) {
     let ports = Ports::new();
-    ports.media.refuse_camera(MediaError::CameraFailed {
-        message: "FaceTime HD Camera: the camera is in use by another application".to_owned(),
+    ports.media.refuse_camera(CameraError::InUse {
+        camera: BUILT_IN.to_owned(),
     });
     let (cx, voice) = open_in_call(cx, &ports);
     let in_use = error_banner(
         messages::CAMERA_DIDNT_START,
-        "FaceTime HD Camera: the camera is in use by another application.",
+        "FaceTime HD Camera is in use by another app.",
     );
 
     click(cx, &icon_button(messages::TURN_CAMERA_ON));
@@ -198,7 +198,7 @@ fn a_camera_that_didnt_start_names_what_failed_for_five_seconds(cx: &mut TestApp
     wait_until_gone(cx, &in_use);
 
     // A camera the backend didn't take names the backend.
-    ports.media.refuse_camera(MediaError::Other {
+    ports.media.refuse_camera(CameraUnsent::NotTaken {
         message: "track limit reached".to_owned(),
     });
     click(cx, &icon_button(messages::TURN_CAMERA_ON));
@@ -210,6 +210,25 @@ fn a_camera_that_didnt_start_names_what_failed_for_five_seconds(cx: &mut TestApp
             &format!("{host} didn't take the camera: track limit reached."),
         ),
     );
+}
+
+#[gpui::test]
+fn a_camera_that_stops_in_a_call_says_why_and_is_off(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _voice) = open_in_call(cx, &ports);
+    click(cx, &icon_button(messages::TURN_CAMERA_ON));
+    wait_for(cx, &icon_button(messages::TURN_CAMERA_OFF));
+
+    let unplugged = CameraError::Disconnected {
+        camera: BUILT_IN.to_owned(),
+    };
+    ports.media.emit("sfu.", MediaEvent::CameraNotSent(unplugged.into()));
+
+    wait_for(
+        cx,
+        &error_banner(messages::CAMERA_DIDNT_START, "FaceTime HD Camera was disconnected."),
+    );
+    wait_for(cx, &icon_button(messages::TURN_CAMERA_ON));
 }
 
 #[gpui::test]
@@ -243,34 +262,60 @@ fn the_grid_shows_only_in_the_calls_own_channel(cx: &mut TestAppContext) {
     wait_until_gone(cx, &tile(1));
 }
 
+/// A picture's subscription that keeps whether it is received.
+#[derive(Default)]
+struct Subscribed(AtomicBool);
+
+impl PictureSubscription for Subscribed {
+    fn set_received(&self, received: bool) {
+        self.0.store(received, Ordering::SeqCst);
+    }
+}
+
+impl Subscribed {
+    /// Whether the picture is received.
+    fn is_received(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// A picture someone sends, as the engine carries it: its number and its
+/// subscription.
+fn subscribe(ports: &Ports) -> (u64, Arc<Subscribed>) {
+    let subscribed = Arc::new(Subscribed::default());
+    let subscription: Arc<dyn PictureSubscription> = Arc::<Subscribed>::clone(&subscribed);
+    let (id, _) = ports.frames.add_received(subscription);
+    (id.get(), subscribed)
+}
+
 #[gpui::test]
 fn pictures_are_received_only_while_the_pane_draws_them(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let (cx, _voice) = open_in_call(cx, &ports);
-    send_pictures(&ports, vec![picture(MYRA_IDENTITY, PictureKind::Camera, 1)]);
-    wait_for(cx, &tile(1));
-    assert_eq!(ports.frames.drawn(), [PictureId::from(1)]);
+    let (myras, myra) = subscribe(&ports);
+    send_pictures(&ports, vec![picture(MYRA_IDENTITY, PictureKind::Camera, myras)]);
+    wait_for(cx, &tile(myras));
+    assert!(myra.is_received());
 
     click(cx, &list_row("general"));
-    wait_until_gone(cx, &tile(1));
-    assert_eq!(ports.frames.drawn(), []);
+    wait_until_gone(cx, &tile(myras));
+    assert!(!myra.is_received());
 
     // A picture that starts while another room is open isn't received.
+    let (adalinds, adalind) = subscribe(&ports);
     send_pictures(
         &ports,
         vec![
-            picture(MYRA_IDENTITY, PictureKind::Camera, 1),
-            picture(ADALIND_IDENTITY, PictureKind::Camera, 2),
+            picture(MYRA_IDENTITY, PictureKind::Camera, myras),
+            picture(ADALIND_IDENTITY, PictureKind::Camera, adalinds),
         ],
     );
     cx.run_until_parked();
-    assert_eq!(ports.frames.drawn(), []);
+    assert!(!myra.is_received() && !adalind.is_received());
 
     click(cx, &list_row("hangout"));
-    wait_for(cx, &tile(2));
-    let mut drawn = ports.frames.drawn();
-    drawn.sort();
-    assert_eq!(drawn, [PictureId::from(1), PictureId::from(2)]);
+    wait_for(cx, &tile(adalinds));
+    assert!(myra.is_received() && adalind.is_received());
 }
 
 /// A grey picture of four pixels.
@@ -302,7 +347,8 @@ fn frame() -> SurfaceSource {
 fn a_tile_shows_the_avatar_until_its_picture_has_a_frame(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let (cx, _voice) = open_in_call(cx, &ports);
-    let (id, feed) = ports.frames.add(None);
+    let feed = VideoFeed::new();
+    let id = ports.frames.add_own(feed.clone());
     let avatar = format!("{} avatar", tile(id.get()));
 
     send_pictures(&ports, vec![picture(MYRA_IDENTITY, PictureKind::Camera, id.get())]);
@@ -324,8 +370,9 @@ fn painted(cx: &mut VisualTestContext) -> Vec<PaintSurface> {
 fn the_own_camera_is_mirrored_and_no_one_elses(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let (cx, _voice) = open_in_call(cx, &ports);
-    let (theirs, their_feed) = ports.frames.add(None);
-    let (own, own_feed) = ports.frames.add(None);
+    let (their_feed, own_feed) = (VideoFeed::new(), VideoFeed::new());
+    let theirs = ports.frames.add_own(their_feed.clone());
+    let own = ports.frames.add_own(own_feed.clone());
     their_feed.show(frame());
     own_feed.show(frame());
 
@@ -347,7 +394,8 @@ fn the_own_camera_is_mirrored_and_no_one_elses(cx: &mut TestAppContext) {
 fn a_picture_told_to_fit_shows_whole_in_its_tile(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let (cx, _voice) = open_in_call(cx, &ports);
-    let (id, feed) = ports.frames.add(None);
+    let feed = VideoFeed::new();
+    let id = ports.frames.add_own(feed.clone());
     // A square picture in a wide tile.
     feed.show(frame());
     send_pictures(&ports, vec![picture(MYRA_IDENTITY, PictureKind::Camera, id.get())]);
@@ -422,20 +470,23 @@ fn a_screen_share_takes_the_stage_and_the_newest_wins(cx: &mut TestAppContext) {
 fn a_share_that_isnt_drawn_isnt_received(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let (cx, _voice) = open_in_call(cx, &ports);
+    let (older, older_share) = subscribe(&ports);
+    let (camera, adalinds_camera) = subscribe(&ports);
+    let (newer, newer_share) = subscribe(&ports);
 
     send_pictures(
         &ports,
         vec![
-            picture(MYRA_IDENTITY, PictureKind::Screen, 5),
-            picture(ADALIND_IDENTITY, PictureKind::Camera, 6),
-            picture(ADALIND_IDENTITY, PictureKind::Screen, 7),
+            picture(MYRA_IDENTITY, PictureKind::Screen, older),
+            picture(ADALIND_IDENTITY, PictureKind::Camera, camera),
+            picture(ADALIND_IDENTITY, PictureKind::Screen, newer),
         ],
     );
 
-    wait_for(cx, &format!("{} screen", tile(7)));
-    let mut drawn = ports.frames.drawn();
-    drawn.sort();
-    assert_eq!(drawn, [PictureId::from(6), PictureId::from(7)]);
+    wait_for(cx, &format!("{} screen", tile(newer)));
+    wait_until(cx, |_| newer_share.is_received());
+    assert!(adalinds_camera.is_received());
+    assert!(!older_share.is_received());
 }
 
 #[gpui::test]
@@ -586,19 +637,16 @@ fn a_tiles_popover_closes_when_its_picture_ends_or_a_click_lands_outside(cx: &mu
 
 /// The camera named `name`.
 fn camera(name: &str) -> Camera {
-    Camera {
-        id: CameraId::from(name.to_owned()),
-        name: name.to_owned(),
-    }
+    Camera::new(name, name)
 }
 
 #[gpui::test]
 fn the_panel_lists_the_cameras_and_films_with_the_chosen_one(cx: &mut TestAppContext) {
     let ports = Ports::new();
-    ports.media.set_cameras(Cameras {
-        cameras: vec![camera("FaceTime HD Camera"), camera("Studio Display Camera")],
-        default: Some("FaceTime HD Camera".to_owned()),
-    });
+    ports.media.set_cameras(Cameras::new(
+        vec![camera(BUILT_IN), camera("Studio Display Camera")],
+        Some(BUILT_IN.into()),
+    ));
     let (cx, _voice) = open_in_call(cx, &ports);
 
     open_call_settings(cx);
@@ -611,7 +659,7 @@ fn the_panel_lists_the_cameras_and_films_with_the_chosen_one(cx: &mut TestAppCon
     assert!(is_shown(cx, &format!("{} chosen", menu_row(&default))));
     click(cx, &menu_row("Studio Display Camera"));
 
-    let studio = CameraChoice::Camera(CameraId::from("Studio Display Camera".to_owned()));
+    let studio = CameraChoice::Camera("Studio Display Camera".into());
     wait_until(cx, |_| ports.media.chosen_camera() == studio);
     wait_for(cx, "select camera reads Studio Display Camera");
     assert!(is_shown(cx, "popover call settings"), "choosing leaves the panel open");

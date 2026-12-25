@@ -181,7 +181,7 @@ impl Bridge {
         let status = statuses.next().now_or_never().flatten().unwrap_or(CallStatus::None);
         let (mut audio, mut voices, mut fallbacks) = (calls.audio()?, calls.voices()?, calls.device_fallbacks()?);
         let (mut settings, mut voices, mut fallbacks) = (calls.settings(), calls.voices(), calls.device_fallbacks());
-        let mut pictures = calls.pictures();
+        let (mut pictures, mut camera_failures) = (calls.pictures(), calls.camera_failures());
         // The settings now are ready at once, as the status is.
         let settings = audio.next().now_or_never().flatten().unwrap_or_default();
         Ok(cx.new(|cx| ObservedCall {
@@ -218,6 +218,13 @@ impl Bridge {
                 cx.spawn(async move |observed, cx| {
                     while let Some(fallback) = fallbacks.next().await {
                         if observed.update(cx, |_, cx| cx.emit(fallback)).is_err() {
+                            break;
+                        }
+                    }
+                }),
+                cx.spawn(async move |observed, cx| {
+                    while let Some(failure) = camera_failures.next().await {
+                        if observed.update(cx, |_, cx| cx.emit(failure)).is_err() {
                             break;
                         }
                     }
@@ -365,7 +372,7 @@ pub struct ObservedCall {
     pictures: Vec<Picture>,
     /// Apply the core's statuses, settings, voices and pictures to this
     /// entity, and emit each device that falls back.
-    _listen: [Task<()>; 5],
+    _listen: [Task<()>; 6],
 }
 
 impl EventEmitter<DeviceFallback> for ObservedCall {}

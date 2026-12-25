@@ -146,9 +146,7 @@ impl Choices {
 
 /// The camera a select reports as `key`.
 fn camera_keyed(key: &str) -> CameraChoice {
-    id_keyed(key).map_or(CameraChoice::SystemDefault, |id| {
-        CameraChoice::Camera(CameraId::from(id))
-    })
+    id_keyed(key).map_or(CameraChoice::SystemDefault, CameraChoice::Camera)
 }
 
 /// A group titled `title`: a select, over a slider when it has one.
@@ -215,6 +213,8 @@ impl RenderOnce for AudioPanel {
 
 #[cfg(test)]
 mod unit_tests {
+    use loaf_core::calls::AudioDeviceId;
+
     use super::*;
 
     #[test]

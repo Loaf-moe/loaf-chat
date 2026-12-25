@@ -53,11 +53,7 @@ pub trait MediaEngine: Send + Sync {
     fn set_microphone_volume(&self, volume: Volume);
 
     /// The machine's cameras as they are now.
-    ///
-    /// # Errors
-    ///
-    /// [`MediaError::Other`] when the machine's cameras can't be read.
-    fn cameras(&self) -> Result<Cameras, MediaError>;
+    fn cameras(&self) -> Cameras;
 
     /// Captures from `choice` from here on, in a call under way too.
     fn choose_camera(&self, choice: &CameraChoice);
@@ -138,12 +134,8 @@ pub enum MediaEvent {
     InputsChanged,
     /// This device's camera is captured and sent.
     CameraSent,
-    /// This device's camera isn't sent: [`MediaError::CameraRefused`] when
-    /// the operating system refuses the camera, [`MediaError::NoCamera`]
-    /// when the machine has no camera, [`MediaError::CameraFailed`] when
-    /// the camera can't be opened or stopped giving frames, [`MediaError::Other`] when the backend
-    /// refuses the track.
-    CameraNotSent(MediaError),
+    /// This device's camera isn't sent, or stopped being sent.
+    CameraNotSent(CameraUnsent),
     /// The pictures the connection carries, this device's included: all of
     /// them, whole, each time one changes.
     Pictures(Vec<MediaPicture>),
@@ -234,4 +226,27 @@ pub enum MicrophoneError {
 pub struct DeviceNotUsed {
     /// The engine's own text.
     pub message: String,
+}
+
+/// Why this device's camera isn't sent on a connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CameraUnsent {
+    /// The camera isn't captured.
+    Camera(CameraError),
+    /// The backend gave no answer when it was sent the camera's track.
+    Unreachable,
+    /// The backend didn't take the camera's track.
+    NotTaken {
+        /// The engine's own text.
+        message: String,
+    },
+    /// The backend has no camera's track after the connection came back.
+    NotSentAgain,
+}
+
+impl From<CameraError> for CameraUnsent {
+    /// A camera that isn't captured isn't sent.
+    fn from(error: CameraError) -> Self {
+        Self::Camera(error)
+    }
 }

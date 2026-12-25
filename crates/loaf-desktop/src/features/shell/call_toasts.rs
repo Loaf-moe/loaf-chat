@@ -8,8 +8,7 @@ use loaf_core::rooms::RoomId;
 use loaf_core::session::UserId;
 
 use crate::messages;
-use crate::platform::camera_access::CAMERA_SETTINGS;
-use crate::platform::microphone_access::MICROPHONE_SETTINGS;
+use crate::platform::device_access::GuardedDevice;
 use crate::ui::banner::{Banner, BannerTone};
 
 /// The banner that says the call's connection dropped and is being made
@@ -140,7 +139,7 @@ impl MicrophoneTrouble {
             Self::Refused => {
                 let banner =
                     Banner::new(BannerTone::Warning, messages::MICROPHONE_BLOCKED).body(messages::MICROPHONE_REFUSED);
-                match MICROPHONE_SETTINGS {
+                match GuardedDevice::Microphone.settings() {
                     Some(settings) => banner.action(messages::OPEN_SETTINGS, move |_, cx| cx.open_url(settings)),
                     None => banner,
                 }
@@ -296,7 +295,7 @@ mod unit_tests {
             unsent: Vec::new(),
             camera: CameraState::Off,
             unseen: None,
-            share_volumes: Vec::new(),
+            share_volumes: PersonVolumes::none(),
         })
     }
 
@@ -377,7 +376,7 @@ mod unit_tests {
             unsent: unsent.iter().copied().cloned().collect(),
             camera: CameraState::Off,
             unseen: None,
-            share_volumes: Vec::new(),
+            share_volumes: PersonVolumes::none(),
         })
     }
 

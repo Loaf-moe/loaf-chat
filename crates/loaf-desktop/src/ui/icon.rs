@@ -19,7 +19,8 @@ macro_rules! icon_names {
 
         impl IconName {
             /// Every icon.
-            pub const ALL: &[Self] = &[$(Self::$name,)*];
+            #[cfg(test)]
+            const ALL: &[Self] = &[$(Self::$name,)*];
 
             /// The asset path of the icon's file.
             #[must_use]

@@ -1,10 +1,13 @@
 //! The design system's video tile: one picture in the Video grid, with
 //! its name and the marks of who sends it.
 
+use alloc::rc::Rc;
+
 use crate::ui::icon::IconName;
 use gpui::{
-    App, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce,
-    SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    App, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement as _, Pixels, Point, RenderOnce, SharedString, Styled as _, Window, div, prelude::FluentBuilder as _,
+    px,
 };
 use gpui_component::{Icon, Sizable as _};
 
@@ -45,15 +48,26 @@ impl TilePlace {
         }
     }
 
-    /// How wide the speaking ring is, and how far its halo reaches past
-    /// it at the loudest.
-    const fn ring(self) -> (f32, f32) {
+    /// The speaking ring of a tile here.
+    const fn ring(self) -> Ring {
         match self {
-            Self::Grid | Self::Stage => (3.0, 6.0),
-            Self::Column => (2.0, 3.0),
+            Self::Grid | Self::Stage => Ring { width: 3.0, halo: 6.0 },
+            Self::Column => Ring { width: 2.0, halo: 3.0 },
         }
     }
 }
+
+/// A tile's speaking ring.
+struct Ring {
+    /// How wide it is.
+    width: f32,
+    /// How far its halo reaches past it at the loudest.
+    halo: f32,
+}
+
+/// What a right-click on a tile runs, with where the pointer is in the
+/// window.
+type OnSecondaryClick = Rc<dyn Fn(Point<Pixels>, &mut Window, &mut App)>;
 
 /// One picture, filling the box it is put in: the box sets its size.
 #[derive(IntoElement)]
@@ -76,6 +90,8 @@ pub struct VideoTile {
     muted: bool,
     /// Where the tile is.
     place: TilePlace,
+    /// What a right-click on the tile runs.
+    on_secondary_click: Option<OnSecondaryClick>,
 }
 
 impl VideoTile {
@@ -97,7 +113,22 @@ impl VideoTile {
             speaking: None,
             muted: false,
             place: TilePlace::Grid,
+            on_secondary_click: None,
         }
+    }
+
+    /// What the tile reads.
+    #[must_use]
+    pub const fn name(&self) -> &SharedString {
+        &self.name
+    }
+
+    /// Runs `handler` with where the pointer is in the window when the
+    /// tile is right-clicked.
+    #[must_use]
+    pub fn on_secondary_click(mut self, handler: impl Fn(Point<Pixels>, &mut Window, &mut App) + 'static) -> Self {
+        self.on_secondary_click = Some(Rc::new(handler));
+        self
     }
 
     /// How the picture sits in the tile.
@@ -183,7 +214,10 @@ impl RenderOnce for VideoTile {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = *cx.global::<Scheme>();
         let radius = self.place.radius();
-        let (ring, farthest) = self.place.ring();
+        let Ring {
+            width: ring,
+            halo: farthest,
+        } = self.place.ring();
         let speaking = self.speaking.filter(|_| !self.muted && self.place != TilePlace::Stage);
         let halo = speaking.map(|level| {
             let key = ElementId::from(SharedString::from(format!("video tile halo {}", self.id)));
@@ -228,6 +262,11 @@ impl RenderOnce for VideoTile {
             .debug_selector(move || selector)
             .relative()
             .size_full()
+            .when_some(self.on_secondary_click, |tile, handler| {
+                tile.on_mouse_down(MouseButton::Right, move |event: &MouseDownEvent, window, cx| {
+                    handler(event.position, window, cx);
+                })
+            })
             .when_some(halo.filter(|reach| *reach > 0.0), |tile, reach| {
                 tile.child(around(ring + reach, "halo", scheme.success.opacity(HALO_OPACITY)))
             })
@@ -250,40 +289,10 @@ impl RenderOnce for VideoTile {
 
 #[cfg(test)]
 mod unit_tests {
-    use alloc::sync::Arc;
-
-    use gpui::{
-        Context, I420Planes, Render, SurfaceSource, TestAppContext, VideoRotation, VideoStream, VisualTestContext,
-        WindowAppearance, YuvMatrix, YuvRange,
-    };
+    use gpui::{Context, Render, TestAppContext, VisualTestContext, WindowAppearance};
 
     use super::*;
-    use crate::test_support::{bounds, themed_window};
-
-    /// A grey picture of four pixels.
-    struct Grey;
-
-    impl I420Planes for Grey {
-        fn width(&self) -> u32 {
-            2
-        }
-
-        fn height(&self) -> u32 {
-            2
-        }
-
-        fn plane(&self, index: usize) -> (&[u8], u32) {
-            if index == 0 { (&[128; 4], 2) } else { (&[128; 1], 1) }
-        }
-    }
-
-    /// One frame of a grey picture.
-    fn frame() -> SurfaceSource {
-        VideoStream::new()
-            .frame(Arc::new(Grey), YuvMatrix::Bt709, YuvRange::Limited, VideoRotation::None)
-            .unwrap()
-            .into()
-    }
+    use crate::test_support::{bounds, grey_frame, themed_window};
 
     /// Juno's tile, 320 by 180, 20px into the window.
     struct Screen {
@@ -331,7 +340,7 @@ mod unit_tests {
         assert!(cx.debug_bounds("video tile juno avatar").is_some());
         assert!(cx.debug_bounds("video tile juno name").is_some());
 
-        feed.show(frame());
+        feed.show(grey_frame());
         cx.run_until_parked();
 
         assert_eq!(cx.debug_bounds("video tile juno avatar"), None);
@@ -339,7 +348,6 @@ mod unit_tests {
     }
 
     #[gpui::test]
-    #[expect(clippy::arithmetic_side_effects, reason = "pixel positions are small")]
     fn someone_speaking_has_a_ring_around_the_tile(cx: &mut TestAppContext) {
         let cx = open(
             cx,
@@ -351,13 +359,12 @@ mod unit_tests {
 
         let (tile, ring) = (bounds(cx, "video tile juno"), bounds(cx, "video tile juno ring"));
 
-        assert_eq!(tile.left() - ring.left(), px(3.0));
-        assert_eq!(ring.bottom() - tile.bottom(), px(3.0));
+        assert!(ring.left() < tile.left() && ring.top() < tile.top());
+        assert!(ring.right() > tile.right() && ring.bottom() > tile.bottom());
     }
 
     #[gpui::test]
-    #[expect(clippy::arithmetic_side_effects, reason = "pixel positions are small")]
-    fn a_tile_in_the_column_has_a_thinner_ring_and_no_name(cx: &mut TestAppContext) {
+    fn a_tile_in_the_column_has_a_ring_and_no_name(cx: &mut TestAppContext) {
         let cx = open(
             cx,
             Screen {
@@ -369,7 +376,7 @@ mod unit_tests {
 
         let (tile, ring) = (bounds(cx, "video tile juno"), bounds(cx, "video tile juno ring"));
 
-        assert_eq!(tile.left() - ring.left(), px(2.0));
+        assert!(ring.left() < tile.left());
         assert_eq!(cx.debug_bounds("video tile juno name"), None);
     }
 

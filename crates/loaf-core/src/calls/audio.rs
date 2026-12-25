@@ -1,6 +1,5 @@
 //! A call's audio: volumes, devices, and who is speaking.
 
-use super::camera::CameraChoice;
 use crate::session::UserId;
 
 /// A percent past the top of what it was given for: a volume or a level.
@@ -244,47 +243,53 @@ pub enum AudioDirection {
     Output,
 }
 
-/// The account's call settings.
+/// How loud each person is heard: 100% unless it was set.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct CallSettings {
-    /// Whether this device's microphone is muted.
-    pub muted: bool,
-    /// How loud the microphone is sent.
-    pub microphone_volume: Volume,
-    /// How loud every call is heard.
-    pub playback_volume: Volume,
-    /// What is captured from.
-    pub input: DeviceChoice,
-    /// What is played on.
-    pub output: DeviceChoice,
-    /// Which camera is captured from.
-    pub camera: CameraChoice,
-    /// The people whose volume isn't 100%.
-    pub volumes: Vec<(UserId, PersonVolume)>,
-}
+pub struct PersonVolumes(Vec<(UserId, PersonVolume)>);
 
-impl CallSettings {
-    /// How loud `person` is heard: 100% unless it was set.
+impl PersonVolumes {
+    /// Everyone heard at 100%.
     #[must_use]
-    pub fn volume_of(&self, person: &UserId) -> PersonVolume {
-        self.volumes
+    pub const fn none() -> Self {
+        Self(Vec::new())
+    }
+
+    /// How loud `person` is heard.
+    #[must_use]
+    pub fn of(&self, person: &UserId) -> PersonVolume {
+        self.0
             .iter()
             .find(|(user, _)| user == person)
             .map_or_else(PersonVolume::default, |&(_, volume)| volume)
     }
 
-    /// Has `person` heard at `volume`. Someone heard as sent isn't listed.
-    pub(crate) fn set_volume_of(&mut self, person: &UserId, volume: PersonVolume) {
-        self.volumes.retain(|(user, _)| user != person);
+    /// Has `person` heard at `volume`.
+    pub(crate) fn set(&mut self, person: &UserId, volume: PersonVolume) {
+        self.0.retain(|(user, _)| user != person);
+        // Someone heard as sent isn't held.
         if volume != PersonVolume::default() {
-            self.volumes.push((person.clone(), volume));
+            self.0.push((person.clone(), volume));
         }
     }
 
-    /// What `person` is played at: the playback volume times their own.
-    #[must_use]
-    pub fn played_volume_of(&self, person: &UserId) -> PlayedVolume {
-        self.playback_volume.played_with(self.volume_of(person))
+    /// The people whose volume isn't 100%, in the order they were set.
+    pub fn iter(&self) -> impl Iterator<Item = (&UserId, PersonVolume)> {
+        self.0.iter().map(|(user, volume)| (user, *volume))
+    }
+}
+
+impl FromIterator<(UserId, PersonVolume)> for PersonVolumes {
+    /// The volumes the people of `iter` are heard at, the last given for
+    /// each.
+    fn from_iter<People>(iter: People) -> Self
+    where
+        People: IntoIterator<Item = (UserId, PersonVolume)>,
+    {
+        let mut volumes = Self::none();
+        for (person, volume) in iter {
+            volumes.set(&person, volume);
+        }
+        volumes
     }
 }
 

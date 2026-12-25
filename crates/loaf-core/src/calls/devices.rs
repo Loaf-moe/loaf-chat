@@ -6,10 +6,6 @@ use tokio::sync::broadcast::error::RecvError;
 use super::audio::{AudioDirection, DeviceChoice};
 use crate::ports::media_engine::MediaEngine;
 
-/// How many fallbacks wait for a reader that is behind before the oldest
-/// is dropped.
-const WAITING_FALLBACKS: usize = 8;
-
 /// A device a call was using went away, and another took over. The choice
 /// stays as it was, for the next call.
 #[derive(Clone, Debug, PartialEq, Eq)]

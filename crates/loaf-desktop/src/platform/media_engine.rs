@@ -49,10 +49,12 @@ use tokio::sync::watch;
 use self::camera::{CameraSwitch, StartedCamera, start_camera};
 use self::devices::{DeviceChange, InUse, Listed};
 use self::pictures::ConnectionPictures;
-pub use self::pictures::PictureFrames;
+#[cfg(target_os = "linux")]
+pub(in crate::platform) use self::pictures::plane_of;
+pub use self::pictures::{PictureFrames, PictureSubscription};
 use self::voices::{Participant, capture_gain, track_volume};
 use super::camera::list as list_cameras;
-use super::microphone_access::{MicrophoneAccess, microphone_access, request_microphone_access};
+use super::device_access::{Access, GuardedDevice};
 use crate::messages;
 
 /// How many of a sender's ratcheted keys are tried for a frame; Element
@@ -351,8 +353,8 @@ impl MediaEngine for LiveKitEngine {
         }
     }
 
-    fn cameras(&self) -> Result<Cameras, MediaError> {
-        Ok(list_cameras())
+    fn cameras(&self) -> Cameras {
+        list_cameras()
     }
 
     fn choose_camera(&self, choice: &CameraChoice) {
@@ -500,8 +502,8 @@ struct LiveKitConnection {
     publishing: Option<SyncWrapper<BoxFuture<'static, Result<(), MicrophoneError>>>>,
     /// Whether the microphone is muted, and its track once there is one.
     mute: Arc<MicrophoneMute>,
-    /// What each identity is played at, when it was set.
-    volumes: Mutex<HashMap<String, PlayedVolume>>,
+    /// What each sound of each identity is played at, when it was set.
+    volumes: Mutex<HashMap<(String, Sound), PlayedVolume>>,
     /// Which of this device's keys its frames are encrypted with, once one
     /// was set.
     own_key_index: Arc<Mutex<Option<u8>>>,
@@ -512,7 +514,7 @@ struct LiveKitConnection {
 }
 
 /// A camera being started: `None` when it was turned off meanwhile.
-type StartingCamera = BoxFuture<'static, Result<Option<StartedCamera>, MediaError>>;
+type StartingCamera = BoxFuture<'static, Result<Option<StartedCamera>, CameraUnsent>>;
 
 /// What a connection waits for next.
 enum Next {
@@ -522,6 +524,8 @@ enum Next {
     Devices,
     /// The microphone was published, or couldn't be.
     Published(Result<(), MicrophoneError>),
+    CameraStarted(Result<Option<StartedCamera>, CameraUnsent>),
+    CameraStopped(CameraError),
 }
 
 #[async_trait]
@@ -557,11 +561,7 @@ impl MediaConnection for LiveKitConnection {
     }
 
     fn set_volume(&self, identity: &str, volume: PlayedVolume) {
-        lock(&self.volumes).insert(identity.to_owned(), volume);
-        let participants = self.room.remote_participants();
-        if let Some(participant) = participants.get(&ParticipantIdentity(identity.to_owned())) {
-            play_at(participant, Sound::Voice, volume);
-        }
+        self.play_at(identity, Sound::Voice, volume);
     }
 
     fn start_camera(&mut self) {
@@ -578,11 +578,7 @@ impl MediaConnection for LiveKitConnection {
     }
 
     fn set_share_volume(&self, identity: &str, volume: PlayedVolume) {
-        lock(&self.share_volumes).insert(identity.to_owned(), volume);
-        let participants = self.room.remote_participants();
-        if let Some(participant) = participants.get(&ParticipantIdentity(identity.to_owned())) {
-            play_at(participant, Sound::Share, volume);
-        }
+        self.play_at(identity, Sound::Share, volume);
     }
 
     async fn next_event(&mut self) -> Option<MediaEvent> {
@@ -614,7 +610,7 @@ impl MediaConnection for LiveKitConnection {
                     self.starting_camera = None;
                     self.take_in_started_camera(started);
                 }
-                Next::CameraStopped(error) => self.give_up_camera(error),
+                Next::CameraStopped(error) => self.give_up_camera(error.into()),
                 Next::CameraChosen => {
                     // One still being started moves when it has started.
                     if self.captured.take().is_some() {
@@ -648,6 +644,15 @@ fn media_event(event: &RoomEvent) -> Option<MediaEvent> {
 }
 
 impl LiveKitConnection {
+    /// Has `sound` of the participant `identity` played at `volume`, now
+    /// and whenever a track of it starts.
+    fn play_at(&self, identity: &str, sound: Sound, volume: PlayedVolume) {
+        lock(&self.volumes).insert((identity.to_owned(), sound), volume);
+        let participants = self.room.remote_participants();
+        if let Some(participant) = participants.get(&ParticipantIdentity(identity.to_owned())) {
+            play_at(participant, sound, volume);
+        }
+    }
     /// Waits for the room's next event, the next change of the machine's
     /// devices or of the chosen camera, the microphone being published, or
     /// the camera starting or stopping. Nothing is lost when this stops
@@ -679,7 +684,7 @@ impl LiveKitConnection {
                 return Poll::Ready(Next::CameraStarted(started));
             }
             if let Some(captured) = captured
-                && let Poll::Ready(Some(error)) = captured.get_mut().poll_stopped(cx)
+                && let Poll::Ready(error) = captured.get_mut().poll_stopped(cx)
             {
                 return Poll::Ready(Next::CameraStopped(error));
             }
@@ -693,10 +698,8 @@ impl LiveKitConnection {
 
     /// Starts capturing the chosen camera and sending it.
     fn capture_camera(&mut self) {
-        let participant = self.room.local_participant();
-        let feed = self.pictures.own_camera_feed(participant.identity().as_str());
         let choice = self.camera_choice.borrow().clone();
-        let starting = start_camera(participant, choice, Arc::clone(&self.camera), feed);
+        let starting = start_camera(self.room.local_participant(), choice, Arc::clone(&self.camera));
         self.starting_camera = Some(SyncWrapper::new(starting.boxed()));
     }
 
@@ -708,7 +711,7 @@ impl LiveKitConnection {
     }
 
     /// Turns the camera off because of `error`, and reports it.
-    fn give_up_camera(&mut self, error: MediaError) {
+    fn give_up_camera(&mut self, error: CameraUnsent) {
         self.camera.turn_off();
         self.release_camera();
         self.pending.push_back(MediaEvent::CameraNotSent(error));
@@ -716,7 +719,7 @@ impl LiveKitConnection {
 
     /// Takes in how starting the camera went: keeps a capture that is
     /// still wanted and reports it, and drops one that isn't.
-    fn take_in_started_camera(&mut self, started: Result<Option<StartedCamera>, MediaError>) {
+    fn take_in_started_camera(&mut self, started: Result<Option<StartedCamera>, CameraUnsent>) {
         let started = match started {
             Ok(started) => started,
             Err(error) => return self.give_up_camera(error),
@@ -730,10 +733,11 @@ impl LiveKitConnection {
                 // Sent again when it was turned off and on since its
                 // capture started.
                 if let Some(track) = self.camera.published() {
-                    self.camera.send(track);
+                    self.camera.keep_track(track);
                 }
+                let identity = self.room.local_participant().identity();
+                self.pictures.show_own_camera(identity.as_str(), started.feed().clone());
                 self.captured = Some(SyncWrapper::new(started));
-                self.pictures.show_own_camera();
                 self.pending.push_back(MediaEvent::CameraSent);
                 self.report_pictures();
             }
@@ -745,7 +749,7 @@ impl LiveKitConnection {
 
     /// Queues the pictures when they differ from the ones reported last.
     fn report_pictures(&mut self) {
-        if let Some(pictures) = self.pictures.changed() {
+        if let Some(pictures) = self.pictures.take_change() {
             self.pending.push_back(MediaEvent::Pictures(pictures));
         }
     }
@@ -762,9 +766,7 @@ impl LiveKitConnection {
             if !self.publishes_camera() {
                 self.camera.forget_track();
                 if self.captured.is_some() {
-                    self.give_up_camera(MediaError::Other {
-                        message: "LiveKit didn't publish the camera again after reconnecting".to_owned(),
-                    });
+                    self.give_up_camera(CameraUnsent::NotSentAgain);
                 }
             }
         }
@@ -774,13 +776,12 @@ impl LiveKitConnection {
             participant,
         } = event
         {
-            let volume = lock(&self.volumes).get(participant.identity().as_str()).copied();
-            if let Some(volume) = volume {
-                play_at(participant, Sound::Voice, volume);
-            }
-            let share = lock(&self.share_volumes).get(participant.identity().as_str()).copied();
-            if let Some(volume) = share {
-                play_at(participant, Sound::Share, volume);
+            for sound in [Sound::Voice, Sound::Share] {
+                let identity = participant.identity().as_str().to_owned();
+                let volume = lock(&self.volumes).get(&(identity, sound)).copied();
+                if let Some(volume) = volume {
+                    play_at(participant, sound, volume);
+                }
             }
         }
         if matches!(
@@ -899,6 +900,13 @@ impl NewMicrophone {
             mute: Arc::clone(&connection.mute),
             own_key_index: Arc::clone(&connection.own_key_index),
         }
+    match GuardedDevice::Microphone.access().await {
+        Access::Allowed => {}
+        Access::Refused => return Err(MediaError::MicrophoneRefused),
+        Access::NotAsked { text } => {
+            tracing::error!(error = text, "macOS couldn't be asked for the microphone");
+            return Err(MediaError::MicrophoneRefused);
+        }
     }
 
     /// Publishes it, muted as `mute` says when its track is made, captured
@@ -1016,7 +1024,7 @@ impl<Track: Mutable> MicrophoneMute<Track> {
 }
 
 /// Which of a participant's sounds.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Sound {
     /// Their voice: every audio track that isn't a screen share's.
     Voice,
