@@ -1,5 +1,6 @@
-//! The audio panel: the device a call captures from and the one it plays
-//! on, and how loud each is. A change applies at once.
+//! The call settings panel: the device a call captures from and the one it
+//! plays on, how loud each is, and the camera it films with. A change
+//! applies at once.
 
 use alloc::rc::Rc;
 
@@ -17,7 +18,17 @@ use crate::ui::theme::{SPACE_2, SPACE_4};
 /// What reading the machine's devices again runs.
 type OnList = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// The audio panel's two groups: "microphone" and "sound".
+/// The machine's devices a call can use.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CallDevices {
+    /// What it can capture sound from and play on.
+    pub audio: AudioDevices,
+    /// What it can film with.
+    pub cameras: Cameras,
+}
+
+/// The call settings panel's three groups: "microphone", "sound" and
+/// "camera".
 #[derive(IntoElement)]
 pub struct AudioPanel {
     /// The machine's inputs, as last read.
@@ -29,6 +40,8 @@ pub struct AudioPanel {
     /// How loud every call is played.
     playback_volume: Volume,
     /// The account's call, which takes the changes.
+pub struct CallSettingsPanel {
+    devices: CallDevices,
     call: Entity<ObservedCall>,
     /// Reads the machine's devices again, as a select's menu opens.
     on_list: OnList,
@@ -37,9 +50,11 @@ pub struct AudioPanel {
 impl AudioPanel {
     /// The panel over `devices`, with `settings` as they stand, for the
     /// call `call`; `on_list` reads the devices again.
+impl CallSettingsPanel {
     pub fn new(
         devices: &AudioDevices,
         settings: &AudioSettings,
+        devices: CallDevices,
         call: Entity<ObservedCall>,
         on_list: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
@@ -64,7 +79,11 @@ impl AudioPanel {
     }
 }
 
-/// One direction's devices as a select lists them.
+/// A device as a select lists it: what the machine calls it, then its
+/// name.
+type Listed<'device> = (&'device str, &'device str);
+
+/// One kind of device as a select lists it.
 struct Choices {
     /// The machine's devices: the select's rows after its first, which is
     /// the system's default. None on a machine with no device.
@@ -79,10 +98,12 @@ struct Choices {
 }
 
 impl Choices {
-    /// The rows for `devices`, of which the system uses `default`, with
-    /// `choice` the current one; `none` is what the select reads on a
+    /// The rows for `devices`, of which the system uses the one named
+    /// `default`, with `chosen` the id of the current choice, or `None`
+    /// for the system's default; `none` is what the select reads on a
     /// machine with no device.
     fn new(devices: &[DeviceName], default: Option<&DeviceName>, choice: &DeviceChoice, none: &'static str) -> Self {
+    fn new(devices: &[Listed<'_>], default: Option<&str>, chosen: Option<&str>, none: &'static str) -> Self {
         if devices.is_empty() {
             return Self {
                 devices: Vec::new(),
@@ -123,15 +144,22 @@ impl Choices {
     }
 }
 
-/// A group titled `title`: a select over a slider.
-fn draw_group(title: &'static str, select: Select, slider: Slider) -> Div {
+/// The camera a select reports as `key`.
+fn camera_keyed(key: &str) -> CameraChoice {
+    id_keyed(key).map_or(CameraChoice::SystemDefault, |id| {
+        CameraChoice::Camera(CameraId::from(id))
+    })
+}
+
+/// A group titled `title`: a select, over a slider when it has one.
+fn draw_group(title: &'static str, select: Select, slider: Option<Slider>) -> Div {
     div()
         .flex()
         .flex_col()
         .gap(SPACE_2)
         .child(Text::new(TextStyle::TitleSm, title))
         .child(select)
-        .child(slider)
+        .children(slider)
 }
 
 impl RenderOnce for AudioPanel {
@@ -195,11 +223,13 @@ mod unit_tests {
         let default = DeviceName::from("MacBook Pro Microphone");
         let gone = DeviceChoice::Device(DeviceName::from("Yeti Nano"));
         let choices = Choices::new(&devices, Some(&default), &gone, "none");
+        let choices = Choices::of_audio(&devices, Some("MacBook Pro Microphone"), &gone, "none");
         assert_eq!((choices.chosen, choices.label.as_ref()), (None, "Yeti Nano"));
         assert_eq!(choices.rows.len(), 2);
 
         let here = DeviceChoice::Device(DeviceName::from("MacBook Pro Microphone"));
         let choices = Choices::new(&devices, Some(&default), &here, "none");
+        let choices = Choices::of_audio(&devices, Some("MacBook Pro Microphone"), &here, "none");
         assert_eq!(choices.chosen, Some(1));
     }
 

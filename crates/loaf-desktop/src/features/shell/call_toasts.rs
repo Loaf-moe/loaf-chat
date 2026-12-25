@@ -8,6 +8,7 @@ use loaf_core::rooms::RoomId;
 use loaf_core::session::UserId;
 
 use crate::messages;
+use crate::platform::camera_access::CAMERA_SETTINGS;
 use crate::platform::microphone_access::MICROPHONE_SETTINGS;
 use crate::ui::banner::{Banner, BannerTone};
 
@@ -295,6 +296,7 @@ mod unit_tests {
             unsent: Vec::new(),
             camera: CameraState::Off,
             unseen: None,
+            share_volumes: Vec::new(),
         })
     }
 
@@ -375,6 +377,7 @@ mod unit_tests {
             unsent: unsent.iter().copied().cloned().collect(),
             camera: CameraState::Off,
             unseen: None,
+            share_volumes: Vec::new(),
         })
     }
 

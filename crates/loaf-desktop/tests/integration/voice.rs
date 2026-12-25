@@ -33,7 +33,7 @@ const LOUNGE: &str = "!lounge:example.org";
 /// The account's homeserver.
 const SERVER: &str = "example.org";
 /// How long a call's error shows.
-const ERROR_SHOWS: Duration = Duration::from_secs(5);
+pub const ERROR_SHOWS: Duration = Duration::from_secs(5);
 
 /// The people the tests put in calls: user id and display name.
 const PEOPLE: [(&str, &str); 3] = [
@@ -93,7 +93,7 @@ fn loaf_children() -> Vec<SyncedRoom> {
 }
 
 /// The app signed in to the account of [`synced_rooms`].
-struct Voice {
+pub struct Voice {
     /// What sync answers.
     synced: RoomListAnswer,
     /// What the homeserver was asked about calls.
@@ -158,6 +158,12 @@ impl Voice {
             server,
         };
         (cx, voice)
+    }
+
+    /// The host of the call backend's media server.
+    pub fn sfu_host(&self) -> String {
+        let address = self.tokens.url();
+        format!("sfu.{}.test", address.rsplit(':').next().unwrap())
     }
 
     /// Sync answers with the hangout as `hangout`.
@@ -466,7 +472,7 @@ fn quitting_in_a_call_leaves_it(cx: &mut TestAppContext) {
 }
 
 /// The debug label of the call section showing the call of `channel`.
-fn call_section(channel: &str) -> String {
+pub fn call_section(channel: &str) -> String {
     format!("call-section {channel}")
 }
 
@@ -483,7 +489,7 @@ fn lost_connection() -> String {
 
 /// Opens Loaf, joins the hangout's call and waits until its media plays.
 #[track_caller]
-fn join_hangout(cx: &mut VisualTestContext, ports: &Ports, voice: &Voice) {
+pub fn join_hangout(cx: &mut VisualTestContext, ports: &Ports, voice: &Voice) {
     open_loaf(cx);
     pick(cx, "hangout");
     wait_until_in_call(cx, ports, voice, HANGOUT);
@@ -786,15 +792,15 @@ fn cant_reach_still_shows_while_sync_is_down(cx: &mut TestAppContext) {
 /// The signed-in account, and what it is called on a call backend.
 const ALICE: &str = "@alice:example.org";
 /// The account's device on a call backend.
-const ALICE_IDENTITY: &str = "@alice:example.org:DEVICE1";
+pub const ALICE_IDENTITY: &str = "@alice:example.org:DEVICE1";
 /// Myra's device on a call backend.
-const MYRA_IDENTITY: &str = "@myra:example.org:DEVICE";
+pub const MYRA_IDENTITY: &str = "@myra:example.org:DEVICE";
 /// Adalind's device on a call backend.
-const ADALIND_IDENTITY: &str = "@adalind:example.org:DEVICE";
+pub const ADALIND_IDENTITY: &str = "@adalind:example.org:DEVICE";
 
 /// Signs in to an account whose hangout has Adalind, Myra and the account
 /// itself in its call, and waits for the rail.
-fn open_with_everyone<'app>(cx: &'app mut TestAppContext, ports: &Ports) -> (&'app mut VisualTestContext, Voice) {
+pub fn open_with_everyone<'app>(cx: &'app mut TestAppContext, ports: &Ports) -> (&'app mut VisualTestContext, Voice) {
     let tokens = ports.block_on(start_token_service());
     let members: Vec<(&str, &str)> = PEOPLE.iter().copied().chain([(ALICE, "Alice")]).collect();
     let hangout = SyncedRoom::voice(HANGOUT, "hangout").with_members(&members).in_call_on(
@@ -814,7 +820,7 @@ fn open_with_everyone<'app>(cx: &'app mut TestAppContext, ports: &Ports) -> (&'a
 
 /// How the device `identity` sounds: speaking at `speaking` percent, and
 /// muted or not.
-fn sounding(identity: &str, speaking: Option<u8>, muted: bool) -> MediaVoice {
+pub fn sounding(identity: &str, speaking: Option<u8>, muted: bool) -> MediaVoice {
     MediaVoice {
         identity: identity.to_owned(),
         speaking: speaking.map(|percent| Level::try_from(percent).unwrap()),
@@ -834,7 +840,7 @@ fn machine(inputs: &[&str]) -> AudioDevices {
 }
 
 /// Right-clicks the middle of the element labelled `label`.
-fn right_click(cx: &mut VisualTestContext, label: &str) {
+pub fn right_click(cx: &mut VisualTestContext, label: &str) {
     let middle = bounds(cx, label).center();
     cx.simulate_mouse_down(middle, MouseButton::Right, Modifiers::none());
     cx.simulate_mouse_up(middle, MouseButton::Right, Modifiers::none());
@@ -843,7 +849,7 @@ fn right_click(cx: &mut VisualTestContext, label: &str) {
 
 /// Clicks the track of the slider named `name` at `share` of its width.
 #[expect(clippy::arithmetic_side_effects, reason = "pixel positions are small")]
-fn set_slider(cx: &mut VisualTestContext, name: &str, share: f32) {
+pub fn set_slider(cx: &mut VisualTestContext, name: &str, share: f32) {
     let track = bounds(cx, &format!("slider {name} track"));
     let place = point(track.left() + track.size.width * share, track.center().y);
     cx.simulate_click(place, Modifiers::none());
@@ -852,23 +858,23 @@ fn set_slider(cx: &mut VisualTestContext, name: &str, share: f32) {
 
 /// What the first media connection plays the device `identity` at, in
 /// percent.
-fn played(ports: &Ports, identity: &str) -> Option<u8> {
+pub fn played(ports: &Ports, identity: &str) -> Option<u8> {
     let connection = ports.media.connections().into_iter().next()?;
     let volume = connection.volumes.iter().find(|(known, _)| known == identity)?;
     Some(volume.1.percent())
 }
 
 /// Opens the audio panel and waits for it.
-fn open_audio_panel(cx: &mut VisualTestContext) {
+pub fn open_call_settings(cx: &mut VisualTestContext) {
     // The panel and its menus arrive and leave at once: the test window
     // draws no frames for them to move in.
     cx.update(|_, cx| cx.set_reduce_motion(true));
-    click(cx, &icon_button(messages::AUDIO_SETTINGS));
-    wait_for(cx, "popover audio");
+    click(cx, &icon_button(messages::CALL_SETTINGS));
+    wait_for(cx, "popover call settings");
 }
 
 /// The debug label of the menu row reading `label`.
-fn menu_row(label: &str) -> String {
+pub fn menu_row(label: &str) -> String {
     format!("menu-row {label}")
 }
 
@@ -900,20 +906,20 @@ fn the_audio_button_opens_the_panel_above_the_card(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let (cx, voice) = Voice::open_joinable(cx, &ports);
     join_hangout(cx, &ports, &voice);
-    assert!(!is_shown(cx, "popover audio"));
+    assert!(!is_shown(cx, "popover call settings"));
 
-    open_audio_panel(cx);
+    open_call_settings(cx);
     // It rises into place.
     wait_until(cx, |cx| {
-        bounds(cx, "popover audio").bottom() == bounds(cx, "card profile").top() - px(8.0)
+        bounds(cx, "popover call settings").bottom() == bounds(cx, "card profile").top() - px(8.0)
     });
-    let (panel, card) = (bounds(cx, "popover audio"), bounds(cx, "card profile"));
+    let (panel, card) = (bounds(cx, "popover call settings"), bounds(cx, "card profile"));
     assert_eq!((panel.left(), panel.size.width), (card.left(), card.size.width));
     assert!(is_shown(cx, &text(messages::MICROPHONE)));
     assert!(is_shown(cx, &text(messages::SOUND)));
 
-    click(cx, &icon_button(messages::AUDIO_SETTINGS));
-    wait_until_gone(cx, "popover audio");
+    click(cx, &icon_button(messages::CALL_SETTINGS));
+    wait_until_gone(cx, "popover call settings");
 }
 
 #[gpui::test]
@@ -921,12 +927,12 @@ fn leaving_the_call_closes_the_audio_panel(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let (cx, voice) = Voice::open_joinable(cx, &ports);
     join_hangout(cx, &ports, &voice);
-    open_audio_panel(cx);
+    open_call_settings(cx);
 
     ports.media.emit("sfu.", MediaEvent::Ended(MediaEnd::Removed));
-    wait_until_gone(cx, "popover audio");
+    wait_until_gone(cx, "popover call settings");
     join_hangout(cx, &ports, &voice);
-    assert!(!is_shown(cx, "popover audio"));
+    assert!(!is_shown(cx, "popover call settings"));
 }
 
 #[gpui::test]
@@ -937,7 +943,7 @@ fn the_panel_lists_the_devices_when_a_menu_opens_and_ticks_the_chosen(cx: &mut T
         .set_devices(machine(&["MacBook Pro Microphone", "Yeti Nano"]));
     let (cx, voice) = Voice::open_joinable(cx, &ports);
     join_hangout(cx, &ports, &voice);
-    open_audio_panel(cx);
+    open_call_settings(cx);
     let default = messages::system_default(Some("MacBook Pro Microphone"));
     assert!(is_shown(cx, &format!("select input reads {default}")));
     let speakers = messages::system_default(Some("MacBook Pro Speakers"));
@@ -949,7 +955,10 @@ fn the_panel_lists_the_devices_when_a_menu_opens_and_ticks_the_chosen(cx: &mut T
     assert!(!is_shown(cx, &menu_row("MacBook Pro Speakers")));
     cx.simulate_keystrokes("escape");
     wait_until_gone(cx, &menu_row("Yeti Nano"));
-    assert!(is_shown(cx, "popover audio"), "closing the menu leaves the panel open");
+    assert!(
+        is_shown(cx, "popover call settings"),
+        "closing the menu leaves the panel open"
+    );
 
     // A device plugged in while the panel is open is there when the menu
     // next opens.
@@ -963,7 +972,7 @@ fn the_panel_lists_the_devices_when_a_menu_opens_and_ticks_the_chosen(cx: &mut T
     wait_until(cx, |_| ports.media.chosen().0 == yeti);
     assert_eq!(ports.media.chosen().1, DeviceChoice::SystemDefault);
     wait_until_gone(cx, &menu_row("AirPods"));
-    assert!(is_shown(cx, "popover audio"), "choosing leaves the panel open");
+    assert!(is_shown(cx, "popover call settings"), "choosing leaves the panel open");
     assert!(is_shown(cx, "select input reads Yeti Nano"));
 
     click(cx, "select input");
@@ -980,17 +989,17 @@ fn choosing_an_output_under_the_panels_edge_keeps_the_panel_open(cx: &mut TestAp
     ports.media.set_devices(devices);
     let (cx, voice) = Voice::open_joinable(cx, &ports);
     join_hangout(cx, &ports, &voice);
-    open_audio_panel(cx);
+    open_call_settings(cx);
 
     click(cx, "select output");
     wait_for(cx, &menu_row("HomePod"));
-    assert!(bounds(cx, &menu_row("HomePod")).top() > bounds(cx, "popover audio").bottom());
+    assert!(bounds(cx, &menu_row("HomePod")).top() > bounds(cx, "popover call settings").bottom());
     click(cx, &menu_row("HomePod"));
 
     let homepod = DeviceChoice::Device(DeviceName::from("HomePod"));
     wait_until(cx, |_| ports.media.chosen().1 == homepod);
     wait_until_gone(cx, &menu_row("HomePod"));
-    assert!(is_shown(cx, "popover audio"));
+    assert!(is_shown(cx, "popover call settings"));
 }
 
 #[gpui::test]
@@ -999,7 +1008,7 @@ fn each_slider_sets_its_volume(cx: &mut TestAppContext) {
     ports.media.set_devices(machine(&["MacBook Pro Microphone"]));
     let (cx, voice) = Voice::open_joinable(cx, &ports);
     join_hangout(cx, &ports, &voice);
-    open_audio_panel(cx);
+    open_call_settings(cx);
     assert_eq!(ports.media.microphone_volume().percent(), 100);
 
     set_slider(cx, messages::MICROPHONE_VOLUME, 0.25);
@@ -1024,7 +1033,7 @@ fn no_input_device_disables_the_input_select_and_slider(cx: &mut TestAppContext)
     ports.media.set_devices(machine(&[]));
     let (cx, voice) = Voice::open_joinable(cx, &ports);
     join_hangout(cx, &ports, &voice);
-    open_audio_panel(cx);
+    open_call_settings(cx);
     assert!(is_shown(
         cx,
         &format!("select input reads {}", messages::NO_INPUT_DEVICE)

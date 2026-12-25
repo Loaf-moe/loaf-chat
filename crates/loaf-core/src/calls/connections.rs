@@ -41,7 +41,7 @@ pub(crate) struct Connections {
     /// How far sending the camera is.
     camera: Camera,
     /// Why the camera last couldn't be started or stopped being sent,
-    /// until it is sent.
+    /// until it is started again.
     unseen: Option<NotSeen>,
     /// The people whose screen share isn't heard as sent, and how loud it
     /// is heard.
@@ -168,8 +168,11 @@ pub(crate) struct MediaHealth {
     /// This device's camera.
     pub camera: CameraState,
     /// Why the camera last couldn't be started or stopped being sent,
-    /// until it is sent.
+    /// until it is started again.
     pub unseen: Option<NotSeen>,
+    /// How loud each person's screen share is heard, for those it was set
+    /// for.
+    pub share_volumes: Vec<(UserId, PersonVolume)>,
 }
 
 /// Something the account asks of the call it is in.
@@ -355,6 +358,7 @@ impl Connections {
             self.unseen = Some(NotSeen::Backend(error));
             return;
         }
+        self.unseen = None;
         self.camera = Camera::Waiting;
         self.start_camera();
     }

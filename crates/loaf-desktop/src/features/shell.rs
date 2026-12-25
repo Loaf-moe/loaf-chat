@@ -2,8 +2,8 @@
 //! and the content beside it, with the profile card, which carries the
 //! account's call, and the toasts floating at the bottom left.
 
-mod audio_panel;
 mod call_section;
+mod call_settings_panel;
 mod call_toasts;
 mod channel_column;
 mod conversation;
@@ -11,6 +11,7 @@ mod person_volume;
 mod profile_card;
 mod room;
 mod toasts;
+mod video_tile_menu;
 mod voice_pane;
 
 use alloc::rc::Rc;
@@ -21,7 +22,7 @@ use gpui::Task;
 
 use gpui::{
     App, AppContext as _, Bounds, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, Render, SharedString, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
+    Pixels, Point, Render, SharedString, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use loaf_core::calls::{AudioDevices, AudioDevicesError, CallStatus, DeviceFallback};
 use loaf_core::rooms::{Channel, DirectRow, LiveList, Participant, RoomId, Rooms, Space, SpaceRow, SyncState};
@@ -38,6 +39,7 @@ use crate::ui::space_rail::{self, RailItem, SpaceRail};
 use crate::ui::surface::Surface;
 use crate::ui::text::{Text, TextStyle, Tone};
 use crate::ui::theme::SPACE_2;
+use crate::ui::video::{Fit, VideoFeed};
 use crate::ui::window_chrome::TitleBarRow;
 use audio_panel::AudioPanel;
 use call_section::{draw_call_section, microphone_control};
@@ -65,6 +67,8 @@ const FOOT_AIR: Pixels = SPACE_2;
 fn foot_width() -> Pixels {
     space_rail::WIDTH + px(channel_column::WIDTH) - FOOT_INSET - FOOT_INSET
 }
+/// The cause of the toast for a call whose camera the system refused.
+const CAMERA: &str = "camera";
 
 /// The signed-in app. It opens on Home with nothing selected.
 pub struct Shell {
@@ -544,6 +548,8 @@ impl Shell {
         if selected.as_ref() == self.open.as_ref().map(|(key, _)| key) {
             return;
         }
+        // A tile's popover goes with the pane it floats over.
+        self.tile_menu = None;
         if let Some((_, OpenRoom::Messages(closing))) = &self.open {
             let closing = closing.read(cx);
             let draft = closing.draft(cx);
@@ -608,9 +614,10 @@ impl Shell {
                     microphone_control(observed.status(), observed.audio()),
                     self.call.clone(),
                     self.audio_panel.control(),
+                    self.call_settings.is_some(),
                     move |_, cx| {
                         // A shell already gone has no panel to open.
-                        drop(shell.update(cx, Self::toggle_audio_panel));
+                        drop(shell.update(cx, Self::toggle_call_settings));
                     },
                 ))
             }
@@ -636,6 +643,9 @@ impl Shell {
     /// microphone can't be used for as long as it can't, each new error
     /// and each new set of people its key missed. The audio panel closes
     /// with the call, and a call in another room is marked on its rows.
+    /// who speaks and who is muted; shows why the camera isn't seen; and
+    /// closes the call settings panel and forgets how the pictures sat
+    /// with the call.
     fn show_call_change(&mut self, cx: &mut Context<Self>) {
         let now = self.call.read(cx).status().clone();
         self.show_while(ToastCause::CallConnection, lost_connection_banner(&now), cx);
@@ -691,6 +701,9 @@ impl Shell {
     fn close_panel_with_call(&mut self, cx: &mut Context<Self>) {
         if !matches!(self.call_shown, CallStatus::Active(_)) {
             self.close_audio_panel(cx);
+            self.call_settings = None;
+            self.fits.clear();
+        self.close_gone_popovers(cx);
         }
     }
 
@@ -742,12 +755,15 @@ impl Shell {
     fn close_audio_panel(&mut self, cx: &mut Context<Self>) {
         self.reading_devices = None;
         if self.audio_panel.close() {
+    /// Closes the call settings panel.
+    fn close_call_settings(&mut self, cx: &mut Context<Self>) {
+        if self.call_settings.take().is_some() {
             cx.notify();
         }
     }
 
-    /// Has the open audio panel list the machine's devices as they are
-    /// now.
+    /// Has the open call settings panel list the machine's devices as they
+    /// are now.
     fn list_devices_again(&mut self, cx: &mut Context<Self>) {
         self.read_devices(
             |shell, devices, cx| {
@@ -757,6 +773,8 @@ impl Shell {
             },
             cx,
         );
+        if self.call_settings.is_some() {
+            self.call_settings = Some(self.list_devices(cx));
     }
 
     /// Reads the machine's audio devices as they are now and hands them to
@@ -828,6 +846,7 @@ impl Shell {
         }
         self.volume = VolumeShown::Open(target);
         self.anchor_volume(cx);
+        self.tile_menu = None;
         cx.notify();
     }
 
@@ -899,25 +918,29 @@ impl Shell {
 
     /// The pane of the open voice channel: the people in its call, with who
     /// speaks and who is muted in the call the account is in, each opening
-    /// their volume on a right-click.
+    /// their volume on a right-click; or the video of that call once
+    /// anyone sends a picture, each tile opening its popover on a
+    /// right-click.
     fn draw_voice_pane(&self, cx: &Context<Self>) -> Option<VoicePane> {
         let channel = self.open_voice_channel(cx)?;
-        let in_this_call = match self.call.read(cx).status() {
-            CallStatus::Active(call) => call.room == channel.id,
-            CallStatus::None
-            | CallStatus::Ended {
-                room: _,
-                error: _,
-                during: _,
-            } => false,
-        };
+        let in_this_call = self.is_in_open_call(cx);
         let voices = if in_this_call { self.call.read(cx).voices() } else { &[] };
-        let shell = cx.entity().downgrade();
+        let pictures = if in_this_call {
+            self.pane_pictures(cx)
+        } else {
+            Vec::new()
+        };
+        let (shell, filming) = (cx.entity().downgrade(), cx.entity().downgrade());
         let pane = VoicePane::of(channel)?
             .voices(voices)
             .on_secondary_click(move |user, _, cx| {
+            .pictures(pictures)
                 // A shell already gone has no volume to open.
                 drop(shell.update(cx, |shell, cx| shell.open_volume_in_grid(user, cx)));
+            })
+            .on_tile_secondary_click(move |picture, at, _, cx| {
+                // A shell already gone has no popover to open.
+                drop(filming.update(cx, |shell, cx| shell.open_tile_menu(picture, at, cx)));
             });
         Some(match (self.volume.target(), self.volume_anchoring(cx)) {
             (Some(target), Some(anchoring)) if target.place == VolumePlace::Grid => {
@@ -1045,17 +1068,22 @@ impl Render for Shell {
         let name = self.profile.read(cx).profile().shown_name(user).to_owned();
         let card = ProfileCard::new(user.as_str().to_owned(), name).call(self.draw_call(cx));
         let audio = Popover::new("audio", card)
+        self.receive_drawn_pictures(cx);
+        let settings = Popover::new("call settings", card)
             .side(Side::Above)
             .width(foot_width())
             .fill_width()
             .open(matches!(self.audio_panel, AudioPanelShown::Open(_)))
+            .open(self.call_settings.is_some())
             .on_close(move |_, cx| {
                 // A shell already gone has no panel to close.
-                drop(closing.update(cx, Self::close_audio_panel));
+                drop(closing.update(cx, Self::close_call_settings));
             })
             .when_some(self.audio_panel.devices(), |audio, devices| {
                 let settings = self.call.read(cx).audio();
                 audio.child(AudioPanel::new(devices, settings, self.call.clone(), move |_, cx| {
+            .when_some(self.call_settings.clone(), |settings, devices| {
+                settings.child(CallSettingsPanel::new(devices, self.call.clone(), move |_, cx| {
                     // A shell already gone has no devices to list.
                     drop(listing.update(cx, Self::list_devices_again));
                 }))
@@ -1098,7 +1126,7 @@ impl Render for Shell {
                         // them.
                         .block_mouse_except_scroll()
                         .child(self.toasts.clone())
-                        .child(audio)
+                        .child(settings)
                         .on_children_prepainted(move |children, _, cx| {
                             // This runs mid-draw, where a redraw request is
                             // dropped: fitting the foot waits for the draw to

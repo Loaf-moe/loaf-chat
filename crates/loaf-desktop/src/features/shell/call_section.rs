@@ -36,6 +36,9 @@ pub fn microphone_control(status: &CallStatus, settings: &AudioSettings) -> Micr
 /// through `calls`, and its leave leaves the call through it, or abandons
 /// the join; its audio settings control runs `on_audio`, and shows the
 /// panel as `audio` says.
+/// through `calls`, its camera control turns the camera on or off through
+/// it, and its leave leaves the call through it, or abandons the join; its
+/// call settings control runs `on_settings`, and is on while `settings_open`.
 pub fn draw_call_section(
     call: &Call,
     channel: SharedString,
@@ -43,11 +46,16 @@ pub fn draw_call_section(
     calls: Entity<ObservedCall>,
     audio: AudioControl,
     on_audio: impl Fn(&mut Window, &mut App) + 'static,
+    settings_open: bool,
+    on_settings: impl Fn(&mut Window, &mut App) + 'static,
 ) -> CallSection {
     let leaving = calls.clone();
     let controls = CallControls::new(microphone)
         .audio(audio)
         .on_mute(move |_, cx| {
+    let (leaving, filming) = (calls.clone(), calls.clone());
+    let camera = call.camera;
+        CameraControl::from(camera),
             let calls = calls.read(cx);
             calls.set_muted(!calls.audio().muted);
         })
@@ -57,4 +65,5 @@ pub fn draw_call_section(
         });
     CallSection::new(channel, CallStage::from(call.connection), controls)
         .encrypted(call.encryption == MediaEncryption::PerSender)
+    .settings_open(settings_open);
 }

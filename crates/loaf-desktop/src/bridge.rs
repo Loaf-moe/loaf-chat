@@ -12,6 +12,8 @@ use loaf_core::calls::{
     Voice, Volume,
 };
 use loaf_core::core::{Core, CoreConfig, StartError};
+
+use crate::platform::media_engine::PictureFrames;
 use loaf_core::ports::secret_store::SecretStoreError;
 use loaf_core::rooms::{LiveList, RoomId, Rooms, SyncState, VectorDiff};
 use loaf_core::session::{Account, Ended, Profile, SessionState, UserId};
@@ -23,6 +25,8 @@ use crate::ui::message_list::ListChange;
 pub struct Bridge {
     /// The core; every command goes through it.
     core: Arc<Core>,
+    /// The frames of the pictures the calls carry.
+    frames: PictureFrames,
 }
 
 impl Global for Bridge {}
@@ -39,15 +43,24 @@ pub enum BridgeError {
 }
 
 impl Bridge {
-    /// Starts the core, resolving once the stored session, if any, is restored.
+    /// Starts the core, resolving once the stored session, if any, is
+    /// restored. `frames` are those of the pictures the media engine in
+    /// `config` carries.
     ///
     /// # Errors
     ///
     /// [`BridgeError::Core`] when the core can't start.
-    pub async fn start(config: CoreConfig) -> Result<Self, BridgeError> {
+    pub async fn start(config: CoreConfig, frames: PictureFrames) -> Result<Self, BridgeError> {
         Ok(Self {
             core: Core::start(config).await?,
+            frames,
         })
+    }
+
+    /// The frames of the pictures the calls carry.
+    #[must_use]
+    pub const fn picture_frames(&self) -> &PictureFrames {
+        &self.frames
     }
 
     /// The session's state as an entity, updated as the core publishes it.
@@ -168,6 +181,7 @@ impl Bridge {
         // account has been signed out, which leaves it in no call.
         let status = statuses.next().now_or_never().flatten().unwrap_or(CallStatus::None);
         let (mut audio, mut voices, mut fallbacks) = (calls.audio()?, calls.voices()?, calls.device_fallbacks()?);
+        let mut pictures = calls.pictures();
         // The settings now are ready at once, as the status is.
         let settings = audio.next().now_or_never().flatten().unwrap_or_default();
         Ok(cx.new(|cx| ObservedCall {
@@ -175,6 +189,7 @@ impl Bridge {
             status,
             audio: settings,
             voices: Vec::new(),
+            pictures: Vec::new(),
             _listen: [
                 keep_current(
                     cx,
@@ -344,6 +359,12 @@ pub struct ObservedCall {
     /// Apply the core's statuses, settings and voices to this entity, and
     /// emit each change of the voices and each device that falls back.
     _listen: [Task<()>; 4],
+    /// Who in the call sends which picture, as the core last published
+    /// it.
+    pictures: Vec<Picture>,
+    /// Apply the core's statuses, settings, voices and pictures to this
+    /// entity, and emit each device that falls back.
+    _listen: [Task<()>; 5],
 }
 
 impl EventEmitter<DeviceFallback> for ObservedCall {}

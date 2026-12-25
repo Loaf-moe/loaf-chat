@@ -89,12 +89,13 @@ fn socket_path(runtime_dir: Option<OsString>, data_dir: &Path) -> PathBuf {
 ///
 /// What stopped it, worded for the window.
 pub async fn start() -> Result<Bridge, Failure> {
+    let (platform, frames) = platform::ports().map_err(BridgeError::from)?;
     let config = CoreConfig {
         data_dir: data_dir(),
         device_name: format!("{APP_NAME} on {OS_NAME}"),
-        platform: platform::ports().map_err(BridgeError::from)?,
+        platform,
     };
-    Ok(Bridge::start(config).await?)
+    Ok(Bridge::start(config, frames).await?)
 }
 
 /// Why the app couldn't start, as the window says it.

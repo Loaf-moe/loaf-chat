@@ -41,6 +41,23 @@ pub struct Cameras {
     pub default: Option<String>,
 }
 
+impl Cameras {
+    /// The camera `choice` is captured from: the chosen one when the
+    /// machine has it, the system's default otherwise; `None` when the
+    /// machine has no camera.
+    #[must_use]
+    pub fn chosen(&self, choice: &CameraChoice) -> Option<&Camera> {
+        let chosen = match choice {
+            CameraChoice::SystemDefault => None,
+            CameraChoice::Camera(id) => self.cameras.iter().find(|camera| camera.id == *id),
+        };
+        chosen.or_else(|| {
+            let default = self.default.as_ref()?;
+            self.cameras.iter().find(|camera| camera.name == *default)
+        })
+    }
+}
+
 /// Which camera a call captures from.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum CameraChoice {
@@ -72,10 +89,12 @@ pub enum NotSeen {
     /// The operating system refused this app the camera.
     #[error("the operating system refused access to the camera")]
     CameraRefused,
-    /// This machine has no camera, or the chosen one couldn't be opened or
-    /// stopped giving frames.
-    #[error("the camera couldn't be opened: {text}")]
-    NoCamera {
+    /// This machine has no camera.
+    #[error("this machine has no camera")]
+    NoCamera,
+    /// The camera couldn't be opened, or stopped giving frames.
+    #[error("the camera couldn't be used: {text}")]
+    CameraFailed {
         /// The media engine's own text.
         text: String,
     },
@@ -87,4 +106,51 @@ pub enum NotSeen {
         /// The media engine's own text.
         text: String,
     },
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    /// The camera named `name`.
+    fn camera(name: &str) -> Camera {
+        Camera {
+            id: CameraId::from(name.to_owned()),
+            name: name.to_owned(),
+        }
+    }
+
+    /// A machine with a built-in camera, its default, and a webcam.
+    fn machine() -> Cameras {
+        Cameras {
+            cameras: vec![camera("Built-in"), camera("Webcam")],
+            default: Some("Built-in".to_owned()),
+        }
+    }
+
+    #[test]
+    fn a_chosen_camera_the_machine_has_is_used() {
+        let webcam = CameraChoice::Camera(CameraId::from("Webcam".to_owned()));
+
+        assert_eq!(machine().chosen(&webcam), Some(&camera("Webcam")));
+    }
+
+    #[test]
+    fn the_default_stands_in_for_a_chosen_camera_that_is_gone() {
+        let gone = CameraChoice::Camera(CameraId::from("Studio Display Camera".to_owned()));
+
+        assert_eq!(machine().chosen(&gone), Some(&camera("Built-in")));
+        assert_eq!(
+            machine().chosen(&CameraChoice::SystemDefault),
+            Some(&camera("Built-in"))
+        );
+    }
+
+    #[test]
+    fn a_machine_with_no_camera_has_none_to_use() {
+        let webcam = CameraChoice::Camera(CameraId::from("Webcam".to_owned()));
+
+        assert_eq!(Cameras::default().chosen(&webcam), None);
+        assert_eq!(Cameras::default().chosen(&CameraChoice::SystemDefault), None);
+    }
 }
