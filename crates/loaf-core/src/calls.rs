@@ -60,8 +60,8 @@ pub use reports::Reports;
 pub(crate) use sdk::{extend_call_membership, forget_encryption, keep_call_settings, restart_delayed_leave};
 pub use settings::{CallSettings, CallSettingsChanges};
 pub use share::{
-    NotShared, ScreenSharing, ShareError, ShareFailures, ShareFrameRate, ShareQuality, ShareResolution, ShareState,
-    ShareStep,
+    FailedShare, NotShared, ScreenSharing, ShareError, ShareFailure, ShareFailures, ShareFrameRate, ShareQuality,
+    ShareResolution, ShareState, ShareStep,
 };
 pub use voices::Voices;
 
@@ -403,7 +403,7 @@ pub struct Call {
     pub share: ShareState,
     /// Why the share last couldn't be started or stopped being sent in
     /// this call, until one is started again.
-    pub unshared: Option<NotShared>,
+    pub unshared: Option<ShareFailure>,
     /// How loud each person's screen share is heard, as set in this call.
     pub share_volumes: PersonVolumes,
 }

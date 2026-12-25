@@ -555,6 +555,10 @@ pub const SHARE_DIDNT_START: &str = "screen share didn't start";
 /// failure.
 pub const SHARE_STOPPED: &str = "screen share stopped";
 
+/// Why a capture stopped when its queue ended without a word from the
+/// system.
+pub const QUEUE_ENDED: &str = "its queue ended";
+
 /// Why a screen isn't captured, for `error`: the line under its banner's
 /// title.
 #[must_use]

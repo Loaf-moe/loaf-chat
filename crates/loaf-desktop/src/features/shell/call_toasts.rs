@@ -3,7 +3,10 @@
 //! devices its key missed.
 
 use gpui::SharedString;
-use loaf_core::calls::{CallError, CallStage, CallStatus, CameraError, DeviceFallback, NotHeard, NotSeen, NotShared};
+use loaf_core::calls::{
+    CallError, CallStage, CallStatus, CameraError, DeviceFallback, FailedShare, NotHeard, NotSeen, NotShared,
+    ShareFailure,
+};
 use loaf_core::rooms::RoomId;
 use loaf_core::session::UserId;
 
@@ -277,16 +280,15 @@ pub fn camera_banner(why: &NotSeen, channel: &str) -> Banner {
     }
 }
 
-/// The banner that says the call's screen share isn't sent for `why`: one
-/// that was running stopped, and any other didn't start. `server` is the
+/// The banner that says why the call's screen share failed: one that was
+/// sent stopped, and one that was starting didn't start. `server` is the
 /// account's homeserver, and `channel` the voice channel's name.
-pub fn share_banner(why: &NotShared, server: &str, channel: &str) -> Banner {
-    let title = if why.stopped_a_running_share() {
-        messages::SHARE_STOPPED
-    } else {
-        messages::SHARE_DIDNT_START
+pub fn share_banner(failure: &ShareFailure, server: &str, channel: &str) -> Banner {
+    let title = match failure.share {
+        FailedShare::Running => messages::SHARE_STOPPED,
+        FailedShare::Starting => messages::SHARE_DIDNT_START,
     };
-    let body = match why {
+    let body = match &failure.why {
         NotShared::Capture(error) => messages::share_error(error),
         NotShared::BackendUnreachable { host } => messages::backend_unreachable(host),
         NotShared::ShareNotSent { host, text } => messages::share_not_sent(host, text),

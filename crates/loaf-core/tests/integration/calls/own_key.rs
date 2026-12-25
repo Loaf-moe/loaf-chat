@@ -1,7 +1,7 @@
 //! This device's media key in an encrypted call, sent to the call's
 //! devices through a homeserver that keeps real keys.
 
-use loaf_core::fakes::CameraCall;
+use loaf_core::fakes::{CameraCall, ShareCall};
 use loaf_core::test_support::{
     EncryptedPeer, SentToDevices, mount_encryption, mount_send_to_device, mount_send_to_device_answer,
 };
@@ -166,6 +166,21 @@ async fn an_encrypted_call_starts_the_camera_after_the_first_key() {
     wait_until(async || fixture.sent.count() == 1).await;
     assert_eq!(fixture.account.own_connection().camera_calls, []);
     wait_until(async || fixture.account.own_connection().camera_calls == [CameraCall::Start]).await;
+}
+
+#[tokio::test]
+async fn an_encrypted_call_starts_the_share_after_the_first_key() {
+    let fixture = KeyFixture::in_call_with(&[myra()], SEND_HOLD).await;
+    // Myra's device has keys, so there is someone to send the key to.
+    let _myra = fixture.peer(&myra()).await;
+    fixture.account.join_lounge().await;
+
+    fixture.account.calls().share_screen();
+
+    // The key is with the homeserver, which hasn't answered yet.
+    wait_until(async || fixture.sent.count() == 1).await;
+    assert_eq!(fixture.account.own_connection().share_calls, []);
+    wait_until(async || fixture.account.own_connection().share_calls == [ShareCall::Start]).await;
 }
 
 #[tokio::test]

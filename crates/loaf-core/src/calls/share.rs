@@ -143,26 +143,27 @@ pub enum ShareError {
     },
 }
 
-impl ShareError {
-    /// Whether the capture had started when it failed.
-    #[must_use]
-    pub const fn stopped_a_running_share(&self) -> bool {
-        match self {
-            Self::Failed {
-                step,
-                domain: _,
-                code: _,
-                text: _,
-            } => matches!(step, ShareStep::Capture),
-            Self::Unavailable => false,
-            Self::CaptureStopped { text: _ } => true,
-        }
-    }
-}
-
 /// Each time this device's screen share couldn't be started or stopped
 /// being sent without the person ending it, with the reason, as it happens.
-pub type ShareFailures = Reports<NotShared>;
+pub type ShareFailures = Reports<ShareFailure>;
+
+/// A share of this device's that failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShareFailure {
+    /// Why it isn't shared.
+    pub why: NotShared,
+    /// What the share was doing when it failed.
+    pub share: FailedShare,
+}
+
+/// What a share was doing when it failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FailedShare {
+    /// It was starting: nobody saw it.
+    Starting,
+    /// It was sent.
+    Running,
+}
 
 /// Why this device's screen isn't shared in its call, while the call goes
 /// on.
@@ -209,16 +210,6 @@ impl NotShared {
             ShareUnsent::NotSentAgain => Self::ShareNotSentAgain { host },
         }
     }
-
-    /// Whether the share was running when this ended it.
-    #[must_use]
-    pub const fn stopped_a_running_share(&self) -> bool {
-        match self {
-            Self::Capture(error) => error.stopped_a_running_share(),
-            Self::ShareNotSentAgain { host: _ } => true,
-            Self::Backend(_) | Self::BackendUnreachable { host: _ } | Self::ShareNotSent { host: _, text: _ } => false,
-        }
-    }
 }
 
 #[cfg(test)]
@@ -250,22 +241,6 @@ mod unit_tests {
                 host: "call.loaf.example".to_owned(),
             }
         );
-    }
-
-    #[test]
-    fn only_a_failure_after_the_start_stopped_a_running_share() {
-        let failed_at = |step| {
-            NotShared::Capture(ShareError::Failed {
-                step,
-                domain: "com.apple.ScreenCaptureKit.SCStreamErrorDomain".to_owned(),
-                code: -3801,
-                text: "The stream failed".to_owned(),
-            })
-        };
-
-        assert!(failed_at(ShareStep::Capture).stopped_a_running_share());
-        assert!(!failed_at(ShareStep::Start).stopped_a_running_share());
-        assert!(!failed_at(ShareStep::Pick).stopped_a_running_share());
     }
 
     #[test]

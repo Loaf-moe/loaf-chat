@@ -16,9 +16,16 @@ pub use linux::{SCREEN_SHARING, ScreenCapture, ScreenFrame};
 use loaf_core::calls::ShareError;
 
 /// What a capture reports, on threads of the capture's.
-pub enum Shared {
-    /// What the person first picked is being captured.
-    Started,
+pub enum CaptureEvent {
+    /// The content is captured at this size, in pixels, from here on:
+    /// reported once the first pick is captured, and again when a new pick
+    /// or another quality is taken.
+    Sized {
+        /// The width.
+        width: u32,
+        /// The height.
+        height: u32,
+    },
     /// The content changed and the system took a frame of it.
     Frame(ScreenFrame),
     /// A stretch of the content's sound.

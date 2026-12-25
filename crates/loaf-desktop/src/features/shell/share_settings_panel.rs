@@ -2,7 +2,7 @@
 //! share is sent, picking something else to share, and stopping it. A
 //! change applies at once.
 
-use gpui::{Div, Entity, IntoElement, ParentElement as _, RenderOnce, Styled as _, Window, div};
+use gpui::{App, Div, Entity, IntoElement, ParentElement as _, RenderOnce, Styled as _, Window, div};
 use loaf_core::calls::{ShareFrameRate, ShareResolution};
 
 use crate::bridge::ObservedCall;
@@ -13,18 +13,27 @@ use crate::ui::segmented::Segmented;
 use crate::ui::text::{Text, TextStyle};
 use crate::ui::theme::{SPACE_2, SPACE_4};
 
+/// What closes the panel.
+type Close = Box<dyn Fn(&mut Window, &mut App)>;
+
 /// The share settings panel: "your screen", "resolution", "frame rate",
 /// then "share something else" and "stop sharing".
 #[derive(IntoElement)]
 pub struct ShareSettingsPanel {
     /// The account's call, which holds the settings and takes the changes.
     call: Entity<ObservedCall>,
+    /// Closes the panel as the system's picker opens.
+    close: Close,
 }
 
 impl ShareSettingsPanel {
-    /// The panel for the share of `call`.
-    pub const fn new(call: Entity<ObservedCall>) -> Self {
-        Self { call }
+    /// The panel for the share of `call`; `close` closes it when "share
+    /// something else" opens the system's picker.
+    pub fn new(call: Entity<ObservedCall>, close: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        Self {
+            call,
+            close: Box::new(close),
+        }
     }
 }
 
@@ -39,8 +48,9 @@ fn draw_group(title: &'static str, choice: impl IntoElement) -> Div {
 }
 
 impl RenderOnce for ShareSettingsPanel {
-    fn render(self, _window: &mut Window, cx: &mut gpui::App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let quality = self.call.read(cx).settings().share;
+        let close = self.close;
         let (sized, timed, picking, stopping) = (self.call.clone(), self.call.clone(), self.call.clone(), self.call);
         let resolutions = [
             (ShareResolution::P720, messages::P720.into()),
@@ -88,7 +98,10 @@ impl RenderOnce for ShareSettingsPanel {
                             .variant(Variant::Secondary)
                             .size(Size::Sm)
                             .full_width()
-                            .on_click(move |_, _, cx| picking.read(cx).share_something_else()),
+                            .on_click(move |_, window, cx| {
+                                picking.read(cx).share_something_else();
+                                close(window, cx);
+                            }),
                     )
                     .child(
                         Button::new("stop sharing", messages::STOP_SHARING)

@@ -716,8 +716,11 @@ impl MediaConnection for LiveKitConnection {
         }
     }
 
-    async fn disconnect(self: Box<Self>) {
-        // LiveKit can take a while to close a room; its audio stops now.
+    async fn disconnect(mut self: Box<Self>) {
+        // LiveKit can take a while to close a room; its audio stops now,
+        // and so do the share's picker and capture.
+        self.starting_share = None;
+        self.shared = None;
         drop(self.audio);
         close(&self.room).await;
     }
@@ -929,7 +932,13 @@ impl LiveKitConnection {
                     self.give_up_camera(CameraUnsent::NotSentAgain);
                 }
             }
-            if self.shared.is_some() && !self.publishes(TrackSource::Screenshare) {
+            // A picture being published again reports its own failure.
+            let republishing = self.shared.as_mut().map(|shared| shared.get_mut().is_republishing());
+            let lost_share = republishing.is_some_and(|republishing| {
+                !(republishing || self.publishes(TrackSource::Screenshare))
+                    || !self.publishes(TrackSource::ScreenshareAudio)
+            });
+            if lost_share {
                 self.share.turn_off();
                 self.release_share();
                 self.pending
