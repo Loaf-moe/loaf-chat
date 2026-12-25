@@ -445,7 +445,7 @@ impl AccountSync {
                     else => return,
                 }
                 let (direct, mut named) = split_home_rooms(&rooms);
-                calls.fill(&mut named).await;
+                calls.show(&mut named).await;
                 publish(direct, named);
             }
         }
@@ -763,7 +763,7 @@ where
     /// room whose people the store can't all name.
     async fn publish_tree(&mut self, lists: &BTreeMap<OwnedRoomId, SpaceRoomList>) {
         let mut tree = space_tree(&self.root, lists).await;
-        self.calls.fill(tree.channels_mut()).await;
+        self.calls.show(tree.channels_mut()).await;
         (self.publish)(tree).await;
         self.calls.load_missing_names();
     }
@@ -1050,7 +1050,7 @@ async fn home_room(room: &matrix_sdk::Room) -> HomeRoom {
         Some(name) if direct_targets.is_empty() => HomeRoom::Named(Channel {
             id,
             name,
-            kind: ChannelKind::new(room.room_type().as_ref(), true),
+            kind: ChannelKind::joined(room.room_type().as_ref()),
         }),
         name => HomeRoom::Direct(direct_room(room, id, name, &direct_targets).await),
     }
@@ -1134,20 +1134,33 @@ impl From<&SpaceRoom> for Channel {
         Self {
             name: room_name(&id, room.name.as_deref()),
             id,
-            kind: ChannelKind::new(room.room_type.as_ref(), is_joined(room)),
+            kind: ChannelKind::from(room),
         }
     }
 }
 
 impl ChannelKind {
-    /// The kind of a room of `room_type` that the account is in when
-    /// `joined`: a call room (MSC3417) is a voice channel, with nobody in
-    /// its call yet; every other room is a text channel.
-    fn new(room_type: Option<&RoomType>, joined: bool) -> Self {
+    /// The kind of a room of `room_type` the account is in: a call room
+    /// (MSC3417) is a voice channel, with nobody in its call yet; every
+    /// other room is a text channel.
+    fn joined(room_type: Option<&RoomType>) -> Self {
         match room_type {
-            Some(RoomType::Call) if joined => Self::Voice { in_call: Vec::new() },
+            Some(RoomType::Call) => Self::Voice { in_call: Vec::new() },
+            _ => Self::Text { joined: true },
+        }
+    }
+}
+
+impl From<&SpaceRoom> for ChannelKind {
+    /// The kind of a room a space lists: [`Self::joined`]'s when the
+    /// account is in it; otherwise a call room (MSC3417) is an unjoined
+    /// voice channel and every other room an unjoined text channel.
+    fn from(room: &SpaceRoom) -> Self {
+        let room_type = room.room_type.as_ref();
+        match room_type {
+            _ if is_joined(room) => Self::joined(room_type),
             Some(RoomType::Call) => Self::UnjoinedVoice,
-            _ => Self::Text { joined },
+            _ => Self::Text { joined: false },
         }
     }
 }

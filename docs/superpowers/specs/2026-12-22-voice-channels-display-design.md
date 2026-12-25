@@ -180,7 +180,13 @@ pub struct Participant { pub user: UserId, pub name: String }
   names on screen. Dropping a space's list stops a load under way; one
   for Home, whose lists are followed all session, finishes.
   While it hasn't answered, or when it fails (logged), the person shows
-  their user id's local part, and the next change to the call asks again.
+  their user id's local part. A room whose load failed is asked again when
+  sync next touches that room, and by nothing else: another room's call, a
+  membership running out and Home's other rooms don't ask.
+- A room's call is read from the store when the list first shows it, and
+  again only when sync touches that room, its members have loaded, or one
+  of its memberships has run out. A list that shows other voice rooms than
+  before watches the new set and reads every call again.
 - A membership's expiry is read from its call member event; the list looks
   again 50 ms after the earliest one, when the SDK has dropped it.
 - Only what is on screen is watched.

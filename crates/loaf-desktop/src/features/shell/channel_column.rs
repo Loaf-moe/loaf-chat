@@ -13,7 +13,7 @@ use crate::ui::avatar::Avatar;
 use crate::ui::heading::Heading;
 use crate::ui::inset_panel::Divider;
 use crate::ui::list_row::{IconName, Lead};
-use crate::ui::row_list::{ListEntry, RowList, RowListState, RowSpec};
+use crate::ui::row_list::{LabelPlace, ListEntry, RowList, RowListState, RowSpec};
 use crate::ui::text::TextStyle;
 use crate::ui::theme::{SPACE_3, SPACE_4};
 
@@ -78,7 +78,7 @@ pub fn space_channel<'rows>(rows: &'rows [SpaceRow], key: &str) -> Option<&'rows
         let SpaceRow::Channel(channel) = row else {
             return None;
         };
-        (channel_row(channel, category.as_deref()).key().as_ref() == key).then_some(channel)
+        keys_channel(key, channel, category.as_deref()).then_some(channel)
     })
 }
 
@@ -157,14 +157,14 @@ fn people_entries(row: &str, in_call: &[Participant]) -> Vec<ListEntry> {
         key: format!("{row} {}", person.user.as_str()).into(),
         name: person.name.clone().into(),
         lead: Lead::Avatar(Avatar::person(person.user.as_str().to_owned(), person.name.clone())),
-        nested: true,
+        place: LabelPlace::Under,
     });
     let more = in_call.len().checked_sub(PEOPLE_SHOWN).filter(|rest| *rest > 0);
     let more = more.map(|rest| ListEntry::Label {
         key: format!("{row} more").into(),
         name: messages::more_in_call(rest).into(),
         lead: Lead::Blank,
-        nested: true,
+        place: LabelPlace::Under,
     });
     shown.chain(more).collect()
 }
@@ -200,19 +200,33 @@ fn section(label: &'static str, rows: impl Iterator<Item = ListEntry>) -> impl I
     heading.into_iter().chain(rows)
 }
 
-/// `channel` as a row, keyed by its room and the `category` it sits under
-/// (its key from [`category_key`]), since a room can sit under two
-/// categories and a category can be reached by two paths.
-fn channel_row(channel: &Channel, category: Option<&str>) -> RowSpec {
-    let key = category.map_or_else(
+/// The key of `channel`'s row under `category` (its key from
+/// [`category_key`]): the category's key, a space and the room's id, or
+/// the id alone under no category. A room can sit under two categories
+/// and a category can be reached by two paths.
+fn channel_key(channel: &Channel, category: Option<&str>) -> String {
+    category.map_or_else(
         || channel.id.as_str().to_owned(),
         |category| format!("{category} {}", channel.id.as_str()),
-    );
+    )
+}
+
+/// Whether `key` is [`channel_key`]'s for `channel` under `category`.
+fn keys_channel(key: &str, channel: &Channel, category: Option<&str>) -> bool {
+    let room = category.map_or(Some(key), |category| {
+        let rest = key.strip_prefix(category)?;
+        rest.strip_prefix(' ')
+    });
+    room == Some(channel.id.as_str())
+}
+
+/// `channel` as a row, keyed by [`channel_key`].
+fn channel_row(channel: &Channel, category: Option<&str>) -> RowSpec {
     let lead = Lead::Icon(match channel.kind {
         ChannelKind::Text { joined: _ } => IconName::Hash,
         ChannelKind::Voice { in_call: _ } | ChannelKind::UnjoinedVoice => IconName::Volume2,
     });
-    let row = RowSpec::new(key, channel.name.clone()).lead(lead);
+    let row = RowSpec::new(channel_key(channel, category), channel.name.clone()).lead(lead);
     if channel.is_joined() {
         row
     } else {
@@ -236,7 +250,7 @@ impl From<&DirectRow> for ListEntry {
                 key: user.as_str().to_owned().into(),
                 name: name.clone().into(),
                 lead: Lead::Avatar(Avatar::person(user.as_str().to_owned(), name.clone())),
-                nested: false,
+                place: LabelPlace::Over,
             },
             DirectRow::Nested { room, name } => Self::Row(
                 RowSpec::new(
@@ -284,13 +298,13 @@ mod unit_tests {
                     key: _,
                     name,
                     lead: _,
-                    nested: true,
+                    place: LabelPlace::Under,
                 } => format!("- {name}"),
                 ListEntry::Label {
                     key: _,
                     name,
                     lead: _,
-                    nested: false,
+                    place: LabelPlace::Over,
                 } => name.to_string(),
             })
             .collect()
@@ -307,7 +321,7 @@ mod unit_tests {
                     key: _,
                     name: _,
                     lead: _,
-                    nested: _,
+                    place: _,
                 } => None,
             })
             .collect()
@@ -478,11 +492,12 @@ mod unit_tests {
             entries.as_slice(),
             [
                 ListEntry::Section(_),
-                ListEntry::Label { key: _, name: _, lead: _, nested: false },
+                ListEntry::Label { key: _, name: _, lead: _, place: LabelPlace::Over },
                 ListEntry::Row(nested),
             ] if nested.is_nested() && nested.is_pickable()
         ));
     }
+
     /// The people `@p0:x` to `@p{count - 1}:x`, named `p0` and on.
     fn people(count: usize) -> Vec<Participant> {
         (0..count)
@@ -519,7 +534,7 @@ mod unit_tests {
                     key: _,
                     name,
                     lead: _,
-                    nested: true,
+                    place: LabelPlace::Under,
                 } => Some(name.to_string()),
                 ListEntry::Row(_)
                 | ListEntry::Section(_)
@@ -527,7 +542,7 @@ mod unit_tests {
                     key: _,
                     name: _,
                     lead: _,
-                    nested: false,
+                    place: LabelPlace::Over,
                 } => None,
             })
             .collect()
@@ -544,7 +559,7 @@ mod unit_tests {
                     key,
                     name: _,
                     lead: _,
-                    nested: _,
+                    place: _,
                 } => key.to_string(),
             })
             .collect()

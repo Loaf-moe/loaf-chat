@@ -517,22 +517,62 @@ async fn signing_out_while_members_load_ends_the_list() {
     wait_for_end(&mut rows).await;
 }
 
+/// A membership of `user`'s `device` that starts now and runs out after
+/// `lasts_ms`.
+fn brief_membership<'ids>(user: &'ids str, device: &'ids str, lasts_ms: u64) -> CallDevice<'ids> {
+    CallDevice {
+        user,
+        device,
+        joined_ms: now_ms(),
+        expires_ms: lasts_ms,
+    }
+}
+
 #[tokio::test]
 async fn a_membership_that_runs_out_leaves_with_no_sync() {
-    let brief = CallDevice {
-        user: "@myra:example.org",
-        device: "MYRA",
-        joined_ms: now_ms(),
-        expires_ms: 1_500,
-    };
-    let hangout = SyncedRoom::voice(HANGOUT, "hangout")
-        .with_members(&PEOPLE)
-        .in_call(&[CallDevice::joined_ago("@adalind:example.org", "ADALIND", 2_000), brief]);
-    let fixture = account_holding(rooms_with(hangout), &loaf_children()).await;
+    let mut fixture = synced_account().await;
     let mut rows = fixture.rooms().space(&id("loaf"));
+    wait_for_rows(&mut rows, &quiet_rows()).await;
+
+    // Stamped once the list is up, so the membership outlasts its arrival.
+    fixture.sync_room(SyncedRoom::voice(HANGOUT, "hangout").with_members(&PEOPLE).in_call(&[
+        CallDevice::joined_ago("@adalind:example.org", "ADALIND", 2_000),
+        brief_membership("@myra:example.org", "MYRA", 2_000),
+    ]));
     wait_for_rows(&mut rows, &rows_with_adalind_and("myra", "Myra")).await;
 
     wait_for_rows(&mut rows, &rows_with(vec![participant("adalind", "Adalind")])).await;
+}
+
+#[tokio::test]
+async fn members_that_wont_load_arent_asked_for_again_when_a_membership_runs_out() {
+    let mut fixture = synced_account().await;
+    fixture.members.refuse();
+    let mut rows = fixture.rooms().space(&id("loaf"));
+    wait_for_rows(&mut rows, &quiet_rows()).await;
+
+    fixture.sync_room(
+        SyncedRoom::voice(HANGOUT, "hangout")
+            .with_members(&PEOPLE[..1])
+            .in_call(&[
+                CallDevice::joined_ago("@adalind:example.org", "ADALIND", 2_000),
+                CallDevice::joined_ago("@myra:example.org", "MYRA", 1_000),
+                brief_membership("@juniper:example.org", "JUNIPER", 2_000),
+            ]),
+    );
+    wait_for_rows(
+        &mut rows,
+        &rows_with(vec![
+            participant("adalind", "Adalind"),
+            participant("myra", "myra"),
+            participant("juniper", "juniper"),
+        ]),
+    )
+    .await;
+    wait_until(async || fixture.members.answered() == 1).await;
+
+    wait_for_rows(&mut rows, &rows_with_adalind_and("myra", "myra")).await;
+    assert_asked_and_no_more(&fixture.members, 1).await;
 }
 
 /// The lounge with Adalind and then Myra in its call, and only Adalind's

@@ -2,6 +2,7 @@
 //! and channels in one list; direct rooms grouped by person; and what
 //! stands in for a missing name. Each keeps the order it is given.
 
+use alloc::borrow::Cow;
 use core::iter;
 use std::collections::{HashMap, HashSet};
 
@@ -71,23 +72,31 @@ impl SpaceTree {
     /// Every channel in the tree, its own and those of the spaces inside
     /// it, as deep as they go.
     pub(crate) fn channels_mut(&mut self) -> Vec<&mut Channel> {
-        self.children.iter_mut().flat_map(Child::channels_mut).collect()
+        let mut channels = Vec::new();
+        self.push_channels(&mut channels);
+        channels
+    }
+
+    /// Adds every channel in the tree to `channels`.
+    fn push_channels<'tree>(&'tree mut self, channels: &mut Vec<&'tree mut Channel>) {
+        for child in &mut self.children {
+            match child {
+                Child::Channel(channel) => channels.push(channel),
+                Child::Space {
+                    space: _,
+                    joined: _,
+                    tree,
+                } => {
+                    if let Some(tree) = tree {
+                        tree.push_channels(channels);
+                    }
+                }
+            }
+        }
     }
 }
 
 impl Child {
-    /// The channel itself, or every channel of a space's tree.
-    fn channels_mut(&mut self) -> Vec<&mut Channel> {
-        match self {
-            Self::Channel(channel) => vec![channel],
-            Self::Space {
-                space: _,
-                joined: _,
-                tree,
-            } => tree.iter_mut().flat_map(SpaceTree::channels_mut).collect(),
-        }
-    }
-
     /// The row of a channel; `None` for a space.
     fn channel_row(&self) -> Option<SpaceRow> {
         match self {
@@ -308,9 +317,19 @@ pub(crate) fn participants(in_call: impl IntoIterator<Item = Person>) -> Vec<Par
 }
 
 /// `rows` with nobody in any voice channel's call, as they are kept for a
-/// later start: who was in a call then isn't who is in it now.
-pub(crate) fn forget_calls(rows: &[SpaceRow]) -> Vec<SpaceRow> {
-    rows.iter().cloned().map(forget_call).collect()
+/// later start: who was in a call then isn't who is in it now. Rows with
+/// nobody in a call are lent as they are.
+pub(crate) fn forget_calls(rows: &[SpaceRow]) -> Cow<'_, [SpaceRow]> {
+    if rows.iter().any(has_people_in_call) {
+        Cow::Owned(rows.iter().cloned().map(forget_call).collect())
+    } else {
+        Cow::Borrowed(rows)
+    }
+}
+
+/// Whether `row` is a voice channel with someone in its call.
+fn has_people_in_call(row: &SpaceRow) -> bool {
+    matches!(row, SpaceRow::Channel(channel) if channel.in_call().is_some_and(|in_call| !in_call.is_empty()))
 }
 
 /// `row` with nobody in its call, when it is a voice channel.
@@ -763,6 +782,7 @@ mod unit_tests {
         let ids: Vec<&str> = rooms.iter().map(|room| room.id.as_str()).collect();
         assert_eq!(ids, ["!a:x", "!b1:x", "!b2:x", "!k:x"]);
     }
+
     /// A person named `name`, whose account is `@{name}:x`.
     fn named(name: &str) -> Person {
         Person {
@@ -849,7 +869,7 @@ mod unit_tests {
             channel_row("general", true),
         ];
         assert_eq!(
-            forget_calls(&rows),
+            *forget_calls(&rows),
             [
                 SpaceRow::Channel(voice("hangout", Vec::new())),
                 channel_row("general", true)

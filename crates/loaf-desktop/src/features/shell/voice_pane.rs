@@ -1,10 +1,9 @@
-//! A voice channel in the content pane: its name under the speaker, over
-//! the people in its call.
+//! A voice channel in the content pane: the speaker and its name, over the
+//! people in its call.
 
 use gpui::{App, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div};
 use loaf_core::rooms::{Channel, Participant};
 
-use crate::messages;
 use crate::ui::list_row::{IconName, Lead};
 use crate::ui::pane_header::PaneHeader;
 use crate::ui::people_grid::{GridPerson, PeopleGrid};
@@ -46,11 +45,6 @@ impl RenderOnce for VoicePane {
             .flex()
             .flex_col()
             .child(PaneHeader::new(self.name).lead(Lead::Icon(IconName::Volume2)))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .child(PeopleGrid::new(self.people, messages::NOBODY_IN_CALL)),
-            )
+            .child(div().flex_1().min_h_0().child(PeopleGrid::new(self.people)))
     }
 }
