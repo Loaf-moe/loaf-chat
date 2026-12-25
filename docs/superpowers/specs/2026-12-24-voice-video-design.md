@@ -583,9 +583,20 @@ camera being started, stopped and chosen.
 
 - `platform/camera.rs`: one type over the platform's capture: the list of
   cameras, and a capture that hands each frame on. macOS: the fork's
-  AVFoundation capture. Linux: not built in this slice (the conversion
-  from the camera's YUYV into I420 is undecided), so Linux lists no camera
-  and still shows everyone else's video. Asked for 1280 by 720 at 30 frames a second, or the
+  AVFoundation capture. Linux: `v4l` 0.14.0. The cameras are the
+  Video4Linux nodes that capture video, each known by its name, the first
+  the default. A camera is asked for YUYV at 1280 by 720 and 30 frames a
+  second and gives the nearest it has; a thread reads its mapped buffers
+  and converts each once into an I420 buffer with the fork's
+  `yuv_helper::yuy2_to_i420` (libyuv's `YUY2ToI420`; the C++ is Chris's
+  yes), and that buffer is both sent and drawn. A camera that gives no
+  YUYV (MJPEG only) fails with "<name> gives no YUYV picture (it gives
+  MJPG)."; one another program holds, "<name> is in use by another app.";
+  one unplugged, "<name> was disconnected."; anything else, "<name>
+  failed: <the system's error>.". Stopping waits for the reading thread,
+  at most 200 ms, so the node is closed before it is opened again. Not
+  run on a real camera in this slice: it was compiled, linted and its
+  conversion and errors tested on Linux, with no camera to open. Asked for 1280 by 720 at 30 frames a second, or the
   nearest the camera offers (this doc's call).
 - `platform/media_engine.rs`: the camera's frames go to the track's
   `NativeVideoSource` and to the person's own picture; each remote video
