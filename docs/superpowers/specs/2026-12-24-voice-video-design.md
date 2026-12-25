@@ -276,6 +276,11 @@ The component specs are the standard for every value.
     <code>).", "The call server refused the camera track.").
 - `NSCameraUsageDescription`: "loaf uses the camera so the people in your
   call can see you."
+- A right-click on a person in the column who sends no picture opens
+  their volume at the pointer, as a tile's popover opens (Chris's call:
+  the wires draw popovers for tiles only). The account's own entry opens
+  nothing. It closes when the last picture ends and the people grid has
+  the pane again.
 - Not drawn, so not built: any left-click action on a tile, pinning, full
   screen, a second stage for a second share, sharing one's own screen.
 

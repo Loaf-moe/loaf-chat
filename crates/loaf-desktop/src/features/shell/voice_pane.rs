@@ -40,6 +40,10 @@ impl From<&Voice> for VoiceMark {
 /// the window the pointer was.
 type OnTileSecondaryClick = Rc<dyn Fn(PictureId, Point<Pixels>, &mut Window, &mut App)>;
 
+/// What a right-click on a person beside the video runs, with their user
+/// id and where in the window the pointer was.
+type OnColumnSecondaryClick = Rc<dyn Fn(&SharedString, Point<Pixels>, &mut Window, &mut App)>;
+
 /// A picture someone in the call sends, as the pane draws it.
 pub struct PanePicture {
     /// Who sends it, and what it shows.
@@ -140,6 +144,8 @@ pub struct VoicePane {
     pictures: Vec<PanePicture>,
     /// What a right-click on a video tile runs.
     on_tile_secondary_click: Option<OnTileSecondaryClick>,
+    /// What a right-click on a person beside the video runs.
+    on_column_secondary_click: Option<OnColumnSecondaryClick>,
     /// Where in the window something floats over the video, and what
     /// anchors it there.
     anchored_at: Option<(Point<Pixels>, Anchoring)>,
@@ -158,6 +164,7 @@ impl VoicePane {
             anchored: None,
             pictures: Vec::new(),
             on_tile_secondary_click: None,
+            on_column_secondary_click: None,
             anchored_at: None,
         })
     }
@@ -203,6 +210,17 @@ impl VoicePane {
         handler: impl Fn(PictureId, Point<Pixels>, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_tile_secondary_click = Some(Rc::new(handler));
+        self
+    }
+
+    /// Runs `handler` with the user id of a person beside the video who
+    /// is right-clicked, and where in the window the pointer was.
+    #[must_use]
+    pub fn on_column_secondary_click(
+        mut self,
+        handler: impl Fn(&SharedString, Point<Pixels>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_column_secondary_click = Some(Rc::new(handler));
         self
     }
 
@@ -253,6 +271,9 @@ impl RenderOnce for VoicePane {
                 })
             })
             .when_some(self.anchored, |grid, (id, anchoring)| grid.anchor(id, anchoring));
+                .when_some(on_column, |video, handler| {
+                    video.on_person_secondary_click(move |id, at, window, cx| handler(id, at, window, cx))
+                })
         div()
             .size_full()
             .flex()

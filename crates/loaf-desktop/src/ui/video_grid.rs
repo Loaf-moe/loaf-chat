@@ -3,6 +3,7 @@
 
 use alloc::rc::Rc;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Bounds, FontWeight, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
     ParentElement as _, Pixels, Point, RenderOnce, SharedString, Size, StatefulInteractiveElement as _, Styled as _,
@@ -84,6 +85,9 @@ pub struct VideoGrid {
     column: Vec<ColumnEntry>,
     /// What a right-click on a tile runs.
     on_secondary_click: Option<OnSecondaryClick>,
+    /// What a right-click on a person in the column runs, with their user
+    /// id.
+    on_person_secondary_click: Option<OnSecondaryClick>,
     /// Where in the window something floats, and what anchors it there.
     anchored: Option<(Point<Pixels>, Anchoring)>,
 }
@@ -97,6 +101,7 @@ impl VideoGrid {
             shown: Shown::Tiles(tiles),
             column,
             on_secondary_click: None,
+            on_person_secondary_click: None,
             anchored: None,
         }
     }
@@ -109,6 +114,7 @@ impl VideoGrid {
             shown: Shown::Stage(share),
             column,
             on_secondary_click: None,
+            on_person_secondary_click: None,
             anchored: None,
         }
     }
@@ -121,6 +127,17 @@ impl VideoGrid {
         handler: impl Fn(&SharedString, Point<Pixels>, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_secondary_click = Some(Rc::new(handler));
+        self
+    }
+
+    /// Runs `handler` with the user id of a person in the column who is
+    /// right-clicked and where the pointer is in the window.
+    #[must_use]
+    pub fn on_person_secondary_click(
+        mut self,
+        handler: impl Fn(&SharedString, Point<Pixels>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_person_secondary_click = Some(Rc::new(handler));
         self
     }
 
@@ -156,7 +173,11 @@ fn draw_tile(
 }
 
 /// `name` under `over`, as the column draws a person.
-fn draw_column_entry(name: SharedString, over: impl IntoElement) -> AnyElement {
+fn draw_column_entry(
+    name: SharedString,
+    over: impl IntoElement,
+    on_secondary_click: Option<(SharedString, OnSecondaryClick)>,
+) -> AnyElement {
     let label = format!("column {name}");
     div()
         .debug_selector(move || label)
@@ -175,6 +196,11 @@ fn draw_column_entry(name: SharedString, over: impl IntoElement) -> AnyElement {
                 .truncate()
                 .child(name),
         )
+        .when_some(on_secondary_click, |entry, (id, handler)| {
+            entry.on_mouse_down(MouseButton::Right, move |event: &MouseDownEvent, window, cx| {
+                handler(&id, event.position, window, cx);
+            })
+        })
         .into_any_element()
 }
 
@@ -220,21 +246,27 @@ fn draw_shown(shown: Shown, area: Size<Pixels>, handler: Option<&OnSecondaryClic
 
 /// The people of `column`, top to bottom.
 #[expect(clippy::arithmetic_side_effects, reason = "pixel sizes are small")]
-fn draw_column(column: Vec<ColumnEntry>, handler: Option<&OnSecondaryClick>) -> Vec<AnyElement> {
+fn draw_column(
+    column: Vec<ColumnEntry>,
+    handler: Option<&OnSecondaryClick>,
+    person_handler: Option<&OnSecondaryClick>,
+) -> Vec<AnyElement> {
     let tile_size = size(COLUMN_WIDTH, COLUMN_WIDTH * 9.0 / 16.0);
     column
         .into_iter()
         .map(|entry| match entry {
             ColumnEntry::Person(person) => {
+                let on_secondary_click = person_handler.cloned().map(|handler| (person.id.clone(), handler));
                 let avatar = Avatar::person(person.id, person.name.clone())
                     .size(AvatarSize::Lg)
                     .speaking(person.speaking)
                     .muted(person.muted);
-                draw_column_entry(person.name, avatar)
+                draw_column_entry(person.name, avatar, on_secondary_click)
             }
             ColumnEntry::Tile(tile) => {
                 let name = tile.name.clone();
-                draw_column_entry(name, draw_tile(tile, TilePlace::Column, tile_size, handler.cloned()))
+                let small = draw_tile(tile, TilePlace::Column, tile_size, handler.cloned());
+                draw_column_entry(name, small, None)
             }
         })
         .collect()
@@ -252,7 +284,7 @@ impl RenderOnce for VideoGrid {
         let tiles = pane.map_or_else(Vec::new, |pane| {
             draw_shown(self.shown, tile_area(pane.size, has_column), handler.as_ref())
         });
-        let column = draw_column(self.column, handler.as_ref());
+        let column = draw_column(self.column, handler.as_ref(), self.on_person_secondary_click.as_ref());
         let floating = self.anchored.zip(pane).map(|((point, anchoring), pane)| {
             let anchor = div().size_0().into_any_element();
             div()
