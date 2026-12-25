@@ -75,8 +75,8 @@ impl VideoTextures {
             let set = || -> Result<[Texture; 3]> {
                 Ok([
                     plane_texture(device, width, height, self.shared_storage)?,
-                    plane_texture(device, width / 2, height / 2, self.shared_storage)?,
-                    plane_texture(device, width / 2, height / 2, self.shared_storage)?,
+                    plane_texture(device, width.div_ceil(2), height.div_ceil(2), self.shared_storage)?,
+                    plane_texture(device, width.div_ceil(2), height.div_ceil(2), self.shared_storage)?,
                 ])
             };
             let textures = StreamTextures {
@@ -108,7 +108,7 @@ fn plane_texture(
     shared_storage: bool,
 ) -> Result<Texture> {
     let descriptor = MTLTextureDescriptor::new();
-    // SAFETY: A frame's width and height are checked to be non-zero and even
+    // SAFETY: A frame's width and height are checked to be non-zero
     // when it is made, so each plane is at least one pixel in both directions.
     unsafe {
         descriptor.setWidth(width as usize);

@@ -84,7 +84,7 @@ impl VideoRotation {
 /// Why a buffer can't be a frame.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VideoFrameError {
-    /// Width or height is zero, or odd (4:2:0 needs both even here).
+    /// Width or height is zero.
     BadDimensions {
         /// The width given.
         width: u32,
@@ -177,14 +177,14 @@ impl VideoStream {
 
 fn validate(planes: &dyn I420Planes) -> Result<(), VideoFrameError> {
     let (width, height) = (planes.width(), planes.height());
-    if width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0 {
+    if width == 0 || height == 0 {
         return Err(VideoFrameError::BadDimensions { width, height });
     }
     for index in 0..3 {
         let (row, rows) = if index == 0 {
             (width, height)
         } else {
-            (width / 2, height / 2)
+            (width.div_ceil(2), height.div_ceil(2))
         };
         let (data, stride) = planes.plane(index);
         let needed = u64::from(stride) * u64::from(rows);

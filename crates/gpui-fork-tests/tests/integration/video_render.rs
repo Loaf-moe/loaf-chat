@@ -48,7 +48,7 @@ const BARS: [Bar; 4] = [
 const TOLERANCE: u8 = 3;
 
 /// A frame of `bars` side by side, each `bar_width` wide (an even number)
-/// and `height` tall (an even number).
+/// and `height` tall.
 fn bars_of(bars: [Bar; 4], bar_width: u32, height: u32) -> Owned {
     let plane = |channel: usize, bar_width: u32, rows: u32| {
         let row = bars
@@ -57,7 +57,7 @@ fn bars_of(bars: [Bar; 4], bar_width: u32, height: u32) -> Owned {
         let pixels = iter::repeat_n(row, usize::try_from(rows).unwrap()).flatten().collect();
         (pixels, bar_width.strict_mul(4))
     };
-    let (chroma_width, chroma_rows) = (bar_width.midpoint(0), height.midpoint(0));
+    let (chroma_width, chroma_rows) = (bar_width.midpoint(0), height.div_ceil(2));
     Owned::new(
         bar_width.strict_mul(4),
         height,
@@ -185,6 +185,29 @@ fn a_frame_draws_its_colours_and_draws_them_again() {
 
         assert_bars(name, first, BARS);
         assert_bars(name, again, BARS);
+    }
+}
+
+#[test]
+fn a_frame_of_an_odd_height_draws_its_colours() {
+    for (name, mut renderer) in renderers() {
+        let frame = VideoStream::new()
+            .frame(
+                Arc::new(bars_of(BARS, 16, 33)),
+                YuvMatrix::Bt709,
+                YuvRange::Limited,
+                VideoRotation::None,
+            )
+            .unwrap();
+
+        let drawn = colours_at(
+            &mut *renderer,
+            [surface(frame, rect(0.0, 0.0, 64.0, 32.0))],
+            WIDE,
+            ACROSS,
+        );
+
+        assert_bars(name, drawn, BARS);
     }
 }
 

@@ -3274,6 +3274,12 @@ impl Window {
         self.rendered_frame.scene.quads.clone()
     }
 
+    /// Returns the surfaces in the most recently rendered frame's scene.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn painted_surfaces(&self) -> Vec<crate::PaintSurface> {
+        self.rendered_frame.scene.surfaces.clone()
+    }
+
     /// Returns the underlines in the most recently rendered frame's scene.
     #[cfg(any(test, feature = "test-support"))]
     pub fn painted_underlines(&self) -> Vec<Underline> {
@@ -5691,7 +5697,9 @@ impl Window {
             content_mask,
             source,
             picture_bounds: picture_bounds.scale(self.scale_factor()),
-            corner_radii: corner_radii.scale(self.scale_factor()),
+            corner_radii: corner_radii
+                .clamp_radii_for_quad_size(visible_bounds.size)
+                .scale(self.scale_factor()),
             mirrored,
         });
     }
