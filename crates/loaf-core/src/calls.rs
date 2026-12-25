@@ -139,6 +139,51 @@ impl Calls {
         self.tell_calls(|calls| calls.choose_output(choice));
     }
 
+    /// Turns this device's camera on in the call the account is in or is
+    /// joining; how it goes is in the call's [`Call::camera`] and
+    /// [`Call::unseen`]. Nothing outside a call: each call starts with the
+    /// camera off.
+    pub fn turn_camera_on(&self) {
+        self.tell_calls(CallsService::turn_camera_on);
+    }
+
+    /// Turns this device's camera off.
+    pub fn turn_camera_off(&self) {
+        self.tell_calls(CallsService::turn_camera_off);
+    }
+
+    /// Uses `choice` as the camera, now and in later calls.
+    pub fn choose_camera(&self, choice: CameraChoice) {
+        self.tell_calls(|calls| calls.choose_camera(choice));
+    }
+
+    /// The machine's cameras as they are now; none once the account has
+    /// been signed out.
+    ///
+    /// # Errors
+    ///
+    /// The machine's cameras couldn't be read.
+    pub fn cameras(&self) -> Result<Cameras, CallError> {
+        self.session
+            .rooms_of(&self.device)
+            .map_or_else(|| Ok(Cameras::default()), |rooms| rooms.calls().cameras())
+    }
+
+    /// Who in the account's call sends which picture, this device's
+    /// included, now and as it changes.
+    #[must_use]
+    pub fn pictures(&self) -> Pictures {
+        self.session
+            .rooms_of(&self.device)
+            .map_or_else(Pictures::ended, |rooms| rooms.calls().pictures())
+    }
+
+    /// Sets how loud `person`'s screen share is heard, until the call the
+    /// account is in ends. Nothing outside a call.
+    pub fn set_share_volume_of(&self, person: &UserId, volume: PersonVolume) {
+        self.tell_calls(|calls| calls.set_share_volume_of(person, volume));
+    }
+
     /// The machine's audio devices as they are now; none once the account
     /// has been signed out.
     ///
@@ -283,6 +328,11 @@ pub struct Call {
     pub unheard: Vec<CallError>,
     /// Why this device isn't heard by someone, while the call goes on.
     pub unsent: Vec<NotHeard>,
+    /// This device's camera.
+    pub camera: CameraState,
+    /// Why the camera last couldn't be started or stopped being sent in
+    /// this call, until it is sent.
+    pub unseen: Option<NotSeen>,
 }
 
 impl Call {
@@ -294,6 +344,8 @@ impl Call {
             connection: CallConnection::Joining,
             unheard: Vec::new(),
             unsent: Vec::new(),
+            camera: CameraState::Off,
+            unseen: None,
         }
     }
 }

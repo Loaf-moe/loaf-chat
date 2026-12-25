@@ -451,8 +451,14 @@ Why this device isn't seen is its own type, `NotSeen`. None ends the call:
 | `CameraNotSent { host, text }` | the backend refused the published track, whole |
 
 `NotSeen` also has `Backend(CallError)`: the camera was turned on while
-the own backend wasn't connected. `Starting` covers macOS's prompt, the
-camera opening and the track being published, and nothing else.
+the own backend couldn't be connected; the camera stays off. `Starting`
+covers macOS's prompt, the camera opening and the track being published.
+It also covers a camera turned on while the own backend is being connected
+to for the first time, or before an encrypted call's first key is sent: the
+camera starts once that is done.
+
+`Calls::cameras` fails with `CallError::Other` whose code is `camera` and
+whose text is the media engine's.
 
 ### In a call
 
@@ -467,7 +473,12 @@ camera opening and the track being published, and nothing else.
 - A camera that stops giving frames (unplugged) is `NotSeen(NoCamera)`;
   nothing falls back to another camera. Turning it on again uses the
   choice, or the default when the chosen one is absent.
-- Leaving the call turns the camera off.
+- Leaving the call turns the camera off, and so does the call ending by
+  itself. An answer to a start that comes after the camera was turned off
+  is dropped.
+- Turning the camera on or off and a share's level reach the call the
+  account is in or is joining, and no other: each call starts with the
+  camera off and every share as sent.
 - While a connection reconnects, the camera's state is kept and capture
   goes on. LiveKit's own reconnect brings the published tracks back: a
   resumed connection keeps them, and after a full reconnect `livekit`

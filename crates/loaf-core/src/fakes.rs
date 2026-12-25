@@ -238,6 +238,8 @@ struct FakeCamera {
     cameras: Cameras,
     /// Why starting the camera fails; `None` while it works.
     refusal: Option<MediaError>,
+    /// Whether a start is left unanswered, for a test to answer.
+    holds_answers: bool,
     /// The camera chosen last.
     chosen: CameraChoice,
 }
@@ -354,6 +356,12 @@ impl FakeMediaEngine {
     /// Starting the camera works from here on.
     pub fn allow_camera(&self) {
         lock(&self.camera).refusal = None;
+    }
+
+    /// A camera that is started gets no answer from here on: a test gives
+    /// it with [`Self::emit`].
+    pub fn hold_camera_answers(&self) {
+        lock(&self.camera).holds_answers = true;
     }
 
     /// The camera the core chose last; the system default before it chose
@@ -600,10 +608,15 @@ impl MediaConnection for FakeMediaConnection {
 
     fn start_camera(&mut self) {
         lock(&self.made.camera_calls).push(CameraCall::Start);
-        let refusal = lock(&self.made.camera).refusal.clone();
-        let outcome = refusal.map_or(MediaEvent::CameraSent, MediaEvent::CameraNotSent);
-        // The connection holds the receiver, so the send can't fail.
-        drop(self.made.events.send(outcome));
+        let (refusal, holds_answers) = {
+            let camera = lock(&self.made.camera);
+            (camera.refusal.clone(), camera.holds_answers)
+        };
+        if !holds_answers {
+            let outcome = refusal.map_or(MediaEvent::CameraSent, MediaEvent::CameraNotSent);
+            // The connection holds the receiver, so the send can't fail.
+            drop(self.made.events.send(outcome));
+        }
     }
 
     fn stop_camera(&mut self) {
