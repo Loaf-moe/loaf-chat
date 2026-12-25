@@ -299,7 +299,7 @@ impl Account {
             .await
     }
 
-    /// Has this sign-in's store hold `value` as its audio settings, for
+    /// Has this sign-in's store hold `value` as its call settings, for
     /// tests; does nothing once it has been signed out.
     ///
     /// # Errors
@@ -307,21 +307,23 @@ impl Account {
     /// The store wouldn't take it.
     pub(crate) async fn keep_call_audio(&self, value: Vec<u8>) -> Result<(), matrix_sdk::StoreError> {
         let Ok(client) = self.client() else {
+    pub(crate) async fn keep_call_settings(&self, value: Vec<u8>) -> Result<(), matrix_sdk::StoreError> {
             return Ok(());
         };
         self.session
-            .run(async move { keep_call_audio(&client, value).await })
+            .run(async move { keep_call_settings(&client, value).await })
             .await
     }
 
-    /// Whether this sign-in's store holds the audio settings as they are
+    /// Whether this sign-in's store holds the call settings as they are
     /// now; false once it has been signed out.
     pub(crate) async fn is_call_audio_kept(&self) -> bool {
         let Ok(rooms) = self.session.rooms_of(&self.login.device) else {
+    pub(crate) async fn are_call_settings_kept(&self) -> bool {
             return false;
         };
         self.session
-            .run(async move { rooms.calls().is_audio_kept().await })
+            .run(async move { rooms.calls().are_settings_kept().await })
             .await
     }
 

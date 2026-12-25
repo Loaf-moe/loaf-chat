@@ -864,7 +864,7 @@ pub fn played(ports: &Ports, identity: &str) -> Option<u8> {
     Some(volume.1.percent())
 }
 
-/// Opens the audio panel and waits for it.
+/// Opens the call settings panel and waits for it.
 pub fn open_call_settings(cx: &mut VisualTestContext) {
     // The panel and its menus arrive and leave at once: the test window
     // draws no frames for them to move in.
@@ -902,7 +902,7 @@ fn mute_toggles_and_shows_on_the_own_person(cx: &mut TestAppContext) {
 
 #[gpui::test]
 #[expect(clippy::arithmetic_side_effects, reason = "pixel positions are small")]
-fn the_audio_button_opens_the_panel_above_the_card(cx: &mut TestAppContext) {
+fn the_settings_button_opens_the_panel_above_the_card(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let (cx, voice) = Voice::open_joinable(cx, &ports);
     join_hangout(cx, &ports, &voice);
@@ -923,7 +923,7 @@ fn the_audio_button_opens_the_panel_above_the_card(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn leaving_the_call_closes_the_audio_panel(cx: &mut TestAppContext) {
+fn leaving_the_call_closes_the_settings_panel(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let (cx, voice) = Voice::open_joinable(cx, &ports);
     join_hangout(cx, &ports, &voice);

@@ -6,16 +6,18 @@ use alloc::sync::Arc;
 use core::time::Duration;
 
 use gpui::{
-    I420Planes, MouseButton, SurfaceSource, TestAppContext, VideoRotation, VideoStream, VisualTestContext, YuvMatrix,
-    YuvRange, px,
+    I420Planes, MouseButton, PaintSurface, SurfaceSource, TestAppContext, VideoRotation, VideoStream,
+    VisualTestContext, YuvMatrix, YuvRange, px,
 };
 use loaf_core::calls::{Camera, CameraChoice, CameraId, Cameras, PictureId, PictureKind};
 use loaf_core::fakes::CameraCall;
 use loaf_core::ports::media_engine::{MediaError, MediaEvent, MediaPicture};
 use loaf_desktop::messages;
 
+#[cfg(target_os = "macos")]
+use crate::support::button;
 use crate::support::{
-    Ports, banner, bounds, button, click, error_banner, icon_button, is_shown, person, text, wait_for, wait_until,
+    Ports, banner, bounds, click, error_banner, icon_button, is_shown, list_row, person, text, wait_for, wait_until,
     wait_until_gone,
 };
 use crate::voice::{
@@ -241,6 +243,36 @@ fn the_grid_shows_only_in_the_calls_own_channel(cx: &mut TestAppContext) {
     wait_until_gone(cx, &tile(1));
 }
 
+#[gpui::test]
+fn pictures_are_received_only_while_the_pane_draws_them(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _voice) = open_in_call(cx, &ports);
+    send_pictures(&ports, vec![picture(MYRA_IDENTITY, PictureKind::Camera, 1)]);
+    wait_for(cx, &tile(1));
+    assert_eq!(ports.frames.drawn(), [PictureId::from(1)]);
+
+    click(cx, &list_row("general"));
+    wait_until_gone(cx, &tile(1));
+    assert_eq!(ports.frames.drawn(), []);
+
+    // A picture that starts while another room is open isn't received.
+    send_pictures(
+        &ports,
+        vec![
+            picture(MYRA_IDENTITY, PictureKind::Camera, 1),
+            picture(ADALIND_IDENTITY, PictureKind::Camera, 2),
+        ],
+    );
+    cx.run_until_parked();
+    assert_eq!(ports.frames.drawn(), []);
+
+    click(cx, &list_row("hangout"));
+    wait_for(cx, &tile(2));
+    let mut drawn = ports.frames.drawn();
+    drawn.sort();
+    assert_eq!(drawn, [PictureId::from(1), PictureId::from(2)]);
+}
+
 /// A grey picture of four pixels.
 struct Grey;
 
@@ -281,6 +313,58 @@ fn a_tile_shows_the_avatar_until_its_picture_has_a_frame(cx: &mut TestAppContext
 
     wait_for(cx, "video frame");
     assert!(!is_shown(cx, &avatar));
+}
+
+/// The pictures the window drew last.
+fn painted(cx: &mut VisualTestContext) -> Vec<PaintSurface> {
+    cx.update(|window, _| window.painted_surfaces())
+}
+
+#[gpui::test]
+fn the_own_camera_is_mirrored_and_no_one_elses(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _voice) = open_in_call(cx, &ports);
+    let (theirs, their_feed) = ports.frames.add(None);
+    let (own, own_feed) = ports.frames.add(None);
+    their_feed.show(frame());
+    own_feed.show(frame());
+
+    send_pictures(&ports, vec![picture(MYRA_IDENTITY, PictureKind::Camera, theirs.get())]);
+    wait_for(cx, "video frame");
+    assert_eq!(
+        painted(cx).iter().map(|picture| picture.mirrored).collect::<Vec<_>>(),
+        [false]
+    );
+
+    send_pictures(&ports, vec![picture(ALICE_IDENTITY, PictureKind::Camera, own.get())]);
+    wait_for(cx, &tile(own.get()));
+    wait_until(cx, |cx| {
+        painted(cx).iter().map(|picture| picture.mirrored).collect::<Vec<_>>() == [true]
+    });
+}
+
+#[gpui::test]
+fn a_picture_told_to_fit_shows_whole_in_its_tile(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _voice) = open_in_call(cx, &ports);
+    let (id, feed) = ports.frames.add(None);
+    // A square picture in a wide tile.
+    feed.show(frame());
+    send_pictures(&ports, vec![picture(MYRA_IDENTITY, PictureKind::Camera, id.get())]);
+    wait_for(cx, "video frame");
+    let filled = painted(cx).remove(0);
+    assert!(
+        filled.picture_bounds.size.height > filled.bounds.size.height,
+        "it covers the tile, cut at the top and bottom: {filled:?}"
+    );
+
+    open_tile_popover(cx, id.get());
+    click(cx, &format!("segmented {} {}", messages::PICTURE_FIT, messages::FIT));
+
+    wait_until(cx, |cx| {
+        let fitted = painted(cx).remove(0);
+        fitted.picture_bounds.size.width < filled.bounds.size.width && fitted.picture_bounds == fitted.bounds
+    });
 }
 
 #[gpui::test]
@@ -332,6 +416,26 @@ fn a_screen_share_takes_the_stage_and_the_newest_wins(cx: &mut TestAppContext) {
     wait_for(cx, &format!("{} screen", tile(7)));
     assert!(!is_shown(cx, &tile(5)), "the older share leaves the stage");
     assert!(top_of(cx, "Adalind") < top_of(cx, "Myra"));
+}
+
+#[gpui::test]
+fn a_share_that_isnt_drawn_isnt_received(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _voice) = open_in_call(cx, &ports);
+
+    send_pictures(
+        &ports,
+        vec![
+            picture(MYRA_IDENTITY, PictureKind::Screen, 5),
+            picture(ADALIND_IDENTITY, PictureKind::Camera, 6),
+            picture(ADALIND_IDENTITY, PictureKind::Screen, 7),
+        ],
+    );
+
+    wait_for(cx, &format!("{} screen", tile(7)));
+    let mut drawn = ports.frames.drawn();
+    drawn.sort();
+    assert_eq!(drawn, [PictureId::from(6), PictureId::from(7)]);
 }
 
 #[gpui::test]

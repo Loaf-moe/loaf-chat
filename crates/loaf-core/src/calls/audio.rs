@@ -244,9 +244,9 @@ pub enum AudioDirection {
     Output,
 }
 
-/// The account's audio settings.
+/// The account's call settings.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct AudioSettings {
+pub struct CallSettings {
     /// Whether this device's microphone is muted.
     pub muted: bool,
     /// How loud the microphone is sent.
@@ -263,7 +263,7 @@ pub struct AudioSettings {
     pub volumes: Vec<(UserId, PersonVolume)>,
 }
 
-impl AudioSettings {
+impl CallSettings {
     /// How loud `person` is heard: 100% unless it was set.
     #[must_use]
     pub fn volume_of(&self, person: &UserId) -> PersonVolume {

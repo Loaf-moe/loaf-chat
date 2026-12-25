@@ -51,6 +51,11 @@ pub struct PanePicture {
 }
 
 impl PanePicture {
+    /// What the grid calls this picture's tile.
+    fn tile_id(&self) -> SharedString {
+        self.picture.id.get().to_string().into()
+    }
+
     /// The tile of this picture, which `person` sends.
     fn tile(&self, person: &GridPerson) -> GridTile {
         let (name, speaking, muted) = match self.picture.kind {
@@ -58,7 +63,7 @@ impl PanePicture {
             PictureKind::Screen => (messages::screen_of(&person.name).into(), None, false),
         };
         GridTile {
-            id: self.picture.id.get().to_string().into(),
+            id: self.tile_id(),
             person: person.id.clone(),
             name,
             feed: self.feed.clone(),

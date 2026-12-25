@@ -24,7 +24,6 @@ pub const CAMERA_SETTINGS: Option<&str> =
 
 /// Linux has no settings page that allows an app the camera.
 #[cfg(target_os = "linux")]
-#[expect(dead_code, reason = "the shell reads it with the next change")]
 pub const CAMERA_SETTINGS: Option<&str> = None;
 
 /// Whether this app may use the camera, as the system has it now.

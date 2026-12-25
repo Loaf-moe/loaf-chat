@@ -19,10 +19,10 @@ use super::devices::{DeviceFallback, DeviceFallbacks, choose_device};
 use super::membership::Membership;
 use super::pictures::Pictures;
 use super::run::{CallEnd, CallRun};
-use super::sdk::{CallRoom, StoredAudio};
+use super::sdk::{CallRoom, StoredSettings};
 #[cfg(any(test, feature = "test-support"))]
 use super::settings::KeptSettings;
-use super::settings::{AudioSettingsChanges, keep_settings, load_settings};
+use super::settings::{CallSettingsChanges, keep_settings, load_settings};
 use super::voices::Voices;
 use super::{
     AudioDevices, AudioDevicesError, AudioDirection, AudioSettings, Call, CallError, CallStage, CallStatus,
@@ -48,6 +48,8 @@ pub(crate) struct CallsService {
     audio: watch::Sender<AudioSettings>,
     /// Notified each time the microphone may be publishable again.
     microphone_retries: Arc<Notify>,
+    /// The call settings the apps observe, which the store keeps.
+    audio: watch::Sender<CallSettings>,
     /// Who in the call is speaking and who is muted, as the apps observe it.
     voices: watch::Sender<Vec<Voice>>,
     /// Who in the call sends which picture, as the apps observe it.
@@ -113,11 +115,11 @@ impl RunningCalls {
 
 impl CallsService {
     /// The calls of the account signed in on `client`, in none yet, with
-    /// their media carried by `media`. The audio settings are the ones the
+    /// their media carried by `media`. The call settings are the ones the
     /// account's store keeps, which `media` is told of, and each change of
     /// them is kept from here on.
     pub(crate) async fn new(client: &MatrixClient, media: Arc<dyn MediaEngine>, runtime: Arc<CoreRuntime>) -> Self {
-        let stored = StoredAudio::new(client);
+        let stored = StoredSettings::new(client);
         let settings = load_settings(&stored).await;
         media.set_microphone_volume(settings.microphone_volume);
         choose_device(&*media, AudioDirection::Input, &settings.input);
@@ -150,9 +152,9 @@ impl CallsService {
         Voices::new(self.voices.subscribe())
     }
 
-    /// The audio settings now and as they change.
-    pub(crate) fn audio(&self) -> AudioSettingsChanges {
-        AudioSettingsChanges::new(self.audio.subscribe())
+    /// The call settings now and as they change.
+    pub(crate) fn settings(&self) -> CallSettingsChanges {
+        CallSettingsChanges::new(self.audio.subscribe())
     }
 
     /// The machine's audio devices as they are now.
@@ -166,41 +168,41 @@ impl CallsService {
 
     /// Mutes or unmutes this device's microphone.
     pub(crate) fn set_muted(&self, muted: bool) {
-        self.change_audio(|settings| settings.muted = muted);
+        self.change_settings(|settings| settings.muted = muted);
     }
 
     /// Sets how loud the microphone is sent.
     pub(crate) fn set_microphone_volume(&self, volume: Volume) {
-        self.change_audio(|settings| settings.microphone_volume = volume);
+        self.change_settings(|settings| settings.microphone_volume = volume);
         self.media.set_microphone_volume(volume);
     }
 
     /// Sets how loud every call is heard.
     pub(crate) fn set_playback_volume(&self, volume: Volume) {
-        self.change_audio(|settings| settings.playback_volume = volume);
+        self.change_settings(|settings| settings.playback_volume = volume);
     }
 
     /// Sets how loud `person` is heard.
     pub(crate) fn set_volume_of(&self, person: &UserId, volume: PersonVolume) {
-        self.change_audio(|settings| settings.set_volume_of(person, volume));
+        self.change_settings(|settings| settings.set_volume_of(person, volume));
     }
 
     /// Captures from `choice`.
     pub(crate) fn choose_input(&self, choice: DeviceChoice) {
         choose_device(&*self.media, AudioDirection::Input, &choice);
-        self.change_audio(|settings| settings.input = choice);
+        self.change_settings(|settings| settings.input = choice);
     }
 
     /// Plays on `choice`.
     pub(crate) fn choose_output(&self, choice: DeviceChoice) {
         choose_device(&*self.media, AudioDirection::Output, &choice);
-        self.change_audio(|settings| settings.output = choice);
+        self.change_settings(|settings| settings.output = choice);
     }
 
     /// Captures the camera from `choice`.
     pub(crate) fn choose_camera(&self, choice: CameraChoice) {
         self.media.choose_camera(&choice);
-        self.change_audio(|settings| settings.camera = choice);
+        self.change_settings(|settings| settings.camera = choice);
     }
 
     /// The machine's cameras as they are now.
@@ -250,12 +252,12 @@ impl CallsService {
         }
     }
 
-    /// Whether the account's store holds the audio settings as they are
+    /// Whether the account's store holds the call settings as they are
     /// now, for tests that quit the app.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) async fn is_audio_kept(&self) -> bool {
+    pub(crate) async fn are_settings_kept(&self) -> bool {
         let now = KeptSettings::from(&*self.audio.borrow());
-        KeptSettings::load(&StoredAudio::new(&self.client)).await == Some(now)
+        KeptSettings::load(&StoredSettings::new(&self.client)).await == Some(now)
     }
 
     /// Has the call the account is in publish its microphone again, when
@@ -264,9 +266,9 @@ impl CallsService {
         self.microphone_retries.notify_one();
     }
 
-    /// Makes `change` to the audio settings, and tells whoever observes
+    /// Makes `change` to the call settings, and tells whoever observes
     /// them when it changed something.
-    fn change_audio(&self, change: impl FnOnce(&mut AudioSettings)) {
+    fn change_settings(&self, change: impl FnOnce(&mut CallSettings)) {
         self.audio.send_if_modified(|settings| {
             let before = settings.clone();
             change(settings);

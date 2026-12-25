@@ -25,7 +25,7 @@ impl CameraFrame {
 
     /// The frame as GPUI draws it.
     #[must_use]
-    pub const fn drawn(&self) -> gpui::SurfaceSource {
+    pub const fn drawn(&self) -> Option<gpui::SurfaceSource> {
         match self.0 {}
     }
 }
