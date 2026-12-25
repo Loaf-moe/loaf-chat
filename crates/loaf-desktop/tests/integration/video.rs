@@ -470,6 +470,41 @@ fn a_right_click_on_someones_tile_opens_their_volume_and_how_the_picture_sits(cx
 }
 
 #[gpui::test]
+#[expect(clippy::arithmetic_side_effects, reason = "pixel positions are small")]
+fn a_right_click_on_someone_with_no_picture_opens_their_volume_at_the_pointer(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _voice) = open_in_call(cx, &ports);
+    send_pictures(&ports, vec![picture(MYRA_IDENTITY, PictureKind::Camera, 1)]);
+    wait_for(cx, "column Adalind");
+    let pointer = bounds(cx, "column Adalind").center();
+    let volume = "popover volume of @adalind:example.org";
+
+    right_click(cx, "column Adalind");
+    cx.update(|window, _| window.refresh());
+
+    wait_for(cx, volume);
+    wait_until(cx, |cx| bounds(cx, volume).top() == pointer.y + px(8.0));
+    set_slider(cx, &messages::volume_of("Adalind"), 0.25);
+    wait_until(cx, |_| {
+        played(&ports, ADALIND_IDENTITY).is_some_and(|percent| (49..=51).contains(&percent))
+    });
+
+    // The account has no volume of its own.
+    cx.simulate_keystrokes("escape");
+    wait_until_gone(cx, volume);
+    right_click(cx, "column Alice");
+    cx.update(|window, _| window.refresh());
+    assert!(!is_shown(cx, "popover volume of @alice:example.org"));
+
+    // With the last picture gone the people have the pane again.
+    right_click(cx, "column Adalind");
+    cx.update(|window, _| window.refresh());
+    wait_for(cx, volume);
+    send_pictures(&ports, Vec::new());
+    wait_until_gone(cx, volume);
+}
+
+#[gpui::test]
 fn a_shares_popover_sets_the_shares_own_sound(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let (cx, _voice) = open_in_call(cx, &ports);

@@ -820,7 +820,7 @@ impl Shell {
             let target = VolumeTarget {
                 user: person.user.clone(),
                 name: person.name.clone().into(),
-                place: VolumePlace::Grid,
+                place,
             };
             self.open_volume(target, cx);
         }
@@ -848,6 +848,7 @@ impl Shell {
         }
         self.volume = VolumeShown::Open(target);
         self.anchor_volume(cx);
+            VolumePlace::Grid | VolumePlace::Video(_) => column.clear_anchor(cx),
         self.tile_menu = None;
         cx.notify();
     }
@@ -880,6 +881,7 @@ impl Shell {
     fn close_gone_volume(&mut self, entries: &[ListEntry], cx: &mut Context<Self>) {
         let is_there = self.volume.target().is_none_or(|target| match &target.place {
             VolumePlace::Grid => self
+            VolumePlace::Grid | VolumePlace::Video(_) => self
                 .open_voice_channel(cx)
                 .and_then(Channel::in_call)
                 .is_some_and(|in_call| in_call.iter().any(|person| person.user == target.user)),
@@ -932,13 +934,24 @@ impl Shell {
         } else {
             Vec::new()
         };
-        let (shell, filming) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let (shell, filming, beside) = (
+            cx.entity().downgrade(),
+            cx.entity().downgrade(),
+            cx.entity().downgrade(),
+        );
         let pane = VoicePane::of(channel)?
             .voices(voices)
             .on_secondary_click(move |user, _, cx| {
             .pictures(pictures)
                 // A shell already gone has no volume to open.
                 drop(shell.update(cx, |shell, cx| shell.open_volume_in_grid(user, cx)));
+                drop(shell.update(cx, |shell, cx| shell.open_volume_in_pane(id, VolumePlace::Grid, cx)));
+            })
+            .on_column_secondary_click(move |id, at, _, cx| {
+                // A shell already gone has no volume to open.
+                drop(beside.update(cx, |shell, cx| {
+                    shell.open_volume_in_pane(id, VolumePlace::Video(at), cx);
+                }));
             })
             .on_tile_secondary_click(move |picture, at, _, cx| {
                 // A shell already gone has no popover to open.

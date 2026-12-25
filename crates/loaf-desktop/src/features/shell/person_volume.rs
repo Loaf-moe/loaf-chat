@@ -4,7 +4,9 @@
 
 use alloc::rc::Rc;
 
-use gpui::{App, Div, Entity, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div, px};
+use gpui::{
+    App, Div, Entity, IntoElement as _, ParentElement as _, Pixels, Point, SharedString, Styled as _, Window, div, px,
+};
 use loaf_core::calls::PersonVolume;
 use loaf_core::session::UserId;
 
@@ -21,17 +23,19 @@ use crate::ui::theme::{SPACE_2, SPACE_10};
 const WIDTH: f32 = 240.0;
 
 /// Where a person's volume floats.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum VolumePlace {
     /// Under their tile in the people grid, centred on them.
     Grid,
+    /// Beside the video, where the pointer was in the window.
+    Video(Point<Pixels>),
     /// Under their row in the channel column, which has this key, from the
     /// row's avatar.
     Row(SharedString),
 }
 
 /// The person whose volume is open.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct VolumeTarget {
     /// Who.
     pub user: UserId,
@@ -122,7 +126,7 @@ impl VolumeTarget {
     /// place, so one that opens as another closes is a new popover.
     fn popover_name(&self) -> String {
         match self.place {
-            VolumePlace::Grid => format!("volume of {}", self.user.as_str()),
+            VolumePlace::Grid | VolumePlace::Video(_) => format!("volume of {}", self.user.as_str()),
             VolumePlace::Row(_) => format!("row volume of {}", self.user.as_str()),
         }
     }
