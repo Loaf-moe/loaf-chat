@@ -2,9 +2,10 @@
 //! share is sent, picking something else to share, and stopping it. A
 //! change applies at once.
 
-use gpui::{App, Div, Entity, IntoElement, ParentElement as _, RenderOnce, Styled as _, Window, div};
+use gpui::{App, Entity, IntoElement, ParentElement as _, RenderOnce, Styled as _, Window, div};
 use loaf_core::calls::{ShareFrameRate, ShareResolution};
 
+use super::call_settings_panel::draw_group;
 use crate::bridge::ObservedCall;
 use crate::messages;
 use crate::ui::button::{Button, Size, Variant};
@@ -35,16 +36,6 @@ impl ShareSettingsPanel {
             close: Box::new(close),
         }
     }
-}
-
-/// A group titled `title` over `choice`.
-fn draw_group(title: &'static str, choice: impl IntoElement) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(SPACE_2)
-        .child(Text::new(TextStyle::TitleSm, title))
-        .child(choice)
 }
 
 impl RenderOnce for ShareSettingsPanel {

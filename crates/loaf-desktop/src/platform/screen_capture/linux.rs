@@ -3,10 +3,15 @@
 use livekit::webrtc::video_source::native::NativeVideoSource;
 use loaf_core::calls::{ScreenSharing, ShareError, ShareQuality};
 
-use super::{CaptureEvent, ShareEnd};
+use super::{CaptureEnd, CaptureEvent};
 
 /// Whether this system's screen can be shared.
 pub const SCREEN_SHARING: ScreenSharing = ScreenSharing::Unavailable;
+
+/// The sample rate a capture's sound would be reported at.
+pub const SOUND_RATE: u32 = 48_000;
+/// The channels a capture's sound would be reported in.
+pub const SOUND_CHANNELS: u32 = 2;
 
 /// A frame of a screen; there is none on Linux.
 pub enum ScreenFrame {}
@@ -29,8 +34,11 @@ pub struct ScreenCapture;
 
 impl ScreenCapture {
     /// Reports to `on_event` that this system's screen isn't captured.
-    pub fn pick(_quality: ShareQuality, on_event: impl Fn(CaptureEvent) + Send + Sync + 'static) -> Self {
-        on_event(CaptureEvent::Ended(ShareEnd::Failed(ShareError::Unavailable)));
+    pub fn pick(
+        _quality: ShareQuality,
+        on_event: impl for<'sound> Fn(CaptureEvent<'sound>) + Send + Sync + 'static,
+    ) -> Self {
+        on_event(CaptureEvent::Ended(CaptureEnd::Failed(ShareError::Unavailable)));
         Self
     }
 

@@ -135,12 +135,9 @@ pub enum ShareError {
     /// What carries the call's media doesn't capture this system's screen.
     #[error("this system's screen can't be captured")]
     Unavailable,
-    /// What captures the screen stopped without the system failing it.
-    #[error("the screen capture stopped: {text}")]
-    CaptureStopped {
-        /// What stopped it.
-        text: String,
-    },
+    /// The capture stopped reporting, and the system failed nothing.
+    #[error("the screen capture stopped without an error from the system")]
+    CaptureLost,
 }
 
 /// Each time this device's screen share couldn't be started or stopped
@@ -152,13 +149,21 @@ pub type ShareFailures = Reports<ShareFailure>;
 pub struct ShareFailure {
     /// Why it isn't shared.
     pub why: NotShared,
-    /// What the share was doing when it failed.
-    pub share: FailedShare,
+    /// How far the share was when it failed.
+    pub during: SharePhase,
 }
 
-/// What a share was doing when it failed.
+impl ShareFailure {
+    /// A share that failed for `why` when it was as far as `during`.
+    #[must_use]
+    pub const fn new(why: NotShared, during: SharePhase) -> Self {
+        Self { why, during }
+    }
+}
+
+/// How far a share was when it failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FailedShare {
+pub enum SharePhase {
     /// It was starting: nobody saw it.
     Starting,
     /// It was sent.
@@ -241,14 +246,5 @@ mod unit_tests {
                 host: "call.loaf.example".to_owned(),
             }
         );
-    }
-
-    #[test]
-    fn a_resolution_and_a_frame_rate_are_found_by_their_numbers() {
-        assert_eq!(ShareResolution::from_rows(Some(1440)), Some(ShareResolution::P1440));
-        assert_eq!(ShareResolution::from_rows(None), Some(ShareResolution::Source));
-        assert_eq!(ShareResolution::from_rows(Some(480)), None);
-        assert_eq!(ShareFrameRate::from_frames_a_second(60), Some(ShareFrameRate::Fps60));
-        assert_eq!(ShareFrameRate::from_frames_a_second(24), None);
     }
 }

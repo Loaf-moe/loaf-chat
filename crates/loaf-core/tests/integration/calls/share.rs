@@ -1,7 +1,7 @@
 //! This device's screen share in a call.
 
 use loaf_core::calls::{
-    CameraState, FailedShare, NotShared, ScreenSharing, ShareError, ShareFailure, ShareFailures, ShareFrameRate,
+    CameraState, NotShared, ScreenSharing, ShareError, ShareFailure, ShareFailures, ShareFrameRate, SharePhase,
     ShareQuality, ShareResolution, ShareState, ShareStep,
 };
 use loaf_core::fakes::ShareCall;
@@ -60,7 +60,7 @@ async fn next_failure(failures: &mut ShareFailures) -> ShareFailure {
 fn while_starting(why: NotShared) -> ShareFailure {
     ShareFailure {
         why,
-        share: FailedShare::Starting,
+        during: SharePhase::Starting,
     }
 }
 
@@ -68,7 +68,7 @@ fn while_starting(why: NotShared) -> ShareFailure {
 fn while_running(why: NotShared) -> ShareFailure {
     ShareFailure {
         why,
-        share: FailedShare::Running,
+        during: SharePhase::Running,
     }
 }
 
@@ -330,14 +330,14 @@ async fn stopping_the_share_while_the_person_picks_ends_off() {
     fixture.calls().stop_sharing();
 
     fixture.wait_for_share_calls(&[ShareCall::Start, ShareCall::Stop]).await;
-    // The engine's answer to the start comes after all, and is taken in
-    // before what the connection reports next.
+    // The engine's answer to the start arrives once the share was stopped,
+    // and is taken in before what the connection reports next.
     fixture.emit(&fixture.tokens, MediaEvent::ShareSent);
     fixture.emit(&fixture.tokens, MediaEvent::Reconnecting);
     wait_for_connection(&mut fixture.calls().status(), CallConnection::Reconnecting).await;
     fixture.emit(&fixture.tokens, MediaEvent::Reconnected);
     fixture.wait_for_share(ShareState::Off, None).await;
-    // The share that started after all is stopped.
+    // The share that started is stopped.
     fixture
         .wait_for_share_calls(&[ShareCall::Start, ShareCall::Stop, ShareCall::Stop])
         .await;
