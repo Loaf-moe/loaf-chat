@@ -32,6 +32,8 @@ use wiremock::{Mock, MockBuilder, MockServer, ResponseTemplate};
 use crate::lists::{rooms, wait_until_ready};
 use crate::support::{MockHomeserver, TestDevice, account, empty_ok, launch_signed_in, matrix_error, quit, wait_until};
 
+/// This device's camera, the call's pictures and a share's volume.
+mod camera;
 /// The devices a call captures from and plays on.
 mod devices;
 /// This device's key in an encrypted call.

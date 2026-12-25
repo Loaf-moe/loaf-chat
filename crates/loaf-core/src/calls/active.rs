@@ -17,6 +17,7 @@ use super::backends::Backend;
 use super::connections::{CallAudio, CallMedia, Connections, MediaHealth};
 use super::devices::{DeviceFallback, DeviceFallbacks, choose_device};
 use super::membership::Membership;
+use super::pictures::Pictures;
 use super::run::{CallEnd, CallRun};
 use super::sdk::{CallRoom, StoredAudio};
 #[cfg(any(test, feature = "test-support"))]
@@ -49,6 +50,8 @@ pub(crate) struct CallsService {
     microphone_retries: Arc<Notify>,
     /// Who in the call is speaking and who is muted, as the apps observe it.
     voices: watch::Sender<Vec<Voice>>,
+    /// Who in the call sends which picture, as the apps observe it.
+    pictures: watch::Sender<Vec<Picture>>,
     /// Where the calls report a device that fell back.
     fallbacks: broadcast::Sender<DeviceFallback>,
     /// The calls the homeserver may still hold something of.
@@ -70,6 +73,8 @@ struct JoinedCall {
     /// Keeps the call's task in the call until it is dropped.
     hold: DropGuard,
     /// The call, once `hold` is dropped.
+    /// Takes what the account asks of the call.
+    commands: UnboundedSender<CallCommand>,
     leaving: LeavingCall,
 }
 
@@ -85,7 +90,12 @@ impl RunningCalls {
     /// Tells the task of the joined call, if any, to leave it.
     fn leave(&mut self) {
         self.leaving.retain(|call| !call.end.is_settled());
-        if let Some(JoinedCall { hold, leaving }) = self.joined.take() {
+        if let Some(JoinedCall {
+            hold,
+            commands: _,
+            leaving,
+        }) = self.joined.take()
+        {
             drop(hold);
             self.leaving.push(leaving);
         }
@@ -112,6 +122,7 @@ impl CallsService {
         media.set_microphone_volume(settings.microphone_volume);
         choose_device(&*media, AudioDirection::Input, &settings.input);
         choose_device(&*media, AudioDirection::Output, &settings.output);
+        media.choose_camera(&settings.camera);
         let audio = watch::Sender::new(settings);
         runtime.spawn(keep_settings(stored, audio.subscribe()));
         Self {
@@ -122,6 +133,7 @@ impl CallsService {
             audio,
             microphone_retries: Arc::default(),
             voices: watch::Sender::new(Vec::new()),
+            pictures: watch::Sender::new(Vec::new()),
             fallbacks: DeviceFallbacks::sender(),
             calls: Mutex::default(),
         }
@@ -185,6 +197,59 @@ impl CallsService {
         self.change_audio(|settings| settings.output = choice);
     }
 
+    /// Captures the camera from `choice`.
+    pub(crate) fn choose_camera(&self, choice: CameraChoice) {
+        self.media.choose_camera(&choice);
+        self.change_audio(|settings| settings.camera = choice);
+    }
+
+    /// The machine's cameras as they are now.
+    ///
+    /// # Errors
+    ///
+    /// The machine's cameras couldn't be read.
+    pub(crate) fn cameras(&self) -> Result<Cameras, CallError> {
+        self.media.cameras().map_err(|error| CallError::Other {
+            code: CAMERA_FAILURE.to_owned(),
+            text: error.to_string(),
+        })
+    }
+
+    /// Who in the account's call sends which picture, now and as it
+    /// changes.
+    pub(crate) fn pictures(&self) -> Pictures {
+        Pictures::new(self.pictures.subscribe())
+    }
+
+    /// Turns this device's camera on in the call the account is in or is
+    /// joining.
+    pub(crate) fn turn_camera_on(&self) {
+        self.ask_call(CallCommand::TurnCameraOn);
+    }
+
+    /// Turns this device's camera off.
+    pub(crate) fn turn_camera_off(&self) {
+        self.ask_call(CallCommand::TurnCameraOff);
+    }
+
+    /// Sets how loud `person`'s screen share is heard in the call the
+    /// account is in or is joining.
+    pub(crate) fn set_share_volume_of(&self, person: &UserId, volume: PersonVolume) {
+        self.ask_call(CallCommand::SetShareVolume {
+            person: person.clone(),
+            volume,
+        });
+    }
+
+    /// Asks `command` of the call the account is in or is joining; nothing
+    /// outside a call.
+    fn ask_call(&self, command: CallCommand) {
+        if let Some(call) = &self.running().joined {
+            // A call that has ended takes nothing.
+            drop(call.commands.send(command));
+        }
+    }
+
     /// Whether the account's store holds the audio settings as they are
     /// now, for tests that quit the app.
     #[cfg(any(test, feature = "test-support"))]
@@ -225,7 +290,7 @@ impl CallsService {
             return;
         }
         calls.leave();
-        self.forget_voices();
+        self.forget_people();
         let Some(room) = CallRoom::find(&self.client, id) else {
             self.status.send_replace(CallStatus::Ended {
                 room: id.clone(),
@@ -236,6 +301,8 @@ impl CallsService {
         };
         let engine = CallEngine {
             engine: Arc::clone(&self.media),
+        let (commands, asked) = unbounded_channel();
+            commands: asked,
             audio: CallAudio {
                 settings: self.audio.subscribe(),
                 microphone_retries: Arc::clone(&self.microphone_retries),
@@ -258,7 +325,7 @@ impl CallsService {
     pub(crate) fn leave(&self) -> impl Future<Output = ()> + Send + use<> {
         let mut calls = self.running();
         calls.leave();
-        self.forget_voices();
+        self.forget_people();
         self.status.send_if_modified(|status| {
             let is_active = matches!(status, CallStatus::Active(_));
             if is_active {
@@ -274,14 +341,19 @@ impl CallsService {
         }
     }
 
-    /// Reports nobody as speaking or muted: the account has left its call.
-    /// Called once the call's hold is let go of, so the call can't report
-    /// its voices after.
-    fn forget_voices(&self) {
+    /// Reports nobody as speaking, muted or sending a picture: the account
+    /// has left its call. Called once the call's hold is let go of, so the
+    /// call can't report its people after.
+    fn forget_people(&self) {
         self.voices.send_if_modified(|voices| {
             let had_voices = !voices.is_empty();
             voices.clear();
             had_voices
+        });
+        self.pictures.send_if_modified(|pictures| {
+            let had_pictures = !pictures.is_empty();
+            pictures.clear();
+            had_pictures
         });
     }
 
@@ -304,6 +376,8 @@ struct CallReport {
     voices: watch::Sender<Vec<Voice>>,
     /// Cancelled once the account has left the call.
     left: CancellationToken,
+    /// Who sends which picture, as the apps observe it.
+    pictures: watch::Sender<Vec<Picture>>,
 }
 
 impl CallReport {
@@ -336,6 +410,8 @@ impl CallReport {
         self.call.connection = health.connection;
         self.call.unheard = health.unheard;
         self.call.unsent = health.unsent;
+        self.call.camera = health.camera;
+        self.call.unseen = health.unseen;
         self.publish(CallStatus::Active(self.call.clone()));
     }
 
@@ -352,9 +428,22 @@ impl CallReport {
         });
     }
 
+    /// Reports the pictures the people in the call send, when it is news
+    /// and the account holds the call, as [`Self::set_voices`] does.
+    fn set_pictures(&self, pictures: Vec<Picture>) {
+        self.pictures.send_if_modified(|current| {
+            if self.released.is_released() || *current == pictures {
+                return false;
+            }
+            *current = pictures;
+            true
+        });
+    }
+
     /// Reports that the call ended by itself with `error`.
     fn end(self, error: CallError) {
         self.set_voices(Vec::new());
+        self.set_pictures(Vec::new());
         self.publish(CallStatus::Ended {
             room: self.call.room.clone(),
             error,
@@ -391,6 +480,8 @@ struct CallTask {
     room: CallRoom,
     /// Carries the call's media, on the account's audio.
     media: CallEngine,
+    /// What the account asks of the call.
+    commands: UnboundedReceiver<CallCommand>,
     /// Reports the call's status.
     report: CallReport,
     /// The ends of this account's earlier calls in the same room, whose
@@ -459,6 +550,8 @@ struct CallEngine {
     engine: Arc<dyn MediaEngine>,
     /// The account's audio, as the call takes it.
     audio: CallAudio,
+    /// What the account asks of the call.
+    commands: UnboundedReceiver<CallCommand>,
 }
 
 /// How a call's task came out of the call.
@@ -530,6 +623,8 @@ async fn open_connections(
     let encryption = room.encryption().await?;
     report.set_encryption(encryption);
     let connections = Connections::open(room, media.engine, own.clone(), encryption, media.audio).await?;
+    let connections =
+        Connections::open(room, media.engine, own.clone(), encrypted, media.audio, media.commands).await?;
     Ok((own, connections))
 }
 
@@ -576,6 +671,7 @@ async fn stay_connected(
     loop {
         report.set_health(media.health());
         report.set_voices(media.voices());
+        report.set_pictures(connections.pictures());
         select! {
             refused = &mut membership => return Err(refused),
             stepped = media.step() => stepped?,
@@ -601,8 +697,13 @@ mod unit_tests {
             room: room.clone(),
             end,
         };
+        let (commands, _) = unbounded_channel();
         let calls = RunningCalls {
-            joined: Some(JoinedCall { hold, leaving }),
+            joined: Some(JoinedCall {
+                hold,
+                commands,
+                leaving,
+            }),
             leaving: Vec::new(),
         };
         (calls, run)

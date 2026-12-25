@@ -293,6 +293,8 @@ mod unit_tests {
             connection,
             unheard: unheard.iter().map(|host| unreachable(host)).collect(),
             unsent: Vec::new(),
+            camera: CameraState::Off,
+            unseen: None,
         })
     }
 
@@ -371,6 +373,8 @@ mod unit_tests {
             connection: CallConnection::Connected,
             unheard: Vec::new(),
             unsent: unsent.iter().copied().cloned().collect(),
+            camera: CameraState::Off,
+            unseen: None,
         })
     }
 
