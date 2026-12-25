@@ -96,5 +96,6 @@ libwebrtc = { git = "https://github.com/Loaf-moe/rust-sdks", rev = "52a1eceea849
 webrtc-sys = { git = "https://github.com/Loaf-moe/rust-sdks", rev = "52a1eceea849bbe712b9e531728e4d4f26690d46" }
 # The GPUI fork: crates.io's sources at the pinned version, with Loaf's
 # patches (docs/superpowers/specs/2026-11-21-rust-rewrite-architecture-design.md).
+gpui-pre = { path = "vendor/gpui-pre" }
 gpui-pre-apple = { path = "vendor/gpui-pre-apple" }
 gpui-pre-wgpu = { path = "vendor/gpui-pre-wgpu" }
