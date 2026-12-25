@@ -591,6 +591,9 @@ fn a_click_on_leave_opens_no_row_behind_the_foot(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let (cx, voice) = Voice::open_joinable(cx, &ports);
     join_hangout(cx, &ports, &voice);
+    // The hangout is listed without its people until the space's hierarchy
+    // has loaded; they push the general row down.
+    wait_for(cx, &list_row("Myra"));
 
     // The window's height at which the general row lies behind the button.
     let is_behind = |cx: &mut VisualTestContext, height: f32| {
