@@ -499,16 +499,21 @@ camera being started, stopped and chosen.
   `NativeVideoSource` and to the person's own picture; each remote video
   track gets a `NativeVideoStream`; `Pictures` from the track events;
   `set_enabled` as pictures are drawn or not. A picture's newest frame is
-  held where its view reads it: a pixel buffer when the frame has one in
-  the format GPUI draws, otherwise a GPUI `VideoFrame` wrapping libwebrtc's
-  I420 buffer without a copy. A frame arriving wakes the views that draw
-  it.
+  written into that picture's `VideoFeed`: a pixel buffer when the frame
+  has one in the format GPUI draws, otherwise a GPUI `VideoFrame` wrapping
+  libwebrtc's I420 buffer without a copy.
 - macOS: `Info.plist` gains `NSCameraUsageDescription` (the design
   system's sentence). Access goes through `macos-privacy`, as the
   microphone's does.
 - Linux: V4L2 through `v4l`; nothing asks for permission.
-- `ui/`: the components the wires name, the video tile among them, drawn
-  with `surface(frame)`.
+- `ui/video.rs`: `VideoFeed`, a handle a producer writes its newest frame
+  into from any thread, and `Video`, the element that draws a feed with
+  `surface(frame)` and redraws when a frame arrives. Neither knows about
+  calls (Chris, 2026-12-24: "It should be trivial to render video streams
+  for other use cases in the future."): a later source of frames draws by
+  writing into a feed.
+- `ui/`: the components the wires name; the video tile is a `Video` with
+  the call's marks over it.
 - `features/shell/`: the camera control, the camera picker in the panel,
   the grid in the voice pane, the banners; drawn from `pictures()`,
   `voices()`, the call's `camera` and `cameras()`.
