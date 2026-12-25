@@ -198,7 +198,9 @@ that muted category.
     The second case covers a room the other side created, which `m.direct`
     lists only if the client that joined it wrote it there. Core reads the
     SDK's `active_members_count()` and `heroes()` for it and writes no
-    `m.direct`.
+    `m.direct`. The count includes service members (MSC4171 member hints),
+    so a room holding you, one person and a service member is a group
+    chat.
   - A person with one such room is one row: their name.
   - A person with several is their name as a label row, then each room
     nested under it, labelled with the room's name, or "direct message"
