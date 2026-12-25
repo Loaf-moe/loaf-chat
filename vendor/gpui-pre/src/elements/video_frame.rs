@@ -3,8 +3,8 @@
 //!
 //! A frame is planar 8-bit YUV 4:2:0 (I420), the layout software decoders and
 //! libwebrtc hand out. The renderer uploads the three planes as they are and
-//! converts to RGB in the fragment shader, so no CPU colour conversion or
-//! repacking happens anywhere on the way to the screen.
+//! converts to RGB in the fragment shader, so a frame that is I420 already
+//! reaches the screen with no CPU colour conversion or repacking.
 
 use crate::{DevicePixels, Size, size};
 use std::fmt;
@@ -60,6 +60,15 @@ pub enum VideoRotation {
 }
 
 impl VideoRotation {
+    /// The size of a picture of `size` pixels once turned upright: one on
+    /// its side is as wide as its pixels are tall.
+    pub fn upright(self, size: Size<DevicePixels>) -> Size<DevicePixels> {
+        match self {
+            Self::None | Self::Half => size,
+            Self::Quarter | Self::ThreeQuarters => crate::size(size.height, size.width),
+        }
+    }
+
     /// The rows `(a, b, c, 0)` that take a point `(u, v)` of the upright
     /// picture, each from 0 to 1, to the frame's texture coordinates as
     /// `a * u + b * v + c`. `mirrored` flips the upright picture left to right.
@@ -127,6 +136,9 @@ impl VideoStreamId {
 
 /// The producer side of a stream. Cheap to share between threads: a decoder
 /// thread calls [`VideoStream::frame`] and hands the result to the UI.
+///
+/// A renderer keeps the textures of one frame per stream, so a scene draws
+/// one frame of a stream, in as many surfaces as it likes.
 #[derive(Debug)]
 pub struct VideoStream {
     id: VideoStreamId,
@@ -250,11 +262,10 @@ impl VideoFrame {
     /// The size of the picture once turned upright: a frame on its side is
     /// as wide as its luma plane is tall.
     pub fn display_size(&self) -> Size<DevicePixels> {
-        let (width, height) = match self.rotation {
-            VideoRotation::None | VideoRotation::Half => (self.width(), self.height()),
-            VideoRotation::Quarter | VideoRotation::ThreeQuarters => (self.height(), self.width()),
-        };
-        size(DevicePixels(width as i32), DevicePixels(height as i32))
+        self.rotation.upright(size(
+            DevicePixels(self.width() as i32),
+            DevicePixels(self.height() as i32),
+        ))
     }
 
     /// [`rgb_from_yuv`] for this frame's matrix and range.
@@ -279,10 +290,10 @@ impl fmt::Debug for VideoFrame {
             .field("size", &(self.width(), self.height()))
             .field("matrix", &self.matrix)
             .field("range", &self.range)
+            .field("rotation", &self.rotation)
             .finish()
     }
 }
-
 
 /// The rows of the 3×4 matrix that takes a normalized `(y, u, v, 1)` to
 /// gamma-encoded RGB, with `range` and `matrix` folded in.

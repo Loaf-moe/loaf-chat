@@ -90,9 +90,12 @@ pub trait MediaConnection: Send + Sync {
     /// connection. Where the operating system has yet to be asked for the
     /// camera, it is asked first. How it went comes as
     /// [`MediaEvent::CameraSent`] or [`MediaEvent::CameraNotSent`], however
-    /// long the answer takes.
+    /// long the answer takes. A start made while an earlier one is yet to
+    /// be answered gets that one's answer and none of its own.
     fn start_camera(&mut self);
-    /// Stops capturing this device's camera and sending it.
+    /// Stops capturing this device's camera and sending it. A start that
+    /// is yet to be answered may get no answer, or
+    /// [`MediaEvent::CameraNotSent`].
     fn stop_camera(&mut self);
     /// Plays the sound of the participant `identity`'s screen share at
     /// `volume` from here on, also when they aren't sharing yet.

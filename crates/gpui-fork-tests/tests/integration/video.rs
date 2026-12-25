@@ -104,6 +104,17 @@ fn a_stream_takes_frames_of_another_size() {
 }
 
 #[test]
+fn a_size_on_its_side_is_turned_upright() {
+    let wide = size(DevicePixels(64), DevicePixels(32));
+    let tall = size(DevicePixels(32), DevicePixels(64));
+
+    assert_eq!(VideoRotation::None.upright(wide), wide);
+    assert_eq!(VideoRotation::Quarter.upright(wide), tall);
+    assert_eq!(VideoRotation::Half.upright(wide), wide);
+    assert_eq!(VideoRotation::ThreeQuarters.upright(wide), tall);
+}
+
+#[test]
 fn a_frame_on_its_side_is_laid_out_turned() {
     let stream = VideoStream::new();
     let turned = |rotation| {

@@ -1,5 +1,5 @@
-//! The design system's Segmented: a choice between two or three short
-//! options that are all in view, applied at once.
+//! The design system's Segmented: a choice between a few short options
+//! that are all in view, applied at once.
 
 use alloc::rc::Rc;
 use alloc::sync::Arc;

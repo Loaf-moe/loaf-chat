@@ -95,11 +95,14 @@ impl Pictures {
 /// the device whose identity is `own_identity` is its person's camera
 /// whichever of their devices came first. A picture of someone who isn't
 /// in `members` is left out.
-pub(crate) fn pictures_of(
+pub(crate) fn pictures_of<Reported>(
     members: &[(UserId, String)],
-    per_connection: &[Vec<MediaPicture>],
+    per_connection: &[Reported],
     own_identity: &str,
-) -> Vec<Picture> {
+) -> Vec<Picture>
+where
+    Reported: AsRef<[MediaPicture]>,
+{
     let mut pictures: Vec<Picture> = Vec::new();
     for (user, identity) in members {
         let sender = if identity == own_identity {
@@ -109,7 +112,7 @@ pub(crate) fn pictures_of(
         };
         for reported in per_connection
             .iter()
-            .flatten()
+            .flat_map(AsRef::as_ref)
             .filter(|picture| picture.identity == *identity)
         {
             let sent = Picture {

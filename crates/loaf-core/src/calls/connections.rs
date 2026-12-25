@@ -32,7 +32,8 @@ pub(crate) struct Connections {
     connector: Connector,
     /// The homeserver's own backend, where this device sends its media.
     own: Backend,
-    /// The account's audio, as the call takes it.
+    /// What the call takes from the account: its audio, and where its
+    /// camera's failures are reported.
     context: CallContext,
     /// The call settings the call runs on.
     settings: CallSettings,
@@ -40,9 +41,6 @@ pub(crate) struct Connections {
     microphone: Microphone,
     /// How far sending the camera is.
     camera: Camera,
-    /// Why the camera last couldn't be started or stopped being sent,
-    /// until it is started again.
-    unseen: Option<NotSeen>,
     /// The people whose screen share isn't heard as sent, and how loud it
     /// is heard.
     share_volumes: PersonVolumes,
@@ -167,9 +165,6 @@ pub(crate) struct MediaHealth {
     pub unsent: Vec<NotHeard>,
     /// This device's camera.
     pub camera: CameraState,
-    /// Why the camera last couldn't be started or stopped being sent,
-    /// until it is started again.
-    pub unseen: Option<NotSeen>,
     /// How loud each person's screen share is heard.
     pub share_volumes: PersonVolumes,
 }
@@ -227,7 +222,7 @@ impl Connections {
     /// [`Self::wait_until_connected`], [`Self::run_while`] or [`Self::step`]
     /// is awaited.
     /// `room`'s call, with media carried by `media`, the account's audio
-    /// taken from `audio` and what the account asks of the call from
+    /// taken from `context` and what the account asks of the call from
     /// `commands`. The tries go on while [`Self::settle`],
     ///
     /// # Errors
@@ -257,8 +252,7 @@ impl Connections {
             context,
             settings,
             microphone: Microphone::Unpublished,
-            camera: Camera::Off,
-            unseen: None,
+            camera: Camera::Off { unseen: None },
             share_volumes: PersonVolumes::default(),
             commands,
             others: Vec::new(),
@@ -354,7 +348,7 @@ impl Connections {
     /// or once it can be. While the own backend can't be connected the
     /// camera stays off, for that reason.
     fn turn_camera_on(&mut self) {
-        if !matches!(self.camera, Camera::Off) {
+        if !matches!(self.camera, Camera::Off { unseen: _ }) {
             return;
         }
         let own_failure = self
@@ -364,7 +358,6 @@ impl Connections {
         if let Some(error) = own_failure {
             return self.fail_camera(NotSeen::Backend(error));
         }
-        self.unseen = None;
         self.camera = Camera::Waiting;
         self.start_camera();
     }
@@ -383,8 +376,9 @@ impl Connections {
     /// Turns the camera off because of `why`, and reports it.
     fn fail_camera(&mut self, why: NotSeen) {
         tracing::warn!(error = %why, "the camera isn't sent");
-        self.camera = Camera::Off;
-        self.unseen = Some(why.clone());
+        self.camera = Camera::Off {
+            unseen: Some(why.clone()),
+        };
         // Nobody may be listening.
         drop(self.context.camera_failures.send(why));
     }
@@ -405,7 +399,10 @@ impl Connections {
     /// Turns the camera off: the own connection stops one it was asked to
     /// start.
     fn turn_camera_off(&mut self) {
-        let camera = mem::replace(&mut self.camera, Camera::Off);
+        if matches!(self.camera, Camera::Off { unseen: _ }) {
+            return;
+        }
+        let camera = mem::replace(&mut self.camera, Camera::Off { unseen: None });
         if matches!(camera, Camera::Starting | Camera::On)
             && let Some(connected) = self.own_connected_mut()
         {
@@ -584,7 +581,6 @@ impl Connections {
             }
             MediaEvent::CameraSent if is_own && matches!(self.camera, Camera::Starting) => {
                 self.camera = Camera::On;
-                self.unseen = None;
             }
             MediaEvent::CameraNotSent(unsent) if is_own && matches!(self.camera, Camera::Starting | Camera::On) => {
                 // The link that reported it is up.

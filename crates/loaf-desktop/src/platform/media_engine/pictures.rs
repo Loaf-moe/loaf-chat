@@ -5,7 +5,7 @@ use alloc::sync::Arc;
 use std::sync::Mutex;
 
 use futures_util::StreamExt as _;
-use gpui::{I420Planes, SurfaceSource, VideoStream, YuvMatrix, YuvRange};
+use gpui::{I420Planes, SurfaceSource, VideoFrameError, VideoStream, YuvMatrix, YuvRange};
 use livekit::Room;
 use livekit::publication::RemoteTrackPublication;
 use livekit::track::{RemoteTrack, TrackKind, TrackSource};
@@ -25,7 +25,7 @@ use crate::ui::video::VideoFeed;
 /// picture's newest frame is in its feed. Clones share the pictures.
 #[derive(Clone, Default)]
 pub struct PictureFrames {
-    /// The pictures, and which of them are drawn.
+    /// The pictures.
     pictures: Arc<Mutex<Pictures>>,
 }
 
@@ -37,8 +37,6 @@ struct Pictures {
     shown: BTreeMap<PictureId, Shown>,
     /// The number the next picture gets.
     next: u64,
-    /// The pictures that are drawn, as last told.
-    drawn: Vec<PictureId>,
 }
 
 impl Pictures {
@@ -83,8 +81,7 @@ impl PictureFrames {
     /// Receives the pictures `drawn` and no other: the backend stops
     /// sending the rest until they are drawn again.
     pub fn set_drawn(&self, drawn: &[PictureId]) {
-        let mut pictures = lock(&self.pictures);
-        drawn.clone_into(&mut pictures.drawn);
+        let pictures = lock(&self.pictures);
         for (id, shown) in &pictures.shown {
             if let Some(subscription) = &shown.subscription {
                 subscription.set_received(drawn.contains(id));
@@ -100,7 +97,7 @@ impl PictureFrames {
         let mut pictures = lock(&self.pictures);
         let id = pictures.next_id();
         let feed = VideoFeed::new();
-        subscription.set_received(pictures.drawn.contains(&id));
+        subscription.set_received(false);
         pictures.shown.insert(
             id,
             Shown {
@@ -292,9 +289,20 @@ impl Reader {
             };
             let mut frames = NativeVideoStream::with_options(track, options);
             let stream = VideoStream::new();
+            let mut last_drawable = true;
             while let Some(frame) = frames.next().await {
-                if let Some(surface) = surface_of(frame, &stream) {
-                    feed.show(surface);
+                match surface_of(frame, &stream) {
+                    Ok(surface) => {
+                        last_drawable = true;
+                        feed.show(surface);
+                    }
+                    // Said once for a run of them.
+                    Err(error) => {
+                        if last_drawable {
+                            tracing::warn!(%error, "a picture's frames can't be drawn");
+                        }
+                        last_drawable = false;
+                    }
                 }
             }
         }))
@@ -308,29 +316,27 @@ impl Drop for Reader {
 }
 
 /// `frame`, a frame of `stream`, as GPUI draws it, its pixels shared: the
-/// pixel buffer when the frame has an upright one in the format GPUI
-/// draws, its I420 planes otherwise. A frame in another format is
-/// converted to I420 first. `None` for a frame GPUI can't draw.
-fn surface_of(frame: BoxVideoFrame, stream: &VideoStream) -> Option<SurfaceSource> {
+/// pixel buffer when the frame has one in the format GPUI draws, its I420
+/// planes otherwise. A frame in another format is
+/// converted to I420 first.
+///
+/// # Errors
+///
+/// Why GPUI can't draw the frame.
+fn surface_of(frame: BoxVideoFrame, stream: &VideoStream) -> Result<SurfaceSource, VideoFrameError> {
     let rotation = turn(frame.rotation);
     #[cfg(target_os = "macos")]
-    if rotation == gpui::VideoRotation::None
-        && let Some(surface) = frame
-            .buffer
-            .as_native()
-            .and_then(NativeBuffer::retained_pixel_buffer)
-            .and_then(SurfaceSource::drawable)
+    if let Some(surface) = frame
+        .buffer
+        .as_native()
+        .and_then(NativeBuffer::retained_pixel_buffer)
+        .and_then(|buffer| SurfaceSource::drawable(buffer, rotation))
     {
-        return Some(surface);
+        return Ok(surface);
     }
     let planes = Planes::from(frame.buffer);
-    match stream.frame(Arc::new(planes), YuvMatrix::default(), YuvRange::default(), rotation) {
-        Ok(frame) => Some(frame.into()),
-        Err(error) => {
-            tracing::debug!(%error, "a picture's frame can't be drawn");
-            None
-        }
-    }
+    let frame = stream.frame(Arc::new(planes), YuvMatrix::default(), YuvRange::default(), rotation)?;
+    Ok(frame.into())
 }
 
 /// The turn that shows a frame upright, as GPUI names it.
@@ -368,7 +374,8 @@ impl I420Planes for Planes {
     }
 
     fn plane(&self, index: usize) -> (&[u8], u32) {
-        // Always I420: `from` made it so.
+        // Always I420: `from` made it so. The buffer stays boxed because
+        // taking an `I420Buffer` out of it copies the frame.
         let Some(buffer) = self.0.as_i420() else {
             return (&[], 0);
         };

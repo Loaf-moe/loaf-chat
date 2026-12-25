@@ -25,8 +25,9 @@ struct StreamTextures {
     height: u32,
     uploaded_generation: u64,
     /// Two sets of Y, U and V textures. A newer frame is copied into the set
-    /// the frame before it was not drawn from, so the GPU never reads a
-    /// texture of a frame still being drawn while the CPU writes it.
+    /// the frame before it was not drawn from, so the CPU never writes the
+    /// textures the newest command buffer reads. A command buffer older
+    /// than that which the GPU hasn't finished can show a torn frame.
     sets: [[Texture; 3]; 2],
     /// The set holding `uploaded_generation`.
     current: usize,
@@ -53,7 +54,7 @@ impl VideoTextures {
         self.streams.retain(|id, _| {
             surfaces.iter().any(|surface| match &surface.source {
                 SurfaceSource::Frame(frame) => frame.stream().as_u64() == *id,
-                SurfaceSource::Surface(_) => false,
+                SurfaceSource::Surface(..) => false,
             })
         });
     }

@@ -464,6 +464,9 @@ pub const NO_CAMERA_HERE: &str = "This computer has no camera.";
 /// The banner's title when the camera couldn't be opened or sent.
 pub const CAMERA_DIDNT_START: &str = "camera didn't start";
 
+/// The line under [`CAMERA_DIDNT_START`] when macOS asked the person for
+/// the camera and got no answer.
+pub const CAMERA_UNANSWERED: &str = "macOS asked for the camera and got no answer.";
 /// The line under [`CAMERA_DIDNT_START`] for a capture that ended without
 /// reporting why.
 pub const CAMERA_CAPTURE_LOST: &str = "The camera's capture ended without reporting an error.";
@@ -480,6 +483,7 @@ pub fn camera_error(error: &CameraError) -> String {
                 text.trim_end_matches('.')
             )
         }
+        CameraError::AccessUnanswered => CAMERA_UNANSWERED.to_owned(),
         CameraError::NoCamera => NO_CAMERA_HERE.to_owned(),
         CameraError::NotPermitted { path } => format!("Linux denied loaf access to the camera at {path}."),
         CameraError::InUse { camera } => format!("{camera} is in use by another app."),
@@ -487,6 +491,18 @@ pub fn camera_error(error: &CameraError) -> String {
         CameraError::WrongFormat { camera, format } => {
             format!("{camera} gives {format} pictures, which loaf doesn't capture.")
         }
+        CameraError::UnusableFrameSize {
+            camera,
+            width,
+            height,
+            stride,
+        } => {
+            format!("{camera} gives frames of {width} by {height} with {stride}-byte rows, which no frame has.")
+        }
+        CameraError::SessionRefused { camera, part } => match part {
+            SessionPart::Input => format!("{camera} couldn't be set up: the capture session refused its input."),
+            SessionPart::Output => format!("{camera} couldn't be set up: the capture session refused its output."),
+        },
         CameraError::Failed {
             camera,
             step,
@@ -840,6 +856,30 @@ mod unit_tests {
     use loaf_core::session::UserId;
 
     use super::*;
+
+    #[test]
+    fn a_cameras_failure_says_what_it_was_doing_and_ends_with_one_full_stop() {
+        let failed_to = |step| {
+            camera_error(&CameraError::Failed {
+                camera: "FaceTime HD Camera".to_owned(),
+                step,
+                code: "os error 5".to_owned(),
+                text: "Input/output error.".to_owned(),
+            })
+        };
+        assert_eq!(
+            failed_to(CameraStep::Open),
+            "FaceTime HD Camera couldn't be opened: Input/output error (os error 5)."
+        );
+        assert_eq!(
+            failed_to(CameraStep::Configure),
+            "FaceTime HD Camera couldn't be set up: Input/output error (os error 5)."
+        );
+        assert_eq!(
+            failed_to(CameraStep::Capture),
+            "FaceTime HD Camera stopped: Input/output error (os error 5)."
+        );
+    }
 
     #[test]
     fn a_sentence_starts_with_a_capital_and_ends_with_a_full_stop() {

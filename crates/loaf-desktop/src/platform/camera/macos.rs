@@ -4,7 +4,7 @@
 use livekit::webrtc::camera_capture::{self, CameraCapture, CameraInfo, CaptureError, CaptureEvent, CapturedFrame};
 use livekit::webrtc::video_frame::{VideoFrame, VideoRotation};
 use livekit::webrtc::video_source::native::NativeVideoSource;
-use loaf_core::calls::{Camera, CameraChoice, CameraError, CameraId, CameraStep, Cameras};
+use loaf_core::calls::{Camera, CameraChoice, CameraError, CameraId, CameraStep, Cameras, SessionPart};
 
 use super::Captured;
 
@@ -45,7 +45,7 @@ impl CameraFrame {
     /// frame in a format GPUI doesn't draw.
     #[must_use]
     pub fn surface(&self) -> Option<gpui::SurfaceSource> {
-        gpui::SurfaceSource::drawable(self.0.pixel_buffer())
+        gpui::SurfaceSource::drawable(self.0.pixel_buffer(), gpui::VideoRotation::None)
     }
 }
 
@@ -116,11 +116,13 @@ impl From<Failure<'_>> for CameraError {
             CaptureError::Refused => Self::AccessRefused,
             CaptureError::InUse => Self::InUse { camera },
             CaptureError::Disconnected | CaptureError::NotFound { unique_id: _ } => Self::Disconnected { camera },
-            refused @ (CaptureError::InputRefused | CaptureError::OutputRefused) => Self::Failed {
+            CaptureError::InputRefused => Self::SessionRefused {
                 camera,
-                step: CameraStep::Configure,
-                code: "AVCaptureSession".to_owned(),
-                text: refused.to_string(),
+                part: SessionPart::Input,
+            },
+            CaptureError::OutputRefused => Self::SessionRefused {
+                camera,
+                part: SessionPart::Output,
             },
             CaptureError::StoppedWithoutError => Self::StoppedWithoutError { camera },
             CaptureError::Other { domain, code, message } => Self::Failed {
@@ -195,15 +197,18 @@ mod unit_tests {
     }
 
     #[test]
-    fn a_session_that_refuses_the_camera_failed_while_it_was_set_up() {
+    fn a_session_that_refuses_the_cameras_input_or_output_says_which() {
+        let refused = |part| CameraError::SessionRefused {
+            camera: "FaceTime HD Camera".to_owned(),
+            part,
+        };
         assert_eq!(
             failed(CameraStep::Open, CaptureError::InputRefused),
-            CameraError::Failed {
-                camera: "FaceTime HD Camera".to_owned(),
-                step: CameraStep::Configure,
-                code: "AVCaptureSession".to_owned(),
-                text: CaptureError::InputRefused.to_string(),
-            }
+            refused(SessionPart::Input)
+        );
+        assert_eq!(
+            failed(CameraStep::Open, CaptureError::OutputRefused),
+            refused(SessionPart::Output)
         );
     }
 

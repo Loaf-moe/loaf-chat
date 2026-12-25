@@ -5662,7 +5662,7 @@ impl Window {
             bounds,
             Corners::default(),
             false,
-            crate::SurfaceSource::Surface(image_buffer),
+            crate::SurfaceSource::Surface(image_buffer, crate::VideoRotation::None),
         );
     }
 

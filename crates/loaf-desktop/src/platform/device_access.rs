@@ -23,6 +23,8 @@ pub enum Access {
     /// The person or a policy refused it; only the system's settings
     /// change that.
     Refused,
+    /// The system asked the person and got no answer.
+    Unanswered,
     /// The system couldn't be asked, for the reason it gave.
     NotAsked {
         /// The system's own text.
@@ -86,17 +88,14 @@ impl GuardedDevice {
 #[cfg(target_os = "macos")]
 impl From<macos_privacy::AuthorizationStatus> for Access {
     /// macOS's answer, as the app acts on it: a policy's refusal is a
-    /// refusal like the person's, and a person who closed the question
-    /// without answering wasn't asked.
+    /// refusal like the person's.
     fn from(status: macos_privacy::AuthorizationStatus) -> Self {
         use macos_privacy::AuthorizationStatus;
 
         match status {
             AuthorizationStatus::Authorized => Self::Allowed,
             AuthorizationStatus::Denied | AuthorizationStatus::Restricted => Self::Refused,
-            AuthorizationStatus::NotDetermined => Self::NotAsked {
-                text: "macOS gave no answer".to_owned(),
-            },
+            AuthorizationStatus::NotDetermined => Self::Unanswered,
         }
     }
 }
@@ -117,9 +116,6 @@ mod unit_tests {
 
     #[test]
     fn a_question_left_unanswered_is_no_refusal() {
-        assert!(matches!(
-            Access::from(AuthorizationStatus::NotDetermined),
-            Access::NotAsked { text: _ }
-        ));
+        assert_eq!(Access::from(AuthorizationStatus::NotDetermined), Access::Unanswered);
     }
 }

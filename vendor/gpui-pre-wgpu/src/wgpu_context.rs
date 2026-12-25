@@ -490,10 +490,13 @@ impl WgpuContext {
 
     #[cfg(not(target_family = "wasm"))]
     pub fn instance(display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>) -> wgpu::Instance {
-        // Loaf: Metal too, so the fork's tests can draw with this renderer on a
-        // Mac. Metal is only there on Apple platforms, where no window uses it.
+        // Loaf: with test support, Metal too, so the fork's tests can draw
+        // with this renderer on a Mac.
+        let backends = wgpu::Backends::VULKAN | wgpu::Backends::GL;
+        #[cfg(feature = "test-support")]
+        let backends = backends | wgpu::Backends::METAL;
         wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::VULKAN | wgpu::Backends::GL | wgpu::Backends::METAL,
+            backends,
             flags: wgpu::InstanceFlags::default(),
             backend_options: wgpu::BackendOptions::default(),
             memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),

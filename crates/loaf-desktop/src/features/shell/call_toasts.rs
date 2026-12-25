@@ -293,8 +293,7 @@ mod unit_tests {
             connection,
             unheard: unheard.iter().map(|host| unreachable(host)).collect(),
             unsent: Vec::new(),
-            camera: CameraState::Off,
-            unseen: None,
+            camera: CameraState::Off { unseen: None },
             share_volumes: PersonVolumes::none(),
         })
     }
@@ -374,8 +373,7 @@ mod unit_tests {
             connection: CallConnection::Connected,
             unheard: Vec::new(),
             unsent: unsent.iter().copied().cloned().collect(),
-            camera: CameraState::Off,
-            unseen: None,
+            camera: CameraState::Off { unseen: None },
             share_volumes: PersonVolumes::none(),
         })
     }
@@ -391,6 +389,35 @@ mod unit_tests {
             people: people(users),
             cause: None,
         }
+    }
+
+    /// In the hangout's call with the camera standing as `camera` says.
+    fn with_camera(camera: CameraState) -> CallStatus {
+        CallStatus::Active(Call {
+            room: room("hangout"),
+            encrypted: true,
+            connection: CallConnection::Connected,
+            unheard: Vec::new(),
+            unsent: Vec::new(),
+            camera,
+            share_volumes: PersonVolumes::none(),
+        })
+    }
+
+    #[test]
+    fn the_camera_is_in_trouble_only_while_the_system_refuses_it() {
+        let off_for = |why: NotSeen| with_camera(CameraState::Off { unseen: Some(why) });
+        let in_use = NotSeen::Camera(CameraError::InUse {
+            camera: "FaceTime HD Camera".to_owned(),
+        });
+        assert_eq!(
+            CameraTrouble::of(&off_for(NotSeen::Camera(CameraError::AccessRefused))),
+            Some(CameraTrouble::Refused)
+        );
+        assert_eq!(CameraTrouble::of(&off_for(in_use)), None, "it may work the next time");
+        assert_eq!(CameraTrouble::of(&with_camera(CameraState::Off { unseen: None })), None);
+        assert_eq!(CameraTrouble::of(&with_camera(CameraState::On)), None);
+        assert_eq!(CameraTrouble::of(&ended("hangout", CallStage::Joined)), None);
     }
 
     #[test]

@@ -32,13 +32,33 @@ pub type OnPress = Box<dyn Fn(&mut Window, &mut App)>;
 /// What pressing each of a call's controls runs.
 pub struct CallActions {
     /// Mutes or unmutes.
-    pub mute: OnPress,
+    mute: OnPress,
     /// Turns the camera on or off.
-    pub turn_camera: OnPress,
+    turn_camera: OnPress,
     /// Opens or closes the call settings panel.
-    pub open_settings: OnPress,
+    open_settings: OnPress,
     /// Leaves the call.
-    pub leave: OnPress,
+    leave: OnPress,
+}
+
+impl CallActions {
+    /// What the controls run: `mute` mutes or unmutes, `turn_camera`
+    /// turns the camera on or off, `open_settings` opens or closes the
+    /// call settings panel, and `leave` leaves the call.
+    #[must_use]
+    pub fn new(
+        mute: impl Fn(&mut Window, &mut App) + 'static,
+        turn_camera: impl Fn(&mut Window, &mut App) + 'static,
+        open_settings: impl Fn(&mut Window, &mut App) + 'static,
+        leave: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            mute: Box::new(mute),
+            turn_camera: Box::new(turn_camera),
+            open_settings: Box::new(open_settings),
+            leave: Box::new(leave),
+        }
+    }
 }
 
 /// How the microphone stands, as the mute control shows it.
@@ -359,6 +379,12 @@ mod unit_tests {
                     open_settings: Box::new(counting(&self.presses, |presses| &presses.settings)),
                     leave: Box::new(counting(&self.presses, |presses| &presses.leave)),
                 },
+                CallActions::new(
+                    counting(&self.presses, |presses| &presses.mute),
+                    counting(&self.presses, |presses| &presses.camera),
+                    counting(&self.presses, |presses| &presses.settings),
+                    counting(&self.presses, |presses| &presses.leave),
+                ),
             .settings_open(self.settings_open);
             div()
                 .w(px(306.0))
