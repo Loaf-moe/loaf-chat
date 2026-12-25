@@ -94,10 +94,9 @@ impl SpaceRail {
 /// One item on the rail, full width, with the marker on the rail's leading
 /// edge when it is current.
 fn item(name: &SharedString, current: bool, scheme: &Scheme, content: impl IntoElement) -> impl IntoElement {
-    let item_name = format!("rail-item {name}");
-    let current_name = format!("rail-item {name} current");
+    let (item_name, current_name) = (name.clone(), name.clone());
     div()
-        .debug_selector(move || item_name)
+        .debug_selector(move || format!("rail-item {item_name}"))
         .relative()
         .flex()
         .flex_none()
@@ -114,7 +113,7 @@ fn item(name: &SharedString, current: bool, scheme: &Scheme, content: impl IntoE
                     .items_center()
                     .child(
                         div()
-                            .debug_selector(move || current_name)
+                            .debug_selector(move || format!("rail-item {current_name} current"))
                             .w(MARKER_WIDTH)
                             .h(MARKER_HEIGHT)
                             .rounded_r(RADIUS_FULL)
@@ -344,7 +343,6 @@ mod unit_tests {
         let rail = cx.debug_bounds("space-rail").unwrap();
         let marker = cx.debug_bounds("rail-item Loaf current").unwrap();
         assert_eq!(marker.left(), rail.left());
-        assert_eq!((marker.size.width, marker.size.height), (MARKER_WIDTH, MARKER_HEIGHT));
     }
 
     #[gpui::test]

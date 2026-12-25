@@ -177,12 +177,14 @@ impl RenderOnce for IconButton {
         let side = self.size.height();
         let label = self.label.clone();
         let tip = self.label.clone();
-        let fill_selector = format!(
-            "icon-button {} fill {} rise {}",
-            self.label,
-            paint.rest.to_hex(),
-            paint.rise.to_hex()
-        );
+        let fill_label = self.label.clone();
+        let fill_selector = move || {
+            format!(
+                "icon-button {fill_label} fill {} rise {}",
+                paint.rest.to_hex(),
+                paint.rise.to_hex()
+            )
+        };
         let shadows: Vec<_> = paint.shadow.map(Into::into).into_iter().collect();
         let mut focused = focus_ring(&scheme);
         focused.extend(shadows.iter().cloned());
@@ -239,7 +241,7 @@ impl RenderOnce for IconButton {
                 button.cursor_pointer().on_click(handler)
             })
             .child(
-                div().debug_selector(move || fill_selector).absolute().inset_0().child(
+                div().debug_selector(fill_selector).absolute().inset_0().child(
                     RiseFill::new(
                         paint.rest,
                         paint.rise,

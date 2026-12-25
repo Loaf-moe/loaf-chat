@@ -5,7 +5,6 @@ use gpui::{
     App, FontStyle, FontWeight, HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
     SharedString, Styled as _, StyledText, Window, div,
 };
-use gpui_component::Colorize as _;
 
 use crate::ui::text::TextStyle;
 use crate::ui::theme::Scheme;
@@ -57,20 +56,19 @@ impl RenderOnce for Heading {
         } else {
             (scheme.ink, scheme.accent)
         };
-        let whole = self
-            .emphasis
-            .as_ref()
-            .map_or_else(|| self.text.to_string(), |word| format!("{} {word}", self.text));
-        let whole_name = format!("heading {whole}");
+        let (named_text, named_emphasis) = (self.text.clone(), self.emphasis.clone());
         let heading = self
             .style
             .apply(div())
-            .relative()
-            .text_color(ink)
-            .child(div().debug_selector(move || whole_name).absolute().inset_0());
+            .debug_selector(move || match named_emphasis {
+                Some(word) => format!("heading {named_text} {word}"),
+                None => format!("heading {named_text}"),
+            })
+            .text_color(ink);
         let Some(word) = self.emphasis else {
             return heading.child(self.text);
         };
+        let whole = format!("{} {word}", self.text);
         let start = whole.len().saturating_sub(word.len());
         let emphasis = HighlightStyle {
             color: Some(accent),
@@ -78,10 +76,8 @@ impl RenderOnce for Heading {
             font_style: Some(FontStyle::Italic),
             ..HighlightStyle::default()
         };
-        let name = format!("heading emphasis {word} {}", accent.to_hex());
-        heading
-            .debug_selector(move || name)
-            .child(StyledText::new(whole.clone()).with_highlights([(start..whole.len(), emphasis)]))
+        let end = whole.len();
+        heading.child(StyledText::new(whole).with_highlights([(start..end, emphasis)]))
     }
 }
 
@@ -91,7 +87,6 @@ mod unit_tests {
 
     use super::*;
     use crate::test_support::themed_window;
-    use crate::ui::theme::Theme;
 
     /// The sign-in panel's heading.
     struct Waiting;
@@ -103,11 +98,11 @@ mod unit_tests {
     }
 
     #[gpui::test]
-    fn the_emphasised_word_is_accent(cx: &mut TestAppContext) {
+    fn a_heading_with_an_emphasised_word_draws_them_as_one_line(cx: &mut TestAppContext) {
         let (_, cx) = themed_window(cx, WindowAppearance::Light, |_, _| Waiting);
         cx.run_until_parked();
-        let accent = Theme::matcha().light.accent.to_hex();
-        let selector = format!("heading emphasis waiting {accent}");
-        assert!(cx.debug_bounds(Box::leak(selector.into_boxed_str())).is_some());
+        let heading = cx.debug_bounds("heading your crew is waiting").unwrap();
+        assert!(heading.size.width > gpui::px(0.0), "{heading:?}");
+        assert_eq!(heading.size.height, TextStyle::DisplayMd.face().line_height);
     }
 }

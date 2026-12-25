@@ -117,15 +117,11 @@ impl Banner {
     /// What tests find its content by: `error: {title} {body}` for a danger
     /// banner, `banner: {title} {body}` for the others; the title alone
     /// when it has no body.
-    fn content_name(&self) -> String {
-        let prefix = if self.tone == BannerTone::Danger {
-            "error"
-        } else {
-            "banner"
-        };
-        match &self.body {
-            Some(body) => format!("{prefix}: {} {body}", self.title),
-            None => format!("{prefix}: {}", self.title),
+    fn content_name(tone: BannerTone, title: &str, body: Option<&str>) -> String {
+        let prefix = if tone == BannerTone::Danger { "error" } else { "banner" };
+        match body {
+            Some(body) => format!("{prefix}: {title} {body}"),
+            None => format!("{prefix}: {title}"),
         }
     }
 }
@@ -244,7 +240,7 @@ impl RenderOnce for Banner {
         let scheme = *cx.global::<Scheme>();
         let BannerInks { fill, icon: ink } = self.tone.inks(&scheme);
         let title = self.title.clone();
-        let content_name = self.content_name();
+        let (tone, named_title, named_body) = (self.tone, self.title.clone(), self.body.clone());
         let banner = div()
             .w_full()
             .flex()
@@ -273,16 +269,16 @@ impl RenderOnce for Banner {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .debug_selector(move || content_name)
+                    .debug_selector(move || Self::content_name(tone, &named_title, named_body.as_deref()))
                     .child(SelectableText::new(
                         SharedString::from(format!("banner title {title}")),
                         TextStyle::TitleSm,
                         self.title,
                     ))
                     .when_some(self.body, |content, body| {
-                        let name = format!("banner body: {body}");
+                        let name = body.clone();
                         content.child(
-                            div().debug_selector(move || name).child(
+                            div().debug_selector(move || format!("banner body: {name}")).child(
                                 SelectableText::new(
                                     SharedString::from(format!("banner body {title}")),
                                     TextStyle::BodySm,

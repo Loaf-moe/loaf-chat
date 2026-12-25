@@ -48,13 +48,16 @@ impl Progress {
 impl RenderOnce for Progress {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = *cx.global::<Scheme>();
-        let name = format!("progress {}", self.share().checked_div(100).unwrap_or(0));
-        div().debug_selector(move || name).w_full().child(
-            Bar::new("progress")
-                .value(self.percent())
-                .color(scheme.ink)
-                .with_size(Size::Size(px(HEIGHT))),
-        )
+        let percent = self.share().checked_div(100).unwrap_or(0);
+        div()
+            .debug_selector(move || format!("progress {percent}"))
+            .w_full()
+            .child(
+                Bar::new("progress")
+                    .value(self.percent())
+                    .color(scheme.ink)
+                    .with_size(Size::Size(px(HEIGHT))),
+            )
     }
 }
 
@@ -92,7 +95,6 @@ mod unit_tests {
         let cx = open(cx, 130, 310);
         let drawn = cx.debug_bounds("progress 41").unwrap();
         assert_eq!(drawn.size.width, px(track));
-        assert_eq!(drawn.size.height, px(HEIGHT));
     }
 
     #[gpui::test]

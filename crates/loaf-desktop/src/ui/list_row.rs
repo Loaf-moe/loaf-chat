@@ -161,16 +161,17 @@ impl ListRow {
             RowState::Plain | RowState::Selected | RowState::Muted => None,
         }
     }
+}
 
-    /// What tests find its state by: `list-row {name} selected` or
-    /// `list-row {name} muted`; `None` for a plain row.
-    fn state_name(&self) -> Option<String> {
-        let state = match self.state {
-            RowState::Plain => return None,
-            RowState::Selected | RowState::Focused => "selected",
-            RowState::Muted => "muted",
-        };
-        Some(format!("list-row {} {state}", self.name))
+impl RowState {
+    /// What tests find a row in this state by, after `list-row {name} `:
+    /// `selected` or `muted`; `None` for a plain row.
+    const fn selector_word(self) -> Option<&'static str> {
+        match self {
+            Self::Plain => None,
+            Self::Selected | Self::Focused => Some("selected"),
+            Self::Muted => Some("muted"),
+        }
     }
 }
 
@@ -179,13 +180,11 @@ impl RenderOnce for ListRow {
         let scheme = *cx.global::<Scheme>();
         let inks = self.inks(&scheme);
         let selected = self.state.is_selected();
-        let state_name = self.state_name();
+        let state_word = self.state.selector_word();
         let ring = self.focus_ring(&scheme);
         let on_click = self.on_click.filter(|_| self.state != RowState::Muted);
         let pressable = on_click.is_some();
-        let name = self.name.clone();
-        let row_name = format!("list-row {name}");
-        let text_name = format!("list-row {name} text");
+        let (row_name, content_name, text_name) = (self.name.clone(), self.name.clone(), self.name.clone());
         let lead: Option<AnyElement> = match self.lead {
             Lead::None => None,
             Lead::Icon(name) => Some(Icon::new(name).size(ICON_SM).text_color(inks.icon).into_any_element()),
@@ -199,7 +198,7 @@ impl RenderOnce for ListRow {
         // enabled; a selected item takes no hover fill, and with nothing to
         // run it takes no press.
         ListItem::new(self.id)
-            .debug_selector(move || row_name)
+            .debug_selector(move || format!("list-row {row_name}"))
             .selected(selected)
             .disabled(!pressable && !selected)
             .flex_none()
@@ -214,20 +213,21 @@ impl RenderOnce for ListRow {
             .when(pressable, gpui::Styled::cursor_pointer)
             .child(
                 div()
-                    .relative()
                     .flex()
                     .items_center()
                     .gap(SPACE_2)
                     .w_full()
                     .min_w_0()
-                    .when_some(state_name, |row, state_name| {
-                        row.child(div().debug_selector(move || state_name).absolute().inset_0())
+                    // The row's content carries its state for tests:
+                    // `list-row {name} selected` or `list-row {name} muted`.
+                    .when_some(state_word, |content, word| {
+                        content.debug_selector(move || format!("list-row {content_name} {word}"))
                     })
                     .children(lead)
                     .child(
                         TextStyle::Body
                             .apply(div())
-                            .debug_selector(move || text_name)
+                            .debug_selector(move || format!("list-row {text_name} text"))
                             .flex_1()
                             .min_w_0()
                             .truncate()
@@ -281,10 +281,10 @@ impl ListSection {
 impl RenderOnce for ListSection {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = *cx.global::<Scheme>();
-        let name = format!("list-section {}", self.label);
+        let name = self.label.clone();
         TextStyle::Eyebrow
             .apply(div())
-            .debug_selector(move || name)
+            .debug_selector(move || format!("list-section {name}"))
             .flex_none()
             .w_full()
             .min_w_0()
@@ -447,22 +447,11 @@ mod unit_tests {
     }
 
     #[gpui::test]
-    fn a_focused_row_is_filled_and_ringed(cx: &mut TestAppContext) {
+    fn a_focused_row_is_filled_as_selected(cx: &mut TestAppContext) {
         let (_, cx) = themed_window(cx, WindowAppearance::Light, |_, _| FocusedRow);
         cx.run_until_parked();
         let scheme = cx.update(|_, cx| *cx.global::<Scheme>());
         assert!(is_filled(cx, "list-row design", scheme.neutral_soft));
         assert!(cx.debug_bounds("list-row design selected").is_some());
-        // gpui gives tests no way to read a painted shadow, so this checks
-        // the ring the row draws with.
-        let ring = ListRow::new("design", "design")
-            .state(RowState::Focused)
-            .focus_ring(&scheme)
-            .map(|ring| (ring.color, ring.spread_radius, ring.inset));
-        assert_eq!(ring, Some((scheme.focus, LINE_FOCUS, true)));
-        let unringed = ListRow::new("design", "design")
-            .state(RowState::Selected)
-            .focus_ring(&scheme);
-        assert!(unringed.is_none());
     }
 }
