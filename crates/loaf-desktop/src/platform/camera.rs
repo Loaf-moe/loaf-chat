@@ -15,6 +15,10 @@ pub use linux::{CameraFrame, Capture, list};
 use loaf_core::ports::media_engine::MediaError;
 
 /// What a camera that is captured reports, on a thread of the capture's.
+#[cfg_attr(
+    target_os = "linux",
+    expect(dead_code, reason = "Linux captures no camera yet, so nothing is reported")
+)]
 pub enum Captured {
     /// It took a frame.
     Frame(CameraFrame),

@@ -78,6 +78,7 @@ impl CallControls {
     /// says, with the audio panel closed.
     #[must_use]
     pub const fn new(microphone: MicrophoneControl) -> Self {
+    /// says, with the call settings panel closed.
         camera: CameraControl,
         turn_camera: impl Fn(&mut Window, &mut App) + 'static,
         Self {
@@ -86,10 +87,12 @@ impl CallControls {
             on_mute: None,
             on_audio: None,
             on_leave: None,
+            on_settings: Box::new(open_settings),
         }
     }
 
     /// Shows the audio settings control as `audio` says the panel stands.
+    /// Shows the call settings control as on while the panel is `open`.
     #[must_use]
     pub const fn audio(mut self, audio: AudioControl) -> Self {
         self.audio = audio;
@@ -152,7 +155,7 @@ impl CallControls {
 
 impl RenderOnce for CallControls {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let (audio, leave) = (self.on_settings, self.on_leave);
+        let (open_settings, leave) = (self.on_settings, self.on_leave);
         div()
             .flex()
             .flex_none()
@@ -293,7 +296,7 @@ mod unit_tests {
         /// Camera.
         camera: Cell<u32>,
         /// Call settings.
-        audio: Cell<u32>,
+        settings: Cell<u32>,
         /// Leave.
         leave: Cell<u32>,
     }
@@ -388,19 +391,19 @@ mod unit_tests {
             let (_, cx) = open(cx, "hangout", stage, false);
             let mute = bounds(cx, "icon-button mute");
             let camera = bounds(cx, "icon-button turn camera on");
-            let audio = bounds(cx, "icon-button call settings");
+            let settings = bounds(cx, "icon-button call settings");
             let leave = bounds(cx, "icon-button leave call");
             assert_eq!(camera.left() - mute.right(), SPACE_2, "{stage:?}");
-            assert_eq!(audio.left() - camera.right(), SPACE_2, "{stage:?}");
-            assert_eq!(leave.left() - audio.right(), SPACE_2, "{stage:?}");
-            assert_eq!((mute.size.width, audio.size.width), (px(32.0), px(32.0)));
+            assert_eq!(settings.left() - camera.right(), SPACE_2, "{stage:?}");
+            assert_eq!(leave.left() - settings.right(), SPACE_2, "{stage:?}");
+            assert_eq!((mute.size.width, settings.size.width), (px(32.0), px(32.0)));
         }
     }
 
     #[gpui::test]
     fn each_control_runs_its_own_action(cx: &mut TestAppContext) {
         let (presses, cx) = open(cx, "hangout", CallStage::Joined, false);
-        let tally = |counts: &Presses| (counts.mute.get(), counts.audio.get(), counts.leave.get());
+        let tally = |counts: &Presses| (counts.mute.get(), counts.settings.get(), counts.leave.get());
 
         let point = bounds(cx, "icon-button mute").center();
         cx.simulate_click(point, Modifiers::none());
@@ -493,7 +496,7 @@ mod unit_tests {
     }
 
     #[gpui::test]
-    fn the_audio_control_rests_on_its_fill_while_the_panel_is_open(cx: &mut TestAppContext) {
+    fn the_settings_control_rests_on_its_fill_while_the_panel_is_open(cx: &mut TestAppContext) {
         let open_panel = Section {
             audio: AudioControl::PanelOpen,
             settings_open: true,

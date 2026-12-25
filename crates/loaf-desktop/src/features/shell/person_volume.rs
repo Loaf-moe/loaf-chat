@@ -132,7 +132,7 @@ impl VolumeTarget {
 /// who is called `name`, and a slider that sets how loud `call` plays
 /// them.
 pub fn draw_person_volume(call: &Entity<ObservedCall>, user: &UserId, name: &SharedString, cx: &App) -> (Div, Slider) {
-    let percent = call.read(cx).audio().volume_of(user).percent();
+    let percent = call.read(cx).settings().volume_of(user).percent();
     let who = div()
         .flex()
         .items_center()

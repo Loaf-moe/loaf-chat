@@ -31,6 +31,8 @@ pub struct PictureFrames {
     shown: Arc<Mutex<BTreeMap<PictureId, Shown>>>,
     /// The number the next picture gets.
     next: Arc<AtomicU64>,
+    /// The pictures that are drawn, as last told.
+    drawn: Arc<Mutex<Vec<PictureId>>>,
 }
 
 /// A picture's frames.
@@ -52,6 +54,7 @@ impl PictureFrames {
     /// Receives the pictures `drawn` and no other: the backend stops
     /// sending the rest until they are drawn again.
     pub fn set_drawn(&self, drawn: &[PictureId]) {
+        drawn.clone_into(&mut lock(&self.drawn));
         for (id, shown) in lock(&self.shown).iter() {
             let Some(publication) = &shown.publication else {
                 continue;
@@ -61,6 +64,12 @@ impl PictureFrames {
                 publication.set_enabled(enabled);
             }
         }
+    }
+
+    /// The pictures that are drawn, as last told.
+    #[must_use]
+    pub fn drawn(&self) -> Vec<PictureId> {
+        lock(&self.drawn).clone()
     }
 
     /// A new picture, subscribed through `publication` when someone else
@@ -102,7 +111,7 @@ pub(super) struct ConnectionPictures {
     /// The pictures others send that are subscribed and not muted, by
     /// their track.
     remote: BTreeMap<String, RemotePicture>,
-    /// This device's camera, from its first start on.
+    /// This device's camera, from when it starts until it is turned off.
     own: Option<OwnCamera>,
     /// The pictures as last reported.
     reported: Vec<MediaPicture>,
@@ -165,12 +174,12 @@ impl ConnectionPictures {
         }
     }
 
-    /// Takes this device's camera, which is no longer captured, out of the
-    /// connection's pictures, its last frame with it.
+    /// Ends the picture of this device's camera, which is no longer
+    /// captured: its next start is a new picture.
     pub(super) fn hide_own_camera(&mut self) {
-        if let Some(own) = &mut self.own {
-            own.captured = false;
+        if let Some(own) = self.own.take() {
             own.feed.clear();
+            self.frames.remove(own.picture.id);
         }
     }
 
@@ -370,7 +379,7 @@ mod unit_tests {
     use livekit::track::{TrackKind, TrackSource};
     use loaf_core::calls::PictureKind;
 
-    use super::{PictureFrames, picture_kind};
+    use super::{ConnectionPictures, PictureFrames, picture_kind};
 
     #[test]
     fn a_video_track_is_a_camera_unless_it_shares_a_screen() {
@@ -392,6 +401,23 @@ mod unit_tests {
     fn an_audio_track_is_no_picture() {
         assert_eq!(picture_kind(TrackKind::Audio, TrackSource::Microphone), None);
         assert_eq!(picture_kind(TrackKind::Audio, TrackSource::ScreenshareAudio), None);
+    }
+
+    #[test]
+    fn this_devices_camera_is_a_new_picture_each_time_it_is_turned_on() {
+        let frames = PictureFrames::default();
+        let mut pictures = ConnectionPictures::new(frames.clone());
+        drop(pictures.own_camera_feed("me"));
+        pictures.show_own_camera();
+        let first = pictures.changed().unwrap()[0].id;
+
+        pictures.hide_own_camera();
+        assert_eq!(pictures.changed(), Some(Vec::new()));
+        assert!(frames.feed(first).is_none());
+
+        drop(pictures.own_camera_feed("me"));
+        pictures.show_own_camera();
+        assert_ne!(pictures.changed().unwrap()[0].id, first);
     }
 
     #[test]

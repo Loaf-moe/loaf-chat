@@ -531,7 +531,7 @@ pub fn using_device(device: &str) -> String {
     format!("Using {device}.")
 }
 
-// The audio panel and a person's volume.
+// The call settings panel and a person's volume.
 
 /// The title over the input device and the microphone's volume.
 pub const MICROPHONE: &str = "microphone";

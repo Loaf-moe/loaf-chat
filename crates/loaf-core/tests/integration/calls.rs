@@ -1890,6 +1890,9 @@ async fn leaving_the_room_while_joining_ends_the_join() {
 /// The audio settings `calls` has now.
 async fn audio_of(calls: &Calls) -> AudioSettings {
     timeout(Duration::from_secs(5), calls.audio().unwrap().next())
+/// The call settings `calls` has now.
+async fn settings_of(calls: &Calls) -> CallSettings {
+    timeout(Duration::from_secs(5), calls.settings().next())
         .await
         .unwrap()
         .unwrap()
@@ -1916,8 +1919,8 @@ fn change_every_setting(calls: &Calls) {
 }
 
 /// The settings after [`change_every_setting`], `muted` or not.
-fn changed_settings(muted: bool) -> AudioSettings {
-    AudioSettings {
+fn changed_settings(muted: bool) -> CallSettings {
+    CallSettings {
         muted,
         microphone_volume: Volume::try_from(40).unwrap(),
         playback_volume: Volume::try_from(70).unwrap(),
@@ -1932,11 +1935,11 @@ fn changed_settings(muted: bool) -> AudioSettings {
 async fn settings_changed_outside_a_call_are_reported() {
     let fixture = account_in_lounge().await;
     let calls = fixture.calls();
-    assert_eq!(audio_of(&calls).await, AudioSettings::default());
+    assert_eq!(settings_of(&calls).await, CallSettings::default());
 
     change_every_setting(&calls);
 
-    assert_eq!(audio_of(&calls).await, changed_settings(true));
+    assert_eq!(settings_of(&calls).await, changed_settings(true));
 }
 
 #[tokio::test]
@@ -1947,7 +1950,7 @@ async fn a_person_set_back_to_as_sent_is_no_longer_listed() {
 
     calls.set_volume_of(&carol_id(), PersonVolume::default());
 
-    assert_eq!(audio_of(&calls).await.volumes, vec![]);
+    assert_eq!(settings_of(&calls).await.volumes, vec![]);
 }
 
 #[tokio::test]
@@ -1955,14 +1958,14 @@ async fn the_settings_outlast_the_session_and_mute_doesnt() {
     let mut fixture = account_in_lounge().await;
     change_every_setting(&fixture.calls());
     let signed_in = account(&fixture.core).unwrap();
-    wait_until(async || is_call_audio_kept(&signed_in).await).await;
+    wait_until(async || are_call_settings_kept(&signed_in).await).await;
     quit(fixture.core).await;
     // The app starts again with an engine that was told nothing.
     fixture.device.media = FakeMediaEngine::new();
 
     fixture.core = fixture.device.launch().await;
 
-    assert_eq!(audio_of(&fixture.calls()).await, changed_settings(false));
+    assert_eq!(settings_of(&fixture.calls()).await, changed_settings(false));
     assert_eq!(fixture.device.media.microphone_volume(), Volume::try_from(40).unwrap());
     assert_eq!(
         fixture.device.media.chosen(),
@@ -1983,6 +1986,7 @@ async fn a_stored_value_that_cant_be_read_gives_the_defaults() {
         let mut fixture = account_in_lounge().await;
         keep_call_audio(&account(&fixture.core).unwrap(), stored).await.unwrap();
         quit(fixture.core).await;
+    keep_call_settings(&account(&fixture.core).unwrap(), b"nonsense".to_vec())
 
         fixture.core = fixture.device.launch().await;
         wait_until_ready(&mut rooms(&fixture.core).sync().unwrap()).await;
@@ -1990,6 +1994,7 @@ async fn a_stored_value_that_cant_be_read_gives_the_defaults() {
         assert_eq!(audio_of(&fixture.calls()).await, AudioSettings::default());
         fixture.join_lounge().await;
     }
+    assert_eq!(settings_of(&fixture.calls()).await, CallSettings::default());
 }
 
 #[tokio::test]
@@ -2170,7 +2175,7 @@ async fn a_track_the_backend_refused_is_not_published_again() {
 
     // The mute reaches the call after both, and nothing was published.
     fixture.calls().set_muted(true);
-    wait_until(async || audio_of(&fixture.calls()).await.muted).await;
+    wait_until(async || settings_of(&fixture.calls()).await.muted).await;
     fixture.wait_for_unsent(&[refused]).await;
     assert_eq!(fixture.own_connection().published, [false; 0]);
 }

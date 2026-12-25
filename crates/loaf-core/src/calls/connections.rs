@@ -34,8 +34,8 @@ pub(crate) struct Connections {
     own: Backend,
     /// The account's audio, as the call takes it.
     audio: CallAudio,
-    /// The audio settings the call runs on.
-    settings: AudioSettings,
+    /// The call settings the call runs on.
+    settings: CallSettings,
     /// How far sending the microphone is.
     microphone: Microphone,
     /// How far sending the camera is.
@@ -198,6 +198,8 @@ pub(crate) struct CallAudio {
     pub settings: watch::Receiver<AudioSettings>,
     /// Notified each time the microphone may be publishable again.
     pub microphone_retries: Arc<Notify>,
+    /// The call settings, now and as they change.
+    pub settings: watch::Receiver<CallSettings>,
     /// Where a device that falls back is reported.
     pub fallbacks: broadcast::Sender<DeviceFallback>,
 }
@@ -526,7 +528,7 @@ impl Connections {
         }
     }
 
-    /// Takes in the account's audio settings as they are now: a changed
+    /// Takes in the account's call settings as they are now: a changed
     /// mute reaches the own connection, and a changed input publishes a
     /// microphone that had none to capture from.
     fn apply_settings(&mut self) {

@@ -116,9 +116,7 @@ impl Video {
         self.mirrored = mirrored;
         self
     }
-}
 
-impl Video {
     /// Cuts the picture's corners to `radius`.
     #[must_use]
     pub const fn rounded(mut self, radius: Pixels) -> Self {

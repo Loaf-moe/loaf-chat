@@ -12,7 +12,6 @@ use self::media_engine::PictureFrames;
 
 #[cfg(target_os = "macos")]
 pub mod auth_browser;
-#[cfg(target_os = "macos")]
 pub mod camera;
 pub mod camera_access;
 #[cfg(target_os = "linux")]

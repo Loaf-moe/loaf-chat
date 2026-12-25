@@ -252,6 +252,43 @@ async fn turning_the_camera_off_before_the_engine_answers_ends_off() {
 }
 
 #[tokio::test]
+async fn the_camera_turned_on_off_and_on_again_ends_on() {
+    let fixture = account_in_lounge().await;
+    fixture.device.media.hold_camera_answers();
+    fixture.join_lounge().await;
+
+    fixture.calls().turn_camera_on();
+    fixture.calls().turn_camera_off();
+    fixture.calls().turn_camera_on();
+
+    fixture
+        .wait_for_camera_calls(&[CameraCall::Start, CameraCall::Stop, CameraCall::Start])
+        .await;
+    // The first start's answer is dropped; the second's turns it on.
+    fixture.emit(&fixture.tokens, MediaEvent::CameraSent);
+    fixture.emit(&fixture.tokens, MediaEvent::CameraSent);
+    fixture.wait_for_camera(CameraState::On, None).await;
+}
+
+#[tokio::test]
+async fn a_call_that_ends_by_itself_stops_the_camera() {
+    let fixture = account_in_lounge().await;
+    fixture.join_with_camera_on().await;
+    // As for an account that was kicked.
+    fixture
+        .call_homeserver
+        .refuse_membership("M_FORBIDDEN", "not in the room");
+
+    fixture.sync.set(&[lounge_room().left()], 1);
+
+    assert_eq!(fixture.wait_for_end().await, CallError::LeftRoom);
+    assert_eq!(
+        fixture.own_connection().camera_calls,
+        [CameraCall::Start, CameraCall::Stop]
+    );
+}
+
+#[tokio::test]
 async fn leaving_while_the_camera_starts_stops_it() {
     let fixture = account_in_lounge().await;
     fixture.device.media.hold_camera_answers();
@@ -383,14 +420,14 @@ async fn the_chosen_camera_reaches_the_engine_and_outlasts_the_session() {
         camera_named("Studio Display Camera")
     );
     let signed_in = account(&fixture.core).unwrap();
-    wait_until(async || is_call_audio_kept(&signed_in).await).await;
+    wait_until(async || are_call_settings_kept(&signed_in).await).await;
     quit(fixture.core).await;
     // The app starts again with an engine that was told nothing.
     fixture.device.media = FakeMediaEngine::new();
     fixture.core = fixture.device.launch().await;
 
     assert_eq!(
-        audio_of(&fixture.calls()).await.camera,
+        settings_of(&fixture.calls()).await.camera,
         camera_named("Studio Display Camera")
     );
     assert_eq!(

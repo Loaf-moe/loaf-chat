@@ -1,4 +1,4 @@
-//! The account's audio settings: as the apps observe them, and as the
+//! The account's call settings: as the apps observe them, and as the
 //! account's store keeps them between runs.
 
 use serde::{Deserialize, Serialize};
@@ -8,30 +8,30 @@ use super::audio::{AudioSettings, DeviceName, PercentOutOfRange, PersonVolume, V
 use super::sdk::StoredAudio;
 use crate::session::UserId;
 
-/// The account's audio settings as they change. Settings replaced before
+/// The account's call settings as they change. Settings replaced before
 /// they were read are skipped.
 #[derive(Debug)]
-pub struct AudioSettingsChanges {
+pub struct CallSettingsChanges {
     /// The settings, as the account's calls publish them.
-    settings: watch::Receiver<AudioSettings>,
+    settings: watch::Receiver<CallSettings>,
 }
 
-impl AudioSettingsChanges {
+impl CallSettingsChanges {
     /// The settings `settings` receives, the ones it holds now first.
-    pub(crate) fn new(mut settings: watch::Receiver<AudioSettings>) -> Self {
+    pub(crate) fn new(mut settings: watch::Receiver<CallSettings>) -> Self {
         settings.mark_changed();
         Self { settings }
     }
 
     /// The settings now on the first call; each later call waits for a
     /// change. `None` once the account has been signed out.
-    pub async fn next(&mut self) -> Option<AudioSettings> {
+    pub async fn next(&mut self) -> Option<CallSettings> {
         self.settings.changed().await.ok()?;
         Some(self.settings.borrow_and_update().clone())
     }
 }
 
-/// What the store keeps of the audio settings: all of them but whether the
+/// What the store keeps of the call settings: all of them but whether the
 /// microphone is muted, which starts live with the app.
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct KeptSettings {
@@ -54,29 +54,30 @@ pub(crate) struct KeptSettings {
 impl KeptSettings {
     /// What the store holds, read; `None` when it holds none, or what it
     /// holds can't be read.
-    pub(crate) async fn load(stored: &StoredAudio) -> Option<Self> {
+    pub(crate) async fn load(stored: &StoredSettings) -> Option<Self> {
         let json = stored.read().await?;
         serde_json::from_slice(&json)
             .inspect_err(|error| tracing::warn!(%error, "the kept audio settings aren't valid JSON"))
+            .inspect_err(|error| tracing::warn!(%error, "couldn't read the kept call settings"))
             .ok()
     }
 
     /// Has the store hold these. A store that won't take them is logged:
     /// the settings still apply until the app quits.
-    async fn keep(&self, stored: &StoredAudio) {
+    async fn keep(&self, stored: &StoredSettings) {
         let kept = match serde_json::to_vec(self) {
             Ok(json) => stored.write(json).await,
             Err(error) => Err(error.into()),
         };
         if let Err(error) = kept {
-            tracing::warn!(%error, "couldn't keep the audio settings");
+            tracing::warn!(%error, "couldn't keep the call settings");
         }
     }
 }
 
-impl From<&AudioSettings> for KeptSettings {
+impl From<&CallSettings> for KeptSettings {
     /// What is kept of `settings`.
-    fn from(settings: &AudioSettings) -> Self {
+    fn from(settings: &CallSettings) -> Self {
         Self {
             microphone_volume: settings.microphone_volume.percent(),
             playback_volume: settings.playback_volume.percent(),
@@ -97,6 +98,7 @@ impl From<&AudioSettings> for KeptSettings {
 
 impl TryFrom<KeptSettings> for AudioSettings {
     type Error = PercentOutOfRange;
+impl TryFrom<KeptSettings> for CallSettings {
 
     /// The settings `kept` holds, with the microphone live.
     ///
@@ -124,18 +126,19 @@ impl TryFrom<KeptSettings> for AudioSettings {
 
 /// The settings the store holds; the defaults when it holds none, or what
 /// it holds can't be read.
-pub(crate) async fn load_settings(stored: &StoredAudio) -> AudioSettings {
+pub(crate) async fn load_settings(stored: &StoredSettings) -> CallSettings {
     let Some(kept) = KeptSettings::load(stored).await else {
-        return AudioSettings::default();
+        return CallSettings::default();
     };
-    AudioSettings::try_from(kept)
-        .inspect_err(|error| tracing::warn!(%error, "the kept audio settings hold a volume past its top"))
+    CallSettings::try_from(kept)
+        .inspect_err(|error| tracing::warn!(%error, "the kept call settings hold a volume past its top"))
         .unwrap_or_default()
 }
 
 /// Has the store hold `settings` each time what is kept of them changes,
 /// until nothing can change them.
 pub(crate) async fn keep_settings(stored: StoredAudio, mut settings: watch::Receiver<AudioSettings>) {
+pub(crate) async fn keep_settings(stored: StoredSettings, mut settings: watch::Receiver<CallSettings>) {
     let mut kept = KeptSettings::from(&*settings.borrow_and_update());
     while settings.changed().await.is_ok() {
         let latest = KeptSettings::from(&*settings.borrow_and_update());
@@ -161,7 +164,7 @@ mod unit_tests {
         }"#;
 
         let kept: KeptSettings = serde_json::from_str(kept_before_cameras).unwrap();
-        let settings = AudioSettings::try_from(kept).unwrap();
+        let settings = CallSettings::try_from(kept).unwrap();
 
         assert_eq!(settings.camera, CameraChoice::SystemDefault);
         assert_eq!(settings.microphone_volume.percent(), 40);
@@ -177,14 +180,14 @@ mod unit_tests {
 
     #[test]
     fn a_chosen_camera_is_kept() {
-        let chosen = AudioSettings {
+        let chosen = CallSettings {
             camera: CameraChoice::Camera(CameraId::from("FaceTime HD Camera".to_owned())),
-            ..AudioSettings::default()
+            ..CallSettings::default()
         };
 
         let json = serde_json::to_vec(&KeptSettings::from(&chosen)).unwrap();
         let kept: KeptSettings = serde_json::from_slice(&json).unwrap();
 
-        assert_eq!(AudioSettings::try_from(kept).unwrap(), chosen);
+        assert_eq!(CallSettings::try_from(kept).unwrap(), chosen);
     }
 }

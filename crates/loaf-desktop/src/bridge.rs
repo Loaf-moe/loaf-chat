@@ -12,13 +12,12 @@ use loaf_core::calls::{
     Voice, Volume,
 };
 use loaf_core::core::{Core, CoreConfig, StartError};
-
-use crate::platform::media_engine::PictureFrames;
 use loaf_core::ports::secret_store::SecretStoreError;
 use loaf_core::rooms::{LiveList, RoomId, Rooms, SyncState, VectorDiff};
 use loaf_core::session::{Account, Ended, Profile, SessionState, UserId};
 use loaf_core::timeline::{QueueError, Timeline, TimelineRow, TimelineState, Unsent};
 
+use crate::platform::media_engine::PictureFrames;
 use crate::ui::message_list::ListChange;
 
 /// The running core.
@@ -181,13 +180,15 @@ impl Bridge {
         // account has been signed out, which leaves it in no call.
         let status = statuses.next().now_or_never().flatten().unwrap_or(CallStatus::None);
         let (mut audio, mut voices, mut fallbacks) = (calls.audio()?, calls.voices()?, calls.device_fallbacks()?);
+        let (mut settings, mut voices, mut fallbacks) = (calls.settings(), calls.voices(), calls.device_fallbacks());
         let mut pictures = calls.pictures();
         // The settings now are ready at once, as the status is.
         let settings = audio.next().now_or_never().flatten().unwrap_or_default();
         Ok(cx.new(|cx| ObservedCall {
+        let settings_now = settings.next().now_or_never().flatten().unwrap_or_default();
             calls,
             status,
-            audio: settings,
+            settings: settings_now,
             voices: Vec::new(),
             pictures: Vec::new(),
             _listen: [
@@ -198,8 +199,8 @@ impl Bridge {
                 ),
                 keep_current(
                     cx,
-                    async move || audio.next().await,
-                    |observed: &mut ObservedCall, settings| observed.audio = settings,
+                    async move || settings.next().await,
+                    |observed: &mut ObservedCall, settings| observed.settings = settings,
                 ),
                 // Levels change many times a second: they are an event of
                 // their own, so only what draws voices follows them.
@@ -351,8 +352,8 @@ pub struct ObservedCall {
     calls: Calls,
     /// What the core last published.
     status: CallStatus,
-    /// The account's audio settings, as the core last published them.
-    audio: AudioSettings,
+    /// The account's call settings, as the core last published them.
+    settings: CallSettings,
     /// Who in the call is speaking and who is muted, as the core last
     /// published it.
     voices: Vec<Voice>,
@@ -394,10 +395,10 @@ impl ObservedCall {
         cx.background_spawn(self.calls.leave())
     }
 
-    /// The account's audio settings.
+    /// The account's call settings.
     #[must_use]
-    pub const fn audio(&self) -> &AudioSettings {
-        &self.audio
+    pub const fn settings(&self) -> &CallSettings {
+        &self.settings
     }
 
     /// Who in the call is speaking and who is muted; nobody outside a call.

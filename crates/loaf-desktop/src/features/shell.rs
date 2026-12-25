@@ -561,6 +561,7 @@ impl Shell {
             let room = self.open_room(&key, window, cx)?;
             Some((key, room))
         });
+        self.receive_drawn_pictures(cx);
         cx.notify();
     }
 
@@ -715,6 +716,7 @@ impl Shell {
         self.column.update(cx, |column, cx| {
             column.change_entries(|entries| show_voices(entries, &voices, call_rows), cx);
         });
+        self.receive_drawn_pictures(cx);
         cx.notify();
     }
 

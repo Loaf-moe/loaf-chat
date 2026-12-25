@@ -1,7 +1,7 @@
 //! The machine's cameras and their capture through `AVFoundation`, by the
 //! capture in the `rust-sdks` fork.
 
-use livekit::webrtc::camera_capture::{self, CameraCapture, CaptureError, CaptureEvent, CapturedFrame};
+use livekit::webrtc::camera_capture::{self, CameraCapture, CameraInfo, CaptureError, CaptureEvent, CapturedFrame};
 use livekit::webrtc::video_frame::{VideoFrame, VideoRotation};
 use livekit::webrtc::video_source::native::NativeVideoSource;
 use loaf_core::calls::{Camera, CameraChoice, CameraId, Cameras};
@@ -12,12 +12,18 @@ use super::Captured;
 /// The machine's cameras as they are now, each known by its name.
 #[must_use]
 pub fn list() -> Cameras {
+    cameras_of(&camera_capture::cameras())
+}
+
+/// `cameras` as the core lists them, each known by its name, with the
+/// system's default.
+fn cameras_of(cameras: &[CameraInfo]) -> Cameras {
     Cameras {
-        cameras: camera_capture::cameras()
-            .into_iter()
+        cameras: cameras
+            .iter()
             .map(|camera| Camera {
                 id: CameraId::from(camera.name.clone()),
-                name: camera.name,
+                name: camera.name.clone(),
             })
             .collect(),
         default: camera_capture::default_camera().map(|camera| camera.name),
@@ -39,10 +45,11 @@ impl CameraFrame {
         });
     }
 
-    /// The frame as GPUI draws it; the frame's pixels are shared with it.
+    /// The frame as GPUI draws it, its pixels shared with it; `None` for a
+    /// frame in a format GPUI doesn't draw.
     #[must_use]
-    pub fn drawn(&self) -> gpui::SurfaceSource {
-        self.0.pixel_buffer().into()
+    pub fn drawn(&self) -> Option<gpui::SurfaceSource> {
+        gpui::SurfaceSource::drawable(self.0.pixel_buffer())
     }
 }
 
@@ -66,7 +73,7 @@ impl Capture {
         on_event: impl Fn(Captured) + Send + Sync + 'static,
     ) -> Result<Self, MediaError> {
         let cameras = camera_capture::cameras();
-        let camera = list()
+        let camera = cameras_of(&cameras)
             .chosen(choice)
             .and_then(|chosen| cameras.iter().find(|camera| camera.name == chosen.name))
             .ok_or(MediaError::NoCamera)?;
@@ -85,15 +92,19 @@ impl Capture {
 
 /// Why the camera `name` isn't captured, from the capture's `error`.
 fn camera_error(name: &str, error: &CaptureError) -> MediaError {
-    match error {
-        CaptureError::Refused => MediaError::CameraRefused,
-        CaptureError::NotFound { unique_id: _ }
-        | CaptureError::InUse
-        | CaptureError::Disconnected
-        | CaptureError::Other { code: _, message: _ } => MediaError::CameraFailed {
-            message: format!("{name}: {error}"),
-        },
-    }
+    let message = match error {
+        CaptureError::Refused => return MediaError::CameraRefused,
+        CaptureError::InUse => format!("{name} is in use by another app."),
+        CaptureError::Disconnected => format!("{name} was disconnected."),
+        CaptureError::NotFound { unique_id: _ } => format!("{name} isn't connected."),
+        CaptureError::Other { code, message } => {
+            format!(
+                "{name} failed: {} (AVFoundation error {code}).",
+                message.trim_end_matches('.')
+            )
+        }
+    };
+    MediaError::CameraFailed { message }
 }
 
 #[cfg(test)]
@@ -105,7 +116,7 @@ mod unit_tests {
         assert_eq!(
             camera_error("FaceTime HD Camera", &CaptureError::InUse),
             MediaError::CameraFailed {
-                message: "FaceTime HD Camera: the camera is in use by another application".to_owned(),
+                message: "FaceTime HD Camera is in use by another app.".to_owned(),
             }
         );
         assert_eq!(

@@ -270,8 +270,10 @@ The component specs are the standard for every value.
     "until the camera starts or the call ends".
   - Warning, 5 seconds, "no camera" / "This Mac has no camera."
   - Danger, 5 seconds, "camera didn't start" / the one sentence naming
-    what failed ("FaceTime HD Camera is in use by another app.", "The call
-    server refused the camera track.").
+    what failed ("FaceTime HD Camera is in use by another app.",
+    "FaceTime HD Camera was disconnected.", "FaceTime HD Camera isn't
+    connected.", "FaceTime HD Camera failed: <text> (AVFoundation error
+    <code>).", "The call server refused the camera track.").
 - `NSCameraUsageDescription`: "loaf uses the camera so the people in your
   call can see you."
 - Not drawn, so not built: any left-click action on a tile, pinning, full
@@ -337,6 +339,8 @@ video patch is a diff from it.
   `VideoFrame::display_size` is the upright size layout fits, and
   `VideoRotation::texture_rows` gives both shaders the rows that turn and
   flip the texture coordinates, so no frame is rotated on the CPU.
+  A frame may be of any size but zero: a simulcast layer can be odd, and
+  its chroma planes are then half its size rounded up.
 - `gpui-pre-wgpu`: the proof of concept's `wgpu_video.rs` and its hunks in
   `shaders.wgsl` and `wgpu_renderer.rs`, replayed on 0.3.14.
 - `gpui-pre-apple`: the same primitive in `metal_renderer.rs` and its
@@ -355,7 +359,8 @@ video patch is a diff from it.
   frame, two streams). The render tests run on macOS only, where the wgpu
   renderer draws on Metal (its instance now asks for the Metal backend
   too); CI's runners have no GPU.
-- Rounded corners: a surface takes corner radii, as GPUI's images do.
+- Rounded corners: a surface takes corner radii, as GPUI's images do,
+  clamped to half its visible bounds as theirs are.
   `PaintSurface` carries them and the two surface shaders call the
   `quad_sdf` the image shaders already use, on the tile's visible bounds
   (a filled picture is larger than its tile). About 40 lines in files the
@@ -448,7 +453,7 @@ pub enum PictureKind { Camera, Screen }
   that sets it to read back.
 - `Cameras::chosen(choice)` is the camera a choice is captured from: the
   chosen one when the machine has it, else the system's default.
-  `AudioSettings` gains the chosen camera, kept in the same stored value
+  `CallSettings` gains the chosen camera, kept in the same stored value
   (the settings type's name is the builder's to revisit).
 - A screen share's sound is played at playback volume times the share's
   own level. A person's volume no longer applies to their share's sound.
@@ -522,7 +527,14 @@ whose text is the media engine's.
   (the SDK subscribes to everything). While nothing draws a picture its
   track is switched off with `set_enabled(false)`, so the backend stops
   sending it, and on again when it is drawn (this doc's call: nine people's
-  video isn't decoded while a text channel is open).
+  video isn't decoded while a text channel is open). The shell tells the
+  engine which pictures are drawn when the call changes and when another
+  room is opened, never while drawing a frame. Drawn are the cameras
+  and the newest share; an older share isn't received.
+- This device's camera is a new picture each time it is turned on: turning
+  it off ends its picture and clears its last frame.
+- A camera turned off while it is still opening is closed as soon as it
+  has opened, before any frame is sent.
 
 ### The port
 
@@ -566,8 +578,9 @@ camera being started, stopped and chosen.
 
 - `platform/camera.rs`: one type over the platform's capture: the list of
   cameras, and a capture that hands each frame on. macOS: the fork's
-  AVFoundation capture. Linux: `v4l`, each mapped buffer converted to I420
-  with `yuv_helper`. Asked for 1280 by 720 at 30 frames a second, or the
+  AVFoundation capture. Linux: not built in this slice (the conversion
+  from the camera's YUYV into I420 is undecided), so Linux lists no camera
+  and still shows everyone else's video. Asked for 1280 by 720 at 30 frames a second, or the
   nearest the camera offers (this doc's call).
 - `platform/media_engine.rs`: the camera's frames go to the track's
   `NativeVideoSource` and to the person's own picture; each remote video
@@ -601,6 +614,8 @@ camera being started, stopped and chosen.
   two can't be given together; a tile's place (`TilePlace::{Grid, Column,
   Stage}`) picks its size, ring and marks. `Text::lead(icon)` draws the
   icon before a title, and `Segmented` marks its chosen option.
+  `ui/icon.rs` names every icon Loaf draws and each ships in the app's
+  assets; a test loads each one, and the lint refuses the kit's own names.
 - `features/shell/`: the camera control, the camera picker in the panel,
   the grid in the voice pane, the banners; drawn from `pictures()`,
   `voices()`, the call's `camera` and `cameras()`.

@@ -176,7 +176,9 @@ pub(super) async fn start_camera(
         Capture::start(&captured_choice, move |event| match event {
             Captured::Frame(frame) => {
                 frame.send_to(&source);
-                feed.show(frame.drawn());
+                if let Some(drawn) = frame.drawn() {
+                    feed.show(drawn);
+                }
             }
             // The connection may be gone by now.
             Captured::Stopped(error) => drop(report_stopped.send(error)),
@@ -186,6 +188,11 @@ pub(super) async fn start_camera(
     .map_err(|error| MediaError::Other {
         message: error.to_string(),
     })??;
+    // Turned off while the camera opened: dropping the capture stops it,
+    // and nothing is published.
+    if !switch.is_on() {
+        return Ok(None);
+    }
     if published.is_none() {
         let options = TrackPublishOptions {
             source: TrackSource::Camera,

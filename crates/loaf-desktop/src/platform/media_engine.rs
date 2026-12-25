@@ -757,12 +757,15 @@ impl LiveKitConnection {
         if let Some(event) = media_event(event) {
             self.pending.push_back(event);
             // LiveKit publishes the tracks again by itself, and only logs
-            // one it couldn't.
-            if self.captured.is_some() && !self.publishes_camera() {
+            // one it couldn't. A track it dropped is forgotten, so the
+            // next start publishes a new one.
+            if !self.publishes_camera() {
                 self.camera.forget_track();
-                self.give_up_camera(MediaError::Other {
-                    message: "LiveKit didn't publish the camera again after reconnecting".to_owned(),
-                });
+                if self.captured.is_some() {
+                    self.give_up_camera(MediaError::Other {
+                        message: "LiveKit didn't publish the camera again after reconnecting".to_owned(),
+                    });
+                }
             }
         }
         if let RoomEvent::TrackSubscribed {

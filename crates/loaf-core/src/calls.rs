@@ -29,7 +29,7 @@ mod pictures;
 mod run;
 /// Where `calls` talks to matrix-sdk's client and rooms.
 mod sdk;
-/// The audio settings, observed and kept between runs.
+/// The call settings, observed and kept between runs.
 mod settings;
 /// The token exchange with a backend's token service.
 mod token;
@@ -52,6 +52,8 @@ pub use pictures::{Picture, PictureId, PictureKind, Pictures};
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use sdk::{extend_call_membership, forget_encryption, keep_call_audio, restart_delayed_leave};
 pub use settings::AudioSettingsChanges;
+pub(crate) use sdk::{extend_call_membership, keep_call_settings, restart_delayed_leave};
+pub use settings::CallSettingsChanges;
 pub use voices::Voices;
 
 use crate::ports::media_engine::MediaEncryption;
@@ -204,6 +206,9 @@ impl Calls {
     /// [`Ended`] when the account has already been signed out.
     pub fn audio(&self) -> Result<AudioSettingsChanges, Ended> {
         Ok(self.session.rooms_of(&self.device)?.calls().audio())
+    /// The call settings now and as they change.
+    pub fn settings(&self) -> CallSettingsChanges {
+            .map_or_else(CallSettingsChanges::ended, |rooms| rooms.calls().settings())
     }
 
     /// Each device that goes away while a call uses it, with the one that
