@@ -2,13 +2,12 @@
 
 use alloc::sync::Arc;
 use core::task::{Context, Poll};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use futures_util::FutureExt as _;
 use futures_util::future::BoxFuture;
 
 use livekit::RoomError;
-use livekit::id::TrackSid;
 use livekit::options::{TrackPublishOptions, VideoCodec, VideoEncoding};
 use livekit::participant::LocalParticipant;
 use livekit::track::{LocalAudioTrack, LocalTrack, LocalVideoTrack, TrackSource};
@@ -25,7 +24,8 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::watch;
 
 use super::media_error;
-use crate::platform::screen_capture::{ScreenCapture, ShareEnd, ShareSound, Shared};
+use crate::messages;
+use crate::platform::screen_capture::{CaptureEvent, ScreenCapture, ScreenFrame, ShareEnd, ShareSound};
 use crate::ui::video::VideoFeed;
 
 /// The name `LiveKit` knows the share's picture by.
@@ -92,6 +92,9 @@ impl PictureEncoder {
         }
     }
 }
+
+/// The sources of a share's tracks.
+const SHARE_SOURCES: [TrackSource; 2] = [TrackSource::Screenshare, TrackSource::ScreenshareAudio];
 
 /// The sample rate the share's sound is captured and sent at.
 const SOUND_RATE: u32 = 48_000;
@@ -168,62 +171,82 @@ pub(super) enum ShareStart {
     StoppedMeanwhile,
 }
 
+/// The share's picture on its way out: where its frames go to be sent, and
+/// the newest of them.
+#[derive(Clone)]
+struct Picture {
+    /// Where the frames go to be sent.
+    frames: NativeVideoSource,
+    /// The newest frame.
+    newest: Arc<Mutex<Option<ScreenFrame>>>,
+}
+
+impl Picture {
+    /// A picture with no frame yet.
+    fn new() -> Self {
+        Self {
+            frames: NativeVideoSource::new(FIRST_SIZE, true),
+            newest: Arc::default(),
+        }
+    }
+
+    /// Sends `frame` and keeps it as the newest.
+    fn send(&self, frame: ScreenFrame) {
+        frame.send_to(&self.frames);
+        *self.newest() = Some(frame);
+    }
+
+    /// Sends the newest frame again.
+    fn send_newest_again(&self) {
+        if let Some(frame) = self.newest().as_ref() {
+            frame.send_to(&self.frames);
+        }
+    }
+
+    /// The newest frame; a lock poisoned by a panic still holds it.
+    fn newest(&self) -> MutexGuard<'_, Option<ScreenFrame>> {
+        self.newest.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Publishes the picture through `participant`, encoded by `encoder`,
+    /// and sends its newest frame again: the system takes no other frame
+    /// until the content changes, and the one sent before reached no one.
+    async fn publish(&self, participant: &LocalParticipant, encoder: PictureEncoder) -> Result<(), RoomError> {
+        let track = LocalVideoTrack::create_video_track(SHARE_TRACK, RtcVideoSource::Native(self.frames.clone()));
+        participant
+            .publish_track(LocalTrack::Video(track), encoder.options())
+            .await?;
+        self.send_newest_again();
+        Ok(())
+    }
+}
+
 /// A share that is captured and sent.
 pub(super) struct StartedShare {
     /// The capture; dropping it stops the share.
     capture: ScreenCapture,
-    /// Gets why the capture ended, when it does.
-    ends: UnboundedReceiver<CaptureReport>,
+    /// Gets what the capture reports.
+    reports: UnboundedReceiver<CaptureReport>,
     /// The feed the share's frames go into.
     feed: VideoFeed,
-    /// Where the frames go to be sent.
-    frames: NativeVideoSource,
+    /// The picture on its way out.
+    picture: Picture,
     /// What encodes the frames now captured.
     needed: PictureEncoder,
     /// The picture as the backend has it.
-    picture: SentPicture,
-    /// The published sound.
-    sound: TrackSid,
+    sent: SentPicture,
     /// Publishes and unpublishes the share's tracks.
     participant: LocalParticipant,
 }
 
 /// The share's picture as the backend has it.
 enum SentPicture {
-    /// Published.
-    Published(PublishedPicture),
+    /// Published, encoded by this.
+    Published(PictureEncoder),
     /// Being published again with another encoder.
-    Republishing(BoxFuture<'static, Result<PublishedPicture, RoomError>>),
+    Republishing(BoxFuture<'static, Result<PictureEncoder, RoomError>>),
     /// The backend didn't take it again: the share is over.
     Lost,
-}
-
-/// A published picture.
-#[derive(Clone)]
-struct PublishedPicture {
-    /// The track the backend knows it by.
-    track: TrackSid,
-    /// What encodes it.
-    encoder: PictureEncoder,
-}
-
-impl PublishedPicture {
-    /// Publishes the picture in `frames` through `participant`, encoded by
-    /// `encoder`.
-    async fn publish(
-        participant: &LocalParticipant,
-        frames: &NativeVideoSource,
-        encoder: PictureEncoder,
-    ) -> Result<Self, RoomError> {
-        let picture = LocalVideoTrack::create_video_track(SHARE_TRACK, RtcVideoSource::Native(frames.clone()));
-        let published = participant
-            .publish_track(LocalTrack::Video(picture), encoder.options())
-            .await?;
-        Ok(Self {
-            track: published.sid(),
-            encoder,
-        })
-    }
 }
 
 impl StartedShare {
@@ -242,6 +265,12 @@ impl StartedShare {
         self.capture.set_quality(quality);
     }
 
+    /// Whether the picture is being published again, so the backend has
+    /// none of it for the moment.
+    pub(super) const fn is_republishing(&self) -> bool {
+        matches!(self.sent, SentPicture::Republishing(_))
+    }
+
     /// Resolves with why the share is over, once it is: its capture ended
     /// (one that ended without saying why has lost its queue), or the
     /// backend didn't take its picture again. Meanwhile, a picture whose
@@ -249,29 +278,23 @@ impl StartedShare {
     /// others see the share end and start.
     pub(super) fn poll_over(&mut self, cx: &mut Context<'_>) -> Poll<ShareOver> {
         loop {
-            match self.ends.poll_recv(cx) {
-                Poll::Ready(Some(CaptureReport::Started)) => {}
+            match self.reports.poll_recv(cx) {
                 Poll::Ready(Some(CaptureReport::Encoded(encoder))) => self.needed = encoder,
                 Poll::Ready(Some(CaptureReport::Ended(end))) => return Poll::Ready(end.into()),
-                Poll::Ready(None) => return Poll::Ready(ShareOver::Unsent(lost_queue().into())),
+                Poll::Ready(None) => return Poll::Ready(ShareOver::Unsent(describe_lost_queue().into())),
                 Poll::Pending => break,
             }
         }
         loop {
-            match &mut self.picture {
-                SentPicture::Published(published) if published.encoder != self.needed => {
-                    let republishing = republish(
-                        self.participant.clone(),
-                        self.frames.clone(),
-                        published.track.clone(),
-                        self.needed,
-                    );
-                    self.picture = SentPicture::Republishing(republishing.boxed());
+            match &mut self.sent {
+                SentPicture::Published(encoder) if *encoder != self.needed => {
+                    let republishing = republish(self.participant.clone(), self.picture.clone(), self.needed);
+                    self.sent = SentPicture::Republishing(republishing.boxed());
                 }
                 SentPicture::Republishing(republishing) => match republishing.as_mut().poll(cx) {
-                    Poll::Ready(Ok(published)) => self.picture = SentPicture::Published(published),
+                    Poll::Ready(Ok(encoder)) => self.sent = SentPicture::Published(encoder),
                     Poll::Ready(Err(error)) => {
-                        self.picture = SentPicture::Lost;
+                        self.sent = SentPicture::Lost;
                         return Poll::Ready(ShareOver::Unsent(share_unsent(&error)));
                     }
                     Poll::Pending => return Poll::Pending,
@@ -286,72 +309,54 @@ impl StartedShare {
     pub(super) fn stop(self) {
         drop(self.capture);
         tokio::spawn(async move {
-            let picture = match self.picture {
-                SentPicture::Published(published) => Some(published.track),
+            if let SentPicture::Republishing(republishing) = self.sent {
                 // The picture being published is taken away once it is.
-                SentPicture::Republishing(republishing) => republishing.await.ok().map(|published| published.track),
-                SentPicture::Lost => None,
-            };
-            let tracks: Vec<TrackSid> = picture.into_iter().chain([self.sound]).collect();
-            unpublish(&self.participant, &tracks).await;
+                drop(republishing.await);
+            }
+            unpublish(&self.participant, &SHARE_SOURCES).await;
         });
     }
 }
 
-/// Takes the picture `old` away from the backend and publishes the one in
-/// `frames` again through `participant`, encoded by `encoder`.
+/// Takes the share's picture away from the backend and publishes
+/// `picture` again through `participant`, encoded by `encoder`.
 async fn republish(
     participant: LocalParticipant,
-    frames: NativeVideoSource,
-    old: TrackSid,
+    picture: Picture,
     encoder: PictureEncoder,
-) -> Result<PublishedPicture, RoomError> {
-    unpublish(&participant, &[old]).await;
-    PublishedPicture::publish(&participant, &frames, encoder).await
+) -> Result<PictureEncoder, RoomError> {
+    unpublish(&participant, &[TrackSource::Screenshare]).await;
+    picture.publish(&participant, encoder).await?;
+    Ok(encoder)
 }
 
 /// The error of a capture that ended without saying why.
-fn lost_queue() -> ShareError {
+fn describe_lost_queue() -> ShareError {
     ShareError::CaptureStopped {
-        text: "its queue ended".to_owned(),
+        text: messages::QUEUE_ENDED.to_owned(),
     }
 }
 
 /// What a capture tells the connection.
 enum CaptureReport {
-    /// The first pick is captured.
-    Started,
-    /// The frames from here on are of a size this encodes.
+    /// The content is captured, from here on at a size this encodes.
     Encoded(PictureEncoder),
     /// The capture is over.
     Ended(ShareEnd),
 }
 
-/// The share's sources, which its frames and sound go into, and its
-/// sound's track.
-struct ShareTracks {
-    /// Where the frames go to be sent.
-    frames: NativeVideoSource,
-    /// The sound's track.
-    sound: LocalAudioTrack,
-    /// Where the sound goes to be sent.
-    samples: NativeAudioSource,
-}
-
-impl ShareTracks {
-    /// Sources with nothing in them yet. Needs a Tokio runtime.
-    fn new() -> Self {
-        let frames = NativeVideoSource::new(FIRST_SIZE, true);
-        // The sound is sent as it is: it is no voice to clean up.
-        let unprocessed = AudioSourceOptions {
-            echo_cancellation: false,
-            noise_suppression: false,
-            auto_gain_control: false,
-        };
-        let samples = NativeAudioSource::new(unprocessed, SOUND_RATE, SOUND_CHANNELS, SOUND_QUEUE_MS);
-        let sound = LocalAudioTrack::create_audio_track(SHARE_SOUND_TRACK, RtcAudioSource::Native(samples.clone()));
-        Self { frames, sound, samples }
-    }
+/// The share's sound: its track, and where the sound goes to be sent.
+/// Needs a Tokio runtime.
+fn make_sound() -> (LocalAudioTrack, NativeAudioSource) {
+    // The sound is sent as it is: it is no voice to clean up.
+    let unprocessed = AudioSourceOptions {
+        echo_cancellation: false,
+        noise_suppression: false,
+        auto_gain_control: false,
+    };
+    let samples = NativeAudioSource::new(unprocessed, SOUND_RATE, SOUND_CHANNELS, SOUND_QUEUE_MS);
+    let sound = LocalAudioTrack::create_audio_track(SHARE_SOUND_TRACK, RtcAudioSource::Native(samples.clone()));
+    (sound, samples)
 }
 
 /// Asks the person what to share, captures it at `quality` and sends its
@@ -366,21 +371,17 @@ pub(super) async fn start_share(
     quality: ShareQuality,
     switch: Arc<ShareSwitch>,
 ) -> Result<ShareStart, ShareUnsent> {
-    let tracks = ShareTracks::new();
+    let picture = Picture::new();
+    let (sound, samples) = make_sound();
     let feed = VideoFeed::new();
-    let (report, mut ends) = unbounded_channel();
+    let (report, mut reports) = unbounded_channel();
     let capture = ScreenCapture::pick(
         quality,
-        captured_into(
-            tracks.frames.clone(),
-            feed.clone(),
-            send_sound(tracks.samples.clone()),
-            report,
-        ),
+        route_events(picture.clone(), feed.clone(), send_sound(samples), report),
     );
-    // The first frame says which encoder takes the picture.
+    // The size the pick is captured at says which encoder takes it.
     let first = select! {
-        first = first_frames_encoder(&mut ends) => first,
+        first = wait_for_encoder(&mut reports) => first,
         () = switch.turned_off() => return Ok(ShareStart::StoppedMeanwhile),
     };
     let encoder = match first {
@@ -388,85 +389,69 @@ pub(super) async fn start_share(
         Err(ShareEnd::ByPerson) => return Ok(ShareStart::NotPicked),
         Err(ShareEnd::Failed(error)) => return Err(error.into()),
     };
-    let picture = PublishedPicture::publish(&participant, &tracks.frames, encoder)
+    picture
+        .publish(&participant, encoder)
         .await
         .map_err(|error| share_unsent(&error))?;
-    let sound = match participant
-        .publish_track(LocalTrack::Audio(tracks.sound), sound_options())
+    if let Err(error) = participant
+        .publish_track(LocalTrack::Audio(sound), sound_options())
         .await
     {
-        Ok(published) => published.sid(),
-        Err(error) => {
-            unpublish(&participant, &[picture.track]).await;
-            return Err(share_unsent(&error));
-        }
-    };
+        unpublish(&participant, &SHARE_SOURCES).await;
+        return Err(share_unsent(&error));
+    }
     if !switch.is_on() {
         // Stopped while its tracks were published: nothing stays sent.
         drop(capture);
-        unpublish(&participant, &[picture.track, sound]).await;
+        unpublish(&participant, &SHARE_SOURCES).await;
         return Ok(ShareStart::StoppedMeanwhile);
     }
     Ok(ShareStart::Started(StartedShare {
         capture,
-        ends,
+        reports,
         feed,
-        frames: tracks.frames,
+        picture,
         needed: encoder,
-        picture: SentPicture::Published(picture),
-        sound,
+        sent: SentPicture::Published(encoder),
         participant,
     }))
 }
 
-/// Waits for the capture's first frame and gives what encodes it.
+/// Waits until the capture says what encodes its content.
 ///
 /// # Errors
 ///
-/// How the capture ended before its first frame: a capture that ended
-/// without saying why has lost its queue.
-async fn first_frames_encoder(ends: &mut UnboundedReceiver<CaptureReport>) -> Result<PictureEncoder, ShareEnd> {
-    loop {
-        match ends.recv().await {
-            Some(CaptureReport::Started) => {}
-            Some(CaptureReport::Encoded(encoder)) => return Ok(encoder),
-            Some(CaptureReport::Ended(end)) => return Err(end),
-            None => return Err(ShareEnd::Failed(lost_queue())),
-        }
+/// How the capture ended before that: a capture that ended without saying
+/// why has lost its queue.
+async fn wait_for_encoder(reports: &mut UnboundedReceiver<CaptureReport>) -> Result<PictureEncoder, ShareEnd> {
+    match reports.recv().await {
+        Some(CaptureReport::Encoded(encoder)) => Ok(encoder),
+        Some(CaptureReport::Ended(end)) => Err(end),
+        None => Err(ShareEnd::Failed(describe_lost_queue())),
     }
 }
 
-/// What a capture's events are handed to: frames go to `frames` and into
-/// `feed`, sound to `sound`, and its start, its end and each change of
-/// what encodes its frames to `report`.
-fn captured_into(
-    frames: NativeVideoSource,
+/// Routes a capture's events: frames go to `picture` and into `feed`,
+/// sound to `sound`, and what encodes its size and its end to `report`.
+fn route_events(
+    picture: Picture,
     feed: VideoFeed,
     sound: UnboundedSender<ShareSound>,
     report: UnboundedSender<CaptureReport>,
-) -> impl Fn(Shared) + Send + Sync + 'static {
-    let last_needed = Mutex::new(None);
+) -> impl Fn(CaptureEvent) + Send + Sync + 'static {
     move |event| match event {
-        Shared::Frame(frame) => {
-            let encoder = PictureEncoder::taking(frame.width(), frame.height());
-            // A lock poisoned by a panic still holds the last encoder.
-            let last = last_needed
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .replace(encoder);
-            if last != Some(encoder) {
-                // The share may be gone by now.
-                drop(report.send(CaptureReport::Encoded(encoder)));
-            }
-            frame.send_to(&frames);
+        CaptureEvent::Frame(frame) => {
             if let Some(surface) = frame.surface() {
                 feed.show(surface);
             }
+            picture.send(frame);
         }
         // The share may be gone by now.
-        Shared::Sound(heard) => drop(sound.send(heard)),
-        Shared::Started => drop(report.send(CaptureReport::Started)),
-        Shared::Ended(end) => drop(report.send(CaptureReport::Ended(end))),
+        CaptureEvent::Sound(heard) => drop(sound.send(heard)),
+        CaptureEvent::Sized { width, height } => {
+            drop(report.send(CaptureReport::Encoded(PictureEncoder::taking(width, height))));
+        }
+        CaptureEvent::Ended(end) => drop(report.send(CaptureReport::Ended(end))),
     }
 }
 
@@ -512,10 +497,17 @@ fn sound_options() -> TrackPublishOptions {
     }
 }
 
-/// Takes `tracks` away from the backend; one it won't take away is logged.
-async fn unpublish(participant: &LocalParticipant, tracks: &[TrackSid]) {
-    for track in tracks {
-        if let Err(error) = participant.unpublish_track(track).await {
+/// Takes this device's tracks from `sources` away from the backend, as
+/// the backend has them now: a reconnect publishes tracks again under new
+/// names. One it won't take away is logged.
+async fn unpublish(participant: &LocalParticipant, sources: &[TrackSource]) {
+    let tracks = participant
+        .track_publications()
+        .into_iter()
+        .filter(|(_, publication)| sources.contains(&publication.source()))
+        .map(|(track, _)| track);
+    for track in tracks.collect::<Vec<_>>() {
+        if let Err(error) = participant.unpublish_track(&track).await {
             tracing::warn!(%error, %track, "a share's track wasn't unpublished");
         }
     }
@@ -566,26 +558,31 @@ mod unit_tests {
     }
 
     #[tokio::test]
-    async fn the_first_frame_says_which_encoder_publishes_the_picture() {
-        let (report, mut ends) = unbounded_channel();
-        report.send(CaptureReport::Started).unwrap();
-        report.send(CaptureReport::Encoded(PictureEncoder::Software)).unwrap();
+    async fn the_size_first_captured_says_which_encoder_publishes_the_picture() {
+        let (report, mut reports) = unbounded_channel();
+        let events = route_events(Picture::new(), VideoFeed::new(), unbounded_channel().0, report);
 
-        let first = first_frames_encoder(&mut ends).await;
+        events(CaptureEvent::Sized {
+            width: 5120,
+            height: 2880,
+        });
 
-        assert_eq!(first.ok(), Some(PictureEncoder::Software));
+        assert_eq!(
+            wait_for_encoder(&mut reports).await.ok(),
+            Some(PictureEncoder::Software)
+        );
     }
 
     #[tokio::test]
-    async fn a_capture_that_ends_before_its_first_frame_gives_how_it_ended() {
-        let (report, mut ends) = unbounded_channel();
-        report.send(CaptureReport::Started).unwrap();
-        report.send(CaptureReport::Ended(ShareEnd::ByPerson)).unwrap();
-        assert!(matches!(first_frames_encoder(&mut ends).await, Err(ShareEnd::ByPerson)));
+    async fn a_capture_that_ends_before_it_captures_gives_how_it_ended() {
+        let (report, mut reports) = unbounded_channel();
+        let events = route_events(Picture::new(), VideoFeed::new(), unbounded_channel().0, report);
+        events(CaptureEvent::Ended(ShareEnd::ByPerson));
+        assert!(matches!(wait_for_encoder(&mut reports).await, Err(ShareEnd::ByPerson)));
 
-        drop(report);
+        drop(events);
         assert!(matches!(
-            first_frames_encoder(&mut ends).await,
+            wait_for_encoder(&mut reports).await,
             Err(ShareEnd::Failed(ShareError::CaptureStopped { text: _ }))
         ));
     }

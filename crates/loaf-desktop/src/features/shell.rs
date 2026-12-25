@@ -26,7 +26,7 @@ use gpui::{
     Pixels, Point, Render, SharedString, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use loaf_core::calls::{
-    AudioDevices, CallConnection, CallStatus, DeviceFallback, NotSeen, NotShared, Picture, PictureId, PictureKind,
+    AudioDevices, CallConnection, CallStatus, DeviceFallback, NotSeen, Picture, PictureId, PictureKind, ShareFailure,
     ShareState, Voice,
 };
 use loaf_core::rooms::{Channel, DirectRow, LiveList, Participant, RoomId, Rooms, Space, SpaceRow, SyncState};
@@ -411,7 +411,7 @@ impl Shell {
             cx.subscribe(&call, |this, _, failure: &NotSeen, cx| {
                 this.show_camera_failure(failure, cx);
             }),
-            cx.subscribe(&call, |this, _, failure: &NotShared, cx| {
+            cx.subscribe(&call, |this, _, failure: &ShareFailure, cx| {
                 this.show_share_failure(failure, cx);
             }),
             cx.subscribe(&column, |this, _, clicked: &LabelSecondaryClick, cx| {
@@ -614,7 +614,7 @@ impl Shell {
                 } else {
                     MicrophoneControl::Live
                 };
-                let (shell, sharing) = (cx.entity().downgrade(), cx.entity().downgrade());
+                let (shell, share_shell) = (cx.entity().downgrade(), cx.entity().downgrade());
                 Some(draw_call_section(
                     call,
                     self.call_channel(&call.room),
@@ -628,7 +628,7 @@ impl Shell {
                         }),
                         on_share_settings: Box::new(move |_, cx| {
                             // A shell already gone has no panel to open.
-                            drop(sharing.update(cx, Self::toggle_share_settings));
+                            drop(share_shell.update(cx, Self::toggle_share_settings));
                         }),
                     },
                     cx,
@@ -677,7 +677,7 @@ impl Shell {
         }
         // The share settings are a running share's.
         if self.is_share_settings_open() && !self.is_sharing(cx) {
-            self.popover = None;
+            self.set_popover(None, cx);
         }
         self.close_gone_popovers(cx);
         if call_room(&before) != call_room(&self.call_shown) {
@@ -795,13 +795,13 @@ impl Shell {
         }
     }
 
-    /// Says for five seconds why the call's screen share isn't sent.
-    fn show_share_failure(&mut self, why: &NotShared, cx: &mut Context<Self>) {
+    /// Says for five seconds why the call's screen share failed.
+    fn show_share_failure(&mut self, failure: &ShareFailure, cx: &mut Context<Self>) {
         let CallStatus::Active(call) = self.call.read(cx).status() else {
             return;
         };
         let channel = self.call_channel(&call.room);
-        let banner = share_banner(why, self.account.user().server_name(), &channel);
+        let banner = share_banner(failure, self.account.user().server_name(), &channel);
         self.show_timed(banner, cx);
     }
 
@@ -1278,10 +1278,10 @@ impl Render for Shell {
         let user = self.account.user();
         let shell = cx.entity().downgrade();
         let measured = shell.clone();
-        let (closing, listing) = (shell.clone(), shell.clone());
+        let (closing, listing, picking) = (shell.clone(), shell.clone(), shell.clone());
         let card = ProfileCard::new(user.as_str().to_owned(), self.display_name(cx)).call(self.draw_call(cx));
-        let share_settings = self.is_share_settings_open();
-        let panel = if share_settings {
+        let is_share_settings = self.is_share_settings_open();
+        let panel = if is_share_settings {
             "share settings"
         } else {
             "call settings"
@@ -1290,13 +1290,16 @@ impl Render for Shell {
             .side(Side::Above)
             .width(foot_width())
             .fill_width()
-            .open(share_settings || self.call_settings().is_some())
+            .open(is_share_settings || self.call_settings().is_some())
             .on_close(move |_, cx| {
                 // A shell already gone has no panel to close.
                 drop(closing.update(cx, Self::close_foot_panel));
             })
-            .when(share_settings, |settings| {
-                settings.child(ShareSettingsPanel::new(self.call.clone()))
+            .when(is_share_settings, |settings| {
+                settings.child(ShareSettingsPanel::new(self.call.clone(), move |_, cx| {
+                    // A shell already gone has no panel to close.
+                    drop(picking.update(cx, Self::close_foot_panel));
+                }))
             })
             .when_some(self.call_settings.devices(), |popover, devices| {
                 let settings = self.call.read(cx).settings();

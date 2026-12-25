@@ -132,7 +132,7 @@ fn the_share_settings_panel_sets_the_resolution_and_frame_rate_at_once(cx: &mut 
 }
 
 #[gpui::test]
-fn share_something_else_asks_again_and_the_share_goes_on(cx: &mut TestAppContext) {
+fn share_something_else_closes_the_panel_and_asks_again_while_the_share_goes_on(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let (cx, _voice) = open_in_call(cx, &ports);
     share_screen(cx);
@@ -142,6 +142,7 @@ fn share_something_else_asks_again_and_the_share_goes_on(cx: &mut TestAppContext
 
     wait_until(cx, |_| share_calls(&ports) == [ShareCall::Start, ShareCall::PickAgain]);
     assert!(is_shown(cx, &icon_button(messages::SHARE_SETTINGS)));
+    assert!(!is_shown(cx, SHARE_SETTINGS_PANEL), "it closes as the picker opens");
 }
 
 #[gpui::test]
@@ -218,6 +219,38 @@ fn a_share_macos_stops_says_it_stopped_and_why(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_share_that_fails_with_the_panel_open_closes_it_and_says_why(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _voice) = open_in_call(cx, &ports);
+    share_screen(cx);
+    open_share_settings(cx);
+
+    ports
+        .media
+        .emit("sfu.", MediaEvent::ShareNotSent(failed_at(ShareStep::Capture).into()));
+
+    wait_for(cx, &error_banner(messages::SHARE_STOPPED, FAILED));
+    wait_for(cx, &icon_button(messages::SHARE_SCREEN));
+    assert!(!is_shown(cx, SHARE_SETTINGS_PANEL));
+}
+
+#[gpui::test]
+fn the_same_failure_twice_is_said_twice(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    ports.media.refuse_share(failed_at(ShareStep::Start));
+    let (cx, _voice) = open_in_call(cx, &ports);
+    let failed = error_banner(messages::SHARE_DIDNT_START, FAILED);
+
+    click(cx, &icon_button(messages::SHARE_SCREEN));
+    wait_for(cx, &failed);
+    cx.executor().advance_clock(ERROR_SHOWS);
+    wait_until_gone(cx, &failed);
+
+    click(cx, &icon_button(messages::SHARE_SCREEN));
+    wait_for(cx, &failed);
+}
+
+#[gpui::test]
 fn a_machine_whose_screen_cant_be_shared_has_the_control_disabled(cx: &mut TestAppContext) {
     let ports = Ports::new();
     ports.media.forbid_screen_sharing();
@@ -249,6 +282,8 @@ fn the_own_shares_popover_is_called_your_screen_and_holds_how_the_picture_sits(c
     wait_for(cx, "popover tile 4");
 
     assert!(is_shown(cx, &text(messages::YOUR_SCREEN)));
+    // Neither the tile nor its popover names the share as another person's.
+    assert!(!is_shown(cx, &text(&messages::screen_of("Alice"))));
     assert!(is_shown(
         cx,
         &format!("segmented {} {} chosen", messages::PICTURE_FIT, messages::FIT)

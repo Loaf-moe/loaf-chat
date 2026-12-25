@@ -101,9 +101,13 @@ A throwaway app with its own bundle id, on macOS 27.0.1:
 - Sound arrives as 48 kHz, 2 channels, 32-bit float, not interleaved, 20
   ms a buffer.
 
-Not run: stopping from the menu bar, a shared window closing, and
-changing the content. Each is run in the fork's throwaway window before
-the adapter is written (see "Order of the work").
+Not run yet: stopping from the menu bar, a shared window closing,
+changing the content, and a shared window being resized. The capture and
+the adapter are written from the documentation; each of these is run with
+Chris in the real call before the PR merges. Until then: a closed window
+that ScreenCaptureKit reports as anything but `SCStreamErrorUserStopped`
+would show "screen share stopped", and a window resized after it was
+picked is scaled into the size it had when picked.
 
 ### What is missing
 
@@ -306,7 +310,9 @@ On the fork's branch, beside the camera capture, Rust only: the module
 - A pick made from macOS's menu-bar item replaces the content the same
   way.
 - `on_event` gets:
-  - `ShareEvent::Started` once, when the first pick's capture runs;
+  - `ShareEvent::Sized { width, height }` when the first pick's capture
+    runs, and again when a new pick or new limits are taken: the size in
+    pixels the content is captured at from there on;
   - `ShareEvent::Frame(CapturedFrame)` for each frame, the camera's type:
     a `libwebrtc` native buffer wrapping the pixel buffer, and the
     retained `CVPixelBuffer`;
@@ -314,9 +320,8 @@ On the fork's branch, beside the camera capture, Rust only: the module
     interleaved 16-bit samples with their rate and channel count;
   - `ShareEvent::Ended(ShareEnd)` once, after which nothing more comes.
 - `ShareEnd` is `NotPicked` (the picker was closed before a first pick),
-  `ByPerson` (stopped from macOS: `SCStreamErrorUserStopped`),
-  `ContentGone` (what was shared no longer exists, if ScreenCaptureKit
-  reports it apart; found in the throwaway run), or `Failed` with the
+  `ByPerson` (stopped from macOS: `SCStreamErrorUserStopped`), or
+  `Failed` with the
   step (`Pick`, `Start`, `Capture`), ScreenCaptureKit's domain, code and
   text.
 - The capture asks for NV12 full range, the cursor shown, the content's
@@ -368,10 +373,17 @@ pub enum ShareState {
 }
 ```
 
-- `Call` gains `share: ShareState` and `unshared: Option<NotShared>`, why
-  the share last failed in this call; it is cleared when a share is
+- `Call` gains `share: ShareState` and `unshared: Option<ShareFailure>`,
+  how the share last failed in this call; it is cleared when a share is
   started again.
-- `ShareFailures` is `Reports<NotShared>`, as the camera's failures are.
+- `ShareFailure` is why (`NotShared`) and what the share was doing
+  (`FailedShare::Starting` or `Running`): core knows whether the share
+  was sent when it failed, and the banner's title follows it ("screen
+  share stopped" for one that was sent, "didn't start" otherwise).
+- `ShareFailures` is `Reports<ShareFailure>`, as the camera's failures
+  are.
+- A `ShareSent` that arrives for a share already stopped has the
+  connection stop that share.
 - This device's share is a `Picture` of `PictureKind::Screen` with
   `PictureSender::ThisDevice` in `pictures()`. For the account's own
   person this device's share, while on, is their screen picture, as this
@@ -424,6 +436,14 @@ reported.
   a share without it isn't offered).
 - Stopping unpublishes both tracks and stops the capture, so macOS's
   sharing item goes.
+- The share's tracks are taken away by what the backend has published
+  now, not by the names they were published under: a reconnect that
+  restarts the connection publishes them again under new names.
+- The newest frame is kept and sent again once the picture is published
+  (and published again): the system takes no new frame until the content
+  changes, and a frame sent before the track existed reached no one.
+- While the connection is closed for leaving, the picker and the capture
+  are dropped first.
 - Changing the content keeps the tracks; the picture's size may change.
   A size that moves across 4096 pixels on a side publishes the picture
   again with the other encoder (see "Source" under Approaches); if the
@@ -437,7 +457,8 @@ reported.
 - While a connection reconnects the share's state is kept and capture
   goes on; when the room is connected again the adapter reads whether
   both tracks are still published and reports `ShareNotSentAgain` if not,
-  as it does for the camera.
+  as it does for the camera. A picture that is being published again
+  with the other encoder at that moment is not counted as missing.
 - How the share is published (codec, bitrate) and how a change of
   resolution or frame rate reaches a running share: see "Resolution and
   frame rate" under Approaches.
@@ -579,5 +600,8 @@ Marked so Chris can overrule them:
   changes the capture, and the others see only the new picture.
 - A share asked for while the own backend is down fails at once; it waits
   only while that backend's first connection is under way.
-- Whether this machine can share is asked of the engine, so Linux needs
-  no error for it.
+- Whether this machine can share is asked of the engine; a start that
+  reaches the adapter on Linux anyway ends with `ShareError::Unavailable`.
+- The share's picture has one layer (no simulcast): a second layer is a
+  second encode of every frame. Someone on a weak link gets the one
+  layer at the bitrate their link takes.

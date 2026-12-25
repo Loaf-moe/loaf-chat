@@ -9,7 +9,7 @@ use futures_util::future::{Either, select};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
 use loaf_core::calls::{
     AudioDevices, CallError, CallSettings, CallStatus, Calls, CameraChoice, Cameras, DeviceChoice, DeviceFallback,
-    NotSeen, NotShared, PersonVolume, Picture, ScreenSharing, ShareFrameRate, ShareResolution, Voice, Volume,
+    NotSeen, PersonVolume, Picture, ScreenSharing, ShareFailure, ShareFrameRate, ShareResolution, Voice, Volume,
 };
 use loaf_core::core::{Core, CoreConfig, StartError};
 use loaf_core::ports::secret_store::SecretStoreError;
@@ -394,7 +394,7 @@ impl EventEmitter<VoicesChange> for ObservedCall {}
 
 impl EventEmitter<NotSeen> for ObservedCall {}
 
-impl EventEmitter<NotShared> for ObservedCall {}
+impl EventEmitter<ShareFailure> for ObservedCall {}
 
 impl ObservedCall {
     /// What the core last published.

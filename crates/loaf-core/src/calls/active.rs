@@ -27,7 +27,7 @@ use super::settings::{CallSettingsChanges, keep_settings, load_settings};
 use super::voices::Voices;
 use super::{
     AudioDevices, AudioDirection, Call, CallError, CallSettings, CallStage, CallStatus, CallStatuses, CameraChoice,
-    CameraFailures, Cameras, DeviceChoice, NotSeen, NotShared, PersonVolume, Picture, ScreenSharing, ShareFailures,
+    CameraFailures, Cameras, DeviceChoice, NotSeen, PersonVolume, Picture, ScreenSharing, ShareFailure, ShareFailures,
     ShareFrameRate, ShareQuality, ShareResolution, Voice, Volume,
 };
 use crate::core::CoreRuntime;
@@ -61,7 +61,7 @@ pub(crate) struct CallsService {
     camera_failures: broadcast::Sender<NotSeen>,
     /// Where the calls report a screen share that couldn't be started or
     /// stopped being sent.
-    share_failures: broadcast::Sender<NotShared>,
+    share_failures: broadcast::Sender<ShareFailure>,
     /// The calls the homeserver may still hold something of.
     calls: Mutex<RunningCalls>,
 }

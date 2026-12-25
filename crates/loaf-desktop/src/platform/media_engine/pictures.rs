@@ -171,6 +171,11 @@ struct RemotePicture {
 }
 
 impl ConnectionPictures {
+    /// The pictures this device captures and sends now.
+    fn own_pictures(&self) -> impl Iterator<Item = &OwnPicture> {
+        self.own_camera.iter().chain(&self.own_share)
+    }
+
     /// No pictures yet; their frames will be handed out by `frames`.
     pub(super) fn new(frames: PictureFrames) -> Self {
         Self {
@@ -288,13 +293,6 @@ impl ConnectionPictures {
             self.reported.clone_from(&pictures);
             pictures
         })
-    }
-}
-
-impl ConnectionPictures {
-    /// The pictures this device captures and sends now.
-    fn own_pictures(&self) -> impl Iterator<Item = &OwnPicture> {
-        self.own_camera.iter().chain(&self.own_share)
     }
 }
 

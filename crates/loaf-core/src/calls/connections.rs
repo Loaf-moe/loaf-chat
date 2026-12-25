@@ -24,8 +24,8 @@ use super::pictures::pictures_of;
 use super::sdk::{CallRoom, MediaKeys, OtherMember, RoomChanges, Standing};
 use super::voices::voices_of;
 use super::{
-    CallConnection, CallError, CallSettings, CameraState, NotHeard, NotSeen, NotShared, PersonVolume, PersonVolumes,
-    Picture, ShareState, Voice,
+    CallConnection, CallError, CallSettings, CameraState, FailedShare, NotHeard, NotSeen, NotShared, PersonVolume,
+    PersonVolumes, Picture, ShareFailure, ShareState, Voice,
 };
 use crate::ports::media_engine::{
     CameraUnsent, MediaEncryption, MediaEngine, MediaEvent, MediaPicture, MediaVoice, MicrophoneError,
@@ -54,7 +54,7 @@ pub(crate) struct Connections {
     share: Outgoing,
     /// Why the share last couldn't be started or stopped being sent,
     /// until one is started again.
-    unshared: Option<NotShared>,
+    unshared: Option<ShareFailure>,
     /// The people whose screen share isn't heard as sent, and how loud it
     /// is heard.
     share_volumes: PersonVolumes,
@@ -190,7 +190,7 @@ pub(crate) struct MediaHealth {
     pub share: ShareState,
     /// Why the share last couldn't be started or stopped being sent,
     /// until one is started again.
-    pub unshared: Option<NotShared>,
+    pub unshared: Option<ShareFailure>,
     /// How loud each person's screen share is heard.
     pub share_volumes: PersonVolumes,
 }
@@ -232,7 +232,7 @@ pub(crate) struct CallContext {
     pub camera_failures: broadcast::Sender<NotSeen>,
     /// Where a screen share that couldn't be started or stopped being sent
     /// is reported.
-    pub share_failures: broadcast::Sender<NotShared>,
+    pub share_failures: broadcast::Sender<ShareFailure>,
 }
 
 /// How far sending this device's microphone is.
@@ -614,10 +614,16 @@ impl Connections {
     /// Ends the share because of `why`, and reports it.
     fn fail_share(&mut self, why: NotShared) {
         tracing::warn!(error = %why, "the screen share isn't sent");
+        let share = if matches!(self.share, Outgoing::On) {
+            FailedShare::Running
+        } else {
+            FailedShare::Starting
+        };
+        let failure = ShareFailure { why, share };
         self.share = Outgoing::Off;
-        self.unshared = Some(why.clone());
+        self.unshared = Some(failure.clone());
         // Nobody may be listening.
-        drop(self.context.share_failures.send(why));
+        drop(self.context.share_failures.send(failure));
     }
 
     /// Asks the own connection, when it is up, to start a share that waits
@@ -849,6 +855,12 @@ impl Connections {
                 }
             }
             MediaEvent::ShareEnded if is_own => self.share = Outgoing::Off,
+            MediaEvent::ShareSent if is_own && matches!(self.share, Outgoing::Off) => {
+                // A share that started after it was stopped is stopped.
+                if let Some(connected) = self.own_connected_mut() {
+                    connected.connection.stop_share();
+                }
+            }
             MediaEvent::DeviceFellBack { direction, gone, now } => {
                 // Nobody may be listening.
                 drop(self.context.fallbacks.send(DeviceFallback { direction, gone, now }));

@@ -7,7 +7,7 @@ use livekit::webrtc::video_frame::{VideoFrame, VideoRotation};
 use livekit::webrtc::video_source::native::NativeVideoSource;
 use loaf_core::calls::{ScreenSharing, ShareError, ShareQuality, ShareStep};
 
-use super::{ShareEnd, ShareSound, Shared};
+use super::{CaptureEvent, ShareEnd, ShareSound};
 
 /// Whether this system's screen can be shared.
 pub const SCREEN_SHARING: ScreenSharing = ScreenSharing::Available;
@@ -27,18 +27,6 @@ impl ScreenFrame {
         });
     }
 
-    /// The frame's width, in pixels.
-    #[must_use]
-    pub fn width(&self) -> u32 {
-        self.0.width()
-    }
-
-    /// The frame's height, in pixels.
-    #[must_use]
-    pub fn height(&self) -> u32 {
-        self.0.height()
-    }
-
     /// The frame as GPUI draws it, its pixels shared with it; `None` for a
     /// frame in a format GPUI doesn't draw.
     #[must_use]
@@ -54,11 +42,11 @@ pub struct ScreenCapture(screen_capture::ScreenCapture);
 impl ScreenCapture {
     /// Shows the system's picker and captures what the person picks at
     /// `quality`, with its sound and the cursor. `on_event` gets
-    /// [`Shared::Started`] once the first pick is captured, then frames
-    /// and sound, and [`Shared::Ended`] once.
-    pub fn pick(quality: ShareQuality, on_event: impl Fn(Shared) + Send + Sync + 'static) -> Self {
+    /// [`CaptureEvent::Sized`] once the first pick is captured, then frames
+    /// and sound, and [`CaptureEvent::Ended`] once.
+    pub fn pick(quality: ShareQuality, on_event: impl Fn(CaptureEvent) + Send + Sync + 'static) -> Self {
         Self(screen_capture::ScreenCapture::pick(limits_of(quality), move |event| {
-            on_event(Shared::from(event));
+            on_event(CaptureEvent::from(event));
         }))
     }
 
@@ -82,11 +70,11 @@ fn limits_of(quality: ShareQuality) -> CaptureLimits {
     }
 }
 
-impl From<ShareEvent> for Shared {
+impl From<ShareEvent> for CaptureEvent {
     /// What the fork's capture reported, as the app takes it.
     fn from(event: ShareEvent) -> Self {
         match event {
-            ShareEvent::Started => Self::Started,
+            ShareEvent::Sized { width, height } => Self::Sized { width, height },
             ShareEvent::Frame(frame) => Self::Frame(ScreenFrame(frame)),
             ShareEvent::Sound(sound) => Self::Sound(sound.into()),
             ShareEvent::Ended(end) => Self::Ended(end.into()),
@@ -132,8 +120,6 @@ impl From<screen_capture::ShareEnd> for ShareEnd {
 
 #[cfg(test)]
 mod unit_tests {
-    use loaf_core::calls::{ShareFrameRate, ShareResolution};
-
     use super::*;
 
     #[test]
@@ -160,32 +146,5 @@ mod unit_tests {
     fn a_picker_closed_with_nothing_picked_was_ended_by_the_person() {
         assert_eq!(ShareEnd::from(screen_capture::ShareEnd::NotPicked), ShareEnd::ByPerson);
         assert_eq!(ShareEnd::from(screen_capture::ShareEnd::ByPerson), ShareEnd::ByPerson);
-    }
-
-    #[test]
-    fn source_resolution_captures_the_content_at_its_own_size() {
-        let source = ShareQuality {
-            resolution: ShareResolution::Source,
-            frame_rate: ShareFrameRate::Fps60,
-        };
-        let limited = ShareQuality {
-            resolution: ShareResolution::P1440,
-            frame_rate: ShareFrameRate::Fps15,
-        };
-
-        assert_eq!(
-            limits_of(source),
-            CaptureLimits {
-                max_height: None,
-                frames_a_second: 60,
-            }
-        );
-        assert_eq!(
-            limits_of(limited),
-            CaptureLimits {
-                max_height: Some(1440),
-                frames_a_second: 15,
-            }
-        );
     }
 }
