@@ -228,19 +228,22 @@ impl ColumnContent {
     }
 
     /// The channels and rooms the open lists hold now.
-    fn channels<'app>(&self, cx: &'app App) -> Vec<&'app Channel> {
-        match self {
+    fn channels<'app>(&self, cx: &'app App) -> impl Iterator<Item = &'app Channel> {
+        let (home, space) = match self {
             Self::Home {
                 direct: _,
                 rooms,
                 _observing: _,
-            } => rooms.read(cx).rows().iter().collect(),
+            } => (Some(rooms.read(cx).rows()), None),
             Self::Space {
                 space: _,
                 rows,
                 _observing: _,
-            } => space_channels(rows.read(cx).rows()).collect(),
-        }
+            } => (None, Some(rows.read(cx).rows())),
+        };
+        home.into_iter()
+            .flatten()
+            .chain(space.into_iter().flat_map(space_channels))
     }
 
     /// What the content beside the column says: pick a channel in a space,
