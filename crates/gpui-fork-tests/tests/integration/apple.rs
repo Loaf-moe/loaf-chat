@@ -3,11 +3,13 @@
 
 use alloc::borrow::Cow;
 
-use gpui::{Font, FontFallbacks, FontRun, PlatformTextSystem as _, RenderGlyphParams, font, point, px};
+use gpui::{PlatformTextSystem as _, font};
 use gpui_apple::AppleTextSystem;
-use gpui_fork_tests::{
+
+use crate::support::{
     EMOJI_STARTS, Glyph, LINE, LINE_EDGES, LINE_WITH_AN_UNKNOWN_EMOJI, NOTO_FAMILY, NOTO_VECTORS, OUTFIT,
-    OUTFIT_FAMILY, TAG_FLAG, UNKNOWN_SEQUENCE, emoji, glyphs, has_colour, letters, reachable_offsets, starts,
+    OUTFIT_FAMILY, TAG_FLAG, UNKNOWN_SEQUENCE, emoji, has_colour, lay_out, lay_out_line, lay_out_text, letters, noto,
+    outfit_falling_back_to, rasterise, reachable_offsets, starts,
 };
 
 /// A text system holding Outfit and Noto.
@@ -17,39 +19,6 @@ fn text_system() -> AppleTextSystem {
         .add_fonts(vec![Cow::Borrowed(OUTFIT), Cow::Borrowed(NOTO_VECTORS)])
         .unwrap();
     text_system
-}
-
-/// Outfit, falling back to `family`.
-fn outfit_falling_back_to(family: &str) -> Font {
-    let mut outfit = font(OUTFIT_FAMILY);
-    outfit.fallbacks = Some(FontFallbacks::from_fonts(vec![family.to_owned()]));
-    outfit
-}
-
-/// The glyphs of [`LINE`] set in `font`.
-fn lay_out(text_system: &AppleTextSystem, font: &Font) -> Vec<Glyph> {
-    lay_out_text(text_system, font, LINE)
-}
-
-/// The glyphs of `text` set in `font`.
-fn lay_out_text(text_system: &AppleTextSystem, font: &Font, text: &str) -> Vec<Glyph> {
-    let font_id = text_system.font_id(font).unwrap();
-    glyphs(&text_system.layout_line(
-        text,
-        px(15.0),
-        &[FontRun {
-            len: text.len(),
-            font_id,
-        }],
-    ))
-}
-
-/// The font that draws a face when Outfit falls back to Noto: Noto.
-fn noto(text_system: &AppleTextSystem) -> gpui::FontId {
-    emoji(&lay_out(text_system, &outfit_falling_back_to(NOTO_FAMILY)))
-        .first()
-        .unwrap()
-        .font
 }
 
 #[test]
@@ -99,21 +68,8 @@ fn an_emoji_rasterises_in_colour() {
     // The system draws the text-style smiley, the last of the six, in a plain font.
     assert_eq!(starts(&by_the_system), EMOJI_STARTS[..5]);
     assert!(by_the_system.iter().all(|glyph| glyph.font != face.font), "{face:?}");
-    let params = RenderGlyphParams {
-        font_id: face.font,
-        glyph_id: face.id,
-        font_size: px(32.0),
-        subpixel_variant: point(0, 0),
-        scale_factor: 2.0,
-        is_emoji: face.is_emoji,
-        subpixel_rendering: false,
-        dilation: 0,
-    };
 
-    let bounds = text_system.glyph_raster_bounds(&params).unwrap();
-    let (_, pixels) = text_system.rasterize_glyph(&params, bounds).unwrap();
-
-    assert!(has_colour(&pixels));
+    assert!(has_colour(&rasterise(&text_system, face)));
 }
 
 #[test]
@@ -173,16 +129,8 @@ fn a_flag_made_of_tags_is_one_glyph_of_the_font() {
 #[test]
 fn the_pointer_reaches_only_the_edges_of_whole_emoji() {
     let text_system = text_system();
-    let font_id = text_system.font_id(&outfit_falling_back_to(NOTO_FAMILY)).unwrap();
 
-    let layout = text_system.layout_line(
-        LINE,
-        px(15.0),
-        &[FontRun {
-            len: LINE.len(),
-            font_id,
-        }],
-    );
+    let layout = lay_out_line(&text_system, &outfit_falling_back_to(NOTO_FAMILY), LINE);
 
     assert_eq!(reachable_offsets(&layout), LINE_EDGES);
 }

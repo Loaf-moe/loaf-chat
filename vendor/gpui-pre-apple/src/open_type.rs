@@ -107,9 +107,14 @@ fn generate_feature_array(features: &FontFeatures) -> CFMutableArrayRef {
 /// embeds. Core Text finds no embedded font by its family name, so a fallback
 /// that names one goes into the cascade list by this descriptor.
 fn embedded_font_descriptor(embedded_fonts: &MemSource, family: &str) -> Option<CTFontDescriptor> {
-    let family = embedded_fonts.select_family_by_name(family).ok()?;
-    let font = family.fonts().first()?.load().ok()?;
-    Some(font.native_font().copy_descriptor())
+    let fonts = embedded_fonts.select_family_by_name(family).ok()?;
+    match fonts.fonts().first()?.load() {
+        Ok(font) => Some(font.native_font().copy_descriptor()),
+        Err(error) => {
+            log::warn!("Could not load the embedded fallback font {family}: {error}");
+            None
+        }
+    }
 }
 
 fn generate_fallback_array(

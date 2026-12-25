@@ -45,7 +45,7 @@
 **Files:**
 - Add: `crates/loaf-desktop/assets/fonts/Noto-COLRv1.ttf`, `NotoColorEmoji.ttf`, `OFL-NotoColorEmoji.txt`
 - Modify: `vendor/gpui-pre-apple/src/text_system.rs`, `vendor/gpui-pre-apple/src/open_type.rs`
-- Test: `crates/gpui-fork-tests/tests/apple.rs` (`#![cfg(target_os = "macos")]`)
+- Test: `crates/gpui-fork-tests/tests/integration/apple.rs` (macOS only)
 
 **Interfaces:**
 - Produces: `apply_features_and_fallbacks` takes the memory source's fonts so `generate_fallback_array` uses a loaded font's own descriptor for a family it holds; `AppleTextSystemState::is_emoji` answers from the font's colour-glyphs trait.
@@ -63,10 +63,10 @@
 
 **Files:**
 - Modify: `vendor/gpui-pre-wgpu/src/cosmic_text_system.rs`
-- Test: `crates/gpui-fork-tests/tests/cosmic.rs`
+- Test: `crates/gpui-fork-tests/tests/integration/cosmic.rs`
 
 **Interfaces:**
-- Produces: `load_family` keeps a family loaded as a fallback when it has no `m`; among faces of one family name, those from a binary source come first.
+- Produces: `load_family` keeps a family loaded as a fallback when it has no `m`; the faces one `add_fonts` call adds replace earlier faces of their family names.
 
 - [ ] Write failing tests against `CosmicTextSystem::new_without_system_fonts` with Outfit and `NotoColorEmoji.ttf` added, same text and same four behaviours as Task 2 (the system-font case becomes: `Ж` yields no Noto glyph and the line still lays out). Add `an_embedded_face_is_picked_over_an_installed_one` if a second face of the same family can be added from bytes with a different source; otherwise unit-test the ordering function inside the vendored file.
 - [ ] Run; fail. Patch. Pass on this Mac if the crate builds here; otherwise state that CI is the first run.
@@ -79,7 +79,7 @@
 - Modify: `crates/loaf-desktop/src/ui/surface.rs` (`Surface` sets the fallbacks for all the text it holds)
 - Test: unit tests in `ui/surface.rs`
 
-- [ ] Failing tests: `another_family_on_a_surface_falls_back_to_the_emoji_family` (an element in the display family inside a `Surface` sees a text style whose fallbacks are `fonts::EMOJI`); `an_emoji_sequence_is_copied_whole` (select a line of sequences in a `SelectableText`, selected text equals the input).
+- [ ] Failing tests: `another_family_on_a_surface_falls_back_to_the_emoji_family` (an element in the display family inside a `Surface` sees a text style whose fallbacks are `fonts::EMOJI`); `a_line_of_emoji_sequences_is_copied_as_its_unicode` (select a line of sequences in a `SelectableText`, selected text equals the input).
 - [ ] Implement; pass. Commit: `feat(desktop): every type style draws emoji in Noto Color Emoji`.
 
 ### Task 5: Records and the gate

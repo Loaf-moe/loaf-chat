@@ -121,9 +121,10 @@ describes. The patch:
 - **Linux, sequences.** A grapheme goes to the first font that has every
   character of it, so a keycap (a digit, a variation selector and an
   enclosing mark) is drawn whole by the emoji font.
-- **Linux, one font per name.** Fonts the app adds replace earlier faces
-  of the same family, so an installed Noto of another version never draws
-  in place of the embedded one.
+- **Linux, one font per name.** The fonts one `add_fonts` call adds
+  replace earlier faces of the same family, so an installed Noto of
+  another version never draws in place of the embedded one. The app adds
+  all of its fonts in one call.
 
 Linux needs no colour change: the embedded font's name is the one GPUI
 already paints in colour.
@@ -168,9 +169,12 @@ replaying the patch, gated on the fork's tests.
 - macOS versions before 27. Core Text draws COLRv1 on 27.0.1; which
   release first did is not established, and the app declares no minimum.
 
-## Decisions for Chris
+## Decided with this design
 
 1. App size: +5.0 MB on macOS, +10.7 MB on Linux.
 2. The fork starts here, in `vendor/`, and CI builds with it.
 3. Text-style symbols (`☺`, `❤`) show as Noto's colour emoji.
-4. Who records Noto as Loaf's emoji set in the design system.
+
+## Open
+
+- Who records Noto as Loaf's emoji set in the design system.
