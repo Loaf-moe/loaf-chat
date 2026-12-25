@@ -8,8 +8,8 @@ use futures_util::FutureExt as _;
 use futures_util::future::{Either, select};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
 use loaf_core::calls::{
-    AudioDevices, AudioSettings, CallError, CallStatus, Calls, DeviceChoice, DeviceFallback, PersonVolume, Voice,
-    Volume,
+    AudioDevices, AudioDevicesError, AudioSettings, CallStatus, Calls, DeviceChoice, DeviceFallback, PersonVolume,
+    Voice, Volume,
 };
 use loaf_core::core::{Core, CoreConfig, StartError};
 use loaf_core::ports::secret_store::SecretStoreError;
@@ -186,11 +186,19 @@ impl Bridge {
                     async move || audio.next().await,
                     |observed: &mut ObservedCall, settings| observed.audio = settings,
                 ),
-                keep_current(
-                    cx,
-                    async move || voices.next().await,
-                    |observed: &mut ObservedCall, voices| observed.voices = voices,
-                ),
+                // Levels change many times a second: they are an event of
+                // their own, so only what draws voices follows them.
+                cx.spawn(async move |observed, cx| {
+                    while let Some(now) = voices.next().await {
+                        let updated = observed.update(cx, |observed, cx| {
+                            observed.voices = now;
+                            cx.emit(VoicesChange);
+                        });
+                        if updated.is_err() {
+                            break;
+                        }
+                    }
+                }),
                 cx.spawn(async move |observed, cx| {
                     while let Some(fallback) = fallbacks.next().await {
                         if observed.update(cx, |_, cx| cx.emit(fallback)).is_err() {
@@ -334,11 +342,18 @@ pub struct ObservedCall {
     /// published it.
     voices: Vec<Voice>,
     /// Apply the core's statuses, settings and voices to this entity, and
-    /// emit each device that falls back.
+    /// emit each change of the voices and each device that falls back.
     _listen: [Task<()>; 4],
 }
 
 impl EventEmitter<DeviceFallback> for ObservedCall {}
+
+/// Who in the call speaks or is muted changed; [`ObservedCall::voices`]
+/// has them. Its observers aren't notified of this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VoicesChange;
+
+impl EventEmitter<VoicesChange> for ObservedCall {}
 
 impl ObservedCall {
     /// What the core last published.
@@ -370,14 +385,12 @@ impl ObservedCall {
         &self.voices
     }
 
-    /// The machine's audio devices as they are now; see
+    /// Reads the machine's audio devices as they are now, away from the
+    /// thread that draws: the machine can take a while to answer. See
     /// [`Calls::audio_devices`].
-    ///
-    /// # Errors
-    ///
-    /// The machine's audio couldn't be asked.
-    pub fn audio_devices(&self) -> Result<AudioDevices, CallError> {
-        self.calls.audio_devices()
+    pub fn audio_devices(&self, cx: &App) -> Task<Result<AudioDevices, AudioDevicesError>> {
+        let calls = self.calls.clone();
+        cx.background_spawn(async move { calls.audio_devices() })
     }
 
     /// Mutes or unmutes the microphone; see [`Calls::set_muted`].

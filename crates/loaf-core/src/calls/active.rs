@@ -10,11 +10,11 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use futures_util::FutureExt as _;
 use futures_util::future::{BoxFuture, join, ready};
 use tokio::select;
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{Notify, broadcast, watch};
 
 use super::backends::Backend;
 use super::connections::{CallAudio, Connections, MediaHealth};
-use super::devices::{DeviceFallback, DeviceFallbacks, choose_device, use_chosen_devices};
+use super::devices::{DeviceFallback, DeviceFallbacks, choose_device};
 use super::membership::Membership;
 use super::run::{CallEnd, CallRun};
 use super::sdk::{CallRoom, StoredAudio};
@@ -23,17 +23,13 @@ use super::settings::KeptSettings;
 use super::settings::{AudioSettingsChanges, keep_settings, load_settings};
 use super::voices::Voices;
 use super::{
-    AudioDevices, AudioDirection, AudioSettings, Call, CallError, CallStage, CallStatus, CallStatuses, DeviceChoice,
-    PersonVolume, Voice, Volume,
+    AudioDevices, AudioDevicesError, AudioDirection, AudioSettings, Call, CallError, CallStage, CallStatus,
+    CallStatuses, DeviceChoice, PersonVolume, Voice, Volume,
 };
 use crate::core::CoreRuntime;
-use crate::ports::media_engine::{MediaEngine, MediaError};
+use crate::ports::media_engine::MediaEngine;
 use crate::rooms::RoomId;
 use crate::session::{MatrixClient, UserId};
-
-/// The code of a [`CallError::Other`] the machine's audio gave outside a
-/// connection, which has no backend to name.
-const AUDIO_FAILURE: &str = "audio";
 
 /// The signed-in account's call: the one it is in, and joining and
 /// leaving. Dropping it leaves the call.
@@ -48,8 +44,8 @@ pub(crate) struct CallsService {
     status: watch::Sender<CallStatus>,
     /// The audio settings the apps observe, which the store keeps.
     audio: watch::Sender<AudioSettings>,
-    /// Counts up each time the microphone may be publishable again.
-    microphone_retries: watch::Sender<u64>,
+    /// Notified each time the microphone may be publishable again.
+    microphone_retries: Arc<Notify>,
     /// Who in the call is speaking and who is muted, as the apps observe it.
     voices: watch::Sender<Vec<Voice>>,
     /// Where the calls report a device that fell back.
@@ -123,7 +119,7 @@ impl CallsService {
             media,
             status: watch::Sender::new(CallStatus::None),
             audio,
-            microphone_retries: watch::Sender::new(0),
+            microphone_retries: Arc::default(),
             voices: watch::Sender::new(Vec::new()),
             fallbacks: DeviceFallbacks::sender(),
             calls: Mutex::default(),
@@ -150,9 +146,9 @@ impl CallsService {
     ///
     /// # Errors
     ///
-    /// The machine's audio couldn't be asked.
-    pub(crate) fn audio_devices(&self) -> Result<AudioDevices, CallError> {
-        self.media.audio_devices().map_err(CallError::from)
+    /// The machine's audio couldn't be read.
+    pub(crate) fn audio_devices(&self) -> Result<AudioDevices, AudioDevicesError> {
+        self.media.audio_devices()
     }
 
     /// Mutes or unmutes this device's microphone.
@@ -199,8 +195,7 @@ impl CallsService {
     /// Has the call the account is in publish its microphone again, when
     /// the operating system refused it or the machine had no input.
     pub(crate) fn retry_microphone(&self) {
-        self.microphone_retries
-            .send_modify(|retries| *retries = retries.wrapping_add(1));
+        self.microphone_retries.notify_one();
     }
 
     /// Makes `change` to the audio settings, and tells whoever observes
@@ -247,7 +242,7 @@ impl CallsService {
             media: Arc::clone(&self.media),
             audio: CallAudio {
                 settings: self.audio.subscribe(),
-                microphone_retries: self.microphone_retries.subscribe(),
+                microphone_retries: Arc::clone(&self.microphone_retries),
                 fallbacks: self.fallbacks.clone(),
             },
             report: CallReport {
@@ -305,26 +300,6 @@ impl CallsService {
     }
 }
 
-impl From<MediaError> for CallError {
-    /// Why the machine's audio couldn't be asked or used, with no backend
-    /// involved.
-    fn from(error: MediaError) -> Self {
-        match error {
-            MediaError::NoAudioOutput { message } => Self::NoAudioOutput { text: message },
-            MediaError::MicrophoneRefused => Self::MicrophoneRefused,
-            MediaError::NoAudioInput { message } => Self::NoAudioInput { text: message },
-            MediaError::Unreachable => Self::Other {
-                code: AUDIO_FAILURE.to_owned(),
-                text: error.to_string(),
-            },
-            MediaError::Other { message } => Self::Other {
-                code: AUDIO_FAILURE.to_owned(),
-                text: message,
-            },
-        }
-    }
-}
-
 /// Reports one call's status for as long as the account holds the call, so
 /// a call that was left never overwrites what came after it.
 struct CallReport {
@@ -352,8 +327,13 @@ impl CallReport {
         self.publish(CallStatus::Active(self.call.clone()));
     }
 
-    /// Reports how the joined call's media stands.
+    /// Reports how the joined call's media stands, when it isn't how it
+    /// stood.
     fn set_health(&mut self, health: MediaHealth) {
+        let call = &self.call;
+        if (call.connection, &call.unheard, &call.unsent) == (health.connection, &health.unheard, &health.unsent) {
+            return;
+        }
         self.call.connection = health.connection;
         self.call.unheard = health.unheard;
         self.call.unsent = health.unsent;
@@ -551,7 +531,6 @@ async fn open_connections(
     let own = room.own_backend().await?;
     let encrypted = room.is_encrypted().await?;
     report.set_encrypted(encrypted);
-    use_chosen_devices(&*media.engine, &media.audio.settings.borrow());
     let connections = Connections::open(room, media.engine, own.clone(), encrypted, media.audio).await?;
     Ok((own, connections))
 }

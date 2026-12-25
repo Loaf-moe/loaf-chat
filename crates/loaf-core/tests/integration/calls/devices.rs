@@ -7,19 +7,18 @@ use super::*;
 /// The machine's devices: the built-in ones, with a headset when it
 /// `has_headset`.
 fn machine(has_headset: bool) -> AudioDevices {
-    let device = |name: &str| AudioDevice {
-        id: AudioDeviceId::from(name.to_owned()),
-        name: name.to_owned(),
-    };
-    let headset = has_headset.then(|| device("Headset"));
+    let headset = has_headset.then(|| DeviceName::from("Headset"));
     AudioDevices {
-        inputs: [device("Built-in Microphone")]
+        inputs: [DeviceName::from("Built-in Microphone")]
             .into_iter()
             .chain(headset.clone())
             .collect(),
-        default_input: Some("Built-in Microphone".to_owned()),
-        outputs: [device("Built-in Speakers")].into_iter().chain(headset).collect(),
-        default_output: Some("Built-in Speakers".to_owned()),
+        default_input: Some(DeviceName::from("Built-in Microphone")),
+        outputs: [DeviceName::from("Built-in Speakers")]
+            .into_iter()
+            .chain(headset)
+            .collect(),
+        default_output: Some(DeviceName::from("Built-in Speakers")),
     }
 }
 
@@ -31,48 +30,6 @@ async fn account_with_headset_chosen() -> Fixture {
     fixture.calls().choose_input(device_named("Headset"));
     fixture.calls().choose_output(device_named("Headset"));
     fixture
-}
-
-#[tokio::test]
-async fn a_chosen_device_is_used_at_join() {
-    let fixture = account_with_headset_chosen().await;
-    // Something else moved the engine off it since.
-    fixture
-        .device
-        .media
-        .use_devices(DeviceChoice::SystemDefault, DeviceChoice::SystemDefault);
-
-    fixture.join_lounge().await;
-
-    let headset = device_named("Headset");
-    assert_eq!(fixture.device.media.chosen(), (headset.clone(), headset));
-}
-
-#[tokio::test]
-async fn a_remembered_device_that_is_gone_gives_the_default_and_stays_remembered() {
-    let fixture = account_with_headset_chosen().await;
-    let mut fallbacks = fixture.calls().device_fallbacks();
-    fixture.device.media.set_devices(machine(false));
-
-    fixture.join_lounge().await;
-
-    let default = (DeviceChoice::SystemDefault, DeviceChoice::SystemDefault);
-    assert_eq!(fixture.device.media.chosen(), default);
-    let settings = audio_of(&fixture.calls()).await;
-    assert_eq!(
-        (settings.input, settings.output),
-        (device_named("Headset"), device_named("Headset"))
-    );
-    // Nothing fell back: the device wasn't in use.
-    timeout(Duration::from_millis(100), fallbacks.next()).await.unwrap_err();
-
-    // It is back for the next call.
-    fixture.calls().leave().await;
-    fixture.device.media.set_devices(machine(true));
-    fixture.join_lounge().await;
-
-    let headset = device_named("Headset");
-    assert_eq!(fixture.device.media.chosen(), (headset.clone(), headset));
 }
 
 #[tokio::test]
@@ -120,18 +77,38 @@ async fn choosing_a_device_mid_call_reaches_the_engine() {
 #[tokio::test]
 async fn an_input_appearing_publishes_the_microphone() {
     let fixture = account_in_lounge().await;
-    let no_input = "no input device was found".to_owned();
-    fixture.device.media.refuse_microphone(MediaError::NoAudioInput {
-        message: no_input.clone(),
-    });
+    fixture.device.media.refuse_microphone(MicrophoneError::NoInputDevice);
     fixture.join_lounge().await;
-    fixture
-        .wait_for_unsent(&[NotHeard::NoAudioInput { text: no_input }])
-        .await;
+    fixture.wait_for_unsent(&[NotHeard::NoInputDevice]).await;
 
     fixture.device.media.allow_microphone();
     fixture.emit(&fixture.tokens, MediaEvent::InputsChanged);
 
     fixture.wait_for_published(&[false]).await;
     fixture.wait_for_unsent(&[]).await;
+}
+
+#[tokio::test]
+async fn a_device_the_engine_cant_move_to_stays_chosen() {
+    let fixture = account_in_lounge().await;
+    fixture.device.media.set_devices(machine(true));
+    fixture.device.media.fail_choices(DeviceNotUsed {
+        message: "the device is busy".to_owned(),
+    });
+
+    fixture.calls().choose_input(device_named("Headset"));
+
+    assert_eq!(audio_of(&fixture.calls()).await.input, device_named("Headset"));
+    assert_eq!(fixture.device.media.chosen().0, DeviceChoice::SystemDefault);
+}
+
+#[tokio::test]
+async fn devices_that_cant_be_read_are_an_error_with_the_engines_text() {
+    let fixture = account_in_lounge().await;
+    let unreadable = AudioDevicesError {
+        text: "the audio service isn't running".to_owned(),
+    };
+    fixture.device.media.fail_devices(unreadable.clone());
+
+    assert_eq!(fixture.calls().audio_devices(), Err(unreadable));
 }

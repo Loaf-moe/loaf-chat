@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
-use super::audio::{AudioDeviceId, AudioSettings, DeviceChoice, PersonVolume, Volume, VolumeOutOfRange};
+use super::audio::{AudioSettings, DeviceName, PercentOutOfRange, PersonVolume, Volume};
 use super::sdk::StoredAudio;
 use crate::session::UserId;
 
@@ -59,7 +59,7 @@ impl KeptSettings {
     pub(crate) async fn load(stored: &StoredAudio) -> Option<Self> {
         let json = stored.read().await?;
         serde_json::from_slice(&json)
-            .inspect_err(|error| tracing::warn!(%error, "couldn't read the kept audio settings"))
+            .inspect_err(|error| tracing::warn!(%error, "the kept audio settings aren't valid JSON"))
             .ok()
     }
 
@@ -82,8 +82,8 @@ impl From<&AudioSettings> for KeptSettings {
         Self {
             microphone_volume: settings.microphone_volume.percent(),
             playback_volume: settings.playback_volume.percent(),
-            input: kept_device(&settings.input),
-            output: kept_device(&settings.output),
+            input: settings.input.device().map(|name| name.as_str().to_owned()),
+            output: settings.output.device().map(|name| name.as_str().to_owned()),
             volumes: settings
                 .volumes
                 .iter()
@@ -94,7 +94,7 @@ impl From<&AudioSettings> for KeptSettings {
 }
 
 impl TryFrom<KeptSettings> for AudioSettings {
-    type Error = VolumeOutOfRange;
+    type Error = PercentOutOfRange;
 
     /// The settings `kept` holds, with the microphone live.
     ///
@@ -106,8 +106,8 @@ impl TryFrom<KeptSettings> for AudioSettings {
             muted: false,
             microphone_volume: Volume::try_from(kept.microphone_volume)?,
             playback_volume: Volume::try_from(kept.playback_volume)?,
-            input: device_choice(kept.input),
-            output: device_choice(kept.output),
+            input: kept.input.map(DeviceName::from).into(),
+            output: kept.output.map(DeviceName::from).into(),
             volumes: Vec::new(),
         };
         for (person, percent) in kept.volumes {
@@ -115,21 +115,6 @@ impl TryFrom<KeptSettings> for AudioSettings {
         }
         Ok(settings)
     }
-}
-
-/// The name kept for `choice`; `None` for the system's default.
-fn kept_device(choice: &DeviceChoice) -> Option<String> {
-    match choice {
-        DeviceChoice::SystemDefault => None,
-        DeviceChoice::Device(id) => Some(id.as_str().to_owned()),
-    }
-}
-
-/// The choice a kept `name` stands for.
-fn device_choice(name: Option<String>) -> DeviceChoice {
-    name.map_or(DeviceChoice::SystemDefault, |name| {
-        DeviceChoice::Device(AudioDeviceId::from(name))
-    })
 }
 
 /// The settings the store holds; the defaults when it holds none, or what
@@ -144,8 +129,7 @@ pub(crate) async fn load_settings(stored: &StoredAudio) -> AudioSettings {
 }
 
 /// Has the store hold `settings` each time what is kept of them changes,
-/// until nothing can change them. `kept` is what the store holds at the
-/// start.
+/// until nothing can change them.
 pub(crate) async fn keep_settings(stored: StoredAudio, mut settings: watch::Receiver<AudioSettings>) {
     let mut kept = KeptSettings::from(&*settings.borrow_and_update());
     while settings.changed().await.is_ok() {

@@ -2,10 +2,10 @@
 
 use crate::session::UserId;
 
-/// A percent past the top of what it was given for.
+/// A percent past the top of what it was given for: a volume or a level.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{percent}% is past {top}%")]
-pub struct VolumeOutOfRange {
+pub struct PercentOutOfRange {
     /// The percent given.
     pub percent: u8,
     /// The highest that is taken.
@@ -13,11 +13,11 @@ pub struct VolumeOutOfRange {
 }
 
 /// `percent` when it is at most `top`.
-fn within(percent: u8, top: u8) -> Result<u8, VolumeOutOfRange> {
+fn within(percent: u8, top: u8) -> Result<u8, PercentOutOfRange> {
     if percent <= top {
         Ok(percent)
     } else {
-        Err(VolumeOutOfRange { percent, top })
+        Err(PercentOutOfRange { percent, top })
     }
 }
 
@@ -53,7 +53,7 @@ impl Default for Volume {
 }
 
 impl TryFrom<u8> for Volume {
-    type Error = VolumeOutOfRange;
+    type Error = PercentOutOfRange;
 
     /// The volume `percent`, which is at most 100.
     fn try_from(percent: u8) -> Result<Self, Self::Error> {
@@ -86,7 +86,7 @@ impl Default for PersonVolume {
 }
 
 impl TryFrom<u8> for PersonVolume {
-    type Error = VolumeOutOfRange;
+    type Error = PercentOutOfRange;
 
     /// The volume `percent`, which is at most 200.
     fn try_from(percent: u8) -> Result<Self, Self::Error> {
@@ -123,7 +123,7 @@ impl Level {
 }
 
 impl TryFrom<u8> for Level {
-    type Error = VolumeOutOfRange;
+    type Error = PercentOutOfRange;
 
     /// The level `percent`, which is at most 100.
     fn try_from(percent: u8) -> Result<Self, Self::Error> {
@@ -131,48 +131,55 @@ impl TryFrom<u8> for Level {
     }
 }
 
-/// What the machine calls one of its audio devices; it stays the same while
-/// the device comes and goes.
+/// What the machine calls one of its audio devices, which is also what a
+/// person reads; it stays the same while the device comes and goes. A
+/// device is told from the others by it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct AudioDeviceId(String);
+pub struct DeviceName(String);
 
-impl AudioDeviceId {
-    /// The id as the machine gives it.
+impl DeviceName {
+    /// The name as the machine gives it.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
 }
 
-impl From<String> for AudioDeviceId {
-    /// The device the machine calls `id`.
-    fn from(id: String) -> Self {
-        Self(id)
+impl From<String> for DeviceName {
+    /// The device the machine calls `name`.
+    fn from(name: String) -> Self {
+        Self(name)
     }
 }
 
-/// One of the machine's audio devices.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AudioDevice {
-    /// What the machine calls it.
-    pub id: AudioDeviceId,
-    /// Its name, for people.
-    pub name: String,
+impl From<&str> for DeviceName {
+    /// The device the machine calls `name`.
+    fn from(name: &str) -> Self {
+        Self(name.to_owned())
+    }
 }
 
 /// The machine's audio devices.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AudioDevices {
     /// What can be captured from.
-    pub inputs: Vec<AudioDevice>,
-    /// The name of the input the system uses by default; `None` when the
-    /// machine has no input.
-    pub default_input: Option<String>,
+    pub inputs: Vec<DeviceName>,
+    /// The input the system uses by default; `None` when the machine has
+    /// no input.
+    pub default_input: Option<DeviceName>,
     /// What can be played on.
-    pub outputs: Vec<AudioDevice>,
-    /// The name of the output the system uses by default; `None` when the
-    /// machine has no output.
-    pub default_output: Option<String>,
+    pub outputs: Vec<DeviceName>,
+    /// The output the system uses by default; `None` when the machine has
+    /// no output.
+    pub default_output: Option<DeviceName>,
+}
+
+/// The machine's audio devices couldn't be read.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("the machine's audio devices couldn't be read: {text}")]
+pub struct AudioDevicesError {
+    /// The media engine's own text.
+    pub text: String,
 }
 
 impl AudioDevices {
@@ -192,10 +199,10 @@ impl AudioDevices {
 }
 
 /// Whether `choice` is the system default or one of `devices`.
-fn has(devices: &[AudioDevice], choice: &DeviceChoice) -> bool {
+fn has(devices: &[DeviceName], choice: &DeviceChoice) -> bool {
     match choice {
         DeviceChoice::SystemDefault => true,
-        DeviceChoice::Device(id) => devices.iter().any(|device| device.id == *id),
+        DeviceChoice::Device(name) => devices.contains(name),
     }
 }
 
@@ -206,7 +213,25 @@ pub enum DeviceChoice {
     #[default]
     SystemDefault,
     /// This one.
-    Device(AudioDeviceId),
+    Device(DeviceName),
+}
+
+impl DeviceChoice {
+    /// The device chosen; `None` for the system's default.
+    #[must_use]
+    pub const fn device(&self) -> Option<&DeviceName> {
+        match self {
+            Self::SystemDefault => None,
+            Self::Device(name) => Some(name),
+        }
+    }
+}
+
+impl From<Option<DeviceName>> for DeviceChoice {
+    /// The choice of `device`, or of the system's default for none.
+    fn from(device: Option<DeviceName>) -> Self {
+        device.map_or(Self::SystemDefault, Self::Device)
+    }
 }
 
 /// Whether audio is captured or played.
@@ -278,13 +303,13 @@ mod unit_tests {
     #[test]
     fn a_volume_past_its_top_is_refused() {
         assert_eq!(Volume::try_from(100).unwrap().percent(), 100);
-        assert_eq!(Volume::try_from(101), Err(VolumeOutOfRange { percent: 101, top: 100 }));
+        assert_eq!(Volume::try_from(101), Err(PercentOutOfRange { percent: 101, top: 100 }));
         assert_eq!(PersonVolume::try_from(200).unwrap().percent(), 200);
         assert_eq!(
             PersonVolume::try_from(201),
-            Err(VolumeOutOfRange { percent: 201, top: 200 })
+            Err(PercentOutOfRange { percent: 201, top: 200 })
         );
-        assert_eq!(Level::try_from(101), Err(VolumeOutOfRange { percent: 101, top: 100 }));
+        assert_eq!(Level::try_from(101), Err(PercentOutOfRange { percent: 101, top: 100 }));
     }
 
     /// What someone at `person` percent is played at with playback at

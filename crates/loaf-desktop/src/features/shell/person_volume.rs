@@ -41,31 +41,43 @@ pub struct VolumeTarget {
     pub place: VolumePlace,
 }
 
-impl VolumeTarget {
-    /// What the popover is called: a name of its own for each person and
-    /// place, so one that opens as another closes is a new popover.
-    fn popover_name(&self) -> String {
-        match self.place {
-            VolumePlace::Grid => format!("volume of {}", self.user.as_str()),
-            VolumePlace::Row(_) => format!("row volume of {}", self.user.as_str()),
+/// Whether a person's volume is open, and whose.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum VolumeShown {
+    /// Nobody's was opened, or the person it was for is gone.
+    #[default]
+    None,
+    /// Open by this person.
+    Open(VolumeTarget),
+    /// Closed: it fades out by this person, and hands the focus back.
+    Closing(VolumeTarget),
+}
+
+impl VolumeShown {
+    /// The person it floats by, open or fading out.
+    pub const fn target(&self) -> Option<&VolumeTarget> {
+        match self {
+            Self::None => None,
+            Self::Open(target) | Self::Closing(target) => Some(target),
         }
     }
 
-    /// What floats the person's volume by their tile or row: their avatar
-    /// and name over a slider that sets how loud `call` plays them.
-    /// `on_close` runs on Escape and a click outside.
+    /// What floats it by the person's tile or row: their avatar and name
+    /// over a slider that sets how loud `call` plays them. `on_close` runs
+    /// on Escape and a click outside. `None` with nobody to float it by.
     pub fn anchoring(
         &self,
         call: Entity<ObservedCall>,
         on_close: impl Fn(&mut Window, &mut App) + 'static,
-    ) -> Anchoring {
-        let target = self.clone();
+    ) -> Option<Anchoring> {
+        let is_open = matches!(self, Self::Open(_));
+        let target = self.target()?.clone();
         let on_close = Rc::new(on_close);
-        Rc::new(move |anchor, _, cx| {
+        Some(Rc::new(move |anchor, _, cx| {
             let percent = call.read(cx).audio().volume_of(&target.user).percent();
             let (close, call, user) = (Rc::clone(&on_close), call.clone(), target.user.clone());
             let popover = Popover::new(target.popover_name(), anchor)
-                .open(true)
+                .open(is_open)
                 .width(px(WIDTH))
                 .on_close(move |window, cx| close(window, cx));
             let popover = match target.place {
@@ -100,6 +112,17 @@ impl VolumeTarget {
                         }),
                 )
                 .into_any_element()
-        })
+        }))
+    }
+}
+
+impl VolumeTarget {
+    /// What the popover is called: a name of its own for each person and
+    /// place, so one that opens as another closes is a new popover.
+    fn popover_name(&self) -> String {
+        match self.place {
+            VolumePlace::Grid => format!("volume of {}", self.user.as_str()),
+            VolumePlace::Row(_) => format!("row volume of {}", self.user.as_str()),
+        }
     }
 }

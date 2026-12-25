@@ -1,11 +1,11 @@
 //! The call section of the account's call, as the profile card carries it.
 
 use gpui::{App, Entity, SharedString, Window};
-use loaf_core::calls::{Call, CallConnection};
-use loaf_core::ports::media_engine::MediaEncryption;
+use loaf_core::calls::{AudioSettings, Call, CallConnection, CallStatus};
 
+use super::call_toasts::MicrophoneTrouble;
 use crate::bridge::ObservedCall;
-use crate::ui::call_section::{CallControls, CallSection, CallStage, MicrophoneControl};
+use crate::ui::call_section::{AudioControl, CallControls, CallSection, CallStage, MicrophoneControl};
 
 impl From<CallConnection> for CallStage {
     /// A call whose connection is being made again is still joined: the
@@ -18,31 +18,41 @@ impl From<CallConnection> for CallStage {
     }
 }
 
+/// How the microphone of the call `status` holds stands, with `settings`
+/// as they are: unusable while it is sent to nobody, else muted or live.
+pub fn microphone_control(status: &CallStatus, settings: &AudioSettings) -> MicrophoneControl {
+    if MicrophoneTrouble::of(status).is_some() {
+        MicrophoneControl::Unusable
+    } else if settings.muted {
+        MicrophoneControl::Muted
+    } else {
+        MicrophoneControl::Live
+    }
+}
+
 /// The section for `call`, in the voice channel named `channel`, whose
 /// microphone stands as `microphone` says. Its mute mutes or unmutes
 /// through `calls`, and its leave leaves the call through it, or abandons
-/// the join; its audio settings control runs `on_audio`, and is on while
-/// `audio_open`.
+/// the join; its audio settings control runs `on_audio`, and shows the
+/// panel as `audio` says.
 pub fn draw_call_section(
     call: &Call,
     channel: SharedString,
     microphone: MicrophoneControl,
     calls: Entity<ObservedCall>,
-    audio_open: bool,
+    audio: AudioControl,
     on_audio: impl Fn(&mut Window, &mut App) + 'static,
 ) -> CallSection {
     let leaving = calls.clone();
-    let controls = CallControls::new(
-        microphone,
-        move |_, cx| {
+    let controls = CallControls::new(microphone)
+        .audio(audio)
+        .on_mute(move |_, cx| {
             let calls = calls.read(cx);
             calls.set_muted(!calls.audio().muted);
-        },
-        on_audio,
-        move |_, cx| {
+        })
+        .on_audio(on_audio)
+        .on_leave(move |_, cx| {
             leaving.read(cx).leave(cx).detach();
-        },
-    )
-    .audio_open(audio_open);
+        });
     CallSection::new(channel, CallStage::from(call.connection), controls).encrypted(call.encrypted)
 }

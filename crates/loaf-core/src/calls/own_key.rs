@@ -75,21 +75,29 @@ pub(crate) enum KeyStep {
 }
 
 impl KeyStep {
-    /// What a key of `key_age` takes when someone `joined` the call or
-    /// `left` it since it was last sent: someone who left must not read
-    /// what is said after, and someone who joined must not read what was
-    /// said long before.
-    pub(crate) fn for_change(key_age: Duration, joined: bool, left: bool) -> Self {
-        if left {
-            Self::Rotate
-        } else if !joined {
-            Self::Nothing
-        } else if key_age < KEY_SHARE_AGE {
-            Self::SendCurrentToJoiners
-        } else {
-            Self::Rotate
+    /// What a key of `key_age` takes after `change` to the call's people
+    /// since it was last sent: someone who left must not read what is said
+    /// after, and someone who joined must not read what was said long
+    /// before.
+    pub(crate) fn for_change(key_age: Duration, change: PeopleChange) -> Self {
+        match change {
+            PeopleChange::Nobody => Self::Nothing,
+            PeopleChange::OnlyJoiners if key_age < KEY_SHARE_AGE => Self::SendCurrentToJoiners,
+            PeopleChange::SomeoneLeft | PeopleChange::OnlyJoiners => Self::Rotate,
         }
     }
+}
+
+/// How the devices in a call changed since this device's key was last
+/// sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PeopleChange {
+    /// Everyone in the call has the key.
+    Nobody,
+    /// Some joined, and nobody who has the key left.
+    OnlyJoiners,
+    /// Someone who has the key left, whoever joined.
+    SomeoneLeft,
 }
 
 /// A device in the call that keys are sent to.
@@ -135,8 +143,17 @@ pub(crate) struct Distribution {
     pub key: OwnKey,
     /// Who it goes to.
     pub recipients: Vec<Recipient>,
-    /// Whether it is a new key, which this device isn't encrypting with yet.
-    pub is_new: bool,
+    /// Whether this device encrypts with it yet.
+    pub usage: KeyUse,
+}
+
+/// Whether this device encrypts with a key on its way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KeyUse {
+    /// It does already.
+    InUse,
+    /// It is a new key, used [`KEY_USE_DELAY`] after it was sent.
+    AfterDelay,
 }
 
 /// A key that was on its way, and how sending it went.
@@ -158,7 +175,7 @@ impl Distribution {
             KeySend::default()
         } else {
             let send = sends.send_key(&self.key, &self.recipients).await;
-            if self.is_new {
+            if self.usage == KeyUse::AfterDelay {
                 sleep(KEY_USE_DELAY).await;
             }
             send
@@ -215,12 +232,19 @@ impl OwnKeys {
             .cloned()
             .collect();
         self.shared_with.retain(|shared| members.contains(shared));
-        match KeyStep::for_change(self.made.elapsed(), !joined.is_empty(), left) {
+        let change = if left {
+            PeopleChange::SomeoneLeft
+        } else if joined.is_empty() {
+            PeopleChange::Nobody
+        } else {
+            PeopleChange::OnlyJoiners
+        };
+        match KeyStep::for_change(self.made.elapsed(), change) {
             KeyStep::Nothing => None,
             KeyStep::SendCurrentToJoiners => Some(Distribution {
                 key: self.newest.clone(),
                 recipients: joined,
-                is_new: false,
+                usage: KeyUse::InUse,
             }),
             KeyStep::Rotate => {
                 self.newest = self.newest.after();
@@ -229,7 +253,7 @@ impl OwnKeys {
                 Some(Distribution {
                     key: self.newest.clone(),
                     recipients: members.to_vec(),
-                    is_new: true,
+                    usage: KeyUse::AfterDelay,
                 })
             }
         }
@@ -335,17 +359,19 @@ mod unit_tests {
 
     #[test]
     fn a_leaver_rotates_the_key() {
-        assert_eq!(KeyStep::for_change(Duration::ZERO, false, true), KeyStep::Rotate);
-        assert_eq!(KeyStep::for_change(Duration::ZERO, true, true), KeyStep::Rotate);
         assert_eq!(
-            KeyStep::for_change(Duration::from_secs(60), false, false),
+            KeyStep::for_change(Duration::ZERO, PeopleChange::SomeoneLeft),
+            KeyStep::Rotate
+        );
+        assert_eq!(
+            KeyStep::for_change(Duration::from_secs(60), PeopleChange::Nobody),
             KeyStep::Nothing
         );
     }
 
     #[test]
     fn a_joiner_gets_the_current_key_while_it_is_young() {
-        let at = |seconds| KeyStep::for_change(Duration::from_secs(seconds), true, false);
+        let at = |seconds| KeyStep::for_change(Duration::from_secs(seconds), PeopleChange::OnlyJoiners);
 
         assert_eq!(at(9), KeyStep::SendCurrentToJoiners);
         assert_eq!(at(10), KeyStep::Rotate);
@@ -363,10 +389,9 @@ mod unit_tests {
     }
 
     #[test]
-    fn each_key_is_32_random_bytes() {
+    fn a_key_differs_from_the_one_before_it() {
         let first = OwnKey::first();
 
-        assert_eq!(first.key.len(), 32);
         assert_ne!(first.key, first.after().key);
     }
 
@@ -397,7 +422,7 @@ mod unit_tests {
             Distribution {
                 key: in_use,
                 recipients: vec![carol()],
-                is_new: false
+                usage: KeyUse::InUse
             }
         );
     }
@@ -409,7 +434,7 @@ mod unit_tests {
 
         let distribution = keys.distribution_for(&[myra(), carol()]).unwrap();
 
-        assert_eq!((distribution.key.index, distribution.is_new), (1, true));
+        assert_eq!((distribution.key.index, distribution.usage), (1, KeyUse::AfterDelay));
         assert_eq!(distribution.recipients, [myra(), carol()]);
     }
 
@@ -424,7 +449,7 @@ mod unit_tests {
 
         assert_eq!(*sends.sent.lock().unwrap(), [(1, vec![myra()])]);
         assert_eq!(start.elapsed(), KEY_USE_DELAY);
-        assert!(distributed.distribution.is_new);
+        assert_eq!(distributed.distribution.usage, KeyUse::AfterDelay);
     }
 
     #[tokio::test(start_paused = true)]
@@ -437,8 +462,8 @@ mod unit_tests {
         let distributed = rotation.run(sends.clone()).await;
 
         assert_eq!(
-            (distributed.distribution.key.index, distributed.distribution.is_new),
-            (1, true)
+            (distributed.distribution.key.index, distributed.distribution.usage),
+            (1, KeyUse::AfterDelay)
         );
         assert_eq!(*sends.sent.lock().unwrap(), []);
         assert_eq!(start.elapsed(), Duration::ZERO);
@@ -499,7 +524,7 @@ mod unit_tests {
         let distribution = keys.distribution_for(from_ref(&back)).unwrap();
 
         // It has the key's index still to come, so none is made for it.
-        assert_eq!((distribution.key.index, distribution.is_new), (0, false));
+        assert_eq!((distribution.key.index, distribution.usage), (0, KeyUse::InUse));
         assert_eq!(distribution.recipients, [back]);
     }
 

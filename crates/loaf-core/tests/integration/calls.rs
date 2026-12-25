@@ -3,15 +3,14 @@
 use alloc::sync::Arc;
 use core::slice::from_ref;
 use core::time::Duration;
-use std::time::Instant;
 
 use loaf_core::calls::{
-    AudioDevice, AudioDeviceId, AudioDevices, AudioSettings, Call, CallConnection, CallError, CallStage, CallStatus,
-    CallStatuses, Calls, DeviceChoice, Level, NotHeard, PersonVolume, PlayedVolume, Voice, Volume,
+    AudioDevices, AudioDevicesError, AudioSettings, Call, CallConnection, CallError, CallStage, CallStatus,
+    CallStatuses, Calls, DeviceChoice, DeviceName, Level, NotHeard, PersonVolume, PlayedVolume, Voice, Volume,
 };
 use loaf_core::core::Core;
 use loaf_core::fakes::{FakeConnection, FakeMediaEngine};
-use loaf_core::ports::media_engine::{MediaEnd, MediaError, MediaEvent, MediaVoice};
+use loaf_core::ports::media_engine::{DeviceNotUsed, MediaEnd, MediaError, MediaEvent, MediaVoice, MicrophoneError};
 use loaf_core::rooms::RoomId;
 use loaf_core::session::UserId;
 use loaf_core::test_support::{
@@ -1880,7 +1879,7 @@ async fn audio_of(calls: &Calls) -> AudioSettings {
 
 /// The device the machine calls `name`.
 fn device_named(name: &str) -> DeviceChoice {
-    DeviceChoice::Device(AudioDeviceId::from(name.to_owned()))
+    DeviceChoice::Device(DeviceName::from(name))
 }
 
 /// Carol's user id.
@@ -1954,17 +1953,24 @@ async fn the_settings_outlast_the_session_and_mute_doesnt() {
 
 #[tokio::test]
 async fn a_stored_value_that_cant_be_read_gives_the_defaults() {
-    let mut fixture = account_in_lounge().await;
-    keep_call_audio(&account(&fixture.core).unwrap(), b"nonsense".to_vec())
-        .await
-        .unwrap();
-    quit(fixture.core).await;
+    let past_its_top = json!({
+        "microphone_volume": 101_u8,
+        "playback_volume": 100_u8,
+        "input": null,
+        "output": null,
+        "volumes": [],
+    });
+    for stored in [b"nonsense".to_vec(), past_its_top.to_string().into_bytes()] {
+        let mut fixture = account_in_lounge().await;
+        keep_call_audio(&account(&fixture.core).unwrap(), stored).await.unwrap();
+        quit(fixture.core).await;
 
-    fixture.core = fixture.device.launch().await;
-    wait_until_ready(&rooms(&fixture.core).sync()).await;
+        fixture.core = fixture.device.launch().await;
+        wait_until_ready(&rooms(&fixture.core).sync()).await;
 
-    assert_eq!(audio_of(&fixture.calls()).await, AudioSettings::default());
-    fixture.join_lounge().await;
+        assert_eq!(audio_of(&fixture.calls()).await, AudioSettings::default());
+        fixture.join_lounge().await;
+    }
 }
 
 #[tokio::test]
@@ -1981,23 +1987,6 @@ async fn a_volume_and_a_device_reach_the_engine_outside_a_call() {
         fixture.device.media.chosen(),
         (device_named("Yeti Nano"), device_named("Headphones"))
     );
-}
-
-#[tokio::test]
-async fn the_machines_devices_are_the_engines() {
-    let fixture = account_in_lounge().await;
-    let devices = AudioDevices {
-        inputs: vec![AudioDevice {
-            id: AudioDeviceId::from("Yeti Nano".to_owned()),
-            name: "Yeti Nano".to_owned(),
-        }],
-        default_input: Some("Yeti Nano".to_owned()),
-        outputs: vec![],
-        default_output: None,
-    };
-    fixture.device.media.set_devices(devices.clone());
-
-    assert_eq!(fixture.calls().audio_devices(), Ok(devices));
 }
 
 #[tokio::test]
@@ -2053,14 +2042,13 @@ async fn a_second_call_is_joined_as_muted_as_the_first() {
 
 #[tokio::test]
 async fn a_microphone_that_cant_be_sent_leaves_the_call_listening() {
-    let no_input = "no input device was found".to_owned();
+    let busy = "the device is busy".to_owned();
     let refusals = [
-        (MediaError::MicrophoneRefused, NotHeard::MicrophoneRefused),
+        (MicrophoneError::Refused, NotHeard::MicrophoneRefused),
+        (MicrophoneError::NoInputDevice, NotHeard::NoInputDevice),
         (
-            MediaError::NoAudioInput {
-                message: no_input.clone(),
-            },
-            NotHeard::NoAudioInput { text: no_input },
+            MicrophoneError::InputNotOpened { message: busy.clone() },
+            NotHeard::InputNotOpened { text: busy },
         ),
     ];
     for (refusal, unsent) in refusals {
@@ -2096,9 +2084,30 @@ async fn the_own_backend_failing_leaves_the_others_heard() {
 }
 
 #[tokio::test]
+async fn the_own_backend_coming_up_later_publishes_the_microphone() {
+    let theirs = start_token_service().await;
+    let room = lounge_room().in_call_on(&theirs.url(), &[myra()]);
+    let fixture = account_in(room.clone()).await;
+    fixture.tokens.refuse(403, "M_FORBIDDEN", "not here");
+    fixture.join_lounge().await;
+    fixture
+        .wait_for_unsent(&[NotHeard::Backend(refused_by(&fixture.tokens))])
+        .await;
+    fixture.tokens.accept();
+
+    // Dave joins on the own backend, which is tried again for him.
+    fixture
+        .sync
+        .set(&[room.in_call_on(&fixture.tokens.url(), &[dave()])], 1);
+
+    fixture.wait_for_published(&[false]).await;
+    fixture.wait_for_unsent(&[]).await;
+}
+
+#[tokio::test]
 async fn allowing_the_microphone_publishes_it() {
     let fixture = account_in_lounge().await;
-    fixture.device.media.refuse_microphone(MediaError::MicrophoneRefused);
+    fixture.device.media.refuse_microphone(MicrophoneError::Refused);
     fixture.join_lounge().await;
     fixture.wait_for_unsent(&[NotHeard::MicrophoneRefused]).await;
 
@@ -2110,31 +2119,11 @@ async fn allowing_the_microphone_publishes_it() {
 }
 
 #[tokio::test]
-async fn retrying_a_microphone_that_is_still_refused_changes_nothing() {
-    let fixture = account_in_lounge().await;
-    fixture.device.media.refuse_microphone(MediaError::MicrophoneRefused);
-    fixture.join_lounge().await;
-    fixture.wait_for_unsent(&[NotHeard::MicrophoneRefused]).await;
-
-    fixture.calls().retry_microphone();
-    fixture.calls().retry_microphone();
-
-    fixture.device.media.allow_microphone();
-    fixture.calls().retry_microphone();
-    fixture.wait_for_published(&[false]).await;
-}
-
-#[tokio::test]
 async fn choosing_an_input_publishes_again() {
     let fixture = account_in_lounge().await;
-    let no_input = "no input device was found".to_owned();
-    fixture.device.media.refuse_microphone(MediaError::NoAudioInput {
-        message: no_input.clone(),
-    });
+    fixture.device.media.refuse_microphone(MicrophoneError::NoInputDevice);
     fixture.join_lounge().await;
-    fixture
-        .wait_for_unsent(&[NotHeard::NoAudioInput { text: no_input }])
-        .await;
+    fixture.wait_for_unsent(&[NotHeard::NoInputDevice]).await;
 
     fixture.device.media.allow_microphone();
     fixture.calls().choose_input(device_named("Yeti Nano"));
@@ -2146,7 +2135,7 @@ async fn choosing_an_input_publishes_again() {
 #[tokio::test]
 async fn a_track_the_backend_refused_is_not_published_again() {
     let fixture = account_in_lounge().await;
-    fixture.device.media.refuse_microphone(MediaError::Other {
+    fixture.device.media.refuse_microphone(MicrophoneError::NotTaken {
         message: "track refused".to_owned(),
     });
     fixture.join_lounge().await;

@@ -100,6 +100,11 @@ pub enum MicrophoneTrouble {
     Refused,
     /// The machine has no input to capture from.
     NoInput,
+    /// The machine's input couldn't be opened.
+    InputNotOpened {
+        /// The media engine's own text.
+        text: String,
+    },
     /// The call's own backend can't be connected, for this reason.
     NoBackend(CallError),
     /// The backend at `host` didn't take it.
@@ -116,29 +121,13 @@ impl MicrophoneTrouble {
     /// when it can, and outside a call.
     pub fn of(status: &CallStatus) -> Option<Self> {
         match status {
-            CallStatus::Active(call) => call.unsent.iter().find_map(Self::from_unsent),
+            CallStatus::Active(call) => call.unsent.iter().find_map(|why| Self::try_from(why).ok()),
             CallStatus::None
             | CallStatus::Ended {
                 room: _,
                 error: _,
                 during: _,
             } => None,
-        }
-    }
-
-    /// What `why`, which keeps this device from being heard, says of the
-    /// microphone; `None` for a key that missed some people, who alone
-    /// don't hear it.
-    fn from_unsent(why: &NotHeard) -> Option<Self> {
-        match why {
-            NotHeard::Backend(error) => Some(Self::NoBackend(error.clone())),
-            NotHeard::MicrophoneRefused => Some(Self::Refused),
-            NotHeard::NoAudioInput { text: _ } => Some(Self::NoInput),
-            NotHeard::MicrophoneNotSent { host, text } => Some(Self::NotSent {
-                host: host.clone(),
-                text: text.clone(),
-            }),
-            NotHeard::KeysNotSent { people: _, cause: _ } => None,
         }
     }
 
@@ -157,11 +146,39 @@ impl MicrophoneTrouble {
             Self::NoInput => {
                 Banner::new(BannerTone::Warning, messages::NO_MICROPHONE).body(messages::NO_INPUT_DEVICE_HERE)
             }
+            Self::InputNotOpened { text } => {
+                Banner::new(BannerTone::Danger, messages::CANT_BE_HEARD).body(messages::input_not_opened(text))
+            }
             Self::NoBackend(error) => Banner::new(BannerTone::Danger, messages::CANT_BE_HEARD)
                 .body(messages::call_error(server, channel, error)),
             Self::NotSent { host, text } => {
                 Banner::new(BannerTone::Danger, messages::CANT_BE_HEARD).body(messages::microphone_not_sent(host, text))
             }
+        }
+    }
+}
+
+/// The microphone is sent: only a key missed some people, who alone don't
+/// hear it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MicrophoneSent;
+
+impl TryFrom<&NotHeard> for MicrophoneTrouble {
+    type Error = MicrophoneSent;
+
+    /// What `why`, which keeps this device from being heard, says of the
+    /// microphone.
+    fn try_from(why: &NotHeard) -> Result<Self, MicrophoneSent> {
+        match why {
+            NotHeard::Backend(error) => Ok(Self::NoBackend(error.clone())),
+            NotHeard::MicrophoneRefused => Ok(Self::Refused),
+            NotHeard::NoInputDevice => Ok(Self::NoInput),
+            NotHeard::InputNotOpened { text } => Ok(Self::InputNotOpened { text: text.clone() }),
+            NotHeard::MicrophoneNotSent { host, text } => Ok(Self::NotSent {
+                host: host.clone(),
+                text: text.clone(),
+            }),
+            NotHeard::KeysNotSent { people: _, cause: _ } => Err(MicrophoneSent),
         }
     }
 }
@@ -210,7 +227,8 @@ impl KeysMissed {
                 NotHeard::KeysNotSent { people, cause: _ } => Some(Self { people: people.clone() }),
                 NotHeard::Backend(_)
                 | NotHeard::MicrophoneRefused
-                | NotHeard::NoAudioInput { text: _ }
+                | NotHeard::NoInputDevice
+                | NotHeard::InputNotOpened { text: _ }
                 | NotHeard::MicrophoneNotSent { host: _, text: _ } => None,
             })
             .collect()
@@ -373,7 +391,9 @@ mod unit_tests {
             host: "sfu.x".to_owned(),
             text: "refused".to_owned(),
         };
-        let no_input = NotHeard::NoAudioInput { text: String::new() };
+        let not_opened = NotHeard::InputNotOpened {
+            text: "device busy".to_owned(),
+        };
         let missed = keys_not_sent(&["@myra:x"]);
         let trouble = |unsent_now: &[&NotHeard]| MicrophoneTrouble::of(&unsent(unsent_now));
         assert_eq!(trouble(&[]), None);
@@ -387,7 +407,13 @@ mod unit_tests {
             trouble(&[&NotHeard::MicrophoneRefused]),
             Some(MicrophoneTrouble::Refused)
         );
-        assert_eq!(trouble(&[&no_input]), Some(MicrophoneTrouble::NoInput));
+        assert_eq!(trouble(&[&NotHeard::NoInputDevice]), Some(MicrophoneTrouble::NoInput));
+        assert_eq!(
+            trouble(&[&not_opened]),
+            Some(MicrophoneTrouble::InputNotOpened {
+                text: "device busy".to_owned(),
+            })
+        );
         assert_eq!(
             trouble(&[&missed, &not_sent]),
             Some(MicrophoneTrouble::NotSent {
