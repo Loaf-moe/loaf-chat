@@ -73,12 +73,13 @@ written by the name the platform gives them, taken from the crate that
 binds it: `objc2_security::errSecAuthFailed`, never `-25293`.
 
 Everything the desktop app says on screen, except an error's own `Display`
-text, is in `messages.rs`: a `const`,
+text and the app's name (`identity::APP_NAME`), is in `messages.rs`: a `const`,
 or a function for a sentence with a blank in it, `looking_for(name)`. Tests
 name the app's text through it.
 
 Constants sit at the top of their file or module, after the `use` lines and
-before any other item.
+before any other item. `messages.rs` groups its constants and functions by
+where they show.
 
 ## No `unsafe`
 

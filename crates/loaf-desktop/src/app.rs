@@ -38,7 +38,7 @@ pub enum Root {
         /// Follows the session.
         _observing: Subscription,
     },
-    /// The app couldn't start; "try again" retries.
+    /// The app couldn't start; its button retries.
     Failed(Failure),
     /// Starting again after a failure.
     Starting {

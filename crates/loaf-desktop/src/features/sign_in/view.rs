@@ -9,10 +9,7 @@ use loaf_core::session::{RestoreError, Server};
 use super::password::{PasswordField, PasswordForm};
 use super::server_entry::{Lookup, ServerEntry};
 use super::{Screen, SignInScreen};
-use crate::messages::{
-    self, ANOTHER_SERVER, COULDNT_SIGN_IN, NO_WAY_IN, TRY_AGAIN, USE_A_PASSWORD, cant_sign_in_to, continue_with,
-    finish_on, found, looking_for, sign_in_to,
-};
+use crate::messages;
 use crate::ui::banner::{Banner, BannerSlot, BannerTone};
 use crate::ui::brand_panel::BrandPanel;
 use crate::ui::button::{Button, Variant};
@@ -30,8 +27,8 @@ impl Render for SignInScreen {
         let page = self.screen.page();
         let form = match &self.screen {
             Screen::Discovering { name, _task: _ } => vec![
-                title(sign_in_to(name)),
-                Text::new(TextStyle::Body, looking_for(name))
+                title(messages::sign_in_to(name)),
+                Text::new(TextStyle::Body, messages::looking_for(name))
                     .tone(Tone::Muted)
                     .into_any_element(),
             ],
@@ -47,7 +44,7 @@ impl Render for SignInScreen {
                 _task: _,
             } => vec![
                 title(messages::FINISH_IN_YOUR_BROWSER),
-                Text::new(TextStyle::Body, finish_on(name))
+                Text::new(TextStyle::Body, messages::sign_in_on(name))
                     .tone(Tone::Body)
                     .into_any_element(),
                 Button::new("cancel", messages::CANCEL)
@@ -63,20 +60,20 @@ impl Render for SignInScreen {
                 title: banner,
                 detail,
             } => vec![
-                title(sign_in_to(name)),
+                title(messages::sign_in_to(name)),
                 Banner::new(BannerTone::Danger, banner.clone())
                     .body(detail.clone())
                     .into_any_element(),
-                Button::new("retry", TRY_AGAIN)
+                Button::new("retry", messages::TRY_AGAIN)
                     .full_width()
                     .on_click(cx.listener(|this, _, _, cx| this.retry(cx)))
                     .into_any_element(),
                 another_server(Variant::Ghost, cx),
             ],
             Screen::NoWayIn { server } => vec![
-                title(sign_in_to(server.name())),
-                Banner::new(BannerTone::Danger, cant_sign_in_to(server.name()))
-                    .body(NO_WAY_IN)
+                title(messages::sign_in_to(server.name())),
+                Banner::new(BannerTone::Danger, messages::cant_sign_in_to(server.name()))
+                    .body(messages::OFFERS_NO_WAY_IN)
                     .into_any_element(),
                 another_server(Variant::Primary, cx),
             ],
@@ -122,16 +119,16 @@ fn scrolling_pane(column: impl IntoElement) -> impl IntoElement {
 /// Why the stored session didn't restore: it stays on every page until a
 /// sign-in attempt starts.
 fn restore_banner(error: &RestoreError) -> Banner {
-    let (title, body) = messages::restore_banner(error);
+    let messages::BannerText { title, body } = messages::BannerText::for_restore(error);
     Banner::new(BannerTone::Danger, title).body(body)
 }
 
 /// A server's ways in: a button per browser method, the password form, and
 /// the way to another server; a failed browser try's banner above them.
 fn choices(server: &Server, error: Option<&str>, cx: &Context<SignInScreen>) -> Vec<AnyElement> {
-    let banner = error.map(|error| Banner::new(BannerTone::Danger, COULDNT_SIGN_IN).body(error.to_owned()));
+    let banner = error.map(|error| Banner::new(BannerTone::Danger, messages::COULDNT_SIGN_IN).body(error.to_owned()));
     let mut form = vec![
-        title(sign_in_to(server.name())),
+        title(messages::sign_in_to(server.name())),
         BannerSlot::new("choices error", banner).into_any_element(),
     ];
     for (index, browser) in server.browser_sign_ins().into_iter().enumerate() {
@@ -141,7 +138,7 @@ fn choices(server: &Server, error: Option<&str>, cx: &Context<SignInScreen>) -> 
             Variant::Secondary
         };
         form.push(
-            Button::new(("browser", index), continue_with(browser.name()))
+            Button::new(("browser", index), messages::continue_with(browser.name()))
                 .variant(variant)
                 .full_width()
                 .on_click(cx.listener(move |this, _, window, cx| this.start_browser(index, window, cx)))
@@ -150,7 +147,7 @@ fn choices(server: &Server, error: Option<&str>, cx: &Context<SignInScreen>) -> 
     }
     if server.password_sign_in().is_some() {
         form.push(
-            Button::new("password", USE_A_PASSWORD)
+            Button::new("password", messages::USE_A_PASSWORD)
                 .variant(Variant::Outline)
                 .full_width()
                 .on_click(cx.listener(|this, _, window, cx| this.use_password(window, cx)))
@@ -168,9 +165,9 @@ fn password(form: &PasswordForm, cx: &Context<SignInScreen>) -> Vec<AnyElement> 
     let field_error = |field| form.error_for(field).map(SharedString::from);
     let banner = form
         .form_error()
-        .map(|error| Banner::new(BannerTone::Danger, COULDNT_SIGN_IN).body(error));
+        .map(|error| Banner::new(BannerTone::Danger, messages::COULDNT_SIGN_IN).body(error));
     let mut elements = vec![
-        title(sign_in_to(form.server.name())),
+        title(messages::sign_in_to(form.server.name())),
         BannerSlot::new("password error", banner).into_any_element(),
     ];
     elements.extend([
@@ -200,13 +197,13 @@ fn password(form: &PasswordForm, cx: &Context<SignInScreen>) -> Vec<AnyElement> 
     elements
 }
 
-/// The server field with its lookup as the hint, and "continue".
+/// The server field with its lookup as the hint, and the continue button.
 fn server_entry(entry: &ServerEntry, home: &str, cx: &Context<SignInScreen>) -> Vec<AnyElement> {
     let field = Input::new(messages::SERVER, &entry.field);
     let field = match &entry.lookup {
         Lookup::Idle | Lookup::Waiting { _timer: _ } => field,
-        Lookup::Looking { host, _task: _ } => field.hint(looking_for(host)),
-        Lookup::Found { server, prefill: _ } => field.hint(found(server.name())),
+        Lookup::Looking { host, _task: _ } => field.hint(messages::looking_for(host)),
+        Lookup::Found { server, prefill: _ } => field.hint(messages::found(server.name())),
         Lookup::Failed(message) => field.error(Some(message.clone().into())),
     };
     let found = matches!(entry.lookup, Lookup::Found { server: _, prefill: _ });
@@ -236,7 +233,7 @@ fn title(text: impl Into<SharedString>) -> AnyElement {
 
 /// The way to the server field.
 fn another_server(variant: Variant, cx: &Context<SignInScreen>) -> AnyElement {
-    Button::new("another", ANOTHER_SERVER)
+    Button::new("another", messages::USE_ANOTHER_SERVER)
         .variant(variant)
         .full_width()
         .on_click(cx.listener(|this, _, window, cx| this.use_another_server(window, cx)))

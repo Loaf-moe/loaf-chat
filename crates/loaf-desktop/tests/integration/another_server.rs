@@ -24,8 +24,8 @@ fn start_password_server(ports: &Ports) -> Homeserver {
 /// Opens the server field from `home`'s ways in.
 fn open_server_field(cx: &mut TestAppContext, ports: &Ports, home: &Homeserver) -> &'static mut VisualTestContext {
     let cx = open_app(cx, ports, home.address());
-    wait_for(cx, &button(messages::ANOTHER_SERVER));
-    click(cx, &button(messages::ANOTHER_SERVER));
+    wait_for(cx, &button(messages::USE_ANOTHER_SERVER));
+    click(cx, &button(messages::USE_ANOTHER_SERVER));
     wait_for(cx, &field(messages::SERVER));
     cx
 }

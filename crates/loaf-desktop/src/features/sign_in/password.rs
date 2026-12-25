@@ -4,7 +4,7 @@ use alloc::rc::Rc;
 
 use gpui::{AppContext as _, Context, Entity, Focusable as _, Subscription, Task, Window};
 use gpui_component::input::{InputEvent, InputState};
-use loaf_core::session::{EmptyFields, PasswordError, PasswordSignIn, Server};
+use loaf_core::session::{EmptyFields, PasswordError, PasswordSignIn, Server, Username};
 
 use super::countdown::Countdown;
 use super::{Screen, SignInScreen};
@@ -79,9 +79,15 @@ impl FormError {
     fn new(server: &str, username: &str, error: &PasswordError) -> Self {
         Self {
             place: error.into(),
-            text: messages::password_error(server, username, error),
+            text: messages::password_error(server, &user_id(server, username), error),
         }
     }
+}
+
+/// The full id for `username` on `server`, as the server reads it: the `@` is
+/// optional, and a typed server is kept.
+fn user_id(server: &str, username: &str) -> String {
+    Username::parse(username).map_or_else(|| username.trim().to_owned(), |username| username.full_id(server))
 }
 
 impl PasswordForm {

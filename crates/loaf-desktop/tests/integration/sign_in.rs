@@ -28,7 +28,7 @@ fn opens_on_the_servers_ways_in(cx: &mut gpui::TestAppContext) {
     wait_for(cx, &button(&messages::continue_with("GitHub")));
     assert!(is_shown(cx, &button(&messages::continue_with("Kanidm"))));
     assert!(is_shown(cx, &button(messages::USE_A_PASSWORD)));
-    assert!(is_shown(cx, &button(messages::ANOTHER_SERVER)));
+    assert!(is_shown(cx, &button(messages::USE_ANOTHER_SERVER)));
 }
 
 #[gpui::test]
@@ -43,9 +43,9 @@ fn a_server_with_no_way_in_says_so(cx: &mut gpui::TestAppContext) {
     let cx = open_app(cx, &ports, server.address());
     wait_for(
         cx,
-        &error_banner(&messages::cant_sign_in_to(&server.name()), messages::NO_WAY_IN),
+        &error_banner(&messages::cant_sign_in_to(&server.name()), messages::OFFERS_NO_WAY_IN),
     );
-    assert!(is_shown(cx, &button(messages::ANOTHER_SERVER)));
+    assert!(is_shown(cx, &button(messages::USE_ANOTHER_SERVER)));
 }
 
 #[gpui::test]
@@ -77,10 +77,9 @@ fn a_long_server_name_fits_the_column(cx: &mut gpui::TestAppContext) {
     // Nothing listens on port 1, so the long address can't be reached.
     let home = format!("http://127.0.0.1:1/{}", "a".repeat(60));
     let cx = open_app(cx, &ports, home.clone());
-    let banner = error_banner(
-        &messages::cant_reach(&home),
-        &messages::unreachable_cause(Unreachable::Connect),
-    );
+    let messages::BannerText { title, body } =
+        messages::BannerText::for_discover(&home, &DiscoverError::CouldntReach(Unreachable::Connect));
+    let banner = error_banner(&title, &body);
     wait_for(cx, &banner);
     let column = cx.debug_bounds("sign-in column").unwrap();
     assert!(column.size.width <= px(340.0), "{column:?}");
@@ -93,7 +92,7 @@ fn a_long_server_name_fits_the_column(cx: &mut gpui::TestAppContext) {
     };
     fits(cx, &banner);
 
-    click(cx, &button(messages::ANOTHER_SERVER));
+    click(cx, &button(messages::USE_ANOTHER_SERVER));
     wait_for(cx, &field(messages::SERVER));
     fits(cx, &format!("{} label", button(&messages::back_to(&home))));
     let typed = format!("http://127.0.0.1:1/{}", "b".repeat(60));
@@ -128,10 +127,10 @@ fn a_column_that_fits_sits_in_the_middle_of_the_window(cx: &mut gpui::TestAppCon
         server
     });
     let cx = open_app(cx, &ports, server.address());
-    wait_for(cx, &button(messages::ANOTHER_SERVER));
+    wait_for(cx, &button(messages::USE_ANOTHER_SERVER));
     let window = cx.update(|window, _| window.viewport_size());
     let column = cx.debug_bounds("sign-in column").unwrap();
-    let last = bounds(cx, &button(messages::ANOTHER_SERVER));
+    let last = bounds(cx, &button(messages::USE_ANOTHER_SERVER));
     // The column ends at its last button, as far from the window's bottom
     // as it starts from its top.
     assert_eq!(column.bottom(), last.bottom(), "{column:?}");

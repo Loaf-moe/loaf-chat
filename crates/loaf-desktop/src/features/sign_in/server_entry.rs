@@ -40,7 +40,7 @@ pub enum Lookup {
         /// The lookup; replacing it drops it.
         _task: Task<()>,
     },
-    /// The server is there; "continue" goes to its choices.
+    /// The server is there; the continue button goes to its choices.
     Found {
         /// The server.
         server: Rc<Server>,
@@ -130,7 +130,7 @@ impl SignInScreen {
         }
     }
 
-    /// Marks `server` found; "continue" goes on to it.
+    /// Marks `server` found; the continue button goes on to it.
     pub fn mark_server_found(&mut self, server: Rc<Server>, prefill: Option<String>, cx: &mut Context<Self>) {
         if let Screen::ServerEntry(entry) = &mut self.screen {
             entry.lookup = Lookup::Found { server, prefill };

@@ -15,7 +15,7 @@ use loaf_core::rooms::{Channel, DirectRow, LiveList, Rooms, Space, SpaceRow, Syn
 use loaf_core::session::{Account, Ended};
 
 use crate::bridge::{Bridge, ListModel, ProfileModel, SyncModel};
-use crate::messages::{self, TRYING_AGAIN, cant_reach};
+use crate::messages;
 use crate::ui::banner::{Banner, BannerTone};
 use crate::ui::inset_panel::{Divider, InsetPanel};
 use crate::ui::row_list::{ListEntry, RowListState};
@@ -326,7 +326,7 @@ impl Render for Shell {
         let shell = cx.entity().downgrade();
         let measured = shell.clone();
         let name = self.profile.read(cx).profile().shown_name(user).to_owned();
-        let cant_reach = self.unreachable_server(cx).map(cant_reach);
+        let cant_reach = self.unreachable_server(cx).map(messages::cant_reach);
         let rail = SpaceRail::new(Rc::clone(&self.rail_items))
             .current(self.content.space_id().cloned())
             .when_some(self.room_below, SpaceRail::room_below)
@@ -370,7 +370,7 @@ impl Render for Shell {
                         .flex_col()
                         .gap(SPACE_2)
                         .when_some(cant_reach, |foot, title| {
-                            foot.child(Banner::new(BannerTone::Warning, title).body(TRYING_AGAIN))
+                            foot.child(Banner::new(BannerTone::Warning, title).body(messages::TRYING_AGAIN))
                         })
                         .child(ProfileCard::new(user.as_str().to_owned(), name))
                         .on_children_prepainted(move |children, _, cx| {

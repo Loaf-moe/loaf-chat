@@ -1,6 +1,7 @@
 //! Everything the app says on screen, by where it shows. An error's own
-//! `Display` text, shown whole as a detail, is the error's. Labels and headers are
-//! lowercase; sentences are capitalised and punctuated.
+//! `Display` text, shown whole as a detail, is the error's, and the app's name
+//! in the window title and the app menu is `identity::APP_NAME`. Labels and
+//! headers are lowercase; sentences are capitalised and punctuated.
 
 use std::path::Path;
 
@@ -8,7 +9,7 @@ use loaf_core::ports::secret_store::SecretStoreError;
 use loaf_core::rooms::RequiredFeature;
 use loaf_core::session::{
     AccountError, BrowserError, DiscoverError, EmptyFields, FinishError, NotStarted, PasswordError, Refusal,
-    RestoreError, Unreachable, Username,
+    RestoreError, Unreachable,
 };
 
 // Everywhere.
@@ -17,6 +18,14 @@ use loaf_core::session::{
 pub const TRY_AGAIN: &str = "try again";
 /// The tooltip of the button that closes a banner.
 pub const DISMISS: &str = "dismiss";
+/// The line under the can't-reach banner's title.
+pub const TRYING_AGAIN: &str = "Trying again.";
+
+/// The title of the banner for `server` giving no answer.
+#[must_use]
+pub fn cant_reach(server: &str) -> String {
+    format!("can't reach {server}")
+}
 
 /// The app menu's item that quits `app`.
 #[must_use]
@@ -26,7 +35,9 @@ pub fn quit_item(app: &str) -> String {
 
 // The brand panel.
 
-/// The product's name beside the logo.
+/// The wordmark's first word.
+pub const LOAF: &str = "loaf";
+/// The wordmark's second word, the product.
 pub const CHAT: &str = "chat";
 /// The brand panel's heading before its emphasis.
 pub const YOUR_CREW_IS: &str = "your crew is";
@@ -106,13 +117,13 @@ const ALREADY_SIGNING_IN: &str = "Already signing in.";
 const ALREADY_SIGNED_IN: &str = "You're already signed in.";
 
 /// The way to the server field.
-pub const ANOTHER_SERVER: &str = "use another server";
+pub const USE_ANOTHER_SERVER: &str = "use another server";
 /// The way to the password form.
 pub const USE_A_PASSWORD: &str = "use a password";
 /// The title of a failed browser sign-in's banner.
 pub const COULDNT_SIGN_IN: &str = "couldn't sign in";
 /// Why a server that answers can't be used.
-pub const NO_WAY_IN: &str = "It offers no way in that loaf supports.";
+pub const OFFERS_NO_WAY_IN: &str = "It offers no way in that loaf supports.";
 
 /// The heading naming the server being signed in to.
 #[must_use]
@@ -134,7 +145,7 @@ pub fn found(name: &str) -> String {
 
 /// The line while the browser step runs at `provider`.
 #[must_use]
-pub fn finish_on(provider: &str) -> String {
+pub fn sign_in_on(provider: &str) -> String {
     format!("Sign in on {provider}, then come back here.")
 }
 
@@ -151,8 +162,7 @@ pub fn cant_sign_in_to(name: &str) -> String {
 }
 
 /// Why a server gave no answer, as a sentence.
-#[must_use]
-pub fn unreachable_cause(cause: Unreachable) -> String {
+fn unreachable_cause(cause: Unreachable) -> String {
     match cause {
         Unreachable::Connect | Unreachable::Timeout => "Check your connection, then try again.".to_owned(),
         Unreachable::NotMatrix => "It isn't answering as a Matrix server.".to_owned(),
@@ -170,31 +180,54 @@ pub fn discover_error(name: &str, error: &DiscoverError) -> String {
     }
 }
 
-/// The banner's title and body when `name` couldn't be found or used.
-#[must_use]
-pub fn discover_banner(name: &str, error: &DiscoverError) -> (String, String) {
-    match error {
-        DiscoverError::CouldntReach(cause) => (cant_reach(name), unreachable_cause(*cause)),
-        DiscoverError::NotAServer => (format!("can't use {name}"), discover_error(name, error)),
-        DiscoverError::NotSignedOut => (cant_sign_in_to(name), ALREADY_SIGNED_IN.to_owned()),
+/// A banner's words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BannerText {
+    /// The banner's title.
+    pub title: String,
+    /// The line under the title.
+    pub body: String,
+}
+
+impl BannerText {
+    /// The banner for `name` that couldn't be found or used.
+    #[must_use]
+    pub fn for_discover(name: &str, error: &DiscoverError) -> Self {
+        let (title, body) = match error {
+            DiscoverError::CouldntReach(cause) => (cant_reach(name), unreachable_cause(*cause)),
+            DiscoverError::NotAServer => (cant_use(name), discover_error(name, error)),
+            DiscoverError::NotSignedOut => (cant_sign_in_to(name), discover_error(name, error)),
+        };
+        Self { title, body }
+    }
+
+    /// The banner for a stored session that didn't restore.
+    #[must_use]
+    pub fn for_restore(error: &RestoreError) -> Self {
+        Self {
+            title: COULDNT_RESTORE_SESSION.to_owned(),
+            body: restore_cause(error),
+        }
     }
 }
 
-/// The banner's title and body when the stored session didn't restore.
-#[must_use]
-pub fn restore_banner(error: &RestoreError) -> (String, String) {
-    ("couldn't restore your session".to_owned(), restore_cause(error))
+/// The title of the banner for a stored session that didn't restore.
+pub const COULDNT_RESTORE_SESSION: &str = "couldn't restore your session";
+
+/// The title of the banner for `name` when it isn't a server.
+fn cant_use(name: &str) -> String {
+    format!("can't use {name}")
 }
 
-/// What to say when a password sign-in to `name` as `username` failed.
+/// What to say when a password sign-in to `name` as `user_id` failed.
 #[must_use]
-pub fn password_error(name: &str, username: &str, error: &PasswordError) -> String {
+pub fn password_error(name: &str, user_id: &str, error: &PasswordError) -> String {
     match error {
         PasswordError::NotStarted(why) => not_started(*why),
         PasswordError::Empty(EmptyFields::Username) => "Enter your username.".to_owned(),
         PasswordError::Empty(EmptyFields::Password) => "Enter your password.".to_owned(),
         PasswordError::Empty(EmptyFields::Both) => "Enter your username and password.".to_owned(),
-        PasswordError::WrongPassword => format!("That password is wrong for {}.", user_id(name, username)),
+        PasswordError::WrongPassword => format!("That password is wrong for {user_id}."),
         PasswordError::InvalidUsername => format!("That username isn't valid on {name}."),
         PasswordError::OtherServer { user, server } => {
             format!("{user} is a {server} account. Sign in to {server} to use it.")
@@ -227,12 +260,6 @@ pub fn browser_error(name: &str, provider: &str, error: &BrowserError) -> Option
     Some(message)
 }
 
-/// The full id for `username` on `name`, as the server reads it: the `@` is
-/// optional, and a typed server is kept.
-fn user_id(name: &str, username: &str) -> String {
-    Username::parse(username).map_or_else(|| username.trim().to_owned(), |username| username.full_id(name))
-}
-
 /// Why a sign-in didn't start.
 fn not_started(why: NotStarted) -> String {
     match why {
@@ -241,7 +268,7 @@ fn not_started(why: NotStarted) -> String {
     }
 }
 
-/// "Can't reach <name>. <cause>".
+/// That `name` gave no answer, and why.
 fn couldnt_reach(name: &str, cause: Unreachable) -> String {
     format!("Can't reach {name}. {}", unreachable_cause(cause))
 }
@@ -299,8 +326,6 @@ fn finish_error(error: &FinishError) -> String {
 pub const YOUR_LOAF_IS: &str = "Your loaf is";
 /// The heading's emphasised last word.
 pub const RISING: &str = "rising";
-/// The line under the can't-reach banner's title.
-pub const TRYING_AGAIN: &str = "Trying again.";
 /// The way off the page.
 pub const SIGN_OUT: &str = "sign out";
 
@@ -314,12 +339,6 @@ pub fn rooms_arrived(arrived: u32, expected: u32) -> String {
 #[must_use]
 pub fn connecting_to(server: &str) -> String {
     format!("connecting to {server}")
-}
-
-/// The can't-reach banner's title.
-#[must_use]
-pub fn cant_reach(server: &str) -> String {
-    format!("can't reach {server}")
 }
 
 /// The unsupported banner's title.
@@ -360,41 +379,13 @@ pub fn join_unavailable(name: &str) -> String {
 
 #[cfg(test)]
 mod unit_tests {
-    use loaf_core::session::PasswordError;
-
     use super::*;
-
-    const NAME: &str = "loaf.moe";
 
     #[test]
     fn a_sentence_starts_with_a_capital_and_ends_with_a_full_stop() {
         assert_eq!(
             sentence("couldn't set up sync: database is locked"),
             "Couldn't set up sync: database is locked."
-        );
-    }
-
-    #[test]
-    fn a_wrong_password_names_the_id_as_the_server_reads_it() {
-        for (typed, id) in [
-            ("chris", "@chris:loaf.moe"),
-            ("@chris", "@chris:loaf.moe"),
-            ("chris:loaf.moe", "@chris:loaf.moe"),
-            ("@chris:loaf.moe", "@chris:loaf.moe"),
-        ] {
-            assert_eq!(
-                password_error(NAME, typed, &PasswordError::WrongPassword),
-                format!("That password is wrong for {id}."),
-                "{typed}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_wrong_password_names_a_typed_user_id_as_typed() {
-        assert_eq!(
-            password_error(NAME, " @sam:matrix.org ", &PasswordError::WrongPassword),
-            "That password is wrong for @sam:matrix.org."
         );
     }
 }

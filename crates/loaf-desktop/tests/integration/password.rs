@@ -45,7 +45,7 @@ fn a_wrong_password_keeps_the_fields_and_focuses_the_password(cx: &mut TestAppCo
         cx,
         &error(&messages::password_error(
             &server.name(),
-            "alice",
+            &format!("@alice:{}", server.name()),
             &PasswordError::WrongPassword,
         )),
     );

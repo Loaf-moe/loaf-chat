@@ -37,7 +37,7 @@ impl Countdown {
         }
     }
 
-    /// "try again in <n>s" while counting, `None` once it reaches zero.
+    /// The retry button's label while counting, `None` once it reaches zero.
     #[must_use]
     pub fn label(&self) -> Option<String> {
         (self.left > 0).then(|| messages::try_again_in(self.left))

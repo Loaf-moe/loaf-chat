@@ -9,7 +9,8 @@
 what the app says. An error's own `Display` text, core's and the bridge's:
 it goes to logs, and the start-failure page shows it whole as the detail
 under the heading. The device name the homeserver stores
-(`startup.rs`), which other clients show.
+(`startup.rs`), which other clients show. The app's name in the window
+title and the app menu (`identity::APP_NAME`).
 
 ## Approaches
 

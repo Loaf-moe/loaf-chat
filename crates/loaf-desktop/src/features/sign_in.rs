@@ -229,7 +229,7 @@ impl SignInScreen {
                 prefill,
             },
             Err(error) => {
-                let (title, detail) = messages::discover_banner(&name, &error);
+                let messages::BannerText { title, body: detail } = messages::BannerText::for_discover(&name, &error);
                 Screen::Unreachable { name, title, detail }
             }
         };

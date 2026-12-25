@@ -11,7 +11,7 @@ use crate::messages;
 
 impl SignInScreen {
     /// Starts the browser sign-in at `index` in the server's list. The
-    /// choices give way to "finish in your browser" at once, so a second
+    /// choices give way to the browser step at once, so a second
     /// press finds nothing to press.
     pub fn start_browser(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Screen::Choose {

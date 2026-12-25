@@ -127,7 +127,7 @@ impl FirstSync {
         &self.sync
     }
 
-    /// Whether "sign out" was pressed: the page stays until the core
+    /// Whether the sign-out button was pressed: the page stays until the core
     /// reports signed out.
     pub const fn is_signing_out(&self) -> bool {
         self.signing_out.is_some()

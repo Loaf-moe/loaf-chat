@@ -24,15 +24,17 @@ const LONG_KEYCHAIN_FAILURE: &str = "The user name or passphrase you entered is 
 /// The label of the banner for a stored session that didn't restore for
 /// `error`.
 fn restore_banner(error: &RestoreError) -> String {
-    let (title, body) = messages::restore_banner(error);
+    let messages::BannerText { title, body } = messages::BannerText::for_restore(error);
     error_banner(&title, &body)
 }
 
 /// The banner's label for a stored session whose sync won't set up, with
 /// the core's words for why.
 fn sync_setup() -> String {
-    "error: couldn't restore your session Couldn't set up sync on the account's store: the store wouldn't answer: a test broke the store here."
-        .to_owned()
+    error_banner(
+        messages::COULDNT_RESTORE_SESSION,
+        "Couldn't set up sync on the account's store: the store wouldn't answer: a test broke the store here.",
+    )
 }
 
 /// The banner's label for a keychain that was locked at launch.
@@ -42,8 +44,10 @@ fn locked() -> String {
 
 /// The banner's label for an unreadable stored session.
 fn unreadable() -> String {
-    "error: couldn't restore your session The saved session is unreadable: the text is cut short at line 1, column 1."
-        .to_owned()
+    error_banner(
+        messages::COULDNT_RESTORE_SESSION,
+        "The saved session is unreadable: the text is cut short at line 1, column 1.",
+    )
 }
 
 /// A server with two browser sign-ins and password, which takes alice and
@@ -97,7 +101,7 @@ fn a_secret_store_error_stays_on_every_page(cx: &mut TestAppContext) {
     assert!(is_shown(cx, &locked()));
     assert_above_title(cx, &locked(), &server);
 
-    click(cx, &button(messages::ANOTHER_SERVER));
+    click(cx, &button(messages::USE_ANOTHER_SERVER));
     wait_for(cx, &field(messages::SERVER));
     assert!(is_shown(cx, &locked()));
 
