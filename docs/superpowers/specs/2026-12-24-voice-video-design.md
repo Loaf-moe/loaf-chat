@@ -499,6 +499,9 @@ camera being started, stopped and chosen.
   the grid in the voice pane, the banners; drawn from `pictures()`,
   `voices()`, the call's `camera` and `cameras()`.
 - `messages.rs`: every new word, and one sentence per new error.
+  The settings control's label changes from "audio settings" to "call
+  settings" here (`AUDIO_SETTINGS`, and the element id `ui/call_section.rs`
+  and its tests look up): PR 48 leaves it to this slice.
 
 ## Tests
 
