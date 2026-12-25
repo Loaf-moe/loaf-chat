@@ -17,7 +17,7 @@ use gpui::{
     App, AppContext as _, Bounds, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
     Pixels, Render, SharedString, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
-use loaf_core::calls::{CallConnection, CallStatus};
+use loaf_core::calls::CallStatus;
 use loaf_core::rooms::{Channel, DirectRow, Reachability, RoomId, Rooms, Space, SpaceRow, SyncState};
 use loaf_core::session::Account;
 
@@ -33,13 +33,13 @@ use crate::ui::text::{Text, TextStyle, Tone};
 use crate::ui::theme::SPACE_2;
 use crate::ui::window_chrome::TitleBarRow;
 use call_section::draw_call_section;
-use call_toasts::CallFailure;
+use call_toasts::{CallFailure, lost_connection_banner};
 use channel_column::{
     ChannelColumn, home_channel, home_entries, home_room, space_channel, space_channels, space_entries, space_room,
 };
 use conversation::{Conversation, Room, RoomKind};
 use profile_card::ProfileCard;
-use toasts::{ToastKey, ToastLife, Toasts};
+use toasts::{ToastCause, Toasts};
 use voice_pane::VoicePane;
 
 /// How wide the profile card and the toasts are: the rail (64) and
@@ -50,10 +50,6 @@ const FOOT_WIDTH: f32 = 308.0;
 const FOOT_INSET: Pixels = SPACE_2;
 /// The air between a list's last row, scrolled to the end, and the foot.
 const FOOT_AIR: Pixels = SPACE_2;
-/// The cause of the toast for a server that can't be reached.
-const SYNC: &str = "sync";
-/// The cause of the toast for a call whose connection dropped.
-const CALL_CONNECTION: &str = "call connection";
 
 /// How wide the profile card and the problem banner are: the rail and the
 /// column, less the foot's inset on each side.
@@ -81,9 +77,6 @@ pub struct Shell {
     call_channels: HashMap<RoomId, SharedString>,
     /// What went wrong, above the profile card.
     toasts: Entity<Toasts>,
-    /// How many of the call's errors have been shown: each has a toast of
-    /// its own.
-    call_errors_shown: u64,
     /// The rail's spaces.
     spaces: Entity<ObservedRows<Space>>,
     /// The rail's tiles, one per space in `spaces`, made again as they
@@ -336,7 +329,6 @@ impl Shell {
             call_shown,
             call_channels: HashMap::new(),
             toasts: cx.new(|_| Toasts::default()),
-            call_errors_shown: 0,
             spaces,
             content,
             column,
@@ -491,16 +483,14 @@ impl Shell {
         let banner = self
             .unreachable_server(cx)
             .map(|server| Banner::new(BannerTone::Warning, cant_reach(&server)).body(TRYING_AGAIN));
-        self.show_while(SYNC, banner, cx);
+        self.show_while(ToastCause::Sync, banner, cx);
     }
 
     /// Draws the call as it is now, says that its connection dropped for as
     /// long as it is being made again, and shows each error that is new.
     fn show_call_change(&mut self, cx: &mut Context<Self>) {
         let now = self.call.read(cx).status().clone();
-        let banner = is_reconnecting(&now)
-            .then(|| Banner::new(BannerTone::Warning, messages::LOST_CONNECTION).body(messages::RECONNECTING));
-        self.show_while(CALL_CONNECTION, banner, cx);
+        self.show_while(ToastCause::CallConnection, lost_connection_banner(&now), cx);
         let before = mem::replace(&mut self.call_shown, now);
         for failure in CallFailure::between(&before, &self.call_shown) {
             self.show_call_failure(&failure, cx);
@@ -511,19 +501,15 @@ impl Shell {
     /// Shows `failure` for five seconds, beside any shown before it.
     fn show_call_failure(&mut self, failure: &CallFailure, cx: &mut Context<Self>) {
         let banner = failure.banner(&self.call_channel(failure.room()));
-        let key = ToastKey::from(format!("call error {}", self.call_errors_shown));
-        self.call_errors_shown = self.call_errors_shown.saturating_add(1);
-        self.toasts
-            .update(cx, |toasts, cx| toasts.show(key, ToastLife::Timed, banner, cx));
+        self.toasts.update(cx, |toasts, cx| toasts.show_timed(banner, cx));
     }
 
     /// Shows the toast for `cause` with `banner`, or clears it when there is
     /// none.
-    fn show_while(&self, cause: &'static str, banner: Option<Banner>, cx: &mut Context<Self>) {
-        let key = ToastKey::from(cause);
+    fn show_while(&self, cause: ToastCause, banner: Option<Banner>, cx: &mut Context<Self>) {
         self.toasts.update(cx, |toasts, cx| match banner {
-            Some(banner) => toasts.show(key, ToastLife::UntilCleared, banner, cx),
-            None => toasts.clear(&key, cx),
+            Some(banner) => toasts.show_until_cleared(cause, banner, cx),
+            None => toasts.clear(cause, cx),
         });
     }
 
@@ -602,19 +588,6 @@ impl Shell {
             }
             SyncState::Unsupported { server: _, feature: _ } => None,
         }
-    }
-}
-
-/// Whether `status` is a call whose connection is being made again.
-fn is_reconnecting(status: &CallStatus) -> bool {
-    match status {
-        CallStatus::Active(call) => call.connection == CallConnection::Reconnecting,
-        CallStatus::None
-        | CallStatus::Ended {
-            room: _,
-            error: _,
-            during: _,
-        } => false,
     }
 }
 
