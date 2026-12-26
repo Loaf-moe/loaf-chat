@@ -709,7 +709,8 @@ async fn a_homeserver_that_refuses_the_delayed_leave_is_joined_without_it() {
 
         fixture.join_lounge().await;
 
-        assert_eq!(fixture.memberships().len(), 1);
+        let sent = fixture.memberships();
+        assert_eq!(sent.len(), 1, "sent {sent:?}");
     }
 }
 
