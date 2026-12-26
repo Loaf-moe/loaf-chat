@@ -8,8 +8,8 @@ use futures_util::FutureExt as _;
 use futures_util::future::{Either, select};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
 use loaf_core::calls::{
-    AudioDevices, AudioDevicesError, AudioSettings, CallStatus, Calls, DeviceChoice, DeviceFallback, PersonVolume,
-    Voice, Volume,
+    AudioDevices, AudioDevicesError, CallSettings, CallStatus, Calls, CameraChoice, Cameras, DeviceChoice,
+    DeviceFallback, NotSeen, PersonVolume, Picture, Voice, Volume,
 };
 use loaf_core::core::{Core, CoreConfig, StartError};
 use loaf_core::ports::secret_store::SecretStoreError;
@@ -17,12 +17,15 @@ use loaf_core::rooms::{LiveList, RoomId, Rooms, SyncState, VectorDiff};
 use loaf_core::session::{Account, Ended, Profile, SessionState, UserId};
 use loaf_core::timeline::{QueueError, Timeline, TimelineRow, TimelineState, Unsent};
 
+use crate::platform::media_engine::PictureFrames;
 use crate::ui::message_list::ListChange;
 
 /// The running core.
 pub struct Bridge {
     /// The core; every command goes through it.
     core: Arc<Core>,
+    /// The frames of the pictures the calls carry.
+    frames: PictureFrames,
 }
 
 impl Global for Bridge {}
@@ -39,15 +42,24 @@ pub enum BridgeError {
 }
 
 impl Bridge {
-    /// Starts the core, resolving once the stored session, if any, is restored.
+    /// Starts the core, resolving once the stored session, if any, is
+    /// restored. `frames` are those of the pictures the media engine in
+    /// `config` carries.
     ///
     /// # Errors
     ///
     /// [`BridgeError::Core`] when the core can't start.
-    pub async fn start(config: CoreConfig) -> Result<Self, BridgeError> {
+    pub async fn start(config: CoreConfig, frames: PictureFrames) -> Result<Self, BridgeError> {
         Ok(Self {
             core: Core::start(config).await?,
+            frames,
         })
+    }
+
+    /// The frames of the pictures the calls carry.
+    #[must_use]
+    pub const fn picture_frames(&self) -> &PictureFrames {
+        &self.frames
     }
 
     /// The session's state as an entity, updated as the core publishes it.
@@ -167,14 +179,16 @@ impl Bridge {
         // The status now is ready at once; none is ready only once the
         // account has been signed out, which leaves it in no call.
         let status = statuses.next().now_or_never().flatten().unwrap_or(CallStatus::None);
-        let (mut audio, mut voices, mut fallbacks) = (calls.audio()?, calls.voices()?, calls.device_fallbacks()?);
+        let (mut settings, mut voices, mut fallbacks) = (calls.settings()?, calls.voices()?, calls.device_fallbacks()?);
+        let (mut pictures, mut camera_failures) = (calls.pictures()?, calls.camera_failures()?);
         // The settings now are ready at once, as the status is.
-        let settings = audio.next().now_or_never().flatten().unwrap_or_default();
+        let settings_now = settings.next().now_or_never().flatten().unwrap_or_default();
         Ok(cx.new(|cx| ObservedCall {
             calls,
             status,
-            audio: settings,
+            settings: settings_now,
             voices: Vec::new(),
+            pictures: Vec::new(),
             _listen: [
                 keep_current(
                     cx,
@@ -183,8 +197,8 @@ impl Bridge {
                 ),
                 keep_current(
                     cx,
-                    async move || audio.next().await,
-                    |observed: &mut ObservedCall, settings| observed.audio = settings,
+                    async move || settings.next().await,
+                    |observed: &mut ObservedCall, settings| observed.settings = settings,
                 ),
                 // Levels change many times a second: they are an event of
                 // their own, so only what draws voices follows them.
@@ -199,9 +213,21 @@ impl Bridge {
                         }
                     }
                 }),
+                keep_current(
+                    cx,
+                    async move || pictures.next().await,
+                    |observed: &mut ObservedCall, pictures| observed.pictures = pictures,
+                ),
                 cx.spawn(async move |observed, cx| {
                     while let Some(fallback) = fallbacks.next().await {
                         if observed.update(cx, |_, cx| cx.emit(fallback)).is_err() {
+                            break;
+                        }
+                    }
+                }),
+                cx.spawn(async move |observed, cx| {
+                    while let Some(failure) = camera_failures.next().await {
+                        if observed.update(cx, |_, cx| cx.emit(failure)).is_err() {
                             break;
                         }
                     }
@@ -336,14 +362,18 @@ pub struct ObservedCall {
     calls: Calls,
     /// What the core last published.
     status: CallStatus,
-    /// The account's audio settings, as the core last published them.
-    audio: AudioSettings,
+    /// The account's call settings, as the core last published them.
+    settings: CallSettings,
     /// Who in the call is speaking and who is muted, as the core last
     /// published it.
     voices: Vec<Voice>,
-    /// Apply the core's statuses, settings and voices to this entity, and
-    /// emit each change of the voices and each device that falls back.
-    _listen: [Task<()>; 4],
+    /// Who in the call sends which picture, as the core last published
+    /// it.
+    pictures: Vec<Picture>,
+    /// Apply the core's statuses, settings, voices and pictures to this
+    /// entity, and emit each change of the voices, each device that falls
+    /// back and each failure of the camera.
+    _listen: [Task<()>; 6],
 }
 
 impl EventEmitter<DeviceFallback> for ObservedCall {}
@@ -354,6 +384,8 @@ impl EventEmitter<DeviceFallback> for ObservedCall {}
 pub struct VoicesChange;
 
 impl EventEmitter<VoicesChange> for ObservedCall {}
+
+impl EventEmitter<NotSeen> for ObservedCall {}
 
 impl ObservedCall {
     /// What the core last published.
@@ -373,16 +405,66 @@ impl ObservedCall {
         cx.background_spawn(self.calls.leave())
     }
 
-    /// The account's audio settings.
+    /// The account's call settings.
     #[must_use]
-    pub const fn audio(&self) -> &AudioSettings {
-        &self.audio
+    pub const fn settings(&self) -> &CallSettings {
+        &self.settings
     }
 
     /// Who in the call is speaking and who is muted; nobody outside a call.
     #[must_use]
     pub fn voices(&self) -> &[Voice] {
         &self.voices
+    }
+
+    /// Who in the call sends which picture, this device's included; none
+    /// outside a call.
+    #[must_use]
+    pub fn pictures(&self) -> &[Picture] {
+        &self.pictures
+    }
+
+    /// The machine's cameras as they are now, read off the main thread;
+    /// see [`Calls::cameras`].
+    pub fn cameras(&self, cx: &App) -> Task<Cameras> {
+        let calls = self.calls.clone();
+        cx.background_spawn(async move { calls.cameras() })
+    }
+
+    /// Turns this device's camera on; see [`Calls::turn_camera_on`].
+    pub fn turn_camera_on(&self) {
+        self.calls.turn_camera_on();
+    }
+
+    /// Turns this device's camera off.
+    pub fn turn_camera_off(&self) {
+        self.calls.turn_camera_off();
+    }
+
+    /// Captures from the camera `choice`.
+    pub fn choose_camera(&self, choice: CameraChoice) {
+        self.calls.choose_camera(choice);
+    }
+
+    /// How loud `person`'s screen share is heard in the call the account is
+    /// in: as sent unless it was set, and outside a call.
+    #[must_use]
+    pub fn share_volume_of(&self, person: &UserId) -> PersonVolume {
+        match &self.status {
+            CallStatus::Active(call) => call.share_volume_of(person),
+            CallStatus::None
+            | CallStatus::Ended {
+                room: _,
+                error: _,
+                during: _,
+            } => PersonVolume::default(),
+        }
+    }
+
+    /// Plays the sound of `person`'s screen share at `volume` of what they
+    /// send.
+    pub fn set_share_volume_of(&self, person: &UserId, volume: PersonVolume) {
+        self.calls.set_share_volume_of(person, volume);
     }
 
     /// Reads the machine's audio devices as they are now, away from the

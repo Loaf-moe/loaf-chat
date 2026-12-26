@@ -151,6 +151,20 @@ pub struct Theme {
 /// The theme the app wears.
 impl Global for Theme {}
 
+/// The palette's deepest forest green, the same in both appearances: the
+/// ground of a screen share and of the name on a video tile.
+#[must_use]
+pub fn forest_900() -> Hsla {
+    color(0x000f_1f18)
+}
+
+/// The brand cream, the same in both appearances: the name on a video
+/// tile.
+#[must_use]
+pub fn cream_100() -> Hsla {
+    color(0x00f7_f5ea)
+}
+
 /// A colour from `0xRRGGBB`.
 fn color(hex: u32) -> Hsla {
     rgb(hex).into()

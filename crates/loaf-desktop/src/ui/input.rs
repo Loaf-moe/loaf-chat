@@ -3,12 +3,13 @@
 
 use std::time::Instant;
 
+use crate::ui::icon::IconName;
 use gpui::{
     App, Div, Entity, EntityId, Focusable as _, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
     RenderOnce, SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{Input as Editor, InputState};
-use gpui_component::{Colorize as _, Icon, IconName, Sizable as _, Size as EditorSize};
+use gpui_component::{Colorize as _, Icon, Sizable as _, Size as EditorSize};
 
 use crate::ui::alert_line::alert_line;
 pub use crate::ui::button::Size;

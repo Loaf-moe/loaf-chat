@@ -3,12 +3,14 @@
 //! devices its key missed.
 
 use gpui::SharedString;
-use loaf_core::calls::{CallConnection, CallError, CallStage, CallStatus, DeviceFallback, NotHeard};
+use loaf_core::calls::{
+    CallConnection, CallError, CallStage, CallStatus, CameraError, CameraState, DeviceFallback, NotHeard, NotSeen,
+};
 use loaf_core::rooms::RoomId;
 use loaf_core::session::UserId;
 
 use crate::messages;
-use crate::platform::microphone_access::MICROPHONE_SETTINGS;
+use crate::platform::device_access::GuardedDevice;
 use crate::ui::banner::{Banner, BannerTone};
 
 /// The banner that says the call's connection dropped and is being made
@@ -139,7 +141,7 @@ impl MicrophoneTrouble {
             Self::Refused => {
                 let banner =
                     Banner::new(BannerTone::Warning, messages::MICROPHONE_BLOCKED).body(messages::MICROPHONE_REFUSED);
-                match MICROPHONE_SETTINGS {
+                match GuardedDevice::Microphone.settings() {
                     Some(settings) => banner.action(messages::OPEN_SETTINGS, move |_, cx| cx.open_url(settings)),
                     None => banner,
                 }
@@ -182,6 +184,98 @@ impl TryFrom<&NotHeard> for MicrophoneTrouble {
             }),
             NotHeard::KeysNotSent { people: _, cause: _ } => Err(MicrophoneSent),
         }
+    }
+}
+
+/// Why the call's camera can't be used for as long as the system's
+/// settings stay as they are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CameraTrouble {
+    /// The operating system refused this app the camera.
+    Refused,
+}
+
+impl CameraTrouble {
+    /// Why the camera of the call `status` holds can't be used; `None`
+    /// when it can or may the next time, and outside a call.
+    pub fn of(status: &CallStatus) -> Option<Self> {
+        match status {
+            CallStatus::Active(call) => match &call.camera {
+                CameraState::Off { unseen } => unseen.as_ref().and_then(Self::from_unseen),
+                CameraState::Starting | CameraState::On => None,
+            },
+            CallStatus::None
+            | CallStatus::Ended {
+                room: _,
+                error: _,
+                during: _,
+            } => None,
+        }
+    }
+
+    /// What `why`, which keeps this device from being seen, says of the
+    /// camera for as long as it lasts; `None` for a reason that may be
+    /// gone the next time the camera is turned on.
+    pub fn from_unseen(why: &NotSeen) -> Option<Self> {
+        (*why == NotSeen::Camera(CameraError::AccessRefused)).then_some(Self::Refused)
+    }
+
+    /// The banner that says so, for as long as it lasts.
+    pub fn banner(self) -> Banner {
+        match self {
+            Self::Refused => {
+                let banner = Banner::new(BannerTone::Warning, messages::CAMERA_BLOCKED).body(messages::CAMERA_REFUSED);
+                match GuardedDevice::Camera.settings() {
+                    Some(settings) => banner.action(messages::OPEN_SETTINGS, move |_, cx| cx.open_url(settings)),
+                    None => banner,
+                }
+            }
+        }
+    }
+}
+
+/// The banner that says the call's camera isn't seen for `why`. `channel`
+/// is the voice channel's name.
+pub fn camera_banner(why: &NotSeen, channel: &str) -> Banner {
+    let didnt_start = |body: String| Banner::new(BannerTone::Danger, messages::CAMERA_DIDNT_START).body(body);
+    match why {
+        NotSeen::Camera(CameraError::AccessRefused) => CameraTrouble::Refused.banner(),
+        NotSeen::Camera(CameraError::NoCamera) => {
+            Banner::new(BannerTone::Warning, messages::NO_CAMERA).body(messages::NO_CAMERA_HERE)
+        }
+        NotSeen::Camera(
+            error @ (CameraError::AccessUnanswered
+            | CameraError::AccessNotAsked { text: _ }
+            | CameraError::UnusableFrameSize {
+                camera: _,
+                width: _,
+                height: _,
+                stride: _,
+            }
+            | CameraError::SessionRefused { camera: _, part: _ }
+            | CameraError::NotPermitted { path: _ }
+            | CameraError::InUse { camera: _ }
+            | CameraError::Disconnected { camera: _ }
+            | CameraError::WrongFormat { camera: _, format: _ }
+            | CameraError::Failed {
+                camera: _,
+                step: _,
+                code: _,
+                text: _,
+            }
+            | CameraError::ShortFrame {
+                camera: _,
+                bytes: _,
+                whole: _,
+            }
+            | CameraError::StoppedWithoutError { camera: _ }
+            | CameraError::ThreadNotStarted { camera: _, text: _ }
+            | CameraError::CaptureLost),
+        ) => didnt_start(messages::camera_error(error)),
+        NotSeen::BackendUnreachable { host } => didnt_start(messages::backend_unreachable(host)),
+        NotSeen::CameraNotSent { host, text } => didnt_start(messages::camera_not_sent(host, text)),
+        NotSeen::CameraNotSentAgain { host } => didnt_start(messages::camera_not_sent_again(host)),
+        NotSeen::Backend(error) => didnt_start(messages::call_error(channel, error)),
     }
 }
 
@@ -274,7 +368,7 @@ fn newly_unheard(room: &RoomId, before: &[CallError], now: &[CallError]) -> Vec<
 
 #[cfg(test)]
 mod unit_tests {
-    use loaf_core::calls::Call;
+    use loaf_core::calls::{Call, PersonVolumes};
     use loaf_core::ports::media_engine::MediaEncryption;
 
     use super::*;
@@ -293,6 +387,8 @@ mod unit_tests {
             connection,
             unheard: unheard.iter().map(|host| unreachable(host)).collect(),
             unsent: Vec::new(),
+            camera: CameraState::Off { unseen: None },
+            share_volumes: PersonVolumes::none(),
         })
     }
 
@@ -371,6 +467,8 @@ mod unit_tests {
             connection: CallConnection::Connected,
             unheard: Vec::new(),
             unsent: unsent.iter().copied().cloned().collect(),
+            camera: CameraState::Off { unseen: None },
+            share_volumes: PersonVolumes::none(),
         })
     }
 
@@ -385,6 +483,35 @@ mod unit_tests {
             people: people(users),
             cause: None,
         }
+    }
+
+    /// In the hangout's call with the camera standing as `camera` says.
+    fn with_camera(camera: CameraState) -> CallStatus {
+        CallStatus::Active(Call {
+            room: room("hangout"),
+            encryption: MediaEncryption::PerSender,
+            connection: CallConnection::Connected,
+            unheard: Vec::new(),
+            unsent: Vec::new(),
+            camera,
+            share_volumes: PersonVolumes::none(),
+        })
+    }
+
+    #[test]
+    fn the_camera_is_in_trouble_only_while_the_system_refuses_it() {
+        let off_for = |why: NotSeen| with_camera(CameraState::Off { unseen: Some(why) });
+        let in_use = NotSeen::Camera(CameraError::InUse {
+            camera: "FaceTime HD Camera".to_owned(),
+        });
+        assert_eq!(
+            CameraTrouble::of(&off_for(NotSeen::Camera(CameraError::AccessRefused))),
+            Some(CameraTrouble::Refused)
+        );
+        assert_eq!(CameraTrouble::of(&off_for(in_use)), None, "it may work the next time");
+        assert_eq!(CameraTrouble::of(&with_camera(CameraState::Off { unseen: None })), None);
+        assert_eq!(CameraTrouble::of(&with_camera(CameraState::On)), None);
+        assert_eq!(CameraTrouble::of(&ended("hangout", CallStage::Joined)), None);
     }
 
     #[test]

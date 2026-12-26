@@ -6,6 +6,7 @@
 
 use alloc::rc::Rc;
 
+use crate::ui::icon::IconName;
 use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, Render, RenderOnce, ScrollStrategy, SharedString, Size, Styled as _, Window, div, px,
@@ -14,7 +15,6 @@ use gpui::{
 use gpui_base::actions::{Confirm, SelectDown, SelectUp};
 use gpui_component::scroll::Scrollbar;
 use gpui_component::{VirtualListScrollHandle, v_virtual_list};
-use gpui_kit_assets::IconName;
 
 use crate::ui::button::Size as ControlSize;
 use crate::ui::icon_button::IconButton;

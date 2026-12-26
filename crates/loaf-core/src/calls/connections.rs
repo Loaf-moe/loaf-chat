@@ -11,6 +11,7 @@ use futures_util::future::{BoxFuture, OptionFuture, join_all};
 use futures_util::stream::FuturesUnordered;
 use futures_util::{FutureExt as _, StreamExt as _};
 use tokio::select;
+use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::{Notify, broadcast, watch};
 
 use super::backends::{Backend, backends_to_connect};
@@ -19,10 +20,16 @@ use super::identity::MediaIdentity;
 use super::keys::{KeyRing, MediaKey};
 use super::link::{BackendConnection, Connector, Link, LinkChange, advance_first};
 use super::own_key::{Distributed, OwnKey, OwnKeys, Recipient};
+use super::pictures::pictures_of;
 use super::sdk::{CallRoom, MediaKeys, OtherMember, RoomChanges, Standing};
 use super::voices::voices_of;
-use super::{AudioSettings, CallConnection, CallError, NotHeard, Voice};
-use crate::ports::media_engine::{MediaEncryption, MediaEngine, MediaEvent, MediaVoice, MicrophoneError};
+use super::{
+    CallConnection, CallError, CallSettings, CameraState, NotHeard, NotSeen, PersonVolume, PersonVolumes, Picture,
+    Voice,
+};
+use crate::ports::media_engine::{
+    CameraUnsent, MediaEncryption, MediaEngine, MediaEvent, MediaPicture, MediaVoice, MicrophoneError,
+};
 use crate::session::UserId;
 
 /// The connections of one call.
@@ -31,12 +38,20 @@ pub(crate) struct Connections {
     connector: Connector,
     /// The homeserver's own backend, where this device sends its media.
     own: Backend,
-    /// The account's audio, as the call takes it.
-    audio: CallAudio,
-    /// The audio settings the call runs on.
-    settings: AudioSettings,
+    /// What the call takes from the account: its audio, and where its
+    /// camera's failures are reported.
+    context: CallContext,
+    /// The call settings the call runs on.
+    settings: CallSettings,
     /// How far sending the microphone is.
     microphone: Microphone,
+    /// How far sending the camera is.
+    camera: Camera,
+    /// The people whose screen share isn't heard as sent, and how loud it
+    /// is heard.
+    share_volumes: PersonVolumes,
+    /// What the account asks of the call.
+    commands: UnboundedReceiver<CallCommand>,
     /// Everyone else in the call, who joined first first.
     others: Vec<OtherMember>,
     /// The keys the call's senders have sent.
@@ -141,6 +156,10 @@ pub(crate) trait CallMedia {
     /// How everyone in the call sounds, as the connections reported last:
     /// this account first, then who joined first first.
     fn voices(&self) -> Vec<Voice>;
+
+    /// The pictures the people in the call send, as the connections
+    /// reported last: this account's first, then who joined first first.
+    fn pictures(&self) -> Vec<Picture>;
 }
 
 /// How a call's media stands.
@@ -154,17 +173,41 @@ pub(crate) struct MediaHealth {
     pub unheard: Vec<CallError>,
     /// Why this device isn't heard.
     pub unsent: Vec<NotHeard>,
+    /// This device's camera.
+    pub camera: CameraState,
+    /// How loud each person's screen share is heard.
+    pub share_volumes: PersonVolumes,
 }
 
-/// What a call takes of the account's audio.
+/// Something the account asks of the call it is in.
+#[derive(Debug)]
+pub(crate) enum CallCommand {
+    /// To turn this device's camera on.
+    TurnCameraOn,
+    /// To turn this device's camera off.
+    TurnCameraOff,
+    /// To play `person`'s screen share at `volume`.
+    SetShareVolume {
+        /// Whose screen share.
+        person: UserId,
+        /// How loud it is heard.
+        volume: PersonVolume,
+    },
+}
+
+/// What a call takes of the account: its call settings, and where the
+/// call reports its devices.
 #[derive(Clone)]
-pub(crate) struct CallAudio {
-    /// The audio settings, now and as they change.
-    pub settings: watch::Receiver<AudioSettings>,
+pub(crate) struct CallContext {
+    /// The call settings, now and as they change.
+    pub settings: watch::Receiver<CallSettings>,
     /// Notified each time the microphone may be publishable again.
     pub microphone_retries: Arc<Notify>,
     /// Where a device that falls back is reported.
     pub fallbacks: broadcast::Sender<DeviceFallback>,
+    /// Where a camera that couldn't be started or stopped being sent is
+    /// reported.
+    pub camera_failures: broadcast::Sender<NotSeen>,
 }
 
 /// How far sending this device's microphone is.
@@ -179,10 +222,39 @@ enum Microphone {
     NotSent(NotHeard),
 }
 
+/// How far sending this device's camera is.
+enum Camera {
+    /// It is off.
+    Off {
+        /// Why it last couldn't be started or stopped being sent; `None`
+        /// when it was never on, or was turned off.
+        unseen: Option<NotSeen>,
+    },
+    /// It was turned on, and the own connection is yet to be asked to
+    /// start it: the connection isn't up, or the first key isn't sent.
+    Waiting,
+    /// The own connection was asked to start it.
+    Starting,
+    /// It is captured and sent.
+    On,
+}
+
+impl From<&Camera> for CameraState {
+    /// What a call shows of a camera that is this far.
+    fn from(camera: &Camera) -> Self {
+        match camera {
+            Camera::Off { unseen } => Self::Off { unseen: unseen.clone() },
+            Camera::Waiting | Camera::Starting => Self::Starting,
+            Camera::On => Self::On,
+        }
+    }
+}
+
 impl Connections {
     /// Starts connecting to `own` and to the backend of everyone in
-    /// `room`'s call, with media carried by `media` and the account's audio
-    /// taken from `audio`. The tries go on while
+    /// `room`'s call, with media carried by `media`, the account's audio
+    /// taken from `context` and what the account asks of the call from
+    /// `commands`. The tries go on while
     /// [`Self::wait_until_connected`], [`Self::run_while`] or [`Self::step`]
     /// is awaited.
     ///
@@ -194,13 +266,14 @@ impl Connections {
         media: Arc<dyn MediaEngine>,
         own: Backend,
         encryption: MediaEncryption,
-        mut audio: CallAudio,
+        mut context: CallContext,
+        commands: UnboundedReceiver<CallCommand>,
     ) -> Result<Self, CallError> {
         // Watched before it is read, so no change after is missed.
         let changes = room.changes();
         let received_keys = room.media_keys(encryption);
         let others = room.other_members().await?;
-        let settings = audio.settings.borrow_and_update().clone();
+        let settings = context.settings.borrow_and_update().clone();
         let mut connections = Self {
             connector: Connector {
                 room,
@@ -208,9 +281,12 @@ impl Connections {
                 encryption,
             },
             own,
-            audio,
+            context,
             settings,
             microphone: Microphone::Unpublished,
+            camera: Camera::Off { unseen: None },
+            share_volumes: PersonVolumes::default(),
+            commands,
             others: Vec::new(),
             keys: KeyRing::default(),
             sender_checks: FuturesUnordered::new(),
@@ -266,7 +342,8 @@ impl Connections {
     }
 
     /// Has every connection that is up play everyone in the call at the
-    /// playback volume times their own. Each connection is told of
+    /// playback volume times their own, and their screen share at the
+    /// playback volume times the share's. Each connection is told of
     /// everyone: an older client sends its media to the oldest member's
     /// backend, whichever its own is.
     fn set_volumes(&self) {
@@ -274,8 +351,111 @@ impl Connections {
             for member in &self.others {
                 let volume = self.settings.played_volume_of(&member.user);
                 connection.set_volume(&member.identity, volume);
+                let share = self.share_volumes.of(&member.user);
+                connection.set_share_volume(&member.identity, self.settings.playback_volume.played_with(share));
             }
         }
+    }
+
+    /// Does what the account asked of the call.
+    fn take_command(&mut self, command: CallCommand) {
+        match command {
+            CallCommand::TurnCameraOn => self.turn_camera_on(),
+            CallCommand::TurnCameraOff => self.turn_camera_off(),
+            CallCommand::SetShareVolume { person, volume } => {
+                self.share_volumes.set(&person, volume);
+                self.set_volumes();
+            }
+        }
+    }
+
+    /// Turns the camera on: the own connection is asked to start it, now
+    /// or once it can be. While the own backend can't be connected the
+    /// camera stays off, for that reason.
+    fn turn_camera_on(&mut self) {
+        if !matches!(self.camera, Camera::Off { unseen: _ }) {
+            return;
+        }
+        let own_failure = self
+            .own_link()
+            .filter(|link| link.connection().is_none())
+            .and_then(Link::last_error)
+            .cloned();
+        if let Some(error) = own_failure {
+            return self.fail_camera(NotSeen::Backend(error));
+        }
+        self.camera = Camera::Waiting;
+        self.start_camera();
+    }
+
+    /// Turns off a camera that waits for the own connection when that
+    /// connection couldn't be made, for that reason.
+    fn stop_waiting_camera(&mut self) {
+        if !matches!(self.camera, Camera::Waiting) {
+            return;
+        }
+        if let Some(error) = self.own_link().and_then(Link::last_error).cloned() {
+            self.fail_camera(NotSeen::Backend(error));
+        }
+    }
+
+    /// Turns the camera off because of `why`, and reports it.
+    fn fail_camera(&mut self, why: NotSeen) {
+        tracing::warn!(error = %why, "the camera isn't sent");
+        self.camera = Camera::Off {
+            unseen: Some(why.clone()),
+        };
+        // Nobody may be listening.
+        drop(self.context.camera_failures.send(why));
+    }
+
+    /// Asks the own connection, when it is up, to start a camera that
+    /// waits for it. In an encrypted call it waits for the first key to be
+    /// sent, as the microphone does.
+    fn start_camera(&mut self) {
+        if !matches!(self.camera, Camera::Waiting)
+            || self.own_key.as_ref().is_some_and(|own| own.first == FirstKey::Waiting)
+        {
+            return;
+        }
+        if let Some(connection) = self.own_connection_mut() {
+            connection.start_camera();
+            self.camera = Camera::Starting;
+        }
+    }
+
+    /// Turns the camera off: the own connection stops one it was asked to
+    /// start.
+    fn turn_camera_off(&mut self) {
+        if matches!(self.camera, Camera::Off { unseen: _ }) {
+            return;
+        }
+        let camera = mem::replace(&mut self.camera, Camera::Off { unseen: None });
+        if matches!(camera, Camera::Starting | Camera::On)
+            && let Some(connection) = self.own_connection_mut()
+        {
+            connection.stop_camera();
+        }
+    }
+
+    /// The connection to the own backend, when it is up, to ask something
+    /// of.
+    fn own_connection_mut(&mut self) -> Option<&mut BackendConnection> {
+        let own = &self.own;
+        self.links
+            .iter_mut()
+            .find(|link| link.is_to(own))
+            .and_then(Link::connection_mut)
+    }
+
+    /// Every device in the call with whose it is: this one first, then who
+    /// joined first first.
+    fn devices(&self) -> Vec<(UserId, MediaIdentity)> {
+        let others = self
+            .others
+            .iter()
+            .map(|member| (member.user.clone(), member.identity.clone()));
+        [self.connector.room.own_identity()].into_iter().chain(others).collect()
     }
 
     /// Why this device isn't heard: its own backend can't be connected,
@@ -345,6 +525,7 @@ impl Connections {
         if matches!(self.microphone, Microphone::Unpublished) {
             self.publish_microphone();
         }
+        self.start_camera();
     }
 
     /// Sets the key this device encrypts with on the own connection, when
@@ -375,17 +556,11 @@ impl Connections {
         if self.own_key.as_ref().is_some_and(|own| own.first == FirstKey::Waiting) {
             return;
         }
-        let muted = self.audio.settings.borrow().muted;
+        let muted = self.context.settings.borrow().muted;
         // What the track is published as is what a later mute is compared
         // with.
         self.settings.muted = muted;
-        let own = &self.own;
-        let connection = self
-            .links
-            .iter_mut()
-            .find(|link| link.is_to(own))
-            .and_then(Link::connection_mut);
-        if let Some(connection) = connection {
+        if let Some(connection) = self.own_connection_mut() {
             connection.publish_microphone(muted);
             self.microphone = Microphone::Publishing;
         }
@@ -405,11 +580,11 @@ impl Connections {
         }
     }
 
-    /// Takes in the account's audio settings as they are now: a changed
+    /// Takes in the account's call settings as they are now: a changed
     /// mute reaches the own connection, and a changed input publishes a
     /// microphone that had none to capture from.
     fn apply_settings(&mut self) {
-        let settings = self.audio.settings.borrow_and_update().clone();
+        let settings = self.context.settings.borrow_and_update().clone();
         let before = mem::replace(&mut self.settings, settings);
         if before.muted != self.settings.muted
             && let Some(connection) = self.own_link().and_then(Link::connection)
@@ -435,9 +610,15 @@ impl Connections {
                 tracing::warn!(%error, "the microphone isn't sent");
                 self.microphone = Microphone::NotSent(error);
             }
+            MediaEvent::CameraSent if is_own && matches!(self.camera, Camera::Starting) => {
+                self.camera = Camera::On;
+            }
+            MediaEvent::CameraNotSent(unsent) if is_own && matches!(self.camera, Camera::Starting | Camera::On) => {
+                self.fail_camera(NotSeen::from_unsent(unsent, host));
+            }
             MediaEvent::DeviceFellBack { direction, gone, now } => {
                 // Nobody may be listening.
-                drop(self.audio.fallbacks.send(DeviceFallback { direction, gone, now }));
+                drop(self.context.fallbacks.send(DeviceFallback { direction, gone, now }));
             }
             MediaEvent::InputsChanged => {
                 if matches!(
@@ -452,14 +633,19 @@ impl Connections {
             | MediaEvent::Reconnecting
             | MediaEvent::Reconnected
             | MediaEvent::Ended(_)
-            | MediaEvent::Voices(_) => {}
+            | MediaEvent::Voices(_)
+            | MediaEvent::CameraSent
+            | MediaEvent::CameraNotSent(_)
+            | MediaEvent::Pictures(_) => {}
         }
     }
 
-    /// Gives up on every try under way and stops taking keys at once, and
-    /// disconnects every connection, all together, once the returned future
-    /// is polled. It resolves when the engine has closed them all.
-    pub(crate) fn disconnect(self) -> BoxFuture<'static, ()> {
+    /// Gives up on every try under way, stops taking keys and turns the
+    /// camera off at once, and disconnects every connection, all together,
+    /// once the returned future is polled. It resolves when the engine has
+    /// closed them all.
+    pub(crate) fn disconnect(mut self) -> BoxFuture<'static, ()> {
+        self.turn_camera_off();
         let closing = self.links.into_iter().filter_map(Link::disconnect);
         join_all(closing.chain(self.closing)).map(drop).boxed()
     }
@@ -609,13 +795,19 @@ impl CallMedia for Connections {
                         self.set_own_key();
                         self.microphone = Microphone::Unpublished;
                         self.publish_microphone();
+                        self.start_camera();
                     }
                 }
                 (index, LinkChange::Reported { event, host }) => self.take_event(index, event, &host),
-                (_, LinkChange::Other) => {}
+                (index, LinkChange::Other) => {
+                    if self.own_index() == Some(index) {
+                        self.stop_waiting_camera();
+                    }
+                }
             },
-            Ok(()) = self.audio.settings.changed() => self.apply_settings(),
-            () = self.audio.microphone_retries.notified() => self.retry_microphone(),
+            Ok(()) = self.context.settings.changed() => self.apply_settings(),
+            () = self.context.microphone_retries.notified() => self.retry_microphone(),
+            Some(command) = self.commands.recv() => self.take_command(command),
             Some((sender, standing)) = self.sender_checks.next() => self.judge_keys_of(&sender, &standing),
             Some(()) = self.closing.next() => {}
             Some(distributed) = OptionFuture::from(self.own_key.as_mut().map(KeyInUse::distributed)) => {
@@ -642,16 +834,24 @@ impl CallMedia for Connections {
                 .cloned()
                 .collect(),
             unsent: self.unsent(),
+            camera: CameraState::from(&self.camera),
+            share_volumes: self.share_volumes.clone(),
         }
     }
 
-    fn voices(&self) -> Vec<Voice> {
-        let others = self
-            .others
+    fn pictures(&self) -> Vec<Picture> {
+        let (_, own_identity) = self.connector.room.own_identity();
+        let per_connection: Vec<&[MediaPicture]> = self
+            .links
             .iter()
-            .map(|member| (member.user.clone(), member.identity.clone()));
-        let people: Vec<(UserId, MediaIdentity)> =
-            [self.connector.room.own_identity()].into_iter().chain(others).collect();
+            .filter_map(Link::connection)
+            .map(BackendConnection::pictures)
+            .collect();
+        pictures_of(&self.devices(), &per_connection, &own_identity)
+    }
+
+    fn voices(&self) -> Vec<Voice> {
+        let people = self.devices();
         let reported: Vec<MediaVoice> = self
             .links
             .iter()
@@ -679,6 +879,20 @@ impl NotHeard {
                 host: host.to_owned(),
                 text: message,
             },
+        }
+    }
+}
+
+impl NotSeen {
+    /// The `LiveKit` server at `host` has no camera of this device's, for
+    /// the reason `unsent`.
+    fn from_unsent(unsent: CameraUnsent, host: &str) -> Self {
+        let host = host.to_owned();
+        match unsent {
+            CameraUnsent::Camera(error) => Self::Camera(error),
+            CameraUnsent::Unreachable => Self::BackendUnreachable { host },
+            CameraUnsent::NotTaken { message } => Self::CameraNotSent { host, text: message },
+            CameraUnsent::NotSentAgain => Self::CameraNotSentAgain { host },
         }
     }
 }

@@ -15,6 +15,7 @@ pub mod checkbox;
 pub mod focus_ring;
 pub mod fonts;
 pub mod heading;
+pub mod icon;
 pub mod icon_button;
 pub mod input;
 pub mod inset_panel;
@@ -31,6 +32,7 @@ pub mod people_grid;
 pub mod popover;
 pub mod progress;
 pub mod row_list;
+pub mod segmented;
 pub mod select;
 pub mod selectable_text;
 pub mod slider;
@@ -41,6 +43,9 @@ pub mod tabs;
 pub mod text;
 pub mod theme;
 pub mod tooltip;
+pub mod video;
+pub mod video_grid;
+pub mod video_tile;
 pub mod window_chrome;
 
 /// The UI kit renders in both appearances, and buttons honour `disabled`.
@@ -60,11 +65,12 @@ mod unit_tests {
     use super::avatar::Avatar;
     use super::brand_panel::BrandPanel;
     use super::button::{Button, Variant};
-    use super::call_section::{CallControls, CallSection, CallStage, MicrophoneControl};
+    use super::call_section::{CallControls, CallSection, CallStage, CameraControl, MicrophoneControl};
     use super::heading::Heading;
+    use super::icon::IconName;
     use super::input::Input;
     use super::inset_panel::{Divider, InsetPanel};
-    use super::list_row::{IconName, Lead, ListRow, ListSection, RowState};
+    use super::list_row::{Lead, ListRow, ListSection, RowState};
     use super::message::{DayLabel, EmoteRow, LoadNotice, MessageBody, MessageRow};
     use super::progress::Progress;
     use super::row_list::{ListEntry, RowList, RowListState, RowSpec};
@@ -191,7 +197,7 @@ mod unit_tests {
                                     CallSection::new(
                                         "hangout",
                                         CallStage::Joined,
-                                        CallControls::new(MicrophoneControl::Muted),
+                                        CallControls::new(MicrophoneControl::Muted, CameraControl::Off),
                                     )
                                     .encrypted(true),
                                 ),

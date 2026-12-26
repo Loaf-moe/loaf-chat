@@ -6,13 +6,13 @@
 
 use alloc::rc::Rc;
 
+use crate::ui::icon::IconName;
 use gpui::{
     App, ElementId, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, RenderOnce,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_base::ElementExt as _;
 use gpui_component::Icon;
-use gpui_kit_assets::IconName;
 
 use crate::ui::focus_ring::focus_ring;
 use crate::ui::fonts;

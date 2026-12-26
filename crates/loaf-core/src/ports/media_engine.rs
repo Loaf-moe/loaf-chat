@@ -2,7 +2,10 @@
 
 use async_trait::async_trait;
 
-use crate::calls::{AudioDevices, AudioDevicesError, AudioDirection, DeviceChoice, Level, PlayedVolume, Volume};
+use crate::calls::{
+    AudioDevices, AudioDevicesError, AudioDirection, CameraChoice, CameraError, Cameras, DeviceChoice, Level,
+    PictureId, PictureKind, PlayedVolume, Volume,
+};
 
 /// Carries a call's media: connects to a call backend and plays what the
 /// people on it send.
@@ -51,6 +54,12 @@ pub trait MediaEngine: Send + Sync {
 
     /// Sends the microphone at `volume` from here on.
     fn set_microphone_volume(&self, volume: Volume);
+
+    /// The machine's cameras as they are now.
+    fn cameras(&self) -> Cameras;
+
+    /// Captures from `choice` from here on, in a call under way too.
+    fn choose_camera(&self, choice: &CameraChoice);
 }
 
 /// How a call's media is encrypted between the people in it.
@@ -80,6 +89,20 @@ pub trait MediaConnection: Send + Sync {
     /// Plays the participant `identity` at `volume` from here on, also
     /// when they aren't on the connection yet.
     fn set_volume(&self, identity: &str, volume: PlayedVolume);
+    /// Starts capturing this device's camera and sending it on the
+    /// connection. Where the operating system has yet to be asked for the
+    /// camera, it is asked first. How it went comes as
+    /// [`MediaEvent::CameraSent`] or [`MediaEvent::CameraNotSent`], however
+    /// long the answer takes. A start made while an earlier one is yet to
+    /// be answered gets that one's answer and none of its own.
+    fn start_camera(&mut self);
+    /// Stops capturing this device's camera and sending it. A start that
+    /// is yet to be answered may get no answer, or
+    /// [`MediaEvent::CameraNotSent`].
+    fn stop_camera(&mut self);
+    /// Plays the sound of the participant `identity`'s screen share at
+    /// `volume` from here on, also when they aren't sharing yet.
+    fn set_share_volume(&self, identity: &str, volume: PlayedVolume);
     /// What happens to the connection next; `None` once it has ended. No
     /// event is lost when the future is dropped before it resolves.
     async fn next_event(&mut self) -> Option<MediaEvent>;
@@ -115,6 +138,24 @@ pub enum MediaEvent {
     },
     /// The machine's audio inputs changed.
     InputsChanged,
+    /// This device's camera is captured and sent.
+    CameraSent,
+    /// This device's camera isn't sent, or stopped being sent.
+    CameraNotSent(CameraUnsent),
+    /// The pictures the connection carries, this device's included: all of
+    /// them, whole, each time one changes.
+    Pictures(Vec<MediaPicture>),
+}
+
+/// A picture one participant on a connection sends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaPicture {
+    /// The participant's identity on the backend.
+    pub identity: String,
+    /// What it shows.
+    pub kind: PictureKind,
+    /// Names the picture to whatever draws it.
+    pub id: PictureId,
 }
 
 /// How one participant on a connection sounds.
@@ -191,4 +232,27 @@ pub enum MicrophoneError {
 pub struct DeviceNotUsed {
     /// The engine's own text.
     pub message: String,
+}
+
+/// Why this device's camera isn't sent on a connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CameraUnsent {
+    /// The camera isn't captured.
+    Camera(CameraError),
+    /// The backend gave no answer when it was sent the camera's track.
+    Unreachable,
+    /// The backend didn't take the camera's track.
+    NotTaken {
+        /// The engine's own text.
+        message: String,
+    },
+    /// The backend has no camera's track after the connection came back.
+    NotSentAgain,
+}
+
+impl From<CameraError> for CameraUnsent {
+    /// A camera that isn't captured isn't sent.
+    fn from(error: CameraError) -> Self {
+        Self::Camera(error)
+    }
 }

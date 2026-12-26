@@ -20,7 +20,7 @@ use loaf_core::test_support::{
     HeldResponse, RoomListAnswer, SLIDING_SYNC_PATH, SyncedRoom, break_sync_setup, mount_sliding_sync,
     room_list_answer, room_list_sync,
 };
-use loaf_desktop::{Bridge, init, open_window};
+use loaf_desktop::{Bridge, PictureFrames, init, open_window};
 use matrix_sdk::test_utils::mocks::MatrixMockServer;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -349,6 +349,8 @@ pub struct Ports {
     pub browser: Arc<ScriptedAuthBrowser>,
     /// Carries no media; records what the core asks of it.
     pub media: Arc<FakeMediaEngine>,
+    /// The frames of the pictures the app draws.
+    pub frames: PictureFrames,
     /// The app's data folder.
     pub data_dir: TempDir,
     /// Runs the mock homeservers, which need tokio.
@@ -361,6 +363,7 @@ impl Ports {
             secrets: Arc::new(FakeSecretStore::new()),
             browser: ScriptedAuthBrowser::new(Url::parse(REDIRECT).unwrap()),
             media: FakeMediaEngine::new(),
+            frames: PictureFrames::default(),
             data_dir: TempDir::new().unwrap(),
             runtime: Runtime::new().unwrap(),
         }
@@ -373,7 +376,7 @@ impl Ports {
 
     /// A bridge to a core on these ports.
     pub fn bridge(&self) -> Bridge {
-        self.block_on(Bridge::start(CoreConfig {
+        let config = CoreConfig {
             data_dir: self.data_dir.path().to_owned(),
             device_name: "Loaf test".to_owned(),
             platform: Platform {
@@ -381,8 +384,8 @@ impl Ports {
                 auth_browser: Arc::<ScriptedAuthBrowser>::clone(&self.browser),
                 media: Arc::<FakeMediaEngine>::clone(&self.media),
             },
-        }))
-        .unwrap()
+        };
+        self.block_on(Bridge::start(config, self.frames.clone())).unwrap()
     }
 
     /// Signs alice in on `server` and quits, leaving her session stored for

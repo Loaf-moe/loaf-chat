@@ -4,12 +4,12 @@
 
 use alloc::rc::Rc;
 
+use crate::ui::icon::IconName;
 use gpui::{
     App, BoxShadow, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, point, prelude::FluentBuilder as _, px,
 };
 use gpui_component::Icon;
-use gpui_kit_assets::IconName;
 
 use crate::ui::fonts;
 use crate::ui::theme::{CONTROL_SM, ICON_SM, LINE_FOCUS, RADIUS_MD, SPACE_2, Scheme};

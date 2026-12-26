@@ -10,13 +10,14 @@ use gpui::{
     RenderOnce, SharedString, Stateful, Styled as _, Window, div, px,
 };
 use gpui_base::SelectableText as Selectable;
-use gpui_component::{Colorize as _, Icon, IconName};
+use gpui_component::{Colorize as _, Icon};
 
 use crate::messages::{DELETE, TRY_AGAIN};
 use crate::ui::alert_line::alert_line;
 use crate::ui::avatar::Avatar;
 use crate::ui::button::{Button, Size, Variant};
 use crate::ui::fonts;
+use crate::ui::icon::IconName;
 use crate::ui::loading_loaf::LoadingLoaf;
 use crate::ui::motion::part_key;
 use crate::ui::selectable_text::SelectableText;

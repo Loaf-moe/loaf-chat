@@ -3,12 +3,12 @@
 
 use std::time::Instant;
 
+use crate::ui::icon::IconName;
 use gpui::{
     App, ElementId, Hsla, ImageSource, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Pixels,
     RenderOnce, SharedString, Styled as _, StyledImage as _, Window, div, img, prelude::FluentBuilder as _, px,
 };
 use gpui_component::Icon;
-use gpui_kit_assets::IconName;
 
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -23,7 +23,7 @@ const MUTED_ICON: Pixels = px(12.0);
 /// How far the muted badge sits outside the avatar's box.
 const MUTED_REACH: Pixels = px(2.0);
 /// How much of `success` the speaking halo is.
-const HALO_OPACITY: f32 = 0.3;
+pub(crate) const HALO_OPACITY: f32 = 0.3;
 
 /// Who an avatar shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +99,28 @@ impl AvatarSize {
     pub(crate) const fn room_radius(self) -> Pixels {
         self.measure().room_radius
     }
+}
+
+/// How far a speaking halo that reaches `farthest` at the loudest reaches
+/// this frame at `level`, 0 to 100, moving to it over `duration-quick`;
+/// nothing under reduced motion. `key` keeps the halo's place between
+/// frames.
+#[expect(clippy::float_arithmetic, reason = "a level as a share of the halo's reach")]
+pub(crate) fn halo_reach(key: ElementId, farthest: f32, level: u8, window: &mut Window, cx: &mut App) -> f32 {
+    let reduce = cx.reduce_motion();
+    if reduce {
+        return 0.0;
+    }
+    let target = farthest * f32::from(level.min(100)) / 100.0;
+    let state = window.use_keyed_state(key, cx, |_, _| Transition::at(target));
+    let now = Instant::now();
+    let quick = Timing::new(DURATION_QUICK, Curve::Out);
+    state.update(cx, |halo, _| halo.set_target(target, quick, quick, now));
+    let halo = *state.read(cx);
+    if halo.running(now, reduce) {
+        window.request_animation_frame();
+    }
+    halo.value(now, reduce)
 }
 
 /// Whether a person is around, as the dot on their avatar.
@@ -317,23 +339,9 @@ impl Avatar {
 
     /// How far the speaking halo reaches past the ring this frame, moving
     /// to its level over `duration-quick`; nothing under reduced motion.
-    #[expect(clippy::float_arithmetic, reason = "a level as a share of the halo's reach")]
     fn halo_reach(&self, level: u8, window: &mut Window, cx: &mut App) -> f32 {
-        let reduce = cx.reduce_motion();
-        if reduce {
-            return 0.0;
-        }
-        let target = self.size.measure().halo * f32::from(level.min(100)) / 100.0;
         let key = ElementId::from(SharedString::from(format!("avatar halo {} {:?}", self.id, self.size)));
-        let state = window.use_keyed_state(key, cx, |_, _| Transition::at(target));
-        let now = Instant::now();
-        let quick = Timing::new(DURATION_QUICK, Curve::Out);
-        state.update(cx, |halo, _| halo.set_target(target, quick, quick, now));
-        let halo = *state.read(cx);
-        if halo.running(now, reduce) {
-            window.request_animation_frame();
-        }
-        halo.value(now, reduce)
+        halo_reach(key, self.size.measure().halo, level, window, cx)
     }
 
     /// The initials this avatar draws: a room's are lowercase, and a 24px

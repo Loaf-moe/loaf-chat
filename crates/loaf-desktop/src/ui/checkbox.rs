@@ -1,11 +1,12 @@
 //! The design system's Checkbox: a 22px box beside its label. Checking it
 //! rises the accent in from the box's bottom-right corner.
 
+use crate::ui::icon::IconName;
 use gpui::{
     App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
-use gpui_component::{Icon, IconName};
+use gpui_component::Icon;
 
 use crate::ui::focus_ring::focus_ring;
 use crate::ui::motion::rise::{RiseFill, rise_timings};

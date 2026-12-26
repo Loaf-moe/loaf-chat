@@ -8,28 +8,35 @@ use loaf_core::ports::auth_browser::AuthBrowserError;
 use loaf_core::ports::secret_store::SecretStoreError;
 use url::Url;
 
+use self::media_engine::PictureFrames;
+
 #[cfg(target_os = "macos")]
 pub mod auth_browser;
+pub mod camera;
+pub mod device_access;
 #[cfg(target_os = "linux")]
 pub mod loopback;
 pub mod media_engine;
-pub mod microphone_access;
 pub mod secret_store;
 
-/// The ports for this platform.
+/// The ports for this platform, and the frames of the pictures its media
+/// engine's calls carry.
 ///
 /// # Errors
 ///
 /// The keychain couldn't be opened.
-pub fn ports() -> Result<Platform, SecretStoreError> {
-    Ok(Platform {
+pub fn ports() -> Result<(Platform, PictureFrames), SecretStoreError> {
+    let media = media_engine::LiveKitEngine::default();
+    let frames = media.picture_frames();
+    let platform = Platform {
         secrets: Arc::new(secret_store::Keychain::new()?),
         #[cfg(target_os = "macos")]
         auth_browser: Arc::new(auth_browser::WebAuthSheet),
         #[cfg(target_os = "linux")]
         auth_browser: Arc::new(loopback::Loopback::default()),
-        media: Arc::new(media_engine::LiveKitEngine::default()),
-    })
+        media: Arc::new(media),
+    };
+    Ok((platform, frames))
 }
 
 /// What a `frust-auth-session` session reports, as the port's result: its

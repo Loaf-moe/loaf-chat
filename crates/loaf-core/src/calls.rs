@@ -7,6 +7,8 @@ mod active;
 mod audio;
 /// Call backends and which of them a call's people are on.
 mod backends;
+/// This device's camera in a call, and the machine's cameras.
+mod camera;
 /// A call's media connections, and who and what they carry.
 mod connections;
 /// The devices a call uses where they aren't the ones chosen.
@@ -21,11 +23,15 @@ mod link;
 mod membership;
 /// This device's media key: when it changes and who is sent it.
 mod own_key;
+/// Who in the call sends which picture.
+mod pictures;
+/// What the calls report as it happens.
+mod reports;
 /// When a call's leave is answered, and its delayed leave sent.
 mod run;
 /// Where `calls` talks to matrix-sdk's client and rooms.
 mod sdk;
-/// The audio settings, observed and kept between runs.
+/// The call settings, observed and kept between runs.
 mod settings;
 /// The token exchange with a backend's token service.
 mod token;
@@ -39,13 +45,18 @@ use tokio::sync::watch;
 
 pub(crate) use active::CallsService;
 pub use audio::{
-    AudioDevices, AudioDevicesError, AudioDirection, AudioSettings, DeviceChoice, DeviceName, Level, PercentOutOfRange,
-    PersonVolume, PlayedVolume, Voice, Volume,
+    AudioDevices, AudioDevicesError, AudioDirection, DeviceChoice, DeviceName, Level, PercentOutOfRange, PersonVolume,
+    PersonVolumes, PlayedVolume, Voice, Volume,
+};
+pub use camera::{
+    Camera, CameraChoice, CameraError, CameraFailures, CameraId, CameraState, CameraStep, Cameras, NotSeen, SessionPart,
 };
 pub use devices::{DeviceFallback, DeviceFallbacks};
+pub use pictures::{Picture, PictureId, PictureKind, PictureSender, Pictures};
+pub use reports::Reports;
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use sdk::{extend_call_membership, forget_encryption, keep_call_audio, restart_delayed_leave};
-pub use settings::AudioSettingsChanges;
+pub(crate) use sdk::{extend_call_membership, forget_encryption, keep_call_settings, restart_delayed_leave};
+pub use settings::{CallSettings, CallSettingsChanges};
 pub use voices::Voices;
 
 use crate::ports::media_engine::MediaEncryption;
@@ -133,6 +144,60 @@ impl Calls {
         self.tell_calls(|calls| calls.choose_output(choice));
     }
 
+    /// Turns this device's camera on in the call the account is in or is
+    /// joining; how it goes is in the call's [`Call::camera`].
+    /// Nothing outside a call: each call starts with the
+    /// camera off.
+    pub fn turn_camera_on(&self) {
+        self.tell_calls(CallsService::turn_camera_on);
+    }
+
+    /// Turns this device's camera off.
+    pub fn turn_camera_off(&self) {
+        self.tell_calls(CallsService::turn_camera_off);
+    }
+
+    /// Uses `choice` as the camera, now and in later calls.
+    pub fn choose_camera(&self, choice: CameraChoice) {
+        self.tell_calls(|calls| calls.choose_camera(choice));
+    }
+
+    /// The machine's cameras as they are now; none once the account has
+    /// been signed out.
+    #[must_use]
+    pub fn cameras(&self) -> Cameras {
+        self.session
+            .rooms_of(&self.device)
+            .map_or_else(|_ended| Cameras::default(), |rooms| rooms.calls().cameras())
+    }
+
+    /// Each time this device's camera couldn't be started or stopped
+    /// being sent, with the reason, as it happens: a failure that repeats
+    /// is reported each time.
+    ///
+    /// # Errors
+    ///
+    /// [`Ended`] when the account has already been signed out.
+    pub fn camera_failures(&self) -> Result<CameraFailures, Ended> {
+        Ok(self.session.rooms_of(&self.device)?.calls().camera_failures())
+    }
+
+    /// Who in the account's call sends which picture, this device's
+    /// included, now and as it changes.
+    ///
+    /// # Errors
+    ///
+    /// [`Ended`] when the account has already been signed out.
+    pub fn pictures(&self) -> Result<Pictures, Ended> {
+        Ok(self.session.rooms_of(&self.device)?.calls().pictures())
+    }
+
+    /// Sets how loud `person`'s screen share is heard, until the call the
+    /// account is in ends. Nothing outside a call.
+    pub fn set_share_volume_of(&self, person: &UserId, volume: PersonVolume) {
+        self.tell_calls(|calls| calls.set_share_volume_of(person, volume));
+    }
+
     /// The machine's audio devices as they are now; none once the account
     /// has been signed out.
     ///
@@ -146,13 +211,13 @@ impl Calls {
         )
     }
 
-    /// The audio settings now and as they change.
+    /// The call settings now and as they change.
     ///
     /// # Errors
     ///
     /// [`Ended`] when the account has already been signed out.
-    pub fn audio(&self) -> Result<AudioSettingsChanges, Ended> {
-        Ok(self.session.rooms_of(&self.device)?.calls().audio())
+    pub fn settings(&self) -> Result<CallSettingsChanges, Ended> {
+        Ok(self.session.rooms_of(&self.device)?.calls().settings())
     }
 
     /// Each device that goes away while a call uses it, with the one that
@@ -277,6 +342,10 @@ pub struct Call {
     pub unheard: Vec<CallError>,
     /// Why this device isn't heard by someone, while the call goes on.
     pub unsent: Vec<NotHeard>,
+    /// This device's camera.
+    pub camera: CameraState,
+    /// How loud each person's screen share is heard, as set in this call.
+    pub share_volumes: PersonVolumes,
 }
 
 impl Call {
@@ -288,7 +357,16 @@ impl Call {
             connection: CallConnection::Joining,
             unheard: Vec::new(),
             unsent: Vec::new(),
+            camera: CameraState::Off { unseen: None },
+            share_volumes: PersonVolumes::none(),
         }
+    }
+
+    /// How loud `person`'s screen share is heard: 100% unless it was set
+    /// in this call.
+    #[must_use]
+    pub fn share_volume_of(&self, person: &UserId) -> PersonVolume {
+        self.share_volumes.of(person)
     }
 }
 

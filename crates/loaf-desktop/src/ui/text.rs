@@ -1,12 +1,14 @@
 //! The design system's type styles, and text set in them.
 
+use crate::ui::icon::IconName;
 use gpui::{
     App, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString,
-    Styled, Window, div, px,
+    Styled, Window, div, prelude::FluentBuilder as _, px,
 };
+use gpui_component::Icon;
 
 use crate::ui::fonts;
-use crate::ui::theme::Scheme;
+use crate::ui::theme::{ICON_SM, SPACE_2, Scheme};
 
 /// One of the design system's type styles. Letter spacing is left out: GPUI
 /// text has none.
@@ -165,6 +167,8 @@ pub struct Text {
     tone: Tone,
     /// The words.
     words: SharedString,
+    /// The icon before the words.
+    lead: Option<IconName>,
 }
 
 impl Text {
@@ -174,7 +178,15 @@ impl Text {
             style,
             tone: Tone::Ink,
             words: text.into(),
+            lead: None,
         }
+    }
+
+    /// Draws `icon` before the words, in their colour.
+    #[must_use]
+    pub const fn lead(mut self, icon: IconName) -> Self {
+        self.lead = Some(icon);
+        self
     }
 
     /// Sets the colour.
@@ -189,22 +201,58 @@ impl RenderOnce for Text {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = *cx.global::<Scheme>();
         let words = self.words.clone();
+        let lead_words = words.clone();
         let text = self.style.cased(self.words);
+        let ink = self.tone.color(&scheme);
         self.style
             .apply(div())
             .debug_selector(move || format!("text {words}"))
-            .text_color(self.tone.color(&scheme))
+            .text_color(ink)
+            .when_some(self.lead, |words, icon| {
+                words.flex().items_center().gap(SPACE_2).child(
+                    div()
+                        .debug_selector(move || format!("text {lead_words} lead"))
+                        .flex_none()
+                        .child(Icon::new(icon).size(ICON_SM).text_color(ink)),
+                )
+            })
             .child(text)
     }
 }
 
 #[cfg(test)]
 mod unit_tests {
-    use gpui::{FontWeight, px};
+    use gpui::{Context, FontWeight, Render, TestAppContext, WindowAppearance, px};
     use serde_json::Value;
 
     use super::*;
+    use crate::test_support::{bounds, themed_window};
     use crate::ui::fonts;
+
+    /// A title led by the monitor.
+    struct Led;
+
+    impl Render for Led {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .flex()
+                .child(Text::new(TextStyle::TitleSm, "Juno's screen").lead(IconName::Monitor))
+        }
+    }
+
+    #[gpui::test]
+    fn a_lead_icon_is_drawn_at_the_start_of_the_words(cx: &mut TestAppContext) {
+        let (_, cx) = themed_window(cx, WindowAppearance::Light, |_, _| Led);
+        cx.run_until_parked();
+
+        let (icon, words) = (bounds(cx, "text Juno's screen lead"), bounds(cx, "text Juno's screen"));
+
+        assert_eq!(icon.left(), words.left());
+        assert!(
+            icon.size.width > px(0.0) && icon.right() < words.right(),
+            "{icon:?} in {words:?}"
+        );
+    }
 
     /// The style a type token names; a token with no style fails by name.
     fn style(name: &str) -> TextStyle {
