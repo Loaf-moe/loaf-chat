@@ -37,8 +37,7 @@ impl ScreenFrame {
     }
 }
 
-/// A screen, window or application being picked or captured. Dropping it
-/// stops the capture.
+/// A screen, window or application being picked or captured.
 pub struct ScreenCapture(screen_capture::ScreenCapture);
 
 impl ScreenCapture {
@@ -64,6 +63,11 @@ impl ScreenCapture {
     /// Captures at `quality` from here on.
     pub fn set_quality(&self, quality: ShareQuality) {
         self.0.set_limits(limits_of(quality));
+    }
+
+    /// Stops the capture.
+    pub fn stop(self) {
+        drop(self.0);
     }
 }
 

@@ -32,6 +32,10 @@ impl ScreenFrame {
 /// A capture that ended as it started.
 pub struct ScreenCapture;
 
+#[expect(
+    clippy::unused_self,
+    reason = "a capture has these on every system, and Linux has none to act on"
+)]
 impl ScreenCapture {
     /// Reports to `on_event` that this system's screen isn't captured.
     pub fn pick(
@@ -47,4 +51,7 @@ impl ScreenCapture {
 
     /// Nothing: nothing is captured.
     pub const fn set_quality(&self, _quality: ShareQuality) {}
+
+    /// Nothing: nothing is captured.
+    pub const fn stop(self) {}
 }

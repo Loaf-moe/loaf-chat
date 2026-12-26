@@ -16,6 +16,10 @@ pub use linux::{SCREEN_SHARING, SOUND_CHANNELS, SOUND_RATE, ScreenCapture, Scree
 use loaf_core::calls::ShareError;
 
 /// What a capture reports, on threads of the capture's.
+#[cfg_attr(
+    target_os = "linux",
+    expect(dead_code, reason = "Linux captures nothing, so its capture only ever ends")
+)]
 pub enum CaptureEvent<'sound> {
     /// The content is captured at this size, in pixels, from here on:
     /// reported once the first pick is captured, and again once a new pick
@@ -37,6 +41,10 @@ pub enum CaptureEvent<'sound> {
 
 /// Why a capture is over.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    target_os = "linux",
+    expect(dead_code, reason = "Linux captures nothing, so its capture only ever fails")
+)]
 pub enum CaptureEnd {
     /// The person ended it: picked nothing, or stopped it from the
     /// system's own controls.

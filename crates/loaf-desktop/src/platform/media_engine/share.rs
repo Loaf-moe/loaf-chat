@@ -262,7 +262,7 @@ impl Picture {
 
 /// A share that is captured and sent.
 pub(super) struct StartedShare {
-    /// The capture; dropping it stops the share.
+    /// The capture; stopping it stops the share.
     capture: ScreenCapture,
     /// The feed the share's frames go into.
     feed: VideoFeed,
@@ -313,7 +313,7 @@ impl StartedShare {
     /// Stops capturing, and takes the share's tracks away from the
     /// backend. Needs a Tokio runtime.
     pub(super) fn stop(self) {
-        drop(self.capture);
+        self.capture.stop();
         // Gone when the share is already over.
         let _already_over = self.stop.send(());
         tokio::spawn(async move {
@@ -442,7 +442,7 @@ pub(super) async fn start_share(
     }
     if !switch.is_on() {
         // Stopped while its tracks were published: nothing stays sent.
-        drop(capture);
+        capture.stop();
         unpublish(&participant, &SHARE_SOURCES).await;
         return Ok(ShareStart::StoppedMeanwhile);
     }
