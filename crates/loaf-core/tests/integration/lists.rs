@@ -255,7 +255,7 @@ fn synced_direct_rows() -> Vec<DirectRow> {
         },
         conversation("carol", "Carol", ConversationKind::Person { user: user("carol") }),
         conversation("group", "Dave, Erin", ConversationKind::Group),
-        conversation("gus", "Gus", ConversationKind::Person),
+        conversation("gus", "Gus", ConversationKind::Person { user: user("gus") }),
     ]
 }
 
@@ -338,7 +338,7 @@ async fn the_rail_follows_the_users_space_order() {
 async fn a_room_m_direct_doesnt_name_is_a_persons_while_they_are_its_one_other_member() {
     let mut fixture = synced_account().await;
     let rooms = fixture.rooms();
-    let mut direct = rooms.direct_messages();
+    let mut direct = rooms.direct_messages().unwrap();
     wait_for_rows(&mut direct, &synced_direct_rows()).await;
 
     // Hana is invited and hasn't joined; Ivo has left, and still names his
@@ -356,7 +356,7 @@ async fn a_room_m_direct_doesnt_name_is_a_persons_while_they_are_its_one_other_m
         ]);
     });
     let mut wanted = vec![
-        conversation("hana", "Hana", ConversationKind::Person),
+        conversation("hana", "Hana", ConversationKind::Person { user: user("hana") }),
         conversation("ivo", "Ivo", ConversationKind::Group),
     ];
     wanted.extend(synced_direct_rows());
