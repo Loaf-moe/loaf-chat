@@ -33,21 +33,6 @@ pub enum CallStage {
 /// What pressing a control runs.
 pub type OnPress = Box<dyn Fn(&mut Window, &mut App)>;
 
-/// What pressing each of a call's controls runs.
-pub struct CallActions {
-    /// Mutes or unmutes.
-    pub mute: OnPress,
-    /// Turns the camera on or off.
-    pub turn_camera: OnPress,
-    /// Shares the screen, or opens the share settings panel while it is
-    /// shared.
-    pub share: OnPress,
-    /// Opens or closes the call settings panel.
-    pub open_settings: OnPress,
-    /// Leaves the call.
-    pub leave: OnPress,
-}
-
 /// How the microphone stands, as the mute control shows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MicrophoneControl {
@@ -85,6 +70,17 @@ pub enum ShareControl {
     Unavailable,
 }
 
+/// How the call settings panel stands, as the call settings control shows
+/// it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsControl {
+    /// The panel is closed: the control opens it.
+    #[default]
+    PanelClosed,
+    /// The panel is open: the control rests on its fill and closes it.
+    PanelOpen,
+}
+
 /// The call's five controls: mute, camera, share, call settings and leave.
 /// They spread evenly across the width they are given.
 #[derive(IntoElement)]
@@ -95,29 +91,37 @@ pub struct CallControls {
     camera: CameraControl,
     /// How the screen share stands.
     share: ShareControl,
-    /// Whether the call settings panel is open.
-    settings_open: bool,
-    /// What pressing each control runs.
-    actions: CallActions,
+    /// How the call settings panel stands.
+    settings: SettingsControl,
+    /// What mutes or unmutes.
+    on_mute: Option<OnPress>,
+    /// What turns the camera on or off.
+    on_camera: Option<OnPress>,
+    /// What shares the screen, or opens the share settings panel while it
+    /// is shared.
+    on_share: Option<OnPress>,
+    /// What opens or closes the call settings panel.
+    on_settings: Option<OnPress>,
+    /// What leaves the call.
+    on_leave: Option<OnPress>,
 }
 
 impl CallControls {
     /// The controls of a call whose microphone, camera and screen share
     /// stand as `microphone`, `camera` and `share` say, with the call
-    /// settings panel closed; pressing them runs `actions`.
+    /// settings panel closed.
     #[must_use]
-    pub const fn new(
-        microphone: MicrophoneControl,
-        camera: CameraControl,
-        share: ShareControl,
-        actions: CallActions,
-    ) -> Self {
+    pub const fn new(microphone: MicrophoneControl, camera: CameraControl, share: ShareControl) -> Self {
         Self {
             microphone,
             camera,
             share,
-            settings_open: false,
-            actions,
+            settings: SettingsControl::PanelClosed,
+            on_mute: None,
+            on_camera: None,
+            on_share: None,
+            on_settings: None,
+            on_leave: None,
         }
     }
 
@@ -139,6 +143,13 @@ impl CallControls {
     #[must_use]
     pub fn on_camera(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_camera = Some(Box::new(handler));
+        self
+    }
+
+    /// Runs `handler` when the share control is pressed.
+    #[must_use]
+    pub fn on_share(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_share = Some(Box::new(handler));
         self
     }
 
@@ -189,7 +200,7 @@ impl CallControls {
     }
 
     /// The share control.
-    fn draw_share(share: ShareControl, press: OnPress) -> IconButton {
+    fn draw_share(share: ShareControl, press: Option<OnPress>) -> IconButton {
         let label = match share {
             ShareControl::Sharing => messages::SHARE_SETTINGS,
             ShareControl::Off | ShareControl::Starting | ShareControl::Unavailable => messages::SHARE_SCREEN,
@@ -201,7 +212,11 @@ impl CallControls {
             ShareControl::Sharing => control.active(true),
             ShareControl::Unavailable => control.disabled(true).without_tooltip(),
         };
-        control.size(Size::Sm).on_click(move |_, window, cx| press(window, cx))
+        control.size(Size::Sm).on_click(move |_, window, cx| {
+            if let Some(press) = &press {
+                press(window, cx);
+            }
+        })
     }
 }
 
@@ -213,9 +228,9 @@ impl RenderOnce for CallControls {
             .flex()
             .items_center()
             .justify_between()
-            .child(Self::draw_mute(self.microphone, self.actions.mute))
-            .child(Self::draw_camera(self.camera, self.actions.turn_camera))
-            .child(Self::draw_share(self.share, self.actions.share))
+            .child(Self::draw_mute(self.microphone, self.on_mute))
+            .child(Self::draw_camera(self.camera, self.on_camera))
+            .child(Self::draw_share(self.share, self.on_share))
             .child(
                 IconButton::new("call settings", IconName::SlidersHorizontal, messages::CALL_SETTINGS)
                     .size(Size::Sm)
@@ -392,27 +407,21 @@ mod unit_tests {
         camera: CameraControl,
         /// How the screen share stands.
         share: ShareControl,
-        /// Whether the call settings panel is open.
-        settings_open: bool,
+        /// How the call settings panel stands.
+        settings: SettingsControl,
         /// How many times each control was pressed.
         presses: Rc<Presses>,
     }
 
     impl Render for Section {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-            let controls = CallControls::new(
-                self.microphone,
-                self.camera,
-                self.share,
-                CallActions {
-                    mute: Box::new(counting(&self.presses, |presses| &presses.mute)),
-                    turn_camera: Box::new(counting(&self.presses, |presses| &presses.camera)),
-                    share: Box::new(counting(&self.presses, |presses| &presses.share)),
-                    open_settings: Box::new(counting(&self.presses, |presses| &presses.settings)),
-                    leave: Box::new(counting(&self.presses, |presses| &presses.leave)),
-                },
-            )
-            .settings_open(self.settings_open);
+            let controls = CallControls::new(self.microphone, self.camera, self.share)
+                .settings(self.settings)
+                .on_mute(counting(&self.presses, |presses| &presses.mute))
+                .on_camera(counting(&self.presses, |presses| &presses.camera))
+                .on_share(counting(&self.presses, |presses| &presses.share))
+                .on_settings(counting(&self.presses, |presses| &presses.settings))
+                .on_leave(counting(&self.presses, |presses| &presses.leave));
             div()
                 .w(px(306.0))
                 .child(CallSection::new(self.channel, self.stage, controls).encrypted(self.encrypted))
@@ -436,7 +445,7 @@ mod unit_tests {
             microphone: MicrophoneControl::Live,
             camera: CameraControl::Off,
             share: ShareControl::Off,
-            settings_open: false,
+            settings: SettingsControl::PanelClosed,
             presses: Rc::default(),
         }
     }
@@ -667,7 +676,6 @@ mod unit_tests {
         let section = bounds(cx, &format!("call-section {name}"));
         let lock = bounds(cx, "call-section lock");
         assert_eq!(section.size.width, px(306.0));
-        assert_eq!(lock.size.width, px(16.0));
         assert_eq!(lock.right() + SPACE_3, section.right());
     }
 

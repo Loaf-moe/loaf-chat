@@ -1,12 +1,13 @@
 //! The call section of the account's call, as the profile card carries it.
 
 use gpui::{App, Entity, SharedString};
-use loaf_core::calls::{Call, CallConnection, CameraState, ScreenSharing, ShareState};
+use loaf_core::calls::{Call, CallConnection, CallSettings, CallStatus, CameraState, ScreenSharing, ShareState};
+use loaf_core::ports::media_engine::MediaEncryption;
 
 use super::call_toasts::MicrophoneTrouble;
 use crate::bridge::ObservedCall;
 use crate::ui::call_section::{
-    CallActions, CallControls, CallSection, CallStage, CameraControl, MicrophoneControl, OnPress, ShareControl,
+    CallControls, CallSection, CallStage, CameraControl, MicrophoneControl, OnPress, SettingsControl, ShareControl,
 };
 
 impl From<&CameraState> for CameraControl {
@@ -23,10 +24,10 @@ impl From<&CameraState> for CameraControl {
 impl ShareControl {
     /// The share control of a share that stands as `share` says, on a
     /// machine whose screen can or can't be shared, as `sharing` says.
-    const fn new(share: ShareState, sharing: ScreenSharing) -> Self {
+    const fn new(share: &ShareState, sharing: ScreenSharing) -> Self {
         match (sharing, share) {
             (ScreenSharing::Unavailable, _) => Self::Unavailable,
-            (ScreenSharing::Available, ShareState::Off) => Self::Off,
+            (ScreenSharing::Available, ShareState::Off { unshared: _ }) => Self::Off,
             (ScreenSharing::Available, ShareState::Starting) => Self::Starting,
             (ScreenSharing::Available, ShareState::On) => Self::Sharing,
         }
@@ -44,10 +45,22 @@ impl From<CallConnection> for CallStage {
     }
 }
 
+/// How the microphone of the call `status` holds stands, with `settings`
+/// as they are: unusable while it is sent to nobody, else muted or live.
+pub fn microphone_control(status: &CallStatus, settings: &CallSettings) -> MicrophoneControl {
+    if MicrophoneTrouble::of(status).is_some() {
+        MicrophoneControl::Unusable
+    } else if settings.muted {
+        MicrophoneControl::Muted
+    } else {
+        MicrophoneControl::Live
+    }
+}
+
 /// The panels a call section's controls open.
 pub struct SectionPanels {
-    /// Whether the call settings panel is open.
-    pub settings_open: bool,
+    /// How the call settings panel stands.
+    pub settings: SettingsControl,
     /// Opens or closes the call settings panel.
     pub on_settings: OnPress,
     /// Opens or closes the share settings panel.
@@ -70,42 +83,38 @@ pub fn draw_call_section(
     cx: &App,
 ) -> CallSection {
     let SectionPanels {
-        settings_open,
+        settings,
         on_settings,
         on_share_settings,
     } = panels;
     let (in_call, with_camera, with_share) = (calls.clone(), calls.clone(), calls.clone());
-    let (camera, share) = (call.camera, call.share);
-    let controls = CallControls::new(
-        microphone,
-        CameraControl::from(camera),
-        ShareControl::new(share, calls.read(cx).screen_sharing()),
-        CallActions {
-            mute: Box::new(move |_, cx| {
-                let calls = calls.read(cx);
-                calls.set_muted(!calls.settings().muted);
-            }),
-            turn_camera: Box::new(move |_, cx| {
-                let calls = with_camera.read(cx);
-                match camera {
-                    CameraState::Off => calls.turn_camera_on(),
-                    CameraState::On => calls.turn_camera_off(),
-                    // Its control is disabled.
-                    CameraState::Starting => {}
-                }
-            }),
-            share: Box::new(move |window, cx| match share {
-                ShareState::Off => with_share.read(cx).share_screen(),
-                ShareState::On => on_share_settings(window, cx),
+    let camera = CameraControl::from(&call.camera);
+    let share = ShareControl::new(&call.share, calls.read(cx).screen_sharing());
+    let controls = CallControls::new(microphone, camera, share)
+        .settings(settings)
+        .on_mute(move |_, cx| {
+            let calls = calls.read(cx);
+            calls.set_muted(!calls.settings().muted);
+        })
+        .on_camera(move |_, cx| {
+            let calls = with_camera.read(cx);
+            match camera {
+                CameraControl::Off => calls.turn_camera_on(),
+                CameraControl::On => calls.turn_camera_off(),
                 // Its control is disabled.
-                ShareState::Starting => {}
-            }),
-            open_settings: on_settings,
-            leave: Box::new(move |_, cx| {
-                in_call.read(cx).leave(cx).detach();
-            }),
-        },
-    )
-    .settings_open(settings_open);
-    CallSection::new(channel, CallStage::from(call.connection), controls).encrypted(call.encrypted)
+                CameraControl::Starting => {}
+            }
+        })
+        .on_share(move |window, cx| match share {
+            ShareControl::Off => with_share.read(cx).share_screen(),
+            ShareControl::Sharing => on_share_settings(window, cx),
+            // Its control is disabled.
+            ShareControl::Starting | ShareControl::Unavailable => {}
+        })
+        .on_settings(on_settings)
+        .on_leave(move |_, cx| {
+            in_call.read(cx).leave(cx).detach();
+        });
+    CallSection::new(channel, CallStage::from(call.connection), controls)
+        .encrypted(call.encryption == MediaEncryption::PerSender)
 }

@@ -39,11 +39,12 @@ use livekit::webrtc::peer_connection_factory::native::PeerConnectionFactoryExt a
 use livekit::{DisconnectReason, PlatformAudio, Room, RoomError, RoomEvent, RoomOptions};
 use livekit_signaling::SignalError;
 use loaf_core::calls::{
-    AudioDevices, AudioDirection, CameraChoice, CameraError, Cameras, DeviceChoice, PlayedVolume, ScreenSharing,
-    ShareQuality, Volume,
+    AudioDevices, AudioDevicesError, AudioDirection, CameraChoice, CameraError, Cameras, DeviceChoice, DeviceName,
+    PlayedVolume, ScreenSharing, ShareQuality, Volume,
 };
 use loaf_core::ports::media_engine::{
-    CameraUnsent, MediaConnection, MediaEnd, MediaEngine, MediaError, MediaEvent, MediaVoice, ShareUnsent,
+    CameraUnsent, DeviceNotUsed, MediaConnection, MediaEncryption, MediaEnd, MediaEngine, MediaError, MediaEvent,
+    MediaVoice, MicrophoneError, ShareUnsent,
 };
 use rustls::crypto::aws_lc_rs;
 use sync_wrapper::SyncWrapper;
@@ -320,8 +321,6 @@ impl MediaEngine for LiveKitEngine {
             camera: Camera::Off,
             camera_track: None,
             camera_choice: self.camera.subscribe(),
-            starting_camera: None,
-            captured: None,
             share: Share::Off,
             share_quality: self.share_quality.subscribe(),
             pictures: ConnectionPictures::new(self.pictures.clone()),
@@ -537,10 +536,6 @@ struct LiveKitConnection {
     camera_track: Option<CameraTrack>,
     /// The camera that is chosen, and each change of it.
     camera_choice: watch::Receiver<CameraChoice>,
-    /// The camera being started; `None` while none is.
-    starting_camera: Option<SyncWrapper<StartingCamera>>,
-    /// The camera being captured; `None` while none is.
-    captured: Option<SyncWrapper<StartedCamera>>,
     /// This device's share.
     share: Share,
     /// How a share is sent, and each change of it.
@@ -552,9 +547,6 @@ struct LiveKitConnection {
     /// The events yet to be reported, oldest first.
     pending: VecDeque<MediaEvent>,
 }
-
-/// A camera being started: `None` when it was turned off meanwhile.
-type StartingCamera = BoxFuture<'static, Result<Option<StartedCamera>, CameraUnsent>>;
 
 /// A share being started.
 type StartingShare = BoxFuture<'static, Result<ShareStart, ShareUnsent>>;
@@ -774,8 +766,7 @@ impl LiveKitConnection {
         // Fused: the engine, and with it the choice's changes, may be gone.
         let mut chosen = pin!(self.camera_choice.changed().fuse());
         let publishing = &mut self.publishing;
-        let starting_camera = &mut self.starting_camera;
-        let captured = &mut self.captured;
+        let camera = &mut self.camera;
         let mut quality = pin!(self.share_quality.changed().fuse());
         let share = &mut self.share;
         poll_fn(|cx| {

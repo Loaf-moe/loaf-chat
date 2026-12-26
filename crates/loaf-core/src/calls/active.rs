@@ -26,9 +26,9 @@ use super::settings::KeptSettings;
 use super::settings::{CallSettingsChanges, keep_settings, load_settings};
 use super::voices::Voices;
 use super::{
-    AudioDevices, AudioDirection, Call, CallError, CallSettings, CallStage, CallStatus, CallStatuses, CameraChoice,
-    CameraFailures, Cameras, DeviceChoice, NotSeen, PersonVolume, Picture, ScreenSharing, ShareFailure, ShareFailures,
-    ShareFrameRate, ShareQuality, ShareResolution, Voice, Volume,
+    AudioDevices, AudioDevicesError, AudioDirection, Call, CallError, CallSettings, CallStage, CallStatus,
+    CallStatuses, CameraChoice, CameraFailures, Cameras, DeviceChoice, NotSeen, PersonVolume, Picture, ScreenSharing,
+    ShareFailure, ShareFailures, ShareFrameRate, ShareQuality, ShareResolution, Voice, Volume,
 };
 use crate::core::CoreRuntime;
 use crate::ports::media_engine::{MediaEncryption, MediaEngine};
@@ -468,6 +468,7 @@ impl CallReport {
             &call.unheard,
             &call.unsent,
             &call.camera,
+            &call.share,
             &call.share_volumes,
         );
         let stands = (
@@ -475,6 +476,7 @@ impl CallReport {
             &health.unheard,
             &health.unsent,
             &health.camera,
+            &health.share,
             &health.share_volumes,
         );
         if stood == stands {
@@ -484,9 +486,7 @@ impl CallReport {
         self.call.unheard = health.unheard;
         self.call.unsent = health.unsent;
         self.call.camera = health.camera;
-        self.call.unseen = health.unseen;
         self.call.share = health.share;
-        self.call.unshared = health.unshared;
         self.call.share_volumes = health.share_volumes;
         self.publish(CallStatus::Active(self.call.clone()));
     }
@@ -767,7 +767,7 @@ mod unit_tests {
     use tokio::time::Instant;
 
     use super::*;
-    use crate::calls::{CallConnection, CameraState, PersonVolumes};
+    use crate::calls::{CallConnection, CameraState, PersonVolumes, ShareState};
 
     /// A call in `room` that was joined, and its task.
     fn joined(room: &RoomId) -> (RunningCalls, CallRun) {
@@ -817,6 +817,7 @@ mod unit_tests {
                 unheard: Vec::new(),
                 unsent: Vec::new(),
                 camera: CameraState::Off { unseen: None },
+                share: ShareState::Off { unshared: None },
                 share_volumes: PersonVolumes::none(),
             }
         }

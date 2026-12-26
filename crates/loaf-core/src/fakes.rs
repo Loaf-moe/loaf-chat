@@ -13,10 +13,14 @@ use tokio::sync::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard, Notify, wa
 use url::Url;
 
 use crate::calls::{
-    AudioDevices, CameraChoice, Cameras, DeviceChoice, PlayedVolume, ScreenSharing, ShareQuality, Volume,
+    AudioDevices, AudioDevicesError, CameraChoice, Cameras, DeviceChoice, PlayedVolume, ScreenSharing, ShareQuality,
+    Volume,
 };
 use crate::ports::auth_browser::{AuthBrowser, AuthBrowserError};
-use crate::ports::media_engine::{CameraUnsent, MediaConnection, MediaEngine, MediaError, MediaEvent, ShareUnsent};
+use crate::ports::media_engine::{
+    CameraUnsent, DeviceNotUsed, MediaConnection, MediaEncryption, MediaEngine, MediaError, MediaEvent,
+    MicrophoneError, ShareUnsent,
+};
 use crate::ports::secret_store::{SecretStore, SecretStoreError};
 
 /// A `SecretStore` in memory that fails when a test says so.
@@ -714,8 +718,8 @@ impl MediaConnection for FakeMediaConnection {
         };
         if !holds_answers {
             let outcome = refusal.map_or(MediaEvent::ShareSent, MediaEvent::ShareNotSent);
-            // The connection holds the receiver, so the send can't fail.
-            drop(self.made.events.send(outcome));
+            // Nothing is sent once a test has cut the events.
+            drop(lock(&self.made.events).as_ref().map(|events| events.send(outcome)));
         }
     }
 

@@ -55,14 +55,14 @@ impl PanePicture {
     /// The tile of this picture, which `person` sends; a right-click on it
     /// runs `on_secondary_click`.
     fn tile(&self, person: &GridPerson, on_secondary_click: Option<&OnTileSecondaryClick>) -> VideoTile {
-        let (name, speaking, muted) = match self.picture.kind {
-            PictureKind::Camera => (person.name.clone(), person.speaking, person.muted),
+        let (name, voice) = match self.picture.kind {
+            PictureKind::Camera => (person.name.clone(), person.voice),
             PictureKind::Screen => {
                 let name = match self.picture.sender {
                     PictureSender::ThisDevice => messages::YOUR_SCREEN.into(),
                     PictureSender::AnotherDevice => messages::screen_of(&person.name).into(),
                 };
-                (name, None, false)
+                (name, VoiceMark::Quiet)
             }
         };
         // A picture with no frames stays on its avatar.

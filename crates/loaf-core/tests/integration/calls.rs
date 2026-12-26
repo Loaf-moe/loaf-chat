@@ -5,9 +5,9 @@ use core::slice::from_ref;
 use core::time::Duration;
 
 use loaf_core::calls::{
-    AudioDevice, AudioDeviceId, AudioDevices, Call, CallConnection, CallError, CallSettings, CallStage, CallStatus,
-    CallStatuses, Calls, CameraChoice, DeviceChoice, Level, NotHeard, PersonVolume, PersonVolumes, PlayedVolume,
-    ShareQuality, Voice, Volume,
+    AudioDevices, AudioDevicesError, Call, CallConnection, CallError, CallSettings, CallStage, CallStatus,
+    CallStatuses, Calls, CameraChoice, DeviceChoice, DeviceName, Level, NotHeard, PersonVolume, PersonVolumes,
+    PlayedVolume, ShareQuality, Voice, Volume,
 };
 use loaf_core::core::Core;
 use loaf_core::fakes::{FakeConnection, FakeMediaEngine};

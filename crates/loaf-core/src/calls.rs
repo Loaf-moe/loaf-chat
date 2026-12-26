@@ -227,11 +227,12 @@ impl Calls {
     /// Each time this device's screen share couldn't be started or stopped
     /// being sent without the person ending it, in the account's calls,
     /// with the reason, as it happens.
-    #[must_use]
-    pub fn share_failures(&self) -> ShareFailures {
-        self.session
-            .rooms_of(&self.device)
-            .map_or_else(ShareFailures::ended, |rooms| rooms.calls().share_failures())
+    ///
+    /// # Errors
+    ///
+    /// [`Ended`] when the account has already been signed out.
+    pub fn share_failures(&self) -> Result<ShareFailures, Ended> {
+        Ok(self.session.rooms_of(&self.device)?.calls().share_failures())
     }
 
     /// Who in the account's call sends which picture, this device's
@@ -396,14 +397,8 @@ pub struct Call {
     pub unsent: Vec<NotHeard>,
     /// This device's camera.
     pub camera: CameraState,
-    /// Why the camera last couldn't be started or stopped being sent in
-    /// this call, until it is started again.
-    pub unseen: Option<NotSeen>,
     /// This device's screen share.
     pub share: ShareState,
-    /// Why the share last couldn't be started or stopped being sent in
-    /// this call, until one is started again.
-    pub unshared: Option<ShareFailure>,
     /// How loud each person's screen share is heard, as set in this call.
     pub share_volumes: PersonVolumes,
 }
@@ -417,10 +412,8 @@ impl Call {
             connection: CallConnection::Joining,
             unheard: Vec::new(),
             unsent: Vec::new(),
-            camera: CameraState::Off,
-            unseen: None,
-            share: ShareState::Off,
-            unshared: None,
+            camera: CameraState::Off { unseen: None },
+            share: ShareState::Off { unshared: None },
             share_volumes: PersonVolumes::none(),
         }
     }
