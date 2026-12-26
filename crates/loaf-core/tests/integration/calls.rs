@@ -1384,9 +1384,10 @@ async fn joining_a_second_call_leaves_the_first() {
     wait_for_connection(&mut statuses, CallConnection::Connected).await;
     let status = next(&mut fixture.calls().status().unwrap()).await.unwrap();
     assert!(matches!(status, CallStatus::Active(call) if call.room.as_str() == STAGE));
+    // The first call's media closes as the second call connects.
+    wait_until(async || fixture.device.media.connections()[0].disconnected).await;
     let connections = fixture.device.media.connections();
     assert_eq!(connections.len(), 2);
-    assert!(connections[0].disconnected);
     assert!(!connections[1].disconnected);
     assert_eq!(fixture.call_homeserver.memberships_sent(STAGE).len(), 1);
 }
