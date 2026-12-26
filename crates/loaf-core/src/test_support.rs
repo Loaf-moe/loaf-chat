@@ -3,6 +3,7 @@
 
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
+use core::future::ready;
 use core::hash::{Hash as _, Hasher as _};
 use core::mem;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -13,10 +14,13 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use matrix_sdk::StoreError;
-use matrix_sdk::ruma::serde::Base64;
+use matrix_sdk::deserialized_responses::EncryptionInfo;
+use matrix_sdk::ruma::events::AnyToDeviceEvent;
 use matrix_sdk::ruma::serde::base64::Standard;
+use matrix_sdk::ruma::serde::{Base64, Raw};
+use matrix_sdk::ruma::{OwnedDeviceId, UserId as SdkUserId, owned_user_id};
 use matrix_sdk::test_utils::mocks::MatrixMockServer;
+use matrix_sdk::{Client, StoreError};
 
 use crate::calls::CallError;
 use crate::rooms::{RoomId, SpaceRow};
@@ -1727,6 +1731,22 @@ pub async fn kept_space_rows(account: &Account, space: &RoomId) -> Result<Option
     account.kept_space_rows(space).await
 }
 
+/// Has `account`'s store hold `value` as its audio settings, whatever it
+/// is.
+///
+/// # Errors
+///
+/// The store wouldn't take it.
+pub async fn keep_call_audio(account: &Account, value: Vec<u8>) -> Result<(), StoreError> {
+    account.keep_call_audio(value).await
+}
+
+/// Whether `account`'s store holds its audio settings as they are now,
+/// which it does a moment after each change.
+pub async fn is_call_audio_kept(account: &Account) -> bool {
+    account.is_call_audio_kept().await
+}
+
 /// Puts the delayed leave `delay_id` of `room`'s call off once, as `account`
 /// does every 5 s while in the call; returns whether the homeserver did.
 ///
@@ -1750,4 +1770,174 @@ pub async fn extend_call_membership(
     lifetimes: u32,
 ) -> Result<(), CallError> {
     account.extend_call_membership(room, service_url, lifetimes).await
+}
+
+/// The device the tests sign in on.
+const SIGNED_IN_DEVICE: &str = "DEVICE1";
+
+/// Has the mock homeserver keep device keys and one-time keys and serve
+/// them back, so its clients can encrypt for each other. Returns the access
+/// token it knows the signed-in account by: the login must hand out this
+/// one, for the homeserver to take the account's keys.
+pub async fn mount_encryption(server: &MatrixMockServer) -> String {
+    let user = owned_user_id!("@alice:example.org");
+    let device = OwnedDeviceId::from(SIGNED_IN_DEVICE);
+    // A client that is never used: building it has the homeserver know its
+    // token as the account's.
+    let known = server
+        .client_builder_for_crypto_end_to_end(&user, &device)
+        .build()
+        .await;
+    server.mock_crypto_endpoints_preset().await;
+    known.access_token().unwrap_or_default()
+}
+
+/// The encrypted to-device events the mock homeserver was sent, oldest
+/// first: who each was for, and its content.
+#[derive(Clone, Default)]
+pub struct SentToDevices {
+    /// Who each event was for, user and device, and its content.
+    sent: Arc<Mutex<Vec<(String, String, Value)>>>,
+    /// How long each send waits for its answer.
+    hold: Duration,
+}
+
+impl SentToDevices {
+    /// The contents sent to `device` of `user`, oldest first.
+    #[must_use]
+    pub fn to(&self, user: &str, device: &str) -> Vec<Value> {
+        let sent = self.sent.lock().unwrap_or_else(PoisonError::into_inner);
+        sent.iter()
+            .filter(|(to_user, to_device, _)| (to_user.as_str(), to_device.as_str()) == (user, device))
+            .map(|(_, _, content)| content.clone())
+            .collect()
+    }
+
+    /// How many events were sent, to anyone.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.sent.lock().unwrap_or_else(PoisonError::into_inner).len()
+    }
+}
+
+impl Respond for SentToDevices {
+    fn respond(&self, request: &Request) -> ResponseTemplate {
+        let body: Value = request.body_json().unwrap_or_default();
+        let messages = body.get("messages").and_then(Value::as_object);
+        let mut sent = self.sent.lock().unwrap_or_else(PoisonError::into_inner);
+        for (user, devices) in messages.into_iter().flatten() {
+            for (device, content) in devices.as_object().into_iter().flatten() {
+                sent.push((user.clone(), device.clone(), content.clone()));
+            }
+        }
+        ResponseTemplate::new(200).set_body_json(json!({})).set_delay(self.hold)
+    }
+}
+
+/// The requests that send encrypted to-device events.
+fn encrypted_to_device_sends() -> MockBuilder {
+    Mock::given(method("PUT")).and(path_regex(r"^/_matrix/client/.*/sendToDevice/m\.room\.encrypted/.*"))
+}
+
+/// Has the mock homeserver take the encrypted to-device events it is sent,
+/// answering each after `hold`.
+pub async fn mount_send_to_device(server: &MatrixMockServer, hold: Duration) -> SentToDevices {
+    let sent = SentToDevices {
+        sent: Arc::default(),
+        hold,
+    };
+    encrypted_to_device_sends()
+        .respond_with(sent.clone())
+        .mount(server.server())
+        .await;
+    sent
+}
+
+/// Has the mock homeserver answer the next `times` sends of encrypted
+/// to-device events with `answer`, ahead of [`mount_send_to_device`].
+pub async fn mount_send_to_device_answer(server: &MatrixMockServer, answer: impl Respond + 'static, times: u64) {
+    encrypted_to_device_sends()
+        .respond_with(answer)
+        .up_to_n_times(times)
+        .with_priority(1)
+        .mount(server.server())
+        .await;
+}
+
+/// Someone else's device, with keys of its own on the mock homeserver,
+/// that decrypts what it is sent.
+pub struct EncryptedPeer {
+    /// The device's client.
+    client: Client,
+    /// The call keys it decrypted: each event's content, oldest first.
+    call_keys: Arc<Mutex<Vec<Value>>>,
+    /// How many of the events sent to it were delivered.
+    delivered: AtomicUsize,
+}
+
+impl EncryptedPeer {
+    /// The `device` of `user`, its keys uploaded to `server`, which must
+    /// have [`mount_encryption`].
+    ///
+    /// # Panics
+    ///
+    /// The homeserver doesn't take the keys.
+    pub async fn new(server: &MatrixMockServer, user: &SdkUserId, device: &str) -> Self {
+        let client = server
+            .client_builder_for_crypto_end_to_end(user, &OwnedDeviceId::from(device))
+            .build()
+            .await;
+        let call_keys = Arc::new(Mutex::new(Vec::new()));
+        let decrypted = Arc::clone(&call_keys);
+        client.add_event_handler(
+            move |event: Raw<AnyToDeviceEvent>, encryption: Option<EncryptionInfo>| {
+                let kind: Option<String> = event.get_field("type").ok().flatten();
+                let content: Option<Value> = event.get_field("content").ok().flatten();
+                if let Some(content) = content
+                    && kind.as_deref() == Some("io.element.call.encryption_keys")
+                    && encryption.is_some()
+                {
+                    decrypted.lock().unwrap_or_else(PoisonError::into_inner).push(content);
+                }
+                ready(())
+            },
+        );
+        // Uploads the device's keys.
+        server.mock_sync().ok_and_run(&client, |_| {}).await;
+        Self {
+            client,
+            call_keys,
+            delivered: AtomicUsize::new(0),
+        }
+    }
+
+    /// Delivers those of `sent`, every encrypted event the signed-in
+    /// account sent this device so far, that weren't delivered before, and
+    /// returns the call keys decrypted from all of them.
+    ///
+    /// # Panics
+    ///
+    /// The peer's sync fails.
+    pub async fn receive(&self, server: &MatrixMockServer, sent: &[Value]) -> Vec<Value> {
+        let contents = sent
+            .get(self.delivered.swap(sent.len(), Ordering::SeqCst)..)
+            .unwrap_or_default();
+        // The sender's device must be known for its events to be taken.
+        let sender = owned_user_id!("@alice:example.org");
+        self.client.update_tracked_users_for_testing([&*sender]).await;
+        server.mock_sync().ok_and_run(&self.client, |_| {}).await;
+        server
+            .mock_sync()
+            .ok_and_run(&self.client, |sync| {
+                for content in contents {
+                    sync.add_to_device_event(json!({
+                        "type": "m.room.encrypted",
+                        "sender": SENDER,
+                        "content": content,
+                    }));
+                }
+            })
+            .await;
+        self.call_keys.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
 }

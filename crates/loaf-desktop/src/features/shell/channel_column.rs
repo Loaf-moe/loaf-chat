@@ -5,11 +5,13 @@ use alloc::rc::Rc;
 use core::iter;
 
 use gpui::{App, Entity, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div, px};
+use loaf_core::calls::Voice;
 use loaf_core::rooms::{Channel, ChannelKind, ConversationKind, DirectRow, Participant, RoomId, SpaceRow};
+use loaf_core::session::UserId;
 
 use super::room::RoomKind;
 use crate::messages;
-use crate::ui::avatar::Avatar;
+use crate::ui::avatar::{Avatar, VoiceMark};
 use crate::ui::heading::Heading;
 use crate::ui::inset_panel::Divider;
 use crate::ui::list_row::{IconName, Lead};
@@ -80,6 +82,48 @@ pub fn space_channel<'rows>(rows: &'rows [SpaceRow], key: &str) -> Option<&'rows
         };
         keys_channel(key, channel, category.as_deref()).then_some(channel)
     })
+}
+
+/// The keys of the rows that are for `room`, among a space's `rows`; a room
+/// listed twice has two.
+pub fn space_rows_of(rows: &[SpaceRow], room: &RoomId) -> Vec<SharedString> {
+    let keyed = rows.iter().zip(category_keys(rows)).filter_map(|(row, category)| {
+        let SpaceRow::Channel(channel) = row else {
+            return None;
+        };
+        (channel.id == *room).then(|| channel_row(channel, category.as_deref()).key().clone())
+    });
+    keyed.collect()
+}
+
+/// The person the row keyed `key` lists under a voice channel, among a
+/// space's `rows`.
+pub fn space_person<'rows>(rows: &'rows [SpaceRow], key: &str) -> Option<&'rows Participant> {
+    rows.iter().zip(category_keys(rows)).find_map(|(row, category)| {
+        let SpaceRow::Channel(channel) = row else {
+            return None;
+        };
+        person_under(channel_row(channel, category.as_deref()).key(), channel, key)
+    })
+}
+
+/// The person the row keyed `key` lists under a voice room, among Home's
+/// `rooms`.
+pub fn home_person<'rooms>(rooms: &'rooms [Channel], key: &str) -> Option<&'rooms Participant> {
+    rooms.iter().find_map(|room| person_under(room.id.as_str(), room, key))
+}
+
+/// The person in the call of `channel`, whose row is keyed `row`, that the
+/// row keyed `key` lists under it.
+fn person_under<'channel>(row: &str, channel: &'channel Channel, key: &str) -> Option<&'channel Participant> {
+    let listed = channel.in_call()?.iter().take(PEOPLE_SHOWN);
+    listed.into_iter().find(|person| person_key(row, &person.user) == key)
+}
+
+/// The key of the row that lists `user` under the row keyed `row`: the row
+/// and the person, since a room can be listed twice.
+fn person_key(row: &str, user: &UserId) -> String {
+    format!("{row} {}", user.as_str())
 }
 
 /// The channels among a space's `rows`; one listed twice comes twice.
@@ -162,11 +206,10 @@ fn channel_entries(channel: &Channel, category: Option<&str>) -> Vec<ListEntry> 
 
 /// The people `in_call` as they are listed under the row keyed `row`: the
 /// first [`PEOPLE_SHOWN`] each a nested row led by their avatar, then one
-/// nested row counting the rest when there are more. Each is keyed by the
-/// row and the person, since a room can be listed twice.
+/// nested row counting the rest when there are more.
 fn people_entries(row: &str, in_call: &[Participant]) -> Vec<ListEntry> {
     let shown = in_call.iter().take(PEOPLE_SHOWN).map(|person| ListEntry::Label {
-        key: format!("{row} {}", person.user.as_str()).into(),
+        key: person_key(row, &person.user).into(),
         name: person.name.clone().into(),
         lead: Lead::Avatar(Avatar::person(person.user.as_str().to_owned(), person.name.clone())),
         place: LabelPlace::Under,
@@ -179,6 +222,37 @@ fn people_entries(row: &str, in_call: &[Participant]) -> Vec<ListEntry> {
         place: LabelPlace::Under,
     });
     shown.chain(more).collect()
+}
+
+/// Marks who is speaking and who is muted, as `voices` has it, on the
+/// people listed under each of the rows keyed `call_rows`, and marks
+/// everyone listed under another row as quiet. A person's avatar is known
+/// by their user id.
+pub fn show_voices(entries: &mut [ListEntry], voices: &[Voice], call_rows: &[SharedString]) {
+    let mut in_call = false;
+    for entry in entries {
+        match entry {
+            ListEntry::Row(row) => in_call = call_rows.contains(row.key()),
+            ListEntry::Section(_) => in_call = false,
+            ListEntry::Label {
+                key: _,
+                name: _,
+                lead: Lead::Avatar(avatar),
+                place: _,
+            } => {
+                let voice = in_call
+                    .then(|| voices.iter().find(|voice| voice.user.as_str() == avatar.id().as_ref()))
+                    .flatten();
+                *avatar = avatar.clone().voice(voice.map_or(VoiceMark::Quiet, VoiceMark::from));
+            }
+            ListEntry::Label {
+                key: _,
+                name: _,
+                lead: Lead::Icon(_) | Lead::Blank | Lead::None,
+                place: _,
+            } => {}
+        }
+    }
 }
 
 /// The key of the category `id`, which `seen` lists the categories above:
@@ -279,6 +353,7 @@ impl From<&DirectRow> for ListEntry {
 mod unit_tests {
     use std::collections::HashSet;
 
+    use loaf_core::calls::Level;
     use loaf_core::rooms::{ChannelKind, Participant};
     use loaf_core::session::UserId;
 
@@ -595,6 +670,101 @@ mod unit_tests {
     fn a_home_voice_rooms_people_follow_its_row() {
         let entries = home_entries(&[], &[voice("lounge", people(1))]);
         assert_eq!(shown(&entries), [&format!("# {}", messages::ROOMS), "lounge", "- p0"]);
+    }
+
+    /// The names of the people in `entries` whose avatar is ringed, and of
+    /// those whose avatar is marked muted.
+    fn sounding(entries: &[ListEntry]) -> (Vec<String>, Vec<String>) {
+        let marked = |is_marked: fn(&Avatar) -> bool| {
+            entries
+                .iter()
+                .filter_map(|entry| match entry {
+                    ListEntry::Label {
+                        key: _,
+                        name,
+                        lead: Lead::Avatar(avatar),
+                        place: _,
+                    } if is_marked(avatar) => Some(name.to_string()),
+                    ListEntry::Label {
+                        key: _,
+                        name: _,
+                        lead: _,
+                        place: _,
+                    }
+                    | ListEntry::Row(_)
+                    | ListEntry::Section(_) => None,
+                })
+                .collect()
+        };
+        (marked(Avatar::is_ringed), marked(Avatar::is_muted))
+    }
+
+    #[test]
+    fn voices_mark_the_people_under_the_calls_row_only() {
+        // Two voice channels with the same two people in their calls.
+        let mut entries = space_entries(&[
+            SpaceRow::Channel(voice("hangout", people(2))),
+            SpaceRow::Channel(voice("lounge", people(2))),
+        ]);
+        let [speaker, muted] = people(2).try_into().unwrap();
+        let voices = [
+            Voice {
+                user: speaker.user,
+                speaking: Some(Level::try_from(40).unwrap()),
+                muted: false,
+            },
+            Voice {
+                user: muted.user,
+                speaking: None,
+                muted: true,
+            },
+        ];
+        let lounge = entries
+            .iter()
+            .find_map(|entry| match entry {
+                ListEntry::Row(row) if row.name() == "lounge" => Some(row.key().clone()),
+                ListEntry::Row(_)
+                | ListEntry::Section(_)
+                | ListEntry::Label {
+                    key: _,
+                    name: _,
+                    lead: _,
+                    place: _,
+                } => None,
+            })
+            .unwrap();
+
+        show_voices(&mut entries, &voices, &[lounge]);
+
+        assert_eq!(sounding(&entries), (vec!["p0".to_owned()], vec!["p1".to_owned()]));
+        let under_lounge = entries
+            .iter()
+            .position(|entry| matches!(entry, ListEntry::Row(row) if row.name() == "lounge"));
+        let (first, _) = entries.split_at(under_lounge.unwrap());
+        assert_eq!(sounding(first), (vec![], vec![]), "the hangout's people are unmarked");
+
+        // The call moves to no row: everyone is quiet again.
+        show_voices(&mut entries, &voices, &[]);
+        assert_eq!(sounding(&entries), (vec![], vec![]));
+    }
+
+    #[test]
+    fn only_a_row_under_a_voice_channel_lists_a_person() {
+        let rows = [SpaceRow::Channel(voice("hangout", people(9)))];
+        let entries = space_entries(&rows);
+        let users: Vec<Option<String>> = every_key(&entries)
+            .iter()
+            .map(|key| space_person(&rows, key).map(|person| person.user.as_str().to_owned()))
+            .collect();
+        let mut expected: Vec<Option<String>> = vec![None];
+        expected.extend(
+            people(8)
+                .into_iter()
+                .map(|person| Some(person.user.as_str().to_owned())),
+        );
+        // The row counting the rest.
+        expected.push(None);
+        assert_eq!(users, expected);
     }
 
     #[test]

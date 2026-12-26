@@ -29,6 +29,9 @@ rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs
 async-trait = "0.1.92"
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 futures-util = { version = "0.3.34", default-features = false }
+# Lets the connection, which is shared between threads, hold the future
+# that publishes its microphone; in the build already through reqwest.
+sync_wrapper = { version = "1.0.2", default-features = false }
 tokio = { version = "1.54.1", features = ["rt", "sync"] }
 frust-auth-session = "=0.6.8"
 keyring-core = "1.1"
@@ -44,6 +47,10 @@ apple-native-keyring-store = { version = "1.0.3", features = ["keychain"] }
 security-framework = "3.7"
 objc2-security = { version = "0.3.2", default-features = false, features = ["SecBase"] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSWorkspace"] }
+# Asks macOS for the microphone and reads its answer (AVFoundation's
+# authorisation calls are `unsafe` in `objc2-av-foundation`; this wraps them).
+# Pinned: version 0.1.0 was read in full.
+macos-privacy = "=0.1.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["wayland", "x11"] }

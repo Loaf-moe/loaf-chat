@@ -317,6 +317,7 @@ impl RoomsService {
         let server = user.server_name().to_owned();
         let space_rows = SpaceRows::load(&sync).await;
         let report = SyncReport::new(&sync, finished_before, Support::Unchecked);
+        let calls = CallsService::new(client, media, Arc::clone(runtime)).await;
         let service = Arc::new(Self {
             runtime: Arc::clone(runtime),
             state: SharedObservable::new(SyncState::after(&report, &server)),
@@ -334,7 +335,7 @@ impl RoomsService {
             tasks: Mutex::new(Vec::new()),
             one_shots: Mutex::new(Vec::new()),
             warm_up: Arc::new(Mutex::new(WarmUp::Due)),
-            calls: CallsService::new(client, media, Arc::clone(runtime)),
+            calls,
             profile,
         });
         service.watch_sync();

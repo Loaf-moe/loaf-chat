@@ -7,11 +7,14 @@ use core::pin::pin;
 use futures_util::FutureExt as _;
 use futures_util::future::{Either, select};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
-use loaf_core::calls::{CallStatus, Calls};
+use loaf_core::calls::{
+    AudioDevices, AudioDevicesError, AudioSettings, CallStatus, Calls, DeviceChoice, DeviceFallback, PersonVolume,
+    Voice, Volume,
+};
 use loaf_core::core::{Core, CoreConfig, StartError};
 use loaf_core::ports::secret_store::SecretStoreError;
 use loaf_core::rooms::{LiveList, RoomId, Rooms, SyncState, VectorDiff};
-use loaf_core::session::{Account, Ended, Profile, SessionState};
+use loaf_core::session::{Account, Ended, Profile, SessionState, UserId};
 use loaf_core::timeline::{QueueError, Timeline, TimelineRow, TimelineState, Unsent};
 
 use crate::ui::message_list::ListChange;
@@ -164,14 +167,46 @@ impl Bridge {
         // The status now is ready at once; none is ready only once the
         // account has been signed out, which leaves it in no call.
         let status = statuses.next().now_or_never().flatten().unwrap_or(CallStatus::None);
+        let (mut audio, mut voices, mut fallbacks) = (calls.audio()?, calls.voices()?, calls.device_fallbacks()?);
+        // The settings now are ready at once, as the status is.
+        let settings = audio.next().now_or_never().flatten().unwrap_or_default();
         Ok(cx.new(|cx| ObservedCall {
             calls,
             status,
-            _listen: keep_current(
-                cx,
-                async move || statuses.next().await,
-                |observed: &mut ObservedCall, status| observed.status = status,
-            ),
+            audio: settings,
+            voices: Vec::new(),
+            _listen: [
+                keep_current(
+                    cx,
+                    async move || statuses.next().await,
+                    |observed: &mut ObservedCall, status| observed.status = status,
+                ),
+                keep_current(
+                    cx,
+                    async move || audio.next().await,
+                    |observed: &mut ObservedCall, settings| observed.audio = settings,
+                ),
+                // Levels change many times a second: they are an event of
+                // their own, so only what draws voices follows them.
+                cx.spawn(async move |observed, cx| {
+                    while let Some(now) = voices.next().await {
+                        let updated = observed.update(cx, |observed, cx| {
+                            observed.voices = now;
+                            cx.emit(VoicesChange);
+                        });
+                        if updated.is_err() {
+                            break;
+                        }
+                    }
+                }),
+                cx.spawn(async move |observed, cx| {
+                    while let Some(fallback) = fallbacks.next().await {
+                        if observed.update(cx, |_, cx| cx.emit(fallback)).is_err() {
+                            break;
+                        }
+                    }
+                }),
+            ],
         }))
     }
 
@@ -301,9 +336,24 @@ pub struct ObservedCall {
     calls: Calls,
     /// What the core last published.
     status: CallStatus,
-    /// Applies the core's statuses to this entity.
-    _listen: Task<()>,
+    /// The account's audio settings, as the core last published them.
+    audio: AudioSettings,
+    /// Who in the call is speaking and who is muted, as the core last
+    /// published it.
+    voices: Vec<Voice>,
+    /// Apply the core's statuses, settings and voices to this entity, and
+    /// emit each change of the voices and each device that falls back.
+    _listen: [Task<()>; 4],
 }
+
+impl EventEmitter<DeviceFallback> for ObservedCall {}
+
+/// Who in the call speaks or is muted changed; [`ObservedCall::voices`]
+/// has them. Its observers aren't notified of this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VoicesChange;
+
+impl EventEmitter<VoicesChange> for ObservedCall {}
 
 impl ObservedCall {
     /// What the core last published.
@@ -321,6 +371,62 @@ impl ObservedCall {
     /// Leaves the call; see [`Calls::leave`] for when the task ends.
     pub fn leave(&self, cx: &App) -> Task<()> {
         cx.background_spawn(self.calls.leave())
+    }
+
+    /// The account's audio settings.
+    #[must_use]
+    pub const fn audio(&self) -> &AudioSettings {
+        &self.audio
+    }
+
+    /// Who in the call is speaking and who is muted; nobody outside a call.
+    #[must_use]
+    pub fn voices(&self) -> &[Voice] {
+        &self.voices
+    }
+
+    /// Reads the machine's audio devices as they are now, away from the
+    /// thread that draws: the machine can take a while to answer. See
+    /// [`Calls::audio_devices`].
+    pub fn audio_devices(&self, cx: &App) -> Task<Result<AudioDevices, AudioDevicesError>> {
+        let calls = self.calls.clone();
+        cx.background_spawn(async move { calls.audio_devices() })
+    }
+
+    /// Mutes or unmutes the microphone; see [`Calls::set_muted`].
+    pub fn set_muted(&self, muted: bool) {
+        self.calls.set_muted(muted);
+    }
+
+    /// Sends the microphone at `volume`.
+    pub fn set_microphone_volume(&self, volume: Volume) {
+        self.calls.set_microphone_volume(volume);
+    }
+
+    /// Plays every call at `volume`.
+    pub fn set_playback_volume(&self, volume: Volume) {
+        self.calls.set_playback_volume(volume);
+    }
+
+    /// Plays `person` at `volume` of what they send.
+    pub fn set_volume_of(&self, person: &UserId, volume: PersonVolume) {
+        self.calls.set_volume_of(person, volume);
+    }
+
+    /// Captures from `choice`.
+    pub fn choose_input(&self, choice: DeviceChoice) {
+        self.calls.choose_input(choice);
+    }
+
+    /// Plays on `choice`.
+    pub fn choose_output(&self, choice: DeviceChoice) {
+        self.calls.choose_output(choice);
+    }
+
+    /// Publishes the microphone again where it couldn't be; see
+    /// [`Calls::retry_microphone`].
+    pub fn retry_microphone(&self) {
+        self.calls.retry_microphone();
     }
 }
 

@@ -82,22 +82,19 @@ pub(crate) fn host_with_port(url: &str) -> String {
     Url::parse(url).map_or_else(|_| url.to_owned(), |url| url_host(&url))
 }
 
-/// The backends a device must connect to, to hear a call: each distinct
-/// backend of `others` (every other member's first preferred one, `None`
-/// for a member that names none), in the order given, or `own` alone when
-/// nobody else names one.
+/// The backends a device must connect to, to be in a call: `own`, where it
+/// sends its media, then each other distinct backend of `others` (every
+/// other member's first preferred one, `None` for a member that names
+/// none), in the order given.
 pub(crate) fn backends_to_connect<'backend>(
     own: &'backend Backend,
     others: impl IntoIterator<Item = Option<&'backend Backend>>,
 ) -> Vec<&'backend Backend> {
-    let mut backends: Vec<&Backend> = Vec::new();
+    let mut backends: Vec<&Backend> = vec![own];
     for backend in others.into_iter().flatten() {
         if !backends.iter().any(|known| known.is_same_as(backend)) {
             backends.push(backend);
         }
-    }
-    if backends.is_empty() {
-        backends.push(own);
     }
     backends
 }
@@ -111,7 +108,19 @@ mod unit_tests {
     }
 
     #[test]
-    fn an_empty_call_connects_to_the_homeservers_own_backend() {
+    fn the_own_backend_is_always_connected() {
+        let own = backend("https://own.test");
+        let others = [backend("https://one.test"), backend("https://two.test")];
+
+        let apart = backends_to_connect(&own, others.iter().map(Some));
+        let shared = backends_to_connect(&own, [Some(&own), Some(&others[0])]);
+
+        assert_eq!(apart, [&own, &others[0], &others[1]]);
+        assert_eq!(shared, [&own, &others[0]]);
+    }
+
+    #[test]
+    fn an_empty_call_connects_to_the_own_backend_alone() {
         let own = backend("https://rtc.home.example");
         assert_eq!(backends_to_connect(&own, []), [&own]);
     }
@@ -121,7 +130,7 @@ mod unit_tests {
         let own = backend("https://rtc.home.example");
         let theirs = backend("https://rtc.away.example");
         let others = [Some(&theirs), Some(&theirs)];
-        assert_eq!(backends_to_connect(&own, others), [&theirs]);
+        assert_eq!(backends_to_connect(&own, others), [&own, &theirs]);
     }
 
     #[test]
@@ -130,14 +139,14 @@ mod unit_tests {
         let first = backend("https://rtc.one.example");
         let second = backend("https://rtc.two.example");
         let others = [Some(&first), Some(&second), Some(&first)];
-        assert_eq!(backends_to_connect(&own, others), [&first, &second]);
+        assert_eq!(backends_to_connect(&own, others), [&own, &first, &second]);
     }
 
     #[test]
     fn a_member_with_no_backend_is_skipped() {
         let own = backend("https://rtc.home.example");
         let theirs = backend("https://rtc.away.example");
-        assert_eq!(backends_to_connect(&own, [None, Some(&theirs)]), [&theirs]);
+        assert_eq!(backends_to_connect(&own, [None, Some(&theirs)]), [&own, &theirs]);
     }
 
     #[test]
@@ -161,7 +170,7 @@ mod unit_tests {
         let own = backend("https://rtc.home.example");
         let bare = backend("https://rtc.example/jwt");
         let slashed = backend("https://rtc.example/jwt/");
-        assert_eq!(backends_to_connect(&own, [Some(&bare), Some(&slashed)]), [&bare]);
+        assert_eq!(backends_to_connect(&own, [Some(&bare), Some(&slashed)]), [&own, &bare]);
     }
 
     #[test]

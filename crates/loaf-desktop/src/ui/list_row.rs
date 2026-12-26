@@ -5,8 +5,8 @@
 
 use gpui::{
     AnyElement, App, BoxShadow, ClickEvent, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, RenderOnce, SharedString, Styled as _, Window, div, point, prelude::FluentBuilder as _,
-    px,
+    MouseButton, ParentElement as _, Pixels, RenderOnce, SharedString, Styled as _, Window, div, point,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::Icon;
 use gpui_component::list::ListItem;
@@ -18,6 +18,8 @@ use crate::ui::theme::{CONTROL_SM, ICON_SM, LINE_FOCUS, RADIUS_MD, SPACE_1, SPAC
 
 /// What a click runs.
 type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+/// What a right-click runs.
+type OnSecondaryClick = Box<dyn Fn(&mut Window, &mut App)>;
 
 /// What sits at the start of a row.
 #[derive(Clone)]
@@ -82,6 +84,8 @@ pub struct ListRow {
     end: Option<AnyElement>,
     /// What a click runs.
     on_click: Option<OnClick>,
+    /// What a right-click runs.
+    on_secondary_click: Option<OnSecondaryClick>,
 }
 
 impl ListRow {
@@ -95,6 +99,7 @@ impl ListRow {
             nested: false,
             end: None,
             on_click: None,
+            on_secondary_click: None,
         }
     }
 
@@ -133,10 +138,34 @@ impl ListRow {
         self
     }
 
-    /// The name's colour and the lead icon's, from `scheme`: `ink-muted`
-    /// for both when muted, `ink` for both when selected, else `ink-body`
-    /// and `ink-muted`.
-    const fn inks(&self, scheme: &Scheme) -> RowInks {
+    /// Runs `handler` on a right-click, in any state: a muted row's too.
+    #[must_use]
+    pub fn on_secondary_click(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_secondary_click = Some(Box::new(handler));
+        self
+    }
+
+    /// Whether it is led by the avatar of a person speaking in a call.
+    fn is_speaking(&self) -> bool {
+        matches!(&self.lead, Lead::Avatar(avatar) if avatar.is_ringed())
+    }
+
+    /// Whether it is led by the avatar of a person in a call whose
+    /// microphone is off.
+    fn is_microphone_off(&self) -> bool {
+        matches!(&self.lead, Lead::Avatar(avatar) if avatar.is_muted())
+    }
+
+    /// The name's colour and the lead icon's, from `scheme`: `ink` for the
+    /// name of a person speaking; else `ink-muted` for both when muted,
+    /// `ink` for both when selected, else `ink-body` and `ink-muted`.
+    fn inks(&self, scheme: &Scheme) -> RowInks {
+        if self.is_speaking() {
+            return RowInks {
+                name: scheme.ink,
+                icon: scheme.ink_muted,
+            };
+        }
         match self.state {
             RowState::Plain | RowState::Highlighted => RowInks {
                 name: scheme.ink_body,
@@ -190,6 +219,15 @@ impl RenderOnce for ListRow {
         let highlighted = self.state == RowState::Highlighted;
         let state_word = self.state.selector_word();
         let ring = self.focus_ring(&scheme);
+        let microphone_off = self.is_microphone_off().then(|| {
+            let selector = format!("list-row {} mic-off", self.name);
+            div()
+                .debug_selector(move || selector)
+                .flex_none()
+                .size(ICON_SM)
+                .child(Icon::new(IconName::MicOff).size(ICON_SM).text_color(scheme.ink_muted))
+        });
+        let on_secondary_click = self.on_secondary_click;
         let on_click = self.on_click.filter(|_| self.state != RowState::Muted);
         let pressable = on_click.is_some();
         let (row_name, content_name, text_name) = (self.name.clone(), self.name.clone(), self.name.clone());
@@ -206,7 +244,7 @@ impl RenderOnce for ListRow {
         // draws no selected fill while disabled, so a selected row stays
         // enabled; a selected item takes no hover fill, and with nothing to
         // run it takes no press.
-        ListItem::new(self.id)
+        let row = ListItem::new(self.id)
             .debug_selector(move || format!("list-row {row_name}"))
             .selected(selected)
             .disabled(!pressable && !selected)
@@ -246,9 +284,22 @@ impl RenderOnce for ListRow {
                             .when(selected, |name| name.font_weight(FontWeight::SEMIBOLD))
                             .child(self.name),
                     )
+                    .children(microphone_off)
                     .children(self.end),
             )
-            .when_some(on_click, |row, handler| row.on_click(handler))
+            .when_some(on_click, |row, handler| row.on_click(handler));
+        // gpui-component's item takes no mouse press while disabled, as a
+        // muted row is, so the right-click is taken around it.
+        match on_secondary_click {
+            Some(handler) => div()
+                .flex_none()
+                .w_full()
+                .min_w_0()
+                .on_mouse_down(MouseButton::Right, move |_, window, cx| handler(window, cx))
+                .child(row)
+                .into_any_element(),
+            None => row.into_any_element(),
+        }
     }
 }
 
@@ -317,7 +368,9 @@ mod unit_tests {
     use gpui_component::ActiveTheme as _;
 
     use super::*;
-    use crate::test_support::themed_window;
+    use crate::test_support::{bounds, themed_window};
+    use crate::ui::avatar::VoiceMark;
+    use crate::ui::theme::Theme;
 
     /// How wide the test column is.
     const COLUMN: Pixels = px(240.0);
@@ -443,6 +496,101 @@ mod unit_tests {
         assert_eq!(first.size.height, ListSection::height(true));
         assert_eq!(later.size.height, ListSection::height(false));
         assert!(first.size.height < later.size.height, "{first:?} {later:?}");
+    }
+
+    /// The people under a voice channel: one speaking, one muted, one
+    /// quiet, each a nested muted row counting its right-clicks.
+    struct InCall {
+        /// How many right-clicks the rows took.
+        clicks: Rc<Cell<u32>>,
+    }
+
+    impl Render for InCall {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let person = |name: &'static str, avatar: Avatar| {
+                let clicks = Rc::clone(&self.clicks);
+                ListRow::new(name, name)
+                    .lead(Lead::Avatar(avatar))
+                    .nested()
+                    .state(RowState::Muted)
+                    .on_secondary_click(move |_, _| clicks.set(clicks.get().saturating_add(1)))
+            };
+            div()
+                .flex()
+                .flex_col()
+                .w(COLUMN)
+                .child(person(
+                    "Myra",
+                    Avatar::person("@myra:x", "Myra").voice(VoiceMark::Speaking(40)),
+                ))
+                .child(person(
+                    "Juno",
+                    Avatar::person("@juno:x", "Juno").voice(VoiceMark::Muted),
+                ))
+                .child(person("Odo", Avatar::person("@odo:x", "Odo")))
+        }
+    }
+
+    /// Opens the people in a call; `clicks` counts their right-clicks.
+    fn open_call(cx: &mut TestAppContext, clicks: Rc<Cell<u32>>) -> &mut VisualTestContext {
+        let (_, cx) = themed_window(cx, WindowAppearance::Light, |_, _| InCall { clicks });
+        cx.run_until_parked();
+        cx
+    }
+
+    #[gpui::test]
+    #[expect(clippy::arithmetic_side_effects, reason = "pixel positions are small")]
+    fn a_muted_row_ends_in_mic_off(cx: &mut TestAppContext) {
+        let cx = open_call(cx, Rc::default());
+        let (row, icon) = (bounds(cx, "list-row Juno"), bounds(cx, "list-row Juno mic-off"));
+
+        assert_eq!(icon.size.width, ICON_SM);
+        assert_eq!(icon.right(), row.right() - SPACE_2);
+        assert!(icon.left() >= bounds(cx, "list-row Juno text").right());
+        assert!(cx.debug_bounds("list-row Myra mic-off").is_none());
+        assert!(cx.debug_bounds("list-row Odo mic-off").is_none());
+    }
+
+    #[gpui::test]
+    fn a_speaking_persons_avatar_is_ringed_in_the_row(cx: &mut TestAppContext) {
+        let cx = open_call(cx, Rc::default());
+
+        assert!(cx.debug_bounds("avatar @myra:x ring").is_some());
+        assert!(cx.debug_bounds("avatar @odo:x ring").is_none());
+    }
+
+    #[test]
+    fn a_speaking_persons_name_is_in_ink_on_a_muted_row() {
+        let scheme = Theme::matcha().light;
+        let row = |avatar: Avatar| {
+            ListRow::new("row", "Myra")
+                .lead(Lead::Avatar(avatar))
+                .state(RowState::Muted)
+        };
+        let person = || Avatar::person("@myra:x", "Myra");
+
+        assert_eq!(
+            row(person().voice(VoiceMark::Speaking(1))).inks(&scheme).name,
+            scheme.ink
+        );
+        assert_eq!(row(person()).inks(&scheme).name, scheme.ink_muted);
+        assert_eq!(
+            row(person().voice(VoiceMark::Muted)).inks(&scheme).name,
+            scheme.ink_muted
+        );
+    }
+
+    #[gpui::test]
+    fn a_right_click_on_a_muted_row_runs_its_handler_and_a_left_click_runs_nothing(cx: &mut TestAppContext) {
+        let clicks = Rc::new(Cell::new(0));
+        let cx = open_call(cx, Rc::clone(&clicks));
+        let row = bounds(cx, "list-row Odo").center();
+
+        cx.simulate_click(row, Modifiers::none());
+        assert_eq!(clicks.get(), 0);
+        cx.simulate_mouse_down(row, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(row, MouseButton::Right, Modifiers::none());
+        assert_eq!(clicks.get(), 1);
     }
 
     /// One row in a column, in the state given.

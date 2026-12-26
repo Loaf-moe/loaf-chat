@@ -4,18 +4,25 @@ use alloc::sync::Arc;
 use core::slice::from_ref;
 use core::time::Duration;
 
-use loaf_core::calls::{CallConnection, CallError, CallStage, CallStatus, CallStatuses, Calls};
+use loaf_core::calls::{
+    AudioDevices, AudioDevicesError, AudioSettings, Call, CallConnection, CallError, CallStage, CallStatus,
+    CallStatuses, Calls, DeviceChoice, DeviceName, Level, NotHeard, PersonVolume, PlayedVolume, Voice, Volume,
+};
 use loaf_core::core::Core;
-use loaf_core::fakes::FakeConnection;
-use loaf_core::ports::media_engine::{MediaEncryption, MediaEnd, MediaError, MediaEvent};
+use loaf_core::fakes::{FakeConnection, FakeMediaEngine};
+use loaf_core::ports::media_engine::{
+    DeviceNotUsed, MediaEncryption, MediaEnd, MediaError, MediaEvent, MediaVoice, MicrophoneError,
+};
 use loaf_core::rooms::RoomId;
 use loaf_core::session::{Ended, UserId};
 use loaf_core::test_support::{
     CallDevice, CallHomeserver, HeldResponse, MembersAnswer, RoomListAnswer, SyncedRoom, SyncedToDevice,
     ToDeviceAnswer, TokenService, break_call_memberships, extend_call_membership, forget_encryption,
-    mend_call_memberships, mount_call_backend, mount_members, mount_sliding_sync, mount_to_device,
-    restart_delayed_leave, start_token_service,
+    is_call_audio_kept, keep_call_audio, mend_call_memberships, mount_call_backend, mount_members, mount_sliding_sync,
+    mount_to_device, restart_delayed_leave, start_token_service,
 };
+use matrix_sdk::ruma::serde::Base64;
+use matrix_sdk::ruma::serde::base64::Standard;
 use serde_json::{Value, json};
 use tokio::time::timeout;
 use wiremock::http::Method;
@@ -23,7 +30,12 @@ use wiremock::matchers::{body_json, body_partial_json, method, path_regex, query
 use wiremock::{Mock, MockBuilder, MockServer, ResponseTemplate};
 
 use crate::lists::{rooms, wait_until_ready};
-use crate::support::{MockHomeserver, TestDevice, account, empty_ok, launch_signed_in, matrix_error, wait_until};
+use crate::support::{MockHomeserver, TestDevice, account, empty_ok, launch_signed_in, matrix_error, quit, wait_until};
+
+/// The devices a call captures from and plays on.
+mod devices;
+/// This device's key in an encrypted call.
+mod own_key;
 
 /// The voice channel the tests join.
 const LOUNGE: &str = "!v:x";
@@ -59,7 +71,12 @@ async fn account_in(room: SyncedRoom) -> Fixture {
 
 /// Signs in to an account in `rooms` and waits for the first sync.
 async fn account_in_rooms(synced: &[SyncedRoom]) -> Fixture {
-    let homeserver = MockHomeserver::new().await;
+    account_on(MockHomeserver::new().await, synced).await
+}
+
+/// Signs in to an account in `rooms` on `homeserver` and waits for the
+/// first sync.
+async fn account_on(homeserver: MockHomeserver, synced: &[SyncedRoom]) -> Fixture {
     let device = TestDevice::new();
     let tokens = start_token_service().await;
     let call_homeserver = mount_call_backend(&homeserver.mock, &tokens.url()).await;
@@ -213,6 +230,40 @@ impl Fixture {
                 CallStatus::None | CallStatus::Active(_) => {}
             }
         }
+    }
+
+    /// Reads the statuses until a connected call has `unsent`, and returns
+    /// the call.
+    async fn wait_for_unsent(&self, unsent: &[NotHeard]) -> Call {
+        let mut statuses = self.calls().status().unwrap();
+        loop {
+            match next(&mut statuses).await.unwrap() {
+                CallStatus::Active(call) if call.connection == CallConnection::Connected && call.unsent == unsent => {
+                    return call;
+                }
+                CallStatus::Ended {
+                    room: _,
+                    error,
+                    during: _,
+                } => panic!("the call ended: {error}"),
+                CallStatus::None | CallStatus::Active(_) => {}
+            }
+        }
+    }
+
+    /// The latest connection to the homeserver's own backend.
+    fn own_connection(&self) -> FakeConnection {
+        self.connection_to(&self.tokens).unwrap()
+    }
+
+    /// Waits until the microphone was published on the own backend as
+    /// `published` says: muted or not at each publish, oldest first.
+    async fn wait_for_published(&self, published: &[bool]) {
+        wait_until(async || {
+            self.connection_to(&self.tokens)
+                .is_some_and(|connection| connection.published == published)
+        })
+        .await;
     }
 
     /// Reads the statuses until the call the account had joined has ended,
@@ -589,14 +640,13 @@ async fn a_membership_this_device_left_behind_is_replaced() {
 }
 
 #[tokio::test]
-async fn another_persons_backend_is_the_one_connected_to() {
+async fn another_persons_backend_is_connected_beside_the_own() {
     let theirs = start_token_service().await;
     let fixture = account_in(lounge_room().in_call_on(&theirs.url(), &[myra()])).await;
     fixture.join_lounge().await;
 
-    assert_eq!(theirs.requests().len(), 1);
-    assert_eq!(fixture.tokens.requests(), NONE);
-    // The membership still names the account's own homeserver's backend.
+    wait_until(async || theirs.requests().len() == 1 && fixture.tokens.requests().len() == 1).await;
+    // The membership names the account's own homeserver's backend.
     assert_eq!(
         fixture.memberships()[0]["foci_preferred"][0]["livekit_service_url"],
         json!(fixture.tokens.url())
@@ -1060,7 +1110,12 @@ async fn a_persons_key_reaches_the_backend_under_their_identity() {
     fixture.to_device.send(key_of(&myra(), LOUNGE, 0));
 
     let expected = [("@myra:example.org:MYRA".to_owned(), 0, KEY.to_vec())];
-    wait_until(async || fixture.connection_to(&theirs).unwrap().keys == expected).await;
+    wait_until(async || {
+        fixture
+            .connection_to(&theirs)
+            .is_some_and(|connection| connection.keys == expected)
+    })
+    .await;
     // A connection that drops keeps the keys it was given.
     fixture.emit(&theirs, MediaEvent::Reconnecting);
     wait_for_connection(&mut fixture.calls().status().unwrap(), CallConnection::Reconnecting).await;
@@ -1096,7 +1151,7 @@ async fn a_key_for_another_room_or_from_outside_the_call_never_reaches_the_engin
     // Keys are read in order, so the others were read before this one.
     fixture.to_device.send(key_of(&myra(), LOUNGE, 2));
 
-    wait_until(async || !fixture.connection_to(&theirs).unwrap().keys.is_empty()).await;
+    fixture.wait_for_key_on(&theirs).await;
     let expected = [("@myra:example.org:MYRA".to_owned(), 2, KEY.to_vec())];
     assert_eq!(fixture.connection_to(&theirs).unwrap().keys, expected);
 }
@@ -1127,7 +1182,7 @@ async fn a_key_that_comes_before_its_senders_membership_is_kept() {
         .await;
     fixture.to_device.send(key_of(&carol(), LOUNGE, 0));
     fixture.to_device.send(key_of(&myra(), LOUNGE, 0));
-    wait_until(async || !fixture.connection_to(&theirs).unwrap().keys.is_empty()).await;
+    fixture.wait_for_key_on(&theirs).await;
 
     fixture.sync.set(&[room.in_call_on(&theirs.url(), &[carol()])], 1);
 
@@ -1174,7 +1229,7 @@ async fn the_call_is_back_once_every_connection_is() {
         .in_call_on(&second.url(), &[carol()]);
     let fixture = account_in(room).await;
     fixture.join_lounge().await;
-    wait_until(async || fixture.device.media.connections().len() == 2).await;
+    wait_until(async || fixture.device.media.connections().len() == 3).await;
     let mut statuses = fixture.calls().status().unwrap();
     fixture.emit(&second, MediaEvent::Reconnecting);
     wait_for_connection(&mut statuses, CallConnection::Reconnecting).await;
@@ -1257,7 +1312,7 @@ async fn a_person_on_another_backend_gets_a_connection_and_loses_it() {
     let joined = room.in_call_on(&second.url(), &[carol()]);
     fixture.sync.set(from_ref(&joined), 1);
     wait_until(async || fixture.connection_to(&second).is_some()).await;
-    assert_eq!(fixture.device.media.connections().len(), 2);
+    assert_eq!(fixture.device.media.connections().len(), 3);
 
     fixture.sync.set(&[joined.left_call("@carol:example.org", "CAROL")], 1);
     wait_until(async || fixture.connection_to(&second).unwrap().disconnected).await;
@@ -1366,15 +1421,17 @@ async fn every_backend_failing_at_join_ends_the_call() {
         .in_call_on(&first.url(), &[myra()])
         .in_call_on(&second.url(), &[carol()]);
     let fixture = account_in(room).await;
-    for service in [&first, &second] {
+    for service in [&fixture.tokens, &first, &second] {
         fixture
             .device
             .media
             .fail_connects_to(&service.sfu_host(), MediaError::Unreachable);
     }
 
-    // The error is that of the backend whose people joined first.
-    let unreachable = CallError::BackendUnreachable { host: first.sfu_host() };
+    // The error is the own backend's.
+    let unreachable = CallError::BackendUnreachable {
+        host: fixture.tokens.sfu_host(),
+    };
     assert_eq!(fixture.fail_to_join_lounge().await, unreachable);
     fixture.calls().leave().await;
     assert_eq!(fixture.memberships(), NONE);
@@ -1532,6 +1589,10 @@ async fn an_own_backend_that_fails_once_everyone_left_leaves_nobody_unheard() {
     let fixture = account_in(room.clone()).await;
     fixture.tokens.refuse(403, "M_FORBIDDEN", "not here");
     fixture.join_lounge().await;
+    // The own backend's refusal comes after the call is connected.
+    fixture
+        .wait_for_unsent(&[NotHeard::Backend(refused_by(&fixture.tokens))])
+        .await;
     let mut statuses = fixture.calls().status().unwrap();
     let connected = next(&mut statuses).await;
 
@@ -1580,7 +1641,8 @@ async fn a_call_is_connected_while_another_backend_is_still_tried() {
 
     let status = next(&mut fixture.calls().status().unwrap()).await.unwrap();
     assert!(matches!(status, CallStatus::Active(call) if call.unheard.is_empty()));
-    assert_eq!(fixture.device.media.connections().len(), 1);
+    // The own backend's and the first's.
+    wait_until(async || fixture.device.media.connections().len() == 2).await;
     fixture.to_device.send(key_of(&carol(), LOUNGE, 0));
     fixture.wait_for_key_on(&first).await;
     held.release();
@@ -1603,13 +1665,16 @@ async fn leaving_while_a_backend_still_connects_leaves_nothing_connected() {
     fixture.device.media.hold_connects_to(&slow.sfu_host());
     fixture.join_lounge().await;
     wait_until(async || slow.requests().len() == 1).await;
+    // The own backend and the first are connected; the slow one is held.
+    wait_until(async || fixture.device.media.connections().len() == 2).await;
 
     fixture.calls().leave().await;
     fixture.device.media.release_connects();
 
+    // The own backend's and the first's; the slow one's was given up on.
     let connections = fixture.device.media.connections();
-    assert_eq!(connections.len(), 1);
-    assert!(connections[0].disconnected);
+    assert_eq!(connections.len(), 2);
+    assert!(connections.iter().all(|made| made.disconnected));
     assert_eq!(fixture.memberships().last(), Some(&json!({})));
 }
 
@@ -1685,7 +1750,7 @@ async fn a_connection_that_ends_is_reported_while_another_still_closes() {
         .in_call_on(&second.url(), &[carol()]);
     let fixture = account_in(room).await;
     fixture.join_lounge().await;
-    wait_until(async || fixture.device.media.connections().len() == 2).await;
+    wait_until(async || fixture.device.media.connections().len() == 3).await;
     fixture.device.media.hang_disconnects_from(&second.sfu_host());
 
     fixture.emit(&first, MediaEvent::Ended(MediaEnd::Removed));
@@ -1720,6 +1785,10 @@ async fn someone_who_joins_a_failed_backend_is_unheard_once_it_fails_for_them() 
     let fixture = account_in(room.clone()).await;
     fixture.tokens.refuse(403, "M_FORBIDDEN", "not here");
     fixture.join_lounge().await;
+    // The own backend's refusal comes after the call is connected.
+    fixture
+        .wait_for_unsent(&[NotHeard::Backend(refused_by(&fixture.tokens))])
+        .await;
     let connected = next(&mut fixture.calls().status().unwrap()).await;
     let alone = room.left_call("@myra:example.org", "MYRA");
     fixture.sync.set(from_ref(&alone), 1);
@@ -1814,4 +1883,467 @@ async fn leaving_the_room_while_joining_ends_the_join() {
             during: CallStage::Joining,
         }
     );
+}
+
+/// The audio settings `calls` has now.
+async fn audio_of(calls: &Calls) -> AudioSettings {
+    timeout(Duration::from_secs(5), calls.audio().unwrap().next())
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+/// The device the machine calls `name`.
+fn device_named(name: &str) -> DeviceChoice {
+    DeviceChoice::Device(DeviceName::from(name))
+}
+
+/// Carol's user id.
+fn carol_id() -> UserId {
+    UserId::try_from("@carol:example.org").unwrap()
+}
+
+/// Sets every audio setting of `calls` to what [`changed_settings`] has.
+fn change_every_setting(calls: &Calls) {
+    calls.set_muted(true);
+    calls.set_microphone_volume(Volume::try_from(40).unwrap());
+    calls.set_playback_volume(Volume::try_from(70).unwrap());
+    calls.set_volume_of(&carol_id(), PersonVolume::try_from(150).unwrap());
+    calls.choose_input(device_named("Yeti Nano"));
+    calls.choose_output(device_named("Headphones"));
+}
+
+/// The settings after [`change_every_setting`], `muted` or not.
+fn changed_settings(muted: bool) -> AudioSettings {
+    AudioSettings {
+        muted,
+        microphone_volume: Volume::try_from(40).unwrap(),
+        playback_volume: Volume::try_from(70).unwrap(),
+        input: device_named("Yeti Nano"),
+        output: device_named("Headphones"),
+        volumes: vec![(carol_id(), PersonVolume::try_from(150).unwrap())],
+    }
+}
+
+#[tokio::test]
+async fn settings_changed_outside_a_call_are_reported() {
+    let fixture = account_in_lounge().await;
+    let calls = fixture.calls();
+    assert_eq!(audio_of(&calls).await, AudioSettings::default());
+
+    change_every_setting(&calls);
+
+    assert_eq!(audio_of(&calls).await, changed_settings(true));
+}
+
+#[tokio::test]
+async fn a_person_set_back_to_as_sent_is_no_longer_listed() {
+    let fixture = account_in_lounge().await;
+    let calls = fixture.calls();
+    calls.set_volume_of(&carol_id(), PersonVolume::try_from(150).unwrap());
+
+    calls.set_volume_of(&carol_id(), PersonVolume::default());
+
+    assert_eq!(audio_of(&calls).await.volumes, vec![]);
+}
+
+#[tokio::test]
+async fn the_settings_outlast_the_session_and_mute_doesnt() {
+    let mut fixture = account_in_lounge().await;
+    change_every_setting(&fixture.calls());
+    let signed_in = account(&fixture.core).unwrap();
+    wait_until(async || is_call_audio_kept(&signed_in).await).await;
+    quit(fixture.core).await;
+    // The app starts again with an engine that was told nothing.
+    fixture.device.media = FakeMediaEngine::new();
+
+    fixture.core = fixture.device.launch().await;
+
+    assert_eq!(audio_of(&fixture.calls()).await, changed_settings(false));
+    assert_eq!(fixture.device.media.microphone_volume(), Volume::try_from(40).unwrap());
+    assert_eq!(
+        fixture.device.media.chosen(),
+        (device_named("Yeti Nano"), device_named("Headphones"))
+    );
+}
+
+#[tokio::test]
+async fn a_stored_value_that_cant_be_read_gives_the_defaults() {
+    let past_its_top = json!({
+        "microphone_volume": 101_u8,
+        "playback_volume": 100_u8,
+        "input": null,
+        "output": null,
+        "volumes": [],
+    });
+    for stored in [b"nonsense".to_vec(), past_its_top.to_string().into_bytes()] {
+        let mut fixture = account_in_lounge().await;
+        keep_call_audio(&account(&fixture.core).unwrap(), stored).await.unwrap();
+        quit(fixture.core).await;
+
+        fixture.core = fixture.device.launch().await;
+        wait_until_ready(&mut rooms(&fixture.core).sync().unwrap()).await;
+
+        assert_eq!(audio_of(&fixture.calls()).await, AudioSettings::default());
+        fixture.join_lounge().await;
+    }
+}
+
+#[tokio::test]
+async fn a_volume_and_a_device_reach_the_engine_outside_a_call() {
+    let fixture = account_in_lounge().await;
+    let calls = fixture.calls();
+
+    calls.set_microphone_volume(Volume::try_from(40).unwrap());
+    calls.choose_input(device_named("Yeti Nano"));
+    calls.choose_output(device_named("Headphones"));
+
+    assert_eq!(fixture.device.media.microphone_volume(), Volume::try_from(40).unwrap());
+    assert_eq!(
+        fixture.device.media.chosen(),
+        (device_named("Yeti Nano"), device_named("Headphones"))
+    );
+}
+
+#[tokio::test]
+async fn joining_publishes_the_microphone_on_the_own_backend() {
+    let theirs = start_token_service().await;
+    let fixture = account_in(lounge_room().in_call_on(&theirs.url(), &[myra()])).await;
+
+    fixture.join_lounge().await;
+
+    fixture.wait_for_published(&[false]).await;
+    assert_eq!(fixture.connection_to(&theirs).unwrap().published, [false; 0]);
+    fixture.wait_for_unsent(&[]).await;
+}
+
+#[tokio::test]
+async fn muting_reaches_the_connection() {
+    let fixture = account_in_lounge().await;
+    fixture.join_lounge().await;
+    fixture.wait_for_published(&[false]).await;
+
+    fixture.calls().set_muted(true);
+
+    wait_until(async || fixture.own_connection().muted == Some(true)).await;
+    fixture.calls().set_muted(false);
+    wait_until(async || fixture.own_connection().muted == Some(false)).await;
+}
+
+#[tokio::test]
+async fn mute_before_the_call_connects_publishes_muted() {
+    let fixture = account_in_lounge().await;
+    fixture.device.media.hold_connects();
+    fixture.calls().join(&lounge());
+    fixture.device.media.wait_for_connect().await;
+
+    fixture.calls().set_muted(true);
+    fixture.device.media.release_connects();
+
+    // The microphone is never live for a moment.
+    fixture.wait_for_published(&[true]).await;
+}
+
+#[tokio::test]
+async fn a_second_call_is_joined_as_muted_as_the_first() {
+    let fixture = account_in_lounge().await;
+    fixture.join_lounge().await;
+    fixture.calls().set_muted(true);
+    fixture.calls().leave().await;
+
+    fixture.join_lounge().await;
+
+    fixture.wait_for_published(&[true]).await;
+}
+
+#[tokio::test]
+async fn a_microphone_that_cant_be_sent_leaves_the_call_listening() {
+    let busy = "the device is busy".to_owned();
+    let refusals = [
+        (MicrophoneError::Refused, NotHeard::MicrophoneRefused),
+        (MicrophoneError::NoInputDevice, NotHeard::NoInputDevice),
+        (
+            MicrophoneError::InputNotOpened { message: busy.clone() },
+            NotHeard::InputNotOpened { text: busy },
+        ),
+    ];
+    for (refusal, unsent) in refusals {
+        let fixture = account_in_lounge().await;
+        fixture.device.media.refuse_microphone(refusal);
+
+        fixture.join_lounge().await;
+
+        let call = fixture.wait_for_unsent(&[unsent]).await;
+        assert_eq!(call.unheard, []);
+        assert_eq!(fixture.own_connection().published, [false; 0]);
+    }
+}
+
+#[tokio::test]
+async fn the_own_backend_failing_leaves_the_others_heard() {
+    let theirs = start_token_service().await;
+    let fixture = account_in(lounge_room().in_call_on(&theirs.url(), &[myra()])).await;
+    fixture
+        .device
+        .media
+        .fail_connects_to(&fixture.tokens.sfu_host(), MediaError::Unreachable);
+
+    fixture.join_lounge().await;
+
+    let unreachable = CallError::BackendUnreachable {
+        host: fixture.tokens.sfu_host(),
+    };
+    let call = fixture.wait_for_unsent(&[NotHeard::Backend(unreachable)]).await;
+    // Nobody is on the own backend, so nobody goes unheard.
+    assert_eq!(call.unheard, []);
+    assert!(fixture.connection_to(&theirs).is_some());
+}
+
+#[tokio::test]
+async fn the_own_backend_coming_up_later_publishes_the_microphone() {
+    let theirs = start_token_service().await;
+    let room = lounge_room().in_call_on(&theirs.url(), &[myra()]);
+    let fixture = account_in(room.clone()).await;
+    fixture.tokens.refuse(403, "M_FORBIDDEN", "not here");
+    fixture.join_lounge().await;
+    fixture
+        .wait_for_unsent(&[NotHeard::Backend(refused_by(&fixture.tokens))])
+        .await;
+    fixture.tokens.accept();
+
+    // Dave joins on the own backend, which is tried again for him.
+    fixture
+        .sync
+        .set(&[room.in_call_on(&fixture.tokens.url(), &[dave()])], 1);
+
+    fixture.wait_for_published(&[false]).await;
+    fixture.wait_for_unsent(&[]).await;
+}
+
+#[tokio::test]
+async fn allowing_the_microphone_publishes_it() {
+    let fixture = account_in_lounge().await;
+    fixture.device.media.refuse_microphone(MicrophoneError::Refused);
+    fixture.join_lounge().await;
+    fixture.wait_for_unsent(&[NotHeard::MicrophoneRefused]).await;
+
+    fixture.device.media.allow_microphone();
+    fixture.calls().retry_microphone();
+
+    fixture.wait_for_published(&[false]).await;
+    fixture.wait_for_unsent(&[]).await;
+}
+
+#[tokio::test]
+async fn choosing_an_input_publishes_again() {
+    let fixture = account_in_lounge().await;
+    fixture.device.media.refuse_microphone(MicrophoneError::NoInputDevice);
+    fixture.join_lounge().await;
+    fixture.wait_for_unsent(&[NotHeard::NoInputDevice]).await;
+
+    fixture.device.media.allow_microphone();
+    fixture.calls().choose_input(device_named("Yeti Nano"));
+
+    fixture.wait_for_published(&[false]).await;
+    fixture.wait_for_unsent(&[]).await;
+}
+
+#[tokio::test]
+async fn a_track_the_backend_refused_is_not_published_again() {
+    let fixture = account_in_lounge().await;
+    fixture.device.media.refuse_microphone(MicrophoneError::NotTaken {
+        message: "track refused".to_owned(),
+    });
+    fixture.join_lounge().await;
+    let refused = NotHeard::MicrophoneNotSent {
+        host: fixture.tokens.sfu_host(),
+        text: "track refused".to_owned(),
+    };
+    fixture.wait_for_unsent(from_ref(&refused)).await;
+    fixture.device.media.allow_microphone();
+
+    fixture.calls().retry_microphone();
+    fixture.calls().choose_input(device_named("Yeti Nano"));
+
+    // The mute reaches the call after both, and nothing was published.
+    fixture.calls().set_muted(true);
+    wait_until(async || audio_of(&fixture.calls()).await.muted).await;
+    fixture.wait_for_unsent(&[refused]).await;
+    assert_eq!(fixture.own_connection().published, [false; 0]);
+}
+
+/// Myra's user id.
+fn myra_id() -> UserId {
+    UserId::try_from("@myra:example.org").unwrap()
+}
+
+/// What playback at `playback` percent plays someone set to `person`
+/// percent at.
+fn played(playback: u8, person: u8) -> PlayedVolume {
+    Volume::try_from(playback)
+        .unwrap()
+        .played_with(PersonVolume::try_from(person).unwrap())
+}
+
+/// What `connection` plays `identity` at; `None` when it wasn't told.
+fn volume_on(connection: &FakeConnection, identity: &str) -> Option<PlayedVolume> {
+    connection
+        .volumes
+        .iter()
+        .find(|(known, _)| known == identity)
+        .map(|&(_, volume)| volume)
+}
+
+/// The voices `calls` has now.
+async fn voices_of(calls: &Calls) -> Vec<Voice> {
+    timeout(Duration::from_secs(5), calls.voices().unwrap().next())
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+/// How the device `identity` sounds on a connection.
+fn reported(identity: &str, speaking: Option<u8>, muted: bool) -> MediaVoice {
+    MediaVoice {
+        identity: identity.to_owned(),
+        speaking: speaking.map(|level| Level::try_from(level).unwrap()),
+        muted,
+    }
+}
+
+#[tokio::test]
+async fn each_persons_volume_reaches_every_connection_that_carries_them() {
+    let first = start_token_service().await;
+    let second = start_token_service().await;
+    let laptop = CallDevice::joined_ago("@myra:example.org", "LAPTOP", 30_000);
+    let room = lounge_room()
+        .in_call_on(&first.url(), &[myra(), carol()])
+        .in_call_on(&second.url(), &[laptop]);
+    let fixture = account_in(room).await;
+    fixture.join_lounge().await;
+    wait_until(async || fixture.device.media.connections().len() == 3).await;
+
+    fixture
+        .calls()
+        .set_volume_of(&myra_id(), PersonVolume::try_from(150).unwrap());
+
+    wait_until(async || {
+        let on_first = fixture.connection_to(&first).unwrap();
+        let on_second = fixture.connection_to(&second).unwrap();
+        volume_on(&on_first, "@myra:example.org:MYRA") == Some(played(100, 150))
+            && volume_on(&on_second, "@myra:example.org:LAPTOP") == Some(played(100, 150))
+    })
+    .await;
+    // Carol is played as she is sent.
+    let on_first = fixture.connection_to(&first).unwrap();
+    assert_eq!(volume_on(&on_first, "@carol:example.org:CAROL"), Some(played(100, 100)));
+}
+
+#[tokio::test]
+async fn playback_volume_reaches_everyone() {
+    let theirs = start_token_service().await;
+    let fixture = account_in(lounge_room().in_call_on(&theirs.url(), &[myra(), carol()])).await;
+    fixture
+        .calls()
+        .set_volume_of(&carol_id(), PersonVolume::try_from(200).unwrap());
+    fixture.join_lounge().await;
+
+    fixture.calls().set_playback_volume(Volume::try_from(50).unwrap());
+
+    wait_until(async || {
+        let connection = fixture.connection_to(&theirs).unwrap();
+        volume_on(&connection, "@myra:example.org:MYRA") == Some(played(50, 100))
+            && volume_on(&connection, "@carol:example.org:CAROL") == Some(played(50, 200))
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn someone_who_joins_later_is_played_at_their_volume() {
+    let theirs = start_token_service().await;
+    let fixture = account_in_lounge().await;
+    fixture
+        .calls()
+        .set_volume_of(&myra_id(), PersonVolume::try_from(30).unwrap());
+    fixture.join_lounge().await;
+
+    fixture
+        .sync
+        .set(&[lounge_room().in_call_on(&theirs.url(), &[myra()])], 1);
+
+    wait_until(async || {
+        fixture
+            .connection_to(&theirs)
+            .is_some_and(|connection| volume_on(&connection, "@myra:example.org:MYRA") == Some(played(100, 30)))
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn voices_follow_the_engine() {
+    let theirs = start_token_service().await;
+    let fixture = account_in(lounge_room().in_call_on(&theirs.url(), &[myra()])).await;
+    fixture.join_lounge().await;
+    fixture.wait_for_published(&[false]).await;
+    wait_until(async || fixture.connection_to(&theirs).is_some()).await;
+
+    fixture.emit(
+        &theirs,
+        MediaEvent::Voices(vec![reported("@myra:example.org:MYRA", Some(40), false)]),
+    );
+    fixture.emit(
+        &fixture.tokens,
+        MediaEvent::Voices(vec![reported("@alice:example.org:DEVICE1", None, true)]),
+    );
+
+    let expected = [
+        Voice {
+            user: UserId::try_from("@alice:example.org").unwrap(),
+            speaking: None,
+            muted: true,
+        },
+        Voice {
+            user: myra_id(),
+            speaking: Some(Level::try_from(40).unwrap()),
+            muted: false,
+        },
+    ];
+    wait_until(async || voices_of(&fixture.calls()).await == expected).await;
+}
+
+#[tokio::test]
+async fn voices_are_empty_after_leaving() {
+    let fixture = account_in_lounge().await;
+    assert_eq!(voices_of(&fixture.calls()).await, []);
+    fixture.join_lounge().await;
+    fixture.wait_for_published(&[false]).await;
+    fixture.emit(
+        &fixture.tokens,
+        MediaEvent::Voices(vec![reported("@alice:example.org:DEVICE1", Some(20), false)]),
+    );
+    wait_until(async || !voices_of(&fixture.calls()).await.is_empty()).await;
+
+    fixture.calls().leave().await;
+
+    assert_eq!(voices_of(&fixture.calls()).await, []);
+}
+
+#[tokio::test]
+async fn voices_are_empty_once_the_call_ended_by_itself() {
+    let fixture = account_in_lounge().await;
+    fixture.join_lounge().await;
+    fixture.wait_for_published(&[false]).await;
+    fixture.emit(
+        &fixture.tokens,
+        MediaEvent::Voices(vec![reported("@alice:example.org:DEVICE1", Some(20), false)]),
+    );
+    wait_until(async || !voices_of(&fixture.calls()).await.is_empty()).await;
+
+    fixture.emit(&fixture.tokens, MediaEvent::Ended(MediaEnd::Removed));
+
+    let removed = CallError::Removed {
+        host: fixture.tokens.sfu_host(),
+    };
+    assert_eq!(fixture.wait_for_end().await, removed);
+    wait_until(async || voices_of(&fixture.calls()).await.is_empty()).await;
 }

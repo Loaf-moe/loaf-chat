@@ -1,12 +1,20 @@
 //! Media keys: what each sender in an encrypted call encrypts its frames
 //! with, sent to the call's devices as `io.element.call.encryption_keys`.
+//!
+//! The content is the one matrix-js-sdk 45.4.0 (which Element Call 0.30.2
+//! pins) sends devices whose membership is a state event, in
+//! `ToDeviceKeyTransport.ts`: `room_id`, `member_id`, `media_key` (`index`
+//! and `key`, base64), and `member.claimed_device_id`; with `keys` and
+//! `member.id`, the older names of `media_key` and `member_id`, beside
+//! them for clients that read those.
 
 use core::{fmt, mem};
 
 use matrix_sdk::ruma::RoomId as SdkRoomId;
 use matrix_sdk::ruma::serde::Base64;
+use matrix_sdk::ruma::serde::base64::Standard;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::identity::MediaIdentity;
 use crate::rooms::RoomId;
@@ -22,7 +30,9 @@ pub(crate) struct MediaKey {
     pub room: RoomId,
     /// Who sent it.
     pub sender: UserId,
-    /// The identity on the backend of the device that encrypts with it.
+    /// The id of the sender's device that encrypts with it.
+    pub device: String,
+    /// That device's identity on the backend.
     pub identity: MediaIdentity,
     /// Which of the sender's keys this is.
     pub index: u8,
@@ -38,7 +48,9 @@ struct KeyContent {
     /// Which of the sender's devices encrypts with it.
     member: KeyMember,
     /// The key and its index.
-    keys: IndexedKey,
+    media_key: Option<IndexedKey>,
+    /// The key and its index, under the name older clients send it by.
+    keys: Option<IndexedKey>,
 }
 
 /// The device a media key belongs to.
@@ -66,12 +78,39 @@ impl MediaKey {
         if content.member.claimed_device_id.is_empty() {
             return None;
         }
+        let key = content.media_key.or(content.keys)?;
         Some(Self {
             room: RoomId::try_from(content.room_id).ok()?,
             sender: sender.clone(),
             identity: MediaIdentity::new(sender, &content.member.claimed_device_id),
-            index: content.keys.index,
-            key: content.keys.key.into_inner(),
+            device: content.member.claimed_device_id,
+            index: key.index,
+            key: key.key.into_inner(),
+        })
+    }
+
+    /// The key at `index` that the device `device` of `sender` encrypts
+    /// with in `room`'s call.
+    pub(crate) fn of_device(room: &RoomId, sender: &UserId, device: &str, index: u8, key: Vec<u8>) -> Self {
+        Self {
+            room: room.clone(),
+            sender: sender.clone(),
+            device: device.to_owned(),
+            identity: MediaIdentity::new(sender, device),
+            index,
+            key,
+        }
+    }
+
+    /// The content of the event that carries this key to another device.
+    pub(crate) fn content(&self) -> Value {
+        let media_key = json!({ "index": self.index, "key": padded_base64(&self.key) });
+        json!({
+            "room_id": self.room.as_str(),
+            "member_id": self.identity.as_str(),
+            "media_key": media_key,
+            "keys": media_key,
+            "member": { "claimed_device_id": self.device, "id": self.identity.as_str() },
         })
     }
 
@@ -163,6 +202,15 @@ fn put_key(keys: &mut Vec<MediaKey>, key: MediaKey) {
     keys.push(key);
 }
 
+/// `bytes` in base64 with its padding, as matrix-js-sdk writes a key.
+fn padded_base64(bytes: &[u8]) -> String {
+    let mut encoded = Base64::<Standard, _>::new(bytes).encode();
+    while !encoded.len().is_multiple_of(4) {
+        encoded.push('=');
+    }
+    encoded
+}
+
 #[cfg(test)]
 mod unit_tests {
     use serde_json::json;
@@ -212,6 +260,39 @@ mod unit_tests {
             .map(|key| (key.index, key.key.as_slice()))
             .collect();
         assert_eq!(kept, [(1, [1; 3].as_slice()), (0, [2; 3].as_slice())]);
+    }
+
+    #[test]
+    fn a_sent_key_reads_back_as_itself() {
+        let room = RoomId::try_from("!v:x.example").unwrap();
+        let key = MediaKey::of_device(&room, &sender(), "DEV", 7, vec![9; 32]);
+
+        assert_eq!(MediaKey::read(&sender(), &key.content()), Some(key));
+    }
+
+    #[test]
+    fn a_sent_key_has_the_fields_older_clients_read() {
+        let room = RoomId::try_from("!v:x.example").unwrap();
+        let sent = MediaKey::of_device(&room, &sender(), "DEV", 7, vec![0, 1, 2, 3]).content();
+
+        assert_eq!(sent["keys"], json!({ "index": 7_u8, "key": "AAECAw==" }));
+        assert_eq!(sent["media_key"], sent["keys"]);
+        assert_eq!(sent["member"]["claimed_device_id"], "DEV");
+        assert_eq!(sent["member_id"], "@a:x.example:DEV");
+    }
+
+    #[test]
+    fn a_key_under_its_newer_name_alone_is_read() {
+        let content = json!({
+            "room_id": "!v:x.example",
+            "member_id": "@a:x.example:DEV",
+            "member": { "claimed_device_id": "DEV" },
+            "media_key": { "index": 2_u8, "key": "AAECAw" },
+        });
+
+        let key = MediaKey::read(&sender(), &content).unwrap();
+
+        assert_eq!((key.index, key.key), (2, vec![0, 1, 2, 3]));
     }
 
     #[test]

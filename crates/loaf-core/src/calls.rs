@@ -3,10 +3,14 @@
 
 /// The account's call while it is signed in, and each call's task.
 mod active;
+/// A call's audio: volumes, devices, and who is speaking.
+mod audio;
 /// Call backends and which of them a call's people are on.
 mod backends;
 /// A call's media connections, and who and what they carry.
 mod connections;
+/// The devices a call uses where they aren't the ones chosen.
+mod devices;
 /// Who a device in a call is to its backends.
 mod identity;
 /// The keys an encrypted call's senders encrypt with.
@@ -15,12 +19,18 @@ mod keys;
 mod link;
 /// This device's membership in a call, kept at the homeserver.
 mod membership;
+/// This device's media key: when it changes and who is sent it.
+mod own_key;
 /// When a call's leave is answered, and its delayed leave sent.
 mod run;
 /// Where `calls` talks to matrix-sdk's client and rooms.
 mod sdk;
+/// The audio settings, observed and kept between runs.
+mod settings;
 /// The token exchange with a backend's token service.
 mod token;
+/// Who in the call is speaking and who is muted.
+mod voices;
 
 use alloc::sync::Arc;
 use core::fmt;
@@ -28,8 +38,15 @@ use core::fmt;
 use tokio::sync::watch;
 
 pub(crate) use active::CallsService;
+pub use audio::{
+    AudioDevices, AudioDevicesError, AudioDirection, AudioSettings, DeviceChoice, DeviceName, Level, PercentOutOfRange,
+    PersonVolume, PlayedVolume, Voice, Volume,
+};
+pub use devices::{DeviceFallback, DeviceFallbacks};
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use sdk::{extend_call_membership, forget_encryption, restart_delayed_leave};
+pub(crate) use sdk::{extend_call_membership, forget_encryption, keep_call_audio, restart_delayed_leave};
+pub use settings::AudioSettingsChanges;
+pub use voices::Voices;
 
 use crate::ports::media_engine::MediaEncryption;
 use crate::rooms::RoomId;
@@ -83,6 +100,95 @@ impl Calls {
     /// [`Ended`] when the account has already been signed out.
     pub fn status(&self) -> Result<CallStatuses, Ended> {
         Ok(self.session.rooms_of(&self.device)?.calls().statuses())
+    }
+
+    /// Mutes or unmutes this device's microphone, now and for the calls
+    /// joined after, until the app quits.
+    pub fn set_muted(&self, muted: bool) {
+        self.tell_calls(|calls| calls.set_muted(muted));
+    }
+
+    /// Sets how loud the microphone is sent.
+    pub fn set_microphone_volume(&self, volume: Volume) {
+        self.tell_calls(|calls| calls.set_microphone_volume(volume));
+    }
+
+    /// Sets how loud every call is heard.
+    pub fn set_playback_volume(&self, volume: Volume) {
+        self.tell_calls(|calls| calls.set_playback_volume(volume));
+    }
+
+    /// Sets how loud `person` is heard, in every call.
+    pub fn set_volume_of(&self, person: &UserId, volume: PersonVolume) {
+        self.tell_calls(|calls| calls.set_volume_of(person, volume));
+    }
+
+    /// Uses `choice` as the microphone, now and in later calls.
+    pub fn choose_input(&self, choice: DeviceChoice) {
+        self.tell_calls(|calls| calls.choose_input(choice));
+    }
+
+    /// Uses `choice` to play calls on, now and in later calls.
+    pub fn choose_output(&self, choice: DeviceChoice) {
+        self.tell_calls(|calls| calls.choose_output(choice));
+    }
+
+    /// The machine's audio devices as they are now; none once the account
+    /// has been signed out.
+    ///
+    /// # Errors
+    ///
+    /// The machine's audio couldn't be read.
+    pub fn audio_devices(&self) -> Result<AudioDevices, AudioDevicesError> {
+        self.session.rooms_of(&self.device).map_or_else(
+            |_ended| Ok(AudioDevices::default()),
+            |rooms| rooms.calls().audio_devices(),
+        )
+    }
+
+    /// The audio settings now and as they change.
+    ///
+    /// # Errors
+    ///
+    /// [`Ended`] when the account has already been signed out.
+    pub fn audio(&self) -> Result<AudioSettingsChanges, Ended> {
+        Ok(self.session.rooms_of(&self.device)?.calls().audio())
+    }
+
+    /// Each device that goes away while a call uses it, with the one that
+    /// took over, as it happens: the system's default takes over, and the
+    /// choice stays for the next call.
+    ///
+    /// # Errors
+    ///
+    /// [`Ended`] when the account has already been signed out.
+    pub fn device_fallbacks(&self) -> Result<DeviceFallbacks, Ended> {
+        Ok(self.session.rooms_of(&self.device)?.calls().device_fallbacks())
+    }
+
+    /// Who in the account's call is speaking and who is muted, now and as
+    /// it changes.
+    ///
+    /// # Errors
+    ///
+    /// [`Ended`] when the account has already been signed out.
+    pub fn voices(&self) -> Result<Voices, Ended> {
+        Ok(self.session.rooms_of(&self.device)?.calls().voices())
+    }
+
+    /// Publishes the microphone again in a call where the operating system
+    /// refused it or the machine had no input: the app calls this when
+    /// either may have changed, as when its window becomes active again.
+    pub fn retry_microphone(&self) {
+        self.tell_calls(CallsService::retry_microphone);
+    }
+
+    /// Has the account's calls make `change`; nothing once the account has
+    /// been signed out.
+    fn tell_calls(&self, change: impl FnOnce(&CallsService)) {
+        if let Ok(rooms) = self.session.rooms_of(&self.device) {
+            change(rooms.calls());
+        }
     }
 }
 
@@ -169,6 +275,8 @@ pub struct Call {
     /// backend that reads. A backend being connected to for people it hasn't
     /// failed for isn't here until that fails.
     pub unheard: Vec<CallError>,
+    /// Why this device isn't heard by someone, while the call goes on.
+    pub unsent: Vec<NotHeard>,
 }
 
 impl Call {
@@ -179,8 +287,51 @@ impl Call {
             encryption,
             connection: CallConnection::Joining,
             unheard: Vec::new(),
+            unsent: Vec::new(),
         }
     }
+}
+
+/// Why this device isn't heard by someone in its call, while the call goes
+/// on.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum NotHeard {
+    /// Its own backend can't be connected, for the reason held: nobody
+    /// hears it. The backend is being tried again.
+    #[error("the call's own backend can't be connected: {0}")]
+    Backend(CallError),
+    /// The operating system refused this app the microphone: nobody hears
+    /// it.
+    #[error("the operating system refused access to the microphone")]
+    MicrophoneRefused,
+    /// This machine has no audio input: nobody hears it.
+    #[error("this machine has no audio input")]
+    NoInputDevice,
+    /// The audio input couldn't be opened: nobody hears it.
+    #[error("the audio input couldn't be opened: {text}")]
+    InputNotOpened {
+        /// The media engine's own text.
+        text: String,
+    },
+    /// The backend at `host` didn't take this device's microphone: nobody
+    /// hears it.
+    #[error("{host} didn't take the microphone: {text}")]
+    MicrophoneNotSent {
+        /// The host of the backend's `LiveKit` server.
+        host: String,
+        /// The media engine's own text.
+        text: String,
+    },
+    /// This device's media key didn't reach `people`'s devices, who don't
+    /// hear it until it does. Everyone else hears it.
+    #[error("the call's key couldn't be sent to {}", people.iter().map(UserId::as_str).collect::<Vec<_>>().join(", "))]
+    KeysNotSent {
+        /// Whose devices didn't get the key.
+        people: Vec<UserId>,
+        /// Why the homeserver kept it from them, when it said; `None` when
+        /// their devices have no keys to encrypt it for.
+        cause: Option<CallError>,
+    },
 }
 
 /// How far along a call's connection is.
