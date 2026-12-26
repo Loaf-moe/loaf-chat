@@ -199,7 +199,7 @@ impl ColumnContent {
                 _observing: _,
             } => home_channel(rooms.read(cx).rows(), key),
             Self::Space {
-                space: _,
+                id: _,
                 rows,
                 _observing: _,
             } => space_channel(rows.read(cx).rows(), key),

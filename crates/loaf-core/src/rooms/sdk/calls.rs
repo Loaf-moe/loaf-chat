@@ -307,7 +307,7 @@ async fn load_members(rooms: Vec<Room>) -> Vec<MembersLoad> {
 
 /// The room `id` names, when the client knows it.
 fn room_of(client: &Client, id: &RoomId) -> Option<Room> {
-    client.get_room(&OwnedRoomId::try_from(id).ok()?)
+    client.get_room(id.sdk())
 }
 
 /// Yields once for each message `updates` receives, and once for a run of

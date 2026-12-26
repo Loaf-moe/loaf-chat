@@ -142,7 +142,7 @@ fn space_entry(row: &SpaceRow, category: Option<&str>) -> Vec<ListEntry> {
 /// call under it.
 fn channel_entries(channel: &Channel, category: Option<&str>) -> Vec<ListEntry> {
     let row = channel_row(channel, category);
-    let people = channel.in_call().map(|in_call| people_entries(&row.key, in_call));
+    let people = channel.in_call().map(|in_call| people_entries(row.key(), in_call));
     iter::once(ListEntry::Row(row))
         .chain(people.unwrap_or_default())
         .collect()
@@ -429,7 +429,12 @@ mod unit_tests {
     fn avatar_pair(entry: &ListEntry) -> Pair {
         let lead = match entry {
             ListEntry::Row(row) => row.leading(),
-            ListEntry::Label { key: _, name: _, lead } => lead,
+            ListEntry::Label {
+                key: _,
+                name: _,
+                lead,
+                place: _,
+            } => lead,
             ListEntry::Section(_) => panic!("a section has no avatar"),
         };
         let Lead::Avatar(avatar) = lead else {
@@ -607,7 +612,7 @@ mod unit_tests {
         let rows = [SpaceRow::Channel(voice("hangout", people(1)))];
         let keys = every_key(&space_entries(&rows));
         assert_eq!(keys.len(), 2);
-        assert_eq!(space_room(&rows, &keys[0]), Some(id("hangout")));
+        assert_eq!(space_room(&rows, &keys[0]), Some((id("hangout"), RoomKind::Channel)));
         assert_eq!(space_room(&rows, &keys[1]), None);
         assert_eq!(space_channel(&rows, &keys[1]), None);
     }
