@@ -561,6 +561,7 @@ mod unit_tests {
 
     #[test]
     fn a_send_error_names_the_server_and_its_answer() {
+        const NAME: &str = "loaf.moe";
         let refused = couldnt_send(
             NAME,
             &SendError::Refused(Refusal {

@@ -226,7 +226,12 @@ impl Shell {
     /// # Errors
     ///
     /// [`Ended`] when the account has already been signed out.
-    pub fn open(account: Account, sync: Entity<ObservedSync>, window: &Window, cx: &mut App) -> Result<Entity<Self>, Ended> {
+    pub fn open(
+        account: Account,
+        sync: Entity<ObservedSync>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<Entity<Self>, Ended> {
         let rooms = account.rooms();
         let profile = Bridge::observe_profile(&account, cx)?;
         let spaces = Bridge::observe_rows(rooms.spaces()?, cx);

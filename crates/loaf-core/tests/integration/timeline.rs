@@ -1334,12 +1334,13 @@ async fn a_failed_message_is_there_after_a_restart() {
     quit(core).await;
 
     let core = device.launch().await;
-    let states = account(&core).unwrap().rooms().sync();
+    let states = account(&core).unwrap().rooms().sync().unwrap();
     wait_until(async || matches!(states.get(), SyncState::Ready { reachable: _ })).await;
     let timeline = account(&core)
         .unwrap()
         .rooms()
         .timeline(&RoomId::try_from(ROOM).unwrap())
+        .unwrap()
         .unwrap();
     let mut rows = timeline.rows();
     timeout(Duration::from_secs(5), async {

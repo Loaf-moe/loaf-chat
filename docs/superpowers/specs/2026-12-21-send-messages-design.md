@@ -229,8 +229,8 @@ Desktop:
 - A message the queue's store won't take is back in the box with the
   reason under it, and so do a send again and a delete it won't do.
   Core's test build can make the store refuse (`break_sends`,
-  `mend_sends`), as it can for opening a timeline; both set a `Fault`
-  on the store.
+  `mend_sends`), as it can for opening a timeline; both break a `Seam`
+  of the store (`Seam::Sends`, `Seam::Timelines`).
 - A message sent while the room's timeline is still opening goes once
   it has opened.
 - A message is queued in a room whose first page of messages didn't
