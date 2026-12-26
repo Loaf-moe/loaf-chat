@@ -213,7 +213,16 @@ GPUI's wgpu renderer (Linux) declared a video pipeline but never drew it, and
   and colour matrix in a dynamic-offset uniform; streams not painted in a frame
   evicted; YUV→RGB in the shader for BT.601 or BT.709, limited or full range.
 
-It lives in `vendor/gpui-pre` and `vendor/gpui-pre-wgpu`, applied with
+It also has the text systems draw emoji with a colour font the app embeds
+(`docs/superpowers/specs/2026-12-22-emoji-appearance-design.md`): in
+`gpui-pre-apple`, an embedded font can be a fallback and any colour font is
+painted in its colours; in `gpui-pre-wgpu`, an emoji font is kept as a
+fallback, draws whole keycaps, and replaces an installed font of its name.
+This part is in the tree; the video part, and `vendor/gpui-pre` with it,
+is not yet.
+
+It lives in `vendor/gpui-pre`, `vendor/gpui-pre-apple` and
+`vendor/gpui-pre-wgpu`, applied with
 `[patch.crates-io]`, and is reviewed in the same PRs as the code using it.
 Upstreaming is not a goal. Snapshots move only when gpui-component moves, all
 `gpui-pre-*` crates together, by re-vendoring and replaying the patch, gated on
@@ -222,9 +231,9 @@ same primitive as part of the calls feature.
 
 The vendored crates' own test targets cannot build outside Zed's monorepo
 (they read its assets and dev-dependencies), so the fork's tests live in a
-workspace crate of ours, `crates/gpui-fork-tests`: frame validation and naga
-validation of the shaders the renderer compiles, ported from the PoC's
-`tests/patch.rs`. The PoC's measurement scripts stay in the PoC.
+workspace crate of ours, `crates/gpui-fork-tests`: the emoji tests against
+each text system, and frame validation and naga validation of the shaders the
+renderer compiles, ported from the PoC's `tests/patch.rs`. The PoC's measurement scripts stay in the PoC.
 
 ## 4. iOS
 
