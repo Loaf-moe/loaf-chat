@@ -13,7 +13,6 @@ pub use rows::{
     Date, Emote, EventId, Message, MessageContent, Notice, RowKey, RunPlace, Sender, Text, TimelineRow, Timestamp,
     Unknown,
 };
-#[cfg(any(test, feature = "test-support"))]
 pub(crate) use sdk::JoinedRoom;
 
 use alloc::sync::{Arc, Weak};

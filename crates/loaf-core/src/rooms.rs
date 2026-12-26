@@ -23,6 +23,7 @@ pub use live_list::{Keyed, LiveList};
 pub use room_id::{InvalidRoomId, RoomId};
 pub(crate) use rows::name_or_local_part;
 pub(crate) use sdk::RecentRooms;
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use sdk::kept_space_rows;
 pub(crate) use service::{AbortOnDrop, RoomsService};
 pub use sync::{Progress, Reachability, RequiredFeature, SyncState, SyncStates};
