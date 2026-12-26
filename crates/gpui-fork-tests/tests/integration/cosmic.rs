@@ -1,13 +1,17 @@
 //! The fork's Linux text system: an emoji font the app embeds is kept as a
 //! fallback, draws whole sequences, and replaces an earlier font of its name;
-//! a variable font is drawn at the weight asked for; and the system UI font
-//! is the machine's.
+//! a variable font is drawn at the weight asked for; the system UI font is
+//! the machine's; and text is antialiased and hinted as fontconfig says.
 
 use alloc::borrow::Cow;
 #[cfg(target_os = "linux")]
-use std::process::Command;
+use core::hash::{Hash as _, Hasher as _};
+#[cfg(target_os = "linux")]
+use std::{env, fs, hash::DefaultHasher, path::Path, process::Command};
 
 use gpui::{Font, FontWeight, PlatformTextSystem as _, font};
+#[cfg(target_os = "linux")]
+use gpui::{TextRenderingMode, px};
 use gpui_wgpu::CosmicTextSystem;
 
 use crate::support::{
@@ -285,4 +289,114 @@ fn the_system_ui_font_is_fontconfigs_sans_serif() {
     let system_ui = set(".SystemUIFont");
 
     assert_eq!(system_ui, set(&sans_serif), "{sans_serif:?}");
+}
+
+/// What the text system draws "H" in IBM Plex Mono with, under the
+/// fontconfig file `FONTCONFIG_FILE` names. Run by `drawn_under`.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "run by the fontconfig tests, under a config each writes"]
+#[expect(clippy::print_stdout, reason = "prints the line `drawn_under` reads")]
+fn drawn_as_fontconfig_says() {
+    let text_system = CosmicTextSystem::new(IBM_PLEX_MONO_FAMILY);
+    text_system
+        .add_fonts(IBM_PLEX_MONO.iter().map(|&file| Cow::Borrowed(file)).collect())
+        .unwrap();
+    let plex = text_system.font_id(&font(IBM_PLEX_MONO_FAMILY)).unwrap();
+    let glyph = lay_out_text(&text_system, &font(IBM_PLEX_MONO_FAMILY), "H")[0];
+
+    let mode = match text_system.recommended_rendering_mode(plex, px(13.0)) {
+        TextRenderingMode::PlatformDefault => "PlatformDefault",
+        TextRenderingMode::Subpixel => "Subpixel",
+        TextRenderingMode::Grayscale => "Grayscale",
+    };
+    let mask = rasterise(&text_system, glyph);
+
+    let partial = mask
+        .iter()
+        .filter(|&&coverage| coverage != 0 && coverage != 255)
+        .count();
+    let mut hasher = DefaultHasher::new();
+    mask.hash(&mut hasher);
+    println!("drawn: mode={mode} partial={partial} mask={:x}", hasher.finish());
+}
+
+/// The `drawn:` line `drawn_as_fontconfig_says` prints under a fontconfig
+/// file holding only `edits`: no system config, no font directories.
+#[cfg(target_os = "linux")]
+fn drawn_under(name: &str, edits: &str) -> String {
+    let config = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.conf"));
+    fs::write(
+        &config,
+        format!(r#"<?xml version="1.0"?><fontconfig><match target="pattern">{edits}</match></fontconfig>"#),
+    )
+    .unwrap();
+    let child = Command::new(env::current_exe().unwrap())
+        .env("FONTCONFIG_FILE", &config)
+        .args([
+            "cosmic::drawn_as_fontconfig_says",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(child.stdout).unwrap();
+    assert!(
+        child.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&child.stderr)
+    );
+    stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("drawn: "))
+        .unwrap()
+        .to_owned()
+}
+
+#[cfg(target_os = "linux")]
+fn assigned(name: &str, value: &str) -> String {
+    format!(r#"<edit name="{name}" mode="assign">{value}</edit>"#)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_subpixel_rgba_draws_subpixel_text() {
+    let drawn = drawn_under("rgba-rgb", &assigned("rgba", "<const>rgb</const>"));
+
+    assert!(drawn.starts_with("mode=Subpixel "), "{drawn}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn no_subpixel_rgba_draws_grayscale_text() {
+    let drawn = drawn_under("rgba-none", &assigned("rgba", "<const>none</const>"));
+
+    assert!(drawn.starts_with("mode=Grayscale "), "{drawn}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_vertical_rgba_draws_grayscale_text() {
+    let drawn = drawn_under("rgba-vrgb", &assigned("rgba", "<const>vrgb</const>"));
+
+    assert!(drawn.starts_with("mode=Grayscale "), "{drawn}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn hinting_off_draws_the_outline_unhinted() {
+    let hinted = drawn_under("hinting-on", &assigned("hinting", "<bool>true</bool>"));
+
+    let unhinted = drawn_under("hinting-off", &assigned("hinting", "<bool>false</bool>"));
+
+    assert_ne!(unhinted.split(" mask=").last(), hinted.split(" mask=").last());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn antialiasing_off_draws_no_partial_pixels() {
+    let drawn = drawn_under("antialias-off", &assigned("antialias", "<bool>false</bool>"));
+
+    assert!(drawn.contains(" partial=0 "), "{drawn}");
 }
