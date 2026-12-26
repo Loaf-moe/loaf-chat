@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# prune-target: deletes the debug build units in $CARGO_TARGET_DIR (default target) that no
+# record in units/ names, and incremental caches untouched for over 7 days. Cargo never deletes
+# a unit it stops using; every feature, dependency or branch change leaves another.
+set -euo pipefail
+shopt -s nullglob
+
+target="${CARGO_TARGET_DIR:-target}"
+unit_shape='^[^/]+/build/[^/]+/[0-9a-f]{16}$'
+
+refuse() {
+	echo "prune-target: $*; nothing pruned" >&2
+	exit 1
+}
+
+[[ -f $target/CACHEDIR.TAG ]] || refuse "$target has no CACHEDIR.TAG, so it is not a cargo target dir"
+records=("$target"/units/*)
+((${#records[@]} > 0)) || refuse "$target/units holds no records of the units builds use"
+for record in "${records[@]}"; do
+	[[ -s $record ]] || refuse "$record is empty"
+	while IFS= read -r line; do
+		[[ $line =~ $unit_shape ]] || refuse "$record: \"$line\" is not a build unit (<profile>/build/<crate>/<hash>)"
+	done <"$record"
+done
+
+unit_dirs() {
+	(cd "$target" && for dir in debug/build/*/*/; do
+		if [[ ${dir%/} =~ $unit_shape ]]; then echo "${dir%/}"; fi
+	done | sort)
+}
+
+# Records that name none of the units on disk point somewhere else: pruning by them deletes all.
+if [[ -n $(unit_dirs) && -z $(comm -12 <(unit_dirs) <(sort -u "${records[@]}")) ]]; then
+	refuse "the records name none of the build units in $target/debug/build"
+fi
+
+# Holds cargo's build-directory lock while deleting, so no build writes into a unit being
+# deleted. flock through perl: util-linux flock isn't on macOS. The lock's file descriptor
+# stays open across exec; PRUNE_TARGET_LOCKED marks the run that holds it.
+if [[ -z ${PRUNE_TARGET_LOCKED-} && -d $target/debug ]]; then
+	exec perl -e '
+		use Fcntl ":flock";
+		$^F = 255;
+		open(my $lock, ">>", shift) or die "prune-target: $!\n";
+		flock($lock, LOCK_EX) or die "prune-target: $!\n";
+		$ENV{PRUNE_TARGET_LOCKED} = 1;
+		exec @ARGV or die "prune-target: $!\n";
+	' "$target/debug/.cargo-build-lock" bash "$0" "$@"
+fi
+
+# File-less units first: cargo makes some it never fills or names, and they free nothing.
+if [[ -d $target/debug/build ]]; then
+	while IFS= read -r unit; do
+		rm -rf -- "${target:?}/$unit"
+	done < <(comm -23 <(unit_dirs) <(cd "$target" && find debug/build -mindepth 3 -type f | cut -d/ -f1-4 | sort -u))
+fi
+
+units=0
+freed_kb=0
+while IFS= read -r unit; do
+	freed_kb=$((freed_kb + $(du -sk "$target/$unit" | cut -f1)))
+	rm -rf -- "${target:?}/$unit"
+	units=$((units + 1))
+done < <(
+	comm -23 \
+		<(unit_dirs) \
+		<(sort -u "${records[@]}")
+)
+if [[ -d $target/debug/build ]]; then
+	find "$target/debug/build" -mindepth 1 -maxdepth 1 -type d -empty -delete
+fi
+
+# Their names don't map to units; losing one costs a full compile of one workspace crate.
+if [[ -d $target/debug/incremental ]]; then
+	while IFS= read -r -d '' dir; do
+		freed_kb=$((freed_kb + $(du -sk "$dir" | cut -f1)))
+		rm -rf -- "$dir"
+	done < <(find "$target/debug/incremental" -mindepth 1 -maxdepth 1 -type d -mmin +$((7 * 24 * 60)) -print0)
+fi
+
+echo "prune-target: deleted $units unused build units, freed $((freed_kb / 1024)) MiB"

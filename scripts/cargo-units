@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# cargo-units NAME ARGS...: runs `cargo ARGS...` and records the build units it used in
+# $CARGO_TARGET_DIR/units/NAME (default target/units/NAME), for prune-target to keep.
+set -euo pipefail
+
+name="$1"
+shift
+target="${CARGO_TARGET_DIR:-target}"
+format=--message-format=json-render-diagnostics
+# nextest's own --message-format is for test results.
+[[ ${1-} != nextest ]] || format=--cargo-message-format=json-render-diagnostics
+
+# The format goes before any `--`: what follows it belongs to rustc or clippy.
+args=()
+placed=false
+for arg in "$@"; do
+	if [[ $arg == -- && $placed == false ]]; then
+		args+=("$format")
+		placed=true
+	fi
+	args+=("$arg")
+done
+[[ $placed == true ]] || args+=("$format")
+
+# Prints the unit directory, `<profile>/build/<crate>/<hash>`, of each path read.
+units_of() {
+	local unit='^.*/([^/]+/build/[^/]+/[0-9a-f]{16})(/.*)?$' path inode linked
+	while IFS= read -r path; do
+		if [[ $path =~ $unit ]]; then
+			echo "${BASH_REMATCH[1]}"
+		elif [[ -f $path && -d $(dirname "$path")/build ]]; then
+			# Cargo names an uplifted binary instead of its unit's file, which it hard-links.
+			read -r inode _ < <(ls -i "$path")
+			linked="$(find "$(dirname "$path")/build" -mindepth 4 -maxdepth 4 -path '*/out/*' -inum "$inode")"
+			[[ ! ${linked%%$'\n'*} =~ $unit ]] || echo "${BASH_REMATCH[1]}"
+		fi
+	done
+}
+
+mkdir -p "$target/units"
+record="$(mktemp "$target/units/.$name.XXXXXX")"
+trap 'rm -f "$record"' EXIT
+
+set +e
+cargo "${args[@]}" |
+	jq -r 'select(.reason == "compiler-artifact").filenames[], select(.reason == "build-script-executed").out_dir' |
+	units_of |
+	sort -u >"$record"
+statuses=("${PIPESTATUS[@]}")
+set -e
+
+# Cargo's own failure first; a failing filter keeps the old record too.
+for status in "${statuses[@]}"; do
+	((status == 0)) || exit "$status"
+done
+if [[ ! -s $record ]]; then
+	echo "cargo-units: cargo's output named no build unit (<profile>/build/<crate>/<hash>) for $name; its message format or build-dir layout has changed" >&2
+	exit 1
+fi
+mv "$record" "$target/units/$name"
