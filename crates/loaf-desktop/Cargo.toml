@@ -9,6 +9,13 @@ publish.workspace = true
 [lints]
 workspace = true
 
+# The display servers the app runs on, on Linux. A plain build runs on
+# either; a packager turns off the one it doesn't ship.
+[features]
+default = ["x11", "wayland"]
+x11 = ["gpui_platform/x11"]
+wayland = ["gpui_platform/wayland"]
+
 # macOS and Linux for now; on Windows the crate builds as an empty binary.
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.14" }
@@ -54,7 +61,6 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std"
 macos-privacy = "=0.1.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["wayland", "x11"] }
 rand = "0.10.4"
 secret-service = { version = "5.2", default-features = false }
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "settings"] }

@@ -4,6 +4,9 @@
 //! `main.rs` calls [`run`]. Integration tests start a [`Bridge`] on their own
 //! ports and open the app's window with [`init`] and [`open_window`].
 
+#[cfg(all(target_os = "linux", not(any(feature = "x11", feature = "wayland"))))]
+compile_error!("loaf-desktop on Linux needs the `x11` feature, the `wayland` feature, or both");
+
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 extern crate alloc;
 

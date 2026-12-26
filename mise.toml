@@ -71,6 +71,8 @@ description = "Check formatting, run clippy with warnings as errors, lint the ho
 run = [
   "cargo fmt --all --check",
   "cargo clippy --workspace --all-targets --locked -- -D warnings",
+  "[ \"$(uname)\" != Linux ] || cargo clippy -p loaf-desktop --all-targets --locked --no-default-features --features x11 -- -D warnings",
+  "[ \"$(uname)\" != Linux ] || cargo clippy -p loaf-desktop --all-targets --locked --no-default-features --features wayland -- -D warnings",
   "shellcheck .hooks/*",
   "shfmt --diff .hooks",
 ]
