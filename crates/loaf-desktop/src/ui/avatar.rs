@@ -66,6 +66,11 @@ impl AvatarSize {
         }
     }
 
+    /// The side at this size.
+    pub(crate) const fn side(self) -> Pixels {
+        self.measure().side
+    }
+
     /// A room's corner at this size.
     pub(crate) const fn room_radius(self) -> Pixels {
         self.measure().room_radius

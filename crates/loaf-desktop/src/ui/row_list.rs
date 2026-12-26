@@ -30,8 +30,7 @@ pub enum ListEntry {
     /// A row that a click or a key selects, unless it is an unjoined channel
     /// ([`RowSpec::unjoined`]).
     Row(RowSpec),
-    /// A row drawn like the others that nothing selects: a person's name
-    /// over their rooms.
+    /// A row drawn like the others that nothing selects.
     Label {
         /// Identifies the row across updates.
         key: SharedString,
@@ -39,7 +38,18 @@ pub enum ListEntry {
         name: SharedString,
         /// What leads the name.
         lead: Lead,
+        /// Where it sits among the rows.
+        place: LabelPlace,
     },
+}
+
+/// Where a label sits among the rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LabelPlace {
+    /// Over the rows after it, drawn like a row.
+    Over,
+    /// Under the row above it: muted and indented.
+    Under,
 }
 
 /// What a row shows that a click or a key selects, unless it is an
@@ -274,6 +284,7 @@ impl RowListState {
                     key: _,
                     name: _,
                     lead: _,
+                    place: _,
                 } => None,
             })
     }
@@ -333,9 +344,14 @@ impl RowListState {
         Some(match self.entries.get(index)? {
             ListEntry::Section(label) => ListSection::new(label.clone()).first(index == 0).into_any_element(),
             ListEntry::Row(spec) => self.draw_row(spec, focused, cx).into_any_element(),
-            ListEntry::Label { key, name, lead } => ListRow::new(key.clone(), name.clone())
-                .lead(lead.clone())
-                .into_any_element(),
+            ListEntry::Label { key, name, lead, place } => {
+                let row = ListRow::new(key.clone(), name.clone()).lead(lead.clone());
+                let row = match place {
+                    LabelPlace::Over => row,
+                    LabelPlace::Under => row.nested().state(RowState::Muted),
+                };
+                row.into_any_element()
+            }
         })
     }
 
@@ -399,6 +415,7 @@ fn entry_height(index: usize, entry: &ListEntry) -> Pixels {
             key: _,
             name: _,
             lead: _,
+            place: _,
         } => CONTROL_SM,
     }
 }
@@ -456,12 +473,13 @@ impl RenderOnce for RowList {
 #[cfg(test)]
 mod unit_tests {
     use gpui::{
-        AppContext as _, Bounds, Context, Entity, Modifiers, Render, TestAppContext, VisualTestContext, Window,
+        AppContext as _, Context, Entity, Modifiers, Render, TestAppContext, VisualTestContext, Window,
         WindowAppearance,
     };
 
     use super::*;
-    use crate::test_support::themed_window;
+    use crate::test_support::{bounds, themed_window};
+    use crate::ui::avatar::Avatar;
 
     /// A column holding one list.
     struct Column {
@@ -499,6 +517,7 @@ mod unit_tests {
             key: format!("!{name}:x").into(),
             name: SharedString::from(name.to_owned()),
             lead: Lead::None,
+            place: LabelPlace::Over,
         }
     }
 
@@ -528,13 +547,6 @@ mod unit_tests {
             unjoined("infra"),
             channel("design"),
         ]
-    }
-
-    /// Where `selector` draws.
-    fn bounds(cx: &mut VisualTestContext, selector: &str) -> Bounds<Pixels> {
-        let selector: &'static str = Box::leak(selector.to_owned().into_boxed_str());
-        cx.debug_bounds(selector)
-            .unwrap_or_else(|| panic!("{selector} isn't drawn"))
     }
 
     /// Clicks the middle of what carries `selector`.
@@ -700,5 +712,71 @@ mod unit_tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("list-row row 900").is_some());
         assert!(cx.debug_bounds("list-row row 0").is_none());
+    }
+
+    /// A person in the call of the channel above, as a nested entry led by
+    /// their avatar.
+    fn in_call(name: &str) -> ListEntry {
+        ListEntry::Label {
+            key: format!("@{name}:x").into(),
+            name: SharedString::from(name.to_owned()),
+            lead: Lead::Avatar(Avatar::person(format!("@{name}:x"), name.to_owned())),
+            place: LabelPlace::Under,
+        }
+    }
+
+    /// A channel, two people in its call, the line counting the rest, and
+    /// a channel after them.
+    fn with_a_call() -> Vec<ListEntry> {
+        vec![
+            channel("hangout"),
+            in_call("Adalind"),
+            in_call("Myra"),
+            ListEntry::Label {
+                key: "more".into(),
+                name: "4 more".into(),
+                lead: Lead::Blank,
+                place: LabelPlace::Under,
+            },
+            channel("general"),
+        ]
+    }
+
+    #[gpui::test]
+    fn a_nested_entry_cant_be_selected(cx: &mut TestAppContext) {
+        let (list, cx) = open(cx, with_a_call());
+        click(cx, "list-row Adalind");
+        assert_eq!(selection(&list, cx), None);
+        assert!(cx.debug_bounds("list-row Adalind selected").is_none());
+        assert!(cx.debug_bounds("list-row Adalind muted").is_some());
+    }
+
+    #[gpui::test]
+    fn the_keys_step_past_nested_entries(cx: &mut TestAppContext) {
+        let (list, cx) = open(cx, with_a_call());
+        click(cx, "list-row hangout");
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        assert_eq!(selection(&list, cx).as_deref(), Some("!general:x"));
+        cx.simulate_keystrokes("up");
+        cx.run_until_parked();
+        assert_eq!(selection(&list, cx).as_deref(), Some("!hangout:x"));
+    }
+
+    #[gpui::test]
+    fn a_nested_entry_is_indented_under_its_row(cx: &mut TestAppContext) {
+        let (_, cx) = open(cx, with_a_call());
+        let channel = bounds(cx, "list-row hangout text");
+        let person = bounds(cx, "list-row Adalind text");
+        assert!(person.left() > channel.left(), "{channel:?} {person:?}");
+        assert!(person.top() > channel.top(), "{channel:?} {person:?}");
+    }
+
+    #[gpui::test]
+    fn a_blank_lead_starts_the_name_where_an_avatar_would(cx: &mut TestAppContext) {
+        let (_, cx) = open(cx, with_a_call());
+        let person = bounds(cx, "list-row Adalind text");
+        let more = bounds(cx, "list-row 4 more text");
+        assert_eq!(more.left(), person.left());
     }
 }

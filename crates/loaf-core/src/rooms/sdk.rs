@@ -4,6 +4,8 @@
 //! rows kept with the store, and converting the SDK's states, rows and
 //! errors into the core's own. A room's id alone is converted in `room_id`.
 
+mod calls;
+
 use alloc::borrow::Cow;
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::sync::Arc;
@@ -35,11 +37,13 @@ use serde::Deserialize;
 use tokio::select;
 use tokio::sync::Mutex;
 use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::watch;
 use tokio::time::{sleep, timeout};
 
+use self::calls::ListedCalls;
 use super::error::{HierarchyError, HierarchyFailure, SyncFailure, SyncSetupError};
 use super::rows::{Child, DirectRoom, Person, SpaceTree, given_name, room_name};
-use super::{Channel, RoomId, Space, SpaceRow};
+use super::{Channel, ChannelKind, RoomId, Space, SpaceRow};
 use crate::retry::next_retry;
 use crate::session::{MatrixClient, Refusal, Unreachable, UserId};
 use crate::timeline::JoinedRoom;
@@ -382,13 +386,21 @@ impl AccountSync {
     /// joined spaces, in the SDK's order, most recent first. The direct
     /// messages and rooms without a name come as [`DirectRoom`]s, the rest
     /// as named [`Channel`]s. Rooms whose state hasn't arrived yet are left
-    /// out until it has. Runs until the sync is gone.
-    pub(crate) fn follow_home<F>(&self, mut publish: F) -> impl Future<Output = ()> + Send + 'static
+    /// out until it has. Each named voice room holds the people in its
+    /// call; a person the store has no name for gets one from the room's
+    /// members, loaded only while `held` counts someone holding Home's
+    /// rooms. Runs until the service stops it.
+    pub(crate) fn follow_home<F>(
+        &self,
+        mut held: watch::Receiver<usize>,
+        mut publish: F,
+    ) -> impl Future<Output = ()> + Send + 'static
     where
         F: FnMut(Vec<DirectRoom>, Vec<Channel>) + Send + 'static,
     {
         let room_list = self.service.room_list_service();
         let spaces = Arc::clone(&self.spaces);
+        let mut calls = ListedCalls::new(self.client.sdk().clone());
         async move {
             let all_rooms = match room_list.all_rooms().await {
                 Ok(all_rooms) => all_rooms,
@@ -403,6 +415,10 @@ impl AccountSync {
             let mut filter = HomeFilter::new(controller, descendants(&filters));
             let mut rooms: Vector<HomeRoom> = Vector::new();
             loop {
+                // Only a held list has names on screen to load.
+                if *held.borrow() > 0 {
+                    calls.load_missing_names();
+                }
                 select! {
                     Some(batch) = entries.next() => {
                         let adds = has_new_rooms(&rooms, &batch);
@@ -415,8 +431,6 @@ impl AccountSync {
                         if adds && filter.update(descendants(&spaces.space_filters().await)) {
                             continue;
                         }
-                        let (direct, named) = split_home_rooms(&rooms);
-                        publish(direct, named);
                     }
                     Some(_) = graph_changes.next() => {
                         // The service clears its filters and fills them
@@ -424,9 +438,15 @@ impl AccountSync {
                         // sees both halves at once.
                         let (filters, _) = spaces.subscribe_to_space_filters().await;
                         filter.update(descendants(&filters));
+                        continue;
                     }
+                    Some(()) = calls.changed() => {}
+                    Ok(()) = held.changed() => continue,
                     else => return,
                 }
+                let (direct, mut named) = split_home_rooms(&rooms);
+                calls.show(&mut named).await;
+                publish(direct, named);
             }
         }
     }
@@ -648,6 +668,7 @@ impl Spaces {
             SpaceTreeWatcher {
                 tree: HashSet::from([root.clone()]),
                 spaces,
+                calls: ListedCalls::new(client.clone()),
                 client,
                 root,
                 graph_changes,
@@ -673,6 +694,8 @@ struct SpaceTreeWatcher<F> {
     client: Client,
     /// The space followed.
     root: OwnedRoomId,
+    /// The calls of the tree's voice channels.
+    calls: ListedCalls,
     /// Yields whenever a joined space's children change.
     graph_changes: VectorSubscriberBatchedStream<SpaceFilter>,
     /// Takes each tree.
@@ -710,7 +733,9 @@ where
 
     /// Publishes the tree `loaded` holds now and on each change to its
     /// lists, until a space in it lists other children in sync than
-    /// `before`. Breaks once neither can change any more.
+    /// `before`. Breaks once none of them can change any more, which a
+    /// tree with a voice room in it never reaches: the list's holder
+    /// stops it.
     async fn publish_until_children_change(
         &mut self,
         mut loaded: SpaceLists,
@@ -718,12 +743,11 @@ where
     ) -> ControlFlow<()> {
         self.retry = None;
         self.tree = loaded.spaces();
-        (self.publish)(space_tree(&self.root, &loaded.lists).await).await;
+        self.publish_tree(&loaded.lists).await;
         loop {
             select! {
-                Some(()) = loaded.changes.next() => {
-                    (self.publish)(space_tree(&self.root, &loaded.lists).await).await;
-                }
+                Some(()) = loaded.changes.next() => self.publish_tree(&loaded.lists).await,
+                Some(()) = self.calls.changed() => self.publish_tree(&loaded.lists).await,
                 Some(_) = self.graph_changes.next() => {
                     if has_changes_within(&self.tree, before, &space_children(&self.client).await) {
                         return ControlFlow::Continue(());
@@ -732,6 +756,16 @@ where
                 else => return ControlFlow::Break(()),
             }
         }
+    }
+
+    /// Publishes the tree `lists` hold now, with the people in the call
+    /// of each of its voice channels, and starts loading the members of a
+    /// room whose people the store can't all name.
+    async fn publish_tree(&mut self, lists: &BTreeMap<OwnedRoomId, SpaceRoomList>) {
+        let mut tree = space_tree(&self.root, lists).await;
+        self.calls.show(tree.channels_mut()).await;
+        (self.publish)(tree).await;
+        self.calls.load_missing_names();
     }
 
     /// Logs `error` and waits the next doubling wait, or less when a space
@@ -1013,7 +1047,11 @@ async fn home_room(room: &matrix_sdk::Room) -> HomeRoom {
     let id = RoomId::from(room.room_id());
     let direct_targets = direct_targets(room);
     match shown_name(room) {
-        Some(name) if direct_targets.is_empty() => HomeRoom::Named(Channel { id, name, joined: true }),
+        Some(name) if direct_targets.is_empty() => HomeRoom::Named(Channel {
+            id,
+            name,
+            kind: ChannelKind::joined(room.room_type().as_ref()),
+        }),
         name => HomeRoom::Direct(direct_room(room, id, name, &direct_targets).await),
     }
 }
@@ -1096,7 +1134,33 @@ impl From<&SpaceRoom> for Channel {
         Self {
             name: room_name(&id, room.name.as_deref()),
             id,
-            joined: is_joined(room),
+            kind: ChannelKind::from(room),
+        }
+    }
+}
+
+impl ChannelKind {
+    /// The kind of a room of `room_type` the account is in: a call room
+    /// (MSC3417) is a voice channel, with nobody in its call yet; every
+    /// other room is a text channel.
+    fn joined(room_type: Option<&RoomType>) -> Self {
+        match room_type {
+            Some(RoomType::Call) => Self::Voice { in_call: Vec::new() },
+            _ => Self::Text { joined: true },
+        }
+    }
+}
+
+impl From<&SpaceRoom> for ChannelKind {
+    /// The kind of a room a space lists: [`Self::joined`]'s when the
+    /// account is in it; otherwise a call room (MSC3417) is an unjoined
+    /// voice channel and every other room an unjoined text channel.
+    fn from(room: &SpaceRoom) -> Self {
+        let room_type = room.room_type.as_ref();
+        match room_type {
+            _ if is_joined(room) => Self::joined(room_type),
+            Some(RoomType::Call) => Self::UnjoinedVoice,
+            _ => Self::Text { joined: false },
         }
     }
 }
@@ -1397,7 +1461,7 @@ mod unit_tests {
         SpaceRow::Channel(Channel {
             id: RoomId::from(&*sdk_id(id)),
             name: name.to_owned(),
-            joined,
+            kind: ChannelKind::Text { joined },
         })
     }
 

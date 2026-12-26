@@ -28,6 +28,9 @@ pub enum Lead {
     Icon(IconName),
     /// An avatar, drawn at 24px.
     Avatar(Avatar),
+    /// Nothing drawn, as wide as an avatar: the name starts where the
+    /// names of the avatar rows around it start.
+    Blank,
 }
 
 /// Which of the design system's row states a row is in.
@@ -189,6 +192,7 @@ impl RenderOnce for ListRow {
             Lead::None => None,
             Lead::Icon(name) => Some(Icon::new(name).size(ICON_SM).text_color(inks.icon).into_any_element()),
             Lead::Avatar(avatar) => Some(avatar.size(AvatarSize::Xs).into_any_element()),
+            Lead::Blank => Some(div().flex_none().w(AvatarSize::Xs.side()).into_any_element()),
         };
 
         // gpui-component's item draws the hover and selected fills from the

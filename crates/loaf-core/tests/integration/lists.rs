@@ -8,7 +8,7 @@ use eyeball_im::VectorDiff;
 use loaf_core::core::Core;
 use loaf_core::ports::secret_store::SecretStore as _;
 use loaf_core::rooms::{
-    Channel, ConversationKind, DirectRow, LiveList, RoomId, Rooms, Space, SpaceRow, SyncState, SyncStates,
+    Channel, ChannelKind, ConversationKind, DirectRow, LiveList, RoomId, Rooms, Space, SpaceRow, SyncState, SyncStates,
 };
 use loaf_core::session::UserId;
 use loaf_core::test_support::{
@@ -148,13 +148,13 @@ impl Fixture {
 }
 
 /// The signed-in account's rooms.
-fn rooms(core: &Core) -> Rooms {
+pub fn rooms(core: &Core) -> Rooms {
     account(core).unwrap().rooms()
 }
 
 /// Waits until `states` reports `Ready`, failing the test after five
 /// seconds or if the states end first.
-async fn wait_until_ready(states: &mut SyncStates) {
+pub async fn wait_until_ready(states: &mut SyncStates) {
     timeout(Duration::from_secs(5), async {
         loop {
             match states.next().await {
@@ -188,7 +188,7 @@ fn channel(name: &str, joined: bool) -> Channel {
     Channel {
         id: id(name),
         name: name.to_owned(),
-        joined,
+        kind: ChannelKind::Text { joined },
     }
 }
 
@@ -263,7 +263,7 @@ fn synced_home_rooms() -> Vec<Channel> {
 
 /// Waits until `list` holds `wanted`, failing the test after five seconds
 /// or if the list ends first.
-async fn wait_for_rows<T>(list: &mut LiveList<T>, wanted: &[T])
+pub async fn wait_for_rows<T>(list: &mut LiveList<T>, wanted: &[T])
 where
     T: Clone + Debug + PartialEq + Send + Sync + 'static,
 {
@@ -281,7 +281,7 @@ where
 }
 
 /// The next batch of `list`, failing the test after five seconds.
-async fn next_batch<T>(list: &mut LiveList<T>) -> Vec<VectorDiff<T>>
+pub async fn next_batch<T>(list: &mut LiveList<T>) -> Vec<VectorDiff<T>>
 where
     T: Clone + Send + Sync + 'static,
 {
@@ -292,7 +292,7 @@ where
 }
 
 /// Waits until `list` ends, failing the test after five seconds.
-async fn wait_for_end<T>(list: &mut LiveList<T>)
+pub async fn wait_for_end<T>(list: &mut LiveList<T>)
 where
     T: Clone + Send + Sync + 'static,
 {
@@ -728,7 +728,7 @@ async fn a_space_or_channel_with_no_name_that_shows_is_its_id() {
         SpaceRow::Channel(Channel {
             id: id(name),
             name: id(name).as_str().to_owned(),
-            joined,
+            kind: ChannelKind::Text { joined },
         })
     };
     wait_for_rows(

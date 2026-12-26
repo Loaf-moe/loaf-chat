@@ -145,9 +145,60 @@ pub struct Channel {
     pub id: RoomId,
     /// The room's name, or what stands in for one.
     pub name: String,
-    /// Whether the account is in the room; a space also lists rooms it
-    /// isn't in.
-    pub joined: bool,
+    /// Whether people write in it or talk in it, and whether the account
+    /// is in it; a space also lists rooms it isn't in.
+    pub kind: ChannelKind,
+}
+
+impl Channel {
+    /// Whether the account is in the room.
+    #[must_use]
+    pub const fn is_joined(&self) -> bool {
+        match self.kind {
+            ChannelKind::Text { joined } => joined,
+            ChannelKind::Voice { in_call: _ } => true,
+            ChannelKind::UnjoinedVoice => false,
+        }
+    }
+
+    /// The people in the room's call, who joined first first; `None` for
+    /// a room with no call the account can see: a text channel, or a voice
+    /// channel it isn't in.
+    #[must_use]
+    pub fn in_call(&self) -> Option<&[Participant]> {
+        match &self.kind {
+            ChannelKind::Voice { in_call } => Some(in_call),
+            ChannelKind::Text { joined: _ } | ChannelKind::UnjoinedVoice => None,
+        }
+    }
+}
+
+/// What a channel is for, and whether the account is in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChannelKind {
+    /// A room people write in.
+    Text {
+        /// Whether the account is in the room.
+        joined: bool,
+    },
+    /// A room people talk in (MSC3417) that the account is in, with the
+    /// people in its call.
+    Voice {
+        /// The people in the call, who joined first first.
+        in_call: Vec<Participant>,
+    },
+    /// A room people talk in that the account isn't in, whose call it
+    /// can't see.
+    UnjoinedVoice,
+}
+
+/// Someone in a voice channel's call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Participant {
+    /// Their account.
+    pub user: UserId,
+    /// Their display name in the room, or their user id's local part.
+    pub name: String,
 }
 
 /// One row of a space: a category's heading or a channel.

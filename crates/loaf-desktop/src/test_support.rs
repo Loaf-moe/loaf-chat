@@ -1,7 +1,7 @@
 //! What the crate's unit tests share: a themed test window.
 #![cfg(test)]
 
-use gpui::TestAppContext;
+use gpui::{Bounds, Pixels, TestAppContext, VisualTestContext};
 
 use crate::ui::fonts;
 use crate::ui::theme::Theme;
@@ -28,4 +28,15 @@ where
         cx.set_global(Desktop::Stacking);
     });
     cx.add_window_view(build)
+}
+
+/// Where `selector` draws.
+///
+/// # Panics
+///
+/// When nothing carries `selector`.
+pub fn bounds(cx: &mut VisualTestContext, selector: &str) -> Bounds<Pixels> {
+    let selector: &'static str = Box::leak(selector.to_owned().into_boxed_str());
+    cx.debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} isn't drawn"))
 }
