@@ -48,7 +48,6 @@ use crate::rooms::RoomId;
 use crate::session::Seam;
 use crate::session::{MatrixClient, Refusal, Unreachable, UserId, server_error};
 
-/// The key the account's store keeps the audio settings under.
 /// The key the account's store keeps the call settings under.
 const CALL_SETTINGS: &[u8] = b"moe.loaf.call_audio";
 
@@ -70,8 +69,7 @@ impl StoredSettings {
             .state_store()
             .get_custom_value(CALL_SETTINGS)
             .await
-            .inspect_err(|error| tracing::warn!(%error, "the store couldn't read the kept audio settings"))
-            .inspect_err(|error| tracing::warn!(%error, "couldn't read the kept call settings"))
+            .inspect_err(|error| tracing::warn!(%error, "the store couldn't read the kept call settings"))
             .ok()
             .flatten()
     }

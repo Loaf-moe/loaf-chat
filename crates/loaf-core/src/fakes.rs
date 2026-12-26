@@ -12,10 +12,10 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard, Notify, watch};
 use url::Url;
 
-use crate::calls::{AudioDevices, AudioDevicesError, DeviceChoice, PlayedVolume, Volume};
+use crate::calls::{AudioDevices, AudioDevicesError, CameraChoice, Cameras, DeviceChoice, PlayedVolume, Volume};
 use crate::ports::auth_browser::{AuthBrowser, AuthBrowserError};
 use crate::ports::media_engine::{
-    DeviceNotUsed, MediaConnection, MediaEncryption, MediaEngine, MediaError, MediaEvent, MicrophoneError,
+    CameraUnsent, DeviceNotUsed, MediaConnection, MediaEncryption, MediaEngine, MediaError, MediaEvent, MicrophoneError,
 };
 use crate::ports::secret_store::{SecretStore, SecretStoreError};
 
@@ -424,9 +424,12 @@ impl FakeMediaEngine {
     /// No connection to `host` was made yet: the event would be lost.
     #[expect(clippy::panic, reason = "a test that emits too early fails where it does so")]
     pub fn emit(&self, host: &str, event: MediaEvent) {
-        if let Some(connection) = lock(&self.made).iter().rev().find(|made| made.url.contains(host)) {
-            drop(lock(&connection.events).as_ref().map(|events| events.send(event)));
-        }
+        let made = lock(&self.made);
+        let Some(connection) = made.iter().rev().find(|made| made.url.contains(host)) else {
+            panic!("no connection to {host} was made yet");
+        };
+        // Nothing is sent once a test has cut the events.
+        drop(lock(&connection.events).as_ref().map(|events| events.send(event)));
     }
 
     /// The events of every connection made so far to a URL containing
@@ -619,8 +622,8 @@ impl MediaConnection for FakeMediaConnection {
         };
         if !holds_answers {
             let outcome = refusal.map_or(MediaEvent::CameraSent, MediaEvent::CameraNotSent);
-            // The connection holds the receiver, so the send can't fail.
-            drop(self.made.events.send(outcome));
+            // Nothing is sent once a test has cut the events.
+            drop(lock(&self.made.events).as_ref().map(|events| events.send(outcome)));
         }
     }
 

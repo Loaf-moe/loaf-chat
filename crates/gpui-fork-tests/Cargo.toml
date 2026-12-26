@@ -10,7 +10,6 @@ publish.workspace = true
 workspace = true
 
 [dev-dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.14" }
 gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
 gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.14" }
 # The version wgpu validates the renderer's shaders with.

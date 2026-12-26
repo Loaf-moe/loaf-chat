@@ -635,6 +635,21 @@ fn a_tiles_popover_closes_when_its_picture_ends_or_a_click_lands_outside(cx: &mu
     wait_until_gone(cx, &tile_popover(1));
 }
 
+#[gpui::test]
+fn a_tiles_popover_and_the_call_settings_panel_take_each_others_place(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _voice) = open_in_call(cx, &ports);
+    send_pictures(&ports, vec![picture(MYRA_IDENTITY, PictureKind::Camera, 1)]);
+    wait_for(cx, &tile(1));
+    open_call_settings(cx);
+
+    open_tile_popover(cx, 1);
+    wait_until_gone(cx, "popover call settings");
+
+    open_call_settings(cx);
+    wait_until_gone(cx, &tile_popover(1));
+}
+
 /// The camera named `name`.
 fn camera(name: &str) -> Camera {
     Camera::new(name, name)

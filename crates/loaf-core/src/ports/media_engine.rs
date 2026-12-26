@@ -2,7 +2,10 @@
 
 use async_trait::async_trait;
 
-use crate::calls::{AudioDevices, AudioDevicesError, AudioDirection, DeviceChoice, Level, PlayedVolume, Volume};
+use crate::calls::{
+    AudioDevices, AudioDevicesError, AudioDirection, CameraChoice, CameraError, Cameras, DeviceChoice, Level,
+    PictureId, PictureKind, PlayedVolume, Volume,
+};
 
 /// Carries a call's media: connects to a call backend and plays what the
 /// people on it send.

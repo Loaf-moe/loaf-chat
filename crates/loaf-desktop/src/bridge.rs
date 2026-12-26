@@ -8,8 +8,8 @@ use futures_util::FutureExt as _;
 use futures_util::future::{Either, select};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
 use loaf_core::calls::{
-    AudioDevices, AudioDevicesError, AudioSettings, CallStatus, Calls, DeviceChoice, DeviceFallback, PersonVolume,
-    Voice, Volume,
+    AudioDevices, AudioDevicesError, CallSettings, CallStatus, Calls, CameraChoice, Cameras, DeviceChoice,
+    DeviceFallback, NotSeen, PersonVolume, Picture, Voice, Volume,
 };
 use loaf_core::core::{Core, CoreConfig, StartError};
 use loaf_core::ports::secret_store::SecretStoreError;
@@ -179,13 +179,11 @@ impl Bridge {
         // The status now is ready at once; none is ready only once the
         // account has been signed out, which leaves it in no call.
         let status = statuses.next().now_or_never().flatten().unwrap_or(CallStatus::None);
-        let (mut audio, mut voices, mut fallbacks) = (calls.audio()?, calls.voices()?, calls.device_fallbacks()?);
-        let (mut settings, mut voices, mut fallbacks) = (calls.settings(), calls.voices(), calls.device_fallbacks());
-        let (mut pictures, mut camera_failures) = (calls.pictures(), calls.camera_failures());
+        let (mut settings, mut voices, mut fallbacks) = (calls.settings()?, calls.voices()?, calls.device_fallbacks()?);
+        let (mut pictures, mut camera_failures) = (calls.pictures()?, calls.camera_failures()?);
         // The settings now are ready at once, as the status is.
-        let settings = audio.next().now_or_never().flatten().unwrap_or_default();
-        Ok(cx.new(|cx| ObservedCall {
         let settings_now = settings.next().now_or_never().flatten().unwrap_or_default();
+        Ok(cx.new(|cx| ObservedCall {
             calls,
             status,
             settings: settings_now,
@@ -215,6 +213,11 @@ impl Bridge {
                         }
                     }
                 }),
+                keep_current(
+                    cx,
+                    async move || pictures.next().await,
+                    |observed: &mut ObservedCall, pictures| observed.pictures = pictures,
+                ),
                 cx.spawn(async move |observed, cx| {
                     while let Some(fallback) = fallbacks.next().await {
                         if observed.update(cx, |_, cx| cx.emit(fallback)).is_err() {
@@ -364,15 +367,12 @@ pub struct ObservedCall {
     /// Who in the call is speaking and who is muted, as the core last
     /// published it.
     voices: Vec<Voice>,
-    /// Apply the core's statuses, settings and voices to this entity, and
-    /// emit each change of the voices and each device that falls back.
-    _listen: [Task<()>; 4],
     /// Who in the call sends which picture, as the core last published
     /// it.
     pictures: Vec<Picture>,
     /// Apply the core's statuses, settings, voices and pictures to this
-    /// entity, and emit each device that falls back and each failure of
-    /// the camera.
+    /// entity, and emit each change of the voices, each device that falls
+    /// back and each failure of the camera.
     _listen: [Task<()>; 6],
 }
 
@@ -384,6 +384,8 @@ impl EventEmitter<DeviceFallback> for ObservedCall {}
 pub struct VoicesChange;
 
 impl EventEmitter<VoicesChange> for ObservedCall {}
+
+impl EventEmitter<NotSeen> for ObservedCall {}
 
 impl ObservedCall {
     /// What the core last published.
@@ -413,6 +415,56 @@ impl ObservedCall {
     #[must_use]
     pub fn voices(&self) -> &[Voice] {
         &self.voices
+    }
+
+    /// Who in the call sends which picture, this device's included; none
+    /// outside a call.
+    #[must_use]
+    pub fn pictures(&self) -> &[Picture] {
+        &self.pictures
+    }
+
+    /// The machine's cameras as they are now, read off the main thread;
+    /// see [`Calls::cameras`].
+    pub fn cameras(&self, cx: &App) -> Task<Cameras> {
+        let calls = self.calls.clone();
+        cx.background_spawn(async move { calls.cameras() })
+    }
+
+    /// Turns this device's camera on; see [`Calls::turn_camera_on`].
+    pub fn turn_camera_on(&self) {
+        self.calls.turn_camera_on();
+    }
+
+    /// Turns this device's camera off.
+    pub fn turn_camera_off(&self) {
+        self.calls.turn_camera_off();
+    }
+
+    /// Captures from the camera `choice`.
+    pub fn choose_camera(&self, choice: CameraChoice) {
+        self.calls.choose_camera(choice);
+    }
+
+    /// How loud `person`'s screen share is heard in the call the account is
+    /// in: as sent unless it was set, and outside a call.
+    #[must_use]
+    pub fn share_volume_of(&self, person: &UserId) -> PersonVolume {
+        match &self.status {
+            CallStatus::Active(call) => call.share_volume_of(person),
+            CallStatus::None
+            | CallStatus::Ended {
+                room: _,
+                error: _,
+                during: _,
+            } => PersonVolume::default(),
+        }
+    }
+
+    /// Plays the sound of `person`'s screen share at `volume` of what they
+    /// send.
+    pub fn set_share_volume_of(&self, person: &UserId, volume: PersonVolume) {
+        self.calls.set_share_volume_of(person, volume);
     }
 
     /// Reads the machine's audio devices as they are now, away from the

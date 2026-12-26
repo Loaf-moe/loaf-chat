@@ -24,6 +24,8 @@ pub enum ToastCause {
     CallConnection,
     /// The call's microphone can't be used.
     Microphone,
+    /// The system refuses the call its camera.
+    Camera,
 }
 
 /// One toast.

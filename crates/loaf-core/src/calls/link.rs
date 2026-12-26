@@ -14,7 +14,7 @@ use super::keys::MediaKey;
 use super::sdk::CallRoom;
 use super::{CallError, PlayedVolume};
 use crate::ports::media_engine::{
-    MediaConnection, MediaEncryption, MediaEnd, MediaEngine, MediaError, MediaEvent, MediaVoice,
+    MediaConnection, MediaEncryption, MediaEnd, MediaEngine, MediaError, MediaEvent, MediaPicture, MediaVoice,
 };
 
 /// Connects this device to a call's backends.
@@ -101,6 +101,8 @@ pub(crate) struct BackendConnection {
     health: ConnectionHealth,
     /// How everyone on it sounds, as it reported last.
     voices: Vec<MediaVoice>,
+    /// The pictures it carries, as it reported last.
+    pictures: Vec<MediaPicture>,
 }
 
 /// How a connection that was made is.
@@ -301,6 +303,7 @@ impl BackendConnection {
             host: host_with_port(url),
             health: ConnectionHealth::Up,
             voices: Vec::new(),
+            pictures: Vec::new(),
         }
     }
 
@@ -309,9 +312,29 @@ impl BackendConnection {
         &self.voices
     }
 
+    /// The pictures it carries, as it reported last.
+    pub(crate) fn pictures(&self) -> &[MediaPicture] {
+        &self.pictures
+    }
+
     /// Plays `identity` at `volume`.
     pub(crate) fn set_volume(&self, identity: &MediaIdentity, volume: PlayedVolume) {
         self.connection.set_volume(identity.as_str(), volume);
+    }
+
+    /// Plays `identity`'s screen share at `volume`.
+    pub(crate) fn set_share_volume(&self, identity: &MediaIdentity, volume: PlayedVolume) {
+        self.connection.set_share_volume(identity.as_str(), volume);
+    }
+
+    /// Starts capturing and sending this device's camera.
+    pub(crate) fn start_camera(&mut self) {
+        self.connection.start_camera();
+    }
+
+    /// Stops capturing and sending this device's camera.
+    pub(crate) fn stop_camera(&mut self) {
+        self.connection.stop_camera();
     }
 
     /// Starts publishing this device's microphone, muted or live.
@@ -340,6 +363,7 @@ impl BackendConnection {
             Some(MediaEvent::Reconnecting) => self.health = ConnectionHealth::Reconnecting,
             Some(MediaEvent::Reconnected) => self.health = ConnectionHealth::Up,
             Some(MediaEvent::Voices(voices)) => self.voices = voices,
+            Some(MediaEvent::Pictures(pictures)) => self.pictures = pictures,
             Some(MediaEvent::Ended(end)) => return Err(CallError::from_media_end(end, &self.host)),
             Some(
                 event @ (MediaEvent::MicrophoneSent
@@ -349,7 +373,9 @@ impl BackendConnection {
                     gone: _,
                     now: _,
                 }
-                | MediaEvent::InputsChanged),
+                | MediaEvent::InputsChanged
+                | MediaEvent::CameraSent
+                | MediaEvent::CameraNotSent(_)),
             ) => return Ok(Some(event)),
             None => return Err(CallError::from_media_end(MediaEnd::Unreachable, &self.host)),
         }

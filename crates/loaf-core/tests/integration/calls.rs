@@ -5,8 +5,9 @@ use core::slice::from_ref;
 use core::time::Duration;
 
 use loaf_core::calls::{
-    AudioDevices, AudioDevicesError, AudioSettings, Call, CallConnection, CallError, CallStage, CallStatus,
-    CallStatuses, Calls, DeviceChoice, DeviceName, Level, NotHeard, PersonVolume, PlayedVolume, Voice, Volume,
+    AudioDevices, AudioDevicesError, Call, CallConnection, CallError, CallSettings, CallStage, CallStatus,
+    CallStatuses, Calls, CameraChoice, DeviceChoice, DeviceName, Level, NotHeard, PersonVolume, PersonVolumes,
+    PlayedVolume, Voice, Volume,
 };
 use loaf_core::core::Core;
 use loaf_core::fakes::{FakeConnection, FakeMediaEngine};
@@ -17,9 +18,9 @@ use loaf_core::rooms::RoomId;
 use loaf_core::session::{Ended, UserId};
 use loaf_core::test_support::{
     CallDevice, CallHomeserver, HeldResponse, MembersAnswer, RoomListAnswer, SyncedRoom, SyncedToDevice,
-    ToDeviceAnswer, TokenService, break_call_memberships, extend_call_membership, forget_encryption,
-    is_call_audio_kept, keep_call_audio, mend_call_memberships, mount_call_backend, mount_members, mount_sliding_sync,
-    mount_to_device, restart_delayed_leave, start_token_service,
+    ToDeviceAnswer, TokenService, are_call_settings_kept, break_call_memberships, extend_call_membership,
+    forget_encryption, keep_call_settings, mend_call_memberships, mount_call_backend, mount_members,
+    mount_sliding_sync, mount_to_device, restart_delayed_leave, start_token_service,
 };
 use matrix_sdk::ruma::serde::Base64;
 use matrix_sdk::ruma::serde::base64::Standard;
@@ -1134,7 +1135,6 @@ async fn a_persons_key_reaches_the_backend_under_their_identity() {
     // A connection that drops keeps the keys it was given.
     fixture.emit(&theirs, MediaEvent::Reconnecting);
     wait_for_connection(&mut fixture.calls().status().unwrap(), CallConnection::Reconnecting).await;
-    assert_eq!(fixture.connection_to(&theirs).unwrap().keys, expected);
     assert_eq!(fixture.connected_to(&theirs).await.keys, expected);
 }
 
@@ -1220,7 +1220,6 @@ async fn a_key_sent_in_the_clear_to_an_encrypted_call_is_dropped() {
     // Reconnecting comes after the key would have been handed over.
     fixture.emit(&theirs, MediaEvent::Reconnecting);
     wait_for_connection(&mut fixture.calls().status().unwrap(), CallConnection::Reconnecting).await;
-    assert_eq!(fixture.connection_to(&theirs).unwrap().keys, []);
     assert_eq!(fixture.connected_to(&theirs).await.keys, []);
 }
 
@@ -1574,8 +1573,6 @@ async fn a_key_from_someone_who_isnt_in_the_room_is_dropped() {
     // Reconnecting comes after a waiting key would have been handed over.
     fixture.emit(&second, MediaEvent::Reconnecting);
     wait_for_connection(&mut fixture.calls().status().unwrap(), CallConnection::Reconnecting).await;
-    assert_eq!(fixture.connection_to(&theirs).unwrap().keys, []);
-    assert_eq!(fixture.connection_to(&second).unwrap().keys, []);
     assert_eq!(fixture.connected_to(&theirs).await.keys, []);
     assert_eq!(fixture.connected_to(&second).await.keys, []);
 }
@@ -1904,12 +1901,9 @@ async fn leaving_the_room_while_joining_ends_the_join() {
     );
 }
 
-/// The audio settings `calls` has now.
-async fn audio_of(calls: &Calls) -> AudioSettings {
-    timeout(Duration::from_secs(5), calls.audio().unwrap().next())
 /// The call settings `calls` has now.
 async fn settings_of(calls: &Calls) -> CallSettings {
-    timeout(Duration::from_secs(5), calls.settings().next())
+    timeout(Duration::from_secs(5), calls.settings().unwrap().next())
         .await
         .unwrap()
         .unwrap()
@@ -2003,17 +1997,17 @@ async fn a_stored_value_that_cant_be_read_gives_the_defaults() {
     });
     for stored in [b"nonsense".to_vec(), past_its_top.to_string().into_bytes()] {
         let mut fixture = account_in_lounge().await;
-        keep_call_audio(&account(&fixture.core).unwrap(), stored).await.unwrap();
+        keep_call_settings(&account(&fixture.core).unwrap(), stored)
+            .await
+            .unwrap();
         quit(fixture.core).await;
-    keep_call_settings(&account(&fixture.core).unwrap(), b"nonsense".to_vec())
 
         fixture.core = fixture.device.launch().await;
         wait_until_ready(&mut rooms(&fixture.core).sync().unwrap()).await;
 
-        assert_eq!(audio_of(&fixture.calls()).await, AudioSettings::default());
+        assert_eq!(settings_of(&fixture.calls()).await, CallSettings::default());
         fixture.join_lounge().await;
     }
-    assert_eq!(settings_of(&fixture.calls()).await, CallSettings::default());
 }
 
 #[tokio::test]

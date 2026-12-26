@@ -18,7 +18,7 @@ const MYRA_IDENTITY: &str = "@myra:example.org:MYRA";
 impl Fixture {
     /// Reads the statuses until the connected call's camera is `camera`.
     async fn wait_for_camera(&self, camera: &CameraState) {
-        let mut statuses = self.calls().status();
+        let mut statuses = self.calls().status().unwrap();
         loop {
             match next(&mut statuses).await.unwrap() {
                 CallStatus::Active(call) if call.connection == CallConnection::Connected && call.camera == *camera => {
@@ -54,7 +54,7 @@ impl Fixture {
 
 /// The pictures of the account's call as they are now.
 async fn pictures_of(calls: &Calls) -> Vec<Picture> {
-    timeout(Duration::from_secs(5), calls.pictures().next())
+    timeout(Duration::from_secs(5), calls.pictures().unwrap().next())
         .await
         .unwrap()
         .unwrap()
@@ -129,7 +129,7 @@ fn in_use() -> CameraError {
 async fn a_camera_that_cant_be_sent_leaves_the_call_connected_and_the_camera_off() {
     let refused_track = "track limit reached".to_owned();
     let fixture = account_in_lounge().await;
-    let host = fixture.sfu_host();
+    let host = fixture.tokens.sfu_host();
     let refusals = [
         (
             CameraUnsent::from(CameraError::AccessRefused),
@@ -173,7 +173,7 @@ async fn a_camera_that_cant_be_sent_leaves_the_call_connected_and_the_camera_off
 async fn a_camera_that_fails_twice_for_one_reason_is_reported_twice() {
     let fixture = account_in_lounge().await;
     fixture.join_lounge().await;
-    let mut failures = fixture.calls().camera_failures();
+    let mut failures = fixture.calls().camera_failures().unwrap();
     fixture.device.media.refuse_camera(CameraError::NoCamera);
 
     let no_camera = NotSeen::Camera(CameraError::NoCamera);
@@ -190,7 +190,7 @@ async fn a_camera_that_fails_twice_for_one_reason_is_reported_twice() {
 async fn a_camera_that_stops_giving_frames_is_off() {
     let fixture = account_in_lounge().await;
     fixture.join_with_camera_on().await;
-    let mut failures = fixture.calls().camera_failures();
+    let mut failures = fixture.calls().camera_failures().unwrap();
     let unplugged = CameraError::Disconnected {
         camera: "FaceTime HD Camera".to_owned(),
     };
@@ -229,13 +229,13 @@ async fn turning_the_camera_on_while_the_own_backend_is_down_fails_each_time() {
     fixture
         .device
         .media
-        .fail_connects_to(&fixture.sfu_host(), MediaError::Unreachable);
+        .fail_connects_to(&fixture.tokens.sfu_host(), MediaError::Unreachable);
     fixture.join_lounge().await;
     let unreachable = CallError::BackendUnreachable {
-        host: fixture.sfu_host(),
+        host: fixture.tokens.sfu_host(),
     };
     fixture.wait_for_unsent(&[NotHeard::Backend(unreachable.clone())]).await;
-    let mut failures = fixture.calls().camera_failures();
+    let mut failures = fixture.calls().camera_failures().unwrap();
 
     fixture.calls().turn_camera_on();
     fixture.calls().turn_camera_on();
@@ -254,7 +254,7 @@ async fn turning_the_camera_on_while_the_own_backend_is_down_fails_each_time() {
 async fn a_camera_that_waits_for_the_own_backend_is_off_when_it_cant_be_connected() {
     let theirs = start_token_service().await;
     let fixture = account_in(lounge_room().in_call_on(&theirs.url(), &[myra()])).await;
-    fixture.device.media.hold_connects_to(&fixture.sfu_host());
+    fixture.device.media.hold_connects_to(&fixture.tokens.sfu_host());
     fixture.join_lounge().await;
     fixture.calls().turn_camera_on();
     fixture.wait_for_camera(&CameraState::Starting).await;
@@ -262,11 +262,11 @@ async fn a_camera_that_waits_for_the_own_backend_is_off_when_it_cant_be_connecte
     fixture
         .device
         .media
-        .fail_connects_to(&fixture.sfu_host(), MediaError::Unreachable);
+        .fail_connects_to(&fixture.tokens.sfu_host(), MediaError::Unreachable);
     fixture.device.media.release_connects();
 
     let down = NotSeen::Backend(CallError::BackendUnreachable {
-        host: fixture.sfu_host(),
+        host: fixture.tokens.sfu_host(),
     });
     fixture
         .wait_for_camera(&CameraState::Off {
@@ -281,7 +281,7 @@ async fn a_connection_that_drops_and_comes_back_keeps_the_camera_on() {
     fixture.join_with_camera_on().await;
 
     fixture.emit(&fixture.tokens, MediaEvent::Reconnecting);
-    wait_for_connection(&mut fixture.calls().status(), CallConnection::Reconnecting).await;
+    wait_for_connection(&mut fixture.calls().status().unwrap(), CallConnection::Reconnecting).await;
     fixture.emit(&fixture.tokens, MediaEvent::Reconnected);
 
     fixture.wait_for_camera(&CameraState::On).await;
@@ -292,7 +292,7 @@ async fn a_connection_that_drops_and_comes_back_keeps_the_camera_on() {
 async fn a_camera_turned_on_before_the_own_backend_connects_starts_once_it_does() {
     let theirs = start_token_service().await;
     let fixture = account_in(lounge_room().in_call_on(&theirs.url(), &[myra()])).await;
-    fixture.device.media.hold_connects_to(&fixture.sfu_host());
+    fixture.device.media.hold_connects_to(&fixture.tokens.sfu_host());
     fixture.join_lounge().await;
 
     fixture.calls().turn_camera_on();
@@ -324,7 +324,7 @@ async fn turning_the_camera_off_before_the_engine_answers_ends_off() {
         MediaEvent::Pictures(vec![sent_by(OWN_IDENTITY, PictureKind::Camera, 9)]),
     );
     wait_until(async || !pictures_of(&fixture.calls()).await.is_empty()).await;
-    let CallStatus::Active(call) = next(&mut fixture.calls().status()).await.unwrap() else {
+    let CallStatus::Active(call) = next(&mut fixture.calls().status().unwrap()).await.unwrap() else {
         panic!("the call is over");
     };
     assert_eq!(call.camera, CameraState::Off { unseen: None });
@@ -458,7 +458,7 @@ async fn a_share_is_heard_at_its_own_level_apart_from_its_persons_volume() {
 
     // The call says so, for whatever shows the level.
     let half = PersonVolume::try_from(50).unwrap();
-    let mut statuses = fixture.calls().status();
+    let mut statuses = fixture.calls().status().unwrap();
     loop {
         match next(&mut statuses).await.unwrap() {
             CallStatus::Active(call) if call.share_volume_of(&myra_id()) == half => break,
@@ -493,7 +493,7 @@ async fn a_shares_level_is_as_sent_again_in_the_next_call() {
     fixture.calls().set_share_volume_of(&myra_id(), half);
     wait_until(async || {
         matches!(
-            next(&mut fixture.calls().status()).await,
+            next(&mut fixture.calls().status().unwrap()).await,
             Some(CallStatus::Active(call)) if call.share_volume_of(&myra_id()) == half
         )
     })
@@ -502,7 +502,7 @@ async fn a_shares_level_is_as_sent_again_in_the_next_call() {
     fixture.calls().leave().await;
     fixture.join_lounge().await;
 
-    let CallStatus::Active(call) = next(&mut fixture.calls().status()).await.unwrap() else {
+    let CallStatus::Active(call) = next(&mut fixture.calls().status().unwrap()).await.unwrap() else {
         panic!("the call is over");
     };
     assert_eq!(call.share_volume_of(&myra_id()), PersonVolume::try_from(100).unwrap());

@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use chrono::{NaiveDate, Timelike as _};
-use loaf_core::calls::{AudioDirection, CallError};
+use loaf_core::calls::{AudioDirection, CallError, CameraError, CameraStep, SessionPart};
 use loaf_core::ports::secret_store::SecretStoreError;
 use loaf_core::rooms::RequiredFeature;
 use loaf_core::session::{
@@ -537,6 +537,19 @@ pub fn camera_not_sent(host: &str, text: &str) -> String {
     format!("{host} didn't take the camera: {}.", text.trim_end_matches('.'))
 }
 
+/// The line under [`CAMERA_DIDNT_START`] for a camera the call backend at
+/// `host` no longer has after the connection to it came back.
+#[must_use]
+pub fn camera_not_sent_again(host: &str) -> String {
+    format!("{host} has no camera from this device after reconnecting.")
+}
+
+/// A call backend at `host` that gave no answer.
+#[must_use]
+pub fn backend_unreachable(host: &str) -> String {
+    format!("Can't reach {host}.")
+}
+
 /// The machine's input couldn't be opened, in the media engine's words
 /// `text`.
 #[must_use]
@@ -676,7 +689,7 @@ pub fn call_error(channel: &str, error: &CallError) -> String {
         }
         CallError::HomeserverUnreachable { server: unreachable }
         | CallError::TokenServiceUnreachable { service: unreachable }
-        | CallError::BackendUnreachable { host: unreachable } => format!("Can't reach {unreachable}."),
+        | CallError::BackendUnreachable { host: unreachable } => backend_unreachable(unreachable),
         CallError::PersonWithoutBackend { user } => {
             format!("{}'s call membership names no call backend.", user.as_str())
         }
@@ -686,7 +699,6 @@ pub fn call_error(channel: &str, error: &CallError) -> String {
                 user.as_str()
             )
         }
-        | CallError::BackendUnreachable { host: unreachable } => backend_unreachable(unreachable),
         CallError::NoAudioOutput { text } => match text.trim_end_matches('.') {
             "" => "Couldn't open the audio output.".to_owned(),
             text => format!("Couldn't open the audio output: {text}."),

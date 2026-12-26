@@ -201,13 +201,21 @@ impl RenderOnce for Text {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = *cx.global::<Scheme>();
         let words = self.words.clone();
-        let lead_name = format!("{name} lead");
+        let lead_words = words.clone();
         let text = self.style.cased(self.words);
         let ink = self.tone.color(&scheme);
         self.style
             .apply(div())
             .debug_selector(move || format!("text {words}"))
-            .text_color(self.tone.color(&scheme))
+            .text_color(ink)
+            .when_some(self.lead, |words, icon| {
+                words.flex().items_center().gap(SPACE_2).child(
+                    div()
+                        .debug_selector(move || format!("text {lead_words} lead"))
+                        .flex_none()
+                        .child(Icon::new(icon).size(ICON_SM).text_color(ink)),
+                )
+            })
             .child(text)
     }
 }

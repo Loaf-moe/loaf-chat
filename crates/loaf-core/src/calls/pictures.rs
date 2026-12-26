@@ -2,6 +2,7 @@
 
 use tokio::sync::watch;
 
+use super::identity::MediaIdentity;
 use crate::ports::media_engine::MediaPicture;
 use crate::session::UserId;
 
@@ -71,12 +72,6 @@ impl Pictures {
         Self { pictures }
     }
 
-    /// Pictures that have ended, for a sign-in that has.
-    pub(crate) fn ended() -> Self {
-        let (_, pictures) = watch::channel(Vec::new());
-        Self { pictures }
-    }
-
     /// The pictures now on the first call; each later call waits for a
     /// change: at most one camera and one screen share for each person in
     /// the call, this device's own included; none outside a call. `None`
@@ -96,9 +91,9 @@ impl Pictures {
 /// whichever of their devices came first. A picture of someone who isn't
 /// in `members` is left out.
 pub(crate) fn pictures_of<Reported>(
-    members: &[(UserId, String)],
+    members: &[(UserId, MediaIdentity)],
     per_connection: &[Reported],
-    own_identity: &str,
+    own_identity: &MediaIdentity,
 ) -> Vec<Picture>
 where
     Reported: AsRef<[MediaPicture]>,
@@ -113,7 +108,7 @@ where
         for reported in per_connection
             .iter()
             .flat_map(AsRef::as_ref)
-            .filter(|picture| picture.identity == *identity)
+            .filter(|picture| picture.identity == identity.as_str())
         {
             let sent = Picture {
                 user: user.clone(),
@@ -146,19 +141,19 @@ mod unit_tests {
     }
 
     /// The identity of `name`'s device `device` in the call.
-    fn identity(name: &str, device: &str) -> String {
-        format!("@{name}:example.org:{device}")
+    fn identity(name: &str, device: &str) -> MediaIdentity {
+        MediaIdentity::new(&user(name), device)
     }
 
     /// The device `device` of `name`, as the call has it.
-    fn member(name: &str, device: &str) -> (UserId, String) {
+    fn member(name: &str, device: &str) -> (UserId, MediaIdentity) {
         (user(name), identity(name, device))
     }
 
     /// The picture numbered `id` that the device `device` of `name` sends.
     fn reported(name: &str, device: &str, kind: PictureKind, id: u64) -> MediaPicture {
         MediaPicture {
-            identity: identity(name, device),
+            identity: identity(name, device).as_str().to_owned(),
             kind,
             id: PictureId::from(id),
         }

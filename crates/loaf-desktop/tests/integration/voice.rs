@@ -1082,7 +1082,7 @@ fn devices_that_cant_be_listed_show_a_banner_and_disable_both_selects(cx: &mut T
         text: "CoreAudio isn't running".to_owned(),
     });
 
-    open_audio_panel(cx);
+    open_call_settings(cx);
 
     let not_listed = error_banner(
         messages::COULDNT_LIST_DEVICES,
@@ -1096,23 +1096,23 @@ fn devices_that_cant_be_listed_show_a_banner_and_disable_both_selects(cx: &mut T
     assert!(!is_shown(cx, "popover input"));
     assert!(!is_shown(cx, "popover output"));
     wait_until_gone(cx, &not_listed);
-    assert!(is_shown(cx, "popover audio"));
+    assert!(is_shown(cx, "popover call settings"));
 }
 
 #[gpui::test]
-fn the_audio_panel_keeps_what_it_lists_while_it_fades_out(cx: &mut TestAppContext) {
+fn the_call_settings_panel_keeps_what_it_lists_while_it_fades_out(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let (cx, voice) = Voice::open_joinable(cx, &ports);
     join_hangout(cx, &ports, &voice);
-    click(cx, &icon_button(messages::AUDIO_SETTINGS));
+    click(cx, &icon_button(messages::CALL_SETTINGS));
     wait_for(cx, &text(messages::MICROPHONE));
 
-    click(cx, &icon_button(messages::AUDIO_SETTINGS));
+    click(cx, &icon_button(messages::CALL_SETTINGS));
     cx.run_until_parked();
 
     // It fades for a moment before it is gone; the test window draws no
     // frames for the fade to end in.
-    assert!(is_shown(cx, "popover audio"));
+    assert!(is_shown(cx, "popover call settings"));
     assert!(is_shown(cx, &text(messages::MICROPHONE)));
 }
 

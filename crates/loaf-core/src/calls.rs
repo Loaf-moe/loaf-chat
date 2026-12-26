@@ -45,8 +45,8 @@ use tokio::sync::watch;
 
 pub(crate) use active::CallsService;
 pub use audio::{
-    AudioDevices, AudioDevicesError, AudioDirection, AudioSettings, DeviceChoice, DeviceName, Level, PercentOutOfRange,
-    PersonVolume, PlayedVolume, Voice, Volume,
+    AudioDevices, AudioDevicesError, AudioDirection, DeviceChoice, DeviceName, Level, PercentOutOfRange, PersonVolume,
+    PersonVolumes, PlayedVolume, Voice, Volume,
 };
 pub use camera::{
     Camera, CameraChoice, CameraError, CameraFailures, CameraId, CameraState, CameraStep, Cameras, NotSeen, SessionPart,
@@ -55,9 +55,7 @@ pub use devices::{DeviceFallback, DeviceFallbacks};
 pub use pictures::{Picture, PictureId, PictureKind, PictureSender, Pictures};
 pub use reports::Reports;
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use sdk::{extend_call_membership, forget_encryption, keep_call_audio, restart_delayed_leave};
-pub use settings::AudioSettingsChanges;
-pub(crate) use sdk::{extend_call_membership, keep_call_settings, restart_delayed_leave};
+pub(crate) use sdk::{extend_call_membership, forget_encryption, keep_call_settings, restart_delayed_leave};
 pub use settings::{CallSettings, CallSettingsChanges};
 pub use voices::Voices;
 
@@ -170,26 +168,28 @@ impl Calls {
     pub fn cameras(&self) -> Cameras {
         self.session
             .rooms_of(&self.device)
-            .map_or_else(Cameras::default, |rooms| rooms.calls().cameras())
+            .map_or_else(|_ended| Cameras::default(), |rooms| rooms.calls().cameras())
     }
 
     /// Each time this device's camera couldn't be started or stopped
     /// being sent, with the reason, as it happens: a failure that repeats
     /// is reported each time.
-    #[must_use]
-    pub fn camera_failures(&self) -> CameraFailures {
-        self.session
-            .rooms_of(&self.device)
-            .map_or_else(CameraFailures::ended, |rooms| rooms.calls().camera_failures())
+    ///
+    /// # Errors
+    ///
+    /// [`Ended`] when the account has already been signed out.
+    pub fn camera_failures(&self) -> Result<CameraFailures, Ended> {
+        Ok(self.session.rooms_of(&self.device)?.calls().camera_failures())
     }
 
     /// Who in the account's call sends which picture, this device's
     /// included, now and as it changes.
-    #[must_use]
-    pub fn pictures(&self) -> Pictures {
-        self.session
-            .rooms_of(&self.device)
-            .map_or_else(Pictures::ended, |rooms| rooms.calls().pictures())
+    ///
+    /// # Errors
+    ///
+    /// [`Ended`] when the account has already been signed out.
+    pub fn pictures(&self) -> Result<Pictures, Ended> {
+        Ok(self.session.rooms_of(&self.device)?.calls().pictures())
     }
 
     /// Sets how loud `person`'s screen share is heard, until the call the
@@ -211,16 +211,13 @@ impl Calls {
         )
     }
 
-    /// The audio settings now and as they change.
+    /// The call settings now and as they change.
     ///
     /// # Errors
     ///
     /// [`Ended`] when the account has already been signed out.
-    pub fn audio(&self) -> Result<AudioSettingsChanges, Ended> {
-        Ok(self.session.rooms_of(&self.device)?.calls().audio())
-    /// The call settings now and as they change.
-    pub fn settings(&self) -> CallSettingsChanges {
-            .map_or_else(CallSettingsChanges::ended, |rooms| rooms.calls().settings())
+    pub fn settings(&self) -> Result<CallSettingsChanges, Ended> {
+        Ok(self.session.rooms_of(&self.device)?.calls().settings())
     }
 
     /// Each device that goes away while a call uses it, with the one that

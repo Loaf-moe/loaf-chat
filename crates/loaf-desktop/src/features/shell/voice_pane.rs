@@ -1,7 +1,5 @@
 //! A voice channel in the content pane: the speaker and its name, over the
-//! people in its call.
-//! the people in its call, or over their video once anyone sends a
-//! picture.
+//! people in its call, or over their video once anyone sends a picture.
 
 use alloc::rc::Rc;
 
@@ -10,8 +8,10 @@ use loaf_core::calls::{Level, Picture, PictureId, PictureKind, PictureSender, Vo
 use loaf_core::rooms::{Channel, Participant};
 use loaf_core::session::UserId;
 
+use crate::messages;
 use crate::ui::avatar::VoiceMark;
-use crate::ui::list_row::{IconName, Lead};
+use crate::ui::icon::IconName;
+use crate::ui::list_row::Lead;
 use crate::ui::pane_header::PaneHeader;
 use crate::ui::people_grid::{GridPerson, PeopleGrid};
 use crate::ui::popover::Anchoring;
@@ -37,9 +37,9 @@ impl From<&Voice> for VoiceMark {
 /// the window the pointer was.
 type OnTileSecondaryClick = Rc<dyn Fn(PictureId, Point<Pixels>, &mut Window, &mut App)>;
 
-/// What a right-click on a person beside the video runs, with their user
-/// id and where in the window the pointer was.
-type OnColumnSecondaryClick = Rc<dyn Fn(&SharedString, Point<Pixels>, &mut Window, &mut App)>;
+/// What a right-click on a person beside the video runs, with who they
+/// are and where in the window the pointer was.
+type OnColumnSecondaryClick = Rc<dyn Fn(&UserId, Point<Pixels>, &mut Window, &mut App)>;
 
 /// A picture someone in the call sends, as the pane draws it.
 pub struct PanePicture {
@@ -55,9 +55,9 @@ impl PanePicture {
     /// The tile of this picture, which `person` sends; a right-click on it
     /// runs `on_secondary_click`.
     fn tile(&self, person: &GridPerson, on_secondary_click: Option<&OnTileSecondaryClick>) -> VideoTile {
-        let (name, speaking, muted) = match self.picture.kind {
-            PictureKind::Camera => (person.name.clone(), person.speaking, person.muted),
-            PictureKind::Screen => (messages::screen_of(&person.name).into(), None, false),
+        let (name, voice) = match self.picture.kind {
+            PictureKind::Camera => (person.name.clone(), person.voice),
+            PictureKind::Screen => (messages::screen_of(&person.name).into(), VoiceMark::Quiet),
         };
         // A picture with no frames stays on its avatar.
         let feed = self.feed.clone().unwrap_or_default();
@@ -67,8 +67,7 @@ impl PanePicture {
         let tile = VideoTile::new(id.get().to_string(), person.id.clone(), name, feed)
             .fit(self.fit)
             .mirrored(mirrored)
-            .speaking(speaking)
-            .muted(muted);
+            .voice(voice);
         match on_secondary_click.cloned() {
             Some(handler) => tile.on_secondary_click(move |at, window, cx| handler(id, at, window, cx)),
             None => tile,
@@ -144,8 +143,8 @@ impl Arranged {
 
 /// What floats over the pane.
 pub enum Floating {
-    /// By the person with the user id held, in the people grid.
-    ByPerson(SharedString, Anchoring),
+    /// By the person held, in the people grid.
+    ByPerson(UserId, Anchoring),
     /// At the point of the window held, over the video.
     At(Point<Pixels>, Anchoring),
 }
@@ -206,13 +205,6 @@ impl VoicePane {
         self
     }
 
-    /// Makes `user` the anchor of what `anchoring` floats by them.
-    #[must_use]
-    pub fn anchor(mut self, user: &UserId, anchoring: Anchoring) -> Self {
-        self.anchored = Some((user.as_str().to_owned().into(), anchoring));
-        self
-    }
-
     /// Shows the video of `pictures`, which people in the call send, in
     /// place of the people alone.
     #[must_use]
@@ -232,12 +224,12 @@ impl VoicePane {
         self
     }
 
-    /// Runs `handler` with the user id of a person beside the video who
-    /// is right-clicked, and where in the window the pointer was.
+    /// Runs `handler` with a person beside the video who is right-clicked,
+    /// and where in the window the pointer was.
     #[must_use]
     pub fn on_column_secondary_click(
         mut self,
-        handler: impl Fn(&SharedString, Point<Pixels>, &mut Window, &mut App) + 'static,
+        handler: impl Fn(&UserId, Point<Pixels>, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_column_secondary_click = Some(Rc::new(handler));
         self
@@ -265,19 +257,42 @@ impl From<&Participant> for GridPerson {
 
 impl RenderOnce for VoicePane {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let users = self.users;
-        let grid = PeopleGrid::new(self.people)
-            .when_some(self.on_secondary_click, |grid, handler| {
-                grid.on_secondary_click(move |id, window, cx| {
-                    if let Some(user) = users.iter().find(|user| user.as_str() == id.as_ref()) {
-                        handler(user, window, cx);
+        let (users, beside_video) = (self.users.clone(), self.users);
+        let people = match Arranged::new(self.people, &self.pictures, self.on_tile_secondary_click.as_ref()) {
+            Arranged::Video(video) => {
+                let video = match self.on_column_secondary_click {
+                    Some(handler) => video.on_person_secondary_click(move |id, at, window, cx| {
+                        if let Some(user) = beside_video.iter().find(|user| user.as_str() == id.as_ref()) {
+                            handler(user, at, window, cx);
+                        }
+                    }),
+                    None => video,
+                };
+                match self.floating {
+                    Some(Floating::At(point, anchoring)) => video.anchor(point, anchoring),
+                    Some(Floating::ByPerson(_, _)) | None => video,
+                }
+                .into_any_element()
+            }
+            Arranged::People(people) => {
+                let grid = PeopleGrid::new(people);
+                let grid = match self.on_secondary_click {
+                    Some(handler) => grid.on_secondary_click(move |id, window, cx| {
+                        if let Some(user) = users.iter().find(|user| user.as_str() == id.as_ref()) {
+                            handler(user, window, cx);
+                        }
+                    }),
+                    None => grid,
+                };
+                match self.floating {
+                    Some(Floating::ByPerson(user, anchoring)) => {
+                        grid.anchor(user.as_str().to_owned().into(), anchoring)
                     }
-                })
-            })
-            .when_some(self.anchored, |grid, (id, anchoring)| grid.anchor(id, anchoring));
-                .when_some(on_column, |video, handler| {
-                    video.on_person_secondary_click(move |id, at, window, cx| handler(id, at, window, cx))
-                })
+                    Some(Floating::At(_, _)) | None => grid,
+                }
+                .into_any_element()
+            }
+        };
         div()
             .size_full()
             .flex()
