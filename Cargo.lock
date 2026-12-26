@@ -4934,7 +4934,7 @@ dependencies = [
 [[package]]
 name = "libwebrtc"
 version = "0.5.2"
-source = "git+https://github.com/Loaf-moe/rust-sdks?rev=bff4dc9bcb132266d5d002ffe9322b2ef3759b8f#bff4dc9bcb132266d5d002ffe9322b2ef3759b8f"
+source = "git+https://github.com/Loaf-moe/rust-sdks?rev=febda59cea081e0606eb8042511eeca5e2b97106#febda59cea081e0606eb8042511eeca5e2b97106"
 dependencies = [
  "block2 0.6.2",
  "cxx",
@@ -4945,10 +4945,13 @@ dependencies = [
  "log",
  "objc2 0.6.5",
  "objc2-av-foundation",
+ "objc2-core-audio-types",
  "objc2-core-foundation",
+ "objc2-core-graphics",
  "objc2-core-media",
  "objc2-core-video",
  "objc2-foundation 0.3.2",
+ "objc2-screen-capture-kit",
  "parking_lot",
  "rtrb",
  "serde",
@@ -6800,6 +6803,22 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
  "objc2-metal 0.3.2",
+]
+
+[[package]]
+name = "objc2-screen-capture-kit"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "74b7c5390f477482f001bc354d6571a70db7e4f8d5288e860c45521fbce11394"
+dependencies = [
+ "bitflags 2.13.2",
+ "block2 0.6.2",
+ "dispatch2",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-core-media",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]
@@ -10938,7 +10957,7 @@ dependencies = [
 [[package]]
 name = "webrtc-sys"
 version = "0.4.2"
-source = "git+https://github.com/Loaf-moe/rust-sdks?rev=bff4dc9bcb132266d5d002ffe9322b2ef3759b8f#bff4dc9bcb132266d5d002ffe9322b2ef3759b8f"
+source = "git+https://github.com/Loaf-moe/rust-sdks?rev=febda59cea081e0606eb8042511eeca5e2b97106#febda59cea081e0606eb8042511eeca5e2b97106"
 dependencies = [
  "cc",
  "cxx",
@@ -10952,7 +10971,7 @@ dependencies = [
 [[package]]
 name = "webrtc-sys-build"
 version = "0.3.22"
-source = "git+https://github.com/Loaf-moe/rust-sdks?rev=bff4dc9bcb132266d5d002ffe9322b2ef3759b8f#bff4dc9bcb132266d5d002ffe9322b2ef3759b8f"
+source = "git+https://github.com/Loaf-moe/rust-sdks?rev=febda59cea081e0606eb8042511eeca5e2b97106#febda59cea081e0606eb8042511eeca5e2b97106"
 dependencies = [
  "anyhow",
  "fs2",
