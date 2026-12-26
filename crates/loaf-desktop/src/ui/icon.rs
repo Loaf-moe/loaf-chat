@@ -46,6 +46,7 @@ icon_names! {
     Mic => "mic",
     MicOff => "mic-off",
     Monitor => "monitor",
+    MonitorUp => "monitor-up",
     PhoneOff => "phone-off",
     Plus => "plus",
     Send => "send",

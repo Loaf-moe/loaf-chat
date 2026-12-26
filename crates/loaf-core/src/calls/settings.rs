@@ -7,6 +7,7 @@ use tokio::sync::watch;
 use super::audio::{DeviceChoice, DeviceName, PercentOutOfRange, PersonVolume, PersonVolumes, PlayedVolume, Volume};
 use super::camera::{CameraChoice, CameraId};
 use super::sdk::StoredSettings;
+use super::share::{ShareFrameRate, ShareQuality, ShareResolution};
 use crate::session::UserId;
 
 /// The account's call settings.
@@ -24,6 +25,8 @@ pub struct CallSettings {
     pub output: DeviceChoice,
     /// Which camera is captured from.
     pub camera: CameraChoice,
+    /// How a screen share is sent.
+    pub share: ShareQuality,
     /// How loud each person is heard.
     pub volumes: PersonVolumes,
 }
@@ -81,6 +84,10 @@ pub(crate) struct KeptSettings {
     /// and in what was kept before there were cameras.
     #[serde(default)]
     camera: Option<String>,
+    /// How a screen share is sent; `None` in what was kept before there
+    /// were shares.
+    #[serde(default)]
+    share: Option<KeptShare>,
     /// The percent of each person whose volume isn't 100.
     volumes: Vec<(UserId, u8)>,
 }
@@ -117,6 +124,7 @@ impl From<&CallSettings> for KeptSettings {
             input: settings.input.device().map(|name| name.as_str().to_owned()),
             output: settings.output.device().map(|name| name.as_str().to_owned()),
             camera: kept_camera(&settings.camera),
+            share: Some(KeptShare::from(settings.share)),
             volumes: settings
                 .volumes
                 .iter()
@@ -142,12 +150,43 @@ impl TryFrom<KeptSettings> for CallSettings {
             input: kept.input.map(DeviceName::from).into(),
             output: kept.output.map(DeviceName::from).into(),
             camera: camera_choice(kept.camera),
+            share: kept.share.map_or_else(ShareQuality::default, ShareQuality::from),
             volumes: PersonVolumes::default(),
         };
         for (person, percent) in kept.volumes {
             settings.volumes.set(&person, PersonVolume::try_from(percent)?);
         }
         Ok(settings)
+    }
+}
+
+/// What is kept of how a screen share is sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct KeptShare {
+    /// The most rows of its picture; `None` for the content's own.
+    rows: Option<u16>,
+    /// The most frames a second.
+    frames_a_second: u8,
+}
+
+impl From<ShareQuality> for KeptShare {
+    /// What is kept of `quality`.
+    fn from(quality: ShareQuality) -> Self {
+        Self {
+            rows: quality.resolution.rows(),
+            frames_a_second: quality.frame_rate.frames_a_second(),
+        }
+    }
+}
+
+impl From<KeptShare> for ShareQuality {
+    /// The quality `kept` holds; a number no resolution or frame rate has
+    /// gives the one a share starts with.
+    fn from(kept: KeptShare) -> Self {
+        Self {
+            resolution: ShareResolution::from_rows(kept.rows).unwrap_or_default(),
+            frame_rate: ShareFrameRate::from_frames_a_second(kept.frames_a_second).unwrap_or_default(),
+        }
     }
 }
 
@@ -214,6 +253,44 @@ mod unit_tests {
         assert_eq!(settings.output, DeviceChoice::SystemDefault);
         let myra = UserId::try_from("@myra:example.org").unwrap();
         assert_eq!(settings.volume_of(&myra).percent(), 150);
+    }
+
+    #[test]
+    fn settings_kept_before_shares_load_with_the_share_a_first_one_has() {
+        let kept_before_shares = r#"{
+            "microphone_volume": 100,
+            "playback_volume": 100,
+            "input": null,
+            "output": null,
+            "volumes": []
+        }"#;
+
+        let kept: KeptSettings = serde_json::from_str(kept_before_shares).unwrap();
+        let settings = CallSettings::try_from(kept).unwrap();
+
+        assert_eq!(
+            settings.share,
+            ShareQuality {
+                resolution: ShareResolution::P1080,
+                frame_rate: ShareFrameRate::Fps30,
+            }
+        );
+    }
+
+    #[test]
+    fn a_chosen_share_resolution_and_frame_rate_are_kept() {
+        let chosen = CallSettings {
+            share: ShareQuality {
+                resolution: ShareResolution::Source,
+                frame_rate: ShareFrameRate::Fps60,
+            },
+            ..CallSettings::default()
+        };
+
+        let json = serde_json::to_vec(&KeptSettings::from(&chosen)).unwrap();
+        let kept: KeptSettings = serde_json::from_slice(&json).unwrap();
+
+        assert_eq!(CallSettings::try_from(kept).unwrap(), chosen);
     }
 
     #[test]

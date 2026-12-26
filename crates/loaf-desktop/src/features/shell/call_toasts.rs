@@ -5,6 +5,7 @@
 use gpui::SharedString;
 use loaf_core::calls::{
     CallConnection, CallError, CallStage, CallStatus, CameraError, CameraState, DeviceFallback, NotHeard, NotSeen,
+    NotShared, ShareFailure, SharePhase,
 };
 use loaf_core::rooms::RoomId;
 use loaf_core::session::UserId;
@@ -279,6 +280,24 @@ pub fn camera_banner(why: &NotSeen, channel: &str) -> Banner {
     }
 }
 
+/// The banner that says why the call's screen share failed: one that was
+/// sent stopped, and one that was starting didn't start. `channel` is the
+/// voice channel's name.
+pub fn share_banner(failure: &ShareFailure, channel: &str) -> Banner {
+    let title = match failure.during {
+        SharePhase::Running => messages::SHARE_STOPPED,
+        SharePhase::Starting => messages::SHARE_DIDNT_START,
+    };
+    let body = match &failure.why {
+        NotShared::Capture(error) => messages::share_error(error),
+        NotShared::BackendUnreachable { host } => messages::backend_unreachable(host),
+        NotShared::ShareNotSent { host, text } => messages::share_not_sent(host, text),
+        NotShared::ShareNotSentAgain { host } => messages::share_not_sent_again(host),
+        NotShared::Backend(error) => messages::call_error(channel, error),
+    };
+    Banner::new(BannerTone::Danger, title).body(body)
+}
+
 /// The people whose devices the call's key didn't reach: they hear
 /// silence from this device.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -368,7 +387,7 @@ fn newly_unheard(room: &RoomId, before: &[CallError], now: &[CallError]) -> Vec<
 
 #[cfg(test)]
 mod unit_tests {
-    use loaf_core::calls::{Call, PersonVolumes};
+    use loaf_core::calls::{Call, PersonVolumes, ShareState};
     use loaf_core::ports::media_engine::MediaEncryption;
 
     use super::*;
@@ -388,6 +407,7 @@ mod unit_tests {
             unheard: unheard.iter().map(|host| unreachable(host)).collect(),
             unsent: Vec::new(),
             camera: CameraState::Off { unseen: None },
+            share: ShareState::Off { unshared: None },
             share_volumes: PersonVolumes::none(),
         })
     }
@@ -468,6 +488,7 @@ mod unit_tests {
             unheard: Vec::new(),
             unsent: unsent.iter().copied().cloned().collect(),
             camera: CameraState::Off { unseen: None },
+            share: ShareState::Off { unshared: None },
             share_volumes: PersonVolumes::none(),
         })
     }
@@ -494,6 +515,7 @@ mod unit_tests {
             unheard: Vec::new(),
             unsent: Vec::new(),
             camera,
+            share: ShareState::Off { unshared: None },
             share_volumes: PersonVolumes::none(),
         })
     }

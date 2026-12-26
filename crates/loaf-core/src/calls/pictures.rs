@@ -86,9 +86,9 @@ impl Pictures {
 /// their devices in it, in the order they joined) send, from what each of
 /// the call's connections reported in `per_connection`: for each person at
 /// most one camera and one screen share, those of the first of their
-/// devices that sends each, in the order of those devices. The camera of
-/// the device whose identity is `own_identity` is its person's camera
-/// whichever of their devices came first. A picture of someone who isn't
+/// devices that sends each, in the order of those devices. The camera and
+/// the screen share of the device whose identity is `own_identity` are
+/// its person's whichever of their devices came first. A picture of someone who isn't
 /// in `members` is left out.
 pub(crate) fn pictures_of<Reported>(
     members: &[(UserId, MediaIdentity)],
@@ -121,7 +121,7 @@ where
                 .find(|picture| picture.user == *user && picture.kind == reported.kind)
             {
                 None => pictures.push(sent),
-                Some(first) if sender == PictureSender::ThisDevice && reported.kind == PictureKind::Camera => {
+                Some(first) if sender == PictureSender::ThisDevice => {
                     *first = sent;
                 }
                 Some(_) => {}
@@ -190,7 +190,7 @@ mod unit_tests {
     }
 
     #[test]
-    fn this_devices_camera_is_its_persons_camera() {
+    fn this_devices_camera_and_screen_are_its_persons() {
         let members = [member("myra", "PHONE"), member("myra", "LAPTOP")];
         let both_cameras_and_both_screens = [vec![
             reported("myra", "PHONE", PictureKind::Camera, 1),
@@ -201,12 +201,11 @@ mod unit_tests {
 
         let pictures = pictures_of(&members, &both_cameras_and_both_screens, &identity("myra", "LAPTOP"));
 
-        // The screen share stays the first device's.
         assert_eq!(
             pictures,
             [
                 picture("myra", PictureKind::Camera, 3, PictureSender::ThisDevice),
-                picture("myra", PictureKind::Screen, 2, PictureSender::AnotherDevice),
+                picture("myra", PictureKind::Screen, 4, PictureSender::ThisDevice),
             ]
         );
     }

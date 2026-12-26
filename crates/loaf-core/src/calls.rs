@@ -33,6 +33,8 @@ mod run;
 mod sdk;
 /// The call settings, observed and kept between runs.
 mod settings;
+/// This device's screen share in a call.
+mod share;
 /// The token exchange with a backend's token service.
 mod token;
 /// Who in the call is speaking and who is muted.
@@ -57,6 +59,10 @@ pub use reports::Reports;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use sdk::{extend_call_membership, forget_encryption, keep_call_settings, restart_delayed_leave};
 pub use settings::{CallSettings, CallSettingsChanges};
+pub use share::{
+    NotShared, ScreenSharing, ShareError, ShareFailure, ShareFailures, ShareFrameRate, SharePhase, ShareQuality,
+    ShareResolution, ShareState, ShareStep,
+};
 pub use voices::Voices;
 
 use crate::ports::media_engine::MediaEncryption;
@@ -180,6 +186,53 @@ impl Calls {
     /// [`Ended`] when the account has already been signed out.
     pub fn camera_failures(&self) -> Result<CameraFailures, Ended> {
         Ok(self.session.rooms_of(&self.device)?.calls().camera_failures())
+    }
+
+    /// Shares this device's screen in the call the account is in or is
+    /// joining: the person is asked what to share. How it goes is in the
+    /// call's [`Call::share`] and [`Self::share_failures`].
+    pub fn share_screen(&self) {
+        self.tell_calls(CallsService::share_screen);
+    }
+
+    /// Asks the person again what to share, the share going on.
+    pub fn share_something_else(&self) {
+        self.tell_calls(CallsService::share_something_else);
+    }
+
+    /// Stops sharing this device's screen.
+    pub fn stop_sharing(&self) {
+        self.tell_calls(CallsService::stop_sharing);
+    }
+
+    /// Shares at `resolution`, now and in later shares.
+    pub fn set_share_resolution(&self, resolution: ShareResolution) {
+        self.tell_calls(|calls| calls.set_share_resolution(resolution));
+    }
+
+    /// Shares at `frame_rate`, now and in later shares.
+    pub fn set_share_frame_rate(&self, frame_rate: ShareFrameRate) {
+        self.tell_calls(|calls| calls.set_share_frame_rate(frame_rate));
+    }
+
+    /// Whether this machine's screen can be shared; it can't once the
+    /// account has signed out.
+    #[must_use]
+    pub fn screen_sharing(&self) -> ScreenSharing {
+        self.session
+            .rooms_of(&self.device)
+            .map_or(ScreenSharing::Unavailable, |rooms| rooms.calls().screen_sharing())
+    }
+
+    /// Each time this device's screen share couldn't be started or stopped
+    /// being sent without the person ending it, in the account's calls,
+    /// with the reason, as it happens.
+    ///
+    /// # Errors
+    ///
+    /// [`Ended`] when the account has already been signed out.
+    pub fn share_failures(&self) -> Result<ShareFailures, Ended> {
+        Ok(self.session.rooms_of(&self.device)?.calls().share_failures())
     }
 
     /// Who in the account's call sends which picture, this device's
@@ -344,6 +397,8 @@ pub struct Call {
     pub unsent: Vec<NotHeard>,
     /// This device's camera.
     pub camera: CameraState,
+    /// This device's screen share.
+    pub share: ShareState,
     /// How loud each person's screen share is heard, as set in this call.
     pub share_volumes: PersonVolumes,
 }
@@ -358,6 +413,7 @@ impl Call {
             unheard: Vec::new(),
             unsent: Vec::new(),
             camera: CameraState::Off { unseen: None },
+            share: ShareState::Off { unshared: None },
             share_volumes: PersonVolumes::none(),
         }
     }

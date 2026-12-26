@@ -12,10 +12,14 @@ use crate::messages;
 use crate::ui::icon_button::{IconButton, IconVariant, Size};
 use crate::ui::loading_loaf::LoadingLoaf;
 use crate::ui::text::{Text, TextStyle, Tone};
-use crate::ui::theme::{ICON_SM, SPACE_2, SPACE_3, Scheme};
+use crate::ui::theme::{ICON_SM, SPACE_1, SPACE_2, SPACE_3, Scheme};
 
 /// The air between the name and the lock after it.
 const LOCK_GAP: Pixels = px(6.0);
+
+/// The least height of the channel's row: `control-sm` under its
+/// `space-2` of padding.
+const CHANNEL_ROW: Pixels = px(40.0);
 
 /// How far along the call is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +56,20 @@ pub enum CameraControl {
     On,
 }
 
+/// How the screen share stands, as the share control shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShareControl {
+    /// Nothing is shared: the control shares the screen.
+    Off,
+    /// The person is picking what to share: the control is disabled.
+    Starting,
+    /// Shared: the control opens the share settings panel.
+    Sharing,
+    /// This system's screen can't be shared: the control is disabled and
+    /// says nothing.
+    Unavailable,
+}
+
 /// How the call settings panel stands, as the call settings control shows
 /// it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -63,19 +81,25 @@ pub enum SettingsControl {
     PanelOpen,
 }
 
-/// The call's four controls: mute, camera, call settings and leave.
+/// The call's five controls: mute, camera, share, call settings and leave.
+/// They spread evenly across the width they are given.
 #[derive(IntoElement)]
 pub struct CallControls {
     /// How the microphone stands.
     microphone: MicrophoneControl,
     /// How the camera stands.
     camera: CameraControl,
+    /// How the screen share stands.
+    share: ShareControl,
     /// How the call settings panel stands.
     settings: SettingsControl,
     /// What mutes or unmutes.
     on_mute: Option<OnPress>,
     /// What turns the camera on or off.
     on_camera: Option<OnPress>,
+    /// What shares the screen, or opens the share settings panel while it
+    /// is shared.
+    on_share: Option<OnPress>,
     /// What opens or closes the call settings panel.
     on_settings: Option<OnPress>,
     /// What leaves the call.
@@ -83,16 +107,19 @@ pub struct CallControls {
 }
 
 impl CallControls {
-    /// The controls of a call whose microphone and camera stand as
-    /// `microphone` and `camera` say, with the call settings panel closed.
+    /// The controls of a call whose microphone, camera and screen share
+    /// stand as `microphone`, `camera` and `share` say, with the call
+    /// settings panel closed.
     #[must_use]
-    pub const fn new(microphone: MicrophoneControl, camera: CameraControl) -> Self {
+    pub const fn new(microphone: MicrophoneControl, camera: CameraControl, share: ShareControl) -> Self {
         Self {
             microphone,
             camera,
+            share,
             settings: SettingsControl::PanelClosed,
             on_mute: None,
             on_camera: None,
+            on_share: None,
             on_settings: None,
             on_leave: None,
         }
@@ -116,6 +143,13 @@ impl CallControls {
     #[must_use]
     pub fn on_camera(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_camera = Some(Box::new(handler));
+        self
+    }
+
+    /// Runs `handler` when the share control is pressed.
+    #[must_use]
+    pub fn on_share(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_share = Some(Box::new(handler));
         self
     }
 
@@ -164,18 +198,39 @@ impl CallControls {
             }
         })
     }
+
+    /// The share control.
+    fn draw_share(share: ShareControl, press: Option<OnPress>) -> IconButton {
+        let label = match share {
+            ShareControl::Sharing => messages::SHARE_SETTINGS,
+            ShareControl::Off | ShareControl::Starting | ShareControl::Unavailable => messages::SHARE_SCREEN,
+        };
+        let control = IconButton::new("share", IconName::MonitorUp, label);
+        let control = match share {
+            ShareControl::Off => control,
+            ShareControl::Starting => control.disabled(true),
+            ShareControl::Sharing => control.active(true),
+            ShareControl::Unavailable => control.disabled(true).without_tooltip(),
+        };
+        control.size(Size::Sm).on_click(move |_, window, cx| {
+            if let Some(press) = &press {
+                press(window, cx);
+            }
+        })
+    }
 }
 
 impl RenderOnce for CallControls {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let (on_settings, leave) = (self.on_settings, self.on_leave);
         div()
+            .w_full()
             .flex()
-            .flex_none()
             .items_center()
-            .gap(SPACE_2)
+            .justify_between()
             .child(Self::draw_mute(self.microphone, self.on_mute))
             .child(Self::draw_camera(self.camera, self.on_camera))
+            .child(Self::draw_share(self.share, self.on_share))
             .child(
                 IconButton::new("call settings", IconName::SlidersHorizontal, messages::CALL_SETTINGS)
                     .size(Size::Sm)
@@ -199,8 +254,8 @@ impl RenderOnce for CallControls {
     }
 }
 
-/// The call's row: the channel's name, how far along the call is, and its
-/// controls.
+/// The call's two rows: the channel's name with how far along the call
+/// is, over its controls.
 #[derive(IntoElement)]
 pub struct CallSection {
     /// The voice channel's name.
@@ -209,13 +264,13 @@ pub struct CallSection {
     stage: CallStage,
     /// Whether the call is encrypted.
     encrypted: bool,
-    /// The controls at its end.
+    /// The controls under the channel.
     controls: CallControls,
 }
 
 impl CallSection {
     /// The unencrypted call of the voice channel `channel`, at `stage`,
-    /// with `controls` at its end.
+    /// with `controls` under it.
     pub fn new(channel: impl Into<SharedString>, stage: CallStage, controls: CallControls) -> Self {
         Self {
             channel: channel.into(),
@@ -243,14 +298,14 @@ impl RenderOnce for CallSection {
             CallStage::Joined => draw_icon(IconName::Volume2, "call-section speaker", scheme.ink).into_any_element(),
         };
         let name = Text::new(TextStyle::TitleSm, self.channel).tone(if joining { Tone::Muted } else { Tone::Ink });
-        div()
-            .debug_selector(move || label)
+        let channel = div()
             .w_full()
             .flex()
             .items_center()
             .gap(SPACE_2)
-            .p(SPACE_2)
-            .pl(SPACE_3)
+            .min_h(CHANNEL_ROW)
+            .pt(SPACE_2)
+            .px(SPACE_3)
             .child(lead)
             .child(
                 div()
@@ -272,8 +327,22 @@ impl RenderOnce for CallSection {
                     .when(joining, |words| {
                         words.child(Text::new(TextStyle::Caption, messages::JOINING).tone(Tone::Muted))
                     }),
+            );
+        div()
+            .debug_selector(move || label)
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(channel)
+            .child(
+                div()
+                    .debug_selector(|| "call-section controls".to_owned())
+                    .w_full()
+                    .pt(SPACE_1)
+                    .px(SPACE_2)
+                    .pb(SPACE_2)
+                    .child(self.controls),
             )
-            .child(self.controls)
     }
 }
 
@@ -307,6 +376,8 @@ mod unit_tests {
         mute: Cell<u32>,
         /// Camera.
         camera: Cell<u32>,
+        /// Share.
+        share: Cell<u32>,
         /// Call settings.
         settings: Cell<u32>,
         /// Leave.
@@ -334,6 +405,8 @@ mod unit_tests {
         microphone: MicrophoneControl,
         /// How the camera stands.
         camera: CameraControl,
+        /// How the screen share stands.
+        share: ShareControl,
         /// How the call settings panel stands.
         settings: SettingsControl,
         /// How many times each control was pressed.
@@ -342,10 +415,11 @@ mod unit_tests {
 
     impl Render for Section {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-            let controls = CallControls::new(self.microphone, self.camera)
+            let controls = CallControls::new(self.microphone, self.camera, self.share)
                 .settings(self.settings)
                 .on_mute(counting(&self.presses, |presses| &presses.mute))
                 .on_camera(counting(&self.presses, |presses| &presses.camera))
+                .on_share(counting(&self.presses, |presses| &presses.share))
                 .on_settings(counting(&self.presses, |presses| &presses.settings))
                 .on_leave(counting(&self.presses, |presses| &presses.leave));
             div()
@@ -370,6 +444,7 @@ mod unit_tests {
             encrypted,
             microphone: MicrophoneControl::Live,
             camera: CameraControl::Off,
+            share: ShareControl::Off,
             settings: SettingsControl::PanelClosed,
             presses: Rc::default(),
         }
@@ -393,17 +468,69 @@ mod unit_tests {
 
     #[gpui::test]
     #[expect(clippy::arithmetic_side_effects, reason = "pixel positions are small")]
-    fn the_call_section_has_mute_camera_settings_and_leave_in_order(cx: &mut TestAppContext) {
+    fn the_five_controls_spread_evenly_under_the_channel_in_order(cx: &mut TestAppContext) {
         for stage in [CallStage::Joining, CallStage::Joined] {
             let (_, cx) = open(cx, "hangout", stage, false);
-            let mute = bounds(cx, "icon-button mute");
-            let camera = bounds(cx, "icon-button turn camera on");
-            let settings = bounds(cx, "icon-button call settings");
-            let leave = bounds(cx, "icon-button leave call");
-            assert_eq!(camera.left() - mute.right(), SPACE_2, "{stage:?}");
-            assert_eq!(settings.left() - camera.right(), SPACE_2, "{stage:?}");
-            assert_eq!(leave.left() - settings.right(), SPACE_2, "{stage:?}");
-            assert_eq!((mute.size.width, settings.size.width), (px(32.0), px(32.0)));
+            let section = bounds(cx, "call-section hangout");
+            let controls = [
+                bounds(cx, "icon-button mute"),
+                bounds(cx, "icon-button turn camera on"),
+                bounds(cx, "icon-button share screen"),
+                bounds(cx, "icon-button call settings"),
+                bounds(cx, "icon-button leave call"),
+            ];
+            let gap = controls[1].left() - controls[0].right();
+            for pair in controls.windows(2) {
+                assert_eq!(pair[1].left() - pair[0].right(), gap, "{stage:?}");
+                assert_eq!(pair[0].size.width, px(32.0));
+            }
+            assert!(gap > px(0.0), "{stage:?}");
+            assert_eq!(controls[0].left() - section.left(), SPACE_2, "{stage:?}");
+            assert_eq!(section.right() - controls[4].right(), SPACE_2, "{stage:?}");
+            assert_eq!(section.bottom() - controls[4].bottom(), SPACE_2, "{stage:?}");
+            assert!(controls[0].top() >= bounds(cx, "text hangout").bottom(), "{stage:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_screen_that_isnt_shared_is_shared_by_its_control(cx: &mut TestAppContext) {
+        let (presses, cx) = open(cx, "hangout", CallStage::Joined, false);
+
+        let point = bounds(cx, "icon-button share screen").center();
+        cx.simulate_click(point, Modifiers::none());
+
+        assert_eq!(presses.share.get(), 1);
+    }
+
+    #[gpui::test]
+    fn a_shared_screen_reads_share_settings_on_its_held_fill(cx: &mut TestAppContext) {
+        let sharing = Section {
+            share: ShareControl::Sharing,
+            ..section("hangout", CallStage::Joined, false)
+        };
+        let (presses, cx) = open_section(cx, sharing);
+
+        let fill = Theme::matcha().light.neutral_soft.to_hex();
+        assert!(shown(cx, format!("icon-button share settings fill {fill} rise {fill}")));
+        assert!(cx.debug_bounds("icon-button share screen").is_none());
+        let point = bounds(cx, "icon-button share settings").center();
+        cx.simulate_click(point, Modifiers::none());
+        assert_eq!(presses.share.get(), 1);
+    }
+
+    #[gpui::test]
+    fn a_share_that_is_starting_or_unavailable_cant_be_pressed(cx: &mut TestAppContext) {
+        for share in [ShareControl::Starting, ShareControl::Unavailable] {
+            let disabled = Section {
+                share,
+                ..section("hangout", CallStage::Joined, false)
+            };
+            let (presses, cx) = open_section(cx, disabled);
+
+            let point = bounds(cx, "icon-button share screen").center();
+            cx.simulate_click(point, Modifiers::none());
+
+            assert_eq!(presses.share.get(), 0, "{share:?}");
         }
     }
 
@@ -543,14 +670,13 @@ mod unit_tests {
 
     #[gpui::test]
     #[expect(clippy::arithmetic_side_effects, reason = "pixel positions are small")]
-    fn a_long_name_never_pushes_out_the_lock_or_leave(cx: &mut TestAppContext) {
+    fn a_long_name_never_pushes_out_the_lock(cx: &mut TestAppContext) {
         let name = "a-very-long-voice-channel-name-that-never-seems-to-end";
         let (_, cx) = open(cx, name, CallStage::Joined, true);
         let section = bounds(cx, &format!("call-section {name}"));
-        let (lock, leave) = (bounds(cx, "call-section lock"), bounds(cx, "icon-button leave call"));
+        let lock = bounds(cx, "call-section lock");
         assert_eq!(section.size.width, px(306.0));
-        assert!(lock.right() <= leave.left(), "{lock:?} under {leave:?}");
-        assert_eq!(leave.right() + SPACE_2, section.right());
+        assert_eq!(lock.right() + SPACE_3, section.right());
     }
 
     #[gpui::test]

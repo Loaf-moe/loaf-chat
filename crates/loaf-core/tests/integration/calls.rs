@@ -7,7 +7,7 @@ use core::time::Duration;
 use loaf_core::calls::{
     AudioDevices, AudioDevicesError, Call, CallConnection, CallError, CallSettings, CallStage, CallStatus,
     CallStatuses, Calls, CameraChoice, DeviceChoice, DeviceName, Level, NotHeard, PersonVolume, PersonVolumes,
-    PlayedVolume, Voice, Volume,
+    PlayedVolume, ShareQuality, Voice, Volume,
 };
 use loaf_core::core::Core;
 use loaf_core::fakes::{FakeConnection, FakeMediaEngine};
@@ -39,6 +39,8 @@ mod camera;
 mod devices;
 /// This device's key in an encrypted call.
 mod own_key;
+/// This device's screen share.
+mod share;
 
 /// The voice channel the tests join.
 const LOUNGE: &str = "!v:x";
@@ -1932,6 +1934,7 @@ fn changed_settings(muted: bool) -> CallSettings {
         input: device_named("Yeti Nano"),
         output: device_named("Headphones"),
         camera: CameraChoice::SystemDefault,
+        share: ShareQuality::default(),
         volumes: [(carol_id(), PersonVolume::try_from(150).unwrap())]
             .into_iter()
             .collect(),

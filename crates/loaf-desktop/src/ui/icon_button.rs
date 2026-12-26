@@ -128,6 +128,8 @@ pub struct IconButton {
     active: bool,
     /// Faded and ignoring clicks.
     disabled: bool,
+    /// Whether hovering it shows its label.
+    has_tooltip: bool,
     /// What a click runs.
     on_click: Option<OnClick>,
 }
@@ -143,6 +145,7 @@ impl IconButton {
             size: Size::Md,
             active: false,
             disabled: false,
+            has_tooltip: true,
             on_click: None,
         }
     }
@@ -172,6 +175,13 @@ impl IconButton {
     #[must_use]
     pub const fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Shows no tooltip: for a control that does nothing here.
+    #[must_use]
+    pub const fn without_tooltip(mut self) -> Self {
+        self.has_tooltip = false;
         self
     }
 
@@ -222,7 +232,9 @@ impl RenderOnce for IconButton {
                 button.border(LINE_CONTROL).border_color(edge)
             })
             .when(!live, |button| button.opacity(OPACITY_DISABLED))
-            .tooltip(move |window, cx| build_tooltip(tip.clone(), window, cx))
+            .when(self.has_tooltip, |button| {
+                button.tooltip(move |window, cx| build_tooltip(tip.clone(), window, cx))
+            })
             .when(live, |button| {
                 button
                     .tab_stop(true)

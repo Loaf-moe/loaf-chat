@@ -27,7 +27,8 @@ use super::settings::{CallSettingsChanges, keep_settings, load_settings};
 use super::voices::Voices;
 use super::{
     AudioDevices, AudioDevicesError, AudioDirection, Call, CallError, CallSettings, CallStage, CallStatus,
-    CallStatuses, CameraChoice, CameraFailures, Cameras, DeviceChoice, NotSeen, PersonVolume, Picture, Voice, Volume,
+    CallStatuses, CameraChoice, CameraFailures, Cameras, DeviceChoice, NotSeen, PersonVolume, Picture, ScreenSharing,
+    ShareFailure, ShareFailures, ShareFrameRate, ShareQuality, ShareResolution, Voice, Volume,
 };
 use crate::core::CoreRuntime;
 use crate::ports::media_engine::{MediaEncryption, MediaEngine};
@@ -58,6 +59,9 @@ pub(crate) struct CallsService {
     /// Where the calls report a camera that couldn't be started or
     /// stopped being sent.
     camera_failures: broadcast::Sender<NotSeen>,
+    /// Where the calls report a screen share that couldn't be started or
+    /// stopped being sent.
+    share_failures: broadcast::Sender<ShareFailure>,
     /// The calls the homeserver may still hold something of.
     calls: Mutex<RunningCalls>,
 }
@@ -127,6 +131,7 @@ impl CallsService {
         choose_device(&*media, AudioDirection::Input, &settings.input);
         choose_device(&*media, AudioDirection::Output, &settings.output);
         media.choose_camera(&settings.camera);
+        media.set_share_quality(settings.share);
         let settings = watch::Sender::new(settings);
         runtime.spawn(keep_settings(stored, settings.subscribe()));
         Self {
@@ -140,6 +145,7 @@ impl CallsService {
             pictures: watch::Sender::new(Vec::new()),
             fallbacks: DeviceFallbacks::sender(),
             camera_failures: CameraFailures::sender(),
+            share_failures: ShareFailures::sender(),
             calls: Mutex::default(),
         }
     }
@@ -235,6 +241,50 @@ impl CallsService {
         self.ask_call(CallCommand::TurnCameraOff);
     }
 
+    /// Shares this device's screen in the call the account is in or is
+    /// joining.
+    pub(crate) fn share_screen(&self) {
+        self.ask_call(CallCommand::ShareScreen);
+    }
+
+    /// Asks the person again what to share.
+    pub(crate) fn share_something_else(&self) {
+        self.ask_call(CallCommand::ShareSomethingElse);
+    }
+
+    /// Stops sharing this device's screen.
+    pub(crate) fn stop_sharing(&self) {
+        self.ask_call(CallCommand::StopSharing);
+    }
+
+    /// Each screen share failure of a call, from here on.
+    pub(crate) fn share_failures(&self) -> ShareFailures {
+        ShareFailures::of(&self.share_failures)
+    }
+
+    /// Whether this machine's screen can be shared.
+    pub(crate) fn screen_sharing(&self) -> ScreenSharing {
+        self.media.screen_sharing()
+    }
+
+    /// Shares at `resolution`.
+    pub(crate) fn set_share_resolution(&self, resolution: ShareResolution) {
+        self.change_share_quality(|quality| quality.resolution = resolution);
+    }
+
+    /// Shares at `frame_rate`.
+    pub(crate) fn set_share_frame_rate(&self, frame_rate: ShareFrameRate) {
+        self.change_share_quality(|quality| quality.frame_rate = frame_rate);
+    }
+
+    /// Changes how a share is sent, and tells what carries the media.
+    fn change_share_quality(&self, change: impl FnOnce(&mut ShareQuality)) {
+        let mut quality = self.settings.borrow().share;
+        change(&mut quality);
+        self.media.set_share_quality(quality);
+        self.change_settings(|settings| settings.share = quality);
+    }
+
     /// Sets how loud `person`'s screen share is heard in the call the
     /// account is in or is joining.
     pub(crate) fn set_share_volume_of(&self, person: &UserId, volume: PersonVolume) {
@@ -309,6 +359,7 @@ impl CallsService {
                 microphone_retries: Arc::clone(&self.microphone_retries),
                 fallbacks: self.fallbacks.clone(),
                 camera_failures: self.camera_failures.clone(),
+                share_failures: self.share_failures.clone(),
             },
         };
         let observed = Observed {
@@ -417,6 +468,7 @@ impl CallReport {
             &call.unheard,
             &call.unsent,
             &call.camera,
+            &call.share,
             &call.share_volumes,
         );
         let stands = (
@@ -424,6 +476,7 @@ impl CallReport {
             &health.unheard,
             &health.unsent,
             &health.camera,
+            &health.share,
             &health.share_volumes,
         );
         if stood == stands {
@@ -433,6 +486,7 @@ impl CallReport {
         self.call.unheard = health.unheard;
         self.call.unsent = health.unsent;
         self.call.camera = health.camera;
+        self.call.share = health.share;
         self.call.share_volumes = health.share_volumes;
         self.publish(CallStatus::Active(self.call.clone()));
     }
@@ -713,7 +767,7 @@ mod unit_tests {
     use tokio::time::Instant;
 
     use super::*;
-    use crate::calls::{CallConnection, CameraState, PersonVolumes};
+    use crate::calls::{CallConnection, CameraState, PersonVolumes, ShareState};
 
     /// A call in `room` that was joined, and its task.
     fn joined(room: &RoomId) -> (RunningCalls, CallRun) {
@@ -763,6 +817,7 @@ mod unit_tests {
                 unheard: Vec::new(),
                 unsent: Vec::new(),
                 camera: CameraState::Off { unseen: None },
+                share: ShareState::Off { unshared: None },
                 share_volumes: PersonVolumes::none(),
             }
         }

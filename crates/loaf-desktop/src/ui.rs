@@ -65,7 +65,7 @@ mod unit_tests {
     use super::avatar::Avatar;
     use super::brand_panel::BrandPanel;
     use super::button::{Button, Variant};
-    use super::call_section::{CallControls, CallSection, CallStage, CameraControl, MicrophoneControl};
+    use super::call_section::{CallControls, CallSection, CallStage, CameraControl, MicrophoneControl, ShareControl};
     use super::heading::Heading;
     use super::icon::IconName;
     use super::input::Input;
@@ -197,7 +197,11 @@ mod unit_tests {
                                     CallSection::new(
                                         "hangout",
                                         CallStage::Joined,
-                                        CallControls::new(MicrophoneControl::Muted, CameraControl::Off),
+                                        CallControls::new(
+                                            MicrophoneControl::Muted,
+                                            CameraControl::Off,
+                                            ShareControl::Off,
+                                        ),
                                     )
                                     .encrypted(true),
                                 ),
