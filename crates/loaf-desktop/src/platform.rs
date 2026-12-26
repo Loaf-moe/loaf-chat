@@ -19,9 +19,12 @@ pub mod device_access;
 pub mod loopback;
 pub mod media_engine;
 mod pixels;
+#[cfg(all(target_os = "linux", feature = "portal"))]
+pub mod portal;
 pub mod screen_capture;
 pub mod secret_store;
 pub mod settings_store;
+pub mod system_settings;
 
 /// The ports for this platform, keeping the app's settings in `data_dir`,
 /// and the frames of the pictures its media engine's calls carry.

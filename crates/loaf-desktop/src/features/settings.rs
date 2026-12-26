@@ -11,6 +11,7 @@ use loaf_core::settings::{Appearance, Settings, SettingsError};
 
 use crate::bridge::{Bridge, ObservedSettings};
 use crate::messages;
+use crate::platform::system_settings::SystemAppearance;
 use crate::ui::banner::{Banner, BannerTone};
 use crate::ui::heading::Heading;
 use crate::ui::icon::IconName;
@@ -34,13 +35,15 @@ pub const SETTINGS_KEYSTROKE: &str = "ctrl-,";
 /// The column's width.
 const COLUMN: f32 = 480.0;
 
-/// The appearance shown until one is picked: the system's on macOS, light
-/// on Linux, where the app reads no system appearance.
-#[cfg(target_os = "macos")]
-pub const DEFAULT_APPEARANCE: Appearance = Appearance::System;
-/// The appearance shown until one is picked.
-#[cfg(target_os = "linux")]
-pub const DEFAULT_APPEARANCE: Appearance = Appearance::Light;
+/// The appearance shown until one is picked: the system's where it's
+/// reported, else light.
+#[must_use]
+pub const fn default_appearance(system: &SystemAppearance) -> Appearance {
+    match system {
+        SystemAppearance::Window | SystemAppearance::Reported(_) => Appearance::System,
+        SystemAppearance::Asking | SystemAppearance::Unavailable(_) => Appearance::Light,
+    }
+}
 
 /// The gear that opens settings.
 pub fn gear() -> IconButton {
@@ -48,13 +51,15 @@ pub fn gear() -> IconButton {
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx))
 }
 
-/// The appearances offered, ending with `chosen` if it isn't among them.
-fn offered(chosen: Appearance) -> Vec<(Appearance, SharedString)> {
+/// The appearances offered: the system's where it's reported, or while it's
+/// `chosen`.
+fn offered(chosen: Appearance, system: &SystemAppearance) -> Vec<(Appearance, SharedString)> {
     let mut offered = vec![
         (Appearance::Light, messages::LIGHT.into()),
         (Appearance::Dark, messages::DARK.into()),
     ];
-    if cfg!(target_os = "macos") || chosen == Appearance::System {
+    let reported = matches!(system, SystemAppearance::Window | SystemAppearance::Reported(_));
+    if reported || chosen == Appearance::System {
         offered.push((Appearance::System, messages::SYSTEM.into()));
     }
     offered
@@ -112,8 +117,9 @@ impl SettingsScreen {
     }
 
     /// The banners over the sections: why the kept settings couldn't be
-    /// read, and why the last change wasn't kept.
-    fn banners(&self) -> Vec<AnyElement> {
+    /// read, why the last change wasn't kept, and why the system's
+    /// appearance, `chosen`, can't be followed.
+    fn banners(&self, chosen: Appearance, system: &SystemAppearance) -> Vec<AnyElement> {
         let unread = self
             .settings
             .load_error()
@@ -121,23 +127,37 @@ impl SettingsScreen {
         let refused = self.refused.as_ref().map(|SettingsError::Store(error)| {
             (messages::COULDNT_SAVE_SETTINGS, messages::settings_store_cause(error))
         });
+        let unfollowed = match system {
+            SystemAppearance::Unavailable(why) if chosen == Appearance::System => Some(
+                Banner::new(BannerTone::Info, messages::CANT_FOLLOW_SYSTEM_APPEARANCE)
+                    .body(messages::system_appearance_unavailable(why))
+                    .into_any_element(),
+            ),
+            SystemAppearance::Unavailable(_)
+            | SystemAppearance::Window
+            | SystemAppearance::Reported(_)
+            | SystemAppearance::Asking => None,
+        };
         unread
             .into_iter()
             .chain(refused)
             .map(|(title, body)| Banner::new(BannerTone::Danger, title).body(body).into_any_element())
+            .chain(unfollowed)
             .collect()
     }
 }
 
 impl Render for SettingsScreen {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let system = cx.global::<SystemAppearance>().clone();
         let chosen = self
             .observed
             .read(cx)
             .settings()
             .appearance
-            .unwrap_or(DEFAULT_APPEARANCE);
-        let picker = Segmented::new("appearance", messages::APPEARANCE, offered(chosen), chosen).on_change({
+            .unwrap_or_else(|| default_appearance(&system));
+        let banners = self.banners(chosen, &system);
+        let picker = Segmented::new("appearance", messages::APPEARANCE, offered(chosen, &system), chosen).on_change({
             let this = cx.entity().downgrade();
             move |appearance, _, cx| {
                 drop(this.update(cx, |this, cx| this.pick(appearance, cx)));
@@ -174,11 +194,56 @@ impl Render for SettingsScreen {
                                     )
                                     .child(Heading::new(TextStyle::TitleLg, messages::SETTINGS)),
                             )
-                            .children(self.banners())
+                            .children(banners)
                             .child(ListSection::new(messages::APPEARANCE).first(true))
                             .child(div().pb(SPACE_4).child(picker)),
                     ),
                 ),
         )
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use loaf_core::settings::Appearance;
+
+    use super::offered;
+    use crate::platform::system_settings::{Scheme, SystemAppearance, Unavailable};
+
+    /// The appearances offered, without their words.
+    fn choices(chosen: Appearance, system: &SystemAppearance) -> Vec<Appearance> {
+        offered(chosen, system).into_iter().map(|(choice, _)| choice).collect()
+    }
+
+    #[test]
+    fn the_systems_appearance_is_offered_when_reported() {
+        for system in [SystemAppearance::Window, SystemAppearance::Reported(Scheme::Dark)] {
+            assert_eq!(
+                choices(Appearance::Light, &system),
+                [Appearance::Light, Appearance::Dark, Appearance::System]
+            );
+        }
+    }
+
+    #[test]
+    fn the_systems_appearance_isnt_offered_when_unknown_or_unavailable() {
+        for system in [
+            SystemAppearance::Asking,
+            SystemAppearance::Unavailable(Unavailable::NotBuilt),
+        ] {
+            assert_eq!(
+                choices(Appearance::Light, &system),
+                [Appearance::Light, Appearance::Dark]
+            );
+        }
+    }
+
+    #[test]
+    fn the_systems_appearance_stays_offered_while_picked_and_unavailable() {
+        let system = SystemAppearance::Unavailable(Unavailable::NotBuilt);
+        assert_eq!(
+            choices(Appearance::System, &system),
+            [Appearance::Light, Appearance::Dark, Appearance::System]
+        );
     }
 }

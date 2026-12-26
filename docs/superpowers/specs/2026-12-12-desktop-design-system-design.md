@@ -112,9 +112,14 @@ means dropping in the new file and fixing what the test names.
 The settings page picks the appearance: light, dark, or the system's.
 `startup.rs` applies the chosen theme's variant for it on open, whenever the
 settings change, and, for the system's, whenever the system switches. Until
-one is picked the app wears the system's on macOS and light on Linux, where
-nothing reports the system's without a desktop portal. The page offers the
-system's only where the platform reports it: macOS.
+one is picked the app wears the system's where the platform reports it, and
+light where it doesn't. macOS always reports it. Linux reports it only in a
+build with the `portal` feature, through xdg-desktop-portal's settings: the
+window opens without waiting, wearing the scheme the portal reported last
+launch (cached in `$XDG_CACHE_HOME/moe.loaf.chat/system.json`), and follows
+the portal live once it answers. The page offers the system's only where
+it's reported. Picked where it isn't, the app wears light, and the page says
+why: no portal support in the build, or no portal answering.
 
 `Theme::register` keeps its job: the chosen theme's two schemes become
 gpui-component's light and dark `ThemeConfig`s, named for the theme ("Loaf

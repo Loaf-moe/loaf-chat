@@ -20,7 +20,9 @@ use loaf_core::test_support::{
     HeldResponse, RoomListAnswer, SLIDING_SYNC_PATH, SyncedRoom, break_sync_setup, mount_sliding_sync,
     room_list_answer, room_list_sync,
 };
-use loaf_desktop::{Bridge, PictureFrames, init, open_window};
+#[cfg(target_os = "linux")]
+use loaf_desktop::Unavailable;
+use loaf_desktop::{Bridge, PictureFrames, SystemAppearance, init, open_window};
 use matrix_sdk::test_utils::mocks::MatrixMockServer;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -488,11 +490,34 @@ pub fn account(cx: &mut VisualTestContext) -> Account {
 /// Launches the app on `ports` as `run` does, signing in from `home`, and
 /// returns its window.
 pub fn open_app(cx: &mut TestAppContext, ports: &Ports, home: String) -> &'static mut VisualTestContext {
+    open_app_on(cx, ports, home, platform_system())
+}
+
+/// What the system reports on this platform.
+#[cfg(target_os = "macos")]
+pub const fn platform_system() -> SystemAppearance {
+    SystemAppearance::Window
+}
+
+/// What the system reports on this platform to a build without portal
+/// support.
+#[cfg(target_os = "linux")]
+pub const fn platform_system() -> SystemAppearance {
+    SystemAppearance::Unavailable(Unavailable::NotBuilt)
+}
+
+/// The app open on `ports`, the system reporting `system`.
+pub fn open_app_on(
+    cx: &mut TestAppContext,
+    ports: &Ports,
+    home: String,
+    system: SystemAppearance,
+) -> &'static mut VisualTestContext {
     cx.executor().allow_parking();
     let bridge = ports.bridge();
     cx.update(|cx| {
         init(cx);
-        open_window(Ok(bridge), home, cx);
+        open_window(Ok(bridge), system, home, cx);
     });
     let window = cx.update(|cx| cx.windows().first().copied()).unwrap();
     let window = VisualTestContext::from_window(window, cx).into_mut();

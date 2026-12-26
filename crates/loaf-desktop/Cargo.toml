@@ -9,12 +9,14 @@ publish.workspace = true
 [lints]
 workspace = true
 
-# The display servers the app runs on, on Linux. A plain build runs on
-# either; a packager turns off the one it doesn't ship.
+# The display servers the app runs on, on Linux, and whether it asks the
+# desktop portal for the system's light or dark. A plain build has all three; a
+# packager turns off what it doesn't ship.
 [features]
-default = ["x11", "wayland"]
+default = ["x11", "wayland", "portal"]
 x11 = ["gpui_platform/x11"]
 wayland = ["gpui_platform/wayland"]
+portal = ["dep:ashpd"]
 
 # macOS and Linux for now; on Windows the crate builds as an empty binary.
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
@@ -70,7 +72,7 @@ rand = "0.10.4"
 secret-service = { version = "5.2", default-features = false }
 # The D-Bus errors secret-service passes on, by their typed names.
 zbus = { version = "5.19", default-features = false }
-ashpd = { version = "0.13", default-features = false, features = ["async-io", "settings"] }
+ashpd = { version = "0.13", default-features = false, features = ["async-io", "settings"], optional = true }
 zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-async-io-crypto-rust"] }
 # Camera capture through Video4Linux. Pinned: version 0.14.0 was read.
 v4l = "=0.14.0"

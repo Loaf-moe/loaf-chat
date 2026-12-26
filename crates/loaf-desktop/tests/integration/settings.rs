@@ -8,6 +8,15 @@ use loaf_core::test_support::SyncedRoom;
 use loaf_desktop::messages;
 use loaf_desktop::ui::theme::{Scheme, Theme};
 
+#[cfg(all(target_os = "linux", feature = "portal"))]
+use loaf_desktop::{PortalError, Unavailable};
+#[cfg(target_os = "linux")]
+use loaf_desktop::{Scheme as SystemScheme, SystemAppearance};
+
+#[cfg(all(target_os = "linux", feature = "portal"))]
+use crate::support::banner;
+#[cfg(target_os = "linux")]
+use crate::support::open_app_on;
 use crate::support::{
     Homeserver, Ports, button, click, error_banner, heading, icon_button, is_shown, open_app, sign_in, wait_for,
     wait_until,
@@ -25,12 +34,30 @@ fn chosen(option: &str) -> String {
 
 /// A password server, with the app open on it, signed out.
 fn open_signed_out(cx: &mut TestAppContext, ports: &Ports) -> &'static mut VisualTestContext {
-    let server = ports.block_on(async {
+    let server = password_server(ports);
+    let cx = open_app(cx, ports, server.address());
+    wait_for(cx, &button(messages::USE_A_PASSWORD));
+    cx
+}
+
+/// A server offering password sign-in.
+fn password_server(ports: &Ports) -> Homeserver {
+    ports.block_on(async {
         let server = Homeserver::new().await;
         server.mount_password_flow().await;
         server
-    });
-    let cx = open_app(cx, ports, server.address());
+    })
+}
+
+/// The app open signed out, the system reporting `system`.
+#[cfg(target_os = "linux")]
+fn open_signed_out_on(
+    cx: &mut TestAppContext,
+    ports: &Ports,
+    system: SystemAppearance,
+) -> &'static mut VisualTestContext {
+    let server = password_server(ports);
+    let cx = open_app_on(cx, ports, server.address(), system);
     wait_for(cx, &button(messages::USE_A_PASSWORD));
     cx
 }
@@ -184,6 +211,111 @@ fn settings_that_couldnt_be_read_say_why(cx: &mut TestAppContext) {
         &error_banner(
             messages::COULDNT_READ_SETTINGS,
             &messages::settings_store_cause(&unreadable)
+        )
+    ));
+}
+
+/// Keeps "system" as the picked appearance.
+#[cfg(all(target_os = "linux", feature = "portal"))]
+fn pick_system(ports: &Ports) {
+    ports
+        .block_on(ports.settings.write(&AppSettings {
+            appearance: Some(Appearance::System),
+        }))
+        .unwrap();
+}
+
+/// The desktop now reports `system`.
+#[cfg(target_os = "linux")]
+fn report(cx: &mut VisualTestContext, system: SystemAppearance) {
+    cx.update(|_, cx| cx.set_global(system));
+    cx.run_until_parked();
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn on_linux_a_reported_dark_desktop_is_worn_with_nothing_picked(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_signed_out_on(cx, &ports, SystemAppearance::Reported(SystemScheme::Dark));
+
+    assert!(wears_dark(cx));
+    open_settings(cx);
+    assert!(is_shown(cx, &chosen(messages::SYSTEM)));
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn on_linux_the_desktop_answering_late_is_worn_once_it_answers(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_signed_out_on(cx, &ports, SystemAppearance::Asking);
+    open_settings(cx);
+    assert!(!wears_dark(cx));
+    assert!(!is_shown(cx, &appearance(messages::SYSTEM)));
+
+    report(cx, SystemAppearance::Reported(SystemScheme::Dark));
+
+    assert!(wears_dark(cx));
+    assert!(is_shown(cx, &chosen(messages::SYSTEM)));
+}
+
+#[cfg(all(target_os = "linux", feature = "portal"))]
+#[gpui::test]
+fn a_picked_system_appearance_the_portal_stops_reporting_is_light_and_says_why(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    pick_system(&ports);
+    let cx = open_signed_out_on(cx, &ports, SystemAppearance::Reported(SystemScheme::Dark));
+    open_settings(cx);
+    assert!(wears_dark(cx));
+    let missing = Unavailable::Portal(PortalError::NotProvided);
+
+    report(cx, SystemAppearance::Unavailable(missing.clone()));
+
+    assert!(is_shown(cx, &chosen(messages::SYSTEM)));
+    assert!(is_shown(
+        cx,
+        &banner(
+            messages::CANT_FOLLOW_SYSTEM_APPEARANCE,
+            &messages::system_appearance_unavailable(&missing)
+        )
+    ));
+    let light = cx.read(|cx| *cx.global::<Scheme>() == cx.global::<Theme>().light);
+    assert!(light);
+}
+
+#[cfg(all(target_os = "linux", feature = "portal"))]
+#[gpui::test]
+fn a_picked_system_appearance_while_asking_says_nothing_yet(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    pick_system(&ports);
+    let cx = open_signed_out_on(cx, &ports, SystemAppearance::Asking);
+    open_settings(cx);
+
+    assert!(is_shown(cx, &chosen(messages::SYSTEM)));
+    assert!(!is_shown(
+        cx,
+        &banner(
+            messages::CANT_FOLLOW_SYSTEM_APPEARANCE,
+            &messages::system_appearance_unavailable(&Unavailable::Portal(PortalError::NotProvided))
+        )
+    ));
+}
+
+#[cfg(all(target_os = "linux", feature = "portal"))]
+#[gpui::test]
+fn a_portal_that_fails_after_asking_says_why_on_the_open_page(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    pick_system(&ports);
+    let cx = open_signed_out_on(cx, &ports, SystemAppearance::Asking);
+    open_settings(cx);
+    let missing = Unavailable::Portal(PortalError::NotProvided);
+
+    report(cx, SystemAppearance::Unavailable(missing.clone()));
+
+    assert!(is_shown(
+        cx,
+        &banner(
+            messages::CANT_FOLLOW_SYSTEM_APPEARANCE,
+            &messages::system_appearance_unavailable(&missing)
         )
     ));
 }

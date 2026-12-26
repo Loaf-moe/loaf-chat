@@ -16,6 +16,10 @@ use loaf_core::session::{
 };
 use loaf_core::timeline::{Date, LoadError, SendError, Timestamp};
 
+#[cfg(all(target_os = "linux", feature = "portal"))]
+use crate::platform::portal::{PORTAL, PortalError};
+use crate::platform::system_settings::Unavailable;
+
 // Everywhere.
 
 /// The button that tries a failed step again.
@@ -387,6 +391,34 @@ pub const SYSTEM: &str = "system";
 pub const COULDNT_SAVE_SETTINGS: &str = "couldn't save your settings";
 /// The banner when the kept settings couldn't be read at start.
 pub const COULDNT_READ_SETTINGS: &str = "couldn't read your settings";
+
+/// The banner when the system's appearance is picked but can't be followed.
+pub const CANT_FOLLOW_SYSTEM_APPEARANCE: &str = "can't follow the system's appearance";
+
+/// Why the system's appearance can't be followed, as a sentence.
+#[must_use]
+pub fn system_appearance_unavailable(why: &Unavailable) -> String {
+    match why {
+        Unavailable::NotBuilt => {
+            "This build of loaf has no desktop portal support (its `portal` feature is off), so it shows light."
+                .to_owned()
+        }
+        #[cfg(all(target_os = "linux", feature = "portal"))]
+        Unavailable::Portal(error) => sentence(&format!("{}, so loaf shows light", portal_cause(error))),
+    }
+}
+
+/// What went wrong asking the settings portal.
+#[cfg(all(target_os = "linux", feature = "portal"))]
+fn portal_cause(error: &PortalError) -> String {
+    match error {
+        PortalError::NoBus { message } => format!("there's no session bus to ask: {message}"),
+        PortalError::NotProvided => {
+            format!("nothing on the session bus provides {PORTAL}: xdg-desktop-portal isn't running or installed")
+        }
+        PortalError::NoSettings { message } => format!("{PORTAL} doesn't answer for its settings: {message}"),
+    }
+}
 
 /// Why the settings file couldn't be read or written, as a sentence.
 #[must_use]
@@ -1099,6 +1131,41 @@ mod unit_tests {
         let rest = text.strip_prefix("Couldn't save your sign-in: ").unwrap();
         assert_eq!(rest.get(1..), cause.get(1..));
         assert!(rest.starts_with(char::is_lowercase), "{text}");
+    }
+
+    #[test]
+    fn a_build_without_portal_support_names_the_feature() {
+        let why = system_appearance_unavailable(&Unavailable::NotBuilt);
+        assert!(why.contains("`portal`"), "{why}");
+    }
+
+    #[cfg(all(target_os = "linux", feature = "portal"))]
+    #[test]
+    fn a_missing_portal_names_it_and_the_program() {
+        let why = system_appearance_unavailable(&Unavailable::Portal(PortalError::NotProvided));
+        assert!(why.contains("org.freedesktop.portal.Desktop"), "{why}");
+        assert!(why.contains("xdg-desktop-portal"), "{why}");
+    }
+
+    #[cfg(all(target_os = "linux", feature = "portal"))]
+    #[test]
+    fn a_portal_that_cant_be_asked_keeps_its_words() {
+        let causes = [
+            PortalError::NoBus {
+                message: "Address not found".to_owned(),
+            },
+            PortalError::NoSettings {
+                message: "Unknown interface".to_owned(),
+            },
+        ];
+        for cause in causes {
+            let why = system_appearance_unavailable(&Unavailable::Portal(cause));
+            assert!(
+                why.contains("Address not found") || why.contains("Unknown interface"),
+                "{why}"
+            );
+            assert!(why.starts_with(char::is_uppercase) && why.ends_with('.'), "{why}");
+        }
     }
 
     #[test]

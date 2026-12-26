@@ -39,6 +39,9 @@ pub use features::settings::SETTINGS_KEYSTROKE;
 pub use features::sign_in::LOAF_MOE;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use platform::media_engine::{PictureFrames, PictureSubscription, Wanted};
+#[cfg(all(target_os = "linux", feature = "portal"))]
+pub use platform::portal::PortalError;
+pub use platform::system_settings::{Scheme, SystemAppearance, Unavailable};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use quit::{QUIT_KEYSTROKE, install as install_quit};
 #[cfg(any(target_os = "macos", target_os = "linux"))]

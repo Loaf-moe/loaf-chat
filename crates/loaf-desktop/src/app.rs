@@ -15,6 +15,7 @@ use crate::features::settings::{Closed, SettingsScreen};
 use crate::features::shell::Shell;
 use crate::features::sign_in::SignInScreen;
 use crate::messages::TRY_AGAIN;
+use crate::platform::system_settings::SystemAppearance;
 use crate::startup::{self, Failure};
 use crate::ui::button::Button;
 use crate::ui::selectable_text::SelectableText;
@@ -41,8 +42,8 @@ pub enum Root {
         /// The settings page, over the page, and what closes it.
         settings: Option<(Entity<SettingsScreen>, Subscription)>,
         /// The settings, and what wears the appearance they pick as they
-        /// change.
-        _wearing: (Entity<ObservedSettings>, Subscription),
+        /// and the system's appearance change.
+        _wearing: (Entity<ObservedSettings>, [Subscription; 2]),
     },
     /// The app couldn't start; its button retries.
     Failed(Failure),
@@ -191,6 +192,9 @@ impl Root {
         let wearing = cx.observe_in(&settings, window, |_, _, window, cx| {
             startup::apply_appearance(window, cx);
         });
+        let following_system = cx.observe_global_in::<SystemAppearance>(window, |_, window, cx| {
+            startup::apply_appearance(window, cx);
+        });
         let page = Self::build_page(&session, window, cx);
         let observing = cx.observe_in(&session, window, |this, _, window, cx| {
             this.show_page_for_session(window, cx);
@@ -207,7 +211,7 @@ impl Root {
             page,
             _observing: observing,
             settings: None,
-            _wearing: (settings, wearing),
+            _wearing: (settings, [wearing, following_system]),
         }
     }
 
