@@ -7,6 +7,8 @@ use alloc::rc::Rc;
 use gpui::{App, BoxShadow, Global, Hsla, Pixels, SharedString, WindowAppearance, point, px, rgb, rgba};
 use gpui_component::{Colorize as _, ThemeConfig, ThemeConfigColors, ThemeMode, ThemeRegistry};
 
+use crate::ui::fonts;
+
 mod tokens;
 
 pub use tokens::*;
@@ -334,6 +336,8 @@ impl Theme {
         let mut config = ThemeConfig::default();
         config.name = SharedString::from(format!("Loaf {} {variant}", self.name));
         config.mode = mode;
+        config.font_family = Some(fonts::BODY.into());
+        config.mono_font_family = Some(fonts::MONO.into());
         config.highlight.clone_from(&stock.highlight);
         config.colors = ThemeConfigColors::from(&scheme);
         config
@@ -616,6 +620,20 @@ mod unit_tests {
                 assert!(!theme.list.active_highlight, "{appearance:?}");
                 assert_eq!(theme.colors.accent, scheme.neutral_soft, "{appearance:?}");
                 assert_eq!(theme.tokens.list_hover.color, scheme.surface_sunken, "{appearance:?}");
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn gpui_component_draws_in_loafs_fonts(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            Theme::register(cx);
+            for appearance in [WindowAppearance::Light, WindowAppearance::Dark] {
+                Theme::apply(appearance, cx);
+                let theme = gpui_component::Theme::global(cx);
+                assert_eq!(theme.font_family.as_ref(), fonts::BODY, "{appearance:?}");
+                assert_eq!(theme.mono_font_family.as_ref(), fonts::MONO, "{appearance:?}");
             }
         });
     }
