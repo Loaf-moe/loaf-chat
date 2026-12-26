@@ -1,0 +1,391 @@
+//! Everything the app says on screen, by where it shows. An error's own
+//! `Display` text, shown whole as a detail, is the error's, and the app's name
+//! in the window title and the app menu is `identity::APP_NAME`. Labels and
+//! headers are lowercase; sentences are capitalised and punctuated.
+
+use std::path::Path;
+
+use loaf_core::ports::secret_store::SecretStoreError;
+use loaf_core::rooms::RequiredFeature;
+use loaf_core::session::{
+    AccountError, BrowserError, DiscoverError, EmptyFields, FinishError, NotStarted, PasswordError, Refusal,
+    RestoreError, Unreachable,
+};
+
+// Everywhere.
+
+/// The button that tries a failed step again.
+pub const TRY_AGAIN: &str = "try again";
+/// The tooltip of the button that closes a banner.
+pub const DISMISS: &str = "dismiss";
+/// The line under the can't-reach banner's title.
+pub const TRYING_AGAIN: &str = "Trying again.";
+
+/// The title of the banner for `server` giving no answer.
+#[must_use]
+pub fn cant_reach(server: &str) -> String {
+    format!("can't reach {server}")
+}
+
+/// The app menu's item that quits `app`.
+#[must_use]
+pub fn quit_item(app: &str) -> String {
+    format!("Quit {app}")
+}
+
+// The brand panel.
+
+/// The wordmark's first word.
+pub const LOAF: &str = "loaf";
+/// The wordmark's second word, the product.
+pub const CHAT: &str = "chat";
+/// The brand panel's heading before its emphasis.
+pub const YOUR_CREW_IS: &str = "your crew is";
+/// The brand panel's emphasised last word.
+pub const WAITING: &str = "waiting";
+/// The line under the brand panel's heading.
+pub const CHAT_FOR_FRIENDS_AND_FAMILY: &str = "Chat for friends and family.";
+
+// A person's status.
+
+/// A person who is here.
+pub const ONLINE: &str = "online";
+/// A person who asked not to be disturbed.
+pub const BUSY: &str = "busy";
+/// A person whose devices aren't verified.
+pub const UNVERIFIED: &str = "unverified";
+/// A person who is away.
+pub const OFFLINE: &str = "offline";
+
+// A start that failed.
+
+/// The heading when the data folder at `folder` couldn't be made.
+#[must_use]
+pub fn couldnt_create_data_folder(folder: &Path) -> String {
+    format!("couldn't create the data folder at {}", folder.display())
+}
+
+/// The heading when the keychain couldn't be opened.
+pub const COULDNT_OPEN_KEYCHAIN: &str = "couldn't open your keychain";
+/// The heading when the app's runtime couldn't start.
+pub const LOAF_COULDNT_START: &str = "loaf couldn't start";
+
+// Sign-in.
+
+/// The title while the browser step runs.
+pub const FINISH_IN_YOUR_BROWSER: &str = "finish in your browser";
+/// The button that stops the browser step.
+pub const CANCEL: &str = "cancel";
+/// The way back to a server's choices.
+pub const BACK: &str = "back";
+/// The server field's title.
+pub const WHICH_SERVER: &str = "which server?";
+/// The button that goes on to the server found.
+pub const CONTINUE: &str = "continue";
+/// The server field's label.
+pub const SERVER: &str = "server";
+/// The username field's label.
+pub const USERNAME: &str = "username";
+/// The password field's label.
+pub const PASSWORD: &str = "password";
+/// The password form's button.
+pub const SIGN_IN: &str = "sign in";
+/// The password form's button while it runs.
+pub const SIGNING_IN: &str = "signing in";
+
+/// What the empty server field shows, with `home` as its first example.
+#[must_use]
+pub fn server_examples(home: &str) -> String {
+    format!("{home}, https://… or @you:server")
+}
+
+/// The way back to `home` from the server field.
+#[must_use]
+pub fn back_to(home: &str) -> String {
+    format!("back to {home}")
+}
+
+/// The password form's button while a rate limit has `seconds` left.
+#[must_use]
+pub fn try_again_in(seconds: u64) -> String {
+    format!("try again in {seconds}s")
+}
+
+/// A sign-in already running.
+const ALREADY_SIGNING_IN: &str = "Already signing in.";
+/// Signed in already.
+const ALREADY_SIGNED_IN: &str = "You're already signed in.";
+
+/// The way to the server field.
+pub const USE_ANOTHER_SERVER: &str = "use another server";
+/// The way to the password form.
+pub const USE_A_PASSWORD: &str = "use a password";
+/// The title of a failed browser sign-in's banner.
+pub const COULDNT_SIGN_IN: &str = "couldn't sign in";
+/// Why a server that answers can't be used.
+pub const OFFERS_NO_WAY_IN: &str = "It offers no way in that loaf supports.";
+
+/// The heading naming the server being signed in to.
+#[must_use]
+pub fn sign_in_to(name: &str) -> String {
+    format!("sign in to {name}")
+}
+
+/// The line while `name` is being looked up.
+#[must_use]
+pub fn looking_for(name: &str) -> String {
+    format!("looking for {name}")
+}
+
+/// The hint once `name` is found.
+#[must_use]
+pub fn found(name: &str) -> String {
+    format!("Found {name}.")
+}
+
+/// The line while the browser step runs at `provider`.
+#[must_use]
+pub fn sign_in_on(provider: &str) -> String {
+    format!("Sign in on {provider}, then come back here.")
+}
+
+/// The button that signs in through `provider`'s browser sign-in.
+#[must_use]
+pub fn continue_with(provider: &str) -> String {
+    format!("continue with {provider}")
+}
+
+/// The banner title for a server with no way in.
+#[must_use]
+pub fn cant_sign_in_to(name: &str) -> String {
+    format!("can't sign in to {name}")
+}
+
+/// Why a server gave no answer, as a sentence.
+fn unreachable_cause(cause: Unreachable) -> String {
+    match cause {
+        Unreachable::Connect | Unreachable::Timeout => "Check your connection, then try again.".to_owned(),
+        Unreachable::NotMatrix => "It isn't answering as a Matrix server.".to_owned(),
+        Unreachable::Status { code } => format!("It answered with error {code}."),
+    }
+}
+
+/// What to say, in one sentence, when `name` couldn't be found or used.
+#[must_use]
+pub fn discover_error(name: &str, error: &DiscoverError) -> String {
+    match error {
+        DiscoverError::NotAServer => "That doesn't look like a server.".to_owned(),
+        DiscoverError::CouldntReach(cause) => couldnt_reach(name, *cause),
+        DiscoverError::NotSignedOut => ALREADY_SIGNED_IN.to_owned(),
+    }
+}
+
+/// A banner's words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BannerText {
+    /// The banner's title.
+    pub title: String,
+    /// The line under the title.
+    pub body: String,
+}
+
+impl BannerText {
+    /// The banner for `name` that couldn't be found or used.
+    #[must_use]
+    pub fn for_discover(name: &str, error: &DiscoverError) -> Self {
+        let (title, body) = match error {
+            DiscoverError::CouldntReach(cause) => (cant_reach(name), unreachable_cause(*cause)),
+            DiscoverError::NotAServer => (cant_use(name), discover_error(name, error)),
+            DiscoverError::NotSignedOut => (cant_sign_in_to(name), discover_error(name, error)),
+        };
+        Self { title, body }
+    }
+
+    /// The banner for a stored session that didn't restore.
+    #[must_use]
+    pub fn for_restore(error: &RestoreError) -> Self {
+        Self {
+            title: COULDNT_RESTORE_SESSION.to_owned(),
+            body: restore_cause(error),
+        }
+    }
+}
+
+/// The title of the banner for a stored session that didn't restore.
+pub const COULDNT_RESTORE_SESSION: &str = "couldn't restore your session";
+
+/// The title of the banner for `name` when it isn't a server.
+fn cant_use(name: &str) -> String {
+    format!("can't use {name}")
+}
+
+/// What to say when a password sign-in to `name` as `user_id` failed.
+#[must_use]
+pub fn password_error(name: &str, user_id: &str, error: &PasswordError) -> String {
+    match error {
+        PasswordError::NotStarted(why) => not_started(*why),
+        PasswordError::Empty(EmptyFields::Username) => "Enter your username.".to_owned(),
+        PasswordError::Empty(EmptyFields::Password) => "Enter your password.".to_owned(),
+        PasswordError::Empty(EmptyFields::Both) => "Enter your username and password.".to_owned(),
+        PasswordError::WrongPassword => format!("That password is wrong for {user_id}."),
+        PasswordError::InvalidUsername => format!("That username isn't valid on {name}."),
+        PasswordError::OtherServer { user, server } => {
+            format!("{user} is a {server} account. Sign in to {server} to use it.")
+        }
+        PasswordError::Account(account) => account_error(name, account),
+        PasswordError::RateLimited { retry_after: _ } => "Too many tries. Wait a moment, then try again.".to_owned(),
+        PasswordError::Refused(Refusal { code, message }) => {
+            format!("{name} refused the sign-in: {message} ({code}).")
+        }
+        PasswordError::CouldntReach(cause) => couldnt_reach(name, *cause),
+        PasswordError::CouldntFinish(finish) => finish_error(finish),
+    }
+}
+
+/// What to say when a browser sign-in to `name` through `provider` failed;
+/// nothing for a browser the person closed.
+#[must_use]
+pub fn browser_error(name: &str, provider: &str, error: &BrowserError) -> Option<String> {
+    let message = match error {
+        BrowserError::Cancelled => return None,
+        BrowserError::NotStarted(why) => not_started(*why),
+        BrowserError::BrowserDidntOpen { message: _ } => "Couldn't open your browser.".to_owned(),
+        BrowserError::Declined => format!("Sign-in was declined on {provider}."),
+        BrowserError::RegistrationRefused => format!("{name} doesn't let loaf sign in through the browser."),
+        BrowserError::Account(account) => account_error(name, account),
+        BrowserError::ProviderDidntFinish => format!("{provider} didn't finish signing you in."),
+        BrowserError::CouldntReach(cause) => couldnt_reach(name, *cause),
+        BrowserError::CouldntFinish(finish) => finish_error(finish),
+    };
+    Some(message)
+}
+
+/// Why a sign-in didn't start.
+fn not_started(why: NotStarted) -> String {
+    match why {
+        NotStarted::Busy => ALREADY_SIGNING_IN.to_owned(),
+        NotStarted::NotSignedOut => ALREADY_SIGNED_IN.to_owned(),
+    }
+}
+
+/// That `name` gave no answer, and why.
+fn couldnt_reach(name: &str, cause: Unreachable) -> String {
+    format!("Can't reach {name}. {}", unreachable_cause(cause))
+}
+
+/// What the server said about the account.
+fn account_error(name: &str, error: &AccountError) -> String {
+    match error {
+        AccountError::Deactivated => "This account has been deactivated.".to_owned(),
+        AccountError::Locked => format!("This account is locked. Ask {name}'s admin to unlock it."),
+        AccountError::ServerFull { admin_contact } => format!("{name} is full right now. Contact {admin_contact}."),
+    }
+}
+
+/// Why the stored session didn't restore, as a sentence.
+fn restore_cause(error: &RestoreError) -> String {
+    match error {
+        RestoreError::SecretStore(SecretStoreError::Unavailable) => {
+            "Your keychain is locked or not running.".to_owned()
+        }
+        RestoreError::SecretStore(SecretStoreError::Denied) => "Keychain access was denied.".to_owned(),
+        RestoreError::SecretStore(SecretStoreError::Other { message }) => format!("Your keychain failed: {message}."),
+        RestoreError::SyncSetup(_) | RestoreError::SessionRefused { message: _ } => sentence(&error.to_string()),
+        RestoreError::Unreadable(cause) => format!("The saved session is unreadable: {cause}."),
+        RestoreError::NoPassphrase => "The saved session's passphrase is missing.".to_owned(),
+        RestoreError::StoreWontOpen { message } => format!("The saved session wouldn't open: {message}."),
+        RestoreError::KeysMissing => "The saved session's encryption keys are missing.".to_owned(),
+    }
+}
+
+/// `text` as a sentence: its first letter capitalised, and a full stop.
+fn sentence(text: &str) -> String {
+    let mut chars = text.chars();
+    let first = chars.next().map(char::to_uppercase).into_iter().flatten();
+    format!("{}{}.", first.collect::<String>(), chars.as_str())
+}
+
+/// Why an accepted sign-in couldn't be kept on this device.
+fn finish_error(error: &FinishError) -> String {
+    match error {
+        FinishError::Sdk { message } => format!("Couldn't set up this device: {message}."),
+        FinishError::SyncSetup(error) => format!("Couldn't set up this device: {error}."),
+        FinishError::Secrets(SecretStoreError::Unavailable) => {
+            "Couldn't save your sign-in: your keychain is locked.".to_owned()
+        }
+        FinishError::Secrets(SecretStoreError::Denied) => {
+            "Couldn't save your sign-in: keychain access was denied.".to_owned()
+        }
+        FinishError::Secrets(SecretStoreError::Other { message }) => format!("Couldn't save your sign-in: {message}."),
+    }
+}
+
+// First sync.
+
+/// The heading's words before its emphasis.
+pub const YOUR_LOAF_IS: &str = "Your loaf is";
+/// The heading's emphasised last word.
+pub const RISING: &str = "rising";
+/// The way off the page.
+pub const SIGN_OUT: &str = "sign out";
+
+/// The count under the bar: `arrived` rooms of `expected`.
+#[must_use]
+pub fn rooms_arrived(arrived: u32, expected: u32) -> String {
+    format!("{arrived} of {expected} rooms")
+}
+
+/// The line under the bar until `server` has said how many rooms there are.
+#[must_use]
+pub fn connecting_to(server: &str) -> String {
+    format!("connecting to {server}")
+}
+
+/// The unsupported banner's title.
+#[must_use]
+pub fn cant_sync_with(server: &str) -> String {
+    format!("can't sync with {server}")
+}
+
+/// The unsupported banner's line: what `server` lacks, by name and MSC.
+#[must_use]
+pub fn lacks_feature(server: &str, feature: RequiredFeature) -> String {
+    let name = match feature {
+        RequiredFeature::SimplifiedSlidingSync => "Simplified Sliding Sync",
+    };
+    format!("{server} doesn't support {name} (MSC{}).", feature.msc())
+}
+
+// The shell.
+
+/// Home's name: the column's heading and the rail tile's tooltip.
+pub const HOME: &str = "home";
+/// Home's section of direct messages.
+pub const DIRECT_MESSAGES: &str = "Direct messages";
+/// Home's section of named rooms.
+pub const ROOMS: &str = "Rooms";
+/// A direct room with no name of its own, under its person.
+pub const DIRECT_MESSAGE: &str = "direct message";
+/// The content while a space is open.
+pub const PICK_A_CHANNEL: &str = "Pick a channel.";
+/// The content while Home is open.
+pub const PICK_A_CONVERSATION: &str = "Pick a conversation.";
+
+/// What the disabled plus on the channel `name` says.
+#[must_use]
+pub fn join_unavailable(name: &str) -> String {
+    format!("Join {name} (not available yet)")
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn a_sentence_starts_with_a_capital_and_ends_with_a_full_stop() {
+        assert_eq!(
+            sentence("couldn't set up sync: database is locked"),
+            "Couldn't set up sync: database is locked."
+        );
+    }
+}

@@ -5,6 +5,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 
+use crate::messages;
 use crate::ui::text::TextStyle;
 use crate::ui::theme::{LINE_CONTROL, RADIUS_FULL, SPACE_1, Scheme};
 
@@ -87,10 +88,10 @@ impl PersonStatus {
     #[must_use]
     pub const fn word(self) -> &'static str {
         match self {
-            Self::Online => "online",
-            Self::Busy => "busy",
-            Self::Unverified => "unverified",
-            Self::Offline => "offline",
+            Self::Online => messages::ONLINE,
+            Self::Busy => messages::BUSY,
+            Self::Unverified => messages::UNVERIFIED,
+            Self::Offline => messages::OFFLINE,
         }
     }
 }

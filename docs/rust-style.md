@@ -66,17 +66,20 @@ async: `discover`, `sign_in`, `sign_out`.
 A value is a named constant when it is the app's identity (its name and
 reverse domain, in `identity.rs`), when it must match something outside the
 code (a URL scheme, a Keychain service, a font family, the default server),
-or when it is written more than once. A repeated sentence with a blank in it
-is a function in the feature's `copy.rs`: `looking_for(name)`.
+or when it is written more than once.
 
 A platform's codes (a Keychain `OSStatus`, an errno, an HTTP status) are
 written by the name the platform gives them, taken from the crate that
 binds it: `objc2_security::errSecAuthFailed`, never `-25293`.
 
-Text shown in one place stays inline, beside the view that shows it.
+Everything the desktop app says on screen, except an error's own `Display`
+text and the app's name (`identity::APP_NAME`), is in `messages.rs`: a `const`,
+or a function for a sentence with a blank in it, `looking_for(name)`. Tests
+name the app's text through it.
 
 Constants sit at the top of their file or module, after the `use` lines and
-before any other item.
+before any other item. `messages.rs` groups its constants and functions by
+where they show.
 
 ## No `unsafe`
 

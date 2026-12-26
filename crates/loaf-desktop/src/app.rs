@@ -13,8 +13,9 @@ use crate::bridge::{Bridge, SessionModel, SyncModel};
 use crate::features::first_sync::FirstSync;
 use crate::features::shell::Shell;
 use crate::features::sign_in::SignInScreen;
+use crate::messages::TRY_AGAIN;
 use crate::startup::{self, Failure};
-use crate::ui::button::{Button, TRY_AGAIN};
+use crate::ui::button::Button;
 use crate::ui::selectable_text::SelectableText;
 use crate::ui::surface::Surface;
 use crate::ui::text::{Text, TextStyle, Tone};
@@ -37,7 +38,7 @@ pub enum Root {
         /// Follows the session.
         _observing: Subscription,
     },
-    /// The app couldn't start; "try again" retries.
+    /// The app couldn't start; its button retries.
     Failed(Failure),
     /// Starting again after a failure.
     Starting {

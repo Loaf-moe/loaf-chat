@@ -10,6 +10,7 @@ use gpui::{
 };
 use gpui_component::{Icon, IconName};
 
+use crate::messages;
 use crate::ui::button::Size;
 use crate::ui::icon_button::IconButton;
 use crate::ui::motion::arrive::Arrive;
@@ -294,7 +295,7 @@ impl RenderOnce for Banner {
                     IconButton::new(
                         SharedString::from(format!("dismiss {title}")),
                         IconName::Close,
-                        "dismiss",
+                        messages::DISMISS,
                     )
                     .size(Size::Sm)
                     .on_click(handler),

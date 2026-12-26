@@ -6,6 +6,7 @@ use alloc::rc::Rc;
 use gpui::{App, KeyBinding, Menu, MenuItem, actions};
 
 use crate::identity::APP_NAME;
+use crate::messages;
 
 actions!(loaf, [Quit]);
 
@@ -30,7 +31,7 @@ pub fn install(cx: &mut App, quit: impl Fn(&mut App) + 'static) {
     .detach();
     cx.on_action(move |_: &Quit, cx| quit(cx));
     cx.bind_keys([KeyBinding::new(QUIT_KEYSTROKE, Quit, None)]);
-    cx.set_menus([Menu::new(APP_NAME).items([MenuItem::action(format!("Quit {APP_NAME}"), Quit)])]);
+    cx.set_menus([Menu::new(APP_NAME).items([MenuItem::action(messages::quit_item(APP_NAME), Quit)])]);
 }
 
 #[cfg(test)]

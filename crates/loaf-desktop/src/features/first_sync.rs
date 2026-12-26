@@ -1,8 +1,6 @@
 //! The first-sync page: shown until a sync has finished on this device,
 //! counting the account's rooms in, or saying why the server can't sync.
 
-pub mod copy;
-
 use gpui::{
     AnyElement, App, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Subscription, Task, Window,
     div, prelude::FluentBuilder as _, px,
@@ -11,6 +9,7 @@ use loaf_core::rooms::{Progress as RoomsProgress, RequiredFeature, SyncState};
 use loaf_core::session::Account;
 
 use crate::bridge::SyncModel;
+use crate::messages;
 use crate::ui::banner::{Banner, BannerTone};
 use crate::ui::button::{Button, Size, Variant};
 use crate::ui::heading::Heading;
@@ -128,7 +127,7 @@ impl FirstSync {
         &self.sync
     }
 
-    /// Whether "sign out" was pressed: the page stays until the core
+    /// Whether the sign-out button was pressed: the page stays until the core
     /// reports signed out.
     pub const fn is_signing_out(&self) -> bool {
         self.signing_out.is_some()
@@ -154,8 +153,8 @@ impl FirstSync {
     /// being connected to until they are counted.
     fn count_line(&self, progress: Option<RoomsProgress>) -> String {
         progress.map_or_else(
-            || copy::connecting_to(self.account.user().server_name()),
-            |progress| copy::rooms_arrived(progress.arrived, progress.expected),
+            || messages::connecting_to(self.account.user().server_name()),
+            |progress| messages::rooms_arrived(progress.arrived, progress.expected),
         )
     }
 
@@ -173,7 +172,7 @@ impl FirstSync {
 
     /// The sign-out button, as `variant`.
     fn sign_out_button(&self, variant: Variant, size: Size, cx: &mut Context<Self>) -> Button {
-        Button::new("sign-out", copy::SIGN_OUT)
+        Button::new("sign-out", messages::SIGN_OUT)
             .variant(variant)
             .size(size)
             .disabled(self.signing_out.is_some())
@@ -191,8 +190,8 @@ impl FirstSync {
         let (arrived, expected) = progress.map_or((0, 0), |progress| (progress.arrived, progress.expected));
         let count = self.count_line(progress);
         vec![
-            Heading::new(TextStyle::DisplayMd, copy::YOUR_LOAF_IS)
-                .emphasis(copy::RISING)
+            Heading::new(TextStyle::DisplayMd, messages::YOUR_LOAF_IS)
+                .emphasis(messages::RISING)
                 .into_any_element(),
             div()
                 .w(px(BAR_WIDTH))
@@ -205,11 +204,9 @@ impl FirstSync {
                 .gap(SPACE_4)
                 .child(Text::new(TextStyle::BodySm, count).tone(Tone::Muted))
                 .when_some(cant_reach, |column, server| {
-                    column.child(
-                        div().w(px(WARNING_WIDTH)).child(
-                            Banner::new(BannerTone::Warning, copy::cant_reach(&server)).body(copy::TRYING_AGAIN),
-                        ),
-                    )
+                    column.child(div().w(px(WARNING_WIDTH)).child(
+                        Banner::new(BannerTone::Warning, messages::cant_reach(&server)).body(messages::TRYING_AGAIN),
+                    ))
                 })
                 .into_any_element(),
             self.sign_out_button(Variant::Ghost, Size::Sm, cx).into_any_element(),
@@ -222,8 +219,8 @@ impl FirstSync {
             div()
                 .w(px(DANGER_WIDTH))
                 .child(
-                    Banner::new(BannerTone::Danger, copy::cant_sync_with(server))
-                        .body(copy::lacks_feature(server, feature)),
+                    Banner::new(BannerTone::Danger, messages::cant_sync_with(server))
+                        .body(messages::lacks_feature(server, feature)),
                 )
                 .into_any_element(),
             self.sign_out_button(Variant::Outline, Size::Md, cx).into_any_element(),

@@ -16,9 +16,6 @@ use crate::ui::theme::{
     CONTROL_LG, CONTROL_MD, CONTROL_SM, ICON_SM, LINE_CONTROL, OPACITY_DISABLED, RADIUS_FULL, SPACE_2, Scheme, Shadow,
 };
 
-/// The label of a button that runs what failed again.
-pub const TRY_AGAIN: &str = "try again";
-
 /// What a click runs.
 type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 

@@ -4,6 +4,8 @@ use core::time::Duration;
 
 use gpui::{Context, Task};
 
+use crate::messages;
+
 /// Seconds left until another try, ticking down once a second; dropping it
 /// stops the timer.
 pub struct Countdown {
@@ -35,10 +37,10 @@ impl Countdown {
         }
     }
 
-    /// "try again in <n>s" while counting, `None` once it reaches zero.
+    /// The retry button's label while counting, `None` once it reaches zero.
     #[must_use]
     pub fn label(&self) -> Option<String> {
-        (self.left > 0).then(|| format!("try again in {}s", self.left))
+        (self.left > 0).then(|| messages::try_again_in(self.left))
     }
 }
 
@@ -49,16 +51,17 @@ mod unit_tests {
     use gpui::{AppContext as _, TestAppContext};
 
     use super::Countdown;
+    use crate::messages;
 
     #[gpui::test]
     fn countdown_ticks(cx: &mut TestAppContext) {
         let countdown = cx.new(|cx| Countdown::start(3, cx));
         let label = |cx: &mut TestAppContext| cx.read(|cx| countdown.read(cx).label());
-        assert_eq!(label(cx).as_deref(), Some("try again in 3s"));
+        assert_eq!(label(cx).as_deref(), Some(messages::try_again_in(3).as_str()));
         cx.executor().advance_clock(Duration::from_secs(1));
-        assert_eq!(label(cx).as_deref(), Some("try again in 2s"));
+        assert_eq!(label(cx).as_deref(), Some(messages::try_again_in(2).as_str()));
         cx.executor().advance_clock(Duration::from_secs(1));
-        assert_eq!(label(cx).as_deref(), Some("try again in 1s"));
+        assert_eq!(label(cx).as_deref(), Some(messages::try_again_in(1).as_str()));
         cx.executor().advance_clock(Duration::from_secs(1));
         assert_eq!(label(cx), None);
     }

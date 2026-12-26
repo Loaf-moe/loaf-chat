@@ -10,6 +10,7 @@ use gpui::{
     SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px, svg,
 };
 
+use crate::messages;
 use crate::ui::fonts;
 use crate::ui::theme::{RADIUS_FULL, Scheme};
 
@@ -193,7 +194,7 @@ fn words(em: f32, product: SharedString, colors: &Colors) -> Div {
             div()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(colors.ink)
-                .child("loaf"),
+                .child(messages::LOAF),
         )
         .child(
             div()

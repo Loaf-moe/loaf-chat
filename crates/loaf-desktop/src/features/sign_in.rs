@@ -1,7 +1,6 @@
 //! Signing in: the screen state, its transitions and its views.
 
 mod browser;
-pub mod copy;
 mod countdown;
 mod password;
 mod server_entry;
@@ -13,6 +12,8 @@ use gpui::{Context, Entity, Subscription, Task, Window};
 use loaf_core::session::{DiscoverError, RestoreError, Server, SessionState, SignedOut};
 
 use crate::bridge::SessionModel;
+
+use crate::messages;
 
 /// The server the screen discovers on open.
 pub const LOAF_MOE: &str = "loaf.moe";
@@ -228,7 +229,7 @@ impl SignInScreen {
                 prefill,
             },
             Err(error) => {
-                let (title, detail) = copy::discover_banner(&name, &error);
+                let messages::BannerText { title, body: detail } = messages::BannerText::for_discover(&name, &error);
                 Screen::Unreachable { name, title, detail }
             }
         };

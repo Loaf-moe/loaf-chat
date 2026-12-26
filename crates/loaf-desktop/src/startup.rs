@@ -24,6 +24,7 @@ use crate::app::{Home, Root};
 use crate::bridge::{Bridge, BridgeError};
 use crate::features::sign_in::LOAF_MOE;
 use crate::identity::{APP_NAME, BUNDLE_ID};
+use crate::messages;
 #[cfg(target_os = "linux")]
 use crate::single_instance::{self, Claim};
 use crate::ui::assets::Assets;
@@ -105,11 +106,9 @@ impl From<BridgeError> for Failure {
     fn from(error: BridgeError) -> Self {
         tracing::error!(%error, "the app couldn't start");
         let heading = match &error {
-            BridgeError::Core(StartError::DataDir(_)) => {
-                format!("couldn't create the data folder at {}", data_dir().display())
-            }
-            BridgeError::Keychain(_) => "couldn't open your keychain".to_owned(),
-            BridgeError::Core(StartError::Runtime(_)) => "loaf couldn't start".to_owned(),
+            BridgeError::Core(StartError::DataDir(_)) => messages::couldnt_create_data_folder(&data_dir()),
+            BridgeError::Keychain(_) => messages::COULDNT_OPEN_KEYCHAIN.to_owned(),
+            BridgeError::Core(StartError::Runtime(_)) => messages::LOAF_COULDNT_START.to_owned(),
         };
         Self {
             heading,
