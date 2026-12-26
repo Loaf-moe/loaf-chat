@@ -17,6 +17,15 @@ gpui-component = "=0.11.0"
 gpui-base = "=0.11.0"
 gpui-kit-assets = "=0.11.0"
 loaf-core = { path = "../loaf-core" }
+# Carries a call's media. Its build downloads LiveKit's prebuilt libwebrtc
+# and compiles a C++ bridge to it.
+livekit = { version = "=0.15.0", default-features = false, features = ["native", "rustls-tls-native-roots"] }
+# LiveKit's own signalling crate, named for its error type, which `livekit`
+# returns and doesn't re-export; the version `livekit` 0.15.0 links.
+livekit-signaling = { version = "=0.4.3", default-features = false }
+# Names the TLS backend LiveKit's websocket uses: the build holds both of
+# rustls's (AWS-LC and ring), and rustls picks neither by itself.
+rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs"] }
 async-trait = "0.1.92"
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 futures-util = { version = "0.3.34", default-features = false }
@@ -25,7 +34,7 @@ frust-auth-session = "=0.6.8"
 keyring-core = "1.1"
 tracing = "0.1.44"
 tracing-appender = "0.2"
-tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "env-filter"] }
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "env-filter", "tracing-log"] }
 thiserror = "2.0.20"
 unicode-segmentation = "1.13.3"
 url = "2.5.8"
@@ -44,6 +53,8 @@ ashpd = { version = "0.13", default-features = false, features = ["async-io", "s
 zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-async-io-crypto-rust"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dev-dependencies]
+# Builds the HTTP status a LiveKit signal error carries, in the adapter's tests.
+http = "1.5"
 loaf-core = { path = "../loaf-core", features = ["test-support"] }
 gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
 matrix-sdk = { version = "=0.19.1", default-features = false, features = ["testing"] }

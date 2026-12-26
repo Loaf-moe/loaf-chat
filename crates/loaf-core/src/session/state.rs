@@ -15,6 +15,8 @@ use super::sdk::{MatrixClient, Seam};
 use super::sign_in::Server;
 use super::stored::StoredSession;
 use super::{DeviceId, UserId};
+#[cfg(any(test, feature = "test-support"))]
+use crate::calls::{CallError, extend_call_membership, forget_encryption, restart_delayed_leave};
 use crate::rooms::Rooms;
 #[cfg(any(test, feature = "test-support"))]
 use crate::rooms::{RoomId, SpaceRow, kept_space_rows};
@@ -245,6 +247,56 @@ impl Account {
             .session
             .run(async move { client.forget_server_versions().await })
             .await?)
+    }
+
+    /// Makes this sign-in not know whether the voice channel `room` is
+    /// encrypted.
+    ///
+    /// # Errors
+    ///
+    /// [`Ended`] once the account has been signed out.
+    pub(crate) async fn forget_encryption(&self, room: &RoomId) -> Result<(), Ended> {
+        let client = self.client()?;
+        let room = room.clone();
+        self.session
+            .run(async move { forget_encryption(&client, &room).await })
+            .await;
+        Ok(())
+    }
+
+    /// Puts the delayed leave `delay_id` of `room`'s call off once; returns
+    /// whether the homeserver did.
+    ///
+    /// # Errors
+    ///
+    /// [`Ended`] once the account has been signed out.
+    pub(crate) async fn restart_delayed_leave(&self, room: &RoomId, delay_id: &str) -> Result<bool, Ended> {
+        let client = self.client()?;
+        let (room, delay_id) = (room.clone(), delay_id.to_owned());
+        Ok(self
+            .session
+            .run(async move { restart_delayed_leave(&client, &room, delay_id).await })
+            .await)
+    }
+
+    /// Extends this device's membership in `room`'s call, on the backend at
+    /// `service_url`, to `lifetimes` lifetimes.
+    ///
+    /// # Errors
+    ///
+    /// The homeserver didn't take it, or there is no such call, as once
+    /// this sign-in has been signed out.
+    pub(crate) async fn extend_call_membership(
+        &self,
+        room: &RoomId,
+        service_url: &str,
+        lifetimes: u32,
+    ) -> Result<(), CallError> {
+        let client = self.client().map_err(|Ended| CallError::NotAVoiceChannel)?;
+        let (room, service_url) = (room.clone(), service_url.to_owned());
+        self.session
+            .run(async move { extend_call_membership(&client, &room, &service_url, lifetimes).await })
+            .await
     }
 
     /// The rows this sign-in's store keeps for `space`; `None` when it

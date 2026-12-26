@@ -24,6 +24,8 @@ use crate::ui::theme::Scheme;
 const WIDTH: Pixels = px(72.0);
 /// The loaf's width beside a label.
 const SMALL_WIDTH: Pixels = px(32.0);
+/// The loaf's width where an icon would sit.
+const ICON_WIDTH: Pixels = px(20.0);
 /// How far through the loop the mark has fully risen.
 const RISEN_AT: f32 = 0.6;
 /// How far through the loop the risen mark starts to fade.
@@ -55,6 +57,13 @@ impl LoadingLoaf {
     #[must_use]
     pub const fn small(mut self) -> Self {
         self.width = SMALL_WIDTH;
+        self
+    }
+
+    /// Draws it 20px wide, to sit where a row's icon does.
+    #[must_use]
+    pub const fn icon(mut self) -> Self {
+        self.width = ICON_WIDTH;
         self
     }
 }

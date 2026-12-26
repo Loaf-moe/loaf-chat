@@ -1,10 +1,12 @@
 //! Quitting: closing the app's one window quits, and so does the quit
-//! shortcut (⌘Q on macOS, Ctrl+Q elsewhere) or the app menu.
+//! shortcut (⌘Q on macOS, Ctrl+Q elsewhere) or the app menu. Each leaves
+//! the call first.
 
 use alloc::rc::Rc;
 
-use gpui::{App, KeyBinding, Menu, MenuItem, actions};
+use gpui::{App, KeyBinding, Menu, MenuItem, QuitMode, actions};
 
+use crate::bridge::Bridge;
 use crate::identity::APP_NAME;
 use crate::messages;
 
@@ -18,20 +20,38 @@ pub const QUIT_KEYSTROKE: &str = "cmd-q";
 #[cfg(target_os = "linux")]
 pub const QUIT_KEYSTROKE: &str = "ctrl-q";
 
-/// Quits through `quit` when the last window closes or on ⌘Q / Ctrl+Q, and gives the
-/// app its menu. The app passes `App::quit`; tests pass a recorder.
+/// Quits through `quit`, once any call is left, when the last window closes
+/// or on ⌘Q / Ctrl+Q, and gives the app its menu. The app passes
+/// `App::quit`; tests pass a recorder.
 pub fn install(cx: &mut App, quit: impl Fn(&mut App) + 'static) {
-    let quit = Rc::new(quit);
+    let quit: Rc<dyn Fn(&mut App)> = Rc::new(quit);
     let on_close = Rc::clone(&quit);
+    // On Linux gpui's default quits as soon as the last window closes,
+    // which would cut the leave short.
+    cx.set_quit_mode(QuitMode::Explicit);
     cx.on_window_closed(move |cx, _| {
         if cx.windows().is_empty() {
-            on_close(cx);
+            leave_call_and_quit(Rc::clone(&on_close), cx);
         }
     })
     .detach();
-    cx.on_action(move |_: &Quit, cx| quit(cx));
+    cx.on_action(move |_: &Quit, cx| leave_call_and_quit(Rc::clone(&quit), cx));
     cx.bind_keys([KeyBinding::new(QUIT_KEYSTROKE, Quit, None)]);
     cx.set_menus([Menu::new(APP_NAME).items([MenuItem::action(messages::quit_item(APP_NAME), Quit)])]);
+}
+
+/// Leaves the call, if any, and runs `quit` once the homeserver has
+/// answered the leave or matrix-sdk has given up reaching it.
+fn leave_call_and_quit(quit: Rc<dyn Fn(&mut App)>, cx: &mut App) {
+    // There is no bridge while the core is starting or couldn't start.
+    let left = cx.try_global::<Bridge>().map(Bridge::leave_call);
+    cx.spawn(async move |cx| {
+        if let Some(left) = left {
+            left.await;
+        }
+        cx.update(|cx| quit(cx));
+    })
+    .detach();
 }
 
 #[cfg(test)]

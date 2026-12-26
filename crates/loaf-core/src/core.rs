@@ -11,6 +11,7 @@ use tokio::runtime::{Builder, EnterGuard, Handle, Runtime};
 use tokio::task::{JoinError, JoinHandle};
 
 use crate::ports::auth_browser::AuthBrowser;
+use crate::ports::media_engine::MediaEngine;
 use crate::ports::secret_store::SecretStore;
 use crate::session::Session;
 
@@ -27,16 +28,18 @@ pub struct CoreConfig {
 pub struct Platform {
     pub secrets: Arc<dyn SecretStore>,
     pub auth_browser: Arc<dyn AuthBrowser>,
+    pub media: Arc<dyn MediaEngine>,
 }
 
 /// Whether the app is on screen, as the shell reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppState {
     Foreground,
-    /// In the background or quitting: the signed-in Matrix store is closed
-    /// until the app is back in the foreground, and a sign-in that finishes
-    /// meanwhile closes its store as it finishes. iOS must report this
-    /// before it suspends the app, so no file lock is held while suspended.
+    /// In the background or quitting: the account's call is left, and the
+    /// signed-in Matrix store is closed until the app is back in the
+    /// foreground. A sign-in that finishes meanwhile closes its store as it
+    /// finishes. iOS must report this before it suspends the app, so no file
+    /// lock is held while suspended.
     Background,
 }
 

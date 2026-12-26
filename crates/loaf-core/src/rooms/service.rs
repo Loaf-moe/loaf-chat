@@ -22,7 +22,9 @@ use super::rows::{forget_calls, group_by_person, sort_by_name};
 use super::sdk::{AccountSync, SlidingSyncCheck, Spaces, StoredRows, SyncChange, SyncStatus};
 use super::sync::{Reachability, Support, SyncReport, SyncState, SyncStates};
 use super::{Channel, DirectRow, Keyed, RoomId, Space, SpaceRow};
+use crate::calls::CallsService;
 use crate::core::CoreRuntime;
+use crate::ports::media_engine::MediaEngine;
 use crate::retry::next_retry;
 use crate::session::{AccountProfile, MatrixClient, UserId};
 use crate::timeline::Timeline;
@@ -62,6 +64,8 @@ pub(crate) struct RoomsService {
     one_shots: Mutex<Vec<AbortHandle>>,
     /// Whether every top-level space's rows are still to be kept.
     warm_up: Arc<Mutex<WarmUp>>,
+    /// The account's call.
+    calls: CallsService,
     /// The account's profile, which the service tells when to ask the
     /// server.
     profile: AccountProfile,
@@ -292,7 +296,8 @@ impl Control {
 }
 
 impl RoomsService {
-    /// The sync for `client`, signed in as `user`, not yet started, telling
+    /// The sync for `client`, signed in as `user`, not yet started, with
+    /// the media of the account's calls carried by `media`, telling
     /// `profile` when to ask the server. Reads whether a sync has finished
     /// on this device before (a store that won't say reads as not), and
     /// starts following the sync's changes.
@@ -303,6 +308,7 @@ impl RoomsService {
     pub(crate) async fn new(
         client: &MatrixClient,
         user: &UserId,
+        media: Arc<dyn MediaEngine>,
         runtime: &Arc<CoreRuntime>,
         profile: AccountProfile,
     ) -> Result<Arc<Self>, SyncSetupError> {
@@ -328,6 +334,7 @@ impl RoomsService {
             tasks: Mutex::new(Vec::new()),
             one_shots: Mutex::new(Vec::new()),
             warm_up: Arc::new(Mutex::new(WarmUp::Due)),
+            calls: CallsService::new(client, media, Arc::clone(runtime)),
             profile,
         });
         service.watch_sync();
@@ -459,6 +466,11 @@ impl RoomsService {
         });
     }
 
+    /// The account's call.
+    pub(crate) const fn calls(&self) -> &CallsService {
+        &self.calls
+    }
+
     /// Tells the profile to ask the server, in a task of its own.
     fn ask_profile(&self) {
         self.spawn_one_shot(self.profile.clone().ask());
@@ -494,16 +506,21 @@ impl RoomsService {
         self.publish(&mut controls).await;
     }
 
-    /// Stops syncing and waits until it has stopped, so the store can close.
+    /// Leaves the account's call and stops syncing, and waits until the
+    /// homeserver has the leave, or can't be reached, and the sync has
+    /// stopped, so the store can close.
     /// Stops the profile asks and the warm-up too, which runs again on the
     /// next start if this cut it short; the lists' own tasks keep going.
     /// A stop asked for isn't reported as the server being out of reach.
     pub(crate) async fn stop(&self) {
+        let left_call = self.calls.leave();
         let mut controls = self.controls.lock().await;
         controls.control.stop();
         self.stop_one_shots();
         self.sync.stop().await;
         self.publish(&mut controls).await;
+        drop(controls);
+        left_call.await;
     }
 
     /// Stops the profile asks and the warm-up, which is due again if this

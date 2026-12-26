@@ -2,8 +2,7 @@
 //! profile card, following what the account's sync brings in.
 
 use gpui::{
-    Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent,
-    TestAppContext, VisualTestContext, point, px,
+    Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, PlatformInput, TestAppContext, VisualTestContext,
 };
 use loaf_core::rooms::{RequiredFeature, SyncState};
 use loaf_core::session::Ended;
@@ -13,7 +12,7 @@ use loaf_desktop::messages;
 
 use crate::support::{
     DisplayNameAnswer, Homeserver, Ports, banner, bounds, button, click, error_banner, heading, icon_button, is_shown,
-    list_row, list_section, open_app, sign_in, text, wait_for, wait_until,
+    list_row, list_section, open_app, pane_header, scroll_to_end, sign_in, text, wait_for, wait_until, wait_until_gone,
 };
 
 /// A room outside every space, named `name`.
@@ -346,34 +345,6 @@ fn assert_in_order(cx: &mut VisualTestContext, labels: &[&str]) {
     );
 }
 
-/// Scrolls the list whose first row is labelled `first` to its end, where
-/// the one labelled `last` is drawn and scrolling further doesn't move it.
-/// The rows come in batches, and each one moves the end down.
-#[track_caller]
-fn scroll_to_end(cx: &mut VisualTestContext, first: &str, last: &str) {
-    let position = bounds(cx, first).center();
-    wait_until(cx, |cx| {
-        scroll_down(cx, position);
-        if !is_shown(cx, last) {
-            return false;
-        }
-        let before = bounds(cx, last);
-        scroll_down(cx, position);
-        is_shown(cx, last) && bounds(cx, last) == before
-    });
-}
-
-/// Scrolls what is under `position` down, further than any list here is
-/// long.
-fn scroll_down(cx: &mut VisualTestContext, position: Point<Pixels>) {
-    cx.simulate_event(ScrollEvent {
-        position,
-        delta: ScrollDelta::Pixels(point(px(0.0), px(-100_000.0))),
-        ..ScrollEvent::default()
-    });
-    cx.run_until_parked();
-}
-
 /// Forty rooms outside every space, `room00` to `room39`.
 fn forty_rooms() -> Vec<SyncedRoom> {
     (0_u32..40).map(|number| room(&format!("room{number:02}"))).collect()
@@ -491,6 +462,23 @@ fn selecting_a_row_marks_it_and_opens_its_room(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_arrow_keys_open_nothing_until_enter(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _shell) = Shell::open(cx, &ports);
+    open_loaf(cx);
+
+    // A section opens nothing; clicking it puts the keys in the list.
+    click(cx, &list_section("Projects"));
+    cx.simulate_keystrokes("down");
+    wait_for(cx, "list-row welcome highlighted");
+    assert!(is_shown(cx, &text(messages::PICK_A_CHANNEL)));
+
+    cx.simulate_keystrokes("enter");
+    wait_for(cx, &pane_header("welcome"));
+    assert!(is_shown(cx, "list-row welcome selected"));
+}
+
+#[gpui::test]
 fn switching_space_clears_the_selection(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let (cx, _shell) = Shell::open(cx, &ports);
@@ -546,7 +534,7 @@ fn losing_the_server_shows_the_problem_banner_and_back(cx: &mut TestAppContext) 
     // It sits above the profile card.
     assert!(bounds(cx, &banner).bottom() < bounds(cx, "card profile").top());
     drop(outage);
-    wait_until(cx, |cx| !is_shown(cx, &banner));
+    wait_until_gone(cx, &banner);
     assert!(is_shown(cx, "card profile"));
 }
 

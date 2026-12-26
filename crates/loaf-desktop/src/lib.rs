@@ -30,8 +30,10 @@ mod test_support;
 pub mod ui;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-pub use bridge::{Bridge, BridgeError, Latest, ObservedProfile, ObservedRows, ObservedSync};
+pub use bridge::{Bridge, BridgeError, Latest, ObservedCall, ObservedProfile, ObservedRows, ObservedSync};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use features::sign_in::LOAF_MOE;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub use quit::{QUIT_KEYSTROKE, install as install_quit};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use startup::{Failure, init, open_window, refocus, run};

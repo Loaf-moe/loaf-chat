@@ -10,9 +10,9 @@ use std::sync::Mutex;
 use std::thread::sleep;
 use std::time::Instant;
 
-use gpui::{Bounds, Modifiers, Pixels, TestAppContext, VisualTestContext};
+use gpui::{Bounds, Modifiers, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px};
 use loaf_core::core::{AppState, CoreConfig, Platform};
-use loaf_core::fakes::{FakeSecretStore, ScriptedAuthBrowser};
+use loaf_core::fakes::{FakeMediaEngine, FakeSecretStore, ScriptedAuthBrowser};
 use loaf_core::ports::secret_store::SecretStore as _;
 use loaf_core::rooms::SyncState;
 use loaf_core::session::{Account, SessionState};
@@ -347,6 +347,8 @@ pub struct Ports {
     pub secrets: Arc<FakeSecretStore>,
     /// The system browser.
     pub browser: Arc<ScriptedAuthBrowser>,
+    /// Carries no media; records what the core asks of it.
+    pub media: Arc<FakeMediaEngine>,
     /// The app's data folder.
     pub data_dir: TempDir,
     /// Runs the mock homeservers, which need tokio.
@@ -358,6 +360,7 @@ impl Ports {
         Self {
             secrets: Arc::new(FakeSecretStore::new()),
             browser: ScriptedAuthBrowser::new(Url::parse(REDIRECT).unwrap()),
+            media: FakeMediaEngine::new(),
             data_dir: TempDir::new().unwrap(),
             runtime: Runtime::new().unwrap(),
         }
@@ -376,6 +379,7 @@ impl Ports {
             platform: Platform {
                 secrets: Arc::<FakeSecretStore>::clone(&self.secrets),
                 auth_browser: Arc::<ScriptedAuthBrowser>::clone(&self.browser),
+                media: Arc::<FakeMediaEngine>::clone(&self.media),
             },
         }))
         .unwrap()
@@ -599,6 +603,18 @@ pub fn wait_for(cx: &mut VisualTestContext, label: &str) {
     );
 }
 
+/// Runs the app until it no longer shows `label`, letting the app's own
+/// timers run too, so what fades out can go; fails when it still shows it.
+#[track_caller]
+pub fn wait_until_gone(cx: &mut VisualTestContext, label: &str) {
+    let gone = holds_in_time(cx, |cx| {
+        cx.executor().advance_clock(Duration::from_millis(20));
+        cx.run_until_parked();
+        !is_shown(cx, label)
+    });
+    assert!(gone, "timed out waiting for {label:?} to go");
+}
+
 /// Where the element labelled `label` is drawn.
 pub fn bounds(cx: &mut VisualTestContext, label: &str) -> Bounds<Pixels> {
     cx.debug_bounds(Box::leak(label.to_owned().into_boxed_str()))
@@ -609,6 +625,34 @@ pub fn bounds(cx: &mut VisualTestContext, label: &str) -> Bounds<Pixels> {
 pub fn click(cx: &mut VisualTestContext, label: &str) {
     let center = bounds(cx, label).center();
     cx.simulate_click(center, Modifiers::none());
+}
+
+/// Scrolls the list whose first row is labelled `first` to its end, where
+/// the one labelled `last` is drawn and scrolling further doesn't move it.
+/// The rows come in batches, and each one moves the end down.
+#[track_caller]
+pub fn scroll_to_end(cx: &mut VisualTestContext, first: &str, last: &str) {
+    let position = bounds(cx, first).center();
+    wait_until(cx, |cx| {
+        scroll_down(cx, position);
+        if !is_shown(cx, last) {
+            return false;
+        }
+        let before = bounds(cx, last);
+        scroll_down(cx, position);
+        is_shown(cx, last) && bounds(cx, last) == before
+    });
+}
+
+/// Scrolls what is under `position` down, further than any list here is
+/// long.
+fn scroll_down(cx: &mut VisualTestContext, position: Point<Pixels>) {
+    cx.simulate_event(ScrollEvent {
+        position,
+        delta: ScrollDelta::Pixels(point(px(0.0), px(-100_000.0))),
+        ..ScrollEvent::default()
+    });
+    cx.run_until_parked();
 }
 
 /// Select all, then delete, as gpui-component binds it on each OS.

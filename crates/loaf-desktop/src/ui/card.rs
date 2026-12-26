@@ -19,6 +19,8 @@ type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 /// How much room a card leaves around its content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CardPadding {
+    /// None: each part of the content brings its own.
+    None,
     /// `space-4`.
     Sm,
     /// `space-6`.
@@ -107,6 +109,7 @@ impl RenderOnce for Card {
         focused.push(shadow.into());
         let (name, bar) = (self.id.clone(), self.id.clone());
         let padding = match self.padding {
+            CardPadding::None => px(0.0),
             CardPadding::Sm => SPACE_4,
             CardPadding::Md => SPACE_6,
             CardPadding::Lg => SPACE_8,

@@ -3,15 +3,17 @@
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
 use core::future::pending;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
-use tokio::sync::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard, Notify};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard, Notify, watch};
 use url::Url;
 
 use crate::ports::auth_browser::{AuthBrowser, AuthBrowserError};
+use crate::ports::media_engine::{MediaConnection, MediaEncryption, MediaEngine, MediaError, MediaEvent};
 use crate::ports::secret_store::{SecretStore, SecretStoreError};
 
 /// A `SecretStore` in memory that fails when a test says so.
@@ -206,6 +208,194 @@ impl AuthBrowser for ScriptedAuthBrowser {
             }
             // An unscripted page is a browser the person closed.
             None => Err(AuthBrowserError::Cancelled),
+        }
+    }
+}
+
+/// A `MediaEngine` that connects to nothing and does what a test says.
+pub struct FakeMediaEngine {
+    /// The hosts whose connects fail, and with what.
+    failing: Mutex<Vec<(String, MediaError)>>,
+    /// Every connection made, oldest first.
+    made: Mutex<Vec<Arc<MadeConnection>>>,
+    /// Connects to a URL containing this wait; `None` when none do.
+    held: watch::Sender<Option<String>>,
+    /// Signalled each time a connect arrives, held or not.
+    connect_arrived: Notify,
+}
+
+/// A connection the fake engine made, as it stands.
+struct MadeConnection {
+    /// The backend's URL.
+    url: String,
+    /// The token it was made with.
+    token: String,
+    /// How its media is encrypted.
+    encryption: MediaEncryption,
+    /// The keys set on it: identity, index, key.
+    keys: Mutex<Vec<(String, u8, Vec<u8>)>>,
+    /// Whether it has been told to disconnect.
+    disconnected: AtomicBool,
+    /// Whether disconnecting it never finishes.
+    hangs: AtomicBool,
+    /// Feeds the connection its events; `None` once they are over.
+    events: Mutex<Option<UnboundedSender<MediaEvent>>>,
+}
+
+/// A connection the fake engine made, as a test reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FakeConnection {
+    /// The backend's URL.
+    pub url: String,
+    /// The token it was made with.
+    pub token: String,
+    /// How its media is encrypted.
+    pub encryption: MediaEncryption,
+    /// The keys set on it: identity, index, key.
+    pub keys: Vec<(String, u8, Vec<u8>)>,
+    /// Whether it has been told to disconnect.
+    pub disconnected: bool,
+}
+
+impl FakeMediaEngine {
+    /// An engine whose every connect succeeds at once.
+    #[must_use]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            failing: Mutex::new(Vec::new()),
+            made: Mutex::new(Vec::new()),
+            held: watch::Sender::new(None),
+            connect_arrived: Notify::new(),
+        })
+    }
+
+    /// Every connect to a URL containing `host` fails with `error` from
+    /// here on.
+    pub fn fail_connects_to(&self, host: &str, error: MediaError) {
+        lock(&self.failing).push((host.to_owned(), error));
+    }
+
+    /// The latest connection to a URL containing `host` reports `event`
+    /// next. Nothing when there is none.
+    pub fn emit(&self, host: &str, event: MediaEvent) {
+        if let Some(connection) = lock(&self.made).iter().rev().find(|made| made.url.contains(host)) {
+            drop(lock(&connection.events).as_ref().map(|events| events.send(event)));
+        }
+    }
+
+    /// The events of every connection made so far to a URL containing
+    /// `host` are over, with no [`MediaEvent::Ended`] to say why.
+    pub fn cut_events_from(&self, host: &str) {
+        for connection in lock(&self.made).iter().filter(|made| made.url.contains(host)) {
+            *lock(&connection.events) = None;
+        }
+    }
+
+    /// Every connect waits until [`Self::release_connects`].
+    pub fn hold_connects(&self) {
+        // Every URL contains it.
+        self.hold_connects_to("");
+    }
+
+    /// Every connect to a URL containing `host`, and no other, waits until
+    /// [`Self::release_connects`].
+    pub fn hold_connects_to(&self, host: &str) {
+        self.held.send_replace(Some(host.to_owned()));
+    }
+
+    /// Lets the held connects, and every later one, through.
+    pub fn release_connects(&self) {
+        self.held.send_replace(None);
+    }
+
+    /// Disconnecting any connection made so far to a URL containing `host`
+    /// starts and never finishes.
+    pub fn hang_disconnects_from(&self, host: &str) {
+        for connection in lock(&self.made).iter().filter(|made| made.url.contains(host)) {
+            connection.hangs.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Resolves once a connect has arrived, whether or not it is held.
+    pub async fn wait_for_connect(&self) {
+        self.connect_arrived.notified().await;
+    }
+
+    /// Every connection made, oldest first, as it stands now.
+    #[must_use]
+    pub fn connections(&self) -> Vec<FakeConnection> {
+        lock(&self.made)
+            .iter()
+            .map(|made| FakeConnection {
+                url: made.url.clone(),
+                token: made.token.clone(),
+                encryption: made.encryption,
+                keys: lock(&made.keys).clone(),
+                disconnected: made.disconnected.load(Ordering::SeqCst),
+            })
+            .collect()
+    }
+}
+
+#[async_trait]
+impl MediaEngine for FakeMediaEngine {
+    async fn connect(
+        &self,
+        url: &str,
+        token: &str,
+        encryption: MediaEncryption,
+    ) -> Result<Box<dyn MediaConnection>, MediaError> {
+        self.connect_arrived.notify_one();
+        let mut held = self.held.subscribe();
+        // The sender lives as long as the engine, so the wait can't fail.
+        drop(
+            held.wait_for(|held| held.as_ref().is_none_or(|host| !url.contains(host.as_str())))
+                .await,
+        );
+        let failure = lock(&self.failing)
+            .iter()
+            .find(|(host, _)| url.contains(host.as_str()))
+            .map(|(_, error)| error.clone());
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        let (events, receiver) = unbounded_channel();
+        let made = Arc::new(MadeConnection {
+            url: url.to_owned(),
+            token: token.to_owned(),
+            encryption,
+            keys: Mutex::new(Vec::new()),
+            disconnected: AtomicBool::new(false),
+            hangs: AtomicBool::new(false),
+            events: Mutex::new(Some(events)),
+        });
+        lock(&self.made).push(Arc::clone(&made));
+        Ok(Box::new(FakeMediaConnection { made, events: receiver }))
+    }
+}
+
+/// The fake engine's connection, as the core holds it.
+struct FakeMediaConnection {
+    /// What tests read.
+    made: Arc<MadeConnection>,
+    /// The events a test emits.
+    events: UnboundedReceiver<MediaEvent>,
+}
+
+#[async_trait]
+impl MediaConnection for FakeMediaConnection {
+    fn set_key(&self, identity: &str, index: u8, key: Vec<u8>) {
+        lock(&self.made.keys).push((identity.to_owned(), index, key));
+    }
+
+    async fn next_event(&mut self) -> Option<MediaEvent> {
+        self.events.recv().await
+    }
+
+    async fn disconnect(self: Box<Self>) {
+        self.made.disconnected.store(true, Ordering::SeqCst);
+        if self.made.hangs.load(Ordering::SeqCst) {
+            pending::<()>().await;
         }
     }
 }

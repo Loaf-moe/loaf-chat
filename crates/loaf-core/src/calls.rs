@@ -1,0 +1,336 @@
+//! The account's call: joining a voice channel's call, its status, and
+//! leaving it.
+
+/// The account's call while it is signed in, and each call's task.
+mod active;
+/// Call backends and which of them a call's people are on.
+mod backends;
+/// A call's media connections, and who and what they carry.
+mod connections;
+/// Who a device in a call is to its backends.
+mod identity;
+/// The keys an encrypted call's senders encrypt with.
+mod keys;
+/// A call's link to one backend.
+mod link;
+/// This device's membership in a call, kept at the homeserver.
+mod membership;
+/// When a call's leave is answered, and its delayed leave sent.
+mod run;
+/// Where `calls` talks to matrix-sdk's client and rooms.
+mod sdk;
+/// The token exchange with a backend's token service.
+mod token;
+
+use alloc::sync::Arc;
+use core::fmt;
+
+use tokio::sync::watch;
+
+pub(crate) use active::CallsService;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use sdk::{extend_call_membership, forget_encryption, restart_delayed_leave};
+
+use crate::ports::media_engine::MediaEncryption;
+use crate::rooms::RoomId;
+use crate::session::{DeviceId, Ended, Session, UserId};
+
+/// The signed-in account's call: the one it is in, and joining and
+/// leaving. An account is in one call at a time. Once the account has been
+/// signed out, [`Self::join`] and [`Self::leave`] do nothing.
+#[derive(Clone)]
+pub struct Calls {
+    /// Holds the signed-in account's calls.
+    session: Arc<Session>,
+    /// Which sign-in this is.
+    device: DeviceId,
+}
+
+impl Calls {
+    /// The calls of the sign-in that made `device`.
+    pub(crate) const fn new(session: Arc<Session>, device: DeviceId) -> Self {
+        Self { session, device }
+    }
+
+    /// Leaves any call the account is in, then joins the call of the voice
+    /// channel `room`. Returns at once; what happens next is reported by
+    /// [`Self::status`]. Changes nothing when the account is in that call
+    /// or joining it.
+    pub fn join(&self, room: &RoomId) {
+        if let Ok(rooms) = self.session.rooms_of(&self.device) {
+            rooms.calls().join(room);
+        }
+    }
+
+    /// Leaves the call the account is in or is joining; the status is
+    /// [`CallStatus::None`] when this returns, whether or not the future is
+    /// awaited. The future resolves once the homeserver has the leave or
+    /// has refused it, or matrix-sdk has given up reaching it, for this
+    /// call and any left just before it.
+    pub fn leave(&self) -> impl Future<Output = ()> + Send + use<> {
+        let left = self.session.rooms_of(&self.device).map(|rooms| rooms.calls().leave());
+        async move {
+            if let Ok(left) = left {
+                left.await;
+            }
+        }
+    }
+
+    /// The call's status now and as it changes.
+    ///
+    /// # Errors
+    ///
+    /// [`Ended`] when the account has already been signed out.
+    pub fn status(&self) -> Result<CallStatuses, Ended> {
+        Ok(self.session.rooms_of(&self.device)?.calls().statuses())
+    }
+}
+
+// Shows the sign-in the calls belong to.
+impl fmt::Debug for Calls {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Calls")
+            .field("device", &self.device)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The account's call status as it changes. A status replaced before it was
+/// read is skipped.
+#[derive(Debug)]
+pub struct CallStatuses {
+    /// The status, as the account's calls publish it.
+    statuses: watch::Receiver<CallStatus>,
+}
+
+impl CallStatuses {
+    /// The statuses `statuses` receives, the one it holds now first.
+    pub(crate) fn new(mut statuses: watch::Receiver<CallStatus>) -> Self {
+        statuses.mark_changed();
+        Self { statuses }
+    }
+
+    /// The status now on the first call; each later call waits for a
+    /// change. `None` once the account has been signed out.
+    pub async fn next(&mut self) -> Option<CallStatus> {
+        self.statuses.changed().await.ok()?;
+        Some(self.statuses.borrow_and_update().clone())
+    }
+}
+
+/// The call the account is in, if any.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CallStatus {
+    /// The account is in no call.
+    None,
+    /// The account is joining or in a call.
+    Active(Call),
+    /// The last call ended by itself.
+    Ended {
+        /// The room whose call it was.
+        room: RoomId,
+        /// Why it ended.
+        error: CallError,
+        /// How far the account had come into the call.
+        during: CallStage,
+    },
+}
+
+/// How far into a call the account had come when it ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallStage {
+    /// It was still joining.
+    Joining,
+    /// It was in the call.
+    Joined,
+}
+
+impl From<CallConnection> for CallStage {
+    /// How far into a call one whose connection is `connection` is.
+    fn from(connection: CallConnection) -> Self {
+        match connection {
+            CallConnection::Joining => Self::Joining,
+            CallConnection::Connected | CallConnection::Reconnecting => Self::Joined,
+        }
+    }
+}
+
+/// A call the account is joining or in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Call {
+    /// The voice channel's room.
+    pub room: RoomId,
+    /// How the call's media is encrypted: per sender when the room is.
+    pub encryption: MediaEncryption,
+    /// How far along the connection is.
+    pub connection: CallConnection,
+    /// Why people in the call aren't heard: an error for each backend that
+    /// can't be connected now, and one for each membership that names no
+    /// backend that reads. A backend being connected to for people it hasn't
+    /// failed for isn't here until that fails.
+    pub unheard: Vec<CallError>,
+}
+
+impl Call {
+    /// The call of `room` as its join starts.
+    pub(crate) const fn joining(room: RoomId, encryption: MediaEncryption) -> Self {
+        Self {
+            room,
+            encryption,
+            connection: CallConnection::Joining,
+            unheard: Vec::new(),
+        }
+    }
+}
+
+/// How far along a call's connection is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallConnection {
+    /// Not connected yet.
+    Joining,
+    /// Connected: the others are heard, but for those on a backend that is
+    /// in [`Call::unheard`] or still being connected to.
+    Connected,
+    /// The connection dropped and is being made again.
+    Reconnecting,
+}
+
+/// Why a call couldn't be joined, or ended. `service` and `host` are host
+/// names, with any port.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum CallError {
+    /// The homeserver advertises no `LiveKit` transport (MSC4143).
+    #[error("{server} advertises no call backend (MSC4143)")]
+    NoBackend {
+        /// The homeserver's name.
+        server: String,
+    },
+    /// The homeserver advertises `LiveKit` transports, and none of their
+    /// URLs reads.
+    #[error("{server} advertises a call backend whose URL doesn't read: {url}")]
+    InvalidBackend {
+        /// The homeserver's name.
+        server: String,
+        /// The first transport's URL, as advertised.
+        url: String,
+    },
+    /// The token service answered with an error.
+    #[error("{service} refused the call token: {text} ({code})")]
+    TokenRefused {
+        /// The token service's host.
+        service: String,
+        /// The Matrix `errcode`, or the HTTP status.
+        code: String,
+        /// The service's own text.
+        text: String,
+    },
+    /// The token service took the request and answered with no token.
+    #[error("{service} answered with no call token")]
+    TokenUnreadable {
+        /// The token service's host.
+        service: String,
+    },
+    /// The homeserver refused this device's call membership, when joining
+    /// or during the call.
+    #[error("{server} refused the call membership: {text} ({code})")]
+    MembershipRefused {
+        /// The homeserver's name.
+        server: String,
+        /// The Matrix `errcode`, or the HTTP status.
+        code: String,
+        /// The homeserver's own text.
+        text: String,
+    },
+    /// The backend removed this device from the call.
+    #[error("{host} removed this device from the call")]
+    Removed {
+        /// The backend's host.
+        host: String,
+    },
+    /// The backend closed the call.
+    #[error("{host} closed the call")]
+    CallClosed {
+        /// The backend's host.
+        host: String,
+    },
+    /// This device joined the call on the backend a second time, which
+    /// ended the connection it had.
+    #[error("this device joined the call on {host} a second time")]
+    JoinedElsewhere {
+        /// The backend's host.
+        host: String,
+    },
+    /// The homeserver gave no answer.
+    #[error("can't reach {server}")]
+    HomeserverUnreachable {
+        /// The homeserver's name.
+        server: String,
+    },
+    /// The token service gave no answer.
+    #[error("can't reach {service}")]
+    TokenServiceUnreachable {
+        /// The token service's host.
+        service: String,
+    },
+    /// The backend gave no answer, or stopped answering.
+    #[error("can't reach {host}")]
+    BackendUnreachable {
+        /// The backend's host.
+        host: String,
+    },
+    /// The backend answered with an error, or its connection ended with
+    /// one.
+    #[error("the call on {host} failed: {text}")]
+    BackendFailed {
+        /// The backend's host.
+        host: String,
+        /// The media engine's own text.
+        text: String,
+    },
+    /// The homeserver answered a request of the call with an error.
+    #[error("{server} answered {code}: {text}")]
+    HomeserverFailed {
+        /// The homeserver's name.
+        server: String,
+        /// The Matrix `errcode`, or the HTTP status.
+        code: String,
+        /// The homeserver's own text.
+        text: String,
+    },
+    /// Someone in the call isn't heard: their call membership names no
+    /// `LiveKit` backend.
+    #[error("the call membership of {} names no call backend", user.as_str())]
+    PersonWithoutBackend {
+        /// Whose membership it is.
+        user: UserId,
+    },
+    /// Someone in the call isn't heard: the URL of the backend their call
+    /// membership names doesn't read.
+    #[error("the call membership of {} names a call backend whose URL doesn't read: {url}", user.as_str())]
+    PersonWithInvalidBackend {
+        /// Whose membership it is.
+        user: UserId,
+        /// The backend's URL, as the membership has it.
+        url: String,
+    },
+    /// This machine has no audio output, or it couldn't be opened.
+    #[error("the audio output couldn't be opened: {text}")]
+    NoAudioOutput {
+        /// The media engine's own text.
+        text: String,
+    },
+    /// The room to join a call in is no voice channel the account has
+    /// joined.
+    #[error("not a voice channel the account is in")]
+    NotAVoiceChannel,
+    /// The account isn't in the call's room any more: it left, or was
+    /// kicked or banned.
+    #[error("no longer in the call's room")]
+    LeftRoom,
+    /// matrix-sdk failed on this device, as when its store can't be read.
+    #[error("matrix-sdk failed: {text}")]
+    Sdk {
+        /// matrix-sdk's own text.
+        text: String,
+    },
+}

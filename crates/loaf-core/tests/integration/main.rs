@@ -7,6 +7,8 @@ extern crate alloc;
 #[cfg(test)]
 mod browser;
 #[cfg(test)]
+mod calls;
+#[cfg(test)]
 mod discovery;
 #[cfg(test)]
 mod keeping_the_session;

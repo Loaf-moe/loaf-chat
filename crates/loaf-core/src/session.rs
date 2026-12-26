@@ -27,10 +27,10 @@ pub use error::{
 pub use lifecycle::Session;
 pub(crate) use profile::AccountProfile;
 pub use profile::{Profile, Profiles};
-pub(crate) use sdk::MatrixClient;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use sdk::Seam;
 pub use sdk::UserIdFault;
+pub(crate) use sdk::{MatrixClient, server_error};
 pub use sign_in::{BrowserSignIn, PasswordSignIn, Server};
 pub use state::{Account, SessionState, SessionStates, SignedOut};
 pub use stored::{CorruptSession, JsonFault, JsonProblem};

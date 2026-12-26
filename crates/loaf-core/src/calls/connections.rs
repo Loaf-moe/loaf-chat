@@ -1,0 +1,320 @@
+//! A call's media connections: one to each backend its people are on,
+//! following who comes and goes, with the people's keys handed over.
+
+use alloc::collections::BTreeSet;
+use alloc::sync::Arc;
+use core::mem;
+use core::pin::pin;
+
+use futures_util::future::{BoxFuture, join_all};
+use futures_util::stream::FuturesUnordered;
+use futures_util::{FutureExt as _, StreamExt as _};
+use tokio::select;
+
+use super::backends::{Backend, backends_to_connect};
+use super::identity::MediaIdentity;
+use super::keys::{KeyRing, MediaKey};
+use super::link::{BackendConnection, Connector, Link, LinkChange, advance_first};
+use super::sdk::{CallRoom, MediaKeys, OtherMember, RoomChanges, Standing};
+use super::{CallConnection, CallError};
+use crate::ports::media_engine::{MediaEncryption, MediaEngine};
+use crate::session::UserId;
+
+/// The connections of one call.
+pub(crate) struct Connections {
+    /// Makes each connection.
+    connector: Connector,
+    /// The homeserver's own backend, connected to while nobody else is in
+    /// the call.
+    own: Backend,
+    /// Everyone else in the call, who joined first first.
+    others: Vec<OtherMember>,
+    /// The keys the call's senders have sent.
+    keys: KeyRing,
+    /// Finds out how the senders of the unchecked keys stand in the room.
+    sender_checks: FuturesUnordered<BoxFuture<'static, (UserId, Standing)>>,
+    /// A link to each backend the call needs, in the order its people
+    /// joined. Never empty.
+    links: Vec<Link>,
+    /// The connections being dropped.
+    closing: FuturesUnordered<BoxFuture<'static, ()>>,
+    /// Says when the room has changed.
+    changes: RoomChanges,
+    /// Whether the room has changed since `others` was read.
+    is_outdated: bool,
+    /// Receives the call's keys.
+    received_keys: MediaKeys,
+}
+
+/// The media of a call that is going on.
+pub(crate) trait CallMedia {
+    /// Waits for the next thing to happen to the call's media and takes it
+    /// in: someone came or went, a key arrived, or a connection changed.
+    /// Nothing is lost when this stops being awaited.
+    ///
+    /// # Errors
+    ///
+    /// A connection that was up ended, or the account isn't in the room any
+    /// more.
+    fn step(&mut self) -> impl Future<Output = Result<(), CallError>> + Send;
+
+    /// How the call's media stands.
+    fn health(&self) -> MediaHealth;
+}
+
+/// How a call's media stands.
+pub(crate) struct MediaHealth {
+    /// Whether every connection that was made is up, or one is being made
+    /// again.
+    pub connection: CallConnection,
+    /// Why each backend with people on it that can't be connected can't, then
+    /// why each person whose membership names no backend that reads is on
+    /// none.
+    pub unheard: Vec<CallError>,
+}
+
+impl Connections {
+    /// Starts connecting to the backend of everyone in `room`'s call, or to
+    /// `own` when nobody else is in it, with media carried by `media`. The
+    /// tries go on while [`Self::wait_until_connected`], [`Self::run_while`] or
+    /// [`Self::step`] is awaited.
+    ///
+    /// # Errors
+    ///
+    /// The store couldn't read who is in the call.
+    pub(crate) async fn open(
+        room: CallRoom,
+        media: Arc<dyn MediaEngine>,
+        own: Backend,
+        encryption: MediaEncryption,
+    ) -> Result<Self, CallError> {
+        // Watched before it is read, so no change after is missed.
+        let changes = room.changes();
+        let received_keys = room.media_keys(encryption);
+        let others = room.other_members().await?;
+        let mut connections = Self {
+            connector: Connector {
+                room,
+                media,
+                encryption,
+            },
+            own,
+            others: Vec::new(),
+            keys: KeyRing::default(),
+            sender_checks: FuturesUnordered::new(),
+            links: Vec::new(),
+            closing: FuturesUnordered::new(),
+            changes,
+            is_outdated: false,
+            received_keys,
+        };
+        connections.follow(others);
+        Ok(connections)
+    }
+
+    /// Waits until a backend is connected. The tries for the others go on
+    /// after.
+    ///
+    /// # Errors
+    ///
+    /// Every backend failed, with the first one's error; or the account
+    /// isn't in the room any more.
+    pub(crate) async fn wait_until_connected(&mut self) -> Result<(), CallError> {
+        loop {
+            if self.links.iter().any(|link| link.connection().is_some()) {
+                return Ok(());
+            }
+            if !self.links.iter().any(Link::is_connecting) {
+                return self.links.iter().find_map(Link::error).cloned().map_or(Ok(()), Err);
+            }
+            self.step().await?;
+        }
+    }
+
+    /// Runs `work` to its end with the connections kept going meanwhile.
+    ///
+    /// # Errors
+    ///
+    /// A connection that was up ended, or the account isn't in the room any
+    /// more; `work` is dropped.
+    pub(crate) async fn run_while<T>(&mut self, work: impl Future<Output = T>) -> Result<T, CallError> {
+        let mut work = pin!(work);
+        loop {
+            select! {
+                done = &mut work => return Ok(done),
+                stepped = self.step() => stepped?,
+            }
+        }
+    }
+
+    /// Gives up on every try under way and stops taking keys at once, and
+    /// disconnects every connection, all together, once the returned future
+    /// is polled. It resolves when the engine has closed them all.
+    pub(crate) fn disconnect(self) -> BoxFuture<'static, ()> {
+        let closing = self.links.into_iter().filter_map(Link::disconnect);
+        join_all(closing.chain(self.closing)).map(drop).boxed()
+    }
+
+    /// Reads who is in the call and connects accordingly. When the store
+    /// can't be read (logged) the connections stay as they are.
+    ///
+    /// # Errors
+    ///
+    /// [`CallError::LeftRoom`] when the account isn't in the room any more:
+    /// it left, or was kicked or banned.
+    async fn read_room(&mut self) -> Result<(), CallError> {
+        if !self.connector.room.is_joined() {
+            return Err(CallError::LeftRoom);
+        }
+        let others = self.connector.room.other_members().await;
+        self.is_outdated = false;
+        match others {
+            Ok(others) => self.follow(others),
+            Err(error) => tracing::warn!(%error, "couldn't read who is in the call"),
+        }
+        Ok(())
+    }
+
+    /// Connects to the backends `others` are on, drops the connections
+    /// nobody is on any more, and hands over the waiting keys of those who
+    /// came. A backend that failed is tried again when the people on it
+    /// changed.
+    fn follow(&mut self, others: Vec<OtherMember>) {
+        let before = mem::replace(&mut self.others, others);
+        self.keys.trust_devices(|identity| includes(&self.others, identity));
+        let came = |identity: &MediaIdentity| includes(&self.others, identity) && !includes(&before, identity);
+        for key in self.keys.keys_of(came) {
+            self.hand_over(key);
+        }
+        let needed = backends_to_connect(&self.own, self.others.iter().map(|member| member.backend.as_ref().ok()));
+        let mut links = mem::take(&mut self.links);
+        for backend in needed {
+            let people = self.people_on(backend);
+            let known = links.iter().position(|link| link.is_to(backend));
+            let link = match known.map(|index| links.remove(index)) {
+                Some(link) => link.with_people(people, &self.connector),
+                None => Link::new(backend.clone(), people, &self.connector),
+            };
+            self.links.push(link);
+        }
+        self.closing.extend(links.into_iter().filter_map(Link::disconnect));
+    }
+
+    /// The identities of the people on `backend`.
+    fn people_on(&self, backend: &Backend) -> BTreeSet<MediaIdentity> {
+        self.others
+            .iter()
+            .filter(|member| member.backend.as_ref().is_ok_and(|theirs| theirs.is_same_as(backend)))
+            .map(|member| member.identity.clone())
+            .collect()
+    }
+
+    /// Keeps `key` and hands it over when its device is in the call. When
+    /// it isn't, the key is kept once its sender is known to be in the room.
+    fn take_key(&mut self, key: MediaKey) {
+        if includes(&self.others, &key.identity) {
+            self.hand_over(&key);
+            self.keys.keep(key);
+        } else {
+            tracing::info!(
+                identity = %key.identity,
+                "holding a media key from a device not in the call"
+            );
+            let room = self.connector.room.clone();
+            let sender = key.sender.clone();
+            let check = async move {
+                let standing = room.standing_of(&sender).await;
+                (sender, standing)
+            };
+            self.sender_checks.push(check.boxed());
+            self.keys.hold_unchecked(key);
+        }
+    }
+
+    /// Keeps the unchecked keys of `sender` when their `standing` is that of
+    /// a joined member, and drops them otherwise. The keys already kept are
+    /// dropped only when they are known not to be in the room, and only
+    /// those of devices that aren't in the call.
+    fn judge_keys_of(&mut self, sender: &UserId, standing: &Standing) {
+        match standing {
+            Standing::Joined => self.keys.trust_sender(sender),
+            Standing::NotJoined => {
+                tracing::info!(
+                    sender = sender.as_str(),
+                    "dropping the media keys of someone not in the room"
+                );
+                self.keys
+                    .drop_sender(sender, |identity| includes(&self.others, identity));
+            }
+            Standing::Unreadable => {
+                tracing::warn!(
+                    sender = sender.as_str(),
+                    "dropping the new media keys of someone who may not be in the room"
+                );
+                self.keys.drop_unchecked_of(sender);
+            }
+        }
+    }
+
+    /// Sets `key` on every connection that is up: an older client sends its
+    /// media to the oldest member's backend, whichever its own is.
+    fn hand_over(&self, key: &MediaKey) {
+        for connection in self.links.iter().filter_map(Link::connection) {
+            connection.set_key(key);
+        }
+    }
+
+    /// Sets the key of everyone in the call on the connection of the link
+    /// at `index`, if it is up.
+    fn hand_keys_to(&self, index: usize) {
+        if let Some(connection) = self.links.get(index).and_then(Link::connection) {
+            for key in self.keys.keys_of(|identity| includes(&self.others, identity)) {
+                connection.set_key(key);
+            }
+        }
+    }
+}
+
+impl CallMedia for Connections {
+    async fn step(&mut self) -> Result<(), CallError> {
+        if self.is_outdated {
+            return self.read_room().await;
+        }
+        select! {
+            () = self.changes.next() => self.is_outdated = true,
+            key = self.received_keys.next() => self.take_key(key),
+            advanced = advance_first(&mut self.links) => {
+                if let (index, LinkChange::CameUp) = advanced? {
+                    self.hand_keys_to(index);
+                }
+            }
+            Some((sender, standing)) = self.sender_checks.next() => self.judge_keys_of(&sender, &standing),
+            Some(()) = self.closing.next() => {}
+        }
+        Ok(())
+    }
+
+    fn health(&self) -> MediaHealth {
+        let mut connections = self.links.iter().filter_map(Link::connection);
+        MediaHealth {
+            connection: if connections.any(BackendConnection::is_reconnecting) {
+                CallConnection::Reconnecting
+            } else {
+                CallConnection::Connected
+            },
+            unheard: self
+                .links
+                .iter()
+                .filter(|link| link.has_people())
+                .filter_map(Link::error)
+                .chain(self.others.iter().filter_map(|member| member.backend.as_ref().err()))
+                .cloned()
+                .collect(),
+        }
+    }
+}
+
+/// Whether the device `identity` is one of `members`.
+fn includes(members: &[OtherMember], identity: &MediaIdentity) -> bool {
+    members.iter().any(|member| member.identity == *identity)
+}
