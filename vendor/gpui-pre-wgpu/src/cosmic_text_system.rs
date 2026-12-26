@@ -96,6 +96,7 @@ struct CosmicTextSystemState {
     font_ids_by_family_cache: HashMap<FontKey, SmallVec<[FontId; 4]>>,
     /// The family `.SystemUIFont` names; `None` when the machine has none.
     system_ui_family: Option<String>,
+    rendering: FontRendering,
     missing_glyph_sink: Option<Arc<dyn MissingGlyphSink>>,
 }
 
@@ -205,6 +206,103 @@ fn fontconfig_sans_serif(db: &cosmic_text::fontdb::Database) -> Result<String> {
         })
 }
 
+/// How glyphs are antialiased.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Antialias {
+    Off,
+    Grayscale,
+    Subpixel,
+}
+
+/// How text is rasterised.
+#[derive(Debug, Clone, Copy)]
+struct FontRendering {
+    antialias: Antialias,
+    hinting: bool,
+}
+
+impl FontRendering {
+    /// What GPUI draws with where the system names nothing.
+    const GPUI: Self = Self {
+        antialias: Antialias::Subpixel,
+        hinting: true,
+    };
+}
+
+/// How the machine asks for text to be rasterised.
+#[cfg(all(any(target_os = "linux", target_os = "freebsd"), feature = "font-kit"))]
+fn system_rendering() -> FontRendering {
+    fontconfig_rendering()
+        .inspect_err(|error| log::warn!("drawing text as GPUI does: {error:#}"))
+        .unwrap_or(FontRendering::GPUI)
+}
+
+/// How the machine asks for text to be rasterised.
+#[cfg(not(all(any(target_os = "linux", target_os = "freebsd"), feature = "font-kit")))]
+fn system_rendering() -> FontRendering {
+    FontRendering::GPUI
+}
+
+/// How fontconfig's rules, applied to the default pattern, rasterise text.
+#[cfg(all(any(target_os = "linux", target_os = "freebsd"), feature = "font-kit"))]
+fn fontconfig_rendering() -> Result<FontRendering> {
+    use fontconfig_sys::{self as fc, constants::*};
+    use std::ffi::{CStr, c_int};
+
+    // SAFETY: the config and pattern are created, read and destroyed here
+    // only; each getter writes one value of the type it reads.
+    let (antialias, rgba, hinting, hint_style) = unsafe {
+        let config = fc::FcInitLoadConfig();
+        anyhow::ensure!(
+            !config.is_null(),
+            "fontconfig could not load its configuration"
+        );
+        let pattern = fc::FcPatternCreate();
+        if pattern.is_null() {
+            fc::FcConfigDestroy(config);
+            anyhow::bail!("fontconfig could not create a pattern");
+        }
+        fc::FcConfigSubstitute(config, pattern, fc::FcMatchPattern);
+        fc::FcDefaultSubstitute(pattern);
+        let boolean = |name: &CStr| {
+            let mut value = 0;
+            (fc::FcPatternGetBool(pattern, name.as_ptr(), 0, &mut value) == fc::FcResultMatch)
+                .then_some(value != 0)
+        };
+        let integer = |name: &CStr| {
+            let mut value: c_int = 0;
+            (fc::FcPatternGetInteger(pattern, name.as_ptr(), 0, &mut value) == fc::FcResultMatch)
+                .then_some(value)
+        };
+        let read = (
+            boolean(FC_ANTIALIAS),
+            integer(FC_RGBA),
+            boolean(FC_HINTING),
+            integer(FC_HINT_STYLE),
+        );
+        fc::FcPatternDestroy(pattern);
+        fc::FcConfigDestroy(config);
+        read
+    };
+
+    let antialias = match (antialias, rgba) {
+        (Some(false), _) => Antialias::Off,
+        (_, Some(FC_RGBA_RGB | FC_RGBA_BGR)) => Antialias::Subpixel,
+        (_, Some(rgba @ (FC_RGBA_VRGB | FC_RGBA_VBGR))) => {
+            let order = if rgba == FC_RGBA_VRGB { "vrgb" } else { "vbgr" };
+            log::warn!(
+                "fontconfig asks for vertical subpixel order ({order}); \
+                 GPUI draws subpixel text horizontally only, so text is grayscale"
+            );
+            Antialias::Grayscale
+        }
+        _ => Antialias::Grayscale,
+    };
+    // swash's hinting is on or off; slight, medium and full all mean on.
+    let hinting = hinting != Some(false) && hint_style != Some(FC_HINT_NONE);
+    Ok(FontRendering { antialias, hinting })
+}
+
 /// A family a primary font falls back to.
 #[derive(Debug, Clone)]
 struct FallbackFamily {
@@ -285,6 +383,7 @@ impl CosmicTextSystem {
     pub fn new(system_font_fallback: &str) -> Self {
         let font_system = FontSystem::new();
         let system_ui_family = system_ui_family(font_system.db(), system_font_fallback);
+        let rendering = system_rendering();
 
         Self(RwLock::new(CosmicTextSystemState {
             font_system,
@@ -295,6 +394,7 @@ impl CosmicTextSystem {
             loaded_font_ids_by_key: HashMap::default(),
             font_ids_by_family_cache: HashMap::default(),
             system_ui_family,
+            rendering,
             missing_glyph_sink: None,
         }))
     }
@@ -314,6 +414,7 @@ impl CosmicTextSystem {
             loaded_font_ids_by_key: HashMap::default(),
             font_ids_by_family_cache: HashMap::default(),
             system_ui_family: Some(system_font_fallback.to_string()),
+            rendering: FontRendering::GPUI,
             missing_glyph_sink: None,
         }))
     }
@@ -435,7 +536,10 @@ impl PlatformTextSystem for CosmicTextSystem {
         _font_id: FontId,
         _font_size: Pixels,
     ) -> TextRenderingMode {
-        TextRenderingMode::Subpixel
+        match self.0.read().rendering.antialias {
+            Antialias::Subpixel => TextRenderingMode::Subpixel,
+            Antialias::Grayscale | Antialias::Off => TextRenderingMode::Grayscale,
+        }
     }
 }
 
@@ -765,7 +869,7 @@ impl CosmicTextSystemState {
             .swash_scale_context
             .builder(font_ref)
             .size(pixel_size * params.scale_factor)
-            .hint(true)
+            .hint(self.rendering.hinting)
             .normalized_coords(&loaded_font.coords)
             .build();
 
@@ -790,9 +894,17 @@ impl CosmicTextSystemState {
         }
 
         let glyph_id: u16 = params.glyph_id.0.try_into()?;
-        renderer
+        let mut image = renderer
             .render(&mut scaler, glyph_id)
-            .with_context(|| format!("unable to render glyph via swash for {params:?}"))
+            .with_context(|| format!("unable to render glyph via swash for {params:?}"))?;
+        if self.rendering.antialias == Antialias::Off
+            && image.content == swash::scale::image::Content::Mask
+        {
+            for coverage in &mut image.data {
+                *coverage = if *coverage < 128 { 0 } else { 255 };
+            }
+        }
+        Ok(image)
     }
 
     /// This is used when cosmic_text has chosen a fallback font instead of using the requested
