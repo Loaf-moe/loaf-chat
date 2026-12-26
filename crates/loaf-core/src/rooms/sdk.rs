@@ -400,7 +400,7 @@ impl AccountSync {
     {
         let room_list = self.service.room_list_service();
         let spaces = Arc::clone(&self.spaces);
-        let mut calls = ListedCalls::new(self.client.clone());
+        let mut calls = ListedCalls::new(self.client.sdk().clone());
         async move {
             let all_rooms = match room_list.all_rooms().await {
                 Ok(all_rooms) => all_rooms,

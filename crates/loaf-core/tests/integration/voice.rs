@@ -99,7 +99,7 @@ async fn account_with(
     let members = mount_members(&homeserver.mock, HANGOUT, &PEOPLE).await;
     let lounge_members = mount_members(&homeserver.mock, LOUNGE, &PEOPLE).await;
     let core = launch_signed_in(&homeserver, &device).await;
-    wait_until_ready(&rooms(&core).sync()).await;
+    wait_until_ready(&mut rooms(&core).sync().unwrap()).await;
     Fixture {
         _homeserver: homeserver,
         device,
@@ -226,14 +226,14 @@ fn quiet_rows() -> Vec<SpaceRow> {
 async fn a_call_room_in_a_space_is_a_voice_channel() {
     let fixture = synced_account().await;
 
-    wait_for_rows(&mut fixture.rooms().space(&id("loaf")), &quiet_rows()).await;
+    wait_for_rows(&mut fixture.rooms().space(&id("loaf")).unwrap(), &quiet_rows()).await;
 }
 
 #[tokio::test]
 async fn a_call_room_on_home_is_a_voice_channel() {
     let fixture = synced_account().await;
 
-    wait_for_rows(&mut fixture.rooms().home_rooms(), &[voice("lounge", true)]).await;
+    wait_for_rows(&mut fixture.rooms().home_rooms().unwrap(), &[voice("lounge", true)]).await;
 }
 
 #[tokio::test]
@@ -242,21 +242,23 @@ async fn a_call_room_that_is_direct_is_a_conversation() {
     let rooms = fixture.rooms();
 
     wait_for_rows(
-        &mut rooms.direct_messages(),
+        &mut rooms.direct_messages().unwrap(),
         &[DirectRow::Conversation {
             room: id("adalind"),
             name: "Adalind".to_owned(),
-            kind: ConversationKind::Person,
+            kind: ConversationKind::Person {
+                user: UserId::try_from("@adalind:example.org").unwrap(),
+            },
         }],
     )
     .await;
-    wait_for_rows(&mut rooms.home_rooms(), &[voice("lounge", true)]).await;
+    wait_for_rows(&mut rooms.home_rooms().unwrap(), &[voice("lounge", true)]).await;
 }
 
 #[tokio::test]
 async fn a_voice_channel_is_voice_after_a_restart_offline() {
     let fixture = synced_account().await;
-    wait_for_rows(&mut fixture.rooms().space(&id("loaf")), &quiet_rows()).await;
+    wait_for_rows(&mut fixture.rooms().space(&id("loaf")).unwrap(), &quiet_rows()).await;
     quit(fixture.core).await;
 
     // Point the stored session at a port nothing listens on.
@@ -270,7 +272,7 @@ async fn a_voice_channel_is_voice_after_a_restart_offline() {
         .unwrap();
 
     let core = fixture.device.launch().await;
-    assert_eq!(rooms(&core).space(&id("loaf")).rows(), quiet_rows());
+    assert_eq!(rooms(&core).space(&id("loaf")).unwrap().rows(), quiet_rows());
 }
 
 #[tokio::test]
@@ -278,7 +280,7 @@ async fn people_in_a_call_are_on_the_channel_oldest_first() {
     let fixture = account_holding(rooms_with(busy_hangout()), &loaf_children()).await;
 
     wait_for_rows(
-        &mut fixture.rooms().space(&id("loaf")),
+        &mut fixture.rooms().space(&id("loaf")).unwrap(),
         &rows_with(vec![participant("adalind", "Adalind"), participant("myra", "Myra")]),
     )
     .await;
@@ -287,7 +289,7 @@ async fn people_in_a_call_are_on_the_channel_oldest_first() {
 #[tokio::test]
 async fn a_person_joining_a_call_arrives_as_an_update() {
     let mut fixture = account_holding(rooms_with(busy_hangout()), &loaf_children()).await;
-    let mut rows = fixture.rooms().space(&id("loaf"));
+    let mut rows = fixture.rooms().space(&id("loaf")).unwrap();
     wait_for_rows(
         &mut rows,
         &rows_with(vec![participant("adalind", "Adalind"), participant("myra", "Myra")]),
@@ -314,7 +316,7 @@ async fn a_person_joining_a_call_arrives_as_an_update() {
 #[tokio::test]
 async fn a_person_leaving_a_call_leaves_the_channel() {
     let mut fixture = account_holding(rooms_with(busy_hangout()), &loaf_children()).await;
-    let mut rows = fixture.rooms().space(&id("loaf"));
+    let mut rows = fixture.rooms().space(&id("loaf")).unwrap();
     wait_for_rows(
         &mut rows,
         &rows_with(vec![participant("adalind", "Adalind"), participant("myra", "Myra")]),
@@ -332,7 +334,7 @@ async fn a_person_on_two_devices_is_on_the_channel_once() {
     let fixture = account_holding(rooms_with(hangout), &loaf_children()).await;
 
     wait_for_rows(
-        &mut fixture.rooms().space(&id("loaf")),
+        &mut fixture.rooms().space(&id("loaf")).unwrap(),
         &rows_with(vec![participant("adalind", "Adalind"), participant("myra", "Myra")]),
     )
     .await;
@@ -354,20 +356,20 @@ async fn a_room_in_two_categories_holds_its_people_twice() {
         joined: true,
     });
     wanted.push(wanted[0].clone());
-    wait_for_rows(&mut fixture.rooms().space(&id("loaf")), &wanted).await;
+    wait_for_rows(&mut fixture.rooms().space(&id("loaf")).unwrap(), &wanted).await;
 }
 
 #[tokio::test]
 async fn kept_rows_hold_nobody() {
     let fixture = account_holding(rooms_with(busy_hangout()), &loaf_children()).await;
     wait_for_rows(
-        &mut fixture.rooms().space(&id("loaf")),
+        &mut fixture.rooms().space(&id("loaf")).unwrap(),
         &rows_with(vec![participant("adalind", "Adalind"), participant("myra", "Myra")]),
     )
     .await;
 
     let kept = kept_space_rows(&account(&fixture.core).unwrap(), &id("loaf")).await;
-    assert_eq!(kept, Some(quiet_rows()));
+    assert_eq!(kept, Ok(Some(quiet_rows())));
 }
 
 /// Fails unless `members` has been asked for `times` times, and still has
@@ -388,7 +390,7 @@ async fn a_person_sync_named_asks_the_server_nothing() {
     let fixture = account_holding(rooms_with(busy_hangout()), &loaf_children()).await;
 
     wait_for_rows(
-        &mut fixture.rooms().space(&id("loaf")),
+        &mut fixture.rooms().space(&id("loaf")).unwrap(),
         &rows_with_adalind_and("myra", "Myra"),
     )
     .await;
@@ -408,8 +410,8 @@ async fn a_person_the_store_lacks_shows_their_local_part_then_their_name() {
         .mount(homeserver.mock.server())
         .await;
     let core = launch_signed_in(&homeserver, &device).await;
-    wait_until_ready(&rooms(&core).sync()).await;
-    let mut rows = rooms(&core).space(&id("loaf"));
+    wait_until_ready(&mut rooms(&core).sync().unwrap()).await;
+    let mut rows = rooms(&core).space(&id("loaf")).unwrap();
 
     held.wait_for_request().await;
     wait_for_rows(&mut rows, &rows_with_adalind_and("myra", "myra")).await;
@@ -421,7 +423,7 @@ async fn a_person_the_store_lacks_shows_their_local_part_then_their_name() {
 #[tokio::test]
 async fn a_rooms_members_load_once() {
     let mut fixture = account_holding(rooms_with(hangout_with_a_stranger()), &loaf_children()).await;
-    let mut rows = fixture.rooms().space(&id("loaf"));
+    let mut rows = fixture.rooms().space(&id("loaf")).unwrap();
     wait_for_rows(&mut rows, &rows_with_adalind_and("myra", "Myra")).await;
 
     // Juniper's member event never synced either; the loaded list has her.
@@ -447,7 +449,7 @@ async fn a_rooms_members_load_once() {
 async fn members_that_wont_load_leave_the_local_part_and_are_asked_again() {
     let mut fixture = account_holding(rooms_with(SyncedRoom::voice(HANGOUT, "hangout")), &loaf_children()).await;
     fixture.members.refuse();
-    let mut rows = fixture.rooms().space(&id("loaf"));
+    let mut rows = fixture.rooms().space(&id("loaf")).unwrap();
     wait_for_rows(&mut rows, &quiet_rows()).await;
 
     fixture.sync_room(hangout_with_a_stranger());
@@ -476,7 +478,7 @@ async fn members_that_wont_load_leave_the_local_part_and_are_asked_again() {
 #[tokio::test]
 async fn a_person_changing_their_name_changes_the_row() {
     let mut fixture = account_holding(rooms_with(busy_hangout()), &loaf_children()).await;
-    let mut rows = fixture.rooms().space(&id("loaf"));
+    let mut rows = fixture.rooms().space(&id("loaf")).unwrap();
     wait_for_rows(&mut rows, &rows_with_adalind_and("myra", "Myra")).await;
 
     let renamed = [PEOPLE[0], ("@myra:example.org", "Myra the Second"), PEOPLE[2]];
@@ -503,9 +505,9 @@ async fn signing_out_while_members_load_ends_the_list() {
         .await;
     homeserver.mount_logout(empty_ok(), 1).await;
     let core = launch_signed_in(&homeserver, &device).await;
-    wait_until_ready(&rooms(&core).sync()).await;
+    wait_until_ready(&mut rooms(&core).sync().unwrap()).await;
     let alice = account(&core).unwrap();
-    let mut rows = alice.rooms().space(&id("loaf"));
+    let mut rows = alice.rooms().space(&id("loaf")).unwrap();
     held.wait_for_request().await;
 
     // The held answer holds the mock server's every answer, the sign-out's
@@ -531,7 +533,7 @@ fn brief_membership<'ids>(user: &'ids str, device: &'ids str, lasts_ms: u64) -> 
 #[tokio::test]
 async fn a_membership_that_runs_out_leaves_with_no_sync() {
     let mut fixture = synced_account().await;
-    let mut rows = fixture.rooms().space(&id("loaf"));
+    let mut rows = fixture.rooms().space(&id("loaf")).unwrap();
     wait_for_rows(&mut rows, &quiet_rows()).await;
 
     // Stamped once the list is up, so the membership outlasts its arrival.
@@ -548,7 +550,7 @@ async fn a_membership_that_runs_out_leaves_with_no_sync() {
 async fn members_that_wont_load_arent_asked_for_again_when_a_membership_runs_out() {
     let mut fixture = synced_account().await;
     fixture.members.refuse();
-    let mut rows = fixture.rooms().space(&id("loaf"));
+    let mut rows = fixture.rooms().space(&id("loaf")).unwrap();
     wait_for_rows(&mut rows, &quiet_rows()).await;
 
     fixture.sync_room(
@@ -605,7 +607,7 @@ async fn people_in_a_home_voice_rooms_call_are_on_the_channel() {
     let fixture = account_holding(rooms_with(lounge), &loaf_children()).await;
 
     wait_for_rows(
-        &mut fixture.rooms().home_rooms(),
+        &mut fixture.rooms().home_rooms().unwrap(),
         &lounge_with_adalind_and("myra", "Myra"),
     )
     .await;
@@ -615,11 +617,11 @@ async fn people_in_a_home_voice_rooms_call_are_on_the_channel() {
 async fn a_home_voice_room_asks_for_no_members_until_its_list_is_held() {
     let fixture = account_holding(rooms_with(lounge_with_a_stranger()), &loaf_children()).await;
     // Loaf's rows come from the same sync as the lounge's call.
-    wait_for_rows(&mut fixture.rooms().space(&id("loaf")), &quiet_rows()).await;
+    wait_for_rows(&mut fixture.rooms().space(&id("loaf")).unwrap(), &quiet_rows()).await;
     sleep(Duration::from_millis(300)).await;
     assert_eq!(fixture.lounge_members.answered(), 0);
 
-    let mut home = fixture.rooms().home_rooms();
+    let mut home = fixture.rooms().home_rooms().unwrap();
 
     wait_for_rows(&mut home, &lounge_with_adalind_and("myra", "Myra")).await;
     assert_asked_and_no_more(&fixture.lounge_members, 1).await;
@@ -628,7 +630,7 @@ async fn a_home_voice_room_asks_for_no_members_until_its_list_is_held() {
 #[tokio::test]
 async fn dropping_homes_rooms_stops_the_member_loads() {
     let mut fixture = synced_account().await;
-    let mut home = fixture.rooms().home_rooms();
+    let mut home = fixture.rooms().home_rooms().unwrap();
     wait_for_rows(&mut home, &[voice("lounge", true)]).await;
     drop(home);
 
@@ -637,7 +639,7 @@ async fn dropping_homes_rooms_stops_the_member_loads() {
     fixture.sync_room(lounge_with_a_stranger());
     fixture.sync_room(busy_hangout());
     wait_for_rows(
-        &mut fixture.rooms().space(&id("loaf")),
+        &mut fixture.rooms().space(&id("loaf")).unwrap(),
         &rows_with_adalind_and("myra", "Myra"),
     )
     .await;
