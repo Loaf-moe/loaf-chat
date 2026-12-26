@@ -25,8 +25,8 @@ pub struct DeviceFallback {
 /// Each device that falls back during the account's calls, as it happens.
 #[derive(Debug)]
 pub struct DeviceFallbacks {
-    /// The fallbacks; `None` for a sign-in that has ended.
-    fallbacks: Option<broadcast::Receiver<DeviceFallback>>,
+    /// The fallbacks, as the account's calls report them.
+    fallbacks: broadcast::Receiver<DeviceFallback>,
 }
 
 impl DeviceFallbacks {
@@ -38,21 +38,15 @@ impl DeviceFallbacks {
     /// The fallbacks `sender` reports from here on.
     pub(crate) fn of(sender: &broadcast::Sender<DeviceFallback>) -> Self {
         Self {
-            fallbacks: Some(sender.subscribe()),
+            fallbacks: sender.subscribe(),
         }
-    }
-
-    /// Fallbacks that have ended, for a sign-in that has.
-    pub(crate) const fn ended() -> Self {
-        Self { fallbacks: None }
     }
 
     /// The next device to fall back; `None` once the account has been
     /// signed out. A reader that is far behind skips to the newest.
     pub async fn next(&mut self) -> Option<DeviceFallback> {
-        let fallbacks = self.fallbacks.as_mut()?;
         loop {
-            match fallbacks.recv().await {
+            match self.fallbacks.recv().await {
                 Ok(fallback) => return Some(fallback),
                 Err(RecvError::Lagged(_)) => {}
                 Err(RecvError::Closed) => return None,

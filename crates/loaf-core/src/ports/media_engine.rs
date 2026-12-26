@@ -20,7 +20,12 @@ pub trait MediaEngine: Send + Sync {
     /// [`MediaError::NoAudioOutput`] when this machine has no audio output
     /// or it can't be opened;
     /// [`MediaError::Other`] for anything else the engine reports.
-    async fn connect(&self, url: &str, token: &str, encrypted: bool) -> Result<Box<dyn MediaConnection>, MediaError>;
+    async fn connect(
+        &self,
+        url: &str,
+        token: &str,
+        encryption: MediaEncryption,
+    ) -> Result<Box<dyn MediaConnection>, MediaError>;
 
     /// The machine's inputs and outputs as they are now, the system's
     /// default of each first.
@@ -46,6 +51,16 @@ pub trait MediaEngine: Send + Sync {
 
     /// Sends the microphone at `volume` from here on.
     fn set_microphone_volume(&self, volume: Volume);
+}
+
+/// How a call's media is encrypted between the people in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaEncryption {
+    /// It isn't: the backends can hear the call.
+    None,
+    /// Each sender encrypts its frames with a key of its own, which
+    /// [`MediaConnection::set_key`] sets.
+    PerSender,
 }
 
 /// A connection to one call backend.
@@ -140,8 +155,11 @@ pub enum MediaError {
     Unreachable,
     /// This machine has no audio output, or it couldn't be opened.
     #[error("the audio output couldn't be opened: {message}")]
-    NoAudioOutput { message: String },
-    /// Anything else, in the engine's own words.
+    NoAudioOutput {
+        /// The engine's own words.
+        message: String,
+    },
+    /// Anything else.
     #[error("the call backend failed: {message}")]
     Other {
         /// The engine's own words.

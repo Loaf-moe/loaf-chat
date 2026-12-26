@@ -9,6 +9,7 @@ use gpui::{
 };
 use gpui_component::scroll::ScrollableElement as _;
 
+use crate::messages;
 use crate::ui::avatar::{Avatar, AvatarSize, VoiceMark};
 use crate::ui::popover::Anchoring;
 use crate::ui::text::{Text, TextStyle, Tone};
@@ -28,6 +29,30 @@ pub struct GridPerson {
     pub voice: VoiceMark,
 }
 
+impl RenderOnce for GridPerson {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let label = format!("person {}", self.name);
+        let avatar = Avatar::person(self.id, self.name.clone())
+            .size(AvatarSize::Xl)
+            .voice(self.voice);
+        div()
+            .debug_selector(move || label)
+            .flex()
+            .flex_col()
+            .flex_none()
+            .items_center()
+            .gap(SPACE_2)
+            .w(PERSON_WIDTH)
+            .child(avatar)
+            .child(
+                div()
+                    .max_w_full()
+                    .truncate()
+                    .child(Text::new(TextStyle::TitleSm, self.name)),
+            )
+    }
+}
+
 /// What a right-click on a person runs, with their id.
 type OnSecondaryClick = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
 
@@ -36,8 +61,6 @@ type OnSecondaryClick = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
 pub struct PeopleGrid {
     /// The people, in the order they joined.
     people: Vec<GridPerson>,
-    /// What it says with nobody to show.
-    nobody: SharedString,
     /// What a right-click on a person runs.
     on_secondary_click: Option<OnSecondaryClick>,
     /// The person something floats by, and what anchors it to them.
@@ -45,11 +68,11 @@ pub struct PeopleGrid {
 }
 
 impl PeopleGrid {
-    /// `people` in order; `nobody` is what it says with none.
-    pub fn new(people: Vec<GridPerson>, nobody: impl Into<SharedString>) -> Self {
+    /// `people` in order.
+    #[must_use]
+    pub const fn new(people: Vec<GridPerson>) -> Self {
         Self {
             people,
-            nobody: nobody.into(),
             on_secondary_click: None,
             anchored: None,
         }
@@ -71,33 +94,18 @@ impl PeopleGrid {
     }
 }
 
-/// `person` as the grid draws them: their avatar over their name. A
-/// right-click on them runs `on_secondary_click`.
+/// `person` as the grid holds them: a right-click on them runs
+/// `on_secondary_click`.
 fn draw_person(person: GridPerson, on_secondary_click: Option<OnSecondaryClick>) -> impl IntoElement {
-    let label = format!("person {}", person.name);
-    let avatar = Avatar::person(person.id.clone(), person.name.clone())
-        .size(AvatarSize::Xl)
-        .voice(person.voice);
+    let id = person.id.clone();
     div()
-        .debug_selector(move || label)
-        .flex()
-        .flex_col()
         .flex_none()
-        .items_center()
-        .gap(SPACE_2)
-        .w(PERSON_WIDTH)
-        .child(avatar)
-        .child(
-            div()
-                .max_w_full()
-                .truncate()
-                .child(Text::new(TextStyle::TitleSm, person.name)),
-        )
         .when_some(on_secondary_click, |tile, handler| {
             tile.on_mouse_down(MouseButton::Right, move |_, window, cx| {
-                handler(&person.id, window, cx);
+                handler(&id, window, cx);
             })
         })
+        .child(person)
 }
 
 impl RenderOnce for PeopleGrid {
@@ -262,14 +270,11 @@ mod unit_tests {
                     .into_any_element()
             });
             div().w(px(800.0)).h(px(400.0)).child(
-                PeopleGrid::new(
-                    vec![
-                        person("myra", VoiceMark::Speaking(50)),
-                        person("juno", VoiceMark::Muted),
-                        person("odo", VoiceMark::Quiet),
-                    ],
-                    "nobody here",
-                )
+                PeopleGrid::new(vec![
+                    person("myra", VoiceMark::Speaking(50)),
+                    person("juno", VoiceMark::Muted),
+                    person("odo", VoiceMark::Quiet),
+                ])
                 .on_secondary_click(move |id, _, _| clicked.borrow_mut().push(id.clone()))
                 .anchor("@odo:x".into(), anchoring),
             )

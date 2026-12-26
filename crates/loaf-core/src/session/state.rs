@@ -16,8 +16,8 @@ use super::sign_in::Server;
 use super::stored::StoredSession;
 use super::{DeviceId, UserId};
 #[cfg(any(test, feature = "test-support"))]
-use crate::calls::{CallError, extend_call_membership, keep_call_audio, restart_delayed_leave};
-use crate::rooms::{Profiles, Rooms};
+use crate::calls::{CallError, extend_call_membership, forget_encryption, keep_call_audio, restart_delayed_leave};
+use crate::rooms::Rooms;
 #[cfg(any(test, feature = "test-support"))]
 use crate::rooms::{RoomId, SpaceRow, kept_space_rows};
 #[cfg(any(test, feature = "test-support"))]
@@ -306,7 +306,7 @@ impl Account {
     ///
     /// The store wouldn't take it.
     pub(crate) async fn keep_call_audio(&self, value: Vec<u8>) -> Result<(), matrix_sdk::StoreError> {
-        let Some(client) = self.session.client_of(&self.login.device) else {
+        let Ok(client) = self.client() else {
             return Ok(());
         };
         self.session
@@ -317,7 +317,7 @@ impl Account {
     /// Whether this sign-in's store holds the audio settings as they are
     /// now; false once it has been signed out.
     pub(crate) async fn is_call_audio_kept(&self) -> bool {
-        let Some(rooms) = self.session.rooms_of(&self.login.device) else {
+        let Ok(rooms) = self.session.rooms_of(&self.login.device) else {
             return false;
         };
         self.session

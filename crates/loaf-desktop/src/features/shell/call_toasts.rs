@@ -1,8 +1,9 @@
-//! What the account's call says in toasts: each error a change brings,
-//! why its microphone can't be used, and whose devices its key missed.
+//! What the account's call says in toasts: that its connection dropped,
+//! each error a change brings, why its microphone can't be used, and whose
+//! devices its key missed.
 
 use gpui::SharedString;
-use loaf_core::calls::{CallError, CallStage, CallStatus, DeviceFallback, NotHeard};
+use loaf_core::calls::{CallConnection, CallError, CallStage, CallStatus, DeviceFallback, NotHeard};
 use loaf_core::rooms::RoomId;
 use loaf_core::session::UserId;
 
@@ -131,9 +132,9 @@ impl MicrophoneTrouble {
         }
     }
 
-    /// The banner that says so, for as long as it lasts. `server` is the
-    /// account's homeserver, and `channel` the voice channel's name.
-    pub fn banner(&self, server: &str, channel: &str) -> Banner {
+    /// The banner that says so, for as long as it lasts. `channel` is the
+    /// voice channel's name.
+    pub fn banner(&self, channel: &str) -> Banner {
         match self {
             Self::Refused => {
                 let banner =
@@ -149,8 +150,9 @@ impl MicrophoneTrouble {
             Self::InputNotOpened { text } => {
                 Banner::new(BannerTone::Danger, messages::CANT_BE_HEARD).body(messages::input_not_opened(text))
             }
-            Self::NoBackend(error) => Banner::new(BannerTone::Danger, messages::CANT_BE_HEARD)
-                .body(messages::call_error(server, channel, error)),
+            Self::NoBackend(error) => {
+                Banner::new(BannerTone::Danger, messages::CANT_BE_HEARD).body(messages::call_error(channel, error))
+            }
             Self::NotSent { host, text } => {
                 Banner::new(BannerTone::Danger, messages::CANT_BE_HEARD).body(messages::microphone_not_sent(host, text))
             }
@@ -365,7 +367,7 @@ mod unit_tests {
     fn unsent(unsent: &[&NotHeard]) -> CallStatus {
         CallStatus::Active(Call {
             room: room("hangout"),
-            encrypted: true,
+            encryption: MediaEncryption::PerSender,
             connection: CallConnection::Connected,
             unheard: Vec::new(),
             unsent: unsent.iter().copied().cloned().collect(),

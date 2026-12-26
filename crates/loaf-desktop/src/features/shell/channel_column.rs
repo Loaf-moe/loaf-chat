@@ -91,7 +91,7 @@ pub fn space_rows_of(rows: &[SpaceRow], room: &RoomId) -> Vec<SharedString> {
         let SpaceRow::Channel(channel) = row else {
             return None;
         };
-        (channel.id == *room).then(|| channel_row(channel, category.as_deref()).key)
+        (channel.id == *room).then(|| channel_row(channel, category.as_deref()).key().clone())
     });
     keyed.collect()
 }
@@ -103,7 +103,7 @@ pub fn space_person<'rows>(rows: &'rows [SpaceRow], key: &str) -> Option<&'rows 
         let SpaceRow::Channel(channel) = row else {
             return None;
         };
-        person_under(&channel_row(channel, category.as_deref()).key, channel, key)
+        person_under(channel_row(channel, category.as_deref()).key(), channel, key)
     })
 }
 
@@ -232,13 +232,13 @@ pub fn show_voices(entries: &mut [ListEntry], voices: &[Voice], call_rows: &[Sha
     let mut in_call = false;
     for entry in entries {
         match entry {
-            ListEntry::Row(row) => in_call = call_rows.contains(&row.key),
+            ListEntry::Row(row) => in_call = call_rows.contains(row.key()),
             ListEntry::Section(_) => in_call = false,
             ListEntry::Label {
                 key: _,
                 name: _,
                 lead: Lead::Avatar(avatar),
-                nested: _,
+                place: _,
             } => {
                 let voice = in_call
                     .then(|| voices.iter().find(|voice| voice.user.as_str() == avatar.id().as_ref()))
@@ -249,7 +249,7 @@ pub fn show_voices(entries: &mut [ListEntry], voices: &[Voice], call_rows: &[Sha
                 key: _,
                 name: _,
                 lead: Lead::Icon(_) | Lead::Blank | Lead::None,
-                nested: _,
+                place: _,
             } => {}
         }
     }
@@ -683,13 +683,13 @@ mod unit_tests {
                         key: _,
                         name,
                         lead: Lead::Avatar(avatar),
-                        nested: _,
+                        place: _,
                     } if is_marked(avatar) => Some(name.to_string()),
                     ListEntry::Label {
                         key: _,
                         name: _,
                         lead: _,
-                        nested: _,
+                        place: _,
                     }
                     | ListEntry::Row(_)
                     | ListEntry::Section(_) => None,
@@ -722,14 +722,14 @@ mod unit_tests {
         let lounge = entries
             .iter()
             .find_map(|entry| match entry {
-                ListEntry::Row(row) if row.name == "lounge" => Some(row.key.clone()),
+                ListEntry::Row(row) if row.name() == "lounge" => Some(row.key().clone()),
                 ListEntry::Row(_)
                 | ListEntry::Section(_)
                 | ListEntry::Label {
                     key: _,
                     name: _,
                     lead: _,
-                    nested: _,
+                    place: _,
                 } => None,
             })
             .unwrap();
@@ -739,7 +739,7 @@ mod unit_tests {
         assert_eq!(sounding(&entries), (vec!["p0".to_owned()], vec!["p1".to_owned()]));
         let under_lounge = entries
             .iter()
-            .position(|entry| matches!(entry, ListEntry::Row(row) if row.name == "lounge"));
+            .position(|entry| matches!(entry, ListEntry::Row(row) if row.name() == "lounge"));
         let (first, _) = entries.split_at(under_lounge.unwrap());
         assert_eq!(sounding(first), (vec![], vec![]), "the hangout's people are unmarked");
 
