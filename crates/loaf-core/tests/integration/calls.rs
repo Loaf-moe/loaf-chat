@@ -10,13 +10,16 @@ use loaf_core::calls::{
 };
 use loaf_core::core::Core;
 use loaf_core::fakes::{FakeConnection, FakeMediaEngine};
-use loaf_core::ports::media_engine::{DeviceNotUsed, MediaEnd, MediaError, MediaEvent, MediaVoice, MicrophoneError};
+use loaf_core::ports::media_engine::{
+    DeviceNotUsed, MediaEncryption, MediaEnd, MediaError, MediaEvent, MediaVoice, MicrophoneError,
+};
 use loaf_core::rooms::RoomId;
-use loaf_core::session::UserId;
+use loaf_core::session::{Ended, UserId};
 use loaf_core::test_support::{
     CallDevice, CallHomeserver, HeldResponse, MembersAnswer, RoomListAnswer, SyncedRoom, SyncedToDevice,
-    ToDeviceAnswer, TokenService, extend_call_membership, is_call_audio_kept, keep_call_audio, mount_call_backend,
-    mount_members, mount_sliding_sync, mount_to_device, restart_delayed_leave, start_token_service,
+    ToDeviceAnswer, TokenService, break_call_memberships, extend_call_membership, forget_encryption,
+    is_call_audio_kept, keep_call_audio, mend_call_memberships, mount_call_backend, mount_members, mount_sliding_sync,
+    mount_to_device, restart_delayed_leave, start_token_service,
 };
 use matrix_sdk::ruma::serde::Base64;
 use matrix_sdk::ruma::serde::base64::Standard;
@@ -27,7 +30,7 @@ use wiremock::matchers::{body_json, body_partial_json, method, path_regex, query
 use wiremock::{Mock, MockBuilder, MockServer, ResponseTemplate};
 
 use crate::lists::{rooms, wait_until_ready};
-use crate::support::{MockHomeserver, TestDevice, account, empty_ok, launch_signed_in, quit, wait_until};
+use crate::support::{MockHomeserver, TestDevice, account, empty_ok, launch_signed_in, matrix_error, quit, wait_until};
 
 /// The devices a call captures from and plays on.
 mod devices;
@@ -232,7 +235,7 @@ impl Fixture {
     /// Reads the statuses until a connected call has `unsent`, and returns
     /// the call.
     async fn wait_for_unsent(&self, unsent: &[NotHeard]) -> Call {
-        let mut statuses = self.calls().status();
+        let mut statuses = self.calls().status().unwrap();
         loop {
             match next(&mut statuses).await.unwrap() {
                 CallStatus::Active(call) if call.connection == CallConnection::Connected && call.unsent == unsent => {
@@ -1222,7 +1225,7 @@ async fn the_call_is_back_once_every_connection_is() {
     let fixture = account_in(room).await;
     fixture.join_lounge().await;
     wait_until(async || fixture.device.media.connections().len() == 3).await;
-    let mut statuses = fixture.calls().status();
+    let mut statuses = fixture.calls().status().unwrap();
     fixture.emit(&second, MediaEvent::Reconnecting);
     wait_for_connection(&mut statuses, CallConnection::Reconnecting).await;
     // The first connection's events are read before the second's.
@@ -1422,7 +1425,7 @@ async fn every_backend_failing_at_join_ends_the_call() {
 
     // The error is the own backend's.
     let unreachable = CallError::BackendUnreachable {
-        host: fixture.sfu_host(),
+        host: fixture.tokens.sfu_host(),
     };
     assert_eq!(fixture.fail_to_join_lounge().await, unreachable);
     fixture.calls().leave().await;
@@ -1739,7 +1742,7 @@ async fn a_connection_that_ends_is_reported_while_another_still_closes() {
     let fixture = account_in(room).await;
     fixture.join_lounge().await;
     wait_until(async || fixture.device.media.connections().len() == 3).await;
-    fixture.device.media.hang_disconnects_from(&sfu_host(&second));
+    fixture.device.media.hang_disconnects_from(&second.sfu_host());
 
     fixture.emit(&first, MediaEvent::Ended(MediaEnd::Removed));
 
@@ -1871,7 +1874,7 @@ async fn leaving_the_room_while_joining_ends_the_join() {
 
 /// The audio settings `calls` has now.
 async fn audio_of(calls: &Calls) -> AudioSettings {
-    timeout(Duration::from_secs(5), calls.audio().next())
+    timeout(Duration::from_secs(5), calls.audio().unwrap().next())
         .await
         .unwrap()
         .unwrap()
@@ -1966,7 +1969,7 @@ async fn a_stored_value_that_cant_be_read_gives_the_defaults() {
         quit(fixture.core).await;
 
         fixture.core = fixture.device.launch().await;
-        wait_until_ready(&rooms(&fixture.core).sync()).await;
+        wait_until_ready(&mut rooms(&fixture.core).sync().unwrap()).await;
 
         assert_eq!(audio_of(&fixture.calls()).await, AudioSettings::default());
         fixture.join_lounge().await;
@@ -2070,12 +2073,12 @@ async fn the_own_backend_failing_leaves_the_others_heard() {
     fixture
         .device
         .media
-        .fail_connects_to(&fixture.sfu_host(), MediaError::Unreachable);
+        .fail_connects_to(&fixture.tokens.sfu_host(), MediaError::Unreachable);
 
     fixture.join_lounge().await;
 
     let unreachable = CallError::BackendUnreachable {
-        host: fixture.sfu_host(),
+        host: fixture.tokens.sfu_host(),
     };
     let call = fixture.wait_for_unsent(&[NotHeard::Backend(unreachable)]).await;
     // Nobody is on the own backend, so nobody goes unheard.
@@ -2140,7 +2143,7 @@ async fn a_track_the_backend_refused_is_not_published_again() {
     });
     fixture.join_lounge().await;
     let refused = NotHeard::MicrophoneNotSent {
-        host: fixture.sfu_host(),
+        host: fixture.tokens.sfu_host(),
         text: "track refused".to_owned(),
     };
     fixture.wait_for_unsent(from_ref(&refused)).await;
@@ -2180,7 +2183,7 @@ fn volume_on(connection: &FakeConnection, identity: &str) -> Option<PlayedVolume
 
 /// The voices `calls` has now.
 async fn voices_of(calls: &Calls) -> Vec<Voice> {
-    timeout(Duration::from_secs(5), calls.voices().next())
+    timeout(Duration::from_secs(5), calls.voices().unwrap().next())
         .await
         .unwrap()
         .unwrap()
@@ -2325,6 +2328,9 @@ async fn voices_are_empty_once_the_call_ended_by_itself() {
 
     fixture.emit(&fixture.tokens, MediaEvent::Ended(MediaEnd::Removed));
 
-    assert_eq!(fixture.wait_for_end().await, CallError::Removed);
+    let removed = CallError::Removed {
+        host: fixture.tokens.sfu_host(),
+    };
+    assert_eq!(fixture.wait_for_end().await, removed);
     wait_until(async || voices_of(&fixture.calls()).await.is_empty()).await;
 }

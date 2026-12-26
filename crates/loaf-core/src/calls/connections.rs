@@ -3,25 +3,26 @@
 
 use alloc::collections::BTreeSet;
 use alloc::sync::Arc;
+use core::future::pending;
 use core::mem;
 use core::pin::pin;
 
-use futures_util::future::{BoxFuture, OptionFuture, join_all, select_all};
+use futures_util::future::{BoxFuture, OptionFuture, join_all};
 use futures_util::stream::FuturesUnordered;
 use futures_util::{FutureExt as _, StreamExt as _};
 use tokio::select;
 use tokio::sync::{Notify, broadcast, watch};
 
-use super::backends::{Backend, backends_to_connect, host_with_port};
+use super::backends::{Backend, backends_to_connect};
 use super::devices::DeviceFallback;
-use super::keys::MediaKey;
+use super::identity::MediaIdentity;
+use super::keys::{KeyRing, MediaKey};
+use super::link::{BackendConnection, Connector, Link, LinkChange, advance_first};
 use super::own_key::{Distributed, OwnKey, OwnKeys, Recipient};
 use super::sdk::{CallRoom, MediaKeys, OtherMember, RoomChanges, Standing};
 use super::voices::voices_of;
 use super::{AudioSettings, CallConnection, CallError, NotHeard, Voice};
-use crate::ports::media_engine::{
-    MediaConnection, MediaEnd, MediaEngine, MediaError, MediaEvent, MediaVoice, MicrophoneError,
-};
+use crate::ports::media_engine::{MediaEncryption, MediaEngine, MediaEvent, MediaVoice, MicrophoneError};
 use crate::session::UserId;
 
 /// The connections of one call.
@@ -136,6 +137,10 @@ pub(crate) trait CallMedia {
 
     /// How the call's media stands.
     fn health(&self) -> MediaHealth;
+
+    /// How everyone in the call sounds, as the connections reported last:
+    /// this account first, then who joined first first.
+    fn voices(&self) -> Vec<Voice>;
 }
 
 /// How a call's media stands.
@@ -174,93 +179,12 @@ enum Microphone {
     NotSent(NotHeard),
 }
 
-/// Connects this device to a call's backends.
-struct Connector {
-    /// The voice channel.
-    room: CallRoom,
-    /// Carries the media.
-    media: Arc<dyn MediaEngine>,
-    /// Whether the call's media is encrypted.
-    encrypted: bool,
-}
-
-/// A backend the call needs, and how far the connection to it is.
-struct Link {
-    /// The backend.
-    backend: Backend,
-    /// The identities of the people on it.
-    people: BTreeSet<String>,
-    /// How far the connection is.
-    state: LinkState,
-    /// Why the connection couldn't be made last, until it is up.
-    last_error: Option<CallError>,
-}
-
-/// How far the connection to a backend is.
-enum LinkState {
-    /// It is being made.
-    Connecting {
-        /// The try under way.
-        attempt: BoxFuture<'static, Result<Connected, CallError>>,
-        /// The failure of the try before it, while someone it left unheard
-        /// is still on the backend.
-        last_failure: Option<LinkFailure>,
-    },
-    /// It is up.
-    Up(Connected),
-    /// It couldn't be made, for anyone on the backend.
-    Failed(CallError),
-}
-
-/// A try to connect to a backend that failed.
-struct LinkFailure {
-    /// Why.
-    error: CallError,
-    /// The identities of the people it left unheard; never empty.
-    unheard: BTreeSet<String>,
-}
-
-impl LinkFailure {
-    /// The failure `error` of a try that left `unheard` unheard, now that
-    /// `people` are on the backend; `None` when none of those are.
-    fn still_among(people: &BTreeSet<String>, error: CallError, unheard: &BTreeSet<String>) -> Option<Self> {
-        let unheard: BTreeSet<String> = unheard.intersection(people).cloned().collect();
-        (!unheard.is_empty()).then_some(Self { error, unheard })
-    }
-}
-
-/// What a change of a link did to its connection.
-enum LinkChange {
-    /// The connection was made, and has no keys yet.
-    CameUp,
-    /// The connection reported something the call takes in.
-    Reported {
-        /// What it reported.
-        event: MediaEvent,
-        /// The host of the `LiveKit` server the connection is to.
-        host: String,
-    },
-    /// Anything else, which leaves its keys as they are.
-    Other,
-}
-
-/// A connection that was made.
-struct Connected {
-    /// The connection.
-    connection: Box<dyn MediaConnection>,
-    /// The host of the `LiveKit` server it is to.
-    host: String,
-    /// Whether it dropped and is being made again.
-    is_reconnecting: bool,
-    /// How everyone on it sounds, as it reported last.
-    voices: Vec<MediaVoice>,
-}
-
 impl Connections {
     /// Starts connecting to `own` and to the backend of everyone in
     /// `room`'s call, with media carried by `media` and the account's audio
-    /// taken from `audio`. The tries go on while [`Self::settle`],
-    /// [`Self::run_while`] or [`Self::step`] is awaited.
+    /// taken from `audio`. The tries go on while
+    /// [`Self::wait_until_connected`], [`Self::run_while`] or [`Self::step`]
+    /// is awaited.
     ///
     /// # Errors
     ///
@@ -269,7 +193,7 @@ impl Connections {
         room: CallRoom,
         media: Arc<dyn MediaEngine>,
         own: Backend,
-        encrypted: bool,
+        encryption: MediaEncryption,
         mut audio: CallAudio,
     ) -> Result<Self, CallError> {
         // Watched before it is read, so no change after is missed.
@@ -295,7 +219,7 @@ impl Connections {
             changes,
             is_outdated: false,
             received_keys,
-            own_key: encrypted.then(KeyInUse::new),
+            own_key: (encryption == MediaEncryption::PerSender).then(KeyInUse::new),
         };
         let is_alone = others.is_empty();
         connections.follow(others);
@@ -341,91 +265,15 @@ impl Connections {
         }
     }
 
-    /// Waits for the next thing to happen to the call's media and takes it
-    /// in: someone came or went, a key arrived, or a connection changed.
-    /// Nothing is lost when this stops being awaited.
-    ///
-    /// # Errors
-    ///
-    /// A connection that was up ended, or the account isn't in the room any
-    /// more.
-    pub(crate) async fn step(&mut self) -> Result<(), CallError> {
-        if self.is_outdated {
-            return self.read_room().await;
-        }
-        select! {
-            () = self.changes.next() => self.is_outdated = true,
-            key = self.received_keys.next() => self.take_key(key),
-            advanced = advance_first(&mut self.links) => match advanced? {
-                (index, LinkChange::CameUp) => {
-                    self.hand_keys_to(index);
-                    self.set_volumes();
-                    if self.own_index() == Some(index) {
-                        self.set_own_key();
-                        self.microphone = Microphone::Unpublished;
-                        self.publish_microphone();
-                    }
-                }
-                (index, LinkChange::Reported { event, host }) => self.take_event(index, event, &host),
-                (_, LinkChange::Other) => {}
-            },
-            Ok(()) = self.audio.settings.changed() => self.apply_settings(),
-            () = self.audio.microphone_retries.notified() => self.retry_microphone(),
-            Some((sender, standing)) = self.sender_checks.next() => self.settle_keys_of(&sender, &standing),
-            Some(()) = self.closing.next() => {}
-            Some(distributed) = OptionFuture::from(self.own_key.as_mut().map(KeyInUse::distributed)) => {
-                self.use_key(&distributed);
-            }
-        }
-        Ok(())
-    }
-
-    /// How the call's media stands.
-    pub(crate) fn health(&self) -> MediaHealth {
-        let mut connected = self.links.iter().filter_map(Link::connected);
-        MediaHealth {
-            connection: if connected.any(|connected| connected.is_reconnecting) {
-                CallConnection::Reconnecting
-            } else {
-                CallConnection::Connected
-            },
-            unheard: self
-                .links
-                .iter()
-                .filter(|link| !link.people.is_empty())
-                .filter_map(Link::error)
-                .cloned()
-                .collect(),
-            unsent: self.unsent(),
-        }
-    }
-
-    /// How everyone in the call sounds, as the connections reported last:
-    /// this account first, then who joined first first.
-    pub(crate) fn voices(&self) -> Vec<Voice> {
-        let others = self
-            .others
-            .iter()
-            .map(|member| (member.user.clone(), member.identity.clone()));
-        let people: Vec<(UserId, String)> = [self.connector.room.own_identity()].into_iter().chain(others).collect();
-        let reported: Vec<MediaVoice> = self
-            .links
-            .iter()
-            .filter_map(Link::connected)
-            .flat_map(|connected| connected.voices.iter().cloned())
-            .collect();
-        voices_of(&people, &reported)
-    }
-
     /// Has every connection that is up play everyone in the call at the
     /// playback volume times their own. Each connection is told of
     /// everyone: an older client sends its media to the oldest member's
     /// backend, whichever its own is.
     fn set_volumes(&self) {
-        for connected in self.links.iter().filter_map(Link::connected) {
+        for connection in self.links.iter().filter_map(Link::connection) {
             for member in &self.others {
                 let volume = self.settings.played_volume_of(&member.user);
-                connected.connection.set_volume(&member.identity, volume);
+                connection.set_volume(&member.identity, volume);
             }
         }
     }
@@ -437,7 +285,8 @@ impl Connections {
         // Also while the own backend is tried again: nothing is sent yet.
         let own_failure = self
             .own_link()
-            .and_then(|link| link.last_error.clone())
+            .and_then(Link::last_error)
+            .cloned()
             .map(NotHeard::Backend);
         let not_sent = match &self.microphone {
             Microphone::NotSent(why) => Some(why.clone()),
@@ -502,20 +351,20 @@ impl Connections {
     /// it is up.
     fn set_own_key(&self) {
         if let Some(own) = &self.own_key
-            && let Some(connected) = self.own_link().and_then(Link::connected)
+            && let Some(connection) = self.own_link().and_then(Link::connection)
         {
-            connected.set_key(&self.connector.room.own_media_key(&own.in_use));
+            connection.set_key(&self.connector.room.own_media_key(&own.in_use));
         }
     }
 
     /// Where the link to the own backend is among the links.
     fn own_index(&self) -> Option<usize> {
-        self.links.iter().position(|link| link.backend.is_same_as(&self.own))
+        self.links.iter().position(|link| link.is_to(&self.own))
     }
 
     /// The link to the own backend.
     fn own_link(&self) -> Option<&Link> {
-        self.links.iter().find(|link| link.backend.is_same_as(&self.own))
+        self.links.iter().find(|link| link.is_to(&self.own))
     }
 
     /// Asks the own connection, when it is up, to publish the microphone,
@@ -531,13 +380,13 @@ impl Connections {
         // with.
         self.settings.muted = muted;
         let own = &self.own;
-        let connected = self
+        let connection = self
             .links
             .iter_mut()
-            .find(|link| link.backend.is_same_as(own))
-            .and_then(Link::connected_mut);
-        if let Some(connected) = connected {
-            connected.connection.publish_microphone(muted);
+            .find(|link| link.is_to(own))
+            .and_then(Link::connection_mut);
+        if let Some(connection) = connection {
+            connection.publish_microphone(muted);
             self.microphone = Microphone::Publishing;
         }
     }
@@ -563,9 +412,9 @@ impl Connections {
         let settings = self.audio.settings.borrow_and_update().clone();
         let before = mem::replace(&mut self.settings, settings);
         if before.muted != self.settings.muted
-            && let Some(connected) = self.own_link().and_then(Link::connected)
+            && let Some(connection) = self.own_link().and_then(Link::connection)
         {
-            connected.connection.set_muted(self.settings.muted);
+            connection.set_muted(self.settings.muted);
         }
         if before.input != self.settings.input {
             self.retry_microphone();
@@ -744,238 +593,78 @@ impl Connections {
     }
 }
 
-/// Puts `key` in `keys` in place of its device's last one at that index.
-fn replace_key(keys: &mut Vec<MediaKey>, key: MediaKey) {
-    keys.retain(|kept| (&kept.identity, kept.index) != (&key.identity, key.index));
-    keys.push(key);
-}
-
-/// Moves the keys of `unchecked` that are `trusted` to `keys`.
-fn keep_trusted(unchecked: &mut Vec<MediaKey>, keys: &mut Vec<MediaKey>, trusted: impl Fn(&MediaKey) -> bool) {
-    let (kept, waiting): (Vec<_>, Vec<_>) = mem::take(unchecked).into_iter().partition(trusted);
-    *unchecked = waiting;
-    for key in kept {
-        replace_key(keys, key);
-    }
-}
-
-impl Connector {
-    /// Starts connecting to `backend` with a token of its own. It fails
-    /// when no token is given or the backend can't be connected to.
-    fn start(&self, backend: &Backend) -> BoxFuture<'static, Result<Connected, CallError>> {
-        let room = self.room.clone();
-        let media = Arc::clone(&self.media);
-        let backend = backend.clone();
-        let encrypted = self.encrypted;
-        async move {
-            tracing::debug!(service = backend.host(), "asking for a call token");
-            let token = room.request_token(&backend).await?;
-            tracing::debug!(host = host_with_port(&token.url), "connecting to the call backend");
-            let connection = media
-                .connect(&token.url, &token.jwt, encrypted)
-                .await
-                .map_err(|error| CallError::from_media(error, &token.url))?;
-            tracing::debug!(host = host_with_port(&token.url), "connected to the call backend");
-            Ok(Connected {
-                connection,
-                host: host_with_port(&token.url),
-                is_reconnecting: false,
-                voices: Vec::new(),
-            })
+impl CallMedia for Connections {
+    async fn step(&mut self) -> Result<(), CallError> {
+        if self.is_outdated {
+            return self.read_room().await;
         }
-        .boxed()
-    }
-}
-
-impl Link {
-    /// A link to `backend`, with `people` on it, whose connection
-    /// `connector` starts making.
-    fn new(backend: Backend, people: BTreeSet<String>, connector: &Connector) -> Self {
-        let attempt = connector.start(&backend);
-        Self {
-            backend,
-            people,
-            state: LinkState::Connecting {
-                attempt,
-                last_failure: None,
-            },
-            last_error: None,
-        }
-    }
-
-    /// The link with `people` on it from here on. One that failed is tried
-    /// again by `connector` when they aren't who they were.
-    fn with_people(self, people: BTreeSet<String>, connector: &Connector) -> Self {
-        let state = match self.state {
-            LinkState::Failed(error) if people != self.people => LinkState::Connecting {
-                attempt: connector.start(&self.backend),
-                last_failure: LinkFailure::still_among(&people, error, &self.people),
-            },
-            LinkState::Connecting { attempt, last_failure } => LinkState::Connecting {
-                attempt,
-                last_failure: last_failure
-                    .and_then(|LinkFailure { error, unheard }| LinkFailure::still_among(&people, error, &unheard)),
-            },
-            state @ (LinkState::Up(_) | LinkState::Failed(_)) => state,
-        };
-        Self {
-            backend: self.backend,
-            people,
-            state,
-            last_error: self.last_error,
-        }
-    }
-
-    /// Waits for the next change of the connection and takes it in; never
-    /// resolves for one that failed. Nothing is lost when this stops being
-    /// awaited.
-    ///
-    /// # Errors
-    ///
-    /// The connection was up and ended.
-    async fn advance(&mut self) -> Result<LinkChange, CallError> {
-        match &mut self.state {
-            LinkState::Connecting {
-                attempt,
-                last_failure: _,
-            } => match attempt.await {
-                Ok(connected) => {
-                    self.state = LinkState::Up(connected);
-                    self.last_error = None;
-                    Ok(LinkChange::CameUp)
+        select! {
+            () = self.changes.next() => self.is_outdated = true,
+            key = self.received_keys.next() => self.take_key(key),
+            advanced = advance_first(&mut self.links) => match advanced? {
+                (index, LinkChange::CameUp) => {
+                    self.hand_keys_to(index);
+                    self.set_volumes();
+                    if self.own_index() == Some(index) {
+                        self.set_own_key();
+                        self.microphone = Microphone::Unpublished;
+                        self.publish_microphone();
+                    }
                 }
-                Err(error) => {
-                    tracing::warn!(%error, backend = self.backend.service_url(), "couldn't connect to a call backend");
-                    self.last_error = Some(error.clone());
-                    self.state = LinkState::Failed(error);
-                    Ok(LinkChange::Other)
-                }
+                (index, LinkChange::Reported { event, host }) => self.take_event(index, event, &host),
+                (_, LinkChange::Other) => {}
             },
-            LinkState::Up(connected) => Ok(match connected.advance().await? {
-                Some(event) => LinkChange::Reported {
-                    event,
-                    host: connected.host.clone(),
-                },
-                None => LinkChange::Other,
-            }),
-            LinkState::Failed(_) => pending().await,
+            Ok(()) = self.audio.settings.changed() => self.apply_settings(),
+            () = self.audio.microphone_retries.notified() => self.retry_microphone(),
+            Some((sender, standing)) = self.sender_checks.next() => self.judge_keys_of(&sender, &standing),
+            Some(()) = self.closing.next() => {}
+            Some(distributed) = OptionFuture::from(self.own_key.as_mut().map(KeyInUse::distributed)) => {
+                self.use_key(&distributed);
+            }
+        }
+        Ok(())
+    }
+
+    fn health(&self) -> MediaHealth {
+        let mut connections = self.links.iter().filter_map(Link::connection);
+        MediaHealth {
+            connection: if connections.any(BackendConnection::is_reconnecting) {
+                CallConnection::Reconnecting
+            } else {
+                CallConnection::Connected
+            },
+            unheard: self
+                .links
+                .iter()
+                .filter(|link| link.has_people())
+                .filter_map(Link::error)
+                .chain(self.others.iter().filter_map(|member| member.backend.as_ref().err()))
+                .cloned()
+                .collect(),
+            unsent: self.unsent(),
         }
     }
 
-    /// Whether the connection is being made.
-    const fn is_connecting(&self) -> bool {
-        matches!(
-            self.state,
-            LinkState::Connecting {
-                attempt: _,
-                last_failure: _,
-            }
-        )
-    }
-
-    /// The connection, when it is up.
-    const fn connected(&self) -> Option<&Connected> {
-        match &self.state {
-            LinkState::Up(connected) => Some(connected),
-            LinkState::Connecting {
-                attempt: _,
-                last_failure: _,
-            }
-            | LinkState::Failed(_) => None,
-        }
-    }
-
-    /// The connection, when it is up, to ask something of.
-    const fn connected_mut(&mut self) -> Option<&mut Connected> {
-        match &mut self.state {
-            LinkState::Up(connected) => Some(connected),
-            LinkState::Connecting {
-                attempt: _,
-                last_failure: _,
-            }
-            | LinkState::Failed(_) => None,
-        }
-    }
-
-    /// Why the backend can't be connected to; while it is tried again, why
-    /// it couldn't be for people who are still on it.
-    const fn error(&self) -> Option<&CallError> {
-        match &self.state {
-            LinkState::Failed(error) => Some(error),
-            LinkState::Connecting {
-                attempt: _,
-                last_failure: Some(failure),
-            } => Some(&failure.error),
-            LinkState::Connecting {
-                attempt: _,
-                last_failure: None,
-            }
-            | LinkState::Up(_) => None,
-        }
-    }
-
-    /// Disconnects the connection, once the returned future is awaited;
-    /// `None` when it isn't up. A try under way is given up on.
-    fn disconnect(self) -> Option<BoxFuture<'static, ()>> {
-        match self.state {
-            LinkState::Up(connected) => Some(connected.connection.disconnect()),
-            LinkState::Connecting {
-                attempt: _,
-                last_failure: _,
-            }
-            | LinkState::Failed(_) => None,
-        }
+    fn voices(&self) -> Vec<Voice> {
+        let others = self
+            .others
+            .iter()
+            .map(|member| (member.user.clone(), member.identity.clone()));
+        let people: Vec<(UserId, MediaIdentity)> =
+            [self.connector.room.own_identity()].into_iter().chain(others).collect();
+        let reported: Vec<MediaVoice> = self
+            .links
+            .iter()
+            .filter_map(Link::connection)
+            .flat_map(|connection| connection.voices().iter().cloned())
+            .collect();
+        voices_of(&people, &reported)
     }
 }
 
-impl Connected {
-    /// Waits for the next event of the connection and takes it in; gives
-    /// back one that is the call's to take in.
-    ///
-    /// # Errors
-    ///
-    /// The connection ended.
-    async fn advance(&mut self) -> Result<Option<MediaEvent>, CallError> {
-        match self.connection.next_event().await {
-            Some(MediaEvent::Reconnecting) => self.is_reconnecting = true,
-            Some(MediaEvent::Reconnected) => self.is_reconnecting = false,
-            Some(MediaEvent::Voices(voices)) => self.voices = voices,
-            Some(MediaEvent::Ended(end)) => return Err(CallError::from_media_end(end, &self.host)),
-            Some(
-                event @ (MediaEvent::MicrophoneSent
-                | MediaEvent::MicrophoneNotSent(_)
-                | MediaEvent::DeviceFellBack {
-                    direction: _,
-                    gone: _,
-                    now: _,
-                }
-                | MediaEvent::InputsChanged),
-            ) => return Ok(Some(event)),
-            None => return Err(CallError::from_media_end(MediaEnd::Unreachable, &self.host)),
-        }
-        Ok(None)
-    }
-
-    /// Sets `key` on the connection.
-    fn set_key(&self, key: &MediaKey) {
-        self.connection.set_key(&key.identity, key.index, key.key.clone());
-    }
-}
-
-/// Waits for the first of `links` to change, takes the change in, and
-/// returns the link's index and what changed. Nothing is lost when this stops
-/// being awaited.
-///
-/// # Errors
-///
-/// A connection that was up ended.
-///
-/// # Requires
-///
-/// `links` has at least one link; it panics with none.
-async fn advance_first(links: &mut [Link]) -> Result<(usize, LinkChange), CallError> {
-    let (advanced, index, _) = select_all(links.iter_mut().map(|link| link.advance().boxed())).await;
-    advanced.map(|change| (index, change))
+/// Whether the device `identity` is one of `members`.
+fn includes(members: &[OtherMember], identity: &MediaIdentity) -> bool {
+    members.iter().any(|member| member.identity == *identity)
 }
 
 impl NotHeard {
@@ -992,47 +681,4 @@ impl NotHeard {
             },
         }
     }
-}
-
-impl CallError {
-    /// The `LiveKit` server at `url` couldn't be connected to, for the reason
-    /// `error`.
-    fn from_media(error: MediaError, url: &str) -> Self {
-        match error {
-            MediaError::Unreachable => Self::BackendUnreachable {
-                host: host_with_port(url),
-            },
-            MediaError::NoAudioOutput { message } => Self::NoAudioOutput { text: message },
-            MediaError::Other { message } => Self::Other {
-                code: host_with_port(url),
-                text: message,
-            },
-        }
-    }
-
-    /// The connection to the `LiveKit` server at `host` ended with `end`.
-    fn from_media_end(end: MediaEnd, host: &str) -> Self {
-        match end {
-            MediaEnd::Unreachable => Self::BackendUnreachable { host: host.to_owned() },
-            MediaEnd::Removed => Self::Removed,
-            MediaEnd::Closed => Self::CallClosed,
-            MediaEnd::Other(text) => Self::Other {
-                code: host.to_owned(),
-                text,
-            },
-            unheard: self
-                .links
-                .iter()
-                .filter(|link| link.has_people())
-                .filter_map(Link::error)
-                .chain(self.others.iter().filter_map(|member| member.backend.as_ref().err()))
-                .cloned()
-                .collect(),
-        }
-    }
-}
-
-/// Whether the device `identity` is one of `members`.
-fn includes(members: &[OtherMember], identity: &MediaIdentity) -> bool {
-    members.iter().any(|member| member.identity == *identity)
 }

@@ -245,7 +245,7 @@ impl RenderOnce for ListRow {
         // enabled; a selected item takes no hover fill, and with nothing to
         // run it takes no press.
         let row = ListItem::new(self.id)
-            .debug_selector(move || row_name)
+            .debug_selector(move || format!("list-row {row_name}"))
             .selected(selected)
             .disabled(!pressable && !selected)
             .flex_none()

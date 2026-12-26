@@ -279,6 +279,12 @@ impl Avatar {
         self
     }
 
+    /// The fill and initials pair it draws in, picked by its id.
+    #[must_use]
+    pub fn pair(&self) -> Pair {
+        Pair::for_id(&self.id)
+    }
+
     /// Marks how a person in a call sounds.
     #[must_use]
     pub const fn voice(mut self, voice: VoiceMark) -> Self {

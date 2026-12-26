@@ -307,15 +307,16 @@ impl Calls {
     pub fn choose_output(&self, choice: DeviceChoice);
     /// The machine's audio devices as they are now.
     pub fn audio_devices(&self) -> Result<AudioDevices, AudioDevicesError>;
-    /// The audio settings now and as they change.
-    pub fn audio(&self) -> AudioSettingsChanges;
+    /// The audio settings now and as they change; `Ended` once the
+    /// account is signed out, as for `status`.
+    pub fn audio(&self) -> Result<AudioSettingsChanges, Ended>;
     /// Who in the account's call is speaking and who is muted, now and as
     /// it changes.
-    pub fn voices(&self) -> Voices;
+    pub fn voices(&self) -> Result<Voices, Ended>;
     /// Each device that goes away while a call uses it, with the one that
     /// took over (`DeviceFallback { direction, gone, now }`), as it
     /// happens.
-    pub fn device_fallbacks(&self) -> DeviceFallbacks;
+    pub fn device_fallbacks(&self) -> Result<DeviceFallbacks, Ended>;
 }
 
 /// The microphone's or playback's volume, from silence to 100%.
@@ -502,7 +503,7 @@ The mute state lives in memory.
 ```rust
 #[async_trait]
 pub trait MediaEngine: Send + Sync {
-    async fn connect(&self, url: &str, token: &str, encrypted: bool)
+    async fn connect(&self, url: &str, token: &str, encryption: MediaEncryption)
         -> Result<Box<dyn MediaConnection>, MediaError>;
     /// The machine's inputs and outputs as they are now.
     fn audio_devices(&self) -> Result<AudioDevices, AudioDevicesError>;

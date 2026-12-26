@@ -15,7 +15,7 @@ use url::Url;
 use crate::calls::{AudioDevices, AudioDevicesError, DeviceChoice, PlayedVolume, Volume};
 use crate::ports::auth_browser::{AuthBrowser, AuthBrowserError};
 use crate::ports::media_engine::{
-    DeviceNotUsed, MediaConnection, MediaEngine, MediaError, MediaEvent, MicrophoneError,
+    DeviceNotUsed, MediaConnection, MediaEncryption, MediaEngine, MediaError, MediaEvent, MicrophoneError,
 };
 use crate::ports::secret_store::{SecretStore, SecretStoreError};
 
@@ -512,8 +512,9 @@ impl MediaConnection for FakeMediaConnection {
             *lock(&self.made.muted) = Some(muted);
             MediaEvent::MicrophoneSent
         };
-        // The connection holds the receiver, so the send can't fail.
-        drop(self.made.events.send(outcome));
+        // The connection holds the receiver, so a send can't fail; nothing
+        // is sent once a test has cut the events.
+        drop(lock(&self.made.events).as_ref().map(|events| events.send(outcome)));
     }
 
     fn set_muted(&self, muted: bool) {

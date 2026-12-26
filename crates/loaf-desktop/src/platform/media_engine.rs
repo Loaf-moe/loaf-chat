@@ -34,7 +34,8 @@ use loaf_core::calls::{
     AudioDevices, AudioDevicesError, AudioDirection, DeviceChoice, DeviceName, PlayedVolume, Volume,
 };
 use loaf_core::ports::media_engine::{
-    DeviceNotUsed, MediaConnection, MediaEnd, MediaEngine, MediaError, MediaEvent, MediaVoice, MicrophoneError,
+    DeviceNotUsed, MediaConnection, MediaEncryption, MediaEnd, MediaEngine, MediaError, MediaEvent, MediaVoice,
+    MicrophoneError,
 };
 use rustls::crypto::aws_lc_rs;
 use sync_wrapper::SyncWrapper;
@@ -271,26 +272,18 @@ fn switch_device(audio: &PlatformAudio, direction: AudioDirection, index: usize)
 
 #[async_trait]
 impl MediaEngine for LiveKitEngine {
-    async fn connect(&self, url: &str, token: &str, encrypted: bool) -> Result<Box<dyn MediaConnection>, MediaError> {
-        let keys = encrypted.then(build_key_provider);
-        let mut options = RoomOptions::default();
-        options.encryption = keys.clone().map(|key_provider| E2eeOptions {
-            encryption_type: EncryptionType::Gcm,
-            key_provider,
-        });
-        choose_tls_backend();
-        let (room, events) = Room::connect(url, token, options)
-            .await
-            .map_err(|error| media_error(&error))?;
+    async fn connect(
+        &self,
+        url: &str,
+        token: &str,
+        encryption: MediaEncryption,
+    ) -> Result<Box<dyn MediaConnection>, MediaError> {
+        // Before anything is dialled: a machine with nothing to play on
+        // connects to nothing.
         let open = self.audio.count_open();
-        let audio = match self.open_audio_output() {
-            Ok(audio) => audio,
-            Err(error) => {
-                drop(open);
-                close(&room).await;
-                return Err(error);
-            }
-        };
+        let audio = self.open_audio_output()?;
+        let keys = (encryption == MediaEncryption::PerSender).then(build_key_provider);
+        let (room, events) = connect_room(url, token, room_options(keys.as_ref())).await?;
         Ok(Box::new(LiveKitConnection {
             room,
             events,
@@ -538,10 +531,8 @@ impl MediaConnection for LiveKitConnection {
             match self.wait().await {
                 Next::Room(event) => {
                     let event = event?;
-                    if let RoomEvent::Disconnected { reason } = *event {
-                        // Our own disconnect is no event of the connection's.
-                        return (reason != DisconnectReason::ClientInitiated)
-                            .then(|| MediaEvent::Ended(media_end(reason)));
+                    if let RoomEvent::Disconnected { reason } = &*event {
+                        tracing::warn!(?reason, "LiveKit ended the room");
                     }
                     self.take_in(&event);
                 }
@@ -566,6 +557,21 @@ impl MediaConnection for LiveKitConnection {
         drop(self.audio);
         close(&self.room).await;
     }
+}
+
+/// What `event` means for the connection; `None` for one about who is in the
+/// room and what they publish.
+fn media_event(event: &RoomEvent) -> Option<MediaEvent> {
+    if matches!(event, RoomEvent::Reconnecting) {
+        return Some(MediaEvent::Reconnecting);
+    }
+    if matches!(event, RoomEvent::Reconnected) {
+        return Some(MediaEvent::Reconnected);
+    }
+    if let RoomEvent::Disconnected { reason } = event {
+        return Some(MediaEvent::Ended(media_end(*reason)));
+    }
+    None
 }
 
 impl LiveKitConnection {
@@ -593,11 +599,8 @@ impl LiveKitConnection {
     /// is told of it, and plays a newly subscribed track at its sender's
     /// volume.
     fn take_in(&mut self, event: &RoomEvent) {
-        if matches!(event, RoomEvent::Reconnecting) {
-            self.pending.push_back(MediaEvent::Reconnecting);
-        }
-        if matches!(event, RoomEvent::Reconnected) {
-            self.pending.push_back(MediaEvent::Reconnected);
+        if let Some(event) = media_event(event) {
+            self.pending.push_back(event);
         }
         if let RoomEvent::TrackSubscribed {
             track: _,
@@ -937,9 +940,12 @@ mod unit_tests {
     use loaf_core::ports::media_engine::{MediaEnd, MediaError, MediaEvent};
     use tokio::net::TcpListener;
 
-    use super::devices::InUse;
-    use super::{EngineAudio, LiveKitEngine, MicrophoneMute, Mutable, lock, media_end, media_error};
     use loaf_core::calls::{AudioDirection, DeviceChoice};
+
+    use super::devices::InUse;
+    use super::{
+        EngineAudio, MicrophoneMute, Mutable, connect_room, lock, media_end, media_error, media_event, room_options,
+    };
 
     /// The speakers, in use as the system's default.
     fn speakers() -> InUse {
@@ -1085,10 +1091,7 @@ mod unit_tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_connect_that_reaches_nothing_is_unreachable() {
-        let outcome = LiveKitEngine::default()
-            .connect("wss://nothing.invalid", "token", false)
-            .await;
-        assert_eq!(outcome.err(), Some(MediaError::Unreachable));
+        assert_eq!(try_once("wss://nothing.invalid").await, Some(MediaError::Unreachable));
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1100,9 +1103,9 @@ mod unit_tests {
                 drop(stream);
             }
         });
-        let outcome = LiveKitEngine::default()
-            .connect(&format!("wss://127.0.0.1:{port}"), "token", false)
-            .await;
-        assert_eq!(outcome.err(), Some(MediaError::Unreachable));
+        assert_eq!(
+            try_once(&format!("wss://127.0.0.1:{port}")).await,
+            Some(MediaError::Unreachable)
+        );
     }
 }

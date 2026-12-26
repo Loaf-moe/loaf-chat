@@ -22,6 +22,8 @@ pub enum ToastCause {
     Sync,
     /// The call's connection dropped.
     CallConnection,
+    /// The call's microphone can't be used.
+    Microphone,
 }
 
 /// One toast.

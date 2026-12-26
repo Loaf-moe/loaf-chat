@@ -11,7 +11,6 @@ use loaf_core::calls::{Level, Voice};
 use loaf_core::rooms::{Channel, Participant};
 use loaf_core::session::UserId;
 
-use crate::messages;
 use crate::ui::avatar::VoiceMark;
 use crate::ui::list_row::{IconName, Lead};
 use crate::ui::pane_header::PaneHeader;
@@ -103,7 +102,7 @@ impl From<&Participant> for GridPerson {
 impl RenderOnce for VoicePane {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let users = self.users;
-        let grid = PeopleGrid::new(self.people, messages::NOBODY_IN_CALL)
+        let grid = PeopleGrid::new(self.people)
             .when_some(self.on_secondary_click, |grid, handler| {
                 grid.on_secondary_click(move |id, window, cx| {
                     if let Some(user) = users.iter().find(|user| user.as_str() == id.as_ref()) {

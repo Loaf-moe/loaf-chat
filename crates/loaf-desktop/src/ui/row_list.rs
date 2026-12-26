@@ -82,7 +82,7 @@ impl ListEntry {
                 key,
                 name: _,
                 lead: _,
-                nested: _,
+                place: _,
             } => Some(key),
         }
     }
@@ -479,22 +479,16 @@ impl RowListState {
         match entry {
             ListEntry::Section(label) => ListSection::new(label.clone()).first(index == 0).into_any_element(),
             ListEntry::Row(spec) => self.draw_row(spec, focus, cx).into_any_element(),
-            ListEntry::Label {
-                key,
-                name,
-                lead,
-                nested,
-            } => {
+            ListEntry::Label { key, name, lead, place } => {
                 let (clicked, list) = (key.clone(), cx.entity());
                 let row = ListRow::new(key.clone(), name.clone())
                     .lead(lead.clone())
                     .on_secondary_click(move |_, cx| {
                         list.update(cx, |_, cx| cx.emit(LabelSecondaryClick { key: clicked.clone() }));
                     });
-                let row = if *nested {
-                    row.nested().state(RowState::Muted)
-                } else {
-                    row
+                let row = match place {
+                    LabelPlace::Over => row,
+                    LabelPlace::Under => row.nested().state(RowState::Muted),
                 };
                 row.into_any_element()
             }

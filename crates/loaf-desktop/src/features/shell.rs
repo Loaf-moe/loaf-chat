@@ -23,30 +23,30 @@ use gpui::{
     App, AppContext as _, Bounds, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
     Pixels, Render, SharedString, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
-use loaf_core::calls::{AudioDevices, AudioDevicesError, CallConnection, CallStatus, DeviceFallback};
-use loaf_core::rooms::{Channel, DirectRow, Participant, Reachability, RoomId, Rooms, Space, SpaceRow, SyncState};
-use loaf_core::session::{Account, UserId};
+use loaf_core::calls::{AudioDevices, AudioDevicesError, CallStatus, DeviceFallback};
+use loaf_core::rooms::{Channel, DirectRow, LiveList, Participant, RoomId, Rooms, Space, SpaceRow, SyncState};
+use loaf_core::session::{Account, Ended, UserId};
 
 use crate::bridge::{Bridge, ObservedCall, ObservedProfile, ObservedRows, ObservedSync, VoicesChange};
-use crate::messages::{self, TRYING_AGAIN, cant_reach};
+use crate::messages;
 use crate::ui::banner::{Banner, BannerTone};
 use crate::ui::call_section::{AudioControl, CallSection};
 use crate::ui::inset_panel::{Divider, InsetPanel};
 use crate::ui::popover::{Anchoring, Popover, Side};
 use crate::ui::row_list::{LabelSecondaryClick, ListEntry, RowListState, RowOpening, RowSpec};
-use crate::ui::space_rail::{RailItem, SpaceRail};
+use crate::ui::space_rail::{self, RailItem, SpaceRail};
 use crate::ui::surface::Surface;
 use crate::ui::text::{Text, TextStyle, Tone};
 use crate::ui::theme::SPACE_2;
 use crate::ui::window_chrome::TitleBarRow;
 use audio_panel::AudioPanel;
 use call_section::{draw_call_section, microphone_control};
-use call_toasts::{CallFailure, KeysMissed, MicrophoneTrouble, fallback_banner};
+use call_toasts::{CallFailure, KeysMissed, MicrophoneTrouble, fallback_banner, lost_connection_banner};
 use channel_column::{
     ChannelColumn, home_channel, home_entries, home_person, home_room, show_voices, space_channel, space_channels,
     space_entries, space_person, space_room, space_rows_of,
 };
-use conversation::{Conversation, Room, RoomKind};
+use conversation::Conversation;
 use person_volume::{VolumePlace, VolumeShown, VolumeTarget};
 use profile_card::ProfileCard;
 use room::{Room, RoomKind};
@@ -58,12 +58,13 @@ use voice_pane::VoicePane;
 const FOOT_INSET: Pixels = SPACE_2;
 /// The air between a list's last row, scrolled to the end, and the foot.
 const FOOT_AIR: Pixels = SPACE_2;
-/// The cause of the toast for a server that can't be reached.
-const SYNC: &str = "sync";
-/// The cause of the toast for a call whose connection dropped.
-const CALL_CONNECTION: &str = "call connection";
-/// The cause of the toast for a call whose microphone can't be used.
-const MICROPHONE: &str = "microphone";
+
+/// How wide the profile card and the toasts are: the rail and the column,
+/// less the foot's inset on each side.
+#[expect(clippy::arithmetic_side_effects, reason = "four small pixel lengths")]
+fn foot_width() -> Pixels {
+    space_rail::WIDTH + px(channel_column::WIDTH) - FOOT_INSET - FOOT_INSET
+}
 
 /// The signed-in app. It opens on Home with nothing selected.
 pub struct Shell {
@@ -84,8 +85,6 @@ pub struct Shell {
     call_channels: HashMap<RoomId, SharedString>,
     /// What went wrong, above the profile card.
     toasts: Entity<Toasts>,
-    /// How many timed toasts have been shown: each has a key of its own.
-    timed_shown: u64,
     /// Whether the audio panel is open, and the machine's devices it lists.
     audio_panel: AudioPanelShown,
     /// Reads the machine's devices for the audio panel; dropped, the read
@@ -300,7 +299,7 @@ impl ColumnContent {
                 _observing: _,
             } => home_person(rooms.read(cx).rows(), key),
             Self::Space {
-                space: _,
+                id: _,
                 rows,
                 _observing: _,
             } => space_person(rows.read(cx).rows(), key),
@@ -319,7 +318,7 @@ impl ColumnContent {
                 listed.map(|listed| listed.id.as_str().to_owned().into()).collect()
             }
             Self::Space {
-                space: _,
+                id: _,
                 rows,
                 _observing: _,
             } => space_rows_of(rows.read(cx).rows(), room),
@@ -401,66 +400,69 @@ impl Shell {
         cx: &mut App,
     ) -> Result<Entity<Self>, Ended> {
         let rooms = account.rooms();
-        let profile = Bridge::observe_profile(&account, cx);
-        let call = Bridge::observe_call(&rooms, cx);
-        let spaces = Bridge::observe_rows(rooms.spaces(), cx);
-        let column = cx.new(RowListState::new);
-        let observing = [
-            cx.observe(&sync, |this, _, cx| this.show_reachability(cx)),
-            cx.observe(&call, |this, _, cx| this.show_call_change(cx)),
-            cx.observe(&profile, |_, _, cx| cx.notify()),
-            cx.observe(&spaces, |this, _, cx| {
-                this.close_gone_space(cx);
-                cx.notify();
-            }),
-            cx.observe_in(&column, window, |this, _, window, cx| {
-                this.open_selected_room(window, cx);
-            }),
-            cx.subscribe(&column, |this, _, opened: &RowOpening, cx| {
-                this.join_call(&opened.key, cx);
-            }),
-            cx.subscribe(&call, |this, _, fallback: &DeviceFallback, cx| {
-                this.show_timed(fallback_banner(fallback), cx);
-            }),
-            cx.subscribe(&column, |this, _, clicked: &LabelSecondaryClick, cx| {
-                this.open_volume_in_row(&clicked.key, cx);
-            }),
-            cx.subscribe(&call, |this, _, _: &VoicesChange, cx| this.show_voices_change(cx)),
-            // Access to the microphone is granted in the system's settings,
-            // away from this window.
-            cx.observe_window_activation(window, |this, window, cx| {
-                if window.is_window_active() {
-                    this.call.read(cx).retry_microphone();
-                }
-            }),
-        ];
-        let content = Self::home_content(&rooms, cx);
-        let call_shown = call.read(cx).status().clone();
-        let mut shell = Self {
-            account,
-            rooms,
-            sync,
-            profile,
-            call,
-            call_shown,
-            call_channels: HashMap::new(),
-            toasts: cx.new(|_| Toasts::default()),
-            timed_shown: 0,
-            audio_panel: AudioPanelShown::Unopened,
-            reading_devices: None,
-            volume: VolumeShown::None,
-            call_rows: Vec::new(),
-            spaces,
-            content,
-            column,
-            open: None,
-            drafts: HashMap::new(),
-            room_below: None,
-            _observing: observing,
-        };
-        shell.show_rows(cx);
-        shell.show_reachability(cx);
-        shell
+        let profile = Bridge::observe_profile(&account, cx)?;
+        let call = Bridge::observe_call(&rooms, cx)?;
+        let spaces = Bridge::observe_rows(rooms.spaces()?, cx);
+        let (direct, home_rooms) = Self::home_lists(&rooms)?;
+        Ok(cx.new(|cx: &mut Context<Self>| {
+            let column = cx.new(RowListState::new);
+            let observing = [
+                cx.observe(&sync, |this, _, cx| this.show_reachability(cx)),
+                cx.observe(&call, |this, _, cx| this.show_call_change(cx)),
+                cx.observe(&profile, |_, _, cx| cx.notify()),
+                cx.observe(&spaces, |this, _, cx| {
+                    this.rail_items = Self::rail_items(&this.spaces, cx);
+                    this.close_gone_space(cx);
+                    cx.notify();
+                }),
+                cx.observe_in(&column, window, |this, _, window, cx| {
+                    this.open_selected_room(window, cx);
+                }),
+                cx.subscribe(&column, |this, _, opened: &RowOpening, cx| {
+                    this.join_call(&opened.key, cx);
+                }),
+                cx.subscribe(&call, |this, _, fallback: &DeviceFallback, cx| {
+                    this.show_timed(fallback_banner(fallback), cx);
+                }),
+                cx.subscribe(&column, |this, _, clicked: &LabelSecondaryClick, cx| {
+                    this.open_volume_in_row(&clicked.key, cx);
+                }),
+                cx.subscribe(&call, |this, _, _: &VoicesChange, cx| this.show_voices_change(cx)),
+                // Access to the microphone is granted in the system's settings,
+                // away from this window.
+                cx.observe_window_activation(window, |this, window, cx| {
+                    if window.is_window_active() {
+                        this.call.read(cx).retry_microphone();
+                    }
+                }),
+            ];
+            let call_shown = call.read(cx).status().clone();
+            let mut shell = Self {
+                account,
+                rooms,
+                sync,
+                profile,
+                call,
+                call_shown,
+                call_channels: HashMap::new(),
+                toasts: cx.new(|_| Toasts::default()),
+                audio_panel: AudioPanelShown::Unopened,
+                reading_devices: None,
+                volume: VolumeShown::None,
+                call_rows: Vec::new(),
+                rail_items: Self::rail_items(&spaces, cx),
+                spaces,
+                content: ColumnContent::home(direct, home_rooms, cx),
+                column,
+                open: None,
+                drafts: HashMap::new(),
+                room_below: None,
+                _observing: observing,
+            };
+            shell.show_rows(cx);
+            shell.show_reachability(cx);
+            shell
+        }))
     }
 
     /// Home's direct messages and its rooms.
@@ -636,9 +638,7 @@ impl Shell {
     /// with the call, and a call in another room is marked on its rows.
     fn show_call_change(&mut self, cx: &mut Context<Self>) {
         let now = self.call.read(cx).status().clone();
-        let banner = is_reconnecting(&now)
-            .then(|| Banner::new(BannerTone::Warning, messages::LOST_CONNECTION).body(messages::RECONNECTING));
-        self.show_while(CALL_CONNECTION, banner, cx);
+        self.show_while(ToastCause::CallConnection, lost_connection_banner(&now), cx);
         self.show_microphone_trouble(&now, cx);
         let before = mem::replace(&mut self.call_shown, now);
         self.show_new_failures(&before, cx);
@@ -654,9 +654,7 @@ impl Shell {
     /// for as long as it can't.
     fn show_microphone_trouble(&self, status: &CallStatus, cx: &mut Context<Self>) {
         let banner = match (status, MicrophoneTrouble::of(status)) {
-            (CallStatus::Active(call), Some(trouble)) => {
-                Some(trouble.banner(self.account.user().server_name(), &self.call_channel(&call.room)))
-            }
+            (CallStatus::Active(call), Some(trouble)) => Some(trouble.banner(&self.call_channel(&call.room))),
             (
                 CallStatus::None
                 | CallStatus::Active(_)
@@ -668,14 +666,14 @@ impl Shell {
                 _,
             ) => None,
         };
-        self.show_while(MICROPHONE, banner, cx);
+        self.show_while(ToastCause::Microphone, banner, cx);
     }
 
     /// Shows, for five seconds each, the errors the call has now that it
     /// hadn't as `before`.
     fn show_new_failures(&mut self, before: &CallStatus, cx: &mut Context<Self>) {
         for failure in CallFailure::between(before, &self.call_shown) {
-            let banner = failure.banner(self.account.user().server_name(), |room| self.call_channel(room));
+            let banner = failure.banner(&self.call_channel(failure.room()));
             self.show_timed(banner, cx);
         }
     }
@@ -708,11 +706,8 @@ impl Shell {
     }
 
     /// Shows `banner` for five seconds, beside any shown before it.
-    fn show_timed(&mut self, banner: Banner, cx: &mut Context<Self>) {
-        let key = ToastKey::from(format!("timed {}", self.timed_shown));
-        self.timed_shown = self.timed_shown.saturating_add(1);
-        self.toasts
-            .update(cx, |toasts, cx| toasts.show(key, ToastLife::Timed, banner, cx));
+    fn show_timed(&self, banner: Banner, cx: &mut Context<Self>) {
+        self.toasts.update(cx, |toasts, cx| toasts.show_timed(banner, cx));
     }
 
     /// The name of `user` as a voice channel the open lists hold has them
@@ -720,7 +715,6 @@ impl Shell {
     fn person_name(&self, user: &UserId, cx: &App) -> String {
         self.content
             .channels(cx)
-            .into_iter()
             .filter_map(Channel::in_call)
             .flatten()
             .find(|person| person.user == *user)
@@ -873,7 +867,7 @@ impl Shell {
                     key: listed,
                     name: _,
                     lead: _,
-                    nested: _,
+                    place: _,
                 } => listed == key,
                 ListEntry::Row(_) | ListEntry::Section(_) => false,
             }),
@@ -1032,19 +1026,6 @@ const fn call_room(status: &CallStatus) -> Option<&RoomId> {
     }
 }
 
-/// Whether `status` is a call whose connection is being made again.
-fn is_reconnecting(status: &CallStatus) -> bool {
-    match status {
-        CallStatus::Active(call) => call.connection == CallConnection::Reconnecting,
-        CallStatus::None
-        | CallStatus::Ended {
-            room: _,
-            error: _,
-            during: _,
-        } => false,
-    }
-}
-
 /// How tall a column of `children` is, from the first one's top to the
 /// last one's bottom; nothing is zero.
 #[expect(clippy::arithmetic_side_effects, reason = "two pixel positions in a window")]
@@ -1061,10 +1042,11 @@ impl Render for Shell {
         let shell = cx.entity().downgrade();
         let measured = shell.clone();
         let (closing, listing) = (shell.clone(), shell.clone());
-        let card = ProfileCard::new(user.as_str().to_owned(), self.display_name(cx)).call(self.draw_call(cx));
+        let name = self.profile.read(cx).profile().shown_name(user).to_owned();
+        let card = ProfileCard::new(user.as_str().to_owned(), name).call(self.draw_call(cx));
         let audio = Popover::new("audio", card)
             .side(Side::Above)
-            .width(px(FOOT_WIDTH))
+            .width(foot_width())
             .fill_width()
             .open(matches!(self.audio_panel, AudioPanelShown::Open(_)))
             .on_close(move |_, cx| {
@@ -1078,8 +1060,8 @@ impl Render for Shell {
                     drop(listing.update(cx, Self::list_devices_again));
                 }))
             });
-        let rail = SpaceRail::new(self.rail_items(cx))
-            .current(self.open_space_id())
+        let rail = SpaceRail::new(Rc::clone(&self.rail_items))
+            .current(self.content.space_id().cloned())
             .when_some(self.room_below, SpaceRail::room_below)
             .on_pick(move |id, _, cx| {
                 // A shell already gone has nothing to open.

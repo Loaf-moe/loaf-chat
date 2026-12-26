@@ -35,7 +35,7 @@ async fn account_with_headset_chosen() -> Fixture {
 #[tokio::test]
 async fn a_device_that_falls_back_mid_call_is_reported() {
     let fixture = account_with_headset_chosen().await;
-    let mut fallbacks = fixture.calls().device_fallbacks();
+    let mut fallbacks = fixture.calls().device_fallbacks().unwrap();
     fixture.join_lounge().await;
 
     fixture.emit(

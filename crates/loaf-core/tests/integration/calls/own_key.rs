@@ -296,7 +296,8 @@ async fn a_key_the_homeserver_gives_no_session_for_is_unsent_because_of_the_refu
 
     fixture.account.join_lounge().await;
 
-    let refused = CallError::Other {
+    let refused = CallError::HomeserverFailed {
+        server: "example.org".to_owned(),
         code: "M_FORBIDDEN".to_owned(),
         text: "no keys for you".to_owned(),
     };

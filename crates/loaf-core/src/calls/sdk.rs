@@ -27,9 +27,9 @@ use matrix_sdk::ruma::events::room::member::MembershipState;
 use matrix_sdk::ruma::events::{AnyToDeviceEvent, OriginalSyncStateEvent, SyncStateEvent, TimelineEventType};
 use matrix_sdk::ruma::room::RoomType;
 use matrix_sdk::ruma::serde::Raw;
-use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedRoomId, OwnedUserId};
-use matrix_sdk::sync::RoomUpdate;
-use matrix_sdk::{Client, Error, HttpError, Room, RoomState, StoreError};
+use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedUserId};
+use matrix_sdk::sync::{JoinedRoomUpdate, RoomUpdate, State};
+use matrix_sdk::{Client, EncryptionState, Error, HttpError, Room, RoomState, StoreError};
 use matrix_sdk_base::crypto::CollectStrategy;
 use serde_json::Value;
 use tokio::sync::broadcast::{self, error::RecvError};
@@ -37,7 +37,8 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use super::CallError;
 use super::backends::Backend;
-use super::keys::{MEDIA_KEY_EVENT, MediaKey, identity_of};
+use super::identity::MediaIdentity;
+use super::keys::{MEDIA_KEY_EVENT, MediaKey};
 use super::membership::{DelayError, DelayedLeave, LEAVE_DELAY, MEMBERSHIP_LIFETIME, MembershipRequests};
 use super::own_key::{KeySend, KeySends, OwnKey, Recipient};
 use super::token::{CallToken, OpenIdToken, request_token_until_reached};
@@ -46,10 +47,6 @@ use crate::rooms::RoomId;
 #[cfg(any(test, feature = "test-support"))]
 use crate::session::Seam;
 use crate::session::{MatrixClient, Refusal, Unreachable, UserId, server_error};
-
-/// The code of a [`CallError::Other`] that matrix-sdk reports about this
-/// device, which has none of its own.
-const SDK_FAILURE: &str = "matrix-sdk";
 
 /// The key the account's store keeps the audio settings under.
 const CALL_AUDIO: &[u8] = b"moe.loaf.call_audio";
@@ -94,7 +91,7 @@ impl StoredAudio {
 /// its call.
 #[derive(Clone)]
 pub(crate) struct CallRoom {
-    /// The channel's id.
+    /// The channel's room id.
     id: RoomId,
     /// The channel's room.
     room: Room,
@@ -110,13 +107,27 @@ pub(crate) struct OtherMember {
     pub user: UserId,
     /// The device's id.
     pub device: String,
-    /// Its identity on the backend: `{user_id}:{device_id}`.
-    pub identity: String,
-    /// The backend it is on; `None` when its membership names none that
-    /// reads.
-    pub backend: Option<Backend>,
+    /// Its identity on the backend.
+    pub identity: MediaIdentity,
+    /// The backend it is on, or why its membership names none.
+    pub backend: Result<Backend, CallError>,
     /// When it joined, by its homeserver's clock.
     pub since: MilliSecondsSinceUnixEpoch,
+}
+
+impl OtherMember {
+    /// The device whose `membership` is one of those in `event`.
+    fn new(event: &OriginalSyncStateEvent<CallMemberEventContent>, membership: &MembershipData<'_>) -> Self {
+        let user = UserId::from(&*event.sender);
+        let device = membership.device_id().to_string();
+        Self {
+            identity: MediaIdentity::new(&user, &device),
+            since: membership.created_ts().unwrap_or(event.origin_server_ts),
+            backend: preferred_backend(membership, user.clone()),
+            user,
+            device,
+        }
+    }
 }
 
 impl From<&OtherMember> for Recipient {
@@ -195,13 +206,16 @@ impl CallRoom {
         })
     }
 
-    /// The account, and this device's identity on a backend:
-    /// `{user_id}:{device_id}`.
-    pub(crate) fn own_identity(&self) -> (UserId, String) {
-        (
-            UserId::from(&*self.user),
-            identity_of(self.user.as_str(), self.device.as_str()),
-        )
+    /// The channel's room id.
+    pub(crate) const fn id(&self) -> &RoomId {
+        &self.id
+    }
+
+    /// The account, and this device's identity on a backend.
+    pub(crate) fn own_identity(&self) -> (UserId, MediaIdentity) {
+        let user = UserId::from(&*self.user);
+        let identity = MediaIdentity::new(&user, self.device.as_str());
+        (user, identity)
     }
 
     /// Whether the account is in the room.
@@ -343,13 +357,7 @@ impl CallRoom {
             .iter()
             .filter(|membership| membership.is_room_call())
             .filter(|membership| !(event.sender == self.user && membership.device_id() == self.device))
-            .map(|membership| OtherMember {
-                user: UserId::from(&*event.sender),
-                device: membership.device_id().to_string(),
-                identity: identity_of(event.sender.as_str(), membership.device_id().as_str()),
-                since: membership.created_ts().unwrap_or(event.origin_server_ts),
-                backend: preferred_backend(membership),
-            })
+            .map(|membership| OtherMember::new(&event, membership))
             .collect()
     }
 
@@ -851,4 +859,150 @@ impl From<request_openid_token::v3::Response> for OpenIdToken {
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn keep_call_audio(client: &MatrixClient, value: Vec<u8>) -> Result<(), StoreError> {
     StoredAudio::new(client).write(value).await
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use futures_util::FutureExt as _;
+    use matrix_sdk::deserialized_responses::TimelineEvent;
+    use matrix_sdk::ruma::api::EndpointError as _;
+    use matrix_sdk::ruma::api::client::uiaa::UiaaResponse;
+    use matrix_sdk::ruma::events::AnySyncTimelineEvent;
+    use matrix_sdk::ruma::exports::http::Response;
+    use matrix_sdk::ruma::room_id;
+    use matrix_sdk::sync::{LeftRoomUpdate, Timeline};
+    use matrix_sdk::test_utils::mocks::MatrixMockServer;
+    use serde_json::json;
+
+    use super::*;
+
+    /// A room the account is in, on a homeserver of its own.
+    async fn joined_room() -> Room {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        server.sync_joined_room(&client, room_id!("!v:example.org")).await
+    }
+
+    /// The state event of type `kind` as sync brings it, with no content.
+    fn state_event<T>(kind: &str) -> Raw<T> {
+        Raw::new(&json!({ "type": kind, "state_key": "", "content": {} }))
+            .unwrap()
+            .cast_unchecked()
+    }
+
+    /// `event` in a joined room's timeline.
+    fn in_timeline(event: Raw<AnySyncTimelineEvent>) -> JoinedRoomUpdate {
+        JoinedRoomUpdate {
+            timeline: Timeline {
+                events: vec![TimelineEvent::from_plaintext(event)],
+                ..Timeline::default()
+            },
+            ..JoinedRoomUpdate::default()
+        }
+    }
+
+    /// The error of a request the homeserver answered with `status` and
+    /// `body`.
+    fn answered(status: u16, body: &Value) -> HttpError {
+        let body = body.to_string();
+        let answer = Response::builder().status(status).body(body.as_bytes());
+        let error = UiaaResponse::from_http_response(answer.unwrap());
+        HttpError::Api(Box::new(FromHttpResponseError::Server(error)))
+    }
+
+    #[test]
+    fn an_answer_that_may_change_ends_a_call_as_it_came() {
+        let failed = |code: &str| CallError::HomeserverFailed {
+            server: "example.org".to_owned(),
+            code: code.to_owned(),
+            text: "no".to_owned(),
+        };
+        let unreachable = CallError::HomeserverUnreachable {
+            server: "example.org".to_owned(),
+        };
+        for (status, code, expected) in [
+            (500, "M_UNKNOWN", failed("M_UNKNOWN")),
+            (429, "M_LIMIT_EXCEEDED", failed("M_LIMIT_EXCEEDED")),
+            (502, "", unreachable),
+        ] {
+            let body = if code.is_empty() {
+                Value::Null
+            } else {
+                json!({ "errcode": code, "error": "no" })
+            };
+            let error = answered(status, &body);
+            assert!(!lacks_delayed_events(&error), "{status}");
+            let error = Error::from(error);
+            assert!(membership_refusal(&error).is_none(), "{status}");
+            assert_eq!(CallError::from_homeserver(&error, "example.org".to_owned()), expected);
+        }
+    }
+
+    /// Whether `changes` says the room has changed.
+    fn has_changed(changes: &mut RoomChanges) -> bool {
+        changes.next().now_or_never().is_some()
+    }
+
+    #[tokio::test]
+    async fn only_a_change_of_the_call_or_of_being_in_the_room_is_a_change() {
+        let room = joined_room().await;
+        let (updates, receiver) = broadcast::channel(16);
+        let mut changes = RoomChanges(receiver);
+        let joined = |updates| RoomUpdate::Joined {
+            room: room.clone(),
+            updates,
+        };
+        let in_state = |state| JoinedRoomUpdate {
+            state,
+            ..JoinedRoomUpdate::default()
+        };
+        let receipt = Raw::new(&json!({ "type": "m.receipt", "content": {} })).unwrap();
+        let receipt = JoinedRoomUpdate {
+            ephemeral: vec![receipt.cast_unchecked()],
+            ..JoinedRoomUpdate::default()
+        };
+        let member = "org.matrix.msc3401.call.member";
+        let left = RoomUpdate::Left {
+            room: room.clone(),
+            updates: LeftRoomUpdate::default(),
+        };
+
+        for (index, (update, is_change)) in [
+            (joined(in_timeline(state_event("m.room.message"))), false),
+            (joined(receipt), false),
+            (
+                joined(in_state(State::Before(vec![state_event("m.room.topic")]))),
+                false,
+            ),
+            (joined(in_timeline(state_event(member))), true),
+            (joined(in_state(State::Before(vec![state_event(member)]))), true),
+            (joined(in_state(State::After(vec![state_event(member)]))), true),
+            // Redacting a membership takes its device out of the call.
+            (joined(in_timeline(state_event("m.room.redaction"))), true),
+            (left, true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            updates.send(update).unwrap();
+            assert_eq!(has_changed(&mut changes), is_change, "update {index}");
+        }
+    }
+
+    #[tokio::test]
+    async fn updates_that_were_missed_are_a_change() {
+        let room = joined_room().await;
+        let (updates, receiver) = broadcast::channel(1);
+        let mut changes = RoomChanges(receiver);
+        for _ in 0_u8..2 {
+            let update = RoomUpdate::Joined {
+                room: room.clone(),
+                updates: JoinedRoomUpdate::default(),
+            };
+            updates.send(update).unwrap();
+        }
+
+        assert!(has_changed(&mut changes));
+        assert!(!has_changed(&mut changes));
+    }
 }

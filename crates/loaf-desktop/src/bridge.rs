@@ -13,8 +13,8 @@ use loaf_core::calls::{
 };
 use loaf_core::core::{Core, CoreConfig, StartError};
 use loaf_core::ports::secret_store::SecretStoreError;
-use loaf_core::rooms::{LiveList, Profile, RoomId, Rooms, SyncState, VectorDiff};
-use loaf_core::session::{Account, SessionState, UserId};
+use loaf_core::rooms::{LiveList, RoomId, Rooms, SyncState, VectorDiff};
+use loaf_core::session::{Account, Ended, Profile, SessionState, UserId};
 use loaf_core::timeline::{QueueError, Timeline, TimelineRow, TimelineState, Unsent};
 
 use crate::ui::message_list::ListChange;
@@ -167,10 +167,10 @@ impl Bridge {
         // The status now is ready at once; none is ready only once the
         // account has been signed out, which leaves it in no call.
         let status = statuses.next().now_or_never().flatten().unwrap_or(CallStatus::None);
-        let (mut audio, mut voices, mut fallbacks) = (calls.audio(), calls.voices(), calls.device_fallbacks());
+        let (mut audio, mut voices, mut fallbacks) = (calls.audio()?, calls.voices()?, calls.device_fallbacks()?);
         // The settings now are ready at once, as the status is.
         let settings = audio.next().now_or_never().flatten().unwrap_or_default();
-        cx.new(|cx| ObservedCall {
+        Ok(cx.new(|cx| ObservedCall {
             calls,
             status,
             audio: settings,
@@ -207,7 +207,7 @@ impl Bridge {
                     }
                 }),
             ],
-        })
+        }))
     }
 
     /// Leaves the call the signed-in account is in or is joining; see

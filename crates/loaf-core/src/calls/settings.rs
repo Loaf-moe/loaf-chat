@@ -23,12 +23,6 @@ impl AudioSettingsChanges {
         Self { settings }
     }
 
-    /// Changes that have ended, for a sign-in that has.
-    pub(crate) fn ended() -> Self {
-        let (_, settings) = watch::channel(AudioSettings::default());
-        Self { settings }
-    }
-
     /// The settings now on the first call; each later call waits for a
     /// change. `None` once the account has been signed out.
     pub async fn next(&mut self) -> Option<AudioSettings> {

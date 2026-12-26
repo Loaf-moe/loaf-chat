@@ -5,13 +5,13 @@
 
 use std::path::Path;
 
-use chrono::{Datelike as _, Local, NaiveDate, TimeZone as _, Timelike as _};
+use chrono::{NaiveDate, Timelike as _};
 use loaf_core::calls::{AudioDirection, CallError};
 use loaf_core::ports::secret_store::SecretStoreError;
 use loaf_core::rooms::RequiredFeature;
 use loaf_core::session::{
     AccountError, BrowserError, DiscoverError, EmptyFields, FinishError, NotStarted, PasswordError, Refusal,
-    RestoreError, Unreachable, Username,
+    RestoreError, Unreachable,
 };
 use loaf_core::timeline::{Date, LoadError, SendError, Timestamp};
 

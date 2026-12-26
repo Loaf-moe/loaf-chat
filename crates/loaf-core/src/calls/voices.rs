@@ -5,6 +5,7 @@ use tokio::sync::watch;
 #[cfg(test)]
 use super::audio::Level;
 use super::audio::Voice;
+use super::identity::MediaIdentity;
 use crate::ports::media_engine::MediaVoice;
 use crate::session::UserId;
 
@@ -23,12 +24,6 @@ impl Voices {
         Self { voices }
     }
 
-    /// Voices that have ended, for a sign-in that has.
-    pub(crate) fn ended() -> Self {
-        let (_, voices) = watch::channel(Vec::new());
-        Self { voices }
-    }
-
     /// The voices now on the first call; each later call waits for a
     /// change: everyone in the call a connection has reported, this account
     /// first, then who joined first first; nobody outside a call. `None`
@@ -44,10 +39,10 @@ impl Voices {
 /// person once, in the order given, speaking as loud as their loudest
 /// device and muted when every one of their devices is. Someone none of
 /// whose devices was reported is left out.
-pub(crate) fn voices_of(people: &[(UserId, String)], reported: &[MediaVoice]) -> Vec<Voice> {
+pub(crate) fn voices_of(people: &[(UserId, MediaIdentity)], reported: &[MediaVoice]) -> Vec<Voice> {
     let mut voices: Vec<Voice> = Vec::new();
     for (user, identity) in people {
-        for device in reported.iter().filter(|voice| voice.identity == *identity) {
+        for device in reported.iter().filter(|voice| voice.identity == identity.as_str()) {
             match voices.iter_mut().find(|voice| voice.user == *user) {
                 Some(voice) => {
                     voice.speaking = voice.speaking.max(device.speaking);
@@ -74,8 +69,10 @@ mod unit_tests {
     }
 
     /// The device `device` of `name`, as the call has it.
-    fn device(name: &str, device: &str) -> (UserId, String) {
-        (user(name), format!("@{name}:example.org:{device}"))
+    fn device(name: &str, device: &str) -> (UserId, MediaIdentity) {
+        let user = user(name);
+        let identity = MediaIdentity::new(&user, device);
+        (user, identity)
     }
 
     /// How the device `device` of `name` sounds on a connection.

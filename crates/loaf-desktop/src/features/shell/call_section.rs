@@ -2,6 +2,7 @@
 
 use gpui::{App, Entity, SharedString, Window};
 use loaf_core::calls::{AudioSettings, Call, CallConnection, CallStatus};
+use loaf_core::ports::media_engine::MediaEncryption;
 
 use super::call_toasts::MicrophoneTrouble;
 use crate::bridge::ObservedCall;
@@ -54,5 +55,6 @@ pub fn draw_call_section(
         .on_leave(move |_, cx| {
             leaving.read(cx).leave(cx).detach();
         });
-    CallSection::new(channel, CallStage::from(call.connection), controls).encrypted(call.encrypted)
+    CallSection::new(channel, CallStage::from(call.connection), controls)
+        .encrypted(call.encryption == MediaEncryption::PerSender)
 }

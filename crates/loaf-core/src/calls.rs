@@ -11,6 +11,8 @@ mod backends;
 mod connections;
 /// The devices a call uses where they aren't the ones chosen.
 mod devices;
+/// Who a device in a call is to its backends.
+mod identity;
 /// The keys an encrypted call's senders encrypt with.
 mod keys;
 /// A call's link to one backend.
@@ -42,13 +44,13 @@ pub use audio::{
 };
 pub use devices::{DeviceFallback, DeviceFallbacks};
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use sdk::{extend_call_membership, keep_call_audio, restart_delayed_leave};
+pub(crate) use sdk::{extend_call_membership, forget_encryption, keep_call_audio, restart_delayed_leave};
 pub use settings::AudioSettingsChanges;
 pub use voices::Voices;
 
 use crate::ports::media_engine::MediaEncryption;
 use crate::rooms::RoomId;
-use crate::session::{DeviceId, Session, UserId};
+use crate::session::{DeviceId, Ended, Session, UserId};
 
 /// The signed-in account's call: the one it is in, and joining and
 /// leaving. An account is in one call at a time. Once the account has been
@@ -138,36 +140,40 @@ impl Calls {
     ///
     /// The machine's audio couldn't be read.
     pub fn audio_devices(&self) -> Result<AudioDevices, AudioDevicesError> {
-        self.session
-            .rooms_of(&self.device)
-            .map_or_else(|| Ok(AudioDevices::default()), |rooms| rooms.calls().audio_devices())
+        self.session.rooms_of(&self.device).map_or_else(
+            |_ended| Ok(AudioDevices::default()),
+            |rooms| rooms.calls().audio_devices(),
+        )
     }
 
     /// The audio settings now and as they change.
-    #[must_use]
-    pub fn audio(&self) -> AudioSettingsChanges {
-        self.session
-            .rooms_of(&self.device)
-            .map_or_else(AudioSettingsChanges::ended, |rooms| rooms.calls().audio())
+    ///
+    /// # Errors
+    ///
+    /// [`Ended`] when the account has already been signed out.
+    pub fn audio(&self) -> Result<AudioSettingsChanges, Ended> {
+        Ok(self.session.rooms_of(&self.device)?.calls().audio())
     }
 
     /// Each device that goes away while a call uses it, with the one that
     /// took over, as it happens: the system's default takes over, and the
     /// choice stays for the next call.
-    #[must_use]
-    pub fn device_fallbacks(&self) -> DeviceFallbacks {
-        self.session
-            .rooms_of(&self.device)
-            .map_or_else(DeviceFallbacks::ended, |rooms| rooms.calls().device_fallbacks())
+    ///
+    /// # Errors
+    ///
+    /// [`Ended`] when the account has already been signed out.
+    pub fn device_fallbacks(&self) -> Result<DeviceFallbacks, Ended> {
+        Ok(self.session.rooms_of(&self.device)?.calls().device_fallbacks())
     }
 
     /// Who in the account's call is speaking and who is muted, now and as
     /// it changes.
-    #[must_use]
-    pub fn voices(&self) -> Voices {
-        self.session
-            .rooms_of(&self.device)
-            .map_or_else(Voices::ended, |rooms| rooms.calls().voices())
+    ///
+    /// # Errors
+    ///
+    /// [`Ended`] when the account has already been signed out.
+    pub fn voices(&self) -> Result<Voices, Ended> {
+        Ok(self.session.rooms_of(&self.device)?.calls().voices())
     }
 
     /// Publishes the microphone again in a call where the operating system
@@ -180,7 +186,7 @@ impl Calls {
     /// Has the account's calls make `change`; nothing once the account has
     /// been signed out.
     fn tell_calls(&self, change: impl FnOnce(&CallsService)) {
-        if let Some(rooms) = self.session.rooms_of(&self.device) {
+        if let Ok(rooms) = self.session.rooms_of(&self.device) {
             change(rooms.calls());
         }
     }
