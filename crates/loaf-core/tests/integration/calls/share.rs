@@ -10,17 +10,12 @@ use loaf_core::ports::media_engine::ShareUnsent;
 use super::*;
 
 impl Fixture {
-    /// Reads the statuses until the connected call's share is `share` and
-    /// isn't sent for `unshared`.
-    async fn wait_for_share(&self, share: ShareState, unshared: Option<&ShareFailure>) {
-        let mut statuses = self.calls().status();
+    /// Reads the statuses until the connected call's share is `share`.
+    async fn wait_for_share(&self, share: &ShareState) {
+        let mut statuses = self.calls().status().unwrap();
         loop {
             match next(&mut statuses).await.unwrap() {
-                CallStatus::Active(call)
-                    if call.connection == CallConnection::Connected
-                        && call.share == share
-                        && call.unshared.as_ref() == unshared =>
-                {
+                CallStatus::Active(call) if call.connection == CallConnection::Connected && call.share == *share => {
                     return;
                 }
                 CallStatus::Ended {
@@ -47,7 +42,7 @@ impl Fixture {
     async fn join_sharing(&self) {
         self.join_lounge().await;
         self.calls().share_screen();
-        self.wait_for_share(ShareState::On, None).await;
+        self.wait_for_share(&ShareState::On).await;
     }
 }
 
@@ -89,14 +84,14 @@ async fn sharing_the_screen_starts_the_share_on_the_own_backend() {
     fixture.device.media.hold_share_answers();
     fixture.join_lounge().await;
     fixture.wait_for_connection_to(&theirs).await;
-    fixture.wait_for_share(ShareState::Off, None).await;
+    fixture.wait_for_share(&ShareState::Off { unshared: None }).await;
 
     fixture.calls().share_screen();
 
-    fixture.wait_for_share(ShareState::Starting, None).await;
+    fixture.wait_for_share(&ShareState::Starting).await;
     fixture.wait_for_share_calls(&[ShareCall::Start]).await;
     fixture.emit(&fixture.tokens, MediaEvent::ShareSent);
-    fixture.wait_for_share(ShareState::On, None).await;
+    fixture.wait_for_share(&ShareState::On).await;
     assert_eq!(fixture.connected_to(&theirs).await.share_calls, []);
 }
 
@@ -107,7 +102,7 @@ async fn stopping_the_share_stops_it() {
 
     fixture.calls().stop_sharing();
 
-    fixture.wait_for_share(ShareState::Off, None).await;
+    fixture.wait_for_share(&ShareState::Off { unshared: None }).await;
     assert_eq!(
         fixture.own_connection().share_calls,
         [ShareCall::Start, ShareCall::Stop]
@@ -124,7 +119,7 @@ async fn sharing_something_else_asks_again_and_the_share_goes_on() {
     fixture
         .wait_for_share_calls(&[ShareCall::Start, ShareCall::PickAgain])
         .await;
-    fixture.wait_for_share(ShareState::On, None).await;
+    fixture.wait_for_share(&ShareState::On).await;
 }
 
 #[tokio::test]
@@ -137,7 +132,7 @@ async fn sharing_something_else_with_nothing_shared_asks_nothing() {
     fixture.calls().share_screen();
     fixture.calls().share_something_else();
 
-    fixture.wait_for_share(ShareState::Starting, None).await;
+    fixture.wait_for_share(&ShareState::Starting).await;
     assert_eq!(fixture.own_connection().share_calls, [ShareCall::Start]);
 }
 
@@ -145,11 +140,11 @@ async fn sharing_something_else_with_nothing_shared_asks_nothing() {
 async fn a_share_the_person_ended_outside_the_app_is_off_with_no_failure() {
     let fixture = account_in_lounge().await;
     fixture.join_sharing().await;
-    let mut failures = fixture.calls().share_failures();
+    let mut failures = fixture.calls().share_failures().unwrap();
 
     fixture.emit(&fixture.tokens, MediaEvent::ShareEnded);
 
-    fixture.wait_for_share(ShareState::Off, None).await;
+    fixture.wait_for_share(&ShareState::Off { unshared: None }).await;
     // The next failure reported is the one caused below: the end was none.
     fixture.device.media.refuse_share(failed_at(ShareStep::Start));
     fixture.calls().share_screen();
@@ -165,18 +160,18 @@ async fn a_picker_closed_with_nothing_picked_leaves_the_share_off() {
     fixture.device.media.hold_share_answers();
     fixture.join_lounge().await;
     fixture.calls().share_screen();
-    fixture.wait_for_share(ShareState::Starting, None).await;
+    fixture.wait_for_share(&ShareState::Starting).await;
 
     fixture.emit(&fixture.tokens, MediaEvent::ShareEnded);
 
-    fixture.wait_for_share(ShareState::Off, None).await;
+    fixture.wait_for_share(&ShareState::Off { unshared: None }).await;
 }
 
 #[tokio::test]
 async fn a_share_that_cant_be_sent_leaves_the_call_connected_and_the_share_off() {
     let refused_track = "track limit reached".to_owned();
     let fixture = account_in_lounge().await;
-    let host = fixture.sfu_host();
+    let host = fixture.tokens.sfu_host();
     let refusals = [
         (
             ShareUnsent::from(failed_at(ShareStep::Pick)),
@@ -203,27 +198,33 @@ async fn a_share_that_cant_be_sent_leaves_the_call_connected_and_the_share_off()
         fixture.device.media.refuse_share(refusal);
         fixture.calls().share_screen();
         fixture
-            .wait_for_share(ShareState::Off, Some(&while_starting(unshared)))
+            .wait_for_share(&ShareState::Off {
+                unshared: Some(while_starting(unshared)),
+            })
             .await;
     }
 
     // The next start that works clears the reason.
     fixture.device.media.allow_share();
     fixture.calls().share_screen();
-    fixture.wait_for_share(ShareState::On, None).await;
+    fixture.wait_for_share(&ShareState::On).await;
 }
 
 #[tokio::test]
 async fn a_share_the_system_stops_is_off_and_reported() {
     let fixture = account_in_lounge().await;
     fixture.join_sharing().await;
-    let mut failures = fixture.calls().share_failures();
+    let mut failures = fixture.calls().share_failures().unwrap();
     let stopped = failed_at(ShareStep::Capture);
 
     fixture.emit(&fixture.tokens, MediaEvent::ShareNotSent(stopped.clone().into()));
 
     let stopped = while_running(NotShared::Capture(stopped));
-    fixture.wait_for_share(ShareState::Off, Some(&stopped)).await;
+    fixture
+        .wait_for_share(&ShareState::Off {
+            unshared: Some(stopped.clone()),
+        })
+        .await;
     assert_eq!(next_failure(&mut failures).await, stopped);
 }
 
@@ -232,7 +233,7 @@ async fn a_share_that_is_off_takes_no_failure() {
     let fixture = account_in_lounge().await;
     fixture.join_sharing().await;
     fixture.calls().stop_sharing();
-    fixture.wait_for_share(ShareState::Off, None).await;
+    fixture.wait_for_share(&ShareState::Off { unshared: None }).await;
 
     fixture.emit(
         &fixture.tokens,
@@ -240,10 +241,10 @@ async fn a_share_that_is_off_takes_no_failure() {
     );
     // Taken in before what the connection reports next.
     fixture.emit(&fixture.tokens, MediaEvent::Reconnecting);
-    wait_for_connection(&mut fixture.calls().status(), CallConnection::Reconnecting).await;
+    wait_for_connection(&mut fixture.calls().status().unwrap(), CallConnection::Reconnecting).await;
     fixture.emit(&fixture.tokens, MediaEvent::Reconnected);
 
-    fixture.wait_for_share(ShareState::Off, None).await;
+    fixture.wait_for_share(&ShareState::Off { unshared: None }).await;
 }
 
 #[tokio::test]
@@ -253,19 +254,23 @@ async fn sharing_while_the_own_backend_is_down_fails_each_time() {
     fixture
         .device
         .media
-        .fail_connects_to(&fixture.sfu_host(), MediaError::Unreachable);
+        .fail_connects_to(&fixture.tokens.sfu_host(), MediaError::Unreachable);
     fixture.join_lounge().await;
     let unreachable = CallError::BackendUnreachable {
-        host: fixture.sfu_host(),
+        host: fixture.tokens.sfu_host(),
     };
     fixture.wait_for_unsent(&[NotHeard::Backend(unreachable.clone())]).await;
-    let mut failures = fixture.calls().share_failures();
+    let mut failures = fixture.calls().share_failures().unwrap();
 
     fixture.calls().share_screen();
     fixture.calls().share_screen();
 
     let down = while_starting(NotShared::Backend(unreachable));
-    fixture.wait_for_share(ShareState::Off, Some(&down)).await;
+    fixture
+        .wait_for_share(&ShareState::Off {
+            unshared: Some(down.clone()),
+        })
+        .await;
     assert_eq!(next_failure(&mut failures).await, down);
     assert_eq!(next_failure(&mut failures).await, down);
 }
@@ -274,35 +279,39 @@ async fn sharing_while_the_own_backend_is_down_fails_each_time() {
 async fn a_share_that_waits_for_the_own_backend_is_off_when_it_cant_be_connected() {
     let theirs = start_token_service().await;
     let fixture = account_in(lounge_room().in_call_on(&theirs.url(), &[myra()])).await;
-    fixture.device.media.hold_connects_to(&fixture.sfu_host());
+    fixture.device.media.hold_connects_to(&fixture.tokens.sfu_host());
     fixture.join_lounge().await;
     fixture.calls().share_screen();
-    fixture.wait_for_share(ShareState::Starting, None).await;
+    fixture.wait_for_share(&ShareState::Starting).await;
 
     fixture
         .device
         .media
-        .fail_connects_to(&fixture.sfu_host(), MediaError::Unreachable);
+        .fail_connects_to(&fixture.tokens.sfu_host(), MediaError::Unreachable);
     fixture.device.media.release_connects();
 
     let down = while_starting(NotShared::Backend(CallError::BackendUnreachable {
-        host: fixture.sfu_host(),
+        host: fixture.tokens.sfu_host(),
     }));
-    fixture.wait_for_share(ShareState::Off, Some(&down)).await;
+    fixture
+        .wait_for_share(&ShareState::Off {
+            unshared: Some(down.clone()),
+        })
+        .await;
 }
 
 #[tokio::test]
 async fn a_share_asked_for_before_the_own_backend_connects_starts_once_it_does() {
     let theirs = start_token_service().await;
     let fixture = account_in(lounge_room().in_call_on(&theirs.url(), &[myra()])).await;
-    fixture.device.media.hold_connects_to(&fixture.sfu_host());
+    fixture.device.media.hold_connects_to(&fixture.tokens.sfu_host());
     fixture.join_lounge().await;
 
     fixture.calls().share_screen();
-    fixture.wait_for_share(ShareState::Starting, None).await;
+    fixture.wait_for_share(&ShareState::Starting).await;
     fixture.device.media.release_connects();
 
-    fixture.wait_for_share(ShareState::On, None).await;
+    fixture.wait_for_share(&ShareState::On).await;
     assert_eq!(fixture.own_connection().share_calls, [ShareCall::Start]);
 }
 
@@ -312,10 +321,10 @@ async fn a_connection_that_drops_and_comes_back_keeps_the_share_on() {
     fixture.join_sharing().await;
 
     fixture.emit(&fixture.tokens, MediaEvent::Reconnecting);
-    wait_for_connection(&mut fixture.calls().status(), CallConnection::Reconnecting).await;
+    wait_for_connection(&mut fixture.calls().status().unwrap(), CallConnection::Reconnecting).await;
     fixture.emit(&fixture.tokens, MediaEvent::Reconnected);
 
-    fixture.wait_for_share(ShareState::On, None).await;
+    fixture.wait_for_share(&ShareState::On).await;
     assert_eq!(fixture.own_connection().share_calls, [ShareCall::Start]);
 }
 
@@ -334,9 +343,9 @@ async fn stopping_the_share_while_the_person_picks_ends_off() {
     // and is taken in before what the connection reports next.
     fixture.emit(&fixture.tokens, MediaEvent::ShareSent);
     fixture.emit(&fixture.tokens, MediaEvent::Reconnecting);
-    wait_for_connection(&mut fixture.calls().status(), CallConnection::Reconnecting).await;
+    wait_for_connection(&mut fixture.calls().status().unwrap(), CallConnection::Reconnecting).await;
     fixture.emit(&fixture.tokens, MediaEvent::Reconnected);
-    fixture.wait_for_share(ShareState::Off, None).await;
+    fixture.wait_for_share(&ShareState::Off { unshared: None }).await;
     // The share that started is stopped.
     fixture
         .wait_for_share_calls(&[ShareCall::Start, ShareCall::Stop, ShareCall::Stop])
@@ -365,7 +374,7 @@ async fn the_camera_and_the_share_are_sent_together() {
 
     fixture.calls().turn_camera_on();
 
-    let mut statuses = fixture.calls().status();
+    let mut statuses = fixture.calls().status().unwrap();
     wait_until(async || {
         matches!(
             next(&mut statuses).await.unwrap(),
@@ -414,7 +423,7 @@ async fn a_join_shares_nothing_after_a_call_that_shared() {
 
     fixture.join_lounge().await;
 
-    fixture.wait_for_share(ShareState::Off, None).await;
+    fixture.wait_for_share(&ShareState::Off { unshared: None }).await;
     assert_eq!(fixture.own_connection().share_calls, []);
 }
 

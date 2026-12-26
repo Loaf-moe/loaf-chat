@@ -290,9 +290,12 @@ The component specs are the standard for every value.
   under "screen share didn't start" (the second under "screen share
   stopped"). The wires' "The call server refused the screen share
   track." is not used: it names no server.
-- The share settings panel is one more of the shell's popovers
-  (`OpenPopover`): opening it closes the others, and it closes when the
-  share ends.
+- The share settings panel floats over the profile card, where the call
+  settings panel does: the shell holds one `FootPanel` with either's
+  content, so opening one takes the other's place, and it closes when
+  the share ends.
+- `CallControls::new(microphone, camera, share)` takes how the share
+  stands, and `.on_share(..)` what its control runs.
 - "share something else" closes the panel and opens macOS's picker;
   closing that picker without picking leaves the share as it was.
 - Each failure shows for 5 seconds each time it happens, the same one
@@ -358,7 +361,8 @@ impl Calls {
     pub fn stop_sharing(&self);
     /// Each time the share couldn't be started or stopped being sent
     /// without the person ending it, with the reason, as it happens.
-    pub fn share_failures(&self) -> ShareFailures;
+    /// `Ended` once the account has been signed out.
+    pub fn share_failures(&self) -> Result<ShareFailures, Ended>;
     /// Shares at `resolution`, now and in later shares.
     pub fn set_share_resolution(&self, resolution: ShareResolution);
     /// Shares at `frame_rate`, now and in later shares.
@@ -380,9 +384,12 @@ pub enum ShareState {
 }
 ```
 
-- `Call` gains `share: ShareState` and `unshared: Option<ShareFailure>`,
-  how the share last failed in this call; it is cleared when a share is
-  started again.
+- `Call` gains `share: ShareState`. `ShareState::Off { unshared }` holds
+  how the share last failed in this call, as the camera's `Off { unseen }`
+  does; it is `None` when none was started or the person ended the last
+  one, and it is gone once a share is started again. In the call's
+  connections, the camera and the share are one `Outgoing<Failure>`
+  (off with its last failure, waiting, starting, on).
 - `ShareFailure` is why (`NotShared`) and how far the share was
   (`during: SharePhase::Starting` or `Running`): core knows whether the share
   was sent when it failed, and the banner's title follows it ("screen
@@ -556,7 +563,7 @@ again and stopped.
   the share on the own backend, and in an encrypted call only after the
   key went out; stopping stops it; `ShareEnded` leaves the share off with
   no failure and no event; each `ShareUnsent` leaves the call connected,
-  the share off, the reason in `unshared` and one event on
+  the share off, the reason in `ShareState::Off { unshared }` and one event on
   `share_failures()`; the same failure twice is two events; a share that
   is off takes no failure; asked for while the own backend is down it
   fails each time, and one waiting for that backend is off when the

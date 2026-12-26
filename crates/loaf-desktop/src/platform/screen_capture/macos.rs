@@ -33,7 +33,7 @@ impl ScreenFrame {
     /// frame in a format GPUI doesn't draw.
     #[must_use]
     pub fn surface(&self) -> Option<gpui::SurfaceSource> {
-        gpui::SurfaceSource::drawable(self.0.pixel_buffer())
+        gpui::SurfaceSource::drawable(self.0.pixel_buffer(), gpui::VideoRotation::None)
     }
 }
 

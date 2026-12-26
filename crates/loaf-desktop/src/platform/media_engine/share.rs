@@ -18,12 +18,12 @@ use livekit::webrtc::rtp_sender::VideoEncoderBackend;
 use livekit::webrtc::video_source::native::NativeVideoSource;
 use livekit::webrtc::video_source::{RtcVideoSource, VideoResolution};
 use loaf_core::calls::{ShareError, ShareQuality};
-use loaf_core::ports::media_engine::{MediaError, ShareUnsent};
+use loaf_core::ports::media_engine::ShareUnsent;
 use tokio::select;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::{oneshot, watch};
 
-use super::media_error;
+use super::is_unanswered;
 use crate::platform::screen_capture::{
     CaptureEnd, CaptureEvent, SOUND_CHANNELS, SOUND_RATE, ScreenCapture, ScreenFrame,
 };
@@ -515,14 +515,12 @@ async fn unpublish(participant: &LocalParticipant, sources: &[TrackSource]) {
 /// backend that gave no answer is unreachable, and one that answered is
 /// kept in `LiveKit`'s words.
 fn share_unsent(error: &RoomError) -> ShareUnsent {
-    match media_error(error) {
-        MediaError::Unreachable => ShareUnsent::Unreachable,
-        MediaError::Other { message }
-        | MediaError::NoAudioOutput { message }
-        | MediaError::NoAudioInput { message } => ShareUnsent::NotTaken { message },
-        refused @ MediaError::MicrophoneRefused => ShareUnsent::NotTaken {
-            message: refused.to_string(),
-        },
+    if is_unanswered(error) {
+        ShareUnsent::Unreachable
+    } else {
+        ShareUnsent::NotTaken {
+            message: error.to_string(),
+        }
     }
 }
 

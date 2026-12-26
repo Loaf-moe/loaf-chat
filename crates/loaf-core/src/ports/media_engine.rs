@@ -3,8 +3,8 @@
 use async_trait::async_trait;
 
 use crate::calls::{
-    AudioDevices, AudioDirection, CameraChoice, CameraError, Cameras, DeviceChoice, Level, PictureId, PictureKind,
-    PlayedVolume, ScreenSharing, ShareError, ShareQuality, Volume,
+    AudioDevices, AudioDevicesError, AudioDirection, CameraChoice, CameraError, Cameras, DeviceChoice, Level,
+    PictureId, PictureKind, PlayedVolume, ScreenSharing, ShareError, ShareQuality, Volume,
 };
 
 /// Carries a call's media: connects to a call backend and plays what the

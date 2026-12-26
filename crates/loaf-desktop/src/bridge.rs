@@ -8,8 +8,9 @@ use futures_util::FutureExt as _;
 use futures_util::future::{Either, select};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
 use loaf_core::calls::{
-    AudioDevices, CallError, CallSettings, CallStatus, Calls, CameraChoice, Cameras, DeviceChoice, DeviceFallback,
-    NotSeen, PersonVolume, Picture, ScreenSharing, ShareFailure, ShareFrameRate, ShareResolution, Voice, Volume,
+    AudioDevices, AudioDevicesError, CallSettings, CallStatus, Calls, CameraChoice, Cameras, DeviceChoice,
+    DeviceFallback, NotSeen, PersonVolume, Picture, ScreenSharing, ShareFailure, ShareFrameRate, ShareResolution,
+    Voice, Volume,
 };
 use loaf_core::core::{Core, CoreConfig, StartError};
 use loaf_core::ports::secret_store::SecretStoreError;
@@ -179,9 +180,9 @@ impl Bridge {
         // The status now is ready at once; none is ready only once the
         // account has been signed out, which leaves it in no call.
         let status = statuses.next().now_or_never().flatten().unwrap_or(CallStatus::None);
-        let (mut settings, mut voices, mut fallbacks) = (calls.settings(), calls.voices(), calls.device_fallbacks());
-        let (mut pictures, mut camera_failures) = (calls.pictures(), calls.camera_failures());
-        let mut share_failures = calls.share_failures();
+        let (mut settings, mut voices, mut fallbacks) = (calls.settings()?, calls.voices()?, calls.device_fallbacks()?);
+        let (mut pictures, mut camera_failures) = (calls.pictures()?, calls.camera_failures()?);
+        let mut share_failures = calls.share_failures()?;
         // The settings now are ready at once, as the status is.
         let settings_now = settings.next().now_or_never().flatten().unwrap_or_default();
         Ok(cx.new(|cx| ObservedCall {
@@ -379,7 +380,8 @@ pub struct ObservedCall {
     /// it.
     pictures: Vec<Picture>,
     /// Apply the core's statuses, settings, voices and pictures to this
-    /// entity, and emit each device that falls back.
+    /// entity, and emit each change of the voices, each device that falls
+    /// back and each failure of the camera and of the screen share.
     _listen: [Task<()>; 7],
 }
 

@@ -5,11 +5,14 @@ use super::reports::Reports;
 use crate::ports::media_engine::ShareUnsent;
 
 /// This device's screen share in the call.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ShareState {
     /// Nothing is shared.
-    #[default]
-    Off,
+    Off {
+        /// How the share last failed in this call; `None` when none was
+        /// started, or the last one was ended by the person.
+        unshared: Option<ShareFailure>,
+    },
     /// Asked for: the person is picking what to share, or it isn't sent
     /// yet.
     Starting,
