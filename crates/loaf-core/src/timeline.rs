@@ -218,19 +218,39 @@ impl Shared {
     }
 
     /// Loads a page of older messages, trying again after each failure,
-    /// which goes to `report`. Gives what the page says of older ones,
-    /// once the rows start at an older event, or after [`ROWS_WAIT`]
-    /// when the page brings none: the SDK answers before its timeline
-    /// holds the page, a caller told of more may ask for the next page
-    /// at once, and one told of the start draws the rows as all there
-    /// are. A page that reached the start says there are more when a
-    /// sync that skipped events has since left the timeline short of it.
+    /// which goes to `report`. Gives what the page says of older ones
+    /// once the rows show the page, or after [`ROWS_WAIT`] when the page
+    /// brings none: the SDK answers before its timeline holds the page,
+    /// a caller told of more may ask for the next page at once, and one
+    /// told of the start draws the rows as all there are. A page that
+    /// reached the start says there are more when a sync that skipped
+    /// events has since left the timeline short of it.
     async fn load_page(&self, timeline: &LiveTimeline, report: impl FnMut(LoadError)) -> OlderLoad {
         let mut oldest_shown = self.oldest_shown.subscribe();
-        let before = oldest_shown.borrow_and_update().clone();
+        let shown_before = oldest_shown.borrow_and_update().clone();
+        let held_before = timeline.oldest_event().await;
         let older = retried(|| timeline.load_older(), report).await;
+        let page_shown = async {
+            loop {
+                let shown = oldest_shown.borrow_and_update().clone();
+                let held = timeline.oldest_event().await;
+                // The SDK shows events it held back before it asks the
+                // server, and those are older rows too. A page from the
+                // server moves the oldest event the timeline holds, and
+                // is shown once the rows start there; one made only of
+                // events held back leaves it, and the rows start after it.
+                let shown_whole = if held == held_before {
+                    shown != shown_before && shown != held
+                } else {
+                    shown == held
+                };
+                if shown_whole || oldest_shown.changed().await.is_err() {
+                    return;
+                }
+            }
+        };
         // A timeout means the page brought no rows.
-        drop(timeout(ROWS_WAIT, oldest_shown.wait_for(|oldest| *oldest != before)).await);
+        drop(timeout(ROWS_WAIT, page_shown).await);
         if older == OlderLoad::Start && timeline.is_short_of_start().await {
             OlderLoad::More
         } else {

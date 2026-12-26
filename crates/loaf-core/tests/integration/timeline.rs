@@ -824,6 +824,37 @@ async fn a_message_that_arrives_as_a_page_loads_doesnt_stand_in_for_the_page() {
 }
 
 #[tokio::test]
+async fn held_messages_shown_as_a_page_loads_dont_stand_in_for_the_page() {
+    // More messages than the timeline shows before older ones are asked for.
+    let synced: Vec<_> = (0_u64..40)
+        .map(|number| text(&format!("$new{number}"), "mika", SENT + 1000 + number, "new"))
+        .collect();
+    let fixture = room_holding(&synced).await;
+    let held = hold_messages(
+        &fixture.homeserver,
+        &[text("$old", "mika", SENT, "old")],
+        Some("oldest"),
+    )
+    .await;
+    let timeline = fixture.timeline();
+    let mut states = timeline.states();
+    wait_for_state(&mut states, &loaded(OlderLoad::More)).await;
+
+    timeline.load_older();
+    held.wait_for_request().await;
+    wait_until(async || timeline.rows().rows().len() == 41).await;
+    held.release();
+    wait_for_state(&mut states, &loaded(OlderLoad::More)).await;
+
+    let held_rows = lines(timeline.rows().rows());
+    assert!(
+        held_rows.contains(&"lead $old Mika text: old".to_owned()),
+        "the page's rows are held: {} rows",
+        held_rows.len()
+    );
+}
+
+#[tokio::test]
 async fn the_first_event_is_the_start() {
     let fixture = room_holding(&[text("$2", "mika", SENT + 1000, "two")]).await;
     let page = mount_messages(&fixture.homeserver.mock, ROOM, &[text("$1", "mika", SENT, "one")], None).await;

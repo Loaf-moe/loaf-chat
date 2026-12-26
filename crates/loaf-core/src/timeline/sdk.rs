@@ -107,6 +107,16 @@ impl LiveTimeline {
         (now, later)
     }
 
+    /// The oldest event the timeline holds, whether or not it shows it
+    /// yet: the SDK holds back all but the newest events until older
+    /// ones are asked for.
+    pub(crate) async fn oldest_event(&self) -> Option<EventId> {
+        self.0.items().await.iter().find_map(|item| match Item::from_sdk(item) {
+            Some(Item::Event(event)) => Some(event.id),
+            Some(Item::Day(_)) | None => None,
+        })
+    }
+
     /// Loads a page of the events before the oldest one held, from the
     /// store or the server, and says whether older ones may remain.
     ///

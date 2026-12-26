@@ -327,8 +327,13 @@ pub enum OlderLoad { More, Loading, Failed(LoadError), Start }
   reaches `Start`, so a caller that asks for the next page when it sees
   `More` has the page in hand, and one that sees `Start` with no rows
   has an empty room. The SDK answers a page before its timeline holds it
-  and gives no signal for that, so core waits until the rows start at an
-  older event, or 2 s for a page that brings none.
+  and gives no signal for that, so core waits until the rows show the page,
+  or 2 s for a page that brings none. The SDK holds back all but the
+  newest events of a room and shows them before it asks the server, so an
+  older first row alone doesn't mean the page: a page from the server
+  moves the oldest event the SDK's timeline holds, and is shown once the
+  rows start at that event. A page made only of held-back events leaves
+  that event where it is, and is shown once the first row changes.
 - A failure sets `Failed` and core tries again with `retry.rs`'s backoff
   for as long as the handle is held. The state stays `Failed` between
   tries and changes when a try works.
