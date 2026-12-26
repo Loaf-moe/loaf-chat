@@ -745,6 +745,82 @@ pub async fn mount_messages(
     answer
 }
 
+/// What the mock homeserver answers a message sent into a room with,
+/// which a test changes while the client runs.
+#[derive(Clone)]
+pub struct SendAnswer {
+    /// The answer every request gets now.
+    answer: Arc<Mutex<ResponseTemplate>>,
+    /// The body of each message the server was sent, oldest first.
+    bodies: Arc<Mutex<Vec<String>>>,
+}
+
+impl SendAnswer {
+    /// Accepts every later message as the event `event_id`.
+    pub fn accept(&self, event_id: &str) {
+        self.set(ResponseTemplate::new(200).set_body_json(json!({ "event_id": event_id })));
+    }
+
+    /// Refuses every later message with `errcode` and `error`.
+    pub fn refuse(&self, errcode: &str, error: &str) {
+        self.set(ResponseTemplate::new(403).set_body_json(json!({ "errcode": errcode, "error": error })));
+    }
+
+    /// Answers every later message with the bare HTTP status `status`,
+    /// as a proxy in front of a stopped homeserver does.
+    pub fn fail_with_status(&self, status: u16) {
+        self.set(ResponseTemplate::new(status));
+    }
+
+    /// The `body` of each message the server was sent, oldest first, a
+    /// message sent again included each time.
+    #[must_use]
+    pub fn bodies(&self) -> Vec<String> {
+        self.bodies.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Answers every later message with `answer`.
+    fn set(&self, answer: ResponseTemplate) {
+        *self.answer.lock().unwrap_or_else(PoisonError::into_inner) = answer;
+    }
+}
+
+impl Respond for SendAnswer {
+    fn respond(&self, request: &Request) -> ResponseTemplate {
+        let body = request
+            .body_json::<Value>()
+            .ok()
+            .and_then(|content| content.get("body").and_then(Value::as_str).map(str::to_owned))
+            .unwrap_or_default();
+        self.bodies.lock().unwrap_or_else(PoisonError::into_inner).push(body);
+        self.answer.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+}
+
+/// The requests that send a message into `room`.
+#[must_use]
+pub fn send_requests(room: &str) -> MockBuilder {
+    Mock::given(method("PUT")).and(path_regex(format!(
+        "^/_matrix/client/v3/rooms/{}/send/m\\.room\\.message/",
+        room_id_pattern(room)
+    )))
+}
+
+/// Mounts the answer to messages sent into `room`, accepting each as the
+/// event `event_id`. Returns the answer, for the test to change.
+pub async fn mount_sends(server: &MatrixMockServer, room: &str, event_id: &str) -> SendAnswer {
+    let answer = SendAnswer {
+        answer: Arc::new(Mutex::new(ResponseTemplate::new(200))),
+        bodies: Arc::default(),
+    };
+    answer.accept(event_id);
+    send_requests(room)
+        .respond_with(answer.clone())
+        .mount(server.server())
+        .await;
+    answer
+}
+
 /// A pattern matching `room` in a request path, whether or not its `!` and
 /// `:` are percent-encoded.
 fn room_id_pattern(room: &str) -> String {
@@ -890,6 +966,25 @@ pub async fn break_timelines(account: &Account) -> Result<(), SeamError> {
 /// See [`SeamError`].
 pub async fn mend_timelines(account: &Account) -> Result<(), SeamError> {
     account.set_broken(Seam::Timelines, false).await
+}
+
+/// Makes sending, sending again and deleting fail on `account`'s store,
+/// as a store that won't answer does, until [`mend_sends`].
+///
+/// # Errors
+///
+/// See [`SeamError`].
+pub async fn break_sends(account: &Account) -> Result<(), SeamError> {
+    account.set_broken(Seam::Sends, true).await
+}
+
+/// Lets the send queue work on `account`'s store again.
+///
+/// # Errors
+///
+/// See [`SeamError`].
+pub async fn mend_sends(account: &Account) -> Result<(), SeamError> {
+    account.set_broken(Seam::Sends, false).await
 }
 
 /// The rows `account`'s store keeps for `space`, read from the store

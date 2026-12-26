@@ -3,24 +3,27 @@
 
 use alloc::sync::Arc;
 use core::time::Duration;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::NaiveDate;
 use eyeball_im::VectorDiff;
+use futures_util::future;
 use loaf_core::core::Core;
 use loaf_core::rooms::{LiveList, RoomId, SyncState};
 use loaf_core::session::{Ended, Refusal, Unreachable};
 use loaf_core::test_support::{
-    HeldResponse, RoomListAnswer, SLIDING_SYNC_PATH, SyncedEvent, SyncedRoom, break_timelines, mend_timelines,
-    messages_answer, messages_requests, mount_messages, mount_sliding_sync,
+    HeldResponse, RoomListAnswer, SLIDING_SYNC_PATH, SendAnswer, SyncedEvent, SyncedRoom, break_timelines,
+    mend_timelines, messages_answer, messages_requests, mount_messages, mount_sends, mount_sliding_sync, send_requests,
 };
 use loaf_core::timeline::{
-    Date, Load, LoadError, MessageContent, OlderLoad, RunPlace, Timeline, TimelineRow, TimelineState, TimelineStates,
-    Timestamp,
+    Date, Delivery, Load, LoadError, MessageContent, OlderLoad, QueueError, RunPlace, SendError, Timeline, TimelineRow,
+    TimelineState, TimelineStates, Timestamp, Unsent,
 };
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
+use wiremock::ResponseTemplate;
 
-use crate::support::{MockHomeserver, TestDevice, account, empty_ok, launch_signed_in, wait_until};
+use crate::support::{MockHomeserver, TestDevice, account, empty_ok, launch_signed_in, quit, wait_until};
 
 /// The room every test opens.
 const ROOM: &str = "!general:example.org";
@@ -143,7 +146,7 @@ fn lines(rows: &[TimelineRow]) -> Vec<String> {
                         format!("unknown: {}", json.get("type").and_then(Value::as_str).unwrap())
                     }
                 };
-                format!("{place} {} {name} {said}", message.id.as_str())
+                format!("{place} {} {name} {said}", message.id())
             }
         })
         .collect()
@@ -937,4 +940,423 @@ async fn a_second_load_older_while_one_runs_sends_one_request() {
     wait_for_state(&mut states, &loaded(OlderLoad::More)).await;
     sleep(Duration::from_millis(200)).await;
     assert_eq!(later.answered(), 0);
+}
+
+/// Each message row as a line saying what became of it and what it says:
+/// `sending`, `sent` with its event, or `failed` with why.
+fn deliveries(rows: &[TimelineRow]) -> Vec<String> {
+    rows.iter()
+        .filter_map(|row| match row {
+            TimelineRow::Message(message) => Some(message),
+            TimelineRow::Day(_) | TimelineRow::Emote(_) => None,
+        })
+        .map(|message| {
+            let MessageContent::Text(text) = &message.content else {
+                panic!("{message:?} is no text");
+            };
+            let delivery = match &message.delivery {
+                Delivery::Sent(event) => format!("sent {}", event.as_str()),
+                Delivery::Sending(_) => "sending".to_owned(),
+                Delivery::Failed(_, SendError::Refused(refusal)) => {
+                    format!("failed refused {} {}", refusal.code, refusal.message)
+                }
+                Delivery::Failed(_, SendError::CouldntReach(_)) => "failed unreachable".to_owned(),
+                Delivery::Failed(_, SendError::Sdk { message }) => format!("failed sdk {message}"),
+            };
+            format!("{delivery}: {}", text.body)
+        })
+        .collect()
+}
+
+/// Waits until `list`'s messages are `wanted`, as [`deliveries`] writes
+/// them.
+async fn wait_for_deliveries(list: &mut LiveList<TimelineRow>, wanted: &[&str]) {
+    let reached = timeout(Duration::from_secs(5), async {
+        while deliveries(list.rows()) != wanted {
+            assert!(list.next().await.is_some(), "the rows ended");
+        }
+    })
+    .await;
+    assert!(
+        reached.is_ok(),
+        "the messages never were {wanted:#?}; they are {:#?}",
+        deliveries(list.rows())
+    );
+}
+
+/// The account's own `m.text`, as sync echoes it.
+fn own_text(id: &str, sent: u64, body: &str) -> SyncedEvent {
+    text(id, "alice", sent, body)
+}
+
+#[tokio::test]
+async fn a_sent_message_is_sending_then_sent() {
+    let fixture = room_holding(&[text("$1", "mika", SENT, "morning")]).await;
+    let (held, responder) = HeldResponse::new(ResponseTemplate::new(200).set_body_json(json!({ "event_id": "$sent" })));
+    send_requests(ROOM)
+        .respond_with(responder)
+        .mount(fixture.homeserver.mock.server())
+        .await;
+    let timeline = fixture.timeline();
+    let mut rows = timeline.rows();
+    wait_for_deliveries(&mut rows, &["sent $1: morning"]).await;
+
+    timeline.send("hello").await.unwrap();
+
+    wait_for_deliveries(&mut rows, &["sent $1: morning", "sending: hello"]).await;
+    held.wait_for_request().await;
+    held.release();
+    wait_for_deliveries(&mut rows, &["sent $1: morning", "sent $sent: hello"]).await;
+
+    fixture.sync(&[own_text("$sent", SENT + 1000, "hello")]);
+    sleep(Duration::from_millis(300)).await;
+    assert_eq!(deliveries(rows.rows()), ["sent $1: morning", "sent $sent: hello"]);
+}
+
+#[tokio::test]
+async fn a_refused_send_is_failed_with_the_servers_answer() {
+    let fixture = room_holding(&[text("$1", "mika", SENT, "morning")]).await;
+    let sends = mount_sends(&fixture.homeserver.mock, ROOM, "$sent").await;
+    sends.refuse("M_FORBIDDEN", "You can't post here");
+    let timeline = fixture.timeline();
+    let mut rows = timeline.rows();
+    wait_for_deliveries(&mut rows, &["sent $1: morning"]).await;
+
+    timeline.send("hello").await.unwrap();
+
+    wait_for_deliveries(
+        &mut rows,
+        &[
+            "sent $1: morning",
+            "failed refused M_FORBIDDEN You can't post here: hello",
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_sent_message_continues_the_accounts_run() {
+    // Sent now, so no day label falls between it and the message sent.
+    let now = u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis()).unwrap();
+    let fixture = room_holding(&[own_text("$1", now, "morning")]).await;
+    mount_sends(&fixture.homeserver.mock, ROOM, "$sent").await;
+    let timeline = fixture.timeline();
+    let mut rows = timeline.rows();
+    wait_for_deliveries(&mut rows, &["sent $1: morning"]).await;
+
+    timeline.send("hello").await.unwrap();
+
+    wait_for_deliveries(&mut rows, &["sent $1: morning", "sent $sent: hello"]).await;
+    let places: Vec<RunPlace> = rows
+        .rows()
+        .iter()
+        .filter_map(|row| match row {
+            TimelineRow::Message(message) => Some(message.place),
+            TimelineRow::Day(_) | TimelineRow::Emote(_) => None,
+        })
+        .collect();
+    assert_eq!(places, [RunPlace::Lead, RunPlace::Continued]);
+}
+
+#[tokio::test]
+async fn a_message_of_spaces_is_sent_as_typed() {
+    let fixture = room_holding(&[text("$1", "mika", SENT, "morning")]).await;
+    let sends = mount_sends(&fixture.homeserver.mock, ROOM, "$sent").await;
+    let timeline = fixture.timeline();
+    let mut rows = timeline.rows();
+
+    timeline.send("  \n ").await.unwrap();
+
+    wait_for_deliveries(&mut rows, &["sent $1: morning", "sent $sent:   \n "]).await;
+    assert_eq!(sends.bodies(), ["  \n "]);
+}
+
+#[tokio::test]
+async fn a_message_sent_before_the_timeline_opens_is_queued() {
+    let fixture = room_holding(&[text("$1", "mika", SENT, "morning")]).await;
+    mount_sends(&fixture.homeserver.mock, ROOM, "$sent").await;
+    break_timelines(&account(&fixture.core).unwrap()).await.unwrap();
+    let timeline = fixture.timeline();
+    let states = timeline.states();
+    wait_until(async || matches!(states.get().newest, Load::Failed(_))).await;
+
+    let mend = async {
+        sleep(Duration::from_millis(100)).await;
+        mend_timelines(&account(&fixture.core).unwrap()).await.unwrap();
+    };
+    let (sent, ()) = timeout(Duration::from_secs(5), future::join(timeline.send("hello"), mend))
+        .await
+        .unwrap();
+
+    sent.unwrap();
+    wait_for_deliveries(&mut timeline.rows(), &["sent $1: morning", "sent $sent: hello"]).await;
+}
+
+#[tokio::test]
+async fn a_message_is_queued_in_a_room_whose_messages_didnt_load() {
+    let fixture = room_holding(&[]).await;
+    let page = mount_messages(&fixture.homeserver.mock, ROOM, &[], None).await;
+    page.fail_with_status(502);
+    let sends = mount_sends(&fixture.homeserver.mock, ROOM, "$sent").await;
+    let timeline = fixture.timeline();
+    let states = timeline.states();
+    wait_until(async || matches!(states.get().newest, Load::Failed(_))).await;
+
+    timeline.send("hello").await.unwrap();
+
+    wait_for_deliveries(&mut timeline.rows(), &["sent $sent: hello"]).await;
+    assert_eq!(sends.bodies(), ["hello"]);
+}
+
+#[tokio::test]
+async fn sending_after_signing_out_says_the_timeline_ended() {
+    let fixture = room_holding(&[text("$1", "mika", SENT, "morning")]).await;
+    fixture.homeserver.mount_logout(empty_ok(), 1).await;
+    let timeline = fixture.timeline();
+    let mut rows = timeline.rows();
+    wait_for_deliveries(&mut rows, &["sent $1: morning"]).await;
+
+    account(&fixture.core).unwrap().sign_out().await;
+    wait_for_end(&mut rows).await;
+
+    assert_eq!(timeline.send("hello").await, Err(QueueError::Ended));
+}
+
+/// The unsent message among `rows` that says `body`.
+fn unsent(rows: &[TimelineRow], body: &str) -> Unsent {
+    rows.iter()
+        .find_map(|row| match row {
+            TimelineRow::Message(message) => match (&message.delivery, &message.content) {
+                (Delivery::Sending(unsent) | Delivery::Failed(unsent, _), MessageContent::Text(text))
+                    if text.body == body =>
+                {
+                    Some(unsent.clone())
+                }
+                _ => None,
+            },
+            TimelineRow::Day(_) | TimelineRow::Emote(_) => None,
+        })
+        .unwrap_or_else(|| panic!("no unsent message says {body}"))
+}
+
+/// A room holding Mika's "morning" whose server answers a sent message
+/// with the bare status 502.
+async fn room_behind_a_stopped_server() -> (Fixture, SendAnswer) {
+    let fixture = room_holding(&[text("$1", "mika", SENT, "morning")]).await;
+    let sends = mount_sends(&fixture.homeserver.mock, ROOM, "$sent").await;
+    sends.fail_with_status(502);
+    (fixture, sends)
+}
+
+#[tokio::test]
+async fn a_message_that_went_unanswered_is_sent_when_its_room_is_opened_again() {
+    let (fixture, sends) = room_behind_a_stopped_server().await;
+    let timeline = fixture.timeline();
+    let mut rows = timeline.rows();
+    timeline.send("hello").await.unwrap();
+    wait_for_deliveries(&mut rows, &["sent $1: morning", "failed unreachable: hello"]).await;
+    drop((timeline, rows));
+
+    sends.accept("$sent");
+    let timeline = fixture.timeline();
+    let mut rows = timeline.rows();
+    wait_for_deliveries(&mut rows, &["sent $1: morning", "sent $sent: hello"]).await;
+}
+
+#[tokio::test]
+async fn a_message_unsent_at_quit_is_sent_at_the_next_launch() {
+    let (fixture, sends) = room_behind_a_stopped_server().await;
+    let timeline = fixture.timeline();
+    let mut rows = timeline.rows();
+    timeline.send("hello").await.unwrap();
+    wait_for_deliveries(&mut rows, &["sent $1: morning", "failed unreachable: hello"]).await;
+    drop((timeline, rows));
+    let Fixture {
+        homeserver,
+        core,
+        _device: device,
+        answer: _,
+        members: _,
+    } = fixture;
+    quit(core).await;
+    let asked = sends.bodies().len();
+
+    sends.accept("$sent");
+    let core = device.launch().await;
+    wait_until(async || sends.bodies().len() > asked).await;
+    assert_eq!(sends.bodies().last().map(String::as_str), Some("hello"));
+    drop((core, homeserver));
+}
+
+#[tokio::test]
+async fn a_send_the_server_doesnt_answer_is_failed() {
+    let (fixture, _sends) = room_behind_a_stopped_server().await;
+    let timeline = fixture.timeline();
+    let mut rows = timeline.rows();
+
+    timeline.send("hello").await.unwrap();
+
+    wait_for_deliveries(&mut rows, &["sent $1: morning", "failed unreachable: hello"]).await;
+}
+
+#[tokio::test]
+async fn sending_again_sends_a_refused_message() {
+    let fixture = room_holding(&[text("$1", "mika", SENT, "morning")]).await;
+    let sends = mount_sends(&fixture.homeserver.mock, ROOM, "$sent").await;
+    sends.refuse("M_FORBIDDEN", "You can't post here");
+    let timeline = fixture.timeline();
+    let mut rows = timeline.rows();
+    timeline.send("hello").await.unwrap();
+    wait_for_deliveries(
+        &mut rows,
+        &[
+            "sent $1: morning",
+            "failed refused M_FORBIDDEN You can't post here: hello",
+        ],
+    )
+    .await;
+
+    sends.accept("$sent");
+    timeline.send_again(&unsent(rows.rows(), "hello")).await.unwrap();
+
+    wait_for_deliveries(&mut rows, &["sent $1: morning", "sent $sent: hello"]).await;
+    assert_eq!(sends.bodies(), ["hello", "hello"]);
+}
+
+#[tokio::test]
+async fn sending_again_sends_a_message_the_server_didnt_answer() {
+    let (fixture, sends) = room_behind_a_stopped_server().await;
+    let timeline = fixture.timeline();
+    let mut rows = timeline.rows();
+    timeline.send("hello").await.unwrap();
+    wait_for_deliveries(&mut rows, &["sent $1: morning", "failed unreachable: hello"]).await;
+
+    sends.accept("$sent");
+    timeline.send_again(&unsent(rows.rows(), "hello")).await.unwrap();
+
+    wait_for_deliveries(&mut rows, &["sent $1: morning", "sent $sent: hello"]).await;
+}
+
+#[tokio::test]
+async fn a_message_waits_behind_a_failed_one_and_goes_when_it_is_deleted() {
+    let fixture = room_holding(&[text("$1", "mika", SENT, "morning")]).await;
+    let sends = mount_sends(&fixture.homeserver.mock, ROOM, "$sent").await;
+    sends.refuse("M_FORBIDDEN", "You can't post here");
+    let timeline = fixture.timeline();
+    let mut rows = timeline.rows();
+    timeline.send("one").await.unwrap();
+    let refused = "failed refused M_FORBIDDEN You can't post here: one";
+    wait_for_deliveries(&mut rows, &["sent $1: morning", refused]).await;
+
+    sends.accept("$sent");
+    timeline.send("two").await.unwrap();
+    wait_for_deliveries(&mut rows, &["sent $1: morning", refused, "sending: two"]).await;
+    sleep(Duration::from_millis(300)).await;
+    assert_eq!(sends.bodies(), ["one"]);
+
+    timeline.delete(&unsent(rows.rows(), "one")).await.unwrap();
+
+    wait_for_deliveries(&mut rows, &["sent $1: morning", "sent $sent: two"]).await;
+    assert_eq!(sends.bodies(), ["one", "two"]);
+}
+
+#[tokio::test]
+async fn a_message_waits_behind_an_unanswered_one_and_both_go_when_it_is_sent_again() {
+    let (fixture, sends) = room_behind_a_stopped_server().await;
+    let timeline = fixture.timeline();
+    let mut rows = timeline.rows();
+    timeline.send("one").await.unwrap();
+    let unanswered = "failed unreachable: one";
+    wait_for_deliveries(&mut rows, &["sent $1: morning", unanswered]).await;
+    let asked = sends.bodies().len();
+
+    sends.accept("$sent");
+    timeline.send("two").await.unwrap();
+    wait_for_deliveries(&mut rows, &["sent $1: morning", unanswered, "sending: two"]).await;
+    sleep(Duration::from_millis(300)).await;
+    assert_eq!(sends.bodies().len(), asked, "{:?}", sends.bodies());
+
+    timeline.send_again(&unsent(rows.rows(), "one")).await.unwrap();
+
+    wait_until(async || sends.bodies().len() == asked + 2).await;
+    assert_eq!(sends.bodies()[asked..], ["one", "two"]);
+}
+
+#[tokio::test]
+async fn sending_again_or_deleting_a_sent_message_says_it_is_gone() {
+    let fixture = room_holding(&[text("$1", "mika", SENT, "morning")]).await;
+    let (held, responder) = HeldResponse::new(ResponseTemplate::new(200).set_body_json(json!({ "event_id": "$sent" })));
+    send_requests(ROOM)
+        .respond_with(responder)
+        .mount(fixture.homeserver.mock.server())
+        .await;
+    let timeline = fixture.timeline();
+    let mut rows = timeline.rows();
+    timeline.send("hello").await.unwrap();
+    wait_for_deliveries(&mut rows, &["sent $1: morning", "sending: hello"]).await;
+    let hello = unsent(rows.rows(), "hello");
+    held.wait_for_request().await;
+    held.release();
+    wait_for_deliveries(&mut rows, &["sent $1: morning", "sent $sent: hello"]).await;
+
+    assert_eq!(timeline.send_again(&hello).await, Err(QueueError::Gone));
+    assert_eq!(timeline.delete(&hello).await, Err(QueueError::Gone));
+    assert_eq!(
+        deliveries(timeline.rows().rows()),
+        ["sent $1: morning", "sent $sent: hello"]
+    );
+}
+
+#[tokio::test]
+async fn a_failed_message_is_there_after_a_restart() {
+    let fixture = room_holding(&[text("$1", "mika", SENT, "morning")]).await;
+    let sends = mount_sends(&fixture.homeserver.mock, ROOM, "$sent").await;
+    sends.refuse("M_FORBIDDEN", "You can't post here");
+    let timeline = fixture.timeline();
+    let mut rows = timeline.rows();
+    timeline.send("hello").await.unwrap();
+    wait_for_deliveries(
+        &mut rows,
+        &[
+            "sent $1: morning",
+            "failed refused M_FORBIDDEN You can't post here: hello",
+        ],
+    )
+    .await;
+    drop((timeline, rows));
+    let Fixture {
+        homeserver,
+        core,
+        _device: device,
+        answer: _,
+        members: _,
+    } = fixture;
+    quit(core).await;
+
+    let core = device.launch().await;
+    let states = account(&core).unwrap().rooms().sync().unwrap();
+    wait_until(async || matches!(states.get(), SyncState::Ready { reachable: _ })).await;
+    let timeline = account(&core)
+        .unwrap()
+        .rooms()
+        .timeline(&RoomId::try_from(ROOM).unwrap())
+        .unwrap()
+        .unwrap();
+    let mut rows = timeline.rows();
+    timeout(Duration::from_secs(5), async {
+        while !rows
+            .rows()
+            .iter()
+            .any(|row| matches!(row, TimelineRow::Message(message) if matches!(message.delivery, Delivery::Failed(_, SendError::Sdk { message: _ }))))
+        {
+            assert!(rows.next().await.is_some(), "the rows ended");
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no message failed with the SDK's stored text: {:?}", rows.rows()));
+
+    sends.accept("$sent");
+    timeline.send_again(&unsent(rows.rows(), "hello")).await.unwrap();
+    wait_for_deliveries(&mut rows, &["sent $1: morning", "sent $sent: hello"]).await;
+    drop(homeserver);
 }

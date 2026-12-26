@@ -7,6 +7,8 @@ mod load;
 mod rows;
 /// The only place in `timeline` that touches matrix-sdk's types.
 mod sdk;
+/// What became of a message the account sent.
+mod send;
 
 pub use load::{Load, LoadError, OlderLoad, TimelineState, TimelineStates};
 pub use rows::{
@@ -14,6 +16,7 @@ pub use rows::{
     Unknown,
 };
 pub(crate) use sdk::JoinedRoom;
+pub use send::{Delivery, QueueError, SendError, Unsent};
 
 use alloc::sync::{Arc, Weak};
 use core::fmt;
@@ -24,7 +27,7 @@ use eyeball::SharedObservable;
 use eyeball_im::ObservableVector;
 use futures_util::future::{self, BoxFuture, Either};
 use futures_util::{StreamExt as _, pin_mut};
-use tokio::sync::{Notify, watch};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::time::{sleep, timeout};
 
 use crate::retry::next_retry;
@@ -56,22 +59,46 @@ struct Shared {
     older_wanted: Notify,
     /// The oldest event the rows show.
     oldest_shown: watch::Sender<Option<EventId>>,
+    /// What the timeline was asked to do with the account's messages,
+    /// for the task to do once the room's timeline is built.
+    asked: mpsc::UnboundedSender<Ask>,
+}
+
+/// Something to do with a message of the account's, and where the
+/// outcome goes.
+struct Ask {
+    /// What to do.
+    action: Action,
+    /// Where the outcome goes.
+    answer: oneshot::Sender<Result<(), QueueError>>,
+}
+
+/// What a timeline does with a message of the account's.
+enum Action {
+    /// Queue this text to be sent.
+    Send(String),
+    /// Try this message again.
+    SendAgain(Unsent),
+    /// Take this message out of the queue.
+    Delete(Unsent),
 }
 
 impl Timeline {
     /// A timeline of `room`, kept current by work that `spawn` runs in a
     /// task.
     pub(crate) fn following(room: JoinedRoom, spawn: impl FnOnce(BoxFuture<'static, ()>) -> AbortOnDrop) -> Self {
+        let (asked, asks) = mpsc::unbounded_channel();
         let shared = Arc::new(Shared {
             rows: Mutex::default(),
             state: SharedObservable::new(TimelineState::opening()),
             older_wanted: Notify::new(),
             oldest_shown: watch::Sender::new(None),
+            asked,
         });
         let held = Arc::downgrade(&shared);
         Self {
             shared: held,
-            _task: spawn(Box::pin(async move { shared.follow(&room).await })),
+            _task: spawn(Box::pin(async move { shared.follow(&room, asks).await })),
         }
     }
 
@@ -115,6 +142,58 @@ impl Timeline {
             shared.older_wanted.notify_one();
         }
     }
+
+    /// Queues `text` to be sent into the room as a plain-text message,
+    /// once the room's timeline has opened. The message then has a row,
+    /// which says what becomes of it. The message is handed over when
+    /// this is called, in the order of the calls: the future gives the
+    /// outcome, and dropping it leaves the message queued.
+    ///
+    /// # Errors
+    ///
+    /// [`QueueError::Ended`] when the timeline was dropped or the account
+    /// signed out; [`QueueError::Sdk`] when the message couldn't be
+    /// stored.
+    pub fn send(&self, text: &str) -> impl Future<Output = Result<(), QueueError>> + Send + use<> {
+        self.ask(Action::Send(text.to_owned()))
+    }
+
+    /// Tries `unsent` again: a message that failed, which shows as
+    /// sending once more.
+    ///
+    /// # Errors
+    ///
+    /// [`QueueError::Gone`] when the message was sent or deleted
+    /// meanwhile; the others as for [`Self::send`].
+    pub fn send_again(&self, unsent: &Unsent) -> impl Future<Output = Result<(), QueueError>> + Send + use<> {
+        self.ask(Action::SendAgain(unsent.clone()))
+    }
+
+    /// Takes `unsent` out of the queue, and its row with it. The messages
+    /// queued behind it are then sent.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::send_again`].
+    pub fn delete(&self, unsent: &Unsent) -> impl Future<Output = Result<(), QueueError>> + Send + use<> {
+        self.ask(Action::Delete(unsent.clone()))
+    }
+
+    /// Hands `action` to the timeline's task now, and gives a future of
+    /// its outcome, which holds nothing of this timeline.
+    fn ask(&self, action: Action) -> impl Future<Output = Result<(), QueueError>> + Send + use<> {
+        let (answer, outcome) = oneshot::channel();
+        let asked = self.shared.upgrade().ok_or(QueueError::Ended).and_then(|shared| {
+            shared
+                .asked
+                .send(Ask { action, answer })
+                .map_err(|_ended| QueueError::Ended)
+        });
+        async move {
+            asked?;
+            outcome.await.map_err(|_ended| QueueError::Ended)?
+        }
+    }
 }
 
 // Shows whether the timeline still follows its room.
@@ -128,16 +207,20 @@ impl fmt::Debug for Timeline {
 
 impl Shared {
     /// Asks sync for every event of `room`, then keeps the rows and the
-    /// state showing its messages for as long as it is polled. Dropping
+    /// state showing its messages, and does what the timeline is asked
+    /// with the account's messages, for as long as it is polled. Dropping
     /// this future drops them, which ends every list and every state
     /// handed out.
-    async fn follow(&self, room: &JoinedRoom) {
+    async fn follow(&self, room: &JoinedRoom, mut asks: mpsc::UnboundedReceiver<Ask>) {
         room.subscribe().await;
         let timeline = retried(
             || LiveTimeline::build(room),
             |error| self.set_newest(Load::Failed(error)),
         )
         .await;
+        // A failure leaves the room's queue stopped, and it outlives the
+        // timeline that was open then.
+        timeline.resume_sending();
         let (items, changes) = timeline.items().await;
         let holds_an_event = items.iter().any(|item| matches!(item, Item::Event(_)));
         self.show(items);
@@ -169,14 +252,25 @@ impl Shared {
                 });
             }
         };
-        future::join3(show_changes, load_pages, reopen_older).await;
+        let answer_asks = async {
+            while let Some(ask) = asks.recv().await {
+                let outcome = match ask.action {
+                    Action::Send(text) => timeline.send(&text).await,
+                    Action::SendAgain(unsent) => timeline.send_again(&unsent).await,
+                    Action::Delete(unsent) => timeline.delete(&unsent).await,
+                };
+                // The caller may have stopped waiting.
+                drop(ask.answer.send(outcome));
+            }
+        };
+        Box::pin(future::join4(show_changes, load_pages, reopen_older, answer_asks)).await;
     }
 
     /// Shows `items` as the room's rows.
     fn show(&self, items: Vec<Item>) {
         let oldest = items.iter().find_map(|item| match item {
             Item::Event(event) => Some(event.id.clone()),
-            Item::Day(_) => None,
+            Item::Day(_) | Item::Unsent(_) => None,
         });
         reconcile(&mut lock(&self.rows), rows_of(items));
         self.oldest_shown.send_if_modified(|shown| {

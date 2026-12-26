@@ -2,6 +2,7 @@
 //! Feature code lays these out and never reads a token, sets a font, colour
 //! or text size, or uses gpui-component directly.
 
+pub mod alert_line;
 pub mod assets;
 pub mod avatar;
 pub mod badge;
@@ -20,6 +21,7 @@ pub mod list_row;
 pub mod loading_loaf;
 pub mod logo;
 pub mod message;
+pub mod message_box;
 pub mod message_list;
 pub mod motion;
 pub mod pane_header;
