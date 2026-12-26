@@ -94,7 +94,8 @@ struct CosmicTextSystemState {
     /// Caches the `FontId`s associated with a specific family to avoid iterating the font database
     /// for every font face in a family.
     font_ids_by_family_cache: HashMap<FontKey, SmallVec<[FontId; 4]>>,
-    system_font_fallback: String,
+    /// The family `.SystemUIFont` names; `None` when the machine has none.
+    system_ui_family: Option<String>,
     missing_glyph_sink: Option<Arc<dyn MissingGlyphSink>>,
 }
 
@@ -159,6 +160,49 @@ fn on_wght_axis(font: &CosmicTextFont, weight: Weight) -> Option<f32> {
             .clamp(axis.min_value(), axis.max_value())
             .round(),
     )
+}
+
+/// The family `.SystemUIFont` names among the machine's fonts in `db`.
+/// GPUI's Linux platform passes `_named`, a font Zed bundles; the machine's
+/// own UI font is the one fontconfig picks for sans-serif.
+#[cfg(all(any(target_os = "linux", target_os = "freebsd"), feature = "font-kit"))]
+fn system_ui_family(db: &cosmic_text::fontdb::Database, _named: &str) -> Option<String> {
+    fontconfig_sans_serif(db)
+        .inspect_err(|error| log::warn!("no system UI font: {error:#}"))
+        .ok()
+}
+
+/// The family `.SystemUIFont` names among the machine's fonts: `named`.
+#[cfg(not(all(any(target_os = "linux", target_os = "freebsd"), feature = "font-kit")))]
+fn system_ui_family(_db: &cosmic_text::fontdb::Database, named: &str) -> Option<String> {
+    Some(named.to_string())
+}
+
+/// The family fontconfig picks for sans-serif, as `db` names it.
+#[cfg(all(any(target_os = "linux", target_os = "freebsd"), feature = "font-kit"))]
+fn fontconfig_sans_serif(db: &cosmic_text::fontdb::Database) -> Result<String> {
+    use cosmic_text::fontdb::Source;
+    use font_kit::{handle::Handle, sources::fontconfig::FontconfigSource};
+
+    let family = FontconfigSource::new()
+        .select_family_by_name("sans-serif")
+        .context("fontconfig has no sans-serif font")?;
+    let Some(Handle::Path { path, font_index }) = family.fonts().first() else {
+        anyhow::bail!("fontconfig's sans-serif family has no font file");
+    };
+    db.faces()
+        .find(|face| {
+            face.index == *font_index
+                && matches!(&face.source, Source::File(file) | Source::SharedFile(file, _) if file == path)
+        })
+        .and_then(|face| face.families.first())
+        .map(|(name, _)| name.clone())
+        .with_context(|| {
+            format!(
+                "fontconfig's sans-serif font {} is not among the loaded fonts",
+                path.display()
+            )
+        })
 }
 
 /// A family a primary font falls back to.
@@ -240,6 +284,7 @@ impl CosmicTextSystem {
 
     pub fn new(system_font_fallback: &str) -> Self {
         let font_system = FontSystem::new();
+        let system_ui_family = system_ui_family(font_system.db(), system_font_fallback);
 
         Self(RwLock::new(CosmicTextSystemState {
             font_system,
@@ -249,7 +294,7 @@ impl CosmicTextSystem {
             loaded_fonts: Vec::new(),
             loaded_font_ids_by_key: HashMap::default(),
             font_ids_by_family_cache: HashMap::default(),
-            system_font_fallback: system_font_fallback.to_string(),
+            system_ui_family,
             missing_glyph_sink: None,
         }))
     }
@@ -268,7 +313,7 @@ impl CosmicTextSystem {
             loaded_fonts: Vec::new(),
             loaded_font_ids_by_key: HashMap::default(),
             font_ids_by_family_cache: HashMap::default(),
-            system_font_fallback: system_font_fallback.to_string(),
+            system_ui_family: Some(system_font_fallback.to_string()),
             missing_glyph_sink: None,
         }))
     }
@@ -557,7 +602,10 @@ impl CosmicTextSystemState {
             _ => Arc::from(Vec::new()),
         };
 
-        let name = gpui::font_name_with_fallbacks(name, &self.system_font_fallback);
+        // Without a system UI family `.SystemUIFont` stays as asked, a family
+        // no face has.
+        let name =
+            gpui::font_name_with_fallbacks(name, self.system_ui_family.as_deref().unwrap_or(name));
 
         let families = self
             .font_system

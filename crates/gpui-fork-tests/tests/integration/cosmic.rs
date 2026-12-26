@@ -1,7 +1,11 @@
 //! The fork's Linux text system: an emoji font the app embeds is kept as a
-//! fallback, draws whole sequences, and replaces an earlier font of its name.
+//! fallback, draws whole sequences, and replaces an earlier font of its name;
+//! a variable font is drawn at the weight asked for; and the system UI font
+//! is the machine's.
 
 use alloc::borrow::Cow;
+#[cfg(target_os = "linux")]
+use std::process::Command;
 
 use gpui::{Font, FontWeight, PlatformTextSystem as _, font};
 use gpui_wgpu::CosmicTextSystem;
@@ -9,8 +13,8 @@ use gpui_wgpu::CosmicTextSystem;
 use crate::support::{
     EMOJI_STARTS, Glyph, IBM_PLEX_MONO, IBM_PLEX_MONO_FAMILY, LINE, LINE_EDGES, LINE_WITH_AN_UNKNOWN_EMOJI, LORA,
     LORA_FAMILY, NOTO_BITMAPS, NOTO_FAMILY, NOTO_VECTORS, OUTFIT, OUTFIT_FAMILY, TAG_FLAG, UNKNOWN_SEQUENCE, emoji,
-    has_colour, ink, lay_out, lay_out_line, lay_out_text, letters, noto, outfit_at, outfit_falling_back_to, rasterise,
-    reachable_offsets, starts,
+    glyphs, has_colour, ink, lay_out, lay_out_line, lay_out_text, letters, noto, outfit_at, outfit_falling_back_to,
+    rasterise, reachable_offsets, starts,
 };
 
 /// A text system holding the machine's fonts, then Outfit and Noto.
@@ -256,4 +260,29 @@ fn the_pointer_reaches_only_the_edges_of_whole_emoji() {
     let layout = lay_out_line(&text_system, &outfit_falling_back_to(NOTO_FAMILY), LINE);
 
     assert_eq!(reachable_offsets(&layout), LINE_EDGES);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_system_ui_font_is_fontconfigs_sans_serif() {
+    let fc_match = Command::new("fc-match")
+        .args(["--format=%{family[0]}", "sans-serif"])
+        .output()
+        .unwrap();
+    assert!(
+        fc_match.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fc_match.stderr)
+    );
+    let sans_serif = String::from_utf8(fc_match.stdout).unwrap();
+    let text_system = CosmicTextSystem::new("IBM Plex Sans");
+    let set = |family: &str| {
+        let layout = lay_out_line(&text_system, &font(family), "Hamburgefonstiv 0123");
+        let ids: Vec<_> = glyphs(&layout).iter().map(|glyph| glyph.id).collect();
+        (layout.width, ids)
+    };
+
+    let system_ui = set(".SystemUIFont");
+
+    assert_eq!(system_ui, set(&sans_serif), "{sans_serif:?}");
 }

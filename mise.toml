@@ -18,13 +18,13 @@ description = "Fetch every crate in the workspace"
 run = "cargo fetch --locked"
 
 [tasks.linux-deps]
-description = "Install the system libraries GPUI, LiveKit and the video codecs link on Linux (Ubuntu, as CI runs)"
+description = "Install the system libraries GPUI, LiveKit and the video codecs link, and the fontconfig tools the tests run, on Linux (Ubuntu, as CI runs)"
 # clang 21 comes from apt.llvm.org: LiveKit's prebuilt libwebrtc and its C++
 # bridge build with it. webrtc-sys calls `clang++` by that name, so the last
 # lines make `clang` and `clang++` mean version 21.
 run = """
 sudo apt-get update
-sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libfreetype-dev libglib2.0-dev libclang-dev libjpeg-turbo8-dev libasound2-dev libpulse-dev libvpx-dev libdav1d-dev libva-dev libgbm-dev lsb-release wget gnupg
+sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev fontconfig libfontconfig-dev libfreetype-dev libglib2.0-dev libclang-dev libjpeg-turbo8-dev libasound2-dev libpulse-dev libvpx-dev libdav1d-dev libva-dev libgbm-dev lsb-release wget gnupg
 llvm_sh="$(mktemp)"
 wget -qO "$llvm_sh" https://apt.llvm.org/llvm.sh
 sudo bash "$llvm_sh" 21
