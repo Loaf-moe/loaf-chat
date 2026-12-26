@@ -254,12 +254,6 @@ impl Fixture {
         }
     }
 
-    /// Waits until the call is connected on `service` too; the call is
-    /// connected once its own backend is.
-    async fn wait_for_connection_to(&self, service: &TokenService) {
-        wait_until(async || self.connection_to(service).is_some()).await;
-    }
-
     /// The latest connection to `service`, once the call has one: a call
     /// is connected as soon as its own backend is.
     async fn connected_to(&self, service: &TokenService) -> FakeConnection {
