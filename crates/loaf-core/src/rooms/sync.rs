@@ -54,6 +54,17 @@ pub enum Reachability {
     },
 }
 
+impl Reachability {
+    /// The server that can't be reached; `None` while the sync is running.
+    #[must_use]
+    pub fn unreachable_server(&self) -> Option<&str> {
+        match self {
+            Self::Reachable => None,
+            Self::CantReach { server } => Some(server),
+        }
+    }
+}
+
 /// Something the server must support for Loaf to sync.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequiredFeature {

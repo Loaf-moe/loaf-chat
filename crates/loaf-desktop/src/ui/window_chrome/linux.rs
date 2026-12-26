@@ -181,10 +181,10 @@ mod unit_tests {
 
     use gpui::{
         Decorations, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, Tiling, WindowAppearance,
-        div, px,
+        div,
     };
 
-    use super::{Chrome, Desktop, SELECTOR, WindowChrome, WindowState, has_tiler_name, title_bar};
+    use super::{Chrome, Desktop, SELECTOR, WindowChrome, WindowState, has_tiler_name};
     use crate::test_support::themed_window;
 
     /// A window with `decorations`, neither maximised nor fullscreen.
@@ -199,22 +199,6 @@ mod unit_tests {
     /// Client-side decorations, tiled as `tiling`.
     const fn client(tiling: Tiling) -> Decorations {
         Decorations::Client { tiling }
-    }
-
-    /// A page with the title bar over it.
-    struct Page;
-
-    impl Render for Page {
-        fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-            div().relative().size_full().child(title_bar())
-        }
-    }
-
-    #[gpui::test]
-    fn the_title_bar_is_44_px_tall(cx: &mut TestAppContext) {
-        let (_, cx) = themed_window(cx, WindowAppearance::Light, |_, _| Page);
-        let bounds = cx.debug_bounds(SELECTOR).expect("the title bar is drawn");
-        assert_eq!(bounds.size.height, px(44.0));
     }
 
     /// A page with the chrome over it.

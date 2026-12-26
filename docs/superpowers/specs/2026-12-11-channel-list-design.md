@@ -94,7 +94,10 @@ gpui-component's `Progress` (so its track is `ink` at 20%). Its `List` is
 not used: it gives every section a header slot of one height and lets
 every row be picked, and the column has channels with no header, headers
 of two spacings, and rows that can't be picked. Its `Sidebar` is not used: it draws its
-own rows, and the design system fixes ours. The plan carries the full
+own rows, and the design system fixes ours. A row is gpui-component's `ListItem`,
+whose hover and selected fills the theme sets to the design system's.
+Its `Separator` is not used for the hairlines: it draws its line
+absolutely in a box that takes no space. The plan carries the full
 table.
 
 ## What the user sees
@@ -137,7 +140,9 @@ the wires in the "Loaf Chat wires" canvas are drawn with it.
   (the SDK reads it from your account, so it matches your other clients),
   showing its two initials, lowercase. The selected one has an `ink` pill at the rail's left
   edge; Home also takes the icon button's active fill. A focused tile
-  shows the `focus` ring.
+  shows the `focus` ring. Home and the rule stay put; with more spaces
+  than fit, the tiles scroll, and the last one scrolls clear of the
+  profile card.
 - **Channel column.** The space's name (or "home") as a left-aligned
   `title-lg` heading, then the rows, which are the design system's List
   row. Section labels are left-aligned `eyebrow`. Channels lead with the
@@ -149,11 +154,16 @@ the wires in the "Loaf Chat wires" canvas are drawn with it.
   Selecting a row highlights it and nothing more.
 - **Profile card.** An elevated card floating over the rail and the
   channel column at the bottom left: round avatar, display name, user id. It is
-  not a control. Both lists leave room under their last row for it.
+  not a control. Both lists leave room under their last row for it and
+  the problem banner when that shows, so the last row scrolls clear of them.
+  A column scrolled to its end when the banner shows stays at its end, so
+  its last row moves up clear of the banner.
 - **Problem banner.** Stacked above the profile card, the same width: the
   design system's warning banner. This step has one: "can't reach loaf.moe"
   with "Trying again." beneath. It shows while the server can't be reached and goes when it can.
 - The app opens on Home with nothing selected. Selection is the app's.
+- When the open space leaves the rail (the account left it, here or on
+  another device), the app goes Home.
 
 ### A space's rows
 
@@ -164,6 +174,8 @@ the wires in the "Loaf Chat wires" canvas are drawn with it.
 - Order within a level is the SDK's, which is Matrix's own: the space
   admin's `order` first, then the order rooms were added. Categories
   follow the same rule among themselves, a parent before its children.
+- A category with no channels still shows its label, so the list shows
+  everything the space holds.
 - A channel you haven't joined shows in place, muted, with a disabled join
   icon at the right of its row. A category you haven't joined shows as a
   muted label with its channels muted beneath it.
@@ -214,7 +226,8 @@ offline mode on.
 | `Ready { reachable }` | A sync has finished on this device, now or on an earlier start. The lists below are complete enough to show. |
 | `Unsupported { server, feature }` | The server lacks something Loaf requires. `feature` is an enum with one variant today, Simplified Sliding Sync, which carries its MSC number. |
 
-`reachable` is `Reachable` or `CantReach { server }`. A sync that stops
+`reachable` is `Reachable` or `CantReach { server }`;
+`reachable.unreachable_server()` is that server, or `None`. A sync that stops
 for any other reason is restarted by the core with backoff and reported as
 `CantReach` for as long as it isn't running; the cause is logged.
 
@@ -242,7 +255,7 @@ core's own immutable values.
 |---|---|
 | `rooms.spaces()` | `Space { id, name }`: top-level joined spaces, in the user's space order. |
 | `rooms.space(id)` | `SpaceRow`: `Category { id, path, joined }` (`path` is its name after its parents') or `Channel { id, name, joined }`, in display order. |
-| `rooms.direct_messages()` | `DirectRow`: `Conversation { room, name, kind }` (a person's only room, or a group chat; `kind` says which, since the two are drawn differently), `Person { user, name }` (the label over several rooms), `Nested { room, name }` (`name` is `None` for a room without one; the app says "direct message"). |
+| `rooms.direct_messages()` | `DirectRow`: `Conversation { room, name, kind }` (a person's only room, or a group chat; `kind` says which, since the two are drawn differently: `Person { user }` carries the person, so the app colours their avatar by their user id here and on their label, or `Group`), `Person { user, name }` (the label over several rooms), `Nested { room, name }` (`name` is `None` for a room without one; the app says "direct message"). |
 | `rooms.home_rooms()` | `Channel { id, name, joined }`. |
 
 - Every rule in "A space's rows" and "Home's rows" is the core's. The
@@ -281,7 +294,9 @@ delivers the account's own member event (a name change reaches every joined
 room that way, on any server); a different answer is kept with the store
 and then published. A name the store won't take is not published, so what
 shows is always what a later start shows; the next ask writes it again.
-The app shows the user id's local part until a name is known.
+`profile.shown_name(user)` is the name the account shows: its display name,
+or the user id's local part until one is known, the rule a person's name
+in the direct messages follows.
 
 ### Errors and MSCs
 
@@ -291,10 +306,21 @@ homeserver, brought in by this feature.
 ## Desktop
 
 - **`app.rs`** routes: signed out → sign-in; signed in and `Gathering` or
-  `Unsupported` → the first-sync page; `Ready` → the shell.
+  `Unsupported` → the first-sync page; `Ready` → the shell. A first-sync
+  page that is signing out stays until sign-in replaces it, even if the
+  sync finishes meanwhile; it keeps showing the count and bar it last
+  showed.
   `features/signed_in.rs` is deleted.
-- **`bridge.rs`** turns `rooms.sync()` into an entity like `SessionModel`,
-  and each live list into an entity holding a `Vec` it applies diffs to.
+  An account signed out before its page could be built (its handles answer
+  `Err(Ended)`) leaves the window blank until the session reports signed
+  out, which shows sign-in. A shell whose account is signed out as a space
+  or Home is picked keeps what it shows.
+- **`bridge.rs`** turns `rooms.sync()` and `account.profile()` into
+  entities like `SessionModel`: all three are one `Latest<T>`, holding the
+  value the core published last. Each live list becomes an entity holding a
+  `Vec` it applies diffs to.
+  The sync's and the profile's entities are `Err(Ended)` for an account
+  already signed out.
   The open space's entity is replaced when the selection changes.
 - **`features/first_sync/`** and **`features/shell/`** (rail, channel
   column, profile card, problem banner) hold views and UI state: the selected space

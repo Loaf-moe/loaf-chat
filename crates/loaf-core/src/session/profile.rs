@@ -7,7 +7,9 @@ use alloc::sync::Arc;
 use eyeball::{SharedObservable, Subscriber};
 use tokio::sync::Mutex as AsyncMutex;
 
+use super::UserId;
 use super::sdk::MatrixClient;
+use crate::rooms::name_or_local_part;
 
 /// The account's profile as last known.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -15,6 +17,15 @@ pub struct Profile {
     /// The account's display name; `None` until one is known, or when the
     /// account has none.
     pub display_name: Option<String>,
+}
+
+impl Profile {
+    /// The name the account `user`, whose profile this is, shows: its
+    /// display name when something in it shows, or its user id's local part.
+    #[must_use]
+    pub fn shown_name<'profile>(&'profile self, user: &'profile UserId) -> &'profile str {
+        name_or_local_part(self.display_name.as_deref(), user)
+    }
 }
 
 /// The account's profile now and as it changes.
@@ -97,5 +108,24 @@ impl AccountProfile {
             }
             Err(error) => tracing::warn!(%error, "couldn't keep the account's display name"),
         }
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn an_account_shows_its_display_name_or_its_local_part() {
+        let user = UserId::try_from("@alice:loaf.example").unwrap();
+        let named = Profile {
+            display_name: Some("Alice".to_owned()),
+        };
+        assert_eq!(named.shown_name(&user), "Alice");
+        assert_eq!(Profile::default().shown_name(&user), "alice");
+        let invisible = Profile {
+            display_name: Some("\u{200B}".to_owned()),
+        };
+        assert_eq!(invisible.shown_name(&user), "alice");
     }
 }

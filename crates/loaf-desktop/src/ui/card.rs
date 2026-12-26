@@ -105,8 +105,7 @@ impl RenderOnce for Card {
         };
         let mut focused = focus_ring(&scheme);
         focused.push(shadow.into());
-        let name = format!("card {}", self.id);
-        let bar = format!("card {} accent bar", self.id);
+        let (name, bar) = (self.id.clone(), self.id.clone());
         let padding = match self.padding {
             CardPadding::Sm => SPACE_4,
             CardPadding::Md => SPACE_6,
@@ -115,7 +114,7 @@ impl RenderOnce for Card {
         TextStyle::Body
             .apply(div())
             .id(self.id)
-            .debug_selector(move || name)
+            .debug_selector(move || format!("card {name}"))
             .relative()
             .p(padding)
             .rounded(RADIUS_XL)
@@ -140,7 +139,7 @@ impl RenderOnce for Card {
             .when(self.accent, |card| {
                 card.child(
                     div()
-                        .debug_selector(move || bar)
+                        .debug_selector(move || format!("card {bar} accent bar"))
                         .absolute()
                         .top(OVER_EDGE)
                         .left(OVER_EDGE)

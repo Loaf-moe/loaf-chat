@@ -68,8 +68,7 @@ impl RenderOnce for Checkbox {
         let checked = use_toggle(part_key(&self.id, "checked"), self.checked, rising, sinking, window, cx);
         let live = !self.disabled;
         let next = !self.checked;
-        let label_name = format!("checkbox {} label", self.label);
-        let row_name = format!("checkbox {}", self.label);
+        let (label_name, row_name) = (self.label.clone(), self.label.clone());
         let edge = if self.checked {
             scheme.accent
         } else {
@@ -78,7 +77,7 @@ impl RenderOnce for Checkbox {
         let focused = focus_ring(&scheme);
         div()
             .id(self.id)
-            .debug_selector(move || row_name)
+            .debug_selector(move || format!("checkbox {row_name}"))
             .flex()
             .items_center()
             .gap(px(10.0))
@@ -117,7 +116,7 @@ impl RenderOnce for Checkbox {
             .child(
                 TextStyle::Body
                     .apply(div())
-                    .debug_selector(move || label_name)
+                    .debug_selector(move || format!("checkbox {label_name} label"))
                     .text_color(scheme.ink)
                     .child(self.label),
             )

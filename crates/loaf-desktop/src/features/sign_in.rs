@@ -9,8 +9,10 @@ mod view;
 
 use alloc::rc::Rc;
 
-use gpui::{Context, Task, Window};
-use loaf_core::session::{DiscoverError, Server, SignedOut};
+use gpui::{Context, Entity, Subscription, Task, Window};
+use loaf_core::session::{DiscoverError, RestoreError, Server, SessionState, SignedOut};
+
+use crate::bridge::SessionModel;
 
 /// The server the screen discovers on open.
 pub const LOAF_MOE: &str = "loaf.moe";
@@ -23,6 +25,11 @@ pub struct SignInScreen {
     home: String,
     /// Discovers servers; signing in starts from what it finds.
     signed_out: SignedOut,
+    /// Why the stored session didn't restore, shown over every page until
+    /// a sign-in attempt clears it.
+    restore_error: Option<RestoreError>,
+    /// Keeps `restore_error` as the session last reported it.
+    _observing: Subscription,
 }
 
 /// What the sign-in screen shows.
@@ -102,14 +109,38 @@ impl Screen {
     }
 }
 
+/// Why the stored session didn't restore, as `state` has it; none once
+/// signed in.
+fn restore_error_of(state: &SessionState) -> Option<RestoreError> {
+    match state {
+        SessionState::SignedOut(signed_out) => signed_out.restore_error(),
+        SessionState::SignedIn(_) => None,
+    }
+}
+
 impl SignInScreen {
-    /// A screen discovering `home` through `signed_out`.
-    pub fn new(home: String, signed_out: SignedOut, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// A screen discovering `home` through `signed_out`, the signed-out
+    /// state `session` holds.
+    pub fn new(home: String, signed_out: SignedOut, session: &Entity<SessionModel>, cx: &mut Context<Self>) -> Self {
         let screen = Self::discover(&signed_out, home.clone(), None, cx);
+        let observing = cx.observe(session, |this, session, cx| {
+            this.show_restore_error(restore_error_of(session.read(cx).state()), cx);
+        });
         Self {
             screen,
             home,
+            restore_error: signed_out.restore_error(),
             signed_out,
+            _observing: observing,
+        }
+    }
+
+    /// Shows `restore_error` over the page, or nothing for `None`; redraws
+    /// only when it changed.
+    fn show_restore_error(&mut self, restore_error: Option<RestoreError>, cx: &mut Context<Self>) {
+        if self.restore_error != restore_error {
+            self.restore_error = restore_error;
+            cx.notify();
         }
     }
 

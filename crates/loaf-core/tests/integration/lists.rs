@@ -251,7 +251,7 @@ fn synced_direct_rows() -> Vec<DirectRow> {
             room: id("bob"),
             name: None,
         },
-        conversation("carol", "Carol", ConversationKind::Person),
+        conversation("carol", "Carol", ConversationKind::Person { user: user("carol") }),
         conversation("group", "Dave, Erin", ConversationKind::Group),
     ]
 }
@@ -385,7 +385,7 @@ async fn a_room_joined_while_subscribed_arrives_as_an_insert() {
         next_batch(&mut direct).await,
         [VectorDiff::Insert {
             index: 0,
-            value: conversation("frank", "Frank", ConversationKind::Person),
+            value: conversation("frank", "Frank", ConversationKind::Person { user: user("frank") }),
         }]
     );
     assert_eq!(

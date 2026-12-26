@@ -7,11 +7,12 @@ use gpui::{
 };
 
 use loaf_core::core::AppState;
-use loaf_core::session::SessionState;
+use loaf_core::session::{Account, Ended, SessionState};
 
-use crate::bridge::{Bridge, SessionModel};
+use crate::bridge::{Bridge, SessionModel, SyncModel};
+use crate::features::first_sync::FirstSync;
+use crate::features::shell::Shell;
 use crate::features::sign_in::SignInScreen;
-use crate::features::signed_in::SignedIn;
 use crate::startup::{self, Failure};
 use crate::ui::button::{Button, TRY_AGAIN};
 use crate::ui::selectable_text::SelectableText;
@@ -45,12 +46,38 @@ pub enum Root {
     },
 }
 
-/// The page for the session's state.
+/// The page for the session's state and, signed in, the sync's.
 pub enum Page {
     /// Signed out: a fresh sign-in screen each time.
     SignIn(Entity<SignInScreen>),
-    /// Signed in.
-    SignedIn(Entity<SignedIn>),
+    /// Signed in, and no sync has finished on this device yet, or the
+    /// server can't sync.
+    FirstSync {
+        /// The page.
+        page: Entity<FirstSync>,
+        /// Swaps in the shell once the sync is ready.
+        _following: Subscription,
+    },
+    /// Signed in, and a sync has finished on this device.
+    Shell(Entity<Shell>),
+    /// Signed in, but the account was signed out before its page could be
+    /// built: blank until the session reports signed out.
+    Ending,
+}
+
+impl Page {
+    /// Whether it is a page for the session in `state`: sign-in while signed
+    /// out, the first-sync page or the shell while signed in.
+    const fn is_for(&self, state: &SessionState) -> bool {
+        matches!(
+            (state, self),
+            (SessionState::SignedOut(_), Self::SignIn(_))
+                | (
+                    SessionState::SignedIn(_),
+                    Self::FirstSync { page: _, _following: _ } | Self::Shell(_) | Self::Ending
+                )
+        )
+    }
 }
 
 impl Render for Root {
@@ -62,11 +89,21 @@ impl Render for Root {
                 _observing: _,
             } => screen.clone().into_any_element(),
             Self::Started {
-                page: Page::SignedIn(screen),
+                page: Page::FirstSync { page, _following: _ },
                 session: _,
                 _observing: _,
-            } => screen.clone().into_any_element(),
-            Self::Starting { _task: _ } => Surface::new(div()).into_any_element(),
+            } => page.clone().into_any_element(),
+            Self::Started {
+                page: Page::Shell(shell),
+                session: _,
+                _observing: _,
+            } => shell.clone().into_any_element(),
+            Self::Started {
+                page: Page::Ending,
+                session: _,
+                _observing: _,
+            }
+            | Self::Starting { _task: _ } => Surface::new(div()).into_any_element(),
             Self::Failed(failure) => {
                 let name = format!("start failure {}: {}", failure.heading, failure.detail);
                 Surface::new(
@@ -114,8 +151,10 @@ impl Root {
     fn from_bridge(bridge: Bridge, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let session = bridge.session_model(cx);
         cx.set_global(bridge);
-        let page = Self::build_page(session.read(cx).state().clone(), window, cx);
-        let observing = cx.observe_in(&session, window, |this, _, window, cx| this.follow_session(window, cx));
+        let page = Self::build_page(&session, window, cx);
+        let observing = cx.observe_in(&session, window, |this, _, window, cx| {
+            this.show_page_for_session(window, cx);
+        });
         // The core closes its store when told the app is going away.
         cx.on_app_quit(|_, cx| {
             let session = Arc::clone(cx.global::<Bridge>().core().session());
@@ -130,36 +169,115 @@ impl Root {
         }
     }
 
-    /// The page for `state`.
-    fn build_page(state: SessionState, window: &mut Window, cx: &mut Context<Self>) -> Page {
-        match state {
+    /// The page for the state `session` holds.
+    fn build_page(session: &Entity<SessionModel>, window: &mut Window, cx: &mut Context<Self>) -> Page {
+        match session.read(cx).state().clone() {
             SessionState::SignedOut(signed_out) => {
                 let home = cx.global::<Home>().0.clone();
-                Page::SignIn(cx.new(|cx| SignInScreen::new(home, signed_out, window, cx)))
+                Page::SignIn(cx.new(|cx| SignInScreen::new(home, signed_out, session, cx)))
             }
-            SessionState::SignedIn(account) => Page::SignedIn(cx.new(|_| SignedIn::new(account))),
+            SessionState::SignedIn(account) => Bridge::sync_model(&account.rooms(), cx)
+                .and_then(|sync| Self::build_signed_in_page(account, sync, window, cx))
+                .unwrap_or(Page::Ending),
         }
     }
 
-    /// Swaps the page when the session signs in or out; a page already
-    /// showing its state stays as it is.
-    fn follow_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The page for `account` by its sync's state: the shell once it is
+    /// ready, the first-sync page until then.
+    ///
+    /// # Errors
+    ///
+    /// [`Ended`] when the account has already been signed out.
+    fn build_signed_in_page(
+        account: Account,
+        sync: Entity<SyncModel>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Page, Ended> {
+        if sync.read(cx).is_ready() {
+            return Ok(Page::Shell(Shell::open(account, sync, cx)?));
+        }
+        let following = cx.observe_in(&sync, window, |this, _, window, cx| {
+            this.show_shell_once_synced(window, cx);
+        });
+        Ok(Page::FirstSync {
+            page: cx.new(|cx| FirstSync::new(account, sync, cx)),
+            _following: following,
+        })
+    }
+
+    /// The page that follows `first_sync`, for its account and its sync.
+    fn build_page_after(first_sync: &Entity<FirstSync>, window: &mut Window, cx: &mut Context<Self>) -> Page {
+        let (account, sync) = {
+            let first_sync = first_sync.read(cx);
+            (first_sync.account().clone(), first_sync.sync().clone())
+        };
+        Self::build_signed_in_page(account, sync, window, cx).unwrap_or(Page::Ending)
+    }
+
+    /// The first-sync page; `None` while another page, or none, is shown.
+    const fn first_sync_page(&self) -> Option<&Entity<FirstSync>> {
+        match self {
+            Self::Started {
+                page: Page::FirstSync { page, _following: _ },
+                session: _,
+                _observing: _,
+            } => Some(page),
+            Self::Started {
+                page: Page::SignIn(_) | Page::Shell(_) | Page::Ending,
+                session: _,
+                _observing: _,
+            }
+            | Self::Failed(_)
+            | Self::Starting { _task: _ } => None,
+        }
+    }
+
+    /// Shows `page` in place of the page shown, and redraws. Does nothing
+    /// while the core isn't running.
+    fn show(&mut self, page: Page, cx: &mut Context<Self>) {
         if let Self::Started {
+            page: shown,
+            session: _,
+            _observing: _,
+        } = self
+        {
+            *shown = page;
+            cx.notify();
+        }
+    }
+
+    /// Swaps the first-sync page for the shell once the sync is ready,
+    /// unless the page is signing out: sign-in replaces it once that ends.
+    fn show_shell_once_synced(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(first_sync) = self
+            .first_sync_page()
+            .filter(|first_sync| first_sync.read(cx).is_finished(cx))
+            .cloned()
+        else {
+            return;
+        };
+        let page = Self::build_page_after(&first_sync, window, cx);
+        self.show(page, cx);
+    }
+
+    /// Swaps the page when the session signs in or out. A page already
+    /// showing its state stays.
+    fn show_page_for_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Self::Started {
             session,
             page,
             _observing: _,
         } = self
-        {
-            let state = session.read(cx).state().clone();
-            let showing = matches!(
-                (&state, &*page),
-                (SessionState::SignedOut(_), Page::SignIn(_)) | (SessionState::SignedIn(_), Page::SignedIn(_))
-            );
-            if !showing {
-                *page = Self::build_page(state, window, cx);
-                cx.notify();
-            }
+        else {
+            return;
+        };
+        if page.is_for(session.read(cx).state()) {
+            return;
         }
+        let session = session.clone();
+        let page = Self::build_page(&session, window, cx);
+        self.show(page, cx);
     }
 
     /// Starts the core again after a failed start.

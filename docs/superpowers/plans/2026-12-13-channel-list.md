@@ -4,7 +4,7 @@
 
 **Goal:** `loaf-core` syncs and reports the account's spaces and channels as live lists, and the desktop app shows a first-sync page and then the rail, channel column and profile card.
 
-**Architecture:** A new `rooms` module in `loaf-core` runs matrix-sdk-ui's `SyncService`, `RoomListService` and `SpaceService` for the signed-in client and maps what they report into the core's own row types; the only rules of our own are the ones the SDK has no answer for (see "What the dependencies already do"). The desktop bridge turns each observable and list into a GPUI entity; `app.rs` routes on them; two feature folders lay out `ui/` components, with the channel column on gpui-component's `List`.
+**Architecture:** A new `rooms` module in `loaf-core` runs matrix-sdk-ui's `SyncService`, `RoomListService` and `SpaceService` for the signed-in client and maps what they report into the core's own row types; the only rules of our own are the ones the SDK has no answer for (see "What the dependencies already do"). The desktop bridge turns each observable and list into a GPUI entity; `app.rs` routes on them; two feature folders lay out `ui/` components, with the channel column on gpui-component's `v_virtual_list`.
 
 **Tech Stack:** Rust, matrix-sdk and matrix-sdk-ui `=0.19.1`, eyeball and eyeball-im, tokio, GPUI with gpui-component `=0.11.0`, wiremock through `MatrixMockServer`.
 
@@ -55,7 +55,9 @@ Read before any task. Source is under `~/.cargo/registry/src/*/`. Our code is th
 | Diffs to the apps | eyeball-im `VectorDiff`, `ObservableVector` | `reconcile`: the SDK's space list clears and refills on every change and its room list resets on a new filter, neither of which a row animation can use; rows that share a key leave from the end as removes, never a `Truncate`. A reader more than 16 batches behind gets eyeball-im's `Reset` (`vector/subscriber.rs`), which `LiveList::next` turns back into inserts, removes and sets against the rows it holds |
 | Storing small values with the account | The state store's custom values (`set_custom_value`), wiped with the store | Three keys |
 | A scrolling, virtualised list | gpui-component `v_virtual_list` with `VirtualListScrollHandle`, its `Scrollbar`, and its `SelectUp`/`SelectDown` key bindings | Our `ListRow` and `ListSection` as what it draws; picking a row by key, skipping headers and rows that can't be picked |
-| Sections, selection and keys in one widget | gpui-component `List` and `ListDelegate` (`list/`) | Not used, found while building: it measures one header height from section 0 and gives every section that slot, even an empty one (`list/list.rs:541-561`, `list/cache.rs:203-214`), where a space's own channels have no header and the first header sits closer to the top; and every row is clickable and selectable with no way to leave one out (`list.rs:585-617`), where labels and unjoined channels can't be picked |
+| Sections, selection and keys in one widget | gpui-component `List` and `ListDelegate` (`list/`) | Not used, found while building: it measures one header height from section 0 and gives every section that has rows that slot (so with the headerless first section measured, every header is 0 tall) (`list/list.rs:541-561`, `list/cache.rs:203-214`), where a space's own channels have no header and the first header sits closer to the top; and every row is clickable and selectable with no way to leave one out (`list.rs:585-617`), where labels and unjoined channels can't be picked |
+| A list row | gpui-component `ListItem` (`list/list_item.rs`): the hover fill from `tokens.list_hover` (:229-233), the selected fill `accent` when `list.active_highlight` is off (:260-265), no hover or press while `disabled` (:193), padding, height, radius and shadow through `refine_style` (:211) | `ListRow` lays it out to the design system's page, with the inset focus ring as a `shadow`. `Theme::wear_list_fills` sets `list_hover` to `surface-sunken` and `accent` to `neutral-soft` in the scheme's exact colours, and turns the active highlight off: its own fill, `list_active`, is capped at 20% opacity (`theme/schema.rs:1057-1062`) |
+| A hairline | gpui-component `Separator` (`separator.rs`) | Not used: its line is an absolutely placed 1px child (`separator.rs:79-83`) of a base with no size across the line (`:30`, `:42`), so it takes no space and overlaps its neighbours unless put in a sized box; and it isn't an `InteractiveElement`, so it can't carry the debug label the tests find it by. That sized box alone draws the line: `Divider` is it |
 | A sidebar | gpui-component `Sidebar`, `SidebarGroup`, `SidebarMenuItem` (`sidebar/`): header, footer, groups, items with icon, active, suffix, nested children | Not used: it draws its own rows, and the design system fixes ours. `List` gives the same mechanics with our rows |
 | A progress bar | gpui-component `Progress` (`progress/progress.rs`): `value`, `color` | Wrap it with the design system's height and colours |
 | Tooltips, icons, scrollbars | gpui-component `Tooltip`, `Icon`/`IconName`, `scroll` | Nothing |
@@ -456,7 +458,7 @@ Debug labels the tests find things by: `list-row {name}`, `list-row {name} selec
 - Produces:
 
 ```rust
-// list_row.rs — the design system's List row (components/ListRow/README.md)
+// list_row.rs — the design system's List row (components/ListRow/README.md), on gpui-component's `ListItem`
 pub enum Lead { None, Icon(IconName), Avatar(Avatar) }      // an avatar is drawn at AvatarSize::Xs
 pub struct ListRow;
 impl ListRow {
@@ -483,6 +485,7 @@ impl RowListState {
     pub fn show(&mut self, entries: Vec<ListEntry>, cx: &mut Context<Self>);   // keeps the selection when its key is still there
     pub fn selected(&self) -> Option<&SharedString>;
     pub fn clear_selection(&mut self, cx: &mut Context<Self>);
+    pub fn set_room_below(&mut self, room: Pixels, cx: &mut Context<Self>);   // room under the last row for what floats over the foot
 }
 pub struct RowList; impl RowList { pub fn new(state: &Entity<RowListState>) -> Self; }   // emits nothing; selection is read from the state
 
@@ -493,6 +496,7 @@ impl SpaceRail {
     pub fn new(spaces: Vec<RailItem>) -> Self;
     pub fn current(self, current: Option<SharedString>) -> Self;   // None is Home
     pub fn on_pick(self, handler: impl Fn(Option<&SharedString>, &mut Window, &mut App) + 'static) -> Self;
+    pub fn room_below(self, room: Pixels) -> Self;                  // room under the last tile for the foot; space-4 unless set
 }
 
 // progress.rs — the design system's Progress, on gpui-component's `Progress`
@@ -506,7 +510,7 @@ pub enum Divider { Across, Down }
 pub struct TitleBarRow;   // 44px tall, empty; `HEIGHT` is shared with the chrome
 ```
 
-- Values come from the design system's pages and the wires: rows `CONTROL_SM` tall, `RADIUS_MD`, `SPACE_2` padding and gap, `SPACE_10` nested; hover `surface_sunken`; selected `neutral_soft` with `ink` at weight 600; muted `ink_muted`; section header `TextStyle::Eyebrow` in `ink_muted`, `SPACE_4` above and `SPACE_1` below, `SPACE_1` above when first; a name that runs out of room ends in an ellipsis; the focus ring sits inside the row's edge. Rail 64px wide, `SPACE_2` between items, `SPACE_1` above and `SPACE_4` below, Home an `IconButton` with the house that is `active` when current, a `SPACE_6` hairline, then one 40px `Avatar::room` per space; the current item has a 4 by 20 `ink` pill on the rail's leading edge. Progress 6px tall, full radius, track `ink` at 16%, bar `ink`. `InsetPanel` is `surface` with a hairline top and left border in `border` and a `RADIUS_XL` top-left corner.
+- Values come from the design system's pages and the wires: rows `CONTROL_SM` tall, `RADIUS_MD`, `SPACE_2` padding and gap, `SPACE_10` nested; hover `surface_sunken`; selected `neutral_soft` with `ink` at weight 600; muted `ink_muted`; section header `TextStyle::Eyebrow` in `ink_muted`, `SPACE_4` above and `SPACE_1` below, `SPACE_1` above when first; a name that runs out of room ends in an ellipsis; the focus ring sits inside the row's edge. Rail 64px wide, `SPACE_2` between items, `SPACE_1` above and `SPACE_4` below, Home an `IconButton` with the house that is `active` when current, a `SPACE_6` hairline, then one 40px `Avatar::room` per space; the current item has a 4 by 20 `ink` pill on the rail's leading edge. Home and the hairline stay put; the tiles scroll in gpui-component's `overflow_y_scrollbar` (`scroll/scrollable.rs`), whose padding holds the hairline's `SPACE_1` and the `SPACE_2` gap so the top tile's focus ring isn't clipped. The design system's page draws no scrollbar; the rail shows gpui-component's, as the channel column does, only while scrolling. Progress 6px tall, full radius, track `ink` at 20% (gpui-component's `Progress` fixes it), bar `ink`. `InsetPanel` is `surface` with a hairline top and left border in `border` and a `RADIUS_XL` top-left corner.
 - `Progress` wraps gpui-component's `Progress` (`value`, `color`), giving it the design system's height, track and bar colours. The percentage handed to it is computed where the lints allow.
 - Icons: house, hash and plus by their names in gpui-component's `IconName`; a missing one is added as an SVG under `assets/` and served through `ui/assets.rs`.
 
@@ -582,7 +586,7 @@ All three follow `SessionModel`: a task awaits `next()`, updates the entity and 
 
 **Interfaces:**
 - Consumes: `SyncModel`, `Progress`, `Banner`, `Heading`, `Logo`, `Button`, `TitleBarRow`.
-- Produces: `FirstSync::new(account: Account, sync: Entity<SyncModel>, cx)`; `Page::FirstSync(Entity<FirstSync>)` and `Page::Shell(Entity<Shell>)` replace `Page::SignedIn`. `Root` observes the session and, while signed in, the sync model: `Gathering` and `Unsupported` show first sync, `Ready` the shell (Task 11 supplies `Shell`; until then route `Ready` to a `Shell` that is an empty `Surface`).
+- Produces: `FirstSync::new(account: Account, sync: Entity<SyncModel>, cx)`; `Page::FirstSync(Entity<FirstSync>)` and `Page::Shell(Entity<Shell>)` replace `Page::SignedIn`. `Root` observes the session and, while signed in, the sync model: `Gathering` and `Unsupported` show first sync, `Ready` the shell (except while the first-sync page is signing out: it stays until sign-in replaces it, showing what it last showed) (Task 11 supplies `Shell`; until then route `Ready` to a `Shell` that is an empty `Surface`).
 - Layout, from the wires: `TitleBarRow`, then centred with `SPACE_4` between: the app icon at 64px (`Logo` app icon), `Heading::new(TextStyle::DisplayMd, "Your loaf is").emphasis("rising")`, `Progress` 280px wide, the count in `BodySm` muted, then "sign out" as a small ghost button. `CantReach` adds a warning `Banner` 320px wide under the count. `Unsupported` shows the app icon, a danger `Banner` 420px wide, and "sign out" as an outline button; no heading, bar or count. Sign-out is `account.sign_out()`, the button disabled while it runs, as `signed_in.rs` did.
 - `copy.rs`: `rooms_arrived(arrived, expected)`, `connecting_to(server)`, `cant_reach(server)`, `TRYING_AGAIN`, `cant_sync_with(server)`, `lacks_feature(server, feature)` giving "{server} doesn't support Simplified Sliding Sync (MSC{n}).", `SIGN_OUT`.
 
@@ -610,8 +614,8 @@ All three follow `SessionModel`: a task awaits `next()`, updates the entity and 
 **Interfaces:**
 - Consumes: Tasks 8 and 9; `Rooms`; `ProfileModel`; `Account::user`.
 - Produces: `Shell::new(account: Account, sync: Entity<SyncModel>, window, cx)`.
-- **State the shell owns:** the picked space (`None` is Home) and one `RowListState` for the column, which holds the selected row's key. It opens on Home with nothing selected. Picking a space replaces the open space's `ListModel` with one from `rooms.space(id)` and clears the selection. Whenever a list model changes, the column maps its rows to `ListEntry`s and calls `show`.
-- **Layout, from the wires:** `TitleBarRow`; below it a row: `SpaceRail` from `rooms.spaces()`, then `InsetPanel` holding the 260px channel column, a `Divider::Down`, and the content. The column is a `TitleLg` heading (the space's name, or "home") over a `Divider::Across`, then a `RowList` with `SPACE_2` padding and `SPACE_20` clear under the last row. The content is "Pick a channel." (a space) or "Pick a conversation." (Home), centred, muted.
+- **State the shell owns:** the picked space (`None` is Home) and one `RowListState` for the column, which holds the selected row's key. It opens on Home with nothing selected. Picking a space replaces the open space's `ListModel` with one from `rooms.space(id)` and clears the selection. When the open space leaves `rooms.spaces()` (left here or on another device), the shell opens Home. Whenever a list model changes, the column maps its rows to `ListEntry`s and calls `show`.
+- **Layout, from the wires:** `TitleBarRow`; below it a row: `SpaceRail` from `rooms.spaces()`, then `InsetPanel` holding the 260px channel column, a `Divider::Down`, and the content. The column is a `TitleLg` heading (the space's name, or "home") over a `Divider::Across`, then a `RowList` with `SPACE_2` padding. Scrolled to the end, the last row sits `SPACE_2` above the foot (the profile card, and the problem banner when it shows): the shell measures the foot as it draws and, once that draw ends (`cx.defer`: a redraw asked for mid-draw is dropped), hands the room to `RowListState::set_room_below` and the rail; until the first measure each list keeps its own default. A list scrolled to its end stays at its end as the room changes (gpui-component's `scroll_to_bottom`). The content is "Pick a channel." (a space) or "Pick a conversation." (Home), centred, muted.
 - **Entries:** `SpaceRow::Channel` is a row with the hash; unjoined is `muted` with `RowEnd::DisabledJoin` labelled "Join {name} (not available yet)". `SpaceRow::Category` is a section of its path joined with " / ". Home is the section "Direct messages", the direct rows, the section "Rooms", the home rooms; a section with no rows isn't drawn. `Conversation` leads with `Avatar::person` or `Avatar::room` by its kind; `Person` leads with `Avatar::person` and is not selectable; `Nested` is `.nested()` with the room's name or "direct message".
 - **Profile card and problem banner:** absolutely placed at the bottom left over the rail and column, `SPACE_2` in from the left and bottom, as wide as rail plus column less `SPACE_4`. The card is `Card` small, elevated: `Avatar::person` at `Sm`, the display name in `TitleSm` from `ProfileModel` (the user id's local part while it is `None`), the user id in `Code` muted. It has no click. Above it, with `SPACE_2` between, a warning `Banner` "can't reach {server}" / "Trying again." while the sync state's `reachable` is `CantReach`.
 
