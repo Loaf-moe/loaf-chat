@@ -771,6 +771,9 @@ async fn a_homeserver_that_refuses_the_delayed_leave_is_joined_without_it() {
 
         let sent = fixture.memberships();
         assert_eq!(sent.len(), 1, "sent {sent:?}");
+        // The next account's mock homeserver may listen on this one's
+        // port, so the leave is answered before this account is dropped.
+        fixture.calls().leave().await;
     }
 }
 
