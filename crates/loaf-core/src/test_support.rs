@@ -4,6 +4,7 @@
 use alloc::sync::Arc;
 use core::hash::{Hash as _, Hasher as _};
 use core::sync::atomic::{AtomicUsize, Ordering};
+use core::time::Duration;
 use std::hash::DefaultHasher;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, PoisonError};
@@ -30,6 +31,9 @@ const ENCRYPTION_CONNECTION: &str = "encryption";
 /// The account every synced room's events come from, and the account the
 /// tests sign in as.
 const SENDER: &str = "@alice:example.org";
+
+/// The token a synced room gives for the events before its `timeline`.
+const OLDER_EVENTS: &str = "older";
 
 /// The server every room id and user id in the tests names, which joins
 /// and hierarchy answers send as the way to reach a room.
@@ -63,6 +67,47 @@ pub struct SyncedRoom {
     space_order: Option<String>,
     /// The server's recency stamp: the higher, the more recent.
     bump_stamp: u32,
+    /// The people in the room besides the account: user id and display
+    /// name, each sent as a joined `m.room.member` event.
+    members: Vec<(String, String)>,
+    /// The events the room's `timeline` carries, oldest first.
+    events: Vec<SyncedEvent>,
+    /// Whether the sync says events came between the ones the client
+    /// has and the ones `timeline` carries.
+    limited: bool,
+}
+
+/// An event in a room, as the mock homeserver sends it in a sync's
+/// `timeline` and in a page of `/messages`.
+#[derive(Debug, Clone)]
+pub struct SyncedEvent(Value);
+
+impl SyncedEvent {
+    /// An `m.room.message` of `msgtype` saying `body`, with the event id
+    /// `id`, from `sender`, sent `sent_ms` milliseconds after the Unix
+    /// epoch.
+    #[must_use]
+    pub fn message(id: &str, sender: &str, sent_ms: u64, msgtype: &str, body: &str) -> Self {
+        Self(json!({
+            "type": "m.room.message",
+            "event_id": id,
+            "sender": sender,
+            "origin_server_ts": sent_ms,
+            "content": { "msgtype": msgtype, "body": body },
+        }))
+    }
+
+    /// `event` as written: any event, whole.
+    #[must_use]
+    pub const fn raw(event: Value) -> Self {
+        Self(event)
+    }
+
+    /// The event as the server sends it.
+    #[must_use]
+    pub fn to_json(&self) -> Value {
+        self.0.clone()
+    }
 }
 
 /// The account's own membership event in a room.
@@ -89,6 +134,9 @@ impl SyncedRoom {
             own_member: None,
             space_order: None,
             bump_stamp: 1,
+            members: Vec::new(),
+            events: Vec::new(),
+            limited: false,
         }
     }
 
@@ -175,6 +223,33 @@ impl SyncedRoom {
         self
     }
 
+    /// The people in the room besides the account, as user id and display
+    /// name: each is sent as a joined `m.room.member` event.
+    #[must_use]
+    pub fn with_members(mut self, members: &[(&str, &str)]) -> Self {
+        self.members = members
+            .iter()
+            .map(|(user, name)| ((*user).to_owned(), (*name).to_owned()))
+            .collect();
+        self
+    }
+
+    /// The events the room's `timeline` carries, oldest first.
+    #[must_use]
+    pub fn with_events(mut self, events: &[SyncedEvent]) -> Self {
+        self.events = events.to_vec();
+        self
+    }
+
+    /// The sync says events came between the ones the client has and
+    /// the ones the room's `timeline` carries, as a server does after
+    /// the client was away for more events than a sync holds.
+    #[must_use]
+    pub const fn limited(mut self) -> Self {
+        self.limited = true;
+        self
+    }
+
     /// The room's state events, as `required_state` carries them.
     fn state_events(&self) -> Vec<Value> {
         let mut create = json!({ "room_version": "11" });
@@ -200,6 +275,14 @@ impl SyncedRoom {
             }
             events.push(state_event(&self.id, "m.room.member", SENDER, &content));
         }
+        for (user, name) in &self.members {
+            let content = json!({ "membership": "join", "displayname": name });
+            let mut member = state_event(&self.id, "m.room.member", user, &content);
+            if let Some(fields) = member.as_object_mut() {
+                fields.insert("sender".to_owned(), json!(user));
+            }
+            events.push(member);
+        }
         events
     }
 
@@ -209,7 +292,9 @@ impl SyncedRoom {
             "name": self.name,
             "initial": true,
             "required_state": self.state_events(),
-            "timeline": [],
+            "timeline": self.events.iter().map(SyncedEvent::to_json).collect::<Vec<_>>(),
+            "prev_batch": OLDER_EVENTS,
+            "limited": self.limited,
             "bump_stamp": self.bump_stamp,
         });
         if !self.heroes.is_empty()
@@ -275,6 +360,22 @@ pub fn room_list_answer(rooms: &[SyncedRoom], total: u32) -> ResponseTemplate {
 /// server's count of the account's rooms, or no count and no list at all
 /// when it is `None`, and the account data they carry.
 fn room_list_answer_counting(rooms: &[SyncedRoom], total: Option<u32>) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(room_list_body(rooms, total))
+}
+
+/// The body of the room list's sliding sync answer when nothing has
+/// changed since the last one: the count of rooms and no room.
+fn unchanged_room_list_body(total: Option<u32>) -> Value {
+    json!({ "pos": "0", "lists": counted_lists(total), "rooms": {} })
+}
+
+/// An answer's `lists`: the one list counting `total` rooms, or none.
+fn counted_lists(total: Option<u32>) -> Value {
+    total.map_or_else(|| json!({}), |total| json!({ "all_rooms": { "count": total } }))
+}
+
+/// The body of [`room_list_answer_counting`].
+fn room_list_body(rooms: &[SyncedRoom], total: Option<u32>) -> Value {
     let mut direct: Map<String, Value> = Map::new();
     for room in rooms {
         for user in &room.direct_with {
@@ -292,10 +393,9 @@ fn room_list_answer_counting(rooms: &[SyncedRoom], total: Option<u32>) -> Respon
         })
         .collect();
     let synced: Map<String, Value> = rooms.iter().map(|room| (room.id.clone(), room.to_json())).collect();
-    let lists = total.map_or_else(|| json!({}), |total| json!({ "all_rooms": { "count": total } }));
-    ResponseTemplate::new(200).set_body_json(json!({
+    json!({
         "pos": "0",
-        "lists": lists,
+        "lists": counted_lists(total),
         "rooms": synced,
         "extensions": {
             "account_data": {
@@ -303,7 +403,7 @@ fn room_list_answer_counting(rooms: &[SyncedRoom], total: Option<u32>) -> Respon
                 "rooms": space_orders,
             },
         },
-    }))
+    })
 }
 
 /// The room list's sliding sync requests, for a test to answer.
@@ -320,35 +420,95 @@ fn sliding_sync_on(connection: &str) -> MockBuilder {
 }
 
 /// What the mock homeserver answers the room list's sync with, which a test
-/// changes while the sync runs.
+/// changes while the sync runs. As a server does, it sends the rooms to a
+/// sync that is starting and after each change, until a request shows
+/// the client has that answer, and no room to the requests after it.
 #[derive(Clone)]
 pub struct RoomListAnswer {
-    /// The answer every request gets now.
-    answer: Arc<Mutex<ResponseTemplate>>,
+    /// The rooms now, and how far the client has synced.
+    answer: Arc<Mutex<RoomList>>,
     /// Whether the answer counts the account's rooms.
     counted: bool,
 }
 
+/// How long the mock homeserver holds a sync request it has nothing new
+/// for: short, so a test's change is sent soon after.
+const UNCHANGED_SYNC_HOLD: Duration = Duration::from_millis(50);
+
+/// The rooms a [`RoomListAnswer`] holds.
+struct RoomList {
+    /// The answer's body when it carries the rooms.
+    rooms: Value,
+    /// The answer's body when it carries none.
+    unchanged: Value,
+    /// The `pos` the next answer gives.
+    next_pos: u64,
+    /// The `pos` of the last answer that carried the rooms.
+    rooms_pos: Option<u64>,
+}
+
+impl RoomList {
+    /// `rooms`, not yet sent, counting `total` rooms or none.
+    fn new(rooms: &[SyncedRoom], total: Option<u32>) -> Self {
+        Self {
+            rooms: room_list_body(rooms, total),
+            unchanged: unchanged_room_list_body(total),
+            next_pos: 1,
+            rooms_pos: None,
+        }
+    }
+
+    /// The answer to a request that synced as far as `pos`: the rooms
+    /// unless the client already has them.
+    fn answer(&mut self, pos: Option<u64>) -> ResponseTemplate {
+        let has_rooms = pos.zip(self.rooms_pos).is_some_and(|(pos, rooms)| pos >= rooms);
+        let mut body = if has_rooms {
+            self.unchanged.clone()
+        } else {
+            self.rooms_pos = Some(self.next_pos);
+            self.rooms.clone()
+        };
+        if let Some(fields) = body.as_object_mut() {
+            fields.insert("pos".to_owned(), json!(self.next_pos.to_string()));
+        }
+        self.next_pos = self.next_pos.saturating_add(1);
+        let answer = ResponseTemplate::new(200).set_body_json(body);
+        if has_rooms {
+            // A server holds a request it has nothing new for.
+            answer.set_delay(UNCHANGED_SYNC_HOLD)
+        } else {
+            answer
+        }
+    }
+}
+
 impl RoomListAnswer {
-    /// Answers every later request with `rooms`, counting `total` rooms
-    /// when the answer was mounted with a count.
+    /// Answers with `rooms` from the next request on, counting `total`
+    /// rooms when the answer was mounted with a count.
     pub fn set(&self, rooms: &[SyncedRoom], total: u32) {
-        *self.answer.lock().unwrap_or_else(PoisonError::into_inner) =
-            room_list_answer_counting(rooms, self.counted.then_some(total));
+        let mut answer = self.answer.lock().unwrap_or_else(PoisonError::into_inner);
+        let next_pos = answer.next_pos;
+        *answer = RoomList::new(rooms, self.counted.then_some(total));
+        answer.next_pos = next_pos;
     }
 }
 
 impl Respond for RoomListAnswer {
-    fn respond(&self, _request: &Request) -> ResponseTemplate {
-        self.answer.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    fn respond(&self, request: &Request) -> ResponseTemplate {
+        let pos = request
+            .url
+            .query_pairs()
+            .find_map(|(name, value)| (name == "pos").then(|| value.parse().ok()).flatten());
+        self.answer.lock().unwrap_or_else(PoisonError::into_inner).answer(pos)
     }
 }
 
 /// Mounts `/versions` with Simplified Sliding Sync (MSC4186) on, an empty
 /// answer to the encryption sync, and an answer to the room list's sync
-/// holding `rooms`, counting `total` rooms. Every request is answered at
-/// once. This `/versions` takes precedence over one mounted without the
-/// feature. Returns the room list's answer, for the test to change.
+/// holding `rooms`, counting `total` rooms. A request with something new
+/// to send is answered at once, and any other after a short hold. This
+/// `/versions` takes precedence over one mounted without the feature.
+/// Returns the room list's answer, for the test to change.
 ///
 /// wiremock 0.6.5 sorts its mocks by priority in place, after which a
 /// scoped mock's guard removes the wrong one; answers here change through
@@ -379,11 +539,15 @@ async fn mount_sliding_sync_counting(
         .mount()
         .await;
     sliding_sync_on(ENCRYPTION_CONNECTION)
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "pos": "0" })))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({ "pos": "0" }))
+                .set_delay(UNCHANGED_SYNC_HOLD),
+        )
         .mount(server.server())
         .await;
     let answer = RoomListAnswer {
-        answer: Arc::new(Mutex::new(room_list_answer_counting(rooms, total))),
+        answer: Arc::new(Mutex::new(RoomList::new(rooms, total))),
         counted: total.is_some(),
     };
     room_list_sync()
@@ -475,6 +639,106 @@ pub async fn mount_hierarchy(server: &MatrixMockServer, space: &str, children: &
             "^/_matrix/client/v1/rooms/{}/hierarchy$",
             room_id_pattern(space)
         )))
+        .respond_with(answer.clone())
+        .mount(server.server())
+        .await;
+    answer
+}
+
+/// What the mock homeserver answers a room's `/messages` with, which a
+/// test changes while the client runs.
+#[derive(Clone)]
+pub struct MessagesAnswer {
+    /// The room the events are in.
+    room: String,
+    /// The answer every request gets now.
+    answer: Arc<Mutex<ResponseTemplate>>,
+    /// How many requests have been answered.
+    answered: Arc<AtomicUsize>,
+}
+
+impl MessagesAnswer {
+    /// Answers every later request with `events`, oldest first, and `end`
+    /// as the token for the page before them; `None` says the room starts
+    /// here.
+    pub fn set(&self, events: &[SyncedEvent], end: Option<&str>) {
+        *self.answer.lock().unwrap_or_else(PoisonError::into_inner) = messages_answer(&self.room, events, end);
+    }
+
+    /// Refuses every later request with `errcode` and `error`.
+    pub fn refuse(&self, errcode: &str, error: &str) {
+        *self.answer.lock().unwrap_or_else(PoisonError::into_inner) =
+            ResponseTemplate::new(403).set_body_json(json!({ "errcode": errcode, "error": error }));
+    }
+
+    /// Answers every later request with the bare HTTP status `status`,
+    /// as a proxy in front of a stopped homeserver does.
+    pub fn fail_with_status(&self, status: u16) {
+        *self.answer.lock().unwrap_or_else(PoisonError::into_inner) = ResponseTemplate::new(status);
+    }
+
+    /// How many requests the server has answered.
+    #[must_use]
+    pub fn answered(&self) -> usize {
+        self.answered.load(Ordering::SeqCst)
+    }
+}
+
+impl Respond for MessagesAnswer {
+    fn respond(&self, _request: &Request) -> ResponseTemplate {
+        let answer = self.answer.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        self.answered.fetch_add(1, Ordering::SeqCst);
+        answer
+    }
+}
+
+/// A page of `room`'s `/messages` going backwards: `events`, given oldest
+/// first and sent newest first, and `end` as the token for the page before
+/// them.
+#[must_use]
+pub fn messages_answer(room: &str, events: &[SyncedEvent], end: Option<&str>) -> ResponseTemplate {
+    let chunk: Vec<Value> = events
+        .iter()
+        .rev()
+        .map(|event| {
+            let mut event = event.to_json();
+            if let Some(fields) = event.as_object_mut() {
+                fields.insert("room_id".to_owned(), json!(room));
+            }
+            event
+        })
+        .collect();
+    let mut body = json!({ "start": OLDER_EVENTS, "chunk": chunk });
+    if let (Some(end), Some(fields)) = (end, body.as_object_mut()) {
+        fields.insert("end".to_owned(), json!(end));
+    }
+    ResponseTemplate::new(200).set_body_json(body)
+}
+
+/// The requests for a page of `room`'s `/messages`.
+#[must_use]
+pub fn messages_requests(room: &str) -> MockBuilder {
+    Mock::given(method("GET")).and(path_regex(format!(
+        "^/_matrix/client/v3/rooms/{}/messages$",
+        room_id_pattern(room)
+    )))
+}
+
+/// Mounts the answer to `room`'s `/messages`: `events`, oldest first, and
+/// `end` as the token for the page before them (`None` says the room
+/// starts here). Returns the answer, for the test to change or refuse.
+pub async fn mount_messages(
+    server: &MatrixMockServer,
+    room: &str,
+    events: &[SyncedEvent],
+    end: Option<&str>,
+) -> MessagesAnswer {
+    let answer = MessagesAnswer {
+        room: room.to_owned(),
+        answer: Arc::new(Mutex::new(messages_answer(room, events, end))),
+        answered: Arc::new(AtomicUsize::new(0)),
+    };
+    messages_requests(room)
         .respond_with(answer.clone())
         .mount(server.server())
         .await;
@@ -607,6 +871,25 @@ pub async fn refuse_kept_values(account: &Account, refused: bool) -> Result<(), 
 /// See [`SeamError`].
 pub async fn forget_server_versions(account: &Account) -> Result<(), SeamError> {
     account.forget_server_versions().await
+}
+
+/// Makes opening a room's timeline fail on `account`'s store, as a store
+/// that won't answer does, until [`mend_timelines`].
+///
+/// # Errors
+///
+/// See [`SeamError`].
+pub async fn break_timelines(account: &Account) -> Result<(), SeamError> {
+    account.set_broken(Seam::Timelines, true).await
+}
+
+/// Lets timelines open on `account`'s store again.
+///
+/// # Errors
+///
+/// See [`SeamError`].
+pub async fn mend_timelines(account: &Account) -> Result<(), SeamError> {
+    account.set_broken(Seam::Timelines, false).await
 }
 
 /// The rows `account`'s store keeps for `space`, read from the store

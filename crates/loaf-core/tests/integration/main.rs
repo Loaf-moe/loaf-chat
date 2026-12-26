@@ -26,3 +26,5 @@ mod stores;
 mod support;
 #[cfg(test)]
 mod sync;
+#[cfg(test)]
+mod timeline;

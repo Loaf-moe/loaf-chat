@@ -324,15 +324,18 @@ pub(crate) enum Seam {
     SyncSetup,
     /// Keeping a value with the store.
     KeptValues,
+    /// Opening a room's timeline.
+    Timelines,
 }
 
 #[cfg(any(test, feature = "test-support"))]
 impl Seam {
     /// The store's custom value that says this is broken.
-    const fn key(self) -> &'static [u8] {
+    pub(crate) const fn key(self) -> &'static [u8] {
         match self {
             Self::SyncSetup => b"loaf.test.fail_sync_setup",
             Self::KeptValues => b"loaf.test.refuse_kept_values",
+            Self::Timelines => b"loaf.test.fail_timelines",
         }
     }
 }

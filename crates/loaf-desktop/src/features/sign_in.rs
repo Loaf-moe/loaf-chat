@@ -11,7 +11,7 @@ use alloc::rc::Rc;
 use gpui::{Context, Entity, Subscription, Task, Window};
 use loaf_core::session::{DiscoverError, RestoreError, Server, SessionState, SignedOut};
 
-use crate::bridge::SessionModel;
+use crate::bridge::ObservedSession;
 
 use crate::messages;
 
@@ -122,7 +122,7 @@ fn restore_error_of(state: &SessionState) -> Option<RestoreError> {
 impl SignInScreen {
     /// A screen discovering `home` through `signed_out`, the signed-out
     /// state `session` holds.
-    pub fn new(home: String, signed_out: SignedOut, session: &Entity<SessionModel>, cx: &mut Context<Self>) -> Self {
+    pub fn new(home: String, signed_out: SignedOut, session: &Entity<ObservedSession>, cx: &mut Context<Self>) -> Self {
         let screen = Self::discover(&signed_out, home.clone(), None, cx);
         let observing = cx.observe(session, |this, session, cx| {
             this.show_restore_error(restore_error_of(session.read(cx).state()), cx);

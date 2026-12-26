@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 async-trait = "0.1.92"
+chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 eyeball = "0.8.8"
 eyeball-im = "0.9.1"
 # Unicode character properties; already in the tree under `url`.

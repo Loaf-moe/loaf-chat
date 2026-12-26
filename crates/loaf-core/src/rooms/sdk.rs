@@ -26,13 +26,14 @@ use matrix_sdk::ruma::{OwnedEventId, OwnedRoomId, RoomId as SdkRoomId};
 use matrix_sdk::sync::{JoinedRoomUpdate, RoomUpdates, State as StateUpdates};
 use matrix_sdk::{Client, HttpError, RoomHeroWithProfile, RoomState, StoreError};
 use matrix_sdk_ui::room_list_service::{
-    self, RoomList, RoomListDynamicEntriesController, RoomListItem, RoomListLoadingState,
+    self, RoomList, RoomListDynamicEntriesController, RoomListItem, RoomListLoadingState, RoomListService,
 };
 use matrix_sdk_ui::spaces::room_list::SpaceRoomListPaginationState;
 use matrix_sdk_ui::spaces::{SpaceFilter, SpaceRoom, SpaceRoomList, SpaceService};
 use matrix_sdk_ui::sync_service::{self, State, SyncService};
 use serde::Deserialize;
 use tokio::select;
+use tokio::sync::Mutex;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{sleep, timeout};
 
@@ -41,6 +42,7 @@ use super::rows::{Child, DirectRoom, Person, SpaceTree, given_name, room_name};
 use super::{Channel, RoomId, Space, SpaceRow};
 use crate::retry::next_retry;
 use crate::session::{MatrixClient, Refusal, Unreachable, UserId};
+use crate::timeline::JoinedRoom;
 
 /// The store's custom value that says a sync has finished on this device.
 /// Sign-out deletes the store, and the value with it.
@@ -73,6 +75,31 @@ pub(crate) struct AccountSync {
     all_rooms: RoomList,
     /// The account's joined spaces and the rooms inside them.
     spaces: Arc<SpaceService>,
+    /// The rooms opened last, which sync brings every event of.
+    recent_rooms: Arc<RecentRooms>,
+}
+
+/// How many rooms sync brings every event of: the ones opened last.
+const SUBSCRIBED_ROOMS: usize = 5;
+
+/// The rooms an account opened last, newest first, which sync brings
+/// every event of.
+#[derive(Default)]
+pub(crate) struct RecentRooms(Mutex<VecDeque<OwnedRoomId>>);
+
+impl RecentRooms {
+    /// Puts `room` first and asks `room_list` to sync every event of the
+    /// [`SUBSCRIBED_ROOMS`] opened last. Rooms opened at once are asked
+    /// for one after the other, so what sync is asked for last holds
+    /// every one of them.
+    pub(crate) async fn open(&self, room: &SdkRoomId, room_list: &RoomListService) {
+        let mut rooms = self.0.lock().await;
+        rooms.retain(|opened| opened != room);
+        rooms.push_front(room.to_owned());
+        rooms.truncate(SUBSCRIBED_ROOMS);
+        let subscribed: Vec<&SdkRoomId> = rooms.iter().map(AsRef::as_ref).collect();
+        room_list.set_room_subscriptions(&subscribed).await;
+    }
 }
 
 /// What the sync service is doing.
@@ -153,6 +180,7 @@ impl AccountSync {
             service,
             all_rooms,
             spaces,
+            recent_rooms: Arc::default(),
         })
     }
 
@@ -321,6 +349,20 @@ impl AccountSync {
             .sdk()
             .get_room(space.sdk())
             .is_some_and(|room| room.is_space() && room.state() == RoomState::Joined)
+    }
+
+    /// `room`, when it is a room the account has joined.
+    pub(crate) fn joined_room(&self, room: &RoomId) -> Option<JoinedRoom> {
+        let room = self
+            .client
+            .sdk()
+            .get_room(room.sdk())
+            .filter(|room| room.state() == RoomState::Joined)?;
+        Some(JoinedRoom::new(
+            room,
+            self.service.room_list_service(),
+            Arc::clone(&self.recent_rooms),
+        ))
     }
 
     /// Every space the account has joined, top-level or not.

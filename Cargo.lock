@@ -4689,6 +4689,7 @@ name = "loaf-core"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "chrono",
  "eyeball",
  "eyeball-im",
  "futures-util",
@@ -4716,7 +4717,9 @@ dependencies = [
  "apple-native-keyring-store",
  "ashpd",
  "async-trait",
+ "chrono",
  "frust-auth-session",
+ "futures-util",
  "gpui-base",
  "gpui-component",
  "gpui-kit-assets",

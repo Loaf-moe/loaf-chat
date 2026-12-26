@@ -1,0 +1,275 @@
+//! A room's messages, as rows ready to draw that stay current, and how far
+//! they have loaded.
+
+/// How far the messages have loaded, and why a load failed.
+mod load;
+/// The rows, and how days and runs are worked out.
+mod rows;
+/// The only place in `timeline` that touches matrix-sdk's types.
+mod sdk;
+
+pub use load::{Load, LoadError, OlderLoad, TimelineState, TimelineStates};
+pub use rows::{
+    Date, Emote, EventId, Message, MessageContent, Notice, RowKey, RunPlace, Sender, Text, TimelineRow, Timestamp,
+    Unknown,
+};
+pub(crate) use sdk::JoinedRoom;
+
+use alloc::sync::{Arc, Weak};
+use core::fmt;
+use core::time::Duration;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use eyeball::SharedObservable;
+use eyeball_im::ObservableVector;
+use futures_util::future::{self, BoxFuture, Either};
+use futures_util::{StreamExt as _, pin_mut};
+use tokio::sync::{Notify, watch};
+use tokio::time::{sleep, timeout};
+
+use crate::retry::next_retry;
+use crate::rooms::{AbortOnDrop, LiveList, reconcile};
+use rows::{Item, rows_of};
+use sdk::LiveTimeline;
+
+/// How long a page that loaded waits for its rows before its state is
+/// published: a page whose events draw no row brings none.
+const ROWS_WAIT: Duration = Duration::from_secs(2);
+
+/// A room's messages, kept current for as long as this is held. Dropping
+/// it stops the work and ends everything it handed out; so does signing
+/// out.
+pub struct Timeline {
+    /// What the task that follows the room keeps; gone once the task is.
+    shared: Weak<Shared>,
+    /// The task that follows the room, stopped when this is dropped.
+    _task: AbortOnDrop,
+}
+
+/// What a timeline's task keeps current.
+struct Shared {
+    /// The room's rows, oldest first.
+    rows: Mutex<ObservableVector<TimelineRow>>,
+    /// How far the messages have loaded.
+    state: SharedObservable<TimelineState>,
+    /// Wakes the task to load a page of older messages.
+    older_wanted: Notify,
+    /// The oldest event the rows show.
+    oldest_shown: watch::Sender<Option<EventId>>,
+}
+
+impl Timeline {
+    /// A timeline of `room`, kept current by work that `spawn` runs in a
+    /// task.
+    pub(crate) fn following(room: JoinedRoom, spawn: impl FnOnce(BoxFuture<'static, ()>) -> AbortOnDrop) -> Self {
+        let shared = Arc::new(Shared {
+            rows: Mutex::default(),
+            state: SharedObservable::new(TimelineState::opening()),
+            older_wanted: Notify::new(),
+            oldest_shown: watch::Sender::new(None),
+        });
+        let held = Arc::downgrade(&shared);
+        Self {
+            shared: held,
+            _task: spawn(Box::pin(async move { shared.follow(&room).await })),
+        }
+    }
+
+    /// The room's rows, oldest first: each day that has messages, then
+    /// its messages and emotes. The list ends when this timeline is
+    /// dropped or the account signs out.
+    #[must_use]
+    pub fn rows(&self) -> LiveList<TimelineRow> {
+        self.shared
+            .upgrade()
+            .map_or_else(LiveList::ended, |shared| LiveList::from(&*lock(&shared.rows)))
+    }
+
+    /// How far the messages have loaded, now and as it changes; its first
+    /// `next()` yields the current state at once. The states end when
+    /// this timeline is dropped or the account signs out.
+    #[must_use]
+    pub fn states(&self) -> TimelineStates {
+        self.shared.upgrade().map_or_else(TimelineStates::ended, |shared| {
+            TimelineStates::new(shared.state.subscribe_reset())
+        })
+    }
+
+    /// Loads a page of the messages before the oldest one held, which
+    /// arrive as rows above it. Does nothing until the newest messages
+    /// have loaded, while a page is loading or being retried, and once
+    /// the room's first event is held.
+    pub fn load_older(&self) {
+        let Some(shared) = self.shared.upgrade() else {
+            return;
+        };
+        let mut started = false;
+        shared.state.update_if(|state| {
+            started = state.newest == Load::Loaded && state.older == OlderLoad::More;
+            if started {
+                state.older = OlderLoad::Loading;
+            }
+            started
+        });
+        if started {
+            shared.older_wanted.notify_one();
+        }
+    }
+}
+
+// Shows whether the timeline still follows its room.
+impl fmt::Debug for Timeline {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Timeline")
+            .field("following", &(self.shared.strong_count() > 0))
+            .finish_non_exhaustive()
+    }
+}
+
+impl Shared {
+    /// Asks sync for every event of `room`, then keeps the rows and the
+    /// state showing its messages for as long as it is polled. Dropping
+    /// this future drops them, which ends every list and every state
+    /// handed out.
+    async fn follow(&self, room: &JoinedRoom) {
+        room.subscribe().await;
+        let timeline = retried(
+            || LiveTimeline::build(room),
+            |error| self.set_newest(Load::Failed(error)),
+        )
+        .await;
+        let (items, changes) = timeline.items().await;
+        let holds_an_event = items.iter().any(|item| matches!(item, Item::Event(_)));
+        self.show(items);
+        self.set_newest(if holds_an_event { Load::Loaded } else { Load::Loading });
+        let show_changes = async {
+            pin_mut!(changes);
+            while let Some(items) = changes.next().await {
+                self.show(items);
+            }
+        };
+        let load_pages = async {
+            if !holds_an_event {
+                self.load_newest(&timeline).await;
+            }
+            self.load_older_pages(&timeline).await
+        };
+        // Runs after `load_pages` on each wake, so a page that reached the
+        // start is published before a later loss of it is.
+        let reopen_older = async {
+            let short_of_start = timeline.short_of_start().await;
+            pin_mut!(short_of_start);
+            while short_of_start.next().await.is_some() {
+                self.state.update_if(|state| {
+                    let at_start = state.older == OlderLoad::Start;
+                    if at_start {
+                        state.older = OlderLoad::More;
+                    }
+                    at_start
+                });
+            }
+        };
+        future::join3(show_changes, load_pages, reopen_older).await;
+    }
+
+    /// Shows `items` as the room's rows.
+    fn show(&self, items: Vec<Item>) {
+        let oldest = items.iter().find_map(|item| match item {
+            Item::Event(event) => Some(event.id.clone()),
+            Item::Day(_) => None,
+        });
+        reconcile(&mut lock(&self.rows), rows_of(items));
+        self.oldest_shown.send_if_modified(|shown| {
+            let changed = *shown != oldest;
+            *shown = oldest;
+            changed
+        });
+    }
+
+    /// Loads the newest messages of a room that holds no event: they
+    /// have loaded once a page has, or once sync brings an event, which
+    /// ends the tries of that page. A page that fails is tried again
+    /// until it loads.
+    async fn load_newest(&self, timeline: &LiveTimeline) {
+        let mut oldest_shown = self.oldest_shown.subscribe();
+        let page = self.load_page(timeline, |error| self.set_newest(Load::Failed(error)));
+        let synced = async { drop(oldest_shown.wait_for(Option::is_some).await) };
+        pin_mut!(page, synced);
+        let older = match future::select(page, synced).await {
+            Either::Left((older, _synced)) => older,
+            Either::Right(((), _page)) => OlderLoad::More,
+        };
+        self.state.set(TimelineState {
+            newest: Load::Loaded,
+            older,
+        });
+    }
+
+    /// Loads a page of older messages each time one is asked for. A page
+    /// that fails is tried again until it loads.
+    async fn load_older_pages(&self, timeline: &LiveTimeline) -> ! {
+        loop {
+            self.older_wanted.notified().await;
+            let older = self
+                .load_page(timeline, |error| self.set_older(OlderLoad::Failed(error)))
+                .await;
+            self.set_older(older);
+        }
+    }
+
+    /// Loads a page of older messages, trying again after each failure,
+    /// which goes to `report`. Gives what the page says of older ones,
+    /// once the rows start at an older event, or after [`ROWS_WAIT`]
+    /// when the page brings none: the SDK answers before its timeline
+    /// holds the page, a caller told of more may ask for the next page
+    /// at once, and one told of the start draws the rows as all there
+    /// are. A page that reached the start says there are more when a
+    /// sync that skipped events has since left the timeline short of it.
+    async fn load_page(&self, timeline: &LiveTimeline, report: impl FnMut(LoadError)) -> OlderLoad {
+        let mut oldest_shown = self.oldest_shown.subscribe();
+        let before = oldest_shown.borrow_and_update().clone();
+        let older = retried(|| timeline.load_older(), report).await;
+        // A timeout means the page brought no rows.
+        drop(timeout(ROWS_WAIT, oldest_shown.wait_for(|oldest| *oldest != before)).await);
+        if older == OlderLoad::Start && timeline.is_short_of_start().await {
+            OlderLoad::More
+        } else {
+            older
+        }
+    }
+
+    /// Publishes `newest` as the state of the newest messages.
+    fn set_newest(&self, newest: Load) {
+        self.state.update(|state| state.newest = newest);
+    }
+
+    /// Publishes `older` as the state of the older messages.
+    fn set_older(&self, older: OlderLoad) {
+        self.state.update(|state| state.older = older);
+    }
+}
+
+/// What `attempt` gives once it works: each failure goes to `report`,
+/// and the next try comes after the doubling wait.
+async fn retried<T, Fut>(mut attempt: impl FnMut() -> Fut, mut report: impl FnMut(LoadError)) -> T
+where
+    Fut: Future<Output = Result<T, LoadError>>,
+{
+    let mut wait: Option<Duration> = None;
+    loop {
+        match attempt().await {
+            Ok(loaded) => return loaded,
+            Err(error) => {
+                report(error);
+                let delay = next_retry(wait);
+                wait = Some(delay);
+                sleep(delay).await;
+            }
+        }
+    }
+}
+
+/// Locks `mutex`, whether or not a holder panicked.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}

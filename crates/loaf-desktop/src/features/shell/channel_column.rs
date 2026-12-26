@@ -62,6 +62,28 @@ impl RenderOnce for ChannelColumn {
     }
 }
 
+/// The room the row keyed `key` opens, among a space's `rows`.
+pub fn space_room(rows: &[SpaceRow], key: &str) -> Option<RoomId> {
+    rows.iter().zip(category_keys(rows)).find_map(|(row, category)| {
+        let SpaceRow::Channel(channel) = row else {
+            return None;
+        };
+        (channel_row(channel, category.as_deref()).key().as_ref() == key).then(|| channel.id.clone())
+    })
+}
+
+/// The room the row keyed `key` opens, among Home's direct rows and rooms.
+pub fn home_room(direct: &[DirectRow], rooms: &[Channel], key: &str) -> Option<RoomId> {
+    let conversations = direct.iter().filter_map(|row| match row {
+        DirectRow::Conversation { room, name: _, kind: _ } | DirectRow::Nested { room, name: _ } => Some(room),
+        DirectRow::Person { user: _, name: _ } => None,
+    });
+    conversations
+        .chain(rooms.iter().map(|room| &room.id))
+        .find(|room| room.as_str() == key)
+        .cloned()
+}
+
 /// A space's rows as the column lists them: each category a section
 /// labelled with its path, each channel a row with the hash, muted with a
 /// disabled join when the account isn't in it.
