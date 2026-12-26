@@ -452,7 +452,7 @@ impl Session {
         store: &StoreKey,
     ) -> Result<(StoredSession, AccountServices), FinishError> {
         let session = client.stored_session(&store.name, &store.passphrase).await?;
-        let rooms = RoomsService::new(client, &session.user, Arc::clone(&self.media), &self.runtime).await?;
+        let services = self.set_up_sync(client, &session.user).await?;
         self.write_session(&session).await?;
         Ok((session, services))
     }
@@ -467,7 +467,7 @@ impl Session {
         #[cfg(any(test, feature = "test-support"))]
         client.fail_if_broken(Seam::SyncSetup).await?;
         let profile = AccountProfile::load(client).await;
-        let rooms = RoomsService::new(client, user, &self.runtime, profile.clone()).await?;
+        let rooms = RoomsService::new(client, user, Arc::clone(&self.media), &self.runtime, profile.clone()).await?;
         Ok(AccountServices { rooms, profile })
     }
 
@@ -523,13 +523,8 @@ impl Session {
             client.close_stores().await;
             return Err(RestoreError::KeysMissing);
         }
-        match RoomsService::new(&client, &session.user, Arc::clone(&self.media), &self.runtime).await {
-            Ok(rooms) => Ok(Some(ReadyClient {
-                client,
-                rooms,
-                store,
-                login: Login::from(session),
-            })),
+        match self.set_up_sync(&client, &session.user).await {
+            Ok(services) => Ok(Some(ReadyClient::new(client, services, store, session))),
             Err(error) => {
                 client.close_stores().await;
                 Err(error.into())

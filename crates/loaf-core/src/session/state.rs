@@ -16,10 +16,8 @@ use super::sign_in::Server;
 use super::stored::StoredSession;
 use super::{DeviceId, UserId};
 #[cfg(any(test, feature = "test-support"))]
-use crate::calls::{
-    CallError, extend_call_membership, forget_encryption, restart_delayed_leave, set_call_memberships_broken,
-};
-use crate::rooms::{Profiles, Rooms};
+use crate::calls::{CallError, extend_call_membership, forget_encryption, restart_delayed_leave};
+use crate::rooms::Rooms;
 #[cfg(any(test, feature = "test-support"))]
 use crate::rooms::{RoomId, SpaceRow, kept_space_rows};
 #[cfg(any(test, feature = "test-support"))]
@@ -251,49 +249,38 @@ impl Account {
             .await?)
     }
 
-    /// Makes reading who is in a call fail on this sign-in's store when
-    /// `broken`, and work again when not, for tests; nothing once it has
-    /// been signed out.
+    /// Makes this sign-in not know whether the voice channel `room` is
+    /// encrypted.
     ///
     /// # Errors
     ///
-    /// The store wouldn't take the change.
-    pub(crate) async fn set_call_memberships_broken(&self, broken: bool) -> Result<(), matrix_sdk::StoreError> {
-        let Some(client) = self.session.client_of(&self.login.device) else {
-            return Ok(());
-        };
-        self.session
-            .run(async move { set_call_memberships_broken(&client, broken).await })
-            .await
-    }
-
-    /// Makes this sign-in not know whether the voice channel `room` is
-    /// encrypted, for tests; nothing once it has been signed out.
-    pub(crate) async fn forget_encryption(&self, room: &RoomId) {
-        let Some(client) = self.session.client_of(&self.login.device) else {
-            return;
-        };
+    /// [`Ended`] once the account has been signed out.
+    pub(crate) async fn forget_encryption(&self, room: &RoomId) -> Result<(), Ended> {
+        let client = self.client()?;
         let room = room.clone();
         self.session
             .run(async move { forget_encryption(&client, &room).await })
             .await;
+        Ok(())
     }
 
-    /// Puts the delayed leave `delay_id` of `room`'s call off once, for
-    /// tests; returns whether the homeserver did. False once this sign-in
-    /// has been signed out.
-    pub(crate) async fn restart_delayed_leave(&self, room: &RoomId, delay_id: &str) -> bool {
-        let Some(client) = self.session.client_of(&self.login.device) else {
-            return false;
-        };
+    /// Puts the delayed leave `delay_id` of `room`'s call off once; returns
+    /// whether the homeserver did.
+    ///
+    /// # Errors
+    ///
+    /// [`Ended`] once the account has been signed out.
+    pub(crate) async fn restart_delayed_leave(&self, room: &RoomId, delay_id: &str) -> Result<bool, Ended> {
+        let client = self.client()?;
         let (room, delay_id) = (room.clone(), delay_id.to_owned());
-        self.session
+        Ok(self
+            .session
             .run(async move { restart_delayed_leave(&client, &room, delay_id).await })
-            .await
+            .await)
     }
 
     /// Extends this device's membership in `room`'s call, on the backend at
-    /// `service_url`, to `lifetimes` lifetimes, for tests.
+    /// `service_url`, to `lifetimes` lifetimes.
     ///
     /// # Errors
     ///
@@ -305,9 +292,7 @@ impl Account {
         service_url: &str,
         lifetimes: u32,
     ) -> Result<(), CallError> {
-        let Some(client) = self.session.client_of(&self.login.device) else {
-            return Err(CallError::NotAVoiceChannel);
-        };
+        let client = self.client().map_err(|Ended| CallError::NotAVoiceChannel)?;
         let (room, service_url) = (room.clone(), service_url.to_owned());
         self.session
             .run(async move { extend_call_membership(&client, &room, &service_url, lifetimes).await })

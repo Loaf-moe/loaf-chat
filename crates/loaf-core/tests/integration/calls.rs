@@ -9,7 +9,7 @@ use loaf_core::core::Core;
 use loaf_core::fakes::FakeConnection;
 use loaf_core::ports::media_engine::{MediaEncryption, MediaEnd, MediaError, MediaEvent};
 use loaf_core::rooms::RoomId;
-use loaf_core::session::UserId;
+use loaf_core::session::{Ended, UserId};
 use loaf_core::test_support::{
     CallDevice, CallHomeserver, HeldResponse, MembersAnswer, RoomListAnswer, SyncedRoom, SyncedToDevice,
     ToDeviceAnswer, TokenService, break_call_memberships, extend_call_membership, forget_encryption,
@@ -66,7 +66,7 @@ async fn account_in_rooms(synced: &[SyncedRoom]) -> Fixture {
     let sync = mount_sliding_sync(&homeserver.mock, synced, u32::try_from(synced.len()).unwrap()).await;
     let to_device = mount_to_device(&homeserver.mock).await;
     let core = Box::pin(launch_signed_in(&homeserver, &device)).await;
-    wait_until_ready(&rooms(&core).sync()).await;
+    wait_until_ready(&mut rooms(&core).sync().unwrap()).await;
     Fixture {
         homeserver,
         device,
@@ -120,13 +120,13 @@ async fn account_in_lounge() -> Fixture {
 impl Fixture {
     /// The account's calls.
     fn calls(&self) -> Calls {
-        rooms(&self.core).calls()
+        rooms(&self.core).calls().unwrap()
     }
 
     /// Joins the lounge's call and waits until it is connected.
     async fn join_lounge(&self) {
         self.calls().join(&lounge());
-        wait_for_connection(&mut self.calls().status(), CallConnection::Connected).await;
+        wait_for_connection(&mut self.calls().status().unwrap(), CallConnection::Connected).await;
     }
 
     /// Answers with `answer` ahead of the call homeserver's own answers.
@@ -152,7 +152,7 @@ impl Fixture {
     /// Joins the lounge's call and waits for the error that ends it.
     async fn fail_to_join_lounge(&self) -> CallError {
         self.calls().join(&lounge());
-        let mut statuses = self.calls().status();
+        let mut statuses = self.calls().status().unwrap();
         loop {
             match next(&mut statuses).await.unwrap() {
                 CallStatus::Ended { room, error, during } => {
@@ -193,7 +193,7 @@ impl Fixture {
 
     /// Reads the statuses until a connected call has `unheard`.
     async fn wait_for_unheard(&self, unheard: &[CallError]) {
-        let mut statuses = self.calls().status();
+        let mut statuses = self.calls().status().unwrap();
         loop {
             match next(&mut statuses).await.unwrap() {
                 CallStatus::Active(call) if call.connection == CallConnection::Connected && call.unheard == unheard => {
@@ -212,7 +212,7 @@ impl Fixture {
     /// Reads the statuses until the call the account had joined has ended,
     /// and returns why.
     async fn wait_for_end(&self) -> CallError {
-        let mut statuses = self.calls().status();
+        let mut statuses = self.calls().status().unwrap();
         loop {
             if let CallStatus::Ended { room, error, during } = next(&mut statuses).await.unwrap() {
                 assert_eq!(room, lounge());
@@ -351,7 +351,7 @@ fn connection(status: &CallStatus) -> Option<CallConnection> {
 #[tokio::test]
 async fn joining_reports_joining_then_connected() {
     let fixture = account_in_lounge().await;
-    let mut statuses = fixture.calls().status();
+    let mut statuses = fixture.calls().status().unwrap();
     assert_eq!(next(&mut statuses).await, Some(CallStatus::None));
 
     fixture.device.media.hold_connects();
@@ -423,7 +423,7 @@ async fn the_token_request_names_the_room_and_device() {
 #[tokio::test]
 async fn an_encrypted_rooms_call_is_encrypted() {
     let fixture = account_in(SyncedRoom::voice(LOUNGE, "Lounge").encrypted()).await;
-    let mut statuses = fixture.calls().status();
+    let mut statuses = fixture.calls().status().unwrap();
     assert_eq!(next(&mut statuses).await, Some(CallStatus::None));
     fixture.device.media.hold_connects();
     fixture.calls().join(&lounge());
@@ -447,7 +447,10 @@ async fn leaving_disconnects_and_takes_the_membership_back() {
 
     let left = fixture.calls().leave();
     // The status doesn't wait for the homeserver.
-    assert_eq!(next(&mut fixture.calls().status()).await, Some(CallStatus::None));
+    assert_eq!(
+        next(&mut fixture.calls().status().unwrap()).await,
+        Some(CallStatus::None)
+    );
     left.await;
 
     assert!(fixture.device.media.connections()[0].disconnected);
@@ -491,7 +494,10 @@ async fn leaving_before_the_backend_connects_leaves_nothing_behind() {
     fixture.calls().leave().await;
     fixture.device.media.release_connects();
 
-    assert_eq!(next(&mut fixture.calls().status()).await, Some(CallStatus::None));
+    assert_eq!(
+        next(&mut fixture.calls().status().unwrap()).await,
+        Some(CallStatus::None)
+    );
     // The connect was dropped before it made a connection.
     assert_eq!(fixture.device.media.connections().len(), 0);
     assert_eq!(fixture.memberships(), NONE);
@@ -531,13 +537,13 @@ async fn joining_again_waits_for_the_leave_of_the_same_room() {
 async fn joining_the_call_the_account_is_in_changes_nothing() {
     let fixture = account_in_lounge().await;
     fixture.join_lounge().await;
-    let mut statuses = fixture.calls().status();
+    let mut statuses = fixture.calls().status().unwrap();
     let before = next(&mut statuses).await;
 
     fixture.calls().join(&lounge());
 
     // Leaving and joining again would have reported joining at once.
-    assert_eq!(next(&mut fixture.calls().status()).await, before);
+    assert_eq!(next(&mut fixture.calls().status().unwrap()).await, before);
     fixture.calls().leave().await;
     assert_eq!(next(&mut statuses).await, Some(CallStatus::None));
     assert_eq!(fixture.memberships().len(), 2);
@@ -551,7 +557,7 @@ async fn a_text_channel_has_no_call_to_join() {
     fixture.calls().join(&lounge());
 
     assert_eq!(
-        next(&mut fixture.calls().status()).await,
+        next(&mut fixture.calls().status().unwrap()).await,
         Some(CallStatus::Ended {
             room: lounge(),
             error: CallError::NotAVoiceChannel,
@@ -596,8 +602,9 @@ async fn signing_out_in_a_call_leaves_it() {
     let fixture = account_in_lounge().await;
     fixture.homeserver.mount_logout(empty_ok(), 1).await;
     fixture.join_lounge().await;
+    let rooms = rooms(&fixture.core);
     let calls = fixture.calls();
-    let mut statuses = calls.status();
+    let mut statuses = calls.status().unwrap();
 
     account(&fixture.core).unwrap().sign_out().await;
 
@@ -605,7 +612,8 @@ async fn signing_out_in_a_call_leaves_it() {
     assert_eq!(fixture.memberships().last(), Some(&json!({})));
     assert!(fixture.device.media.connections()[0].disconnected);
     calls.join(&lounge());
-    assert_eq!(next(&mut calls.status()).await, None);
+    assert!(matches!(calls.status(), Err(Ended)));
+    assert!(matches!(rooms.calls(), Err(Ended)));
 }
 
 #[tokio::test]
@@ -657,7 +665,7 @@ async fn joining_again_waits_out_a_delayed_leave_that_wasnt_cancelled() {
 
     // The delayed leave has most of its 8 s to go. A join that didn't wait
     // for it would connect in milliseconds.
-    let mut statuses = fixture.calls().status();
+    let mut statuses = fixture.calls().status().unwrap();
     let connected = wait_for_connection(&mut statuses, CallConnection::Connected);
     let _elapsed = timeout(Duration::from_millis(500), connected).await.unwrap_err();
     assert_eq!(fixture.device.media.connections().len(), 2);
@@ -798,7 +806,9 @@ async fn a_request_of_the_join_the_homeserver_refuses_ends_it() {
         (openid(), forbidden(), &refused),
     ] {
         let fixture = account_in_lounge().await;
-        forget_encryption(&account(&fixture.core).unwrap(), &lounge()).await;
+        forget_encryption(&account(&fixture.core).unwrap(), &lounge())
+            .await
+            .unwrap();
         fixture.answer(request.respond_with(answer)).await;
 
         assert_eq!(fixture.fail_to_join_lounge().await, *error);
@@ -809,7 +819,9 @@ async fn a_request_of_the_join_the_homeserver_refuses_ends_it() {
 #[tokio::test]
 async fn a_join_asks_the_homeserver_whether_a_room_it_doesnt_know_is_encrypted() {
     let fixture = account_in_lounge().await;
-    forget_encryption(&account(&fixture.core).unwrap(), &lounge()).await;
+    forget_encryption(&account(&fixture.core).unwrap(), &lounge())
+        .await
+        .unwrap();
     let encryption = Mock::given(method("GET")).and(path_regex("/state/m\\.room\\.encryption/?$"));
     let encrypted = ResponseTemplate::new(200).set_body_json(json!({ "algorithm": "m.megolm.v1.aes-sha2" }));
     fixture.answer(encryption.respond_with(encrypted)).await;
@@ -866,7 +878,7 @@ async fn a_call_is_joining_while_its_token_service_is_tried_again() {
         .await
         .unwrap_err();
 
-    let status = next(&mut fixture.calls().status()).await.unwrap();
+    let status = next(&mut fixture.calls().status().unwrap()).await.unwrap();
     assert_eq!(connection(&status), Some(CallConnection::Joining));
 }
 
@@ -1003,7 +1015,11 @@ async fn each_failed_join_leaves_no_membership_and_no_connection() {
             error,
             during: CallStage::Joining,
         };
-        assert_eq!(next(&mut fixture.calls().status()).await, Some(ended), "{fault:?}");
+        assert_eq!(
+            next(&mut fixture.calls().status().unwrap()).await,
+            Some(ended),
+            "{fault:?}"
+        );
     }
 }
 
@@ -1016,7 +1032,7 @@ async fn a_failed_join_can_be_joined_again() {
 
     fixture.calls().join(&lounge());
 
-    let mut statuses = fixture.calls().status();
+    let mut statuses = fixture.calls().status().unwrap();
     // The failed join's error is gone at once.
     let joining = next(&mut statuses).await.unwrap();
     assert_eq!(connection(&joining), Some(CallConnection::Joining));
@@ -1039,7 +1055,7 @@ async fn a_persons_key_reaches_the_backend_under_their_identity() {
     wait_until(async || fixture.connection_to(&theirs).unwrap().keys == expected).await;
     // A connection that drops keeps the keys it was given.
     fixture.emit(&theirs, MediaEvent::Reconnecting);
-    wait_for_connection(&mut fixture.calls().status(), CallConnection::Reconnecting).await;
+    wait_for_connection(&mut fixture.calls().status().unwrap(), CallConnection::Reconnecting).await;
     assert_eq!(fixture.connection_to(&theirs).unwrap().keys, expected);
 }
 
@@ -1055,7 +1071,7 @@ async fn a_key_that_comes_before_the_connection_is_kept() {
     fixture.wait_for_to_device().await;
     fixture.device.media.release_connects();
 
-    wait_for_connection(&mut fixture.calls().status(), CallConnection::Connected).await;
+    wait_for_connection(&mut fixture.calls().status().unwrap(), CallConnection::Connected).await;
     let expected = [("@myra:example.org:MYRA".to_owned(), 0, KEY.to_vec())];
     assert_eq!(fixture.connection_to(&theirs).unwrap().keys, expected);
 }
@@ -1121,7 +1137,7 @@ async fn a_key_sent_in_the_clear_to_an_encrypted_call_is_dropped() {
 
     // Reconnecting comes after the key would have been handed over.
     fixture.emit(&theirs, MediaEvent::Reconnecting);
-    wait_for_connection(&mut fixture.calls().status(), CallConnection::Reconnecting).await;
+    wait_for_connection(&mut fixture.calls().status().unwrap(), CallConnection::Reconnecting).await;
     assert_eq!(fixture.connection_to(&theirs).unwrap().keys, []);
 }
 
@@ -1131,10 +1147,10 @@ async fn a_dropped_connection_reconnects() {
     fixture.join_lounge().await;
 
     fixture.emit(&fixture.tokens, MediaEvent::Reconnecting);
-    wait_for_connection(&mut fixture.calls().status(), CallConnection::Reconnecting).await;
+    wait_for_connection(&mut fixture.calls().status().unwrap(), CallConnection::Reconnecting).await;
 
     fixture.emit(&fixture.tokens, MediaEvent::Reconnected);
-    wait_for_connection(&mut fixture.calls().status(), CallConnection::Connected).await;
+    wait_for_connection(&mut fixture.calls().status().unwrap(), CallConnection::Connected).await;
     assert_eq!(fixture.device.media.connections().len(), 1);
 }
 
@@ -1148,7 +1164,7 @@ async fn the_call_is_back_once_every_connection_is() {
     let fixture = account_in(room).await;
     fixture.join_lounge().await;
     wait_until(async || fixture.device.media.connections().len() == 2).await;
-    let mut statuses = fixture.calls().status();
+    let mut statuses = fixture.calls().status().unwrap();
     fixture.emit(&second, MediaEvent::Reconnecting);
     wait_for_connection(&mut statuses, CallConnection::Reconnecting).await;
     // The first connection's events are read before the second's.
@@ -1364,9 +1380,9 @@ async fn joining_a_second_call_leaves_the_first() {
     fixture.calls().join(&RoomId::try_from(STAGE).unwrap());
 
     // The first call's leave is never answered, and holds nothing up.
-    let mut statuses = fixture.calls().status();
+    let mut statuses = fixture.calls().status().unwrap();
     wait_for_connection(&mut statuses, CallConnection::Connected).await;
-    let status = next(&mut fixture.calls().status()).await.unwrap();
+    let status = next(&mut fixture.calls().status().unwrap()).await.unwrap();
     assert!(matches!(status, CallStatus::Active(call) if call.room.as_str() == STAGE));
     let connections = fixture.device.media.connections();
     assert_eq!(connections.len(), 2);
@@ -1395,9 +1411,9 @@ async fn two_joins_in_a_row_end_in_the_second_only() {
     fixture.calls().join(&RoomId::try_from(STAGE).unwrap());
     fixture.device.media.release_connects();
 
-    wait_for_connection(&mut fixture.calls().status(), CallConnection::Connected).await;
+    wait_for_connection(&mut fixture.calls().status().unwrap(), CallConnection::Connected).await;
 
-    let status = next(&mut fixture.calls().status()).await.unwrap();
+    let status = next(&mut fixture.calls().status().unwrap()).await.unwrap();
     assert!(matches!(status, CallStatus::Active(call) if call.room.as_str() == STAGE));
     assert_eq!(fixture.memberships(), NONE);
     assert_eq!(fixture.call_homeserver.memberships_sent(STAGE).len(), 1);
@@ -1415,7 +1431,7 @@ async fn a_delayed_leave_the_homeserver_already_sent_holds_no_rejoin_up() {
     // Waiting for a leave that may still come would take 8 s.
     fixture.calls().join(&lounge());
 
-    let mut statuses = fixture.calls().status();
+    let mut statuses = fixture.calls().status().unwrap();
     let connected = wait_for_connection(&mut statuses, CallConnection::Connected);
     timeout(Duration::from_secs(2), connected).await.unwrap();
     assert_eq!(fixture.memberships().len(), 3);
@@ -1427,11 +1443,11 @@ async fn a_delayed_leave_is_put_off_at_the_homeserver() {
     fixture.join_lounge().await;
     let account = account(&fixture.core).unwrap();
 
-    assert!(restart_delayed_leave(&account, &lounge(), "delay-1").await);
+    assert!(restart_delayed_leave(&account, &lounge(), "delay-1").await.unwrap());
     assert_eq!(fixture.call_homeserver.delay_restarts(), 1);
 
     fixture.call_homeserver.forget_delays();
-    assert!(!restart_delayed_leave(&account, &lounge(), "delay-1").await);
+    assert!(!restart_delayed_leave(&account, &lounge(), "delay-1").await.unwrap());
 }
 
 #[tokio::test]
@@ -1470,7 +1486,7 @@ async fn a_key_from_someone_who_isnt_in_the_room_is_dropped() {
     wait_until(async || fixture.connection_to(&second).is_some()).await;
     // Reconnecting comes after a waiting key would have been handed over.
     fixture.emit(&second, MediaEvent::Reconnecting);
-    wait_for_connection(&mut fixture.calls().status(), CallConnection::Reconnecting).await;
+    wait_for_connection(&mut fixture.calls().status().unwrap(), CallConnection::Reconnecting).await;
     assert_eq!(fixture.connection_to(&theirs).unwrap().keys, []);
     assert_eq!(fixture.connection_to(&second).unwrap().keys, []);
 }
@@ -1503,14 +1519,14 @@ async fn an_own_backend_that_fails_once_everyone_left_leaves_nobody_unheard() {
     let fixture = account_in(room.clone()).await;
     fixture.tokens.refuse(403, "M_FORBIDDEN", "not here");
     fixture.join_lounge().await;
-    let mut statuses = fixture.calls().status();
+    let mut statuses = fixture.calls().status().unwrap();
     let connected = next(&mut statuses).await;
 
     fixture.sync.set(&[room.left_call("@myra:example.org", "MYRA")], 1);
     wait_until(async || fixture.tokens.requests().len() == 1).await;
 
     let _elapsed = timeout(Duration::from_millis(200), statuses.next()).await.unwrap_err();
-    assert_eq!(next(&mut fixture.calls().status()).await, connected);
+    assert_eq!(next(&mut fixture.calls().status().unwrap()).await, connected);
 }
 
 #[tokio::test]
@@ -1549,7 +1565,7 @@ async fn a_call_is_connected_while_another_backend_is_still_tried() {
 
     fixture.join_lounge().await;
 
-    let status = next(&mut fixture.calls().status()).await.unwrap();
+    let status = next(&mut fixture.calls().status().unwrap()).await.unwrap();
     assert!(matches!(status, CallStatus::Active(call) if call.unheard.is_empty()));
     assert_eq!(fixture.device.media.connections().len(), 1);
     fixture.to_device.send(key_of(&carol(), LOUNGE, 0));
@@ -1675,7 +1691,7 @@ async fn signing_out_waits_for_no_media_connection_to_close() {
     fixture.homeserver.mount_logout(empty_ok(), 1).await;
     fixture.join_lounge().await;
     fixture.device.media.hang_disconnects_from(&fixture.tokens.sfu_host());
-    let mut statuses = fixture.calls().status();
+    let mut statuses = fixture.calls().status().unwrap();
 
     let account = account(&fixture.core).unwrap();
     timeout(Duration::from_secs(5), account.sign_out()).await.unwrap();
@@ -1691,7 +1707,7 @@ async fn someone_who_joins_a_failed_backend_is_unheard_once_it_fails_for_them() 
     let fixture = account_in(room.clone()).await;
     fixture.tokens.refuse(403, "M_FORBIDDEN", "not here");
     fixture.join_lounge().await;
-    let connected = next(&mut fixture.calls().status()).await;
+    let connected = next(&mut fixture.calls().status().unwrap()).await;
     let alone = room.left_call("@myra:example.org", "MYRA");
     fixture.sync.set(from_ref(&alone), 1);
     wait_until(async || fixture.tokens.requests().len() == 1).await;
@@ -1707,7 +1723,7 @@ async fn someone_who_joins_a_failed_backend_is_unheard_once_it_fails_for_them() 
         .set(&[alone.in_call_on(&fixture.tokens.url(), &[carol()])], 1);
     wait_until(async || fixture.tokens.requests().len() == 2).await;
 
-    assert_eq!(next(&mut fixture.calls().status()).await, connected);
+    assert_eq!(next(&mut fixture.calls().status().unwrap()).await, connected);
     fixture
         .device
         .media
@@ -1750,7 +1766,7 @@ async fn a_call_that_ends_while_reconnecting_had_been_joined() {
     let fixture = account_in_lounge().await;
     fixture.join_lounge().await;
     fixture.emit(&fixture.tokens, MediaEvent::Reconnecting);
-    wait_for_connection(&mut fixture.calls().status(), CallConnection::Reconnecting).await;
+    wait_for_connection(&mut fixture.calls().status().unwrap(), CallConnection::Reconnecting).await;
 
     fixture.emit(&fixture.tokens, MediaEvent::Ended(MediaEnd::Unreachable));
 
@@ -1770,7 +1786,7 @@ async fn leaving_the_room_while_joining_ends_the_join() {
 
     fixture.sync.set(&[lounge_room().left()], 1);
 
-    let mut statuses = fixture.calls().status();
+    let mut statuses = fixture.calls().status().unwrap();
     let ended = loop {
         let status = next(&mut statuses).await.unwrap();
         if connection(&status).is_none() {

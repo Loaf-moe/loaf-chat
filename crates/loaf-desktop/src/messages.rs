@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use chrono::{Datelike as _, Local, NaiveDate, TimeZone as _, Timelike as _};
+use chrono::{NaiveDate, Timelike as _};
 use loaf_core::calls::CallError;
 use loaf_core::ports::secret_store::SecretStoreError;
 use loaf_core::rooms::RequiredFeature;
@@ -618,7 +618,7 @@ fn request_cause<'error>(server: &str, cause: impl Into<RequestCause<'error>>) -
 
 #[cfg(test)]
 mod unit_tests {
-    use loaf_core::session::{PasswordError, UserId};
+    use loaf_core::session::UserId;
 
     use super::*;
 
@@ -698,6 +698,7 @@ mod unit_tests {
 
     #[test]
     fn each_call_error_names_what_failed() {
+        const NAME: &str = "loaf.moe";
         let carol = UserId::try_from("@carol:loaf.example").unwrap();
         let owned = str::to_owned;
         let refused = || (owned("M_FORBIDDEN"), owned("Not on the list"));
@@ -821,6 +822,7 @@ mod unit_tests {
 
     #[test]
     fn a_refusal_whose_text_ends_in_a_full_stop_has_one() {
+        const NAME: &str = "loaf.moe";
         let refused = call_error(
             "hangout",
             &CallError::MembershipRefused {
@@ -832,14 +834,6 @@ mod unit_tests {
         assert_eq!(
             refused,
             "loaf.moe refused the call membership: You are not in this room (M_FORBIDDEN)."
-        );
-    }
-
-    #[test]
-    fn a_failed_older_page_says_older_messages() {
-        assert_eq!(
-            couldnt_load_older_messages(NAME, &LoadError::CouldntReach(Unreachable::Connect)),
-            "Couldn't load older messages: can't reach loaf.moe."
         );
     }
 }

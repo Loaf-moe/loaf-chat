@@ -7,9 +7,11 @@ mod call_toasts;
 mod channel_column;
 mod conversation;
 mod profile_card;
+mod room;
 mod toasts;
 mod voice_pane;
 
+use alloc::rc::Rc;
 use core::mem;
 use std::collections::HashMap;
 
@@ -18,16 +20,16 @@ use gpui::{
     Pixels, Render, SharedString, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use loaf_core::calls::CallStatus;
-use loaf_core::rooms::{Channel, DirectRow, Reachability, RoomId, Rooms, Space, SpaceRow, SyncState};
-use loaf_core::session::Account;
+use loaf_core::rooms::{Channel, DirectRow, LiveList, RoomId, Rooms, Space, SpaceRow, SyncState};
+use loaf_core::session::{Account, Ended};
 
 use crate::bridge::{Bridge, ObservedCall, ObservedProfile, ObservedRows, ObservedSync};
-use crate::messages::{self, TRYING_AGAIN, cant_reach};
+use crate::messages;
 use crate::ui::banner::{Banner, BannerTone};
 use crate::ui::call_section::CallSection;
 use crate::ui::inset_panel::{Divider, InsetPanel};
 use crate::ui::row_list::{ListEntry, RowListState, RowOpening, RowSpec};
-use crate::ui::space_rail::{RailItem, SpaceRail};
+use crate::ui::space_rail::{self, RailItem, SpaceRail};
 use crate::ui::surface::Surface;
 use crate::ui::text::{Text, TextStyle, Tone};
 use crate::ui::theme::SPACE_2;
@@ -37,22 +39,20 @@ use call_toasts::{CallFailure, lost_connection_banner};
 use channel_column::{
     ChannelColumn, home_channel, home_entries, home_room, space_channel, space_channels, space_entries, space_room,
 };
-use conversation::{Conversation, Room, RoomKind};
+use conversation::Conversation;
 use profile_card::ProfileCard;
+use room::{Room, RoomKind};
 use toasts::{ToastCause, Toasts};
 use voice_pane::VoicePane;
 
-/// How wide the profile card and the toasts are: the rail (64) and
-/// the column (260), less `space-2` on each side.
-const FOOT_WIDTH: f32 = 308.0;
 /// How far the foot (the profile card and the toasts) sits in from the
 /// window's left and bottom edges.
 const FOOT_INSET: Pixels = SPACE_2;
 /// The air between a list's last row, scrolled to the end, and the foot.
 const FOOT_AIR: Pixels = SPACE_2;
 
-/// How wide the profile card and the problem banner are: the rail and the
-/// column, less the foot's inset on each side.
+/// How wide the profile card and the toasts are: the rail and the column,
+/// less the foot's inset on each side.
 #[expect(clippy::arithmetic_side_effects, reason = "four small pixel lengths")]
 fn foot_width() -> Pixels {
     space_rail::WIDTH + px(channel_column::WIDTH) - FOOT_INSET - FOOT_INSET
@@ -236,7 +236,7 @@ impl ColumnContent {
                 _observing: _,
             } => (Some(rooms.read(cx).rows()), None),
             Self::Space {
-                space: _,
+                id: _,
                 rows,
                 _observing: _,
             } => (None, Some(rows.read(cx).rows())),
@@ -302,47 +302,51 @@ impl Shell {
         cx: &mut App,
     ) -> Result<Entity<Self>, Ended> {
         let rooms = account.rooms();
-        let profile = Bridge::observe_profile(&account, cx);
-        let call = Bridge::observe_call(&rooms, cx);
-        let spaces = Bridge::observe_rows(rooms.spaces(), cx);
-        let column = cx.new(RowListState::new);
-        let observing = [
-            cx.observe(&sync, |this, _, cx| this.show_reachability(cx)),
-            cx.observe(&call, |this, _, cx| this.show_call_change(cx)),
-            cx.observe(&profile, |_, _, cx| cx.notify()),
-            cx.observe(&spaces, |this, _, cx| {
-                this.close_gone_space(cx);
-                cx.notify();
-            }),
-            cx.observe_in(&column, window, |this, _, window, cx| {
-                this.open_selected_room(window, cx);
-            }),
-            cx.subscribe(&column, |this, _, opened: &RowOpening, cx| {
-                this.join_call(&opened.key, cx);
-            }),
-        ];
-        let content = Self::home_content(&rooms, cx);
-        let call_shown = call.read(cx).status().clone();
-        let mut shell = Self {
-            account,
-            rooms,
-            sync,
-            profile,
-            call,
-            call_shown,
-            call_channels: HashMap::new(),
-            toasts: cx.new(|_| Toasts::default()),
-            spaces,
-            content,
-            column,
-            open: None,
-            drafts: HashMap::new(),
-            room_below: None,
-            _observing: observing,
-        };
-        shell.show_rows(cx);
-        shell.show_reachability(cx);
-        shell
+        let profile = Bridge::observe_profile(&account, cx)?;
+        let call = Bridge::observe_call(&rooms, cx)?;
+        let spaces = Bridge::observe_rows(rooms.spaces()?, cx);
+        let (direct, home_rooms) = Self::home_lists(&rooms)?;
+        Ok(cx.new(|cx: &mut Context<Self>| {
+            let column = cx.new(RowListState::new);
+            let observing = [
+                cx.observe(&sync, |this, _, cx| this.show_reachability(cx)),
+                cx.observe(&call, |this, _, cx| this.show_call_change(cx)),
+                cx.observe(&profile, |_, _, cx| cx.notify()),
+                cx.observe(&spaces, |this, _, cx| {
+                    this.rail_items = Self::rail_items(&this.spaces, cx);
+                    this.close_gone_space(cx);
+                    cx.notify();
+                }),
+                cx.observe_in(&column, window, |this, _, window, cx| {
+                    this.open_selected_room(window, cx);
+                }),
+                cx.subscribe(&column, |this, _, opened: &RowOpening, cx| {
+                    this.join_call(&opened.key, cx);
+                }),
+            ];
+            let call_shown = call.read(cx).status().clone();
+            let mut shell = Self {
+                account,
+                rooms,
+                sync,
+                profile,
+                call,
+                call_shown,
+                call_channels: HashMap::new(),
+                toasts: cx.new(|_| Toasts::default()),
+                rail_items: Self::rail_items(&spaces, cx),
+                spaces,
+                content: ColumnContent::home(direct, home_rooms, cx),
+                column,
+                open: None,
+                drafts: HashMap::new(),
+                room_below: None,
+                _observing: observing,
+            };
+            shell.show_rows(cx);
+            shell.show_reachability(cx);
+            shell
+        }))
     }
 
     /// Home's direct messages and its rooms.
@@ -485,7 +489,7 @@ impl Shell {
     fn show_reachability(&self, cx: &mut Context<Self>) {
         let banner = self
             .unreachable_server(cx)
-            .map(|server| Banner::new(BannerTone::Warning, cant_reach(&server)).body(TRYING_AGAIN));
+            .map(|server| Banner::new(BannerTone::Warning, messages::cant_reach(server)).body(messages::TRYING_AGAIN));
         self.show_while(ToastCause::Sync, banner, cx);
     }
 
@@ -584,7 +588,7 @@ impl Shell {
     }
 
     /// The server's name while it can't be reached.
-    fn unreachable_server(&self, cx: &Context<Self>) -> Option<String> {
+    fn unreachable_server<'app>(&self, cx: &'app App) -> Option<&'app str> {
         match self.sync.read(cx).state() {
             SyncState::Ready { reachable } | SyncState::Gathering { progress: _, reachable } => {
                 reachable.unreachable_server()
@@ -610,7 +614,6 @@ impl Render for Shell {
         let shell = cx.entity().downgrade();
         let measured = shell.clone();
         let name = self.profile.read(cx).profile().shown_name(user).to_owned();
-        let cant_reach = self.unreachable_server(cx).map(messages::cant_reach);
         let rail = SpaceRail::new(Rc::clone(&self.rail_items))
             .current(self.content.space_id().cloned())
             .when_some(self.room_below, SpaceRail::room_below)
@@ -649,9 +652,7 @@ impl Render for Shell {
                         // them.
                         .block_mouse_except_scroll()
                         .child(self.toasts.clone())
-                        .child(
-                            ProfileCard::new(user.as_str().to_owned(), self.display_name(cx)).call(self.draw_call(cx)),
-                        )
+                        .child(ProfileCard::new(user.as_str().to_owned(), name).call(self.draw_call(cx)))
                         .on_children_prepainted(move |children, _, cx| {
                             // This runs mid-draw, where a redraw request is
                             // dropped: fitting the foot waits for the draw to

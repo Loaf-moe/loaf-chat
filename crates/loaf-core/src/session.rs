@@ -25,6 +25,11 @@ pub use error::{
     PasswordError, ProfileError, Refusal, RestoreError, Unreachable,
 };
 pub use lifecycle::Session;
+pub(crate) use profile::AccountProfile;
+pub use profile::{Profile, Profiles};
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use sdk::Seam;
+pub use sdk::UserIdFault;
 pub(crate) use sdk::{MatrixClient, server_error};
 pub use sign_in::{BrowserSignIn, PasswordSignIn, Server};
 pub use state::{Account, SessionState, SessionStates, SignedOut};

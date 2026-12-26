@@ -615,8 +615,7 @@ pub fn wait_until_gone(cx: &mut VisualTestContext, label: &str) {
     assert!(gone, "timed out waiting for {label:?} to go");
 }
 
-/// The bounds of the element labelled `label`; fails when nothing is.
-#[track_caller]
+/// Where the element labelled `label` is drawn.
 pub fn bounds(cx: &mut VisualTestContext, label: &str) -> Bounds<Pixels> {
     cx.debug_bounds(Box::leak(label.to_owned().into_boxed_str()))
         .unwrap_or_else(|| panic!("nothing labelled {label:?}"))

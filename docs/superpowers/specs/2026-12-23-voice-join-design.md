@@ -250,7 +250,8 @@ nothing new in the design system.
 ```rust
 impl Rooms {
     /// The account's call: the one it is in, and joining and leaving.
-    pub fn calls(&self) -> Calls;
+    /// `Err(Ended)` once the account has been signed out.
+    pub fn calls(&self) -> Result<Calls, Ended>;
 }
 
 impl Calls {
@@ -260,8 +261,9 @@ impl Calls {
     /// Leaves the call the account is in or is joining. Resolves once the
     /// homeserver has the leave or has refused it.
     pub fn leave(&self) -> impl Future<Output = ()> + Send;
-    /// The call's status now and as it changes.
-    pub fn status(&self) -> CallStatuses;
+    /// The call's status now and as it changes. `Err(Ended)` once the
+    /// account has been signed out.
+    pub fn status(&self) -> Result<CallStatuses, Ended>;
 }
 
 pub enum CallStatus {
@@ -308,7 +310,8 @@ pub enum CallConnection { Joining, Connected, Reconnecting }
   (`Joining`). `CallStatuses` skips a status replaced before it was read, so
   an app can't tell from the statuses it saw. The shell titles the error
   from it: "call ended", or "couldn't join <channel>".
-- After sign-out `status` ends and `join` does nothing, as the lists do.
+- After sign-out the statuses already handed out end, as the lists do;
+  `calls` and `status` return `Err(Ended)`, and `join` and `leave` do nothing.
 
 ### Errors
 
