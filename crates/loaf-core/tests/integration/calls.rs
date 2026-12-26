@@ -1110,7 +1110,12 @@ async fn a_persons_key_reaches_the_backend_under_their_identity() {
     fixture.to_device.send(key_of(&myra(), LOUNGE, 0));
 
     let expected = [("@myra:example.org:MYRA".to_owned(), 0, KEY.to_vec())];
-    wait_until(async || fixture.connection_to(&theirs).unwrap().keys == expected).await;
+    wait_until(async || {
+        fixture
+            .connection_to(&theirs)
+            .is_some_and(|connection| connection.keys == expected)
+    })
+    .await;
     // A connection that drops keeps the keys it was given.
     fixture.emit(&theirs, MediaEvent::Reconnecting);
     wait_for_connection(&mut fixture.calls().status().unwrap(), CallConnection::Reconnecting).await;
@@ -1146,7 +1151,7 @@ async fn a_key_for_another_room_or_from_outside_the_call_never_reaches_the_engin
     // Keys are read in order, so the others were read before this one.
     fixture.to_device.send(key_of(&myra(), LOUNGE, 2));
 
-    wait_until(async || !fixture.connection_to(&theirs).unwrap().keys.is_empty()).await;
+    fixture.wait_for_key_on(&theirs).await;
     let expected = [("@myra:example.org:MYRA".to_owned(), 2, KEY.to_vec())];
     assert_eq!(fixture.connection_to(&theirs).unwrap().keys, expected);
 }
@@ -1177,7 +1182,7 @@ async fn a_key_that_comes_before_its_senders_membership_is_kept() {
         .await;
     fixture.to_device.send(key_of(&carol(), LOUNGE, 0));
     fixture.to_device.send(key_of(&myra(), LOUNGE, 0));
-    wait_until(async || !fixture.connection_to(&theirs).unwrap().keys.is_empty()).await;
+    fixture.wait_for_key_on(&theirs).await;
 
     fixture.sync.set(&[room.in_call_on(&theirs.url(), &[carol()])], 1);
 
