@@ -176,6 +176,12 @@ impl Fixture {
         made.pop()
     }
 
+    /// Waits until a connection to the `LiveKit` server `service` names is
+    /// made.
+    async fn wait_for_connection_to(&self, service: &TokenService) {
+        wait_until(async || self.connection_to(service).is_some()).await;
+    }
+
     /// Waits until the latest connection to the `LiveKit` server `service`
     /// names has a key.
     async fn wait_for_key_on(&self, service: &TokenService) {
@@ -1048,6 +1054,7 @@ async fn a_persons_key_reaches_the_backend_under_their_identity() {
     let theirs = start_token_service().await;
     let fixture = account_in(lounge_room().in_call_on(&theirs.url(), &[myra()])).await;
     fixture.join_lounge().await;
+    fixture.wait_for_connection_to(&theirs).await;
 
     fixture.to_device.send(key_of(&myra(), LOUNGE, 0));
 
@@ -1071,7 +1078,7 @@ async fn a_key_that_comes_before_the_connection_is_kept() {
     fixture.wait_for_to_device().await;
     fixture.device.media.release_connects();
 
-    wait_for_connection(&mut fixture.calls().status().unwrap(), CallConnection::Connected).await;
+    fixture.wait_for_key_on(&theirs).await;
     let expected = [("@myra:example.org:MYRA".to_owned(), 0, KEY.to_vec())];
     assert_eq!(fixture.connection_to(&theirs).unwrap().keys, expected);
 }
@@ -1081,6 +1088,7 @@ async fn a_key_for_another_room_or_from_outside_the_call_never_reaches_the_engin
     let theirs = start_token_service().await;
     let fixture = account_in(lounge_room().in_call_on(&theirs.url(), &[myra()])).await;
     fixture.join_lounge().await;
+    fixture.wait_for_connection_to(&theirs).await;
 
     fixture.to_device.send(key_of(&myra(), STAGE, 0));
     fixture.to_device.send(key_of(&carol(), LOUNGE, 1));
@@ -1112,6 +1120,7 @@ async fn a_key_that_comes_before_its_senders_membership_is_kept() {
     let room = lounge_room().in_call_on(&theirs.url(), &[myra()]);
     let fixture = account_in(room.clone()).await;
     fixture.join_lounge().await;
+    fixture.wait_for_connection_to(&theirs).await;
     fixture
         .mount_members(&["@myra:example.org", "@carol:example.org"])
         .await;
@@ -1131,6 +1140,7 @@ async fn a_key_sent_in_the_clear_to_an_encrypted_call_is_dropped() {
     let room = lounge_room().encrypted().in_call_on(&theirs.url(), &[myra()]);
     let fixture = account_in(room).await;
     fixture.join_lounge().await;
+    fixture.wait_for_connection_to(&theirs).await;
 
     fixture.to_device.send(key_of(&myra(), LOUNGE, 0));
     fixture.wait_for_to_device().await;
@@ -1474,6 +1484,7 @@ async fn a_key_from_someone_who_isnt_in_the_room_is_dropped() {
     let room = lounge_room().in_call_on(&theirs.url(), &[myra()]);
     let fixture = account_in(room.clone()).await;
     fixture.join_lounge().await;
+    fixture.wait_for_connection_to(&theirs).await;
     let members = fixture.mount_members(&["@myra:example.org"]).await;
     fixture.to_device.send(key_of(&carol(), LOUNGE, 0));
     wait_until(async || members.answered() == 1).await;
