@@ -227,8 +227,10 @@ On Linux, `gpui-pre-wgpu`'s text system also follows the fonts and the
 machine: a variable font is laid out and drawn at the weight asked for, held
 to its weight axis; a fallback family draws in its face nearest the text's
 weight; `.SystemUIFont` is the family fontconfig picks for `sans-serif`; and
-antialiasing (off, grayscale or subpixel) and hinting are what fontconfig's
-rules give the default pattern.
+antialiasing (off, grayscale, or subpixel in rgb or bgr order) and hinting are
+what fontconfig's rules give the default pattern. The text system rasterises
+subpixel masks in that order, so the renderer ignores the order GPUI's Linux
+backends report (`Xft.rgba` on X11, the output's subpixel on Wayland).
 
 It lives in `vendor/gpui-pre`, `vendor/gpui-pre-apple` and
 `vendor/gpui-pre-wgpu`, applied with
