@@ -73,6 +73,7 @@ version = "0.2"
 version = "0.14.1-zed"
 optional = true
 default-features = false
+features = ["source"]
 package = "zed-font-kit"
 
 [dependencies.gpui]
