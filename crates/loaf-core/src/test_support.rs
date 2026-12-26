@@ -104,6 +104,18 @@ pub struct SyncedRoom {
     call_members: Vec<Value>,
     /// Whether the room is encrypted: it has an `m.room.encryption` event.
     encrypted: bool,
+    /// The member counts the server sends; `None` sends the account, when
+    /// it hasn't left, and the room's people as joined, nobody as invited.
+    member_counts: Option<MemberCounts>,
+}
+
+/// How many members a room has, as the server counts them.
+#[derive(Debug, Clone, Copy)]
+struct MemberCounts {
+    /// The members who have joined, the account among them.
+    joined: usize,
+    /// The members who are invited.
+    invited: usize,
 }
 
 /// A device in a room's call.
@@ -204,6 +216,7 @@ impl SyncedRoom {
             limited: false,
             call_members: Vec::new(),
             encrypted: false,
+            member_counts: None,
         }
     }
 
@@ -260,6 +273,14 @@ impl SyncedRoom {
             .iter()
             .map(|&(user, name)| (user.to_owned(), name.to_owned()))
             .collect();
+        self
+    }
+
+    /// The server counts `joined` members as joined, the account among
+    /// them, and `invited` as invited.
+    #[must_use]
+    pub const fn with_member_counts(mut self, joined: usize, invited: usize) -> Self {
+        self.member_counts = Some(MemberCounts { joined, invited });
         self
     }
 
@@ -412,8 +433,20 @@ impl SyncedRoom {
         events
     }
 
+    /// The member counts the server sends: the ones set, or the account,
+    /// when it hasn't left, and the room's people as joined.
+    fn member_counts(&self) -> MemberCounts {
+        let left = self.own_member.as_ref().is_some_and(|own| own.membership == "leave");
+        let people = self.heroes.len().max(self.members.len());
+        self.member_counts.unwrap_or(MemberCounts {
+            joined: people.saturating_add(usize::from(!left)),
+            invited: 0,
+        })
+    }
+
     /// The room as a sliding sync response's `rooms` entry.
     fn to_json(&self) -> Value {
+        let counts = self.member_counts();
         let mut room = json!({
             "name": self.name,
             "initial": true,
@@ -422,6 +455,8 @@ impl SyncedRoom {
             "prev_batch": OLDER_EVENTS,
             "limited": self.limited,
             "bump_stamp": self.bump_stamp,
+            "joined_count": counts.joined,
+            "invited_count": counts.invited,
         });
         if !self.heroes.is_empty()
             && let Some(fields) = room.as_object_mut()

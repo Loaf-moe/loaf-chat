@@ -96,6 +96,7 @@ fn synced_rooms() -> Vec<SyncedRoom> {
         SyncedRoom::room("!group:example.org", "")
             .with_heroes(&[("@dave:example.org", "Dave"), ("@erin:example.org", "Erin")])
             .active_at(2),
+        SyncedRoom::room("!gus:example.org", "").with_heroes(&[("@gus:example.org", "Gus")]),
         SyncedRoom::room("!kitchen:example.org", "kitchen"),
         SyncedRoom::room("!books:example.org", "books"),
     ]
@@ -236,7 +237,8 @@ fn loaf_rows() -> Vec<SpaceRow> {
 }
 
 /// Home's direct messages, most recent first: Bob's two rooms under his
-/// name, Carol, then the group chat.
+/// name, Carol, the group chat, then Gus, whose room `m.direct` doesn't
+/// name.
 fn synced_direct_rows() -> Vec<DirectRow> {
     vec![
         DirectRow::Person {
@@ -253,6 +255,7 @@ fn synced_direct_rows() -> Vec<DirectRow> {
         },
         conversation("carol", "Carol", ConversationKind::Person { user: user("carol") }),
         conversation("group", "Dave, Erin", ConversationKind::Group),
+        conversation("gus", "Gus", ConversationKind::Person { user: user("gus") }),
     ]
 }
 
@@ -329,6 +332,35 @@ async fn the_rail_follows_the_users_space_order() {
         &[space("b", "B"), space("c", "C"), space("a", "A")],
     )
     .await;
+}
+
+#[tokio::test]
+async fn a_room_m_direct_doesnt_name_is_a_persons_while_they_are_its_one_other_member() {
+    let mut fixture = synced_account().await;
+    let rooms = fixture.rooms();
+    let mut direct = rooms.direct_messages().unwrap();
+    wait_for_rows(&mut direct, &synced_direct_rows()).await;
+
+    // Hana is invited and hasn't joined; Ivo has left, and still names his
+    // room.
+    fixture.sync(|synced| {
+        synced.extend([
+            SyncedRoom::room("!hana:example.org", "")
+                .with_heroes(&[("@hana:example.org", "Hana")])
+                .with_member_counts(1, 1)
+                .active_at(9),
+            SyncedRoom::room("!ivo:example.org", "")
+                .with_heroes(&[("@ivo:example.org", "Ivo")])
+                .with_member_counts(1, 0)
+                .active_at(8),
+        ]);
+    });
+    let mut wanted = vec![
+        conversation("hana", "Hana", ConversationKind::Person { user: user("hana") }),
+        conversation("ivo", "Ivo", ConversationKind::Group),
+    ];
+    wanted.extend(synced_direct_rows());
+    wait_for_rows(&mut direct, &wanted).await;
 }
 
 #[tokio::test]
