@@ -118,7 +118,7 @@ impl LiveTimeline {
     pub(crate) async fn oldest_event(&self) -> Option<EventId> {
         self.0.items().await.iter().find_map(|item| match Item::from_sdk(item) {
             Some(Item::Event(event)) => Some(event.id),
-            Some(Item::Day(_)) | None => None,
+            Some(Item::Day(_) | Item::Unsent(_)) | None => None,
         })
     }
 
