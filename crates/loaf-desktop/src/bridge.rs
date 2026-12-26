@@ -34,9 +34,9 @@ impl Global for Bridge {}
 /// The core couldn't be started.
 #[derive(Debug, thiserror::Error)]
 pub enum BridgeError {
-    /// The Keychain couldn't be opened.
-    #[error("couldn't open the keychain: {0}")]
-    Keychain(#[from] SecretStoreError),
+    /// The platform's secret store couldn't be opened.
+    #[error(transparent)]
+    SecretStore(#[from] SecretStoreError),
     /// The core couldn't start.
     #[error(transparent)]
     Core(#[from] StartError),

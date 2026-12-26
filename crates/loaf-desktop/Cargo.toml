@@ -63,6 +63,8 @@ macos-privacy = "=0.1.0"
 [target.'cfg(target_os = "linux")'.dependencies]
 rand = "0.10.4"
 secret-service = { version = "5.2", default-features = false }
+# The D-Bus errors secret-service passes on, by their typed names.
+zbus = { version = "5.19", default-features = false }
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "settings"] }
 zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-async-io-crypto-rust"] }
 # Camera capture through Video4Linux. Pinned: version 0.14.0 was read.

@@ -108,7 +108,7 @@ async fn a_refused_session_write_fails_sign_in_logs_out_and_leaves_nothing() {
     let failed = password.sign_in("alice", PASSWORD).await.unwrap_err();
     assert_eq!(
         failed,
-        PasswordError::CouldntFinish(FinishError::Secrets(SecretStoreError::Unavailable))
+        PasswordError::CouldntFinish(FinishError::Secrets(SecretStoreError::Locked))
     );
     assert!(is_signed_out(&core));
     assert!(device.is_wiped().await);
@@ -160,7 +160,7 @@ async fn secret_store_error_at_start_keeps_store_and_secrets() {
     let core = device.launch().await;
     assert!(is_signed_out(&core));
     let error = restore_error(&core).unwrap();
-    assert_eq!(error, RestoreError::SecretStore(SecretStoreError::Unavailable));
+    assert_eq!(error, RestoreError::SecretStore(SecretStoreError::Locked));
     assert!(device.keeps_session_data().await);
 }
 

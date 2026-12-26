@@ -110,14 +110,19 @@ pub struct Failure {
 impl From<BridgeError> for Failure {
     fn from(error: BridgeError) -> Self {
         tracing::error!(%error, "the app couldn't start");
-        let heading = match &error {
-            BridgeError::Core(StartError::DataDir(_)) => messages::couldnt_create_data_folder(&data_dir()),
-            BridgeError::Keychain(_) => messages::COULDNT_OPEN_KEYCHAIN.to_owned(),
-            BridgeError::Core(StartError::Runtime(_)) => messages::LOAF_COULDNT_START.to_owned(),
-        };
-        Self {
-            heading,
-            detail: error.to_string(),
+        match &error {
+            BridgeError::Core(StartError::DataDir(_)) => Self {
+                heading: messages::couldnt_create_data_folder(&data_dir()),
+                detail: error.to_string(),
+            },
+            BridgeError::SecretStore(store) => Self {
+                heading: messages::COULDNT_OPEN_SECRET_STORE.to_owned(),
+                detail: messages::secret_store_cause(store),
+            },
+            BridgeError::Core(StartError::Runtime(_)) => Self {
+                heading: messages::LOAF_COULDNT_START.to_owned(),
+                detail: error.to_string(),
+            },
         }
     }
 }
@@ -319,10 +324,12 @@ mod unit_tests {
     #[cfg(target_os = "linux")]
     use std::path::{Path, PathBuf};
 
+    use loaf_core::ports::secret_store::SecretStoreError;
     use tempfile::TempDir;
     use tracing::Level;
 
-    use super::{is_withheld, log_writer};
+    use super::{BridgeError, Failure, is_withheld, log_writer};
+    use crate::messages;
 
     #[cfg(target_os = "linux")]
     #[test]
@@ -359,6 +366,16 @@ mod unit_tests {
             let path = super::socket_path(runtime_dir, Path::new("/data"));
             assert_eq!(path, PathBuf::from("/data/instance.sock"));
         }
+    }
+
+    #[test]
+    fn a_store_that_wont_open_names_the_store_and_why() {
+        let error = SecretStoreError::NotRunning;
+
+        let failure = Failure::from(BridgeError::SecretStore(error.clone()));
+
+        assert_eq!(failure.heading, messages::COULDNT_OPEN_SECRET_STORE);
+        assert_eq!(failure.detail, messages::secret_store_cause(&error));
     }
 
     #[test]

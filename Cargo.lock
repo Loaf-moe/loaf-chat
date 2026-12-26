@@ -5550,6 +5550,7 @@ dependencies = [
  "url",
  "v4l",
  "wiremock",
+ "zbus 5.19.0",
  "zbus-secret-service-keyring-store",
 ]
 

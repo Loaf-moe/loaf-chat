@@ -39,7 +39,7 @@ fn sync_setup() -> String {
 
 /// The banner's label for a keychain that was locked at launch.
 fn locked() -> String {
-    restore_banner(&RestoreError::SecretStore(SecretStoreError::Unavailable))
+    restore_banner(&RestoreError::SecretStore(SecretStoreError::Locked))
 }
 
 /// The banner's label for an unreadable stored session.

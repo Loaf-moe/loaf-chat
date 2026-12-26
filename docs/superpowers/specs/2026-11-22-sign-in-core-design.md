@@ -434,8 +434,9 @@ stops the restore: it starts `SignedOut` with the
 `RestoreError` and logs it, and the next launch tries again. A store that is
 only locked (another copy of the app holding it) fails as `StoreWontOpen` or
 `KeysMissing` and restores once it is free. The outcomes are a secret store
-that errors (`SecretStore`: a keychain not yet unlocked, access denied), a
-corrupt `session` (`Unreadable`, which says how and where it failed
+that errors (`SecretStore`: a store not running, missing its default
+collection, not yet unlocked, or refused), a corrupt `session`
+(`Unreadable`, which says how and where it failed
 to parse, or the rule its user id breaks, and never quotes a value from the
 session, which holds the tokens), a missing passphrase (`NoPassphrase`), a
 store that won't open (`StoreWontOpen`) or won't take the session
@@ -488,8 +489,11 @@ trait SecretStore {
 
 /// Why the platform's secret store couldn't be used.
 enum SecretStoreError {
-    Unavailable,                // locked or not running yet; a later try may work
+    NotRunning,                 // no store service to talk to
+    NoDefault,                  // no default collection or keychain
+    Locked,                     // still locked after asking to unlock
     Denied,                     // the person or platform refused access
+    PromptFailed,               // the unlock prompt ended without an answer
     Other { message: String },  // anything else, in the platform's words
 }
 
