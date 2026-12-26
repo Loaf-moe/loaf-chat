@@ -15,3 +15,8 @@ Before UI work or a review loop, read `docs/agent-lessons.md`.
 
 - **Core** (`loaf-core`) holds the interfaces that report state and talk to Matrix. Its API is rich, so the UIs can build custom features on it without re-deriving Matrix rules.
 - **Apps** render the UI and own UI state: debouncing, countdowns, navigation, what each screen shows.
+- **Desktop features use Loaf components only.** Code under `features/` draws with components from `ui/`, never with gpui-component's widgets. Holding state a Loaf component runs on (gpui-component's `InputState` for an `Input`) is fine: that is state, and nothing is drawn with it. Loaf components in `ui/` build on gpui-component where it makes sense: look there first, and draw from GPUI primitives only where its widget doesn't fit the design system.
+
+### Product
+
+- **Errors say what failed.** Every error the user sees names the thing that failed and the cause, in its real terms (the server's name, the missing feature and its MSC, the error code): "loaf.example doesn't support Simplified Sliding Sync (MSC4186)". Someone who knows the system can fix it from the text alone; someone who doesn't can paste it to whoever does. Loaf's playful voice is for everything else. Be specific where it changes what someone would do: a connection that failed is "can't reach loaf.example", whether it timed out, was reset or failed DNS.

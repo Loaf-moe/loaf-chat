@@ -1,22 +1,27 @@
 //! Keeping the session across launches: restore, refresh, wipe and sign-out.
 
+use alloc::sync::Arc;
 use std::fs::{read_dir, remove_dir_all, remove_file, write};
 use std::io::ErrorKind;
 use std::thread;
 
-use loaf_core::core::AppState;
+use loaf_core::core::{AppState, Core};
 use loaf_core::ports::secret_store::SecretStore as _;
 use loaf_core::ports::secret_store::SecretStoreError;
-use loaf_core::session::{FinishError, PasswordError, ProfileError, SessionState};
+use loaf_core::session::{
+    CorruptSession, EmptyFields, FinishError, JsonFault, JsonProblem, PasswordError, ProfileError, RestoreError,
+    SessionState,
+};
 use loaf_core::test_support::HeldResponse;
+use loaf_core::test_support::break_sync_setup;
 use serde_json::json;
-use wiremock::matchers::{header, method, path};
+use wiremock::matchers::{body_partial_json, header, method, path};
 use wiremock::{Mock, ResponseTemplate};
 
 use crate::support::{
     ACCESS, MockHomeserver, PASSPHRASE_KEY, PASSWORD, REFRESH, SESSION_KEY, TestDevice, account, empty_ok, hold_login,
     is_alice, is_signed_in, is_signed_out, launch_and_discover_password, launch_and_discover_sso, launch_signed_in,
-    matrix_error, quit, refreshed_tokens, signed_out_state, wait_until,
+    matrix_error, quit, refreshed_tokens, restore_error, signed_out_state, wait_until,
 };
 
 #[tokio::test]
@@ -24,6 +29,7 @@ async fn nothing_stored_starts_signed_out() {
     let device = TestDevice::new();
     let core = device.launch().await;
     assert!(is_signed_out(&core));
+    assert_eq!(restore_error(&core), None);
 }
 
 #[tokio::test]
@@ -156,9 +162,36 @@ async fn secret_store_error_at_start_signs_out_without_wiping() {
 
     let core = device.launch().await;
     assert!(is_signed_out(&core));
+    let error = restore_error(&core).unwrap();
+    assert_eq!(error, RestoreError::SecretStore(SecretStoreError::Unavailable));
+    assert!(error.keeps_local_data());
     assert!(device.store_dir().exists());
     assert!(device.secret(SESSION_KEY).await.is_some());
     assert!(device.secret(PASSPHRASE_KEY).await.is_some());
+}
+
+#[tokio::test]
+async fn an_unreadable_session_never_shows_its_tokens() {
+    let homeserver = MockHomeserver::new().await;
+    let device = TestDevice::new();
+    quit(launch_signed_in(&homeserver, &device).await).await;
+    // A token where the session's `auth` object belongs, as a session
+    // written in another shape could hold it.
+    let stored = format!(r#"{{"auth":"{ACCESS}"}}"#);
+    device.secrets.set(SESSION_KEY, &stored).await.unwrap();
+
+    let core = device.launch().await;
+    let error = restore_error(&core).unwrap();
+    assert_eq!(
+        error,
+        RestoreError::Unreadable(CorruptSession::Json(JsonFault {
+            problem: JsonProblem::WrongShape,
+            line: 1,
+            column: 27,
+        }))
+    );
+    assert!(!error.to_string().contains(ACCESS), "{error}");
+    assert!(!format!("{error:?}").contains(ACCESS), "{error:?}");
 }
 
 #[tokio::test]
@@ -170,6 +203,31 @@ async fn corrupt_session_wipes() {
 
     let core = device.launch().await;
     assert!(is_signed_out(&core));
+    let error = restore_error(&core).unwrap();
+    assert_eq!(
+        error,
+        RestoreError::Unreadable(CorruptSession::Json(JsonFault {
+            problem: JsonProblem::CutShort,
+            line: 1,
+            column: 1,
+        }))
+    );
+    assert!(!error.keeps_local_data());
+    assert!(device.is_wiped().await);
+}
+
+#[tokio::test]
+async fn missing_passphrase_wipes() {
+    let homeserver = MockHomeserver::new().await;
+    let device = TestDevice::new();
+    quit(launch_signed_in(&homeserver, &device).await).await;
+    device.secrets.delete(PASSPHRASE_KEY).await.unwrap();
+
+    let core = device.launch().await;
+    assert!(is_signed_out(&core));
+    let error = restore_error(&core).unwrap();
+    assert_eq!(error, RestoreError::NoPassphrase);
+    assert!(!error.keeps_local_data());
     assert!(device.is_wiped().await);
 }
 
@@ -182,7 +240,83 @@ async fn store_that_wont_restore_wipes() {
 
     let core = device.launch().await;
     assert!(is_signed_out(&core));
+    let error = restore_error(&core).unwrap();
+    assert!(matches!(error, RestoreError::StoreWontOpen { message: _ }), "{error:?}");
+    assert!(!error.keeps_local_data());
     assert!(device.is_wiped().await);
+}
+
+#[tokio::test]
+async fn signing_in_and_out_after_a_failed_restore_clears_its_reason() {
+    let homeserver = MockHomeserver::new().await;
+    let device = TestDevice::new();
+    quit(launch_signed_in(&homeserver, &device).await).await;
+    device.secrets.set(SESSION_KEY, "{").await.unwrap();
+    homeserver.mount_logout(empty_ok(), 1).await;
+    let core = device.launch().await;
+    assert!(restore_error(&core).is_some());
+
+    let server = signed_out_state(&core)
+        .unwrap()
+        .discover(&homeserver.address())
+        .await
+        .unwrap();
+    server
+        .password_sign_in()
+        .unwrap()
+        .sign_in("alice", PASSWORD)
+        .await
+        .unwrap();
+    account(&core).unwrap().sign_out().await;
+    assert!(is_signed_out(&core));
+    assert_eq!(restore_error(&core), None);
+}
+
+/// Launches `device` again after its store was made to refuse setting the
+/// sync up, so the stored session stays and the core starts signed out
+/// with [`RestoreError::SyncSetup`].
+async fn launch_with_sync_setup_broken(homeserver: &MockHomeserver, device: &TestDevice) -> Arc<Core> {
+    let core = launch_signed_in(homeserver, device).await;
+    break_sync_setup(&account(&core).unwrap()).await.unwrap();
+    quit(core).await;
+    let core = device.launch().await;
+    assert!(restore_error(&core).is_some_and(|error| error.keeps_local_data()));
+    core
+}
+
+#[tokio::test]
+async fn a_sign_in_the_server_refuses_clears_the_restore_error() {
+    let homeserver = MockHomeserver::new().await;
+    let device = TestDevice::new();
+    Mock::given(method("POST"))
+        .and(path("/_matrix/client/v3/login"))
+        .and(body_partial_json(json!({ "password": "wrong" })))
+        .respond_with(matrix_error(403, "M_FORBIDDEN", "Invalid password"))
+        .mount(&homeserver.mock)
+        .await;
+    let core = launch_with_sync_setup_broken(&homeserver, &device).await;
+    let signed_out = signed_out_state(&core).unwrap();
+
+    let server = signed_out.discover(&homeserver.address()).await.unwrap();
+    let refused = server.password_sign_in().unwrap().sign_in("alice", "wrong").await;
+    assert_eq!(refused, Err(PasswordError::WrongPassword));
+    assert_eq!(restore_error(&core), None);
+    assert_eq!(signed_out.restore_error(), None);
+}
+
+#[tokio::test]
+async fn a_sign_in_that_sends_nothing_keeps_the_restore_error() {
+    let homeserver = MockHomeserver::new().await;
+    let device = TestDevice::new();
+    let core = launch_with_sync_setup_broken(&homeserver, &device).await;
+    let reason = restore_error(&core);
+    let signed_out = signed_out_state(&core).unwrap();
+
+    let server = signed_out.discover(&homeserver.address()).await.unwrap();
+    let empty = server.password_sign_in().unwrap().sign_in("alice", "").await;
+    assert_eq!(empty, Err(PasswordError::Empty(EmptyFields::Password)));
+    assert_eq!(restore_error(&core), reason);
+    assert_eq!(signed_out.restore_error(), reason);
 }
 
 #[tokio::test]
@@ -194,6 +328,9 @@ async fn secrets_left_without_their_store_are_wiped_at_start() {
 
     let core = device.launch().await;
     assert!(is_signed_out(&core));
+    let error = restore_error(&core).unwrap();
+    assert_eq!(error, RestoreError::KeysMissing);
+    assert!(!error.keeps_local_data());
     assert!(device.is_wiped().await);
 }
 
@@ -415,5 +552,8 @@ async fn a_store_that_lost_its_keys_is_wiped_at_start() {
 
     let core = device.launch().await;
     assert!(is_signed_out(&core));
+    let error = restore_error(&core).unwrap();
+    assert_eq!(error, RestoreError::KeysMissing);
+    assert!(!error.keeps_local_data());
     assert!(device.is_wiped().await);
 }

@@ -2,16 +2,502 @@
 //! `test-support` feature.
 
 use alloc::sync::Arc;
+use core::hash::{Hash as _, Hasher as _};
+use core::sync::atomic::{AtomicUsize, Ordering};
+use std::hash::DefaultHasher;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, PoisonError};
 
+use matrix_sdk::StoreError;
+use matrix_sdk::test_utils::mocks::MatrixMockServer;
+
+use crate::rooms::{RoomId, SpaceRow};
+use crate::session::{Account, Ended, Seam};
+use serde_json::{Map, Value, json};
 use tokio::sync::Notify;
-use wiremock::{Request, Respond, ResponseTemplate};
+use wiremock::matchers::{body_partial_json, method, path, path_regex};
+use wiremock::{Mock, MockBuilder, Request, Respond, ResponseTemplate};
+
+/// Where clients send Simplified Sliding Sync (MSC4186) requests.
+pub const SLIDING_SYNC_PATH: &str = "/_matrix/client/unstable/org.matrix.simplified_msc3575/sync";
+
+/// The sliding sync connection matrix-sdk-ui's room list runs on.
+const ROOM_LIST_CONNECTION: &str = "room-list";
+
+/// The sliding sync connection matrix-sdk-ui's encryption sync runs on.
+const ENCRYPTION_CONNECTION: &str = "encryption";
+
+/// The account every synced room's events come from, and the account the
+/// tests sign in as.
+const SENDER: &str = "@alice:example.org";
+
+/// The server every room id and user id in the tests names, which joins
+/// and hierarchy answers send as the way to reach a room.
+const VIA: &str = "example.org";
+
+/// A room as the mock homeserver's sliding sync sends it.
+#[derive(Debug, Clone)]
+pub struct SyncedRoom {
+    /// The room's id, such as `!alpha:example.org`.
+    id: String,
+    /// The room's `m.room.name`; empty for a room with none.
+    name: String,
+    /// Whether the room is a space.
+    is_space: bool,
+    /// The rooms a space lists as its children, in its `m.space.child`
+    /// events.
+    children: Vec<String>,
+    /// The rooms a space has stopped listing: their `m.space.child` events
+    /// have no `via`.
+    removed_children: Vec<String>,
+    /// The users `m.direct` names the room a direct message with.
+    direct_with: Vec<String>,
+    /// The people the server picks to name the room: user id and display
+    /// name.
+    heroes: Vec<(String, String)>,
+    /// The account's own `m.room.member` event in the room; `None` sends
+    /// none, which the client reads as joined.
+    own_member: Option<OwnMember>,
+    /// The account's MSC3230 `order` for a top-level space; `None` sends no
+    /// `m.space_order`.
+    space_order: Option<String>,
+    /// The server's recency stamp: the higher, the more recent.
+    bump_stamp: u32,
+}
+
+/// The account's own membership event in a room.
+#[derive(Debug, Clone)]
+struct OwnMember {
+    /// `join` or `leave`.
+    membership: &'static str,
+    /// The display name the event carries; `None` carries none.
+    display_name: Option<String>,
+}
+
+impl SyncedRoom {
+    /// A joined room named `name`; an empty `name` is a room with none.
+    #[must_use]
+    pub fn room(id: &str, name: &str) -> Self {
+        Self {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            is_space: false,
+            children: Vec::new(),
+            removed_children: Vec::new(),
+            direct_with: Vec::new(),
+            heroes: Vec::new(),
+            own_member: None,
+            space_order: None,
+            bump_stamp: 1,
+        }
+    }
+
+    /// A joined space named `name`.
+    #[must_use]
+    pub fn space(id: &str, name: &str) -> Self {
+        Self {
+            is_space: true,
+            ..Self::room(id, name)
+        }
+    }
+
+    /// The room's id.
+    #[must_use]
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// The space lists `children`, by room id, as its own.
+    #[must_use]
+    pub fn with_children(mut self, children: &[&str]) -> Self {
+        self.children = children.iter().map(|&child| child.to_owned()).collect();
+        self
+    }
+
+    /// The space has stopped listing `children`, by room id, as Matrix
+    /// removes a child: an `m.space.child` event with no `via`.
+    #[must_use]
+    pub fn without_children(mut self, children: &[&str]) -> Self {
+        self.removed_children = children.iter().map(|&child| child.to_owned()).collect();
+        self
+    }
+
+    /// `m.direct` names the room a direct message with `users`.
+    #[must_use]
+    pub fn direct_with(mut self, users: &[&str]) -> Self {
+        self.direct_with = users.iter().map(|&user| user.to_owned()).collect();
+        self
+    }
+
+    /// The server names the room with `heroes`: user id and display name.
+    #[must_use]
+    pub fn with_heroes(mut self, heroes: &[(&str, &str)]) -> Self {
+        self.heroes = heroes
+            .iter()
+            .map(|&(user, name)| (user.to_owned(), name.to_owned()))
+            .collect();
+        self
+    }
+
+    /// The account has left the room: its own member event says `leave`.
+    #[must_use]
+    pub fn left(mut self) -> Self {
+        self.own_member = Some(OwnMember {
+            membership: "leave",
+            display_name: None,
+        });
+        self
+    }
+
+    /// The room carries the account's own member event, joined with
+    /// `display_name`, as a name change reaches every joined room.
+    #[must_use]
+    pub fn with_own_name(mut self, display_name: &str) -> Self {
+        self.own_member = Some(OwnMember {
+            membership: "join",
+            display_name: Some(display_name.to_owned()),
+        });
+        self
+    }
+
+    /// The account orders this top-level space by `order` (MSC3230).
+    #[must_use]
+    pub fn with_space_order(mut self, order: &str) -> Self {
+        self.space_order = Some(order.to_owned());
+        self
+    }
+
+    /// The server's recency stamp for the room; the higher, the more recent.
+    /// Rooms start at 1.
+    #[must_use]
+    pub const fn active_at(mut self, bump_stamp: u32) -> Self {
+        self.bump_stamp = bump_stamp;
+        self
+    }
+
+    /// The room's state events, as `required_state` carries them.
+    fn state_events(&self) -> Vec<Value> {
+        let mut create = json!({ "room_version": "11" });
+        if self.is_space
+            && let Some(content) = create.as_object_mut()
+        {
+            content.insert("type".to_owned(), json!("m.space"));
+        }
+        let mut events = vec![state_event(&self.id, "m.room.create", "", &create)];
+        if !self.name.is_empty() {
+            events.push(state_event(&self.id, "m.room.name", "", &json!({ "name": self.name })));
+        }
+        for child in &self.children {
+            events.push(state_event(&self.id, "m.space.child", child, &json!({ "via": [VIA] })));
+        }
+        for child in &self.removed_children {
+            events.push(state_event(&self.id, "m.space.child", child, &json!({})));
+        }
+        if let Some(member) = &self.own_member {
+            let mut content = json!({ "membership": member.membership });
+            if let (Some(name), Some(content)) = (&member.display_name, content.as_object_mut()) {
+                content.insert("displayname".to_owned(), json!(name));
+            }
+            events.push(state_event(&self.id, "m.room.member", SENDER, &content));
+        }
+        events
+    }
+
+    /// The room as a sliding sync response's `rooms` entry.
+    fn to_json(&self) -> Value {
+        let mut room = json!({
+            "name": self.name,
+            "initial": true,
+            "required_state": self.state_events(),
+            "timeline": [],
+            "bump_stamp": self.bump_stamp,
+        });
+        if !self.heroes.is_empty()
+            && let Some(fields) = room.as_object_mut()
+        {
+            let heroes: Vec<Value> = self
+                .heroes
+                .iter()
+                .map(|(user, name)| json!({ "user_id": user, "displayname": name }))
+                .collect();
+            fields.insert("heroes".to_owned(), json!(heroes));
+        }
+        room
+    }
+
+    /// The room as a space hierarchy answer lists it.
+    fn to_summary(&self) -> Value {
+        let mut summary = json!({
+            "room_id": self.id,
+            "num_joined_members": 1_u32,
+            "world_readable": false,
+            "guest_can_join": false,
+            "join_rule": "public",
+            "children_state": [],
+        });
+        if let Some(fields) = summary.as_object_mut() {
+            if !self.name.is_empty() {
+                fields.insert("name".to_owned(), json!(self.name));
+            }
+            if self.is_space {
+                fields.insert("room_type".to_owned(), json!("m.space"));
+            }
+        }
+        summary
+    }
+}
+
+/// A state event in `room`, sent by the account. Its id is a hash of the
+/// room, the type, the state key and the content, so a changed event is a
+/// new event and an unchanged one keeps its id.
+fn state_event(room: &str, kind: &str, state_key: &str, content: &Value) -> Value {
+    let mut hasher = DefaultHasher::new();
+    (room, kind, state_key, content.to_string()).hash(&mut hasher);
+    json!({
+        "type": kind,
+        "state_key": state_key,
+        "event_id": format!("${:016x}", hasher.finish()),
+        "content": content,
+        "sender": SENDER,
+        "origin_server_ts": 0,
+    })
+}
+
+/// The room list's sliding sync answer: `rooms`, with `total` as the
+/// server's count of the account's rooms, and the account data they carry:
+/// `m.direct` for the direct rooms and each space's `m.space_order`.
+#[must_use]
+pub fn room_list_answer(rooms: &[SyncedRoom], total: u32) -> ResponseTemplate {
+    room_list_answer_counting(rooms, Some(total))
+}
+
+/// The room list's sliding sync answer: `rooms`, with `total` as the
+/// server's count of the account's rooms, or no count and no list at all
+/// when it is `None`, and the account data they carry.
+fn room_list_answer_counting(rooms: &[SyncedRoom], total: Option<u32>) -> ResponseTemplate {
+    let mut direct: Map<String, Value> = Map::new();
+    for room in rooms {
+        for user in &room.direct_with {
+            if let Value::Array(rooms) = direct.entry(user.clone()).or_insert_with(|| json!([])) {
+                rooms.push(json!(room.id));
+            }
+        }
+    }
+    let space_orders: Map<String, Value> = rooms
+        .iter()
+        .filter_map(|room| {
+            let order = room.space_order.as_ref()?;
+            let event = json!({ "type": "org.matrix.msc3230.space_order", "content": { "order": order } });
+            Some((room.id.clone(), json!([event])))
+        })
+        .collect();
+    let synced: Map<String, Value> = rooms.iter().map(|room| (room.id.clone(), room.to_json())).collect();
+    let lists = total.map_or_else(|| json!({}), |total| json!({ "all_rooms": { "count": total } }));
+    ResponseTemplate::new(200).set_body_json(json!({
+        "pos": "0",
+        "lists": lists,
+        "rooms": synced,
+        "extensions": {
+            "account_data": {
+                "global": [{ "type": "m.direct", "content": direct }],
+                "rooms": space_orders,
+            },
+        },
+    }))
+}
+
+/// The room list's sliding sync requests, for a test to answer.
+#[must_use]
+pub fn room_list_sync() -> MockBuilder {
+    sliding_sync_on(ROOM_LIST_CONNECTION)
+}
+
+/// The sliding sync requests on `connection`.
+fn sliding_sync_on(connection: &str) -> MockBuilder {
+    Mock::given(method("POST"))
+        .and(path(SLIDING_SYNC_PATH))
+        .and(body_partial_json(json!({ "conn_id": connection })))
+}
+
+/// What the mock homeserver answers the room list's sync with, which a test
+/// changes while the sync runs.
+#[derive(Clone)]
+pub struct RoomListAnswer {
+    /// The answer every request gets now.
+    answer: Arc<Mutex<ResponseTemplate>>,
+    /// Whether the answer counts the account's rooms.
+    counted: bool,
+}
+
+impl RoomListAnswer {
+    /// Answers every later request with `rooms`, counting `total` rooms
+    /// when the answer was mounted with a count.
+    pub fn set(&self, rooms: &[SyncedRoom], total: u32) {
+        *self.answer.lock().unwrap_or_else(PoisonError::into_inner) =
+            room_list_answer_counting(rooms, self.counted.then_some(total));
+    }
+}
+
+impl Respond for RoomListAnswer {
+    fn respond(&self, _request: &Request) -> ResponseTemplate {
+        self.answer.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+}
+
+/// Mounts `/versions` with Simplified Sliding Sync (MSC4186) on, an empty
+/// answer to the encryption sync, and an answer to the room list's sync
+/// holding `rooms`, counting `total` rooms. Every request is answered at
+/// once. This `/versions` takes precedence over one mounted without the
+/// feature. Returns the room list's answer, for the test to change.
+///
+/// wiremock 0.6.5 sorts its mocks by priority in place, after which a
+/// scoped mock's guard removes the wrong one; answers here change through
+/// [`RoomListAnswer`], and no mock is scoped.
+pub async fn mount_sliding_sync(server: &MatrixMockServer, rooms: &[SyncedRoom], total: u32) -> RoomListAnswer {
+    mount_sliding_sync_counting(server, rooms, Some(total)).await
+}
+
+/// Mounts sliding sync as [`mount_sliding_sync`] does, with an answer to
+/// the room list's sync that holds `rooms` and no count of them at all:
+/// no `all_rooms` list, as a server may send.
+pub async fn mount_sliding_sync_without_count(server: &MatrixMockServer, rooms: &[SyncedRoom]) -> RoomListAnswer {
+    mount_sliding_sync_counting(server, rooms, None).await
+}
+
+/// Mounts sliding sync, its room list's answer counting `total` rooms, or
+/// none when it is `None`.
+async fn mount_sliding_sync_counting(
+    server: &MatrixMockServer,
+    rooms: &[SyncedRoom],
+    total: Option<u32>,
+) -> RoomListAnswer {
+    server
+        .mock_versions()
+        .with_simplified_sliding_sync()
+        .ok()
+        .with_priority(2)
+        .mount()
+        .await;
+    sliding_sync_on(ENCRYPTION_CONNECTION)
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "pos": "0" })))
+        .mount(server.server())
+        .await;
+    let answer = RoomListAnswer {
+        answer: Arc::new(Mutex::new(room_list_answer_counting(rooms, total))),
+        counted: total.is_some(),
+    };
+    room_list_sync()
+        .respond_with(answer.clone())
+        .mount(server.server())
+        .await;
+    answer
+}
+
+/// What the mock homeserver answers a space's hierarchy with, which a test
+/// changes while the client runs.
+#[derive(Clone)]
+pub struct HierarchyAnswer {
+    /// The answer every request gets now.
+    answer: Arc<Mutex<ResponseTemplate>>,
+    /// How many requests have been answered.
+    answered: Arc<AtomicUsize>,
+}
+
+impl HierarchyAnswer {
+    /// Answers every later request with `children` as the space's own.
+    pub fn set(&self, space: &str, children: &[SyncedRoom]) {
+        *self.answer.lock().unwrap_or_else(PoisonError::into_inner) = hierarchy_answer(space, children);
+    }
+
+    /// Refuses every later request with `M_FORBIDDEN`, as a server does for
+    /// a space it won't describe.
+    pub fn refuse(&self) {
+        *self.answer.lock().unwrap_or_else(PoisonError::into_inner) = ResponseTemplate::new(403)
+            .set_body_json(json!({ "errcode": "M_FORBIDDEN", "error": "You may not view this space" }));
+    }
+
+    /// How many requests the server has answered.
+    #[must_use]
+    pub fn answered(&self) -> usize {
+        self.answered.load(Ordering::SeqCst)
+    }
+}
+
+impl Respond for HierarchyAnswer {
+    fn respond(&self, _request: &Request) -> ResponseTemplate {
+        let answer = self.answer.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        self.answered.fetch_add(1, Ordering::SeqCst);
+        answer
+    }
+}
+
+/// The hierarchy answer for `space` holding `children`: the space first,
+/// with an `m.space.child` event per child in the order given, then each
+/// child.
+#[must_use]
+pub fn hierarchy_answer(space: &str, children: &[SyncedRoom]) -> ResponseTemplate {
+    let children_state: Vec<Value> = children
+        .iter()
+        .zip(0_u32..)
+        .map(|(child, sent_at)| {
+            json!({
+                "type": "m.space.child",
+                "state_key": child.id,
+                "content": { "via": [VIA] },
+                "sender": SENDER,
+                "origin_server_ts": sent_at,
+            })
+        })
+        .collect();
+    let mut rooms = vec![json!({
+        "room_id": space,
+        "num_joined_members": 1_u32,
+        "world_readable": false,
+        "guest_can_join": false,
+        "join_rule": "public",
+        "room_type": "m.space",
+        "children_state": children_state,
+    })];
+    rooms.extend(children.iter().map(SyncedRoom::to_summary));
+    ResponseTemplate::new(200).set_body_json(json!({ "rooms": rooms }))
+}
+
+/// Mounts the space hierarchy answer for `space`: its direct children,
+/// joined or not, in the order given. Returns the answer, for the test to
+/// change or refuse later.
+pub async fn mount_hierarchy(server: &MatrixMockServer, space: &str, children: &[SyncedRoom]) -> HierarchyAnswer {
+    let answer = HierarchyAnswer {
+        answer: Arc::new(Mutex::new(hierarchy_answer(space, children))),
+        answered: Arc::new(AtomicUsize::new(0)),
+    };
+    Mock::given(method("GET"))
+        .and(path_regex(format!(
+            "^/_matrix/client/v1/rooms/{}/hierarchy$",
+            room_id_pattern(space)
+        )))
+        .respond_with(answer.clone())
+        .mount(server.server())
+        .await;
+    answer
+}
+
+/// A pattern matching `room` in a request path, whether or not its `!` and
+/// `:` are percent-encoded.
+fn room_id_pattern(room: &str) -> String {
+    room.chars()
+        .map(|character| match character {
+            '!' => "(?:!|%21)".to_owned(),
+            ':' => "(?::|%3A|%3a)".to_owned(),
+            '.' => "\\.".to_owned(),
+            other => other.to_string(),
+        })
+        .collect()
+}
 
 /// An answer the test holds back: [`HeldResponse::arrived`] resolves once
 /// the request reaches the server, and the server answers only after
 /// [`HeldResponse::release`]. A test acts in that window knowing the
-/// request is in flight, rather than guessing it from a sleep.
+/// request is in flight.
 pub struct HeldResponse {
     /// Signalled by the server when the request arrives.
     arrived: Arc<Notify>,
@@ -68,4 +554,67 @@ impl Respond for HeldResponder {
             .unwrap_or_default();
         self.answer.clone()
     }
+}
+
+/// Why a test couldn't break or mend something in an account's store.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SeamError {
+    /// The account has been signed out, and its store deleted.
+    #[error(transparent)]
+    Ended(#[from] Ended),
+    /// The store wouldn't take the value that says what is broken;
+    /// `message` is matrix-sdk's own text.
+    #[error("the store wouldn't take it: {message}")]
+    Store { message: String },
+}
+
+impl From<StoreError> for SeamError {
+    fn from(error: StoreError) -> Self {
+        Self::Store {
+            message: error.to_string(),
+        }
+    }
+}
+
+/// Makes setting the sync up fail on every later start of `account`'s
+/// store, as a store that is locked or out of space does.
+///
+/// # Errors
+///
+/// See [`SeamError`].
+pub async fn break_sync_setup(account: &Account) -> Result<(), SeamError> {
+    account.set_broken(Seam::SyncSetup, true).await
+}
+
+/// Makes `account`'s store refuse every value the core keeps with it from
+/// now on (a space's rows, the display name, that a sync has finished), as
+/// a store that is locked or out of space does, when `refused` is true;
+/// lets it take them again when false.
+///
+/// # Errors
+///
+/// See [`SeamError`].
+pub async fn refuse_kept_values(account: &Account, refused: bool) -> Result<(), SeamError> {
+    account.set_broken(Seam::KeptValues, refused).await
+}
+
+/// Makes `account`'s store forget what the server said of its versions and
+/// features, as a store that never held an answer: the next start asks
+/// the server whether it has sliding sync.
+///
+/// # Errors
+///
+/// See [`SeamError`].
+pub async fn forget_server_versions(account: &Account) -> Result<(), SeamError> {
+    account.forget_server_versions().await
+}
+
+/// The rows `account`'s store keeps for `space`, read from the store
+/// itself; `None` when it keeps none.
+///
+/// # Errors
+///
+/// [`Ended`] once the account is signed out.
+pub async fn kept_space_rows(account: &Account, space: &RoomId) -> Result<Option<Vec<SpaceRow>>, Ended> {
+    account.kept_space_rows(space).await
 }
