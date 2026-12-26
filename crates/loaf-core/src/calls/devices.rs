@@ -1,9 +1,7 @@
 //! The audio devices a call uses, where they aren't the ones chosen.
 
-use tokio::sync::broadcast;
-use tokio::sync::broadcast::error::RecvError;
-
 use super::audio::{AudioDirection, DeviceChoice};
+use super::reports::Reports;
 use crate::ports::media_engine::MediaEngine;
 
 /// A device a call was using went away, and another took over. The choice
@@ -19,37 +17,7 @@ pub struct DeviceFallback {
 }
 
 /// Each device that falls back during the account's calls, as it happens.
-#[derive(Debug)]
-pub struct DeviceFallbacks {
-    /// The fallbacks, as the account's calls report them.
-    fallbacks: broadcast::Receiver<DeviceFallback>,
-}
-
-impl DeviceFallbacks {
-    /// Where the account's calls report their fallbacks.
-    pub(crate) fn sender() -> broadcast::Sender<DeviceFallback> {
-        broadcast::Sender::new(WAITING_FALLBACKS)
-    }
-
-    /// The fallbacks `sender` reports from here on.
-    pub(crate) fn of(sender: &broadcast::Sender<DeviceFallback>) -> Self {
-        Self {
-            fallbacks: sender.subscribe(),
-        }
-    }
-
-    /// The next device to fall back; `None` once the account has been
-    /// signed out. A reader that is far behind skips to the newest.
-    pub async fn next(&mut self) -> Option<DeviceFallback> {
-        loop {
-            match self.fallbacks.recv().await {
-                Ok(fallback) => return Some(fallback),
-                Err(RecvError::Lagged(_)) => {}
-                Err(RecvError::Closed) => return None,
-            }
-        }
-    }
-}
+pub type DeviceFallbacks = Reports<DeviceFallback>;
 
 /// Has `media` capture from or play on `choice`. A device it can't move to
 /// is logged; the choice stays, and is tried again when a call starts.
@@ -60,31 +28,5 @@ pub(crate) fn choose_device(media: &dyn MediaEngine, direction: AudioDirection, 
     };
     if let Err(error) = chosen {
         tracing::warn!(%error, ?direction, "the media engine couldn't use the chosen device");
-    }
-}
-
-#[cfg(test)]
-mod unit_tests {
-    use super::*;
-
-    /// The output `gone` falling back to the speakers.
-    fn fallback(gone: &str) -> DeviceFallback {
-        DeviceFallback {
-            direction: AudioDirection::Output,
-            gone: gone.to_owned(),
-            now: "Speakers".to_owned(),
-        }
-    }
-
-    #[tokio::test]
-    async fn a_reader_that_is_behind_skips_to_the_ones_still_waiting() {
-        let sender = DeviceFallbacks::sender();
-        let mut fallbacks = DeviceFallbacks::of(&sender);
-        for number in 0..=WAITING_FALLBACKS {
-            sender.send(fallback(&format!("Headset {number}"))).unwrap();
-        }
-
-        // The oldest was dropped to make room.
-        assert_eq!(fallbacks.next().await, Some(fallback("Headset 1")));
     }
 }

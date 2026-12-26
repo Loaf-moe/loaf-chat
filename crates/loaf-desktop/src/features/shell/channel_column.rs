@@ -15,7 +15,7 @@ use crate::ui::avatar::{Avatar, VoiceMark};
 use crate::ui::heading::Heading;
 use crate::ui::icon::IconName;
 use crate::ui::inset_panel::Divider;
-use crate::ui::list_row::{IconName, Lead};
+use crate::ui::list_row::Lead;
 use crate::ui::row_list::{LabelPlace, ListEntry, RowList, RowListState, RowSpec};
 use crate::ui::text::TextStyle;
 use crate::ui::theme::{SPACE_3, SPACE_4};

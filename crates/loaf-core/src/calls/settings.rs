@@ -4,8 +4,9 @@
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
-use super::audio::{AudioSettings, DeviceName, PercentOutOfRange, PersonVolume, Volume};
-use super::sdk::StoredAudio;
+use super::audio::{DeviceChoice, DeviceName, PercentOutOfRange, PersonVolume, PersonVolumes, PlayedVolume, Volume};
+use super::camera::{CameraChoice, CameraId};
+use super::sdk::StoredSettings;
 use crate::session::UserId;
 
 /// The account's call settings.
@@ -90,8 +91,7 @@ impl KeptSettings {
     pub(crate) async fn load(stored: &StoredSettings) -> Option<Self> {
         let json = stored.read().await?;
         serde_json::from_slice(&json)
-            .inspect_err(|error| tracing::warn!(%error, "the kept audio settings aren't valid JSON"))
-            .inspect_err(|error| tracing::warn!(%error, "couldn't read the kept call settings"))
+            .inspect_err(|error| tracing::warn!(%error, "the kept call settings aren't valid JSON"))
             .ok()
     }
 
@@ -116,10 +116,6 @@ impl From<&CallSettings> for KeptSettings {
             playback_volume: settings.playback_volume.percent(),
             input: settings.input.device().map(|name| name.as_str().to_owned()),
             output: settings.output.device().map(|name| name.as_str().to_owned()),
-            camera: match &settings.camera {
-                CameraChoice::SystemDefault => None,
-                CameraChoice::Camera(id) => Some(id.as_str().to_owned()),
-            },
             camera: kept_camera(&settings.camera),
             volumes: settings
                 .volumes
@@ -130,9 +126,8 @@ impl From<&CallSettings> for KeptSettings {
     }
 }
 
-impl TryFrom<KeptSettings> for AudioSettings {
-    type Error = PercentOutOfRange;
 impl TryFrom<KeptSettings> for CallSettings {
+    type Error = PercentOutOfRange;
 
     /// The settings `kept` holds, with the microphone live.
     ///
@@ -146,10 +141,6 @@ impl TryFrom<KeptSettings> for CallSettings {
             playback_volume: Volume::try_from(kept.playback_volume)?,
             input: kept.input.map(DeviceName::from).into(),
             output: kept.output.map(DeviceName::from).into(),
-            camera: kept.camera.map_or(CameraChoice::SystemDefault, |name| {
-                CameraChoice::Camera(CameraId::from(name))
-            }),
-            volumes: Vec::new(),
             camera: camera_choice(kept.camera),
             volumes: PersonVolumes::default(),
         };
@@ -158,6 +149,21 @@ impl TryFrom<KeptSettings> for CallSettings {
         }
         Ok(settings)
     }
+}
+
+/// The name kept for `choice`; `None` for the system's default.
+fn kept_camera(choice: &CameraChoice) -> Option<String> {
+    match choice {
+        CameraChoice::SystemDefault => None,
+        CameraChoice::Camera(id) => Some(id.as_str().to_owned()),
+    }
+}
+
+/// The choice a kept `name` stands for.
+fn camera_choice(name: Option<String>) -> CameraChoice {
+    name.map_or(CameraChoice::SystemDefault, |name| {
+        CameraChoice::Camera(CameraId::from(name))
+    })
 }
 
 /// The settings the store holds; the defaults when it holds none, or what
@@ -173,7 +179,6 @@ pub(crate) async fn load_settings(stored: &StoredSettings) -> CallSettings {
 
 /// Has the store hold `settings` each time what is kept of them changes,
 /// until nothing can change them.
-pub(crate) async fn keep_settings(stored: StoredAudio, mut settings: watch::Receiver<AudioSettings>) {
 pub(crate) async fn keep_settings(stored: StoredSettings, mut settings: watch::Receiver<CallSettings>) {
     let mut kept = KeptSettings::from(&*settings.borrow_and_update());
     while settings.changed().await.is_ok() {
@@ -205,10 +210,7 @@ mod unit_tests {
         assert_eq!(settings.camera, CameraChoice::SystemDefault);
         assert_eq!(settings.microphone_volume.percent(), 40);
         assert_eq!(settings.playback_volume.percent(), 70);
-        assert_eq!(
-            settings.input,
-            DeviceChoice::Device(AudioDeviceId::from("Headset".to_owned()))
-        );
+        assert_eq!(settings.input, DeviceChoice::Device(DeviceName::from("Headset")));
         assert_eq!(settings.output, DeviceChoice::SystemDefault);
         let myra = UserId::try_from("@myra:example.org").unwrap();
         assert_eq!(settings.volume_of(&myra).percent(), 150);

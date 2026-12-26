@@ -193,8 +193,7 @@ fn draw_column(column: Vec<ColumnEntry>, person_handler: Option<&OnSecondaryClic
                 let on_secondary_click = person_handler.cloned().map(|handler| (person.id.clone(), handler));
                 let avatar = Avatar::person(person.id, person.name.clone())
                     .size(AvatarSize::Lg)
-                    .speaking(person.speaking)
-                    .muted(person.muted);
+                    .voice(person.voice);
                 draw_column_entry(person.name, avatar, on_secondary_click)
             }
             ColumnEntry::Tile(tile) => {
@@ -332,6 +331,7 @@ mod unit_tests {
 
     use super::*;
     use crate::test_support::{bounds, draw_frame, themed_window};
+    use crate::ui::avatar::VoiceMark;
     use crate::ui::popover::Popover;
     use crate::ui::video::VideoFeed;
 
@@ -345,8 +345,7 @@ mod unit_tests {
         ColumnEntry::Person(GridPerson {
             id: format!("@{name}:x").into(),
             name: name.to_owned().into(),
-            speaking: None,
-            muted: false,
+            voice: VoiceMark::Quiet,
         })
     }
 

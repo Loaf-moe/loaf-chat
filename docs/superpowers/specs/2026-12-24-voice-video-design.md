@@ -341,8 +341,12 @@ The component specs are the standard for every value.
   column like anyone else.
 - A tile's popover closes when its picture ends, when another popover
   opens, and when the pane shows another room. One popover is open at a
-  time: the call settings panel, someone's volume, or a tile's popover
-  (`OpenPopover` in the shell); opening one closes the other.
+  time: the call settings panel, someone's volume, or a tile's popover.
+  The shell holds each as the branch below does (`CallSettingsShown`,
+  `VolumeShown`, and `tile_menu`), so the panel and a volume fade out
+  where they were; the click that opens one lands outside the one that
+  is open and closes it, and a volume and a tile's popover, which float
+  in the same pane, replace each other in the shell.
 - The call settings panel's popover is named "call settings" and its
   module `call_settings_panel.rs`; the audio panel's name is gone.
 
@@ -452,14 +456,15 @@ impl Calls {
     pub fn cameras(&self) -> Cameras;
     /// Each time the camera couldn't be started or stopped being sent,
     /// with the reason, as it happens.
-    pub fn camera_failures(&self) -> CameraFailures;
+    pub fn camera_failures(&self) -> Result<CameraFailures, Ended>;
     /// Who in the account's call sends which picture, this device's
     /// included, now and as it changes.
-    pub fn pictures(&self) -> Pictures;
+    pub fn pictures(&self) -> Result<Pictures, Ended>;
     /// How loud `person`'s screen share is heard, until the call ends.
     pub fn set_share_volume_of(&self, person: &UserId, volume: PersonVolume);
 }
 
+/// `From<Option<CameraId>>`: none is the system's default.
 pub enum CameraChoice { SystemDefault, Camera(CameraId) }
 pub struct Cameras { pub cameras: Vec<Camera>, pub default: Option<CameraId> }
 pub struct Camera { pub id: CameraId, pub name: String }
@@ -486,6 +491,10 @@ pub enum PictureKind { Camera, Screen }
 pub enum PictureSender { ThisDevice, AnotherDevice }
 ```
 
+- `camera_failures()` and `pictures()` are `Err(Ended)` once the session
+  has ended, as the handles of the branches below are; `Calls::settings()`
+  (`CallSettingsChanges`) is too. The desktop's `Bridge::observe_call`
+  passes that on with `?`, and shows nothing of its own for it.
 - `Call` gains `camera: CameraState`. `CameraState::Off` holds
   `unseen`, why the camera last failed to start or stopped in this call:
   a reason exists only while the camera is off, and turning the camera
@@ -683,8 +692,11 @@ started, stopped and chosen.
   slice: it was compiled, linted and its conversion and errors tested on
   Linux, with no camera to open.
 - `platform/device_access.rs`: `GuardedDevice::{Microphone, Camera}`
-  asks macOS for either and gives `Access::{Allowed, Refused, NotAsked}`;
-  Linux always allows.
+  asks macOS for either and gives `Access::{Allowed, Refused, Unanswered,
+  NotAsked { text }}`; Linux always allows. It takes the place of the
+  branch below's `microphone_access.rs`: the microphone is published
+  through it, a refusal or no answer being `MicrophoneError::Refused` and
+  a system that couldn't be asked `InputNotOpened` with its text.
 - `platform/media_engine.rs`: the camera's frames go to the track's
   `NativeVideoSource` and to the person's own picture; each remote video
   track gets a `NativeVideoStream`; `Pictures` from the track events;
@@ -723,9 +735,17 @@ started, stopped and chosen.
   and reports that when one is chosen.
   `ui/icon.rs` names every icon Loaf draws and each ships in the app's
   assets; a test loads each one, and the lint refuses the kit's own names.
+- `ui/call_section.rs`: `CallControls::new(microphone, camera)` with a
+  builder per handler (`on_mute`, `on_camera`, `on_settings`, `on_leave`)
+  and `settings(SettingsControl::{PanelClosed, PanelOpen})`, the shape
+  the branch below gave the controls. A `VideoTile` and a person in the
+  column take a `VoiceMark`, as an avatar does.
 - `features/shell/`: the camera control, the camera picker in the panel,
   the grid in the voice pane, the banners; drawn from `pictures()`,
-  `voices()`, the call's `camera` and `cameras()`.
+  `voices()`, the call's `camera` and `cameras()`. The panel's selects
+  report the row chosen, and the panel keeps each row's `DeviceName` or
+  `CameraId`. The cameras are read off the main thread with the audio
+  devices each time the panel lists them.
 - `messages.rs`: every new word, and one sentence per new error.
   The settings control's label changes from "audio settings" to "call
   settings" here (`AUDIO_SETTINGS`, and the element id `ui/call_section.rs`

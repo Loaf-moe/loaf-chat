@@ -11,7 +11,7 @@ use gpui::{
 };
 use gpui_component::{Icon, Sizable as _};
 
-use crate::ui::avatar::{Avatar, AvatarSize, HALO_OPACITY, halo_reach};
+use crate::ui::avatar::{Avatar, AvatarSize, HALO_OPACITY, VoiceMark, halo_reach};
 use crate::ui::fonts;
 use crate::ui::theme::{RADIUS_FULL, RADIUS_LG, RADIUS_MD, SPACE_1, SPACE_2, Scheme, cream_100, forest_900};
 use crate::ui::video::{Fit, Video, VideoFeed};
@@ -84,10 +84,8 @@ pub struct VideoTile {
     fit: Fit,
     /// Whether the picture is flipped left to right.
     mirrored: bool,
-    /// How loud the person is, 0 to 100, while they speak.
-    speaking: Option<u8>,
-    /// Whether the person's microphone is off.
-    muted: bool,
+    /// How the person sounds.
+    voice: VoiceMark,
     /// Where the tile is.
     place: TilePlace,
     /// What a right-click on the tile runs.
@@ -110,8 +108,7 @@ impl VideoTile {
             feed,
             fit: Fit::Fill,
             mirrored: false,
-            speaking: None,
-            muted: false,
+            voice: VoiceMark::Quiet,
             place: TilePlace::Grid,
             on_secondary_click: None,
         }
@@ -146,18 +143,11 @@ impl VideoTile {
         self
     }
 
-    /// Draws the speaking ring at `level`, 0 to 100; a muted person never
-    /// shows it.
+    /// Marks how the person sounds: the ring while they speak, the mark
+    /// in the name's pill while their microphone is off.
     #[must_use]
-    pub const fn speaking(mut self, level: Option<u8>) -> Self {
-        self.speaking = level;
-        self
-    }
-
-    /// Marks the person's microphone as off.
-    #[must_use]
-    pub const fn muted(mut self, muted: bool) -> Self {
-        self.muted = muted;
+    pub const fn voice(mut self, voice: VoiceMark) -> Self {
+        self.voice = voice;
         self
     }
 
@@ -173,7 +163,9 @@ impl VideoTile {
     fn draw_pill(&self) -> impl IntoElement + use<> {
         let mark = match self.place {
             TilePlace::Stage => Some((IconName::Monitor, "screen")),
-            TilePlace::Grid | TilePlace::Column => self.muted.then_some((IconName::MicOff, "muted")),
+            TilePlace::Grid | TilePlace::Column => {
+                (self.voice == VoiceMark::Muted).then_some((IconName::MicOff, "muted"))
+            }
         };
         let id = self.id.clone();
         div()
@@ -218,7 +210,10 @@ impl RenderOnce for VideoTile {
             width: ring,
             halo: farthest,
         } = self.place.ring();
-        let speaking = self.speaking.filter(|_| !self.muted && self.place != TilePlace::Stage);
+        let speaking = match self.voice {
+            VoiceMark::Speaking(level) if self.place != TilePlace::Stage => Some(level),
+            VoiceMark::Speaking(_) | VoiceMark::Quiet | VoiceMark::Muted => None,
+        };
         let halo = speaking.map(|level| {
             let key = ElementId::from(SharedString::from(format!("video tile halo {}", self.id)));
             halo_reach(key, farthest, level, window, cx)
@@ -297,8 +292,7 @@ mod unit_tests {
     /// Juno's tile, 320 by 180, 20px into the window.
     struct Screen {
         feed: VideoFeed,
-        speaking: Option<u8>,
-        muted: bool,
+        voice: VoiceMark,
         place: TilePlace,
     }
 
@@ -307,8 +301,7 @@ mod unit_tests {
             div().p(px(20.0)).child(
                 div().w(px(320.0)).h(px(180.0)).child(
                     VideoTile::new("juno", "@juno:x", "Juno", self.feed.clone())
-                        .speaking(self.speaking)
-                        .muted(self.muted)
+                        .voice(self.voice)
                         .place(self.place),
                 ),
             )
@@ -326,8 +319,7 @@ mod unit_tests {
     fn silent() -> Screen {
         Screen {
             feed: VideoFeed::new(),
-            speaking: None,
-            muted: false,
+            voice: VoiceMark::Quiet,
             place: TilePlace::Grid,
         }
     }
@@ -352,7 +344,7 @@ mod unit_tests {
         let cx = open(
             cx,
             Screen {
-                speaking: Some(0),
+                voice: VoiceMark::Speaking(0),
                 ..silent()
             },
         );
@@ -368,7 +360,7 @@ mod unit_tests {
         let cx = open(
             cx,
             Screen {
-                speaking: Some(0),
+                voice: VoiceMark::Speaking(0),
                 place: TilePlace::Column,
                 ..silent()
             },
@@ -385,8 +377,7 @@ mod unit_tests {
         let cx = open(
             cx,
             Screen {
-                speaking: Some(80),
-                muted: true,
+                voice: VoiceMark::Muted,
                 ..silent()
             },
         );
@@ -400,7 +391,7 @@ mod unit_tests {
         let cx = open(
             cx,
             Screen {
-                speaking: Some(80),
+                voice: VoiceMark::Speaking(80),
                 place: TilePlace::Stage,
                 ..silent()
             },

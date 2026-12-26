@@ -46,7 +46,7 @@ pub struct VolumeTarget {
 }
 
 /// Whether a person's volume is open, and whose.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub enum VolumeShown {
     /// Nobody's was opened, or the person it was for is gone.
     #[default]
@@ -78,8 +78,6 @@ impl VolumeShown {
         let target = self.target()?.clone();
         let on_close = Rc::new(on_close);
         Some(Rc::new(move |anchor, _, cx| {
-            let percent = call.read(cx).audio().volume_of(&target.user).percent();
-            let (close, call, user) = (Rc::clone(&on_close), call.clone(), target.user.clone());
             let close = Rc::clone(&on_close);
             let popover = Popover::new(target.popover_name(), anchor)
                 .open(is_open)
@@ -87,36 +85,11 @@ impl VolumeShown {
                 .on_close(move |window, cx| close(window, cx));
             let popover = match target.place {
                 VolumePlace::Grid => popover.alignment(Alignment::Centre),
+                VolumePlace::Video(_) => popover,
                 VolumePlace::Row(_) => popover.fill_width().inset(SPACE_10),
             };
-            popover
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(SPACE_2)
-                        .min_w_0()
-                        .child(
-                            Avatar::person(target.user.as_str().to_owned(), target.name.clone()).size(AvatarSize::Xs),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .child(Text::new(TextStyle::TitleSm, target.name.clone())),
-                        ),
-                )
-                .child(
-                    Slider::new(messages::volume_of(&target.name), percent, PersonVolume::TOP)
-                        .icon(IconName::Volume2)
-                        .notch(PersonVolume::AS_SENT)
-                        .on_change(move |percent, _, cx| {
-                            if let Ok(volume) = PersonVolume::try_from(percent) {
-                                call.read(cx).set_volume_of(&user, volume);
-                            }
-                        }),
-                )
-                .into_any_element()
+            let (who, volume) = draw_person_volume(&call, &target.user, &target.name, cx);
+            popover.child(who).child(volume).into_any_element()
         }))
     }
 }

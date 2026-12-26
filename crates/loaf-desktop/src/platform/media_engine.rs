@@ -15,6 +15,7 @@ use alloc::collections::VecDeque;
 use alloc::sync::Arc;
 use core::future::poll_fn;
 use core::pin::pin;
+use core::task::Poll;
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -35,11 +36,12 @@ use livekit::webrtc::peer_connection_factory::native::PeerConnectionFactoryExt a
 use livekit::{DisconnectReason, PlatformAudio, Room, RoomError, RoomEvent, RoomOptions};
 use livekit_signaling::SignalError;
 use loaf_core::calls::{
-    AudioDevices, AudioDevicesError, AudioDirection, DeviceChoice, DeviceName, PlayedVolume, Volume,
+    AudioDevices, AudioDevicesError, AudioDirection, CameraChoice, CameraError, Cameras, DeviceChoice, DeviceName,
+    PlayedVolume, Volume,
 };
 use loaf_core::ports::media_engine::{
-    DeviceNotUsed, MediaConnection, MediaEncryption, MediaEnd, MediaEngine, MediaError, MediaEvent, MediaVoice,
-    MicrophoneError,
+    CameraUnsent, DeviceNotUsed, MediaConnection, MediaEncryption, MediaEnd, MediaEngine, MediaError, MediaEvent,
+    MediaVoice, MicrophoneError,
 };
 use rustls::crypto::aws_lc_rs;
 use sync_wrapper::SyncWrapper;
@@ -309,8 +311,6 @@ impl MediaEngine for LiveKitEngine {
             mute: Arc::new(MicrophoneMute::default()),
             volumes: Mutex::new(HashMap::new()),
             own_key_index: Arc::new(Mutex::new(None)),
-            share_volumes: Mutex::new(HashMap::new()),
-            camera: Arc::new(CameraSwitch::default()),
             camera: Camera::Off,
             camera_track: None,
             camera_choice: self.camera.subscribe(),
@@ -507,6 +507,15 @@ struct LiveKitConnection {
     /// Which of this device's keys its frames are encrypted with, once one
     /// was set.
     own_key_index: Arc<Mutex<Option<u8>>>,
+    /// The camera: off, starting or captured.
+    camera: Camera,
+    /// The camera's track once it was published. It stays published
+    /// while the camera is off, and isn't sent then.
+    camera_track: Option<CameraTrack>,
+    /// The camera that is chosen, and each change of it.
+    camera_choice: watch::Receiver<CameraChoice>,
+    /// The pictures the connection carries.
+    pictures: ConnectionPictures,
     /// The voices as last reported.
     voices: Vec<MediaVoice>,
     /// The events yet to be reported, oldest first.
@@ -521,10 +530,12 @@ enum Next {
     Devices,
     /// The microphone was published, or couldn't be.
     Published(Result<(), MicrophoneError>),
-    CameraStarted(Result<Option<StartedCamera>, CameraUnsent>),
     /// The camera's start ended.
     CameraStarted(Result<CameraStart, CameraUnsent>),
+    /// The camera stopped giving frames.
     CameraStopped(CameraError),
+    /// Another camera was chosen.
+    CameraChosen,
 }
 
 #[async_trait]
@@ -756,6 +767,8 @@ impl LiveKitConnection {
     fn take_in(&mut self, event: &RoomEvent) {
         if let Some(event) = media_event(event) {
             self.pending.push_back(event);
+        }
+        if matches!(event, RoomEvent::Reconnected) {
             // LiveKit publishes the tracks again by itself, and only logs
             // one it couldn't. A track it dropped is forgotten, so the
             // next start publishes a new one.
@@ -898,17 +911,6 @@ impl NewMicrophone {
             mute: Arc::clone(&connection.mute),
             own_key_index: Arc::clone(&connection.own_key_index),
         }
-    match GuardedDevice::Microphone.access().await {
-        Access::Allowed => {}
-        Access::Refused => return Err(MediaError::MicrophoneRefused),
-        Access::Unanswered => {
-            tracing::error!("macOS gave no answer about the microphone");
-            return Err(MediaError::MicrophoneRefused);
-        }
-        Access::NotAsked { text } => {
-            tracing::error!(error = text, "macOS couldn't be asked for the microphone");
-            return Err(MediaError::MicrophoneRefused);
-        }
     }
 
     /// Publishes it, muted as `mute` says when its track is made, captured
@@ -921,16 +923,13 @@ impl NewMicrophone {
     /// The operating system refuses the microphone, the machine has no
     /// input or it can't be opened, or the backend doesn't take the track.
     async fn publish(self) -> Result<(), MicrophoneError> {
-        let access = match microphone_access() {
-            MicrophoneAccess::NotAsked => request_microphone_access().await,
-            known @ (MicrophoneAccess::Allowed
-            | MicrophoneAccess::Refused
-            | MicrophoneAccess::Unaskable { text: _ }) => known,
-        };
-        match access {
-            MicrophoneAccess::Allowed => {}
-            MicrophoneAccess::Refused | MicrophoneAccess::NotAsked => return Err(MicrophoneError::Refused),
-            MicrophoneAccess::Unaskable { text } => return Err(MicrophoneError::InputNotOpened { message: text }),
+        match GuardedDevice::Microphone.access().await {
+            Access::Allowed => {}
+            Access::Refused | Access::Unanswered => return Err(MicrophoneError::Refused),
+            Access::NotAsked { text } => {
+                tracing::error!(error = text, "macOS couldn't be asked for the microphone");
+                return Err(MicrophoneError::InputNotOpened { message: text });
+            }
         }
         // Capture starts only now, so nothing is recorded before macOS
         // allows it.

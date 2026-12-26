@@ -14,6 +14,7 @@ mod toasts;
 mod video_tile_menu;
 mod voice_pane;
 
+use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use core::mem;
 use std::collections::HashMap;
@@ -24,14 +25,16 @@ use gpui::{
     App, AppContext as _, Bounds, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
     Pixels, Point, Render, SharedString, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
-use loaf_core::calls::{AudioDevices, AudioDevicesError, CallStatus, DeviceFallback};
+use loaf_core::calls::{
+    AudioDevices, AudioDevicesError, CallStatus, DeviceFallback, NotSeen, Picture, PictureId, PictureKind,
+};
 use loaf_core::rooms::{Channel, DirectRow, LiveList, Participant, RoomId, Rooms, Space, SpaceRow, SyncState};
 use loaf_core::session::{Account, Ended, UserId};
 
 use crate::bridge::{Bridge, ObservedCall, ObservedProfile, ObservedRows, ObservedSync, VoicesChange};
 use crate::messages;
 use crate::ui::banner::{Banner, BannerTone};
-use crate::ui::call_section::{AudioControl, CallSection};
+use crate::ui::call_section::{CallSection, SettingsControl};
 use crate::ui::inset_panel::{Divider, InsetPanel};
 use crate::ui::popover::{Anchoring, Popover, Side};
 use crate::ui::row_list::{LabelSecondaryClick, ListEntry, RowListState, RowOpening, RowSpec};
@@ -41,9 +44,11 @@ use crate::ui::text::{Text, TextStyle, Tone};
 use crate::ui::theme::SPACE_2;
 use crate::ui::video::Fit;
 use crate::ui::window_chrome::TitleBarRow;
-use audio_panel::AudioPanel;
 use call_section::{draw_call_section, microphone_control};
-use call_toasts::{CallFailure, KeysMissed, MicrophoneTrouble, fallback_banner, lost_connection_banner};
+use call_settings_panel::{CallDevices, CallSettingsPanel};
+use call_toasts::{
+    CallFailure, CameraTrouble, KeysMissed, MicrophoneTrouble, camera_banner, fallback_banner, lost_connection_banner,
+};
 use channel_column::{
     ChannelColumn, home_channel, home_entries, home_person, home_room, show_voices, space_channel, space_channels,
     space_entries, space_person, space_room, space_rows_of,
@@ -53,7 +58,8 @@ use person_volume::{VolumePlace, VolumeShown, VolumeTarget};
 use profile_card::ProfileCard;
 use room::{Room, RoomKind};
 use toasts::{ToastCause, Toasts};
-use voice_pane::VoicePane;
+use video_tile_menu::TileMenu;
+use voice_pane::{Floating, PanePicture, VoicePane, staged};
 
 /// How far the foot (the profile card and the toasts) sits in from the
 /// window's left and bottom edges.
@@ -66,18 +72,6 @@ const FOOT_AIR: Pixels = SPACE_2;
 #[expect(clippy::arithmetic_side_effects, reason = "four small pixel lengths")]
 fn foot_width() -> Pixels {
     space_rail::WIDTH + px(channel_column::WIDTH) - FOOT_INSET - FOOT_INSET
-}
-/// The cause of the toast for a call whose camera the system refused.
-const CAMERA: &str = "camera";
-
-/// The popover that is open over the shell: one at a time.
-enum OpenPopover {
-    /// The call settings panel, over the machine's devices as last read.
-    CallSettings(CallDevices),
-    /// Someone's volume.
-    Volume(VolumeTarget),
-    /// A video tile's popover.
-    TileMenu(TileMenu),
 }
 
 /// The signed-in app. It opens on Home with nothing selected.
@@ -99,13 +93,19 @@ pub struct Shell {
     call_channels: HashMap<RoomId, SharedString>,
     /// What went wrong, above the profile card.
     toasts: Entity<Toasts>,
-    /// Whether the audio panel is open, and the machine's devices it lists.
-    audio_panel: AudioPanelShown,
-    /// Reads the machine's devices for the audio panel; dropped, the read
-    /// is abandoned.
+    /// Whether the call settings panel is open, and the machine's devices
+    /// it lists.
+    call_settings: CallSettingsShown,
+    /// Reads the machine's devices for the call settings panel; dropped,
+    /// the read is abandoned.
     reading_devices: Option<Task<()>>,
     /// Whose volume is open.
     volume: VolumeShown,
+    /// The video tile whose popover is open.
+    tile_menu: Option<TileMenu>,
+    /// How each picture sits in its tile, where that was chosen in the
+    /// call the account is in.
+    fits: BTreeMap<PictureId, Fit>,
     /// The keys of the column's rows that are for the call's room.
     call_rows: Vec<SharedString>,
     /// The rail's spaces.
@@ -130,37 +130,38 @@ pub struct Shell {
     /// shows what goes wrong with the sync and the call, goes Home when
     /// the open space leaves the rail, opens the room whose row is
     /// selected, joins the call of a voice channel whose row is opened,
-    /// says which device took over from one that went away, opens the
-    /// volume of a person whose row is right-clicked, marks who speaks and
-    /// who is muted, and tries the microphone again when the window becomes
-    /// active.
-    _observing: [Subscription; 10],
+    /// says which device took over from one that went away and why the
+    /// camera isn't seen, opens the volume of a person whose row is
+    /// right-clicked, marks who speaks and who is muted, and tries the
+    /// microphone again when the window becomes active.
+    _observing: [Subscription; 11],
 }
 
-/// Whether the audio panel is open, and the machine's devices it lists.
-enum AudioPanelShown {
+/// Whether the call settings panel is open, and the machine's devices it
+/// lists.
+enum CallSettingsShown {
     /// Not opened yet.
     Unopened,
     /// Open over the devices as last read.
-    Open(AudioDevices),
+    Open(CallDevices),
     /// Closed: it fades out over the devices it last listed.
-    Closed(AudioDevices),
+    Closed(CallDevices),
 }
 
-impl AudioPanelShown {
+impl CallSettingsShown {
     /// The devices the panel lists, open or fading out.
-    const fn devices(&self) -> Option<&AudioDevices> {
+    const fn devices(&self) -> Option<&CallDevices> {
         match self {
             Self::Unopened => None,
             Self::Open(devices) | Self::Closed(devices) => Some(devices),
         }
     }
 
-    /// How the call's audio settings control shows it.
-    const fn control(&self) -> AudioControl {
+    /// How the call's settings control shows it.
+    const fn control(&self) -> SettingsControl {
         match self {
-            Self::Open(_) => AudioControl::PanelOpen,
-            Self::Unopened | Self::Closed(_) => AudioControl::PanelClosed,
+            Self::Open(_) => SettingsControl::PanelOpen,
+            Self::Unopened | Self::Closed(_) => SettingsControl::PanelClosed,
         }
     }
 
@@ -177,11 +178,6 @@ impl AudioPanelShown {
             }
         }
     }
-    /// says which device took over from one that went away and why the
-    /// camera isn't seen, opens the volume of a person whose row is
-    /// right-clicked, and tries the microphone again when the window
-    /// becomes active.
-    _observing: [Subscription; 10],
 }
 
 /// What the pane shows of the open room.
@@ -443,6 +439,9 @@ impl Shell {
                 cx.subscribe(&call, |this, _, fallback: &DeviceFallback, cx| {
                     this.show_timed(fallback_banner(fallback), cx);
                 }),
+                cx.subscribe(&call, |this, _, failure: &NotSeen, cx| {
+                    this.show_camera_failure(failure, cx);
+                }),
                 cx.subscribe(&column, |this, _, clicked: &LabelSecondaryClick, cx| {
                     this.open_volume_in_row(&clicked.key, cx);
                 }),
@@ -465,9 +464,11 @@ impl Shell {
                 call_shown,
                 call_channels: HashMap::new(),
                 toasts: cx.new(|_| Toasts::default()),
-                audio_panel: AudioPanelShown::Unopened,
+                call_settings: CallSettingsShown::Unopened,
                 reading_devices: None,
                 volume: VolumeShown::None,
+                tile_menu: None,
+                fits: BTreeMap::new(),
                 call_rows: Vec::new(),
                 rail_items: Self::rail_items(&spaces, cx),
                 spaces,
@@ -564,9 +565,7 @@ impl Shell {
             return;
         }
         // A tile's popover goes with the pane it floats over.
-        if self.tile_menu().is_some() {
-            self.popover = None;
-        }
+        self.tile_menu = None;
         if let Some((_, OpenRoom::Messages(closing))) = &self.open {
             let closing = closing.read(cx);
             let draft = closing.draft(cx);
@@ -629,11 +628,9 @@ impl Shell {
                 Some(draw_call_section(
                     call,
                     self.call_channel(&call.room),
-                    microphone_control(observed.status(), observed.audio()),
+                    microphone_control(observed.status(), observed.settings()),
                     self.call.clone(),
-                    self.audio_panel.control(),
-                    self.call_settings.is_some(),
-                    self.call_settings().is_some(),
+                    self.call_settings.control(),
                     move |_, cx| {
                         // A shell already gone has no panel to open.
                         drop(shell.update(cx, Self::toggle_call_settings));
@@ -659,27 +656,29 @@ impl Shell {
 
     /// Draws the call as it is now, and shows what its new status brings:
     /// a dropped connection for as long as it is being made again, why its
-    /// microphone can't be used for as long as it can't, each new error
-    /// and each new set of people its key missed. The audio panel closes
-    /// with the call, and a call in another room is marked on its rows.
-    /// who speaks and who is muted; shows why the camera isn't seen; and
-    /// closes the call settings panel and forgets how the pictures sat
-    /// with the call.
-    /// Draws the call as it is now: says what stands in its way, shows
-    /// each error that is new, lists who speaks and who is muted, receives
-    /// the pictures that are drawn, and lets go of what ended with the
-    /// call.
+    /// microphone and its camera can't be used for as long as they can't,
+    /// each new error and each new set of people its key missed. The call
+    /// settings panel and the tiles' fits go with the call, a popover
+    /// closes once what it floats by is gone, a call in another room is
+    /// marked on its rows, and the pictures that are drawn are received.
     fn show_call_change(&mut self, cx: &mut Context<Self>) {
         let now = self.call.read(cx).status().clone();
         self.show_while(ToastCause::CallConnection, lost_connection_banner(&now), cx);
         self.show_microphone_trouble(&now, cx);
+        self.show_while(
+            ToastCause::Camera,
+            CameraTrouble::of(&now).map(CameraTrouble::banner),
+            cx,
+        );
         let before = mem::replace(&mut self.call_shown, now);
         self.show_new_failures(&before, cx);
         self.show_missed_keys(&before, cx);
         self.close_panel_with_call(cx);
+        self.close_gone_popovers(cx);
         if call_room(&before) != call_room(&self.call_shown) {
             self.show_rows(cx);
         }
+        self.receive_drawn_pictures(cx);
         cx.notify();
     }
 
@@ -700,7 +699,6 @@ impl Shell {
             ) => None,
         };
         self.show_while(ToastCause::Microphone, banner, cx);
-        let blocked = CameraTrouble::of(status).map(CameraTrouble::banner);
     }
 
     /// Shows, for five seconds each, the errors the call has now that it
@@ -716,19 +714,44 @@ impl Shell {
     /// that it didn't as `before`.
     fn show_missed_keys(&mut self, before: &CallStatus, cx: &mut Context<Self>) {
         for missed in KeysMissed::between(before, &self.call_shown) {
-        for missed in KeysMissed::between(before, &self.call_shown) {
             let banner = missed.banner(|user| self.person_name(user, cx));
             self.show_timed(banner, cx);
         }
     }
 
-    /// Closes the audio panel when the account is in no call.
+    /// Closes the call settings panel and forgets how each picture sat
+    /// when the account is in no call.
     fn close_panel_with_call(&mut self, cx: &mut Context<Self>) {
         if !matches!(self.call_shown, CallStatus::Active(_)) {
-            self.close_audio_panel(cx);
-            self.call_settings = None;
+            self.close_call_settings(cx);
             self.fits.clear();
-        self.close_gone_popovers(cx);
+        }
+    }
+
+    /// Closes the open video tile's popover once its picture has ended,
+    /// a volume open in the people grid once video has taken the grid's
+    /// place, and one open beside the video once the video has ended.
+    fn close_gone_popovers(&mut self, cx: &mut Context<Self>) {
+        let pictures = self.call.read(cx).pictures();
+        if self
+            .tile_menu
+            .as_ref()
+            .is_some_and(|menu| !pictures.contains(&menu.picture))
+        {
+            self.tile_menu = None;
+        }
+        // The people grid and the video take each other's place.
+        let is_displaced = match &self.volume {
+            VolumeShown::Open(target) => match target.place {
+                VolumePlace::Grid => !pictures.is_empty(),
+                VolumePlace::Video(_) => pictures.is_empty(),
+                VolumePlace::Row(_) => false,
+            },
+            VolumeShown::None | VolumeShown::Closing(_) => false,
+        };
+        if is_displaced {
+            self.volume = VolumeShown::None;
+            self.anchor_volume(cx);
         }
     }
 
@@ -740,7 +763,6 @@ impl Shell {
         self.column.update(cx, |column, cx| {
             column.change_entries(|entries| show_voices(entries, &voices, call_rows), cx);
         });
-        self.receive_drawn_pictures(cx);
         cx.notify();
     }
 
@@ -760,31 +782,28 @@ impl Shell {
             .map_or_else(|| user.local_part().to_owned(), |person| person.name.clone())
     }
 
-    /// Closes the open audio panel, or reads the machine's devices and
-    /// opens it over them.
-    fn toggle_audio_panel(&mut self, cx: &mut Context<Self>) {
-        if self.audio_panel.close() {
+    /// Closes the open call settings panel, or reads the machine's devices
+    /// and opens it over them.
+    fn toggle_call_settings(&mut self, cx: &mut Context<Self>) {
+        if self.call_settings.close() {
             self.reading_devices = None;
             cx.notify();
         } else {
-            self.read_devices(Self::open_audio_panel, cx);
+            self.read_devices(Self::open_call_settings, cx);
         }
     }
 
-    /// Opens the audio panel over `devices`.
-    fn open_audio_panel(&mut self, devices: AudioDevices, cx: &mut Context<Self>) {
-        self.audio_panel = AudioPanelShown::Open(devices);
+    /// Opens the call settings panel over `devices`.
+    fn open_call_settings(&mut self, devices: CallDevices, cx: &mut Context<Self>) {
+        self.call_settings = CallSettingsShown::Open(devices);
         cx.notify();
     }
 
-    /// Closes the audio panel.
-    fn close_audio_panel(&mut self, cx: &mut Context<Self>) {
-        self.reading_devices = None;
-        if self.audio_panel.close() {
     /// Closes the call settings panel.
     fn close_call_settings(&mut self, cx: &mut Context<Self>) {
-        if self.call_settings().is_some() {
-            self.set_popover(None, cx);
+        self.reading_devices = None;
+        if self.call_settings.close() {
+            cx.notify();
         }
     }
 
@@ -793,38 +812,152 @@ impl Shell {
     fn list_devices_again(&mut self, cx: &mut Context<Self>) {
         self.read_devices(
             |shell, devices, cx| {
-                if matches!(shell.audio_panel, AudioPanelShown::Open(_)) {
-                    shell.open_audio_panel(devices, cx);
+                if matches!(shell.call_settings, CallSettingsShown::Open(_)) {
+                    shell.open_call_settings(devices, cx);
                 }
             },
             cx,
         );
-        if self.call_settings.is_some() {
-            self.call_settings = Some(self.list_devices(cx));
-        if self.call_settings().is_some() {
-            self.popover = Some(OpenPopover::CallSettings(self.list_devices(cx)));
     }
 
-    /// Reads the machine's audio devices as they are now and hands them to
-    /// `show`; none, with what failed shown for five seconds, when they
-    /// can't be read. A read still under way is abandoned for this one.
+    /// Reads the machine's audio devices and cameras as they are now and
+    /// hands them to `show`; no audio devices, with what failed shown for
+    /// five seconds, when they can't be read. A read still under way is
+    /// abandoned for this one.
     fn read_devices(
         &mut self,
-        show: impl FnOnce(&mut Self, AudioDevices, &mut Context<Self>) + 'static,
+        show: impl FnOnce(&mut Self, CallDevices, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
-        let reading = self.call.read(cx).audio_devices(cx);
+        let (audio, cameras) = {
+            let call = self.call.read(cx);
+            (call.audio_devices(cx), call.cameras(cx))
+        };
         self.reading_devices = Some(cx.spawn(async move |shell, cx| {
-            let read = reading.await;
+            let (audio, cameras) = (audio.await, cameras.await);
             // A shell already gone has no panel to show them in.
             drop(shell.update(cx, |shell, cx| {
-                let devices = read.unwrap_or_else(|error| {
+                let audio = audio.unwrap_or_else(|error| {
                     shell.show_devices_not_listed(&error, cx);
                     AudioDevices::default()
                 });
-                show(shell, devices, cx);
+                show(shell, CallDevices { audio, cameras }, cx);
             }));
         }));
+    }
+
+    /// Says for five seconds why the call's camera isn't seen. A camera
+    /// the system refuses has a banner of its own for as long as it is
+    /// refused, and none here.
+    fn show_camera_failure(&mut self, why: &NotSeen, cx: &mut Context<Self>) {
+        if CameraTrouble::from_unseen(why).is_some() {
+            return;
+        }
+        let CallStatus::Active(call) = self.call.read(cx).status() else {
+            return;
+        };
+        let banner = camera_banner(why, &self.call_channel(&call.room));
+        self.show_timed(banner, cx);
+    }
+
+    /// Opens the popover of the video tile whose picture is `id`, where
+    /// the pointer was, in place of any volume that is open.
+    fn open_tile_menu(&mut self, id: PictureId, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let picture = self
+            .call
+            .read(cx)
+            .pictures()
+            .iter()
+            .find(|picture| picture.id == id)
+            .cloned();
+        if let Some(picture) = picture {
+            let name = self.person_name(&picture.user, cx).into();
+            self.close_volume(cx);
+            self.tile_menu = Some(TileMenu { picture, name, at });
+            cx.notify();
+        }
+    }
+
+    /// Closes the open video tile's popover.
+    fn close_tile_menu(&mut self, cx: &mut Context<Self>) {
+        if self.tile_menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Has the picture `id` sit in its tile as `fit` says until the call
+    /// ends.
+    fn set_fit(&mut self, id: PictureId, fit: Fit, cx: &mut Context<Self>) {
+        self.fits.insert(id, fit);
+        cx.notify();
+    }
+
+    /// How `picture` sits in its tile: as was chosen, or as its kind
+    /// starts.
+    fn fit_of(&self, picture: &Picture) -> Fit {
+        self.fits.get(&picture.id).copied().unwrap_or(match picture.kind {
+            // A camera covers its tile; a screen share shows whole.
+            PictureKind::Camera => Fit::Fill,
+            PictureKind::Screen => Fit::Fit,
+        })
+    }
+
+    /// What floats the popover of the video tile `menu` names at the
+    /// pointer.
+    fn tile_menu_anchoring(&self, menu: &TileMenu, cx: &Context<Self>) -> Anchoring {
+        let (fitting, closing) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let id = menu.picture.id;
+        menu.anchoring(
+            self.call.clone(),
+            self.fit_of(&menu.picture),
+            move |fit, _, cx| {
+                // A shell already gone has no tile to fit.
+                drop(fitting.update(cx, |shell, cx| shell.set_fit(id, fit, cx)));
+            },
+            move |_, cx| {
+                // A shell already gone has no popover to close.
+                drop(closing.update(cx, Self::close_tile_menu));
+            },
+        )
+    }
+
+    /// Whether the open voice channel's call is the one the account is
+    /// in.
+    fn is_in_open_call(&self, cx: &App) -> bool {
+        self.open_voice_channel(cx)
+            .is_some_and(|channel| call_room(self.call.read(cx).status()) == Some(&channel.id))
+    }
+
+    /// The pictures of the account's call as the pane draws them.
+    fn pane_pictures(&self, cx: &App) -> Vec<PanePicture> {
+        let frames = cx.global::<Bridge>().picture_frames();
+        let pictures = self.call.read(cx).pictures().iter();
+        pictures
+            .map(|picture| PanePicture {
+                picture: picture.clone(),
+                feed: frames.feed(picture.id),
+                fit: self.fit_of(picture),
+            })
+            .collect()
+    }
+
+    /// Receives the pictures the pane draws and no others: the cameras and
+    /// the newest share of the account's call while its voice channel is
+    /// open.
+    fn receive_drawn_pictures(&self, cx: &App) {
+        let drawn: Vec<PictureId> = if self.is_in_open_call(cx) {
+            // Of the shares, only the one on the stage is drawn.
+            let pictures = self.call.read(cx).pictures();
+            let staged = staged(pictures).map(|picture| picture.id);
+            pictures
+                .iter()
+                .filter(|picture| picture.kind == PictureKind::Camera || Some(picture.id) == staged)
+                .map(|picture| picture.id)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        cx.global::<Bridge>().picture_frames().set_drawn(&drawn);
     }
 
     /// Says for five seconds that the machine's audio devices couldn't be
@@ -835,9 +968,9 @@ impl Shell {
         self.show_timed(banner, cx);
     }
 
-    /// Opens the volume of `user` in the open voice channel's call, under
-    /// their tile in the grid.
-    fn open_volume_in_grid(&mut self, user: &UserId, cx: &mut Context<Self>) {
+    /// Opens the volume of `user` in the open voice channel's call, at
+    /// `place` in the pane.
+    fn open_volume_in_pane(&mut self, user: &UserId, place: VolumePlace, cx: &mut Context<Self>) {
         let person = self
             .open_voice_channel(cx)
             .and_then(Channel::in_call)
@@ -866,16 +999,16 @@ impl Shell {
         }
     }
 
-    /// Opens the volume of the person `target` names where it says; the
-    /// account's own opens nothing.
+    /// Opens the volume of the person `target` names where it says, in
+    /// place of any video tile's popover that is open; the account's own
+    /// opens nothing.
     fn open_volume(&mut self, target: VolumeTarget, cx: &mut Context<Self>) {
         if target.user == *self.account.user() {
             return;
         }
+        self.tile_menu = None;
         self.volume = VolumeShown::Open(target);
         self.anchor_volume(cx);
-            VolumePlace::Grid | VolumePlace::Video(_) => column.clear_anchor(cx),
-        self.tile_menu = None;
         cx.notify();
     }
 
@@ -885,17 +1018,15 @@ impl Shell {
             self.volume = VolumeShown::Closing(target);
             self.anchor_volume(cx);
             cx.notify();
-        if self.volume_open().is_some() {
-            self.set_popover(None, cx);
         }
     }
 
     /// Floats the volume by the column's row it is for, open or fading
-    /// out; one in the grid, and none, leave nothing by a row.
+    /// out; one in the pane, and none, leave nothing by a row.
     fn anchor_volume(&self, cx: &mut Context<Self>) {
         let by_row = match self.volume.target().map(|target| &target.place) {
             Some(VolumePlace::Row(key)) => self.volume_anchoring(cx).map(|anchoring| (key.clone(), anchoring)),
-            Some(VolumePlace::Grid) | None => None,
+            Some(VolumePlace::Grid | VolumePlace::Video(_)) | None => None,
         };
         self.column.update(cx, |column, cx| match by_row {
             Some((key, anchoring)) => column.anchor(key, anchoring, cx),
@@ -904,12 +1035,10 @@ impl Shell {
     }
 
     /// Drops the volume when the person it is for is no longer where it
-    /// floats: under a row `entries` no longer lists, or in the grid of a
+    /// floats: under a row `entries` no longer lists, or in the pane of a
     /// call they left.
     fn close_gone_volume(&mut self, entries: &[ListEntry], cx: &mut Context<Self>) {
         let is_there = self.volume.target().is_none_or(|target| match &target.place {
-            VolumePlace::Grid => self
-        let is_there = self.volume_open().is_none_or(|target| match &target.place {
             VolumePlace::Grid | VolumePlace::Video(_) => self
                 .open_voice_channel(cx)
                 .and_then(Channel::in_call)
@@ -970,28 +1099,36 @@ impl Shell {
         );
         let pane = VoicePane::of(channel)?
             .voices(voices)
-            .on_secondary_click(move |user, _, cx| {
             .pictures(pictures)
+            .on_secondary_click(move |user, _, cx| {
                 // A shell already gone has no volume to open.
-                drop(shell.update(cx, |shell, cx| shell.open_volume_in_grid(user, cx)));
-                drop(shell.update(cx, |shell, cx| shell.open_volume_in_pane(id, VolumePlace::Grid, cx)));
-                drop(in_grid.update(cx, |shell, cx| shell.open_volume_in_pane(id, VolumePlace::Grid, cx)));
+                drop(in_grid.update(cx, |shell, cx| shell.open_volume_in_pane(user, VolumePlace::Grid, cx)));
             })
-            .on_column_secondary_click(move |id, at, _, cx| {
+            .on_column_secondary_click(move |user, at, _, cx| {
                 // A shell already gone has no volume to open.
                 drop(in_column.update(cx, |shell, cx| {
-                    shell.open_volume_in_pane(id, VolumePlace::Video(at), cx);
+                    shell.open_volume_in_pane(user, VolumePlace::Video(at), cx);
                 }));
             })
             .on_tile_secondary_click(move |picture, at, _, cx| {
                 // A shell already gone has no popover to open.
                 drop(over_tile.update(cx, |shell, cx| shell.open_tile_menu(picture, at, cx)));
             });
-        Some(match (self.volume.target(), self.volume_anchoring(cx)) {
-            (Some(target), Some(anchoring)) if target.place == VolumePlace::Grid => {
-                pane.anchor(&target.user, anchoring)
-            }
-            (Some(_) | None, _) => pane,
+        let by_volume = match (self.volume.target(), self.volume_anchoring(cx)) {
+            (Some(target), Some(anchoring)) => match target.place {
+                VolumePlace::Grid => Some(Floating::ByPerson(target.user.clone(), anchoring)),
+                VolumePlace::Video(at) => Some(Floating::At(at, anchoring)),
+                VolumePlace::Row(_) => None,
+            },
+            (Some(_) | None, _) => None,
+        };
+        let floating = match &self.tile_menu {
+            Some(menu) if in_this_call => Some(Floating::At(menu.at, self.tile_menu_anchoring(menu, cx))),
+            Some(_) | None => by_volume,
+        };
+        Some(match floating {
+            Some(floating) => pane.float(floating),
+            None => pane,
         })
     }
 
@@ -1112,28 +1249,26 @@ impl Render for Shell {
         let (closing, listing) = (shell.clone(), shell.clone());
         let name = self.profile.read(cx).profile().shown_name(user).to_owned();
         let card = ProfileCard::new(user.as_str().to_owned(), name).call(self.draw_call(cx));
-        let audio = Popover::new("audio", card)
-        self.receive_drawn_pictures(cx);
-        let settings = Popover::new("call settings", card)
+        let call_settings = Popover::new("call settings", card)
             .side(Side::Above)
             .width(foot_width())
             .fill_width()
-            .open(matches!(self.audio_panel, AudioPanelShown::Open(_)))
-            .open(self.call_settings.is_some())
-            .open(self.call_settings().is_some())
+            .open(matches!(self.call_settings, CallSettingsShown::Open(_)))
             .on_close(move |_, cx| {
                 // A shell already gone has no panel to close.
                 drop(closing.update(cx, Self::close_call_settings));
             })
-            .when_some(self.audio_panel.devices(), |audio, devices| {
-                let settings = self.call.read(cx).audio();
-                audio.child(AudioPanel::new(devices, settings, self.call.clone(), move |_, cx| {
-            .when_some(self.call_settings.clone(), |settings, devices| {
-            .when_some(self.call_settings().cloned(), |settings, devices| {
-                settings.child(CallSettingsPanel::new(devices, self.call.clone(), move |_, cx| {
-                    // A shell already gone has no devices to list.
-                    drop(listing.update(cx, Self::list_devices_again));
-                }))
+            .when_some(self.call_settings.devices(), |popover, devices| {
+                let settings = self.call.read(cx).settings();
+                popover.child(CallSettingsPanel::new(
+                    devices,
+                    settings,
+                    self.call.clone(),
+                    move |_, cx| {
+                        // A shell already gone has no devices to list.
+                        drop(listing.update(cx, Self::list_devices_again));
+                    },
+                ))
             });
         let rail = SpaceRail::new(Rc::clone(&self.rail_items))
             .current(self.content.space_id().cloned())
@@ -1173,7 +1308,7 @@ impl Render for Shell {
                         // them.
                         .block_mouse_except_scroll()
                         .child(self.toasts.clone())
-                        .child(settings)
+                        .child(call_settings)
                         .on_children_prepainted(move |children, _, cx| {
                             // This runs mid-draw, where a redraw request is
                             // dropped: fitting the foot waits for the draw to

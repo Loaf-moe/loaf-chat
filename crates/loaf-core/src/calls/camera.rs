@@ -99,6 +99,13 @@ pub enum CameraChoice {
     Camera(CameraId),
 }
 
+impl From<Option<CameraId>> for CameraChoice {
+    /// The choice of `camera`, or of the system's default for none.
+    fn from(camera: Option<CameraId>) -> Self {
+        camera.map_or(Self::SystemDefault, Self::Camera)
+    }
+}
+
 /// This device's camera in the call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CameraState {
