@@ -15,7 +15,7 @@ use gpui::{
 use loaf_core::rooms::{Channel, DirectRow, LiveList, RoomId, Rooms, Space, SpaceRow, SyncState};
 use loaf_core::session::{Account, Ended};
 
-use crate::bridge::{Bridge, ObservedRows, ObservedProfile, ObservedSync};
+use crate::bridge::{Bridge, ObservedProfile, ObservedRows, ObservedSync};
 use crate::messages;
 use crate::ui::banner::{Banner, BannerTone};
 use crate::ui::inset_panel::{Divider, InsetPanel};
@@ -166,7 +166,7 @@ impl ColumnContent {
                 _observing: _,
             } => home_room(direct.read(cx).rows(), rooms.read(cx).rows(), key),
             Self::Space {
-                space: _,
+                id: _,
                 rows,
                 _observing: _,
             } => space_room(rows.read(cx).rows(), key),
@@ -204,7 +204,7 @@ impl From<&Space> for RailItem {
 /// The row keyed `key` among `entries`.
 fn row_keyed<'entries>(entries: &'entries [ListEntry], key: &str) -> Option<&'entries RowSpec> {
     entries.iter().find_map(|entry| match entry {
-        ListEntry::Row(row) if row.key == key => Some(row),
+        ListEntry::Row(row) if row.key() == key => Some(row),
         ListEntry::Row(_)
         | ListEntry::Section(_)
         | ListEntry::Label {
@@ -306,25 +306,27 @@ impl Shell {
         if let Some((key, conversation)) = &self.conversation
             && let Some(row) = row_keyed(&entries, key)
         {
-            let (name, lead) = (row.name.clone(), row.lead.clone());
+            let (name, lead) = (row.name().clone(), row.leading().clone());
             conversation.update(cx, |conversation, cx| conversation.show_as(name, lead, cx));
         }
         self.column.update(cx, |column, cx| column.show(entries, cx));
     }
 
     /// Opens the room whose row is selected, beside the column; with
-    /// nothing selected, or a row that opens no room, nothing is open.
-    /// The room already open stays as it is.
+    /// nothing selected, a row that opens no room, or an account that has
+    /// been signed out, nothing is open. The room already open stays as it
+    /// is.
     fn open_selected_room(&mut self, cx: &mut Context<Self>) {
         let selected = self.column.read(cx).selection().cloned();
         if selected.as_ref() == self.conversation.as_ref().map(|(key, _)| key) {
             return;
         }
         self.conversation = selected.and_then(|key| {
-            let timeline = self.rooms.timeline(&self.content.room(&key, cx)?)?;
+            let room = self.content.room(&key, cx)?;
+            let timeline = self.rooms.timeline(&room).ok().flatten()?;
             let entries = self.content.entries(cx);
             let row = row_keyed(&entries, &key)?;
-            let (name, lead) = (row.name.clone(), row.lead.clone());
+            let (name, lead) = (row.name().clone(), row.leading().clone());
             let server: SharedString = self.account.user().server_name().to_owned().into();
             let conversation = cx.new(|cx| Conversation::new(timeline, name, lead, server, cx));
             Some((key, conversation))

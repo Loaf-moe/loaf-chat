@@ -878,18 +878,18 @@ pub async fn forget_server_versions(account: &Account) -> Result<(), SeamError> 
 ///
 /// # Errors
 ///
-/// The store wouldn't take the value that says so.
-pub async fn break_timelines(account: &Account) -> Result<(), StoreError> {
-    account.break_timelines().await
+/// See [`SeamError`].
+pub async fn break_timelines(account: &Account) -> Result<(), SeamError> {
+    account.set_broken(Seam::Timelines, true).await
 }
 
 /// Lets timelines open on `account`'s store again.
 ///
 /// # Errors
 ///
-/// The store wouldn't drop the value that broke them.
-pub async fn mend_timelines(account: &Account) -> Result<(), StoreError> {
-    account.mend_timelines().await
+/// See [`SeamError`].
+pub async fn mend_timelines(account: &Account) -> Result<(), SeamError> {
+    account.set_broken(Seam::Timelines, false).await
 }
 
 /// The rows `account`'s store keeps for `space`, read from the store

@@ -20,45 +20,11 @@ use super::load::{LoadError, OlderLoad};
 use super::rows::{Content, Date, Event, EventId, Item, MessageContent, Notice, Sender, Text, Timestamp, Unknown};
 use crate::rooms::RecentRooms;
 #[cfg(any(test, feature = "test-support"))]
-use crate::session::MatrixClient;
+use crate::session::Seam;
 use crate::session::{Refusal, Unreachable, UserId};
-#[cfg(any(test, feature = "test-support"))]
-use matrix_sdk::StoreError;
 
 /// How many events a page of older messages asks the server for.
 const PAGE: u16 = 50;
-
-/// The store's custom value that makes opening a timeline fail, as a store
-/// that won't answer does; only test builds read it.
-#[cfg(any(test, feature = "test-support"))]
-const FAIL_TIMELINES: &[u8] = b"loaf.test.fail_timelines";
-
-/// Makes opening a timeline on `client`'s store fail, for tests, until
-/// [`mend_timelines`].
-///
-/// # Errors
-///
-/// The store wouldn't take the change.
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) async fn break_timelines(client: &MatrixClient) -> Result<(), StoreError> {
-    let store = client.sdk().state_store();
-    store
-        .set_custom_value(FAIL_TIMELINES, vec![1])
-        .await
-        .map(|_previous| ())
-}
-
-/// Lets timelines open on `client`'s store again after
-/// [`break_timelines`].
-///
-/// # Errors
-///
-/// The store wouldn't take the change.
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) async fn mend_timelines(client: &MatrixClient) -> Result<(), StoreError> {
-    let store = client.sdk().state_store();
-    store.remove_custom_value(FAIL_TIMELINES).await.map(|_previous| ())
-}
 
 /// A room the account has joined, and the room list whose sync brings
 /// its events.
@@ -104,7 +70,13 @@ impl LiveTimeline {
     /// The timeline couldn't be built on the account's store.
     pub(crate) async fn build(room: &JoinedRoom) -> Result<Self, LoadError> {
         #[cfg(any(test, feature = "test-support"))]
-        if let Ok(Some(_)) = room.room.client().state_store().get_custom_value(FAIL_TIMELINES).await {
+        if let Ok(Some(_)) = room
+            .room
+            .client()
+            .state_store()
+            .get_custom_value(Seam::Timelines.key())
+            .await
+        {
             return Err(LoadError::Sdk {
                 message: "the store holds loaf.test.fail_timelines".to_owned(),
             });

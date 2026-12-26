@@ -23,7 +23,6 @@ pub use live_list::{Keyed, LiveList};
 pub use room_id::{InvalidRoomId, RoomId};
 pub(crate) use rows::name_or_local_part;
 pub(crate) use sdk::RecentRooms;
-#[cfg(any(test, feature = "test-support"))]
 pub(crate) use sdk::kept_space_rows;
 pub(crate) use service::{AbortOnDrop, RoomsService};
 pub use sync::{Progress, Reachability, RequiredFeature, SyncState, SyncStates};
@@ -110,11 +109,13 @@ impl Rooms {
     }
 
     /// The messages of `room`, kept current for as long as the timeline is
-    /// held. `None` when `room` isn't a room the account has joined, and
-    /// once the account is signed out.
-    #[must_use]
-    pub fn timeline(&self, room: &RoomId) -> Option<Timeline> {
-        self.session.rooms_of(&self.device)?.timeline(room)
+    /// held. `None` when `room` isn't a room the account has joined.
+    ///
+    /// # Errors
+    ///
+    /// [`Ended`] when the account has already been signed out.
+    pub fn timeline(&self, room: &RoomId) -> Result<Option<Timeline>, Ended> {
+        Ok(self.session.rooms_of(&self.device)?.timeline(room))
     }
 }
 

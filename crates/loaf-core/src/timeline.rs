@@ -15,8 +15,6 @@ pub use rows::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use sdk::JoinedRoom;
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) use sdk::{break_timelines, mend_timelines};
 
 use alloc::sync::{Arc, Weak};
 use core::fmt;

@@ -8,7 +8,7 @@ use chrono::NaiveDate;
 use eyeball_im::VectorDiff;
 use loaf_core::core::Core;
 use loaf_core::rooms::{LiveList, RoomId, SyncState};
-use loaf_core::session::{Refusal, Unreachable};
+use loaf_core::session::{Ended, Refusal, Unreachable};
 use loaf_core::test_support::{
     HeldResponse, RoomListAnswer, SLIDING_SYNC_PATH, SyncedEvent, SyncedRoom, break_timelines, mend_timelines,
     messages_answer, messages_requests, mount_messages, mount_sliding_sync,
@@ -59,7 +59,7 @@ async fn room_holding(events: &[SyncedEvent]) -> Fixture {
     let members = vec![("@mika:example.org", "Mika"), ("@juno:example.org", "Juno")];
     let answer = mount_sliding_sync(&homeserver.mock, &[room(&members, events)], 1).await;
     let core = launch_signed_in(&homeserver, &device).await;
-    let states = account(&core).unwrap().rooms().sync();
+    let states = account(&core).unwrap().rooms().sync().unwrap();
     wait_until(async || matches!(states.get(), SyncState::Ready { reachable: _ })).await;
     Fixture {
         homeserver,
@@ -82,6 +82,7 @@ impl Fixture {
             .unwrap()
             .rooms()
             .timeline(&RoomId::try_from(ROOM).unwrap())
+            .unwrap()
             .unwrap()
     }
 }
@@ -500,13 +501,16 @@ async fn sync_keeps_the_five_rooms_opened_last() {
     let _answer = mount_sliding_sync(&homeserver.mock, &synced, 6).await;
     let core = launch_signed_in(&homeserver, &device).await;
     let rooms = account(&core).unwrap().rooms();
-    let states = rooms.sync();
+    let states = rooms.sync().unwrap();
     wait_until(async || matches!(states.get(), SyncState::Ready { reachable: _ })).await;
 
     // Each room is opened, seen by sync and built, then closed, the first
     // one twice.
     for id in ids.iter().take(5).chain(ids.first()) {
-        let timeline = rooms.timeline(&RoomId::try_from(id.as_str()).unwrap()).unwrap();
+        let timeline = rooms
+            .timeline(&RoomId::try_from(id.as_str()).unwrap())
+            .unwrap()
+            .unwrap();
         wait_until(async || {
             subscriptions(&homeserver)
                 .await
@@ -520,7 +524,10 @@ async fn sync_keeps_the_five_rooms_opened_last() {
     assert_eq!(subscriptions(&homeserver).await.last(), Some(&ids[..5].to_vec()));
 
     // A sixth room takes the place of the one opened longest ago.
-    let _timeline = rooms.timeline(&RoomId::try_from(ids[5].as_str()).unwrap()).unwrap();
+    let _timeline = rooms
+        .timeline(&RoomId::try_from(ids[5].as_str()).unwrap())
+        .unwrap()
+        .unwrap();
     let kept: Vec<String> = [0, 2, 3, 4, 5].into_iter().map(|index| ids[index].clone()).collect();
     wait_until(async || subscriptions(&homeserver).await.last() == Some(&kept)).await;
 }
@@ -532,7 +539,7 @@ async fn a_room_that_isnt_joined_has_no_timeline() {
 
     let timeline = account(&fixture.core).unwrap().rooms().timeline(&nowhere);
 
-    assert!(timeline.is_none());
+    assert!(timeline.unwrap().is_none());
 }
 
 #[tokio::test]
@@ -548,7 +555,10 @@ async fn signing_out_ends_the_rows() {
 
     wait_for_end(&mut rows).await;
     wait_for_end(&mut timeline.rows()).await;
-    assert!(alice.rooms().timeline(&RoomId::try_from(ROOM).unwrap()).is_none());
+    assert_eq!(
+        alice.rooms().timeline(&RoomId::try_from(ROOM).unwrap()).err(),
+        Some(Ended)
+    );
     let mut states = timeline.states();
     let ended = timeout(Duration::from_secs(5), async { while states.next().await.is_some() {} }).await;
     assert_eq!(ended, Ok(()), "the states never ended");

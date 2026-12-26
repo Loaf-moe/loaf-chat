@@ -495,6 +495,7 @@ mod unit_tests {
 
     #[test]
     fn a_load_error_names_its_cause() {
+        const NAME: &str = "loaf.moe";
         let unreachable = couldnt_load_messages(NAME, &LoadError::CouldntReach(Unreachable::Timeout));
         let refused = couldnt_load_messages(
             NAME,

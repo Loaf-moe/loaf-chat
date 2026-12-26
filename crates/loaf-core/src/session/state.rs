@@ -20,8 +20,6 @@ use crate::rooms::Rooms;
 use crate::rooms::{RoomId, SpaceRow, kept_space_rows};
 #[cfg(any(test, feature = "test-support"))]
 use crate::test_support::SeamError;
-#[cfg(any(test, feature = "test-support"))]
-use crate::timeline::{break_timelines, mend_timelines};
 
 /// Who is signed in on this device. A device id belongs to one sign-in, so
 /// it tells that sign-in from any later one.
@@ -247,33 +245,6 @@ impl Account {
             .session
             .run(async move { client.forget_server_versions().await })
             .await?)
-    }
-
-    /// Makes opening a room's timeline fail on this sign-in's store
-    /// until [`Self::mend_timelines`]; does nothing once it has been
-    /// signed out.
-    ///
-    /// # Errors
-    ///
-    /// The store wouldn't take the change.
-    pub(crate) async fn break_timelines(&self) -> Result<(), matrix_sdk::StoreError> {
-        let Some(client) = self.session.client_of(&self.login.device) else {
-            return Ok(());
-        };
-        self.session.run(async move { break_timelines(&client).await }).await
-    }
-
-    /// Lets timelines open on this sign-in's store again; does nothing
-    /// once it has been signed out.
-    ///
-    /// # Errors
-    ///
-    /// The store wouldn't take the change.
-    pub(crate) async fn mend_timelines(&self) -> Result<(), matrix_sdk::StoreError> {
-        let Some(client) = self.session.client_of(&self.login.device) else {
-            return Ok(());
-        };
-        self.session.run(async move { mend_timelines(&client).await }).await
     }
 
     /// The rows this sign-in's store keeps for `space`; `None` when it

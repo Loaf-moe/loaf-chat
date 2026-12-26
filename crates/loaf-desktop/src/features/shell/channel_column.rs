@@ -68,7 +68,7 @@ pub fn space_room(rows: &[SpaceRow], key: &str) -> Option<RoomId> {
         let SpaceRow::Channel(channel) = row else {
             return None;
         };
-        (channel_row(channel, category.as_deref()).key.as_ref() == key).then(|| channel.id.clone())
+        (channel_row(channel, category.as_deref()).key().as_ref() == key).then(|| channel.id.clone())
     })
 }
 

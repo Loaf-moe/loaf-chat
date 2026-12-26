@@ -33,8 +33,8 @@ fn observed_rows_follow_their_list(cx: &mut TestAppContext) {
     let cx = open_app(cx, &ports, server.address());
     let account = sign_in(cx, &ports, &server);
 
-    let model = cx.update(|_, cx| Bridge::observe_rows(account.rooms().home_rooms().unwrap(), cx));
-    wait_until(cx, |cx| model.read_with(cx, |model, _| model.rows().len()) == 2);
+    let rows = cx.update(|_, cx| Bridge::observe_rows(account.rooms().home_rooms().unwrap(), cx));
+    wait_until(cx, |cx| rows.read_with(cx, |rows, _| rows.rows().len()) == 2);
     answer.set(&[room("kitchen"), room("books"), room("garden")], 3);
     wait_until(cx, |cx| rows.read_with(cx, |rows, _| rows.rows().len()) == 3);
 }

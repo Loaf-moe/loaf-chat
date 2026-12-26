@@ -10,7 +10,7 @@ use loaf_core::timeline::{
 };
 
 use crate::bridge::{Bridge, ObservedTimeline, TimelineChange};
-use crate::messages::{self, LOADING_OLDER_MESSAGES, NO_MESSAGES_YET};
+use crate::messages;
 use crate::ui::list_row::Lead;
 use crate::ui::message::{DayLabel, EmoteRow, LoadNotice, MessageBody, MessageRow};
 use crate::ui::message_list::{ListChange, MessageList, MessageListState};
@@ -131,7 +131,7 @@ impl Conversation {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(Text::new(TextStyle::Body, NO_MESSAGES_YET).tone(Tone::Muted))
+                .child(Text::new(TextStyle::Body, messages::NO_MESSAGES_YET).tone(Tone::Muted))
                 .into_any_element(),
             (Load::Loading, _) | (Load::Loaded, OlderLoad::More | OlderLoad::Loading) => {
                 LoadNotice::loading("messages loading").into_any_element()
@@ -144,7 +144,9 @@ impl Conversation {
 /// they didn't load, or nothing.
 fn draw_older_notice(older: &OlderLoad, server: &str) -> AnyElement {
     match older {
-        OlderLoad::Loading => LoadNotice::loading_older("older loading", LOADING_OLDER_MESSAGES).into_any_element(),
+        OlderLoad::Loading => {
+            LoadNotice::loading_older("older loading", messages::LOADING_OLDER_MESSAGES).into_any_element()
+        }
         OlderLoad::Failed(error) => {
             LoadNotice::failed_older("older failed", messages::couldnt_load_older_messages(server, error))
                 .into_any_element()

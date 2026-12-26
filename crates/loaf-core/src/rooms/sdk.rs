@@ -353,9 +353,10 @@ impl AccountSync {
 
     /// `room`, when it is a room the account has joined.
     pub(crate) fn joined_room(&self, room: &RoomId) -> Option<JoinedRoom> {
-        let room = OwnedRoomId::try_from(room)
-            .ok()
-            .and_then(|room| self.client.get_room(&room))
+        let room = self
+            .client
+            .sdk()
+            .get_room(room.sdk())
             .filter(|room| room.state() == RoomState::Joined)?;
         Some(JoinedRoom::new(
             room,

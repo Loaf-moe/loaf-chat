@@ -194,11 +194,13 @@ timeline, as `rooms/sdk.rs` does for the room list.
 
 ### The handle
 
-`Rooms::timeline(&RoomId) -> Option<Timeline>`. Holding the `Timeline`
-keeps the room's messages current; dropping it stops the work. There is
-no timeline (`None`) for a room the account hasn't joined, or once the
-account has signed out. Signing out while a timeline is held ends its
-list and its states.
+`Rooms::timeline(&RoomId) -> Result<Option<Timeline>, Ended>`. Holding the
+`Timeline` keeps the room's messages current; dropping it stops the work.
+There is no timeline (`None`) for a room the account hasn't joined, and
+the call answers `Err(Ended)` once the account has signed out, as the
+other `Rooms` calls do. Signing out while a timeline is held ends its
+list and its states. The shell opens no room for a row picked after the
+account has signed out.
 
 - `rows() -> LiveList<TimelineRow>`: the rows now and each batch of
   inserts, removes and sets.
