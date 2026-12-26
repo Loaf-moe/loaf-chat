@@ -8,7 +8,7 @@ use futures_util::FutureExt as _;
 use futures_util::future::BoxFuture;
 
 use livekit::RoomError;
-use livekit::options::{TrackPublishOptions, VideoCodec, VideoEncoding};
+use livekit::options::{TrackPublishOptions, VideoCodec, VideoEncoding, audio};
 use livekit::participant::LocalParticipant;
 use livekit::track::{LocalAudioTrack, LocalTrack, LocalVideoTrack, TrackSource};
 use livekit::webrtc::audio_frame::AudioFrame;
@@ -485,11 +485,13 @@ fn route_events(
     }
 }
 
-/// How the share's sound is published: sent all the time, since silence
-/// in music or a film is part of it.
+/// How the share's sound is published: at up to 128 kbps for its two
+/// channels, and sent all the time, since silence in music or a film is
+/// part of it.
 fn sound_options() -> TrackPublishOptions {
     TrackPublishOptions {
         source: TrackSource::ScreenshareAudio,
+        audio_encoding: Some(audio::MUSIC_HIGH_QUALITY_STEREO.encoding),
         dtx: false,
         ..TrackPublishOptions::default()
     }

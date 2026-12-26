@@ -218,7 +218,9 @@ Decided by Chris 2026-12-25.
   they pick a screen, a window or an app.
 - **Closing the picker without picking** leaves the share off. Nothing
   failed, so nothing is said.
-- **The share's sound** is always sent.
+- **The share's sound** is always sent, as Opus at up to 128 kbps
+  (LiveKit's `MUSIC_HIGH_QUALITY_STEREO`); LiveKit's default for a track
+  with no encoding given is 48 kbps.
 - **The sharer sees their own share** "like anyone else's": on the stage,
   by the video wires' rules.
 - **Changing what is shared** is possible while sharing.
