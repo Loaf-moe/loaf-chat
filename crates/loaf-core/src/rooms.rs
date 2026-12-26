@@ -19,8 +19,8 @@ mod sync;
 pub use error::{SyncFailure, SyncSetupError};
 pub use live_list::{Keyed, LiveList};
 pub use room_id::{InvalidRoomId, RoomId};
-#[cfg(any(test, feature = "test-support"))]
 pub(crate) use rows::name_or_local_part;
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use sdk::kept_space_rows;
 pub(crate) use service::RoomsService;
 pub use sync::{Progress, Reachability, RequiredFeature, SyncState, SyncStates};
