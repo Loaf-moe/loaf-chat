@@ -73,8 +73,12 @@ pub fn couldnt_create_data_folder(folder: &Path) -> String {
     format!("couldn't create the data folder at {}", folder.display())
 }
 
+/// The heading when the Secret Service couldn't be reached.
+#[cfg(target_os = "linux")]
+pub const COULDNT_OPEN_SECRET_STORE: &str = "couldn't reach the Secret Service";
 /// The heading when the keychain couldn't be opened.
-pub const COULDNT_OPEN_KEYCHAIN: &str = "couldn't open your keychain";
+#[cfg(not(target_os = "linux"))]
+pub const COULDNT_OPEN_SECRET_STORE: &str = "couldn't open your keychain";
 /// The heading when the app's runtime couldn't start.
 pub const LOAF_COULDNT_START: &str = "loaf couldn't start";
 
@@ -293,11 +297,7 @@ fn account_error(name: &str, error: &AccountError) -> String {
 /// Why the stored session didn't restore, as a sentence.
 fn restore_cause(error: &RestoreError) -> String {
     match error {
-        RestoreError::SecretStore(SecretStoreError::Unavailable) => {
-            "Your keychain is locked or not running.".to_owned()
-        }
-        RestoreError::SecretStore(SecretStoreError::Denied) => "Keychain access was denied.".to_owned(),
-        RestoreError::SecretStore(SecretStoreError::Other { message }) => format!("Your keychain failed: {message}."),
+        RestoreError::SecretStore(error) => sentence(&secret_store_cause(error)),
         RestoreError::SyncSetup(_) | RestoreError::SessionRefused { message: _ } => sentence(&error.to_string()),
         RestoreError::Unreadable(cause) => format!("The saved session is unreadable: {cause}."),
         RestoreError::NoPassphrase => "The saved session's passphrase is missing.".to_owned(),
@@ -318,13 +318,35 @@ fn finish_error(error: &FinishError) -> String {
     match error {
         FinishError::Sdk { message } => format!("Couldn't set up this device: {message}."),
         FinishError::SyncSetup(error) => format!("Couldn't set up this device: {error}."),
-        FinishError::Secrets(SecretStoreError::Unavailable) => {
-            "Couldn't save your sign-in: your keychain is locked.".to_owned()
-        }
-        FinishError::Secrets(SecretStoreError::Denied) => {
-            "Couldn't save your sign-in: keychain access was denied.".to_owned()
-        }
-        FinishError::Secrets(SecretStoreError::Other { message }) => format!("Couldn't save your sign-in: {message}."),
+        FinishError::Secrets(error) => format!("Couldn't save your sign-in: {}.", secret_store_cause(error)),
+    }
+}
+
+/// Why the Secret Service couldn't be used, as a clause a sentence takes.
+#[cfg(target_os = "linux")]
+#[must_use]
+pub fn secret_store_cause(error: &SecretStoreError) -> String {
+    match error {
+        SecretStoreError::NotRunning => "no Secret Service is running (org.freedesktop.secrets)".to_owned(),
+        SecretStoreError::NoDefault => "the Secret Service has no default collection".to_owned(),
+        SecretStoreError::Locked => "the Secret Service's default collection is locked".to_owned(),
+        SecretStoreError::Denied => "the Secret Service's unlock prompt was dismissed".to_owned(),
+        SecretStoreError::PromptFailed => "the Secret Service's unlock prompt closed before it was answered".to_owned(),
+        SecretStoreError::Other { message } => format!("the Secret Service failed: {message}"),
+    }
+}
+
+/// Why the keychain couldn't be used, as a clause a sentence takes.
+#[cfg(not(target_os = "linux"))]
+#[must_use]
+pub fn secret_store_cause(error: &SecretStoreError) -> String {
+    match error {
+        SecretStoreError::NotRunning => "no keychain is available".to_owned(),
+        SecretStoreError::NoDefault => "there's no default keychain".to_owned(),
+        SecretStoreError::Locked => "your keychain is locked".to_owned(),
+        SecretStoreError::Denied => "keychain access was denied".to_owned(),
+        SecretStoreError::PromptFailed => "the keychain's unlock prompt closed before it was answered".to_owned(),
+        SecretStoreError::Other { message } => format!("your keychain failed: {message}"),
     }
 }
 

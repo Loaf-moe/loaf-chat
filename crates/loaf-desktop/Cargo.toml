@@ -66,6 +66,8 @@ gpui-updater-sparkle = "=0.5.4"
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["wayland", "x11"] }
 rand = "0.10.4"
 secret-service = { version = "5.2", default-features = false }
+# The D-Bus errors secret-service passes on, by their typed names.
+zbus = { version = "5.19", default-features = false }
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "camera", "flatpak", "screencast", "settings"] }
 # PipeWire's client, from Loaf's branch of moq-dev/kodecs, the commit
 # `loaf-codecs` takes its codecs from. It loads libpipewire when a screen

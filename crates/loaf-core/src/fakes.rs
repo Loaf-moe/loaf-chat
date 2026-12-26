@@ -52,10 +52,10 @@ impl FakeSecretStore {
         *lock(&self.fail_next_set_of) = Some(key.to_owned());
     }
 
-    /// The next `get` fails with [`SecretStoreError::Unavailable`]; later
-    /// ones succeed.
+    /// The next `get` fails with [`SecretStoreError::Locked`], as a store
+    /// still locked at launch does; later ones succeed.
     pub fn fail_next_get(&self) {
-        self.fail_next_get_with(SecretStoreError::Unavailable);
+        self.fail_next_get_with(SecretStoreError::Locked);
     }
 
     /// The next `get` fails with `error`; later ones succeed.
@@ -108,7 +108,7 @@ impl SecretStore for FakeSecretStore {
         };
         if failing_key {
             self.set_failed.notify_one();
-            return Err(SecretStoreError::Unavailable);
+            return Err(SecretStoreError::Locked);
         }
         self.values().insert(key.to_owned(), value.to_owned());
         Ok(())

@@ -30,7 +30,7 @@ pub mod secret_store;
 ///
 /// # Errors
 ///
-/// The keychain couldn't be opened.
+/// The secret store couldn't be opened.
 pub fn ports() -> Result<(Platform, PictureFrames), SecretStoreError> {
     let media = media_engine::LiveKitEngine::default();
     let frames = media.picture_frames();

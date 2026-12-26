@@ -123,14 +123,19 @@ pub struct Failure {
 impl From<BridgeError> for Failure {
     fn from(error: BridgeError) -> Self {
         tracing::error!(%error, "the app couldn't start");
-        let heading = match &error {
-            BridgeError::Core(StartError::DataDir(_)) => messages::couldnt_create_data_folder(&data_dir()),
-            BridgeError::Keychain(_) => messages::COULDNT_OPEN_KEYCHAIN.to_owned(),
-            BridgeError::Core(StartError::Runtime(_)) => messages::LOAF_COULDNT_START.to_owned(),
-        };
-        Self {
-            heading,
-            detail: error.to_string(),
+        match &error {
+            BridgeError::Core(StartError::DataDir(_)) => Self {
+                heading: messages::couldnt_create_data_folder(&data_dir()),
+                detail: error.to_string(),
+            },
+            BridgeError::SecretStore(store) => Self {
+                heading: messages::COULDNT_OPEN_SECRET_STORE.to_owned(),
+                detail: messages::secret_store_cause(store),
+            },
+            BridgeError::Core(StartError::Runtime(_)) => Self {
+                heading: messages::LOAF_COULDNT_START.to_owned(),
+                detail: error.to_string(),
+            },
         }
     }
 }

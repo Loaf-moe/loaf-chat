@@ -120,8 +120,10 @@ it the macOS text system loads no fonts), as the PoC used.
 `Core::start` resolves after restore with no network, and the window
 opens only then: no flash of the sign-in screen. If startup fails, the
 window opens on a face naming what failed, with "try again": the data
-folder couldn't be created (naming the path), the keychain couldn't be
-opened, or the core's runtime couldn't start. On quit, the app reports
+folder couldn't be created (naming the path), the secret store couldn't
+be opened ("couldn't open your keychain" on macOS, "couldn't reach the
+Secret Service" on Linux, with the store's cause below), or the core's
+runtime couldn't start. On quit, the app reports
 `AppState::Background` so the core closes its store.
 
 The app runs as a bundle, `moe.loaf.chat`
@@ -254,9 +256,7 @@ too long to answer.", `NotMatrix` "it isn't answering as a Matrix server.",
 | `CouldntReach(u)` | couldn't reach <name>. <cause> |
 | `CouldntFinish(Sdk { message })` | couldn't set up this device: <message> |
 | `CouldntFinish(SyncSetup(error))` | couldn't set up this device: <core's text for the error> |
-| `CouldntFinish(Secrets(Unavailable))` | couldn't save your sign-in: your keychain is locked |
-| `CouldntFinish(Secrets(Denied))` | couldn't save your sign-in: keychain access was denied |
-| `CouldntFinish(Secrets(Other { message }))` | couldn't save your sign-in: <message> |
+| `CouldntFinish(Secrets(error))` | couldn't save your sign-in: <the store's cause, below> |
 | `BrowserError::Cancelled` | (none; back to the choices) |
 | `BrowserDidntOpen` | couldn't open your browser |
 | `Declined` | sign-in was declined on <provider> |
@@ -268,9 +268,7 @@ body is the cause, in one sentence.
 
 | `RestoreError` | Cause |
 |---|---|
-| `SecretStore(Unavailable)` | Your keychain is locked or not running. |
-| `SecretStore(Denied)` | Keychain access was denied. |
-| `SecretStore(Other { message })` | Your keychain failed: <message>. |
+| `SecretStore(error)` | the store's cause, below |
 | `SyncSetup(error)` | core's text for the error as a sentence: it already reads "couldn't set up sync on the account's store: …", so the first letter is capitalised and a full stop added |
 | `Unreadable(cause)` | The saved session is unreadable: <core's text for the cause>. As in "The saved session is unreadable: the text is cut short at line 1, column 1." |
 | `NoPassphrase` | The saved session's passphrase is missing. |
@@ -280,6 +278,19 @@ body is the cause, in one sentence.
 
 The unreadable session's cause says how and where it failed to parse and
 never quotes a stored value.
+
+**The store's cause.** One clause per `SecretStoreError`, naming the
+platform's store. A restore banner shows it as a sentence, a sign-in error
+after "couldn't save your sign-in: ", the start failure as its detail.
+
+| `SecretStoreError` | macOS | Linux |
+|---|---|---|
+| `NotRunning` | no keychain is available | no Secret Service is running (org.freedesktop.secrets) |
+| `NoDefault` | there's no default keychain | the Secret Service has no default collection |
+| `Locked` | your keychain is locked | the Secret Service's default collection is locked |
+| `Denied` | keychain access was denied | the Secret Service's unlock prompt was dismissed |
+| `PromptFailed` | the keychain's unlock prompt closed before it was answered | the Secret Service's unlock prompt closed before it was answered |
+| `Other { message }` | your keychain failed: <message> | the Secret Service failed: <message> |
 
 Every error face keeps a way forward: the form or buttons it sits above,
 "try again", or "use another server".
@@ -295,10 +306,15 @@ on `spawn_blocking`.
 - Errors map in one place, by the Keychain's OSStatus where the store
   error carries one: user cancelled (-128), auth failed (-25293), and
   another app's item (-61, -25244) → `Denied`; interaction not allowed
-  (-25308, a locked keychain), not available (-25291), no such or invalid
-  keychain (-25294, -25295) → `Unavailable`; anything else →
-  `Other { message }` in the platform's words. A storage-access error with
-  no OSStatus is `Unavailable`.
+  (-25308, a locked keychain) → `Locked`; not available (-25291) →
+  `NotRunning`; no such keychain (-25294) → `NoDefault`; anything else,
+  an invalid keychain (-25295) included → `Other { message }` in the
+  platform's words. A storage-access error with no OSStatus is `Locked`.
+- On Linux the Secret Service's errors map the same way: no service on
+  the bus (secret-service's `Unavailable`, or the bus's `ServiceUnknown`)
+  → `NotRunning`; no `default` alias (`NoResult`) → `NoDefault`; `Locked`
+  → `Locked`; a dismissed prompt → `Denied`; a prompt cut off
+  (`PromptDisconnected`) → `PromptFailed`.
 
 ## AuthBrowser
 
@@ -383,8 +399,8 @@ Handed to the agent on a Linux machine as its own PR once this one is
 reviewed. Decided already, so the brief can carry it:
 
 - `SecretStore`: `keyring-core` with the zbus Secret Service store (Linux)
-  and the Windows Credential Manager store, with the same error mapping (no Secret
-  Service running → `Unavailable`, a dismissed prompt → `Denied`).
+  and the Windows Credential Manager store, with the error mapping under
+  SecretStore above.
 - `AuthBrowser`: the system browser plus a loopback listener, both from
   `frust-auth-session`'s `LoopbackSession`:
   - `redirect_uri()` binds a session on `127.0.0.1:0`, keeps it, and
