@@ -29,16 +29,15 @@ use tokio::sync::watch;
 
 pub(crate) use active::CallsService;
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use sdk::{extend_call_membership, forget_encryption, restart_delayed_leave, set_call_memberships_broken};
+pub(crate) use sdk::{extend_call_membership, forget_encryption, restart_delayed_leave};
 
 use crate::ports::media_engine::MediaEncryption;
 use crate::rooms::RoomId;
-use crate::session::{DeviceId, Session, UserId};
+use crate::session::{DeviceId, Ended, Session, UserId};
 
 /// The signed-in account's call: the one it is in, and joining and
 /// leaving. An account is in one call at a time. Once the account has been
-/// signed out, [`Self::join`] and [`Self::leave`] do nothing and the
-/// statuses have ended.
+/// signed out, [`Self::join`] and [`Self::leave`] do nothing.
 #[derive(Clone)]
 pub struct Calls {
     /// Holds the signed-in account's calls.
@@ -58,7 +57,7 @@ impl Calls {
     /// [`Self::status`]. Changes nothing when the account is in that call
     /// or joining it.
     pub fn join(&self, room: &RoomId) {
-        if let Some(rooms) = self.session.rooms_of(&self.device) {
+        if let Ok(rooms) = self.session.rooms_of(&self.device) {
             rooms.calls().join(room);
         }
     }
@@ -71,18 +70,19 @@ impl Calls {
     pub fn leave(&self) -> impl Future<Output = ()> + Send + use<> {
         let left = self.session.rooms_of(&self.device).map(|rooms| rooms.calls().leave());
         async move {
-            if let Some(left) = left {
+            if let Ok(left) = left {
                 left.await;
             }
         }
     }
 
     /// The call's status now and as it changes.
-    #[must_use]
-    pub fn status(&self) -> CallStatuses {
-        self.session
-            .rooms_of(&self.device)
-            .map_or_else(CallStatuses::ended, |rooms| rooms.calls().statuses())
+    ///
+    /// # Errors
+    ///
+    /// [`Ended`] when the account has already been signed out.
+    pub fn status(&self) -> Result<CallStatuses, Ended> {
+        Ok(self.session.rooms_of(&self.device)?.calls().statuses())
     }
 }
 
@@ -107,12 +107,6 @@ impl CallStatuses {
     /// The statuses `statuses` receives, the one it holds now first.
     pub(crate) fn new(mut statuses: watch::Receiver<CallStatus>) -> Self {
         statuses.mark_changed();
-        Self { statuses }
-    }
-
-    /// Statuses that have ended, for a sign-in that has.
-    fn ended() -> Self {
-        let (_, statuses) = watch::channel(CallStatus::None);
         Self { statuses }
     }
 

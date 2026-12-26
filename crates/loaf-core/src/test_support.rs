@@ -1693,24 +1693,28 @@ pub async fn mend_sends(account: &Account) -> Result<(), SeamError> {
 ///
 /// # Errors
 ///
-/// The store wouldn't take the value that says so.
-pub async fn break_call_memberships(account: &Account) -> Result<(), StoreError> {
-    account.set_call_memberships_broken(true).await
+/// See [`SeamError`].
+pub async fn break_call_memberships(account: &Account) -> Result<(), SeamError> {
+    account.set_broken(Seam::CallMemberships, true).await
 }
 
 /// Lets who is in a call be read from `account`'s store again.
 ///
 /// # Errors
 ///
-/// The store wouldn't drop the value that broke it.
-pub async fn mend_call_memberships(account: &Account) -> Result<(), StoreError> {
-    account.set_call_memberships_broken(false).await
+/// See [`SeamError`].
+pub async fn mend_call_memberships(account: &Account) -> Result<(), SeamError> {
+    account.set_broken(Seam::CallMemberships, false).await
 }
 
 /// Makes `account` not know whether the voice channel `room` is encrypted,
 /// as before sync has said, so that joining its call asks the homeserver.
-pub async fn forget_encryption(account: &Account, room: &RoomId) {
-    account.forget_encryption(room).await;
+///
+/// # Errors
+///
+/// [`Ended`] once the account is signed out.
+pub async fn forget_encryption(account: &Account, room: &RoomId) -> Result<(), Ended> {
+    account.forget_encryption(room).await
 }
 
 /// The rows `account`'s store keeps for `space`, read from the store
@@ -1725,7 +1729,11 @@ pub async fn kept_space_rows(account: &Account, space: &RoomId) -> Result<Option
 
 /// Puts the delayed leave `delay_id` of `room`'s call off once, as `account`
 /// does every 5 s while in the call; returns whether the homeserver did.
-pub async fn restart_delayed_leave(account: &Account, room: &RoomId, delay_id: &str) -> bool {
+///
+/// # Errors
+///
+/// [`Ended`] once the account is signed out.
+pub async fn restart_delayed_leave(account: &Account, room: &RoomId, delay_id: &str) -> Result<bool, Ended> {
     account.restart_delayed_leave(room, delay_id).await
 }
 

@@ -169,17 +169,16 @@ impl ListRow {
     }
 }
 
-    /// What tests find its state by: `list-row {name} highlighted`,
-    /// `list-row {name} selected` or `list-row {name} muted`; `None` for a
-    /// plain row.
-    fn state_name(&self) -> Option<String> {
-        let state = match self.state {
-            RowState::Plain => return None,
-            RowState::Highlighted => "highlighted",
-            RowState::Selected | RowState::Focused => "selected",
-            RowState::Muted => "muted",
-        };
-        Some(format!("list-row {} {state}", self.name))
+impl RowState {
+    /// What tests find a row in this state by, after `list-row {name} `:
+    /// `highlighted`, `selected` or `muted`; `None` for a plain row.
+    const fn selector_word(self) -> Option<&'static str> {
+        match self {
+            Self::Plain => None,
+            Self::Highlighted => Some("highlighted"),
+            Self::Selected | Self::Focused => Some("selected"),
+            Self::Muted => Some("muted"),
+        }
     }
 }
 
@@ -189,7 +188,7 @@ impl RenderOnce for ListRow {
         let inks = self.inks(&scheme);
         let selected = self.state.is_selected();
         let highlighted = self.state == RowState::Highlighted;
-        let state_name = self.state_name();
+        let state_word = self.state.selector_word();
         let ring = self.focus_ring(&scheme);
         let on_click = self.on_click.filter(|_| self.state != RowState::Muted);
         let pressable = on_click.is_some();
@@ -230,7 +229,8 @@ impl RenderOnce for ListRow {
                     .w_full()
                     .min_w_0()
                     // The row's content carries its state for tests:
-                    // `list-row {name} selected` or `list-row {name} muted`.
+                    // `list-row {name} highlighted`, `list-row {name}
+                    // selected` or `list-row {name} muted`.
                     .when_some(state_word, |content, word| {
                         content.debug_selector(move || format!("list-row {content_name} {word}"))
                     })
@@ -459,7 +459,7 @@ mod unit_tests {
     }
 
     #[gpui::test]
-    fn a_focused_row_is_filled_and_ringed(cx: &mut TestAppContext) {
+    fn a_focused_row_is_filled_as_selected(cx: &mut TestAppContext) {
         let (_, cx) = themed_window(cx, WindowAppearance::Light, |_, _| RowIn(RowState::Focused));
         cx.run_until_parked();
         let scheme = cx.update(|_, cx| *cx.global::<Scheme>());

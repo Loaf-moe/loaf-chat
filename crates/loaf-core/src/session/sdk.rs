@@ -328,6 +328,8 @@ pub(crate) enum Seam {
     Timelines,
     /// Sending a message, sending one again and deleting one.
     Sends,
+    /// Reading who is in a voice channel's call.
+    CallMemberships,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -339,6 +341,7 @@ impl Seam {
             Self::KeptValues => b"loaf.test.refuse_kept_values",
             Self::Timelines => b"loaf.test.fail_timelines",
             Self::Sends => b"loaf.test.fail_sends",
+            Self::CallMemberships => b"loaf.test.fail_call_memberships",
         }
     }
 }

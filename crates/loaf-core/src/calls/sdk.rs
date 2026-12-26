@@ -7,8 +7,6 @@ use core::future::{pending, ready};
 use core::iter::empty;
 use core::time::Duration;
 
-#[cfg(any(test, feature = "test-support"))]
-use matrix_sdk::StoreError;
 use matrix_sdk::config::RequestConfig;
 use matrix_sdk::deserialized_responses::{EncryptionInfo, RawSyncOrStrippedState, SyncOrStrippedState};
 use matrix_sdk::event_handler::EventHandlerDropGuard;
@@ -28,7 +26,7 @@ use matrix_sdk::ruma::events::room::member::MembershipState;
 use matrix_sdk::ruma::events::{AnyToDeviceEvent, OriginalSyncStateEvent, SyncStateEvent, TimelineEventType};
 use matrix_sdk::ruma::room::RoomType;
 use matrix_sdk::ruma::serde::Raw;
-use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedRoomId, OwnedUserId};
+use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedUserId};
 use matrix_sdk::sync::{JoinedRoomUpdate, RoomUpdate, State};
 use matrix_sdk::{EncryptionState, Error, HttpError, Room, RoomState};
 use serde_json::Value;
@@ -43,12 +41,9 @@ use super::membership::{DelayError, DelayedLeave, LEAVE_DELAY, MEMBERSHIP_LIFETI
 use super::token::{CallToken, OpenIdToken, request_token_until_reached};
 use crate::ports::media_engine::MediaEncryption;
 use crate::rooms::RoomId;
-use crate::session::{MatrixClient, Refusal, Unreachable, UserId, server_error};
-
-/// The store's custom value that makes reading a call's memberships fail,
-/// as a store that won't answer does; only test builds read it.
 #[cfg(any(test, feature = "test-support"))]
-const FAIL_MEMBERSHIPS: &[u8] = b"loaf.test.fail_call_memberships";
+use crate::session::Seam;
+use crate::session::{MatrixClient, Refusal, Unreachable, UserId, server_error};
 
 /// A voice channel the account has joined, as this device takes part in
 /// its call.
@@ -141,9 +136,7 @@ impl CallRoom {
     /// has joined.
     pub(crate) fn find(client: &MatrixClient, id: &RoomId) -> Option<Self> {
         let client = client.sdk();
-        let room = client
-            .get_room(&OwnedRoomId::try_from(id).ok()?)
-            .filter(is_joined_voice_channel)?;
+        let room = client.get_room(id.sdk()).filter(is_joined_voice_channel)?;
         let meta = client.session_meta()?;
         Some(Self {
             id: id.clone(),
@@ -220,7 +213,7 @@ impl CallRoom {
             .room
             .client()
             .state_store()
-            .get_custom_value(FAIL_MEMBERSHIPS)
+            .get_custom_value(Seam::CallMemberships.key())
             .await
         {
             return Err(CallError::Sdk {
@@ -545,25 +538,6 @@ impl From<EncryptionState> for MediaEncryption {
         } else {
             Self::None
         }
-    }
-}
-
-/// Makes reading who is in a call on `client`'s store fail when `broken`,
-/// and work again when not, for tests.
-///
-/// # Errors
-///
-/// The store wouldn't take the change.
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) async fn set_call_memberships_broken(client: &MatrixClient, broken: bool) -> Result<(), StoreError> {
-    let store = client.sdk().state_store();
-    if broken {
-        store
-            .set_custom_value(FAIL_MEMBERSHIPS, vec![1])
-            .await
-            .map(|_previous| ())
-    } else {
-        store.remove_custom_value(FAIL_MEMBERSHIPS).await.map(|_previous| ())
     }
 }
 
