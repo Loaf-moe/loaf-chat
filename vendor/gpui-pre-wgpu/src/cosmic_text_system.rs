@@ -211,7 +211,14 @@ fn fontconfig_sans_serif(db: &cosmic_text::fontdb::Database) -> Result<String> {
 enum Antialias {
     Off,
     Grayscale,
-    Subpixel,
+    Subpixel(SubpixelOrder),
+}
+
+/// The order of a panel's subpixels, left to right.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SubpixelOrder {
+    Rgb,
+    Bgr,
 }
 
 /// How text is rasterised.
@@ -224,7 +231,7 @@ struct FontRendering {
 impl FontRendering {
     /// What GPUI draws with where the system names nothing.
     const GPUI: Self = Self {
-        antialias: Antialias::Subpixel,
+        antialias: Antialias::Subpixel(SubpixelOrder::Rgb),
         hinting: true,
     };
 }
@@ -287,7 +294,8 @@ fn fontconfig_rendering() -> Result<FontRendering> {
 
     let antialias = match (antialias, rgba) {
         (Some(false), _) => Antialias::Off,
-        (_, Some(FC_RGBA_RGB | FC_RGBA_BGR)) => Antialias::Subpixel,
+        (_, Some(FC_RGBA_RGB)) => Antialias::Subpixel(SubpixelOrder::Rgb),
+        (_, Some(FC_RGBA_BGR)) => Antialias::Subpixel(SubpixelOrder::Bgr),
         (_, Some(rgba @ (FC_RGBA_VRGB | FC_RGBA_VBGR))) => {
             let order = if rgba == FC_RGBA_VRGB { "vrgb" } else { "vbgr" };
             log::warn!(
@@ -537,7 +545,7 @@ impl PlatformTextSystem for CosmicTextSystem {
         _font_size: Pixels,
     ) -> TextRenderingMode {
         match self.0.read().rendering.antialias {
-            Antialias::Subpixel => TextRenderingMode::Subpixel,
+            Antialias::Subpixel(_) => TextRenderingMode::Subpixel,
             Antialias::Grayscale | Antialias::Off => TextRenderingMode::Grayscale,
         }
     }
@@ -833,10 +841,20 @@ impl CosmicTextSystemState {
         };
         let bitmap_size = glyph_bounds.size;
         match image.content {
-            swash::scale::image::Content::Color | swash::scale::image::Content::SubpixelMask => {
+            swash::scale::image::Content::Color => {
                 // Convert from RGBA to BGRA.
                 for pixel in image.data.chunks_exact_mut(4) {
                     pixel.swap(0, 2);
+                }
+                Ok((bitmap_size, image.data))
+            }
+            swash::scale::image::Content::SubpixelMask => {
+                // Converting RGBA to BGRA swaps red and blue; a BGR panel takes
+                // them swapped once more, which leaves swash's order.
+                if self.rendering.antialias != Antialias::Subpixel(SubpixelOrder::Bgr) {
+                    for pixel in image.data.chunks_exact_mut(4) {
+                        pixel.swap(0, 2);
+                    }
                 }
                 Ok((bitmap_size, image.data))
             }

@@ -98,8 +98,7 @@ struct GammaParams {
     gamma_ratios: [f32; 4],
     grayscale_enhanced_contrast: f32,
     subpixel_enhanced_contrast: f32,
-    is_bgr: u32,
-    _pad: u32,
+    _pad: [u32; 2],
 }
 
 pub struct WgpuSurfaceConfig {
@@ -213,7 +212,6 @@ struct WgpuRendererCore {
     instance_data_alignment: u64,
     uses_webgl_instance_data: bool,
     rendering_params: RenderingParameters,
-    is_bgr: bool,
     dual_source_blending: bool,
     transient_attachments: bool,
     adapter_info: wgpu::AdapterInfo,
@@ -256,7 +254,6 @@ pub struct WgpuRenderer {
     transparent_alpha_mode: wgpu::CompositeAlphaMode,
     opaque_alpha_mode: wgpu::CompositeAlphaMode,
     max_texture_size: u32,
-    is_bgr: bool,
     failed_frame_count: u32,
     device_errors: Arc<DeviceErrorState>,
     observed_error_generation: u64,
@@ -509,7 +506,6 @@ impl WgpuRenderer {
             transparent_alpha_mode,
             opaque_alpha_mode,
             max_texture_size,
-            is_bgr: false,
             failed_frame_count: 0,
             device_errors: Arc::clone(context.errors()),
             observed_error_generation: 0,
@@ -977,12 +973,9 @@ impl WgpuRenderer {
         }
     }
 
-    pub fn set_subpixel_layout(&mut self, is_bgr: bool) {
-        self.is_bgr = is_bgr;
-        if let Some(core) = self.core_mut() {
-            core.is_bgr = is_bgr;
-        }
-    }
+    /// The text system rasterises subpixel masks in the order fontconfig
+    /// names, so the order GPUI's Linux backends report goes unused.
+    pub fn set_subpixel_layout(&mut self, _is_bgr: bool) {}
 
     pub fn update_transparency(&mut self, transparent: bool) {
         let new_alpha_mode = if transparent {
@@ -1245,7 +1238,6 @@ impl WgpuRendererCore {
             instance_data_alignment,
             uses_webgl_instance_data,
             rendering_params,
-            is_bgr: false,
             dual_source_blending,
             transient_attachments: context.supports_transient_attachments(),
             adapter_info: context.adapter.get_info(),
@@ -1306,8 +1298,7 @@ impl WgpuRendererCore {
             gamma_ratios: self.rendering_params.gamma_ratios,
             grayscale_enhanced_contrast: self.rendering_params.grayscale_enhanced_contrast,
             subpixel_enhanced_contrast: self.rendering_params.subpixel_enhanced_contrast,
-            is_bgr: self.is_bgr as u32,
-            _pad: 0,
+            _pad: [0; 2],
         };
         self.resources.queue.write_buffer(
             &self.resources.globals_buffer,
@@ -2202,7 +2193,6 @@ impl WgpuRenderer {
         self.state = RendererState::Released;
         self.atlas.handle_device_lost(context);
 
-        let is_bgr = self.is_bgr;
         *self = Self::new_internal(
             Some(gpu_context.clone()),
             context,
@@ -2212,7 +2202,6 @@ impl WgpuRenderer {
             self.compositor_gpu,
             self.atlas.clone(),
         )?;
-        self.set_subpixel_layout(is_bgr);
 
         log::info!("GPU recovery complete");
         Ok(())

@@ -187,6 +187,12 @@ pub fn noto(text_system: &dyn PlatformTextSystem) -> FontId {
 
 /// The pixels `text_system` paints for `glyph` at 32px on a 2x display.
 pub fn rasterise(text_system: &dyn PlatformTextSystem, glyph: Glyph) -> Vec<u8> {
+    rasterise_as(text_system, glyph, false)
+}
+
+/// The pixels `text_system` paints for `glyph` at 32px on a 2x display, as a
+/// subpixel mask (four bytes a pixel) when `subpixel_rendering` is set.
+pub fn rasterise_as(text_system: &dyn PlatformTextSystem, glyph: Glyph, subpixel_rendering: bool) -> Vec<u8> {
     let params = RenderGlyphParams {
         font_id: glyph.font,
         glyph_id: glyph.id,
@@ -194,7 +200,7 @@ pub fn rasterise(text_system: &dyn PlatformTextSystem, glyph: Glyph) -> Vec<u8> 
         subpixel_variant: point(0, 0),
         scale_factor: 2.0,
         is_emoji: glyph.is_emoji,
-        subpixel_rendering: false,
+        subpixel_rendering,
         dilation: 0,
     };
     let bounds = text_system.glyph_raster_bounds(&params).unwrap();

@@ -1,7 +1,8 @@
 //! The fork's Linux text system: an emoji font the app embeds is kept as a
 //! fallback, draws whole sequences, and replaces an earlier font of its name;
 //! a variable font is drawn at the weight asked for; the system UI font is
-//! the machine's; and text is antialiased and hinted as fontconfig says.
+//! the machine's; and text is antialiased, in its subpixel order, and
+//! hinted as fontconfig says.
 
 use alloc::borrow::Cow;
 #[cfg(target_os = "linux")]
@@ -17,9 +18,11 @@ use gpui_wgpu::CosmicTextSystem;
 use crate::support::{
     EMOJI_STARTS, Glyph, IBM_PLEX_MONO, IBM_PLEX_MONO_FAMILY, LINE, LINE_EDGES, LINE_WITH_AN_UNKNOWN_EMOJI, LORA,
     LORA_FAMILY, NOTO_BITMAPS, NOTO_FAMILY, NOTO_VECTORS, OUTFIT, OUTFIT_FAMILY, TAG_FLAG, UNKNOWN_SEQUENCE, emoji,
-    glyphs, has_colour, ink, lay_out, lay_out_line, lay_out_text, letters, noto, outfit_at, outfit_falling_back_to,
-    rasterise, reachable_offsets, starts,
+    has_colour, ink, lay_out, lay_out_line, lay_out_text, letters, noto, outfit_at, outfit_falling_back_to, rasterise,
+    reachable_offsets, starts,
 };
+#[cfg(target_os = "linux")]
+use crate::support::{glyphs, rasterise_as};
 
 /// A text system holding the machine's fonts, then Outfit and Noto.
 fn text_system() -> CosmicTextSystem {
@@ -310,15 +313,37 @@ fn drawn_as_fontconfig_says() {
         TextRenderingMode::Subpixel => "Subpixel",
         TextRenderingMode::Grayscale => "Grayscale",
     };
-    let mask = rasterise(&text_system, glyph);
+    let mask = rasterise_as(&text_system, glyph, mode == "Subpixel");
 
     let partial = mask
         .iter()
         .filter(|&&coverage| coverage != 0 && coverage != 255)
         .count();
-    let mut hasher = DefaultHasher::new();
-    mask.hash(&mut hasher);
-    println!("drawn: mode={mode} partial={partial} mask={:x}", hasher.finish());
+    let mut swapped = mask.clone();
+    if mode == "Subpixel" {
+        for pixel in swapped.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+    }
+    let hash = |bytes: &[u8]| {
+        let mut hasher = DefaultHasher::new();
+        bytes.hash(&mut hasher);
+        hasher.finish()
+    };
+    println!(
+        "drawn: mode={mode} partial={partial} mask={:x} swapped={:x}",
+        hash(&mask),
+        hash(&swapped)
+    );
+}
+
+/// The value of `name=` in a `drawn:` line.
+#[cfg(target_os = "linux")]
+fn field<'drawn>(drawn: &'drawn str, name: &str) -> &'drawn str {
+    drawn
+        .split(' ')
+        .find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='))
+        .unwrap()
 }
 
 /// The `drawn:` line `drawn_as_fontconfig_says` prints under a fontconfig
@@ -369,6 +394,17 @@ fn a_subpixel_rgba_draws_subpixel_text() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn a_bgr_rgba_draws_subpixel_text_in_bgr_order() {
+    let rgb = drawn_under("order-rgb", &assigned("rgba", "<const>rgb</const>"));
+
+    let bgr = drawn_under("order-bgr", &assigned("rgba", "<const>bgr</const>"));
+
+    assert_ne!(field(&bgr, "mask"), field(&rgb, "mask"));
+    assert_eq!(field(&bgr, "mask"), field(&rgb, "swapped"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn no_subpixel_rgba_draws_grayscale_text() {
     let drawn = drawn_under("rgba-none", &assigned("rgba", "<const>none</const>"));
 
@@ -390,7 +426,7 @@ fn hinting_off_draws_the_outline_unhinted() {
 
     let unhinted = drawn_under("hinting-off", &assigned("hinting", "<bool>false</bool>"));
 
-    assert_ne!(unhinted.split(" mask=").last(), hinted.split(" mask=").last());
+    assert_ne!(field(&unhinted, "mask"), field(&hinted, "mask"));
 }
 
 #[cfg(target_os = "linux")]
