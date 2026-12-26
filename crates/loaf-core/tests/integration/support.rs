@@ -13,7 +13,7 @@ use std::process::{self, Command};
 use std::sync::Mutex;
 
 use loaf_core::core::{AppState, Core, CoreConfig, Platform};
-use loaf_core::fakes::{FakeMediaEngine, FakeSecretStore, ScriptedAuthBrowser};
+use loaf_core::fakes::{FakeMediaEngine, FakeSecretStore, FakeSettingsStore, ScriptedAuthBrowser};
 use loaf_core::ports::secret_store::SecretStore as _;
 use loaf_core::session::{Account, BrowserSignIn, PasswordSignIn, RestoreError, SessionState, SignedOut};
 use loaf_core::test_support::{
@@ -199,6 +199,7 @@ impl MockHomeserver {
 pub struct TestDevice {
     pub data_dir: TempDir,
     pub secrets: Arc<FakeSecretStore>,
+    pub settings: Arc<FakeSettingsStore>,
     pub browser: Arc<ScriptedAuthBrowser>,
     /// Carries no media; records what the core asks of it.
     pub media: Arc<FakeMediaEngine>,
@@ -209,6 +210,7 @@ impl TestDevice {
         Self {
             data_dir: TempDir::new().unwrap(),
             secrets: Arc::new(FakeSecretStore::new()),
+            settings: Arc::new(FakeSettingsStore::new()),
             browser: ScriptedAuthBrowser::new(Url::parse(REDIRECT).unwrap()),
             media: FakeMediaEngine::new(),
         }
@@ -223,6 +225,7 @@ impl TestDevice {
                 secrets: Arc::<FakeSecretStore>::clone(&self.secrets),
                 auth_browser: Arc::<ScriptedAuthBrowser>::clone(&self.browser),
                 media: Arc::<FakeMediaEngine>::clone(&self.media),
+                settings: Arc::<FakeSettingsStore>::clone(&self.settings),
             },
         })
         .await

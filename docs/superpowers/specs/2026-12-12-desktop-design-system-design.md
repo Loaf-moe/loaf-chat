@@ -93,8 +93,8 @@ dark variant.**
   the default, `Theme::MATCHA`, its schemes from `tokens.json`'s `light` and
   `dark` values.
 - The chosen theme is a global; applying an appearance sets the current
-  `Scheme` to that theme's light or dark variant. Only Matcha exists, and
-  there is no picker until a settings screen is wired (my call).
+  `Scheme` to that theme's light or dark variant. Only Matcha exists, so
+  settings pick no theme, only light or dark.
 
 Tokens that are the same in every theme and variant (spacing, radii, sizes,
 opacity, durations, curves) are constants in the same module (`SPACE_4`,
@@ -109,9 +109,12 @@ colour, shadow, length, opacity and type style in it, outside the
 illustration ramps, has a Rust value equal to it. Updating the design system
 means dropping in the new file and fixing what the test names.
 
-The app follows the system's light or dark appearance, as it does today:
-`startup.rs` applies the chosen theme's variant for the window's appearance on
-open and again whenever the system switches.
+The settings page picks the appearance: light, dark, or the system's.
+`startup.rs` applies the chosen theme's variant for it on open, whenever the
+settings change, and, for the system's, whenever the system switches. Until
+one is picked the app wears the system's on macOS and light on Linux, where
+nothing reports the system's without a desktop portal. The page offers the
+system's only where the platform reports it: macOS.
 
 `Theme::register` keeps its job: the chosen theme's two schemes become
 gpui-component's light and dark `ThemeConfig`s, named for the theme ("Loaf

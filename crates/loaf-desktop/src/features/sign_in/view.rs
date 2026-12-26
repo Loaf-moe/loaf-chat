@@ -9,6 +9,7 @@ use loaf_core::session::{RestoreError, Server};
 use super::password::{PasswordField, PasswordForm};
 use super::server_entry::{Lookup, ServerEntry};
 use super::{Screen, SignInScreen};
+use crate::features::settings;
 use crate::messages;
 use crate::ui::banner::{Banner, BannerSlot, BannerTone};
 use crate::ui::brand_panel::BrandPanel;
@@ -79,17 +80,25 @@ impl Render for SignInScreen {
             ],
         };
         Surface::new(
-            div().size_full().flex().child(BrandPanel).child(scrolling_pane(
+            div().size_full().flex().child(BrandPanel).child(
                 div()
-                    .debug_selector(|| "sign-in column".into())
-                    .w_full()
-                    .max_w(px(COLUMN))
-                    .flex()
-                    .flex_col()
-                    .gap(SPACE_3)
-                    .children(self.restore_error.as_ref().map(restore_banner))
-                    .child(PageFade::new(page, div().flex().flex_col().gap(SPACE_3).children(form))),
-            )),
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(scrolling_pane(
+                        div()
+                            .debug_selector(|| "sign-in column".into())
+                            .w_full()
+                            .max_w(px(COLUMN))
+                            .flex()
+                            .flex_col()
+                            .gap(SPACE_3)
+                            .children(self.restore_error.as_ref().map(restore_banner))
+                            .child(PageFade::new(page, div().flex().flex_col().gap(SPACE_3).children(form))),
+                    ))
+                    .child(div().absolute().top(SPACE_3).right(SPACE_3).child(settings::gear())),
+            ),
         )
     }
 }
@@ -98,22 +107,16 @@ impl Render for SignInScreen {
 /// column taller than the window starts `space-3` from the top and scrolls
 /// to `space-3` past its end.
 fn scrolling_pane(column: impl IntoElement) -> impl IntoElement {
-    div()
-        .id("sign-in pane")
-        .flex_1()
-        .min_w_0()
-        .h_full()
-        .overflow_y_scroll()
-        .child(
-            div()
-                .min_h_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .px(SPACE_8)
-                .py(SPACE_3)
-                .child(column),
-        )
+    div().id("sign-in pane").size_full().overflow_y_scroll().child(
+        div()
+            .min_h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .px(SPACE_8)
+            .py(SPACE_3)
+            .child(column),
+    )
 }
 
 /// Why the stored session didn't restore: it stays on every page until a

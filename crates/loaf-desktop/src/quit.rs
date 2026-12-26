@@ -7,6 +7,7 @@ use alloc::rc::Rc;
 use gpui::{App, KeyBinding, Menu, MenuItem, QuitMode, actions};
 
 use crate::bridge::Bridge;
+use crate::features::settings::OpenSettings;
 use crate::identity::APP_NAME;
 use crate::messages;
 
@@ -37,7 +38,11 @@ pub fn install(cx: &mut App, quit: impl Fn(&mut App) + 'static) {
     .detach();
     cx.on_action(move |_: &Quit, cx| leave_call_and_quit(Rc::clone(&quit), cx));
     cx.bind_keys([KeyBinding::new(QUIT_KEYSTROKE, Quit, None)]);
-    cx.set_menus([Menu::new(APP_NAME).items([MenuItem::action(messages::quit_item(APP_NAME), Quit)])]);
+    cx.set_menus([Menu::new(APP_NAME).items([
+        MenuItem::action(messages::SETTINGS_ITEM, OpenSettings),
+        MenuItem::separator(),
+        MenuItem::action(messages::quit_item(APP_NAME), Quit),
+    ])]);
 }
 
 /// Leaves the call, if any, and runs `quit` once the homeserver has

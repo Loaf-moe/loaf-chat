@@ -11,8 +11,12 @@ use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "linux")]
 use gpui::WindowDecorations;
-use gpui::{App, AppContext as _, Bounds, TitlebarOptions, Window, WindowBounds, WindowOptions, px, size};
+use gpui::{
+    App, AppContext as _, Bounds, KeyBinding, TitlebarOptions, Window, WindowAppearance, WindowBounds, WindowOptions,
+    px, size,
+};
 use loaf_core::core::{CoreConfig, StartError};
+use loaf_core::settings::Appearance;
 #[cfg(target_os = "linux")]
 use tokio::sync::mpsc::UnboundedReceiver;
 use tracing::Level;
@@ -26,6 +30,7 @@ use tracing_subscriber::{EnvFilter, fmt};
 
 use crate::app::{Home, Root};
 use crate::bridge::{Bridge, BridgeError};
+use crate::features::settings::{DEFAULT_APPEARANCE, OpenSettings, SETTINGS_KEYSTROKE};
 use crate::features::sign_in::LOAF_MOE;
 use crate::identity::{APP_NAME, BUNDLE_ID};
 use crate::messages;
@@ -89,9 +94,10 @@ fn socket_path(runtime_dir: Option<OsString>, data_dir: &Path) -> PathBuf {
 ///
 /// What stopped it, worded for the window.
 pub async fn start() -> Result<Bridge, Failure> {
-    let (platform, frames) = platform::ports().map_err(BridgeError::from)?;
+    let data_dir = data_dir();
+    let (platform, frames) = platform::ports(&data_dir).map_err(BridgeError::from)?;
     let config = CoreConfig {
-        data_dir: data_dir(),
+        data_dir,
         device_name: format!("{APP_NAME} on {OS_NAME}"),
         platform,
     };
@@ -270,6 +276,7 @@ fn titlebar() -> TitlebarOptions {
 /// does this before its window opens.
 pub fn init(cx: &mut App) {
     gpui_component::init(cx);
+    cx.bind_keys([KeyBinding::new(SETTINGS_KEYSTROKE, OpenSettings, None)]);
     Theme::register(cx);
     if let Err(error) = fonts::register(cx) {
         tracing::error!(%error, "fonts");
@@ -305,6 +312,17 @@ pub fn open_window(started: Result<Bridge, Failure>, home: String, cx: &mut App)
             motion::follow_reduced_motion(window, cx);
             Root::new(started, window, cx)
         });
+        let root = view.downgrade();
+        let handle = window.window_handle();
+        // Runs inside the window's own dispatch, so it opens the page after.
+        cx.on_action(move |_: &OpenSettings, cx| {
+            let root = root.clone();
+            cx.defer(move |cx| {
+                drop(handle.update(cx, |_, window, cx| {
+                    drop(root.update(cx, |root, cx| root.open_settings(window, cx)));
+                }));
+            });
+        });
         cx.new(|cx| gpui_component::Root::new(view, window, cx))
     });
     if let Err(error) = opened {
@@ -313,9 +331,26 @@ pub fn open_window(started: Result<Bridge, Failure>, home: String, cx: &mut App)
 }
 
 /// Sets Loaf's tokens, and Loaf's theme registered with gpui-component, for
-/// the window's appearance, so both follow the system's light and dark.
-fn apply_appearance(window: &mut Window, cx: &mut App) {
-    Theme::apply(window.appearance(), cx);
+/// the appearance the settings pick, the window's for `System`.
+pub fn apply_appearance(window: &mut Window, cx: &mut App) {
+    let picked = cx
+        .try_global::<Bridge>()
+        .and_then(|bridge| bridge.core().settings().get().appearance);
+    Theme::apply(worn_appearance(picked, window.appearance()), cx);
+}
+
+/// What the window wears for `picked`, the system's being `system`.
+#[must_use]
+pub const fn worn_appearance(picked: Option<Appearance>, system: WindowAppearance) -> WindowAppearance {
+    let picked = match picked {
+        Some(picked) => picked,
+        None => DEFAULT_APPEARANCE,
+    };
+    match picked {
+        Appearance::Light => WindowAppearance::Light,
+        Appearance::Dark => WindowAppearance::Dark,
+        Appearance::System => system,
+    }
 }
 
 #[cfg(test)]
@@ -328,7 +363,10 @@ mod unit_tests {
     use tempfile::TempDir;
     use tracing::Level;
 
-    use super::{BridgeError, Failure, is_withheld, log_writer};
+    use gpui::WindowAppearance;
+    use loaf_core::settings::Appearance;
+
+    use super::{BridgeError, Failure, is_withheld, log_writer, worn_appearance};
     use crate::messages;
 
     #[cfg(target_os = "linux")]
@@ -366,6 +404,36 @@ mod unit_tests {
             let path = super::socket_path(runtime_dir, Path::new("/data"));
             assert_eq!(path, PathBuf::from("/data/instance.sock"));
         }
+    }
+
+    #[test]
+    fn a_picked_light_or_dark_is_worn_whatever_the_system() {
+        for system in [WindowAppearance::Light, WindowAppearance::Dark] {
+            assert_eq!(
+                worn_appearance(Some(Appearance::Light), system),
+                WindowAppearance::Light
+            );
+            assert_eq!(worn_appearance(Some(Appearance::Dark), system), WindowAppearance::Dark);
+        }
+    }
+
+    #[test]
+    fn the_systems_appearance_is_worn_when_picked() {
+        for system in [WindowAppearance::Light, WindowAppearance::VibrantDark] {
+            assert_eq!(worn_appearance(Some(Appearance::System), system), system);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn on_linux_nothing_picked_is_light() {
+        assert_eq!(worn_appearance(None, WindowAppearance::Dark), WindowAppearance::Light);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn on_macos_nothing_picked_is_the_systems() {
+        assert_eq!(worn_appearance(None, WindowAppearance::Dark), WindowAppearance::Dark);
     }
 
     #[test]

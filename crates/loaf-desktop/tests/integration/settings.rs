@@ -1,0 +1,189 @@
+//! The settings page: opened from anywhere, its appearance worn at once and
+//! kept.
+
+use gpui::{TestAppContext, VisualTestContext};
+use loaf_core::ports::settings_store::{SettingsStore as _, SettingsStoreError};
+use loaf_core::settings::{AppSettings, Appearance};
+use loaf_core::test_support::SyncedRoom;
+use loaf_desktop::messages;
+use loaf_desktop::ui::theme::{Scheme, Theme};
+
+use crate::support::{
+    Homeserver, Ports, button, click, error_banner, heading, icon_button, is_shown, open_app, sign_in, wait_for,
+    wait_until,
+};
+
+/// The label of the appearance choice reading `option`.
+fn appearance(option: &str) -> String {
+    format!("segmented {} {option}", messages::APPEARANCE)
+}
+
+/// The label of the appearance choice reading `option` while it's chosen.
+fn chosen(option: &str) -> String {
+    format!("{} chosen", appearance(option))
+}
+
+/// A password server, with the app open on it, signed out.
+fn open_signed_out(cx: &mut TestAppContext, ports: &Ports) -> &'static mut VisualTestContext {
+    let server = ports.block_on(async {
+        let server = Homeserver::new().await;
+        server.mount_password_flow().await;
+        server
+    });
+    let cx = open_app(cx, ports, server.address());
+    wait_for(cx, &button(messages::USE_A_PASSWORD));
+    cx
+}
+
+/// Opens settings from the sign-in page's gear.
+fn open_settings(cx: &mut VisualTestContext) {
+    click(cx, &icon_button(messages::SETTINGS));
+    wait_for(cx, &heading(messages::SETTINGS));
+}
+
+/// Whether the window wears the theme's dark scheme.
+fn wears_dark(cx: &mut VisualTestContext) -> bool {
+    cx.read(|cx| *cx.global::<Scheme>() == cx.global::<Theme>().dark)
+}
+
+#[gpui::test]
+fn the_gear_opens_settings_and_back_returns_to_sign_in(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_signed_out(cx, &ports);
+
+    open_settings(cx);
+    assert!(!is_shown(cx, &button(messages::USE_A_PASSWORD)));
+    click(cx, &icon_button(messages::BACK));
+
+    wait_for(cx, &button(messages::USE_A_PASSWORD));
+    assert!(!is_shown(cx, &heading(messages::SETTINGS)));
+}
+
+#[gpui::test]
+fn the_shortcut_opens_settings_and_escape_leaves(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_signed_out(cx, &ports);
+
+    cx.simulate_keystrokes(loaf_desktop::SETTINGS_KEYSTROKE);
+    wait_for(cx, &heading(messages::SETTINGS));
+    cx.simulate_keystrokes("escape");
+
+    wait_for(cx, &button(messages::USE_A_PASSWORD));
+}
+
+#[gpui::test]
+fn the_profile_cards_gear_opens_settings_and_back_returns_to_the_shell(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let rooms = [SyncedRoom::room("!kitchen:example.org", "kitchen")];
+    let server = ports.block_on(async {
+        let server = Homeserver::new().await;
+        server.mount_synced_account(&rooms, 1).await;
+        server
+    });
+    let cx = open_app(cx, &ports, server.address());
+    sign_in(cx, &ports, &server);
+    wait_for(cx, "space-rail");
+
+    open_settings(cx);
+    assert!(!is_shown(cx, "space-rail"));
+    click(cx, &icon_button(messages::BACK));
+
+    wait_for(cx, "space-rail");
+}
+
+#[gpui::test]
+fn picking_dark_wears_it_and_keeps_it(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_signed_out(cx, &ports);
+    open_settings(cx);
+
+    click(cx, &appearance(messages::DARK));
+
+    wait_until(cx, wears_dark);
+    assert!(is_shown(cx, &chosen(messages::DARK)));
+    assert_eq!(
+        ports.block_on(ports.settings.read()),
+        Ok(Some(AppSettings {
+            appearance: Some(Appearance::Dark)
+        }))
+    );
+}
+
+#[gpui::test]
+fn a_kept_appearance_is_worn_at_launch(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    ports
+        .block_on(ports.settings.write(&AppSettings {
+            appearance: Some(Appearance::Dark),
+        }))
+        .unwrap();
+
+    let cx = open_signed_out(cx, &ports);
+
+    assert!(wears_dark(cx));
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn on_linux_the_appearance_is_light_or_dark_starting_light(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_signed_out(cx, &ports);
+    open_settings(cx);
+
+    assert!(is_shown(cx, &chosen(messages::LIGHT)));
+    assert!(is_shown(cx, &appearance(messages::DARK)));
+    assert!(!is_shown(cx, &appearance(messages::SYSTEM)));
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn on_macos_the_appearance_starts_as_the_systems(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_signed_out(cx, &ports);
+    open_settings(cx);
+
+    assert!(is_shown(cx, &chosen(messages::SYSTEM)));
+}
+
+#[gpui::test]
+fn an_appearance_that_cant_be_kept_says_why_and_stays_as_it_was(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_signed_out(cx, &ports);
+    open_settings(cx);
+    let refused = SettingsStoreError::CouldntWrite {
+        message: "/data/settings.json: Permission denied (os error 13)".to_owned(),
+    };
+    ports.settings.fail_next_write_with(refused.clone());
+
+    click(cx, &appearance(messages::DARK));
+
+    wait_for(
+        cx,
+        &error_banner(
+            messages::COULDNT_SAVE_SETTINGS,
+            &messages::settings_store_cause(&refused),
+        ),
+    );
+    assert!(!wears_dark(cx));
+    assert!(!is_shown(cx, &chosen(messages::DARK)));
+}
+
+#[gpui::test]
+fn settings_that_couldnt_be_read_say_why(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let unreadable = SettingsStoreError::Unreadable {
+        cause: "/data/settings.json: expected value at line 1 column 1".to_owned(),
+    };
+    ports.settings.fail_next_read_with(unreadable.clone());
+    let cx = open_signed_out(cx, &ports);
+
+    open_settings(cx);
+
+    assert!(is_shown(
+        cx,
+        &error_banner(
+            messages::COULDNT_READ_SETTINGS,
+            &messages::settings_store_cause(&unreadable)
+        )
+    ));
+}

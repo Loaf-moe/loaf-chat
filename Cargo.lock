@@ -5538,6 +5538,7 @@ dependencies = [
  "rustls",
  "secret-service",
  "security-framework",
+ "serde",
  "serde_json",
  "sync_wrapper",
  "tempfile",

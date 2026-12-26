@@ -23,6 +23,8 @@ mod password;
 #[cfg(test)]
 mod profile;
 #[cfg(test)]
+mod settings;
+#[cfg(test)]
 mod stores;
 #[cfg(test)]
 mod support;

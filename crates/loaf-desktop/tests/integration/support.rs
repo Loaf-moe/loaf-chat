@@ -12,7 +12,7 @@ use std::time::Instant;
 
 use gpui::{Bounds, Modifiers, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px};
 use loaf_core::core::{AppState, CoreConfig, Platform};
-use loaf_core::fakes::{FakeMediaEngine, FakeSecretStore, ScriptedAuthBrowser};
+use loaf_core::fakes::{FakeMediaEngine, FakeSecretStore, FakeSettingsStore, ScriptedAuthBrowser};
 use loaf_core::ports::secret_store::SecretStore as _;
 use loaf_core::rooms::SyncState;
 use loaf_core::session::{Account, SessionState};
@@ -345,6 +345,8 @@ pub fn matrix_error(status: u16, errcode: &str, extra: Value) -> ResponseTemplat
 pub struct Ports {
     /// The keychain.
     pub secrets: Arc<FakeSecretStore>,
+    /// Where the app keeps its own settings.
+    pub settings: Arc<FakeSettingsStore>,
     /// The system browser.
     pub browser: Arc<ScriptedAuthBrowser>,
     /// Carries no media; records what the core asks of it.
@@ -361,6 +363,7 @@ impl Ports {
     pub fn new() -> Self {
         Self {
             secrets: Arc::new(FakeSecretStore::new()),
+            settings: Arc::new(FakeSettingsStore::new()),
             browser: ScriptedAuthBrowser::new(Url::parse(REDIRECT).unwrap()),
             media: FakeMediaEngine::new(),
             frames: PictureFrames::default(),
@@ -383,6 +386,7 @@ impl Ports {
                 secrets: Arc::<FakeSecretStore>::clone(&self.secrets),
                 auth_browser: Arc::<ScriptedAuthBrowser>::clone(&self.browser),
                 media: Arc::<FakeMediaEngine>::clone(&self.media),
+                settings: Arc::<FakeSettingsStore>::clone(&self.settings),
             },
         };
         self.block_on(Bridge::start(config, self.frames.clone())).unwrap()

@@ -8,6 +8,7 @@ use std::path::Path;
 use chrono::{NaiveDate, Timelike as _};
 use loaf_core::calls::{AudioDirection, CallError, CameraError, CameraStep, SessionPart, ShareError, ShareStep};
 use loaf_core::ports::secret_store::SecretStoreError;
+use loaf_core::ports::settings_store::SettingsStoreError;
 use loaf_core::rooms::RequiredFeature;
 use loaf_core::session::{
     AccountError, BrowserError, DiscoverError, EmptyFields, FinishError, NotStarted, PasswordError, Refusal,
@@ -369,6 +370,39 @@ pub const YOUR_LOAF_IS: &str = "Your loaf is";
 pub const RISING: &str = "rising";
 /// The way off the page.
 pub const SIGN_OUT: &str = "sign out";
+
+/// The settings page's heading, and the gear that opens it.
+pub const SETTINGS: &str = "settings";
+/// The app menu's item that opens settings.
+pub const SETTINGS_ITEM: &str = "Settings…";
+/// The settings section and choice for light or dark.
+pub const APPEARANCE: &str = "appearance";
+/// The light appearance.
+pub const LIGHT: &str = "light";
+/// The dark appearance.
+pub const DARK: &str = "dark";
+/// The system's appearance.
+pub const SYSTEM: &str = "system";
+/// The banner when a setting couldn't be kept.
+pub const COULDNT_SAVE_SETTINGS: &str = "couldn't save your settings";
+/// The banner when the kept settings couldn't be read at start.
+pub const COULDNT_READ_SETTINGS: &str = "couldn't read your settings";
+
+/// Why the settings file couldn't be read or written, as a sentence.
+#[must_use]
+pub fn settings_store_cause(error: &SettingsStoreError) -> String {
+    match error {
+        SettingsStoreError::Unreadable { cause } => {
+            format!("The settings file is unreadable: {}.", cause.trim_end_matches('.'))
+        }
+        SettingsStoreError::CouldntRead { message } => {
+            format!("Couldn't read the settings file: {}.", message.trim_end_matches('.'))
+        }
+        SettingsStoreError::CouldntWrite { message } => {
+            format!("Couldn't write the settings file: {}.", message.trim_end_matches('.'))
+        }
+    }
+}
 
 /// The count under the bar: `arrived` rooms of `expected`.
 #[must_use]
@@ -1065,6 +1099,27 @@ mod unit_tests {
         let rest = text.strip_prefix("Couldn't save your sign-in: ").unwrap();
         assert_eq!(rest.get(1..), cause.get(1..));
         assert!(rest.starts_with(char::is_lowercase), "{text}");
+    }
+
+    #[test]
+    fn a_settings_file_failure_is_one_sentence_with_the_stores_words() {
+        let errors = [
+            SettingsStoreError::Unreadable {
+                cause: "/data/settings.json: expected value".to_owned(),
+            },
+            SettingsStoreError::CouldntRead {
+                message: "/data/settings.json: Permission denied (os error 13).".to_owned(),
+            },
+            SettingsStoreError::CouldntWrite {
+                message: "/data/settings.json: No space left on device (os error 28)".to_owned(),
+            },
+        ];
+        for error in errors {
+            let cause = settings_store_cause(&error);
+            assert!(cause.contains("/data/settings.json: "), "{cause}");
+            assert!(cause.starts_with(char::is_uppercase), "{cause}");
+            assert!(cause.ends_with('.') && !cause.ends_with(".."), "{cause}");
+        }
     }
 
     #[test]

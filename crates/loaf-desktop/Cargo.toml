@@ -25,6 +25,11 @@ gpui-base = "=0.11.0"
 gpui-kit-assets = "=0.11.0"
 loaf-codecs = { path = "../loaf-codecs" }
 loaf-core = { path = "../loaf-core" }
+# The app's settings file: its shape, and writing it whole by renaming a
+# finished temp file over it.
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+tempfile = "3.27.0"
 # Carries a call's media. Its build downloads LiveKit's prebuilt libwebrtc
 # and compiles a C++ bridge to it.
 livekit = { version = "=0.15.0", default-features = false, features = ["native", "rustls-tls-native-roots"] }

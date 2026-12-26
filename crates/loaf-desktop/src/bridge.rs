@@ -16,6 +16,7 @@ use loaf_core::core::{Core, CoreConfig, StartError};
 use loaf_core::ports::secret_store::SecretStoreError;
 use loaf_core::rooms::{LiveList, RoomId, Rooms, SyncState, VectorDiff};
 use loaf_core::session::{Account, Ended, Profile, SessionState, UserId};
+use loaf_core::settings::{AppSettings, Settings};
 use loaf_core::timeline::{QueueError, Timeline, TimelineRow, TimelineState, Unsent};
 
 use crate::platform::media_engine::PictureFrames;
@@ -67,6 +68,12 @@ impl Bridge {
     pub fn observe_session(&self, cx: &mut App) -> Entity<ObservedSession> {
         let mut states = self.core.session().state();
         Latest::follow(states.get(), async move || states.next().await, cx)
+    }
+
+    /// `settings` as an entity, updated as the core keeps them.
+    pub fn observe_settings(settings: &Settings, cx: &mut App) -> Entity<ObservedSettings> {
+        let mut changes = settings.changes();
+        Latest::follow(changes.get(), async move || changes.next().await, cx)
     }
 
     /// The sync state of `rooms` as an entity, updated as the core publishes
@@ -282,6 +289,8 @@ pub type ObservedSession = Latest<SessionState>;
 pub type ObservedSync = Latest<SyncState>;
 /// The account's latest profile.
 pub type ObservedProfile = Latest<Profile>;
+/// The app's latest settings.
+pub type ObservedSettings = Latest<AppSettings>;
 
 impl<T: 'static> Latest<T> {
     /// An entity holding `first`, then each value `next` yields, until it
@@ -298,6 +307,14 @@ impl Latest<SessionState> {
     /// What the core last published.
     #[must_use]
     pub const fn state(&self) -> &SessionState {
+        &self.value
+    }
+}
+
+impl Latest<AppSettings> {
+    /// What the core last kept.
+    #[must_use]
+    pub const fn settings(&self) -> &AppSettings {
         &self.value
     }
 }

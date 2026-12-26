@@ -302,6 +302,7 @@ shell.
 |---|---|---|
 | `SecretStore` | `get`, `set`, `delete` | sign-in |
 | `AuthBrowser` | `redirect_uri()`, `authenticate(url) -> Result<Url, AuthBrowserError>` | sign-in |
+| `SettingsStore` | `read() -> Option<AppSettings>`, `write(&AppSettings)`, whole or not at all | settings |
 | `Notifications` | `permission() -> Granted / Denied / NotApplicable`, `show(Notice)`, `withdraw(room)`, `open_settings()` | notifications |
 | `Sound` | `chime()` | notifications |
 | `PushRegistration` | `register() -> Option<PushToken>`, `unregister()` | iOS push |
@@ -315,6 +316,12 @@ shell.
   `core.push().token_changed(token)`. Adapters never call into the core.
 - **Differences are values:** Linux has no notification permission, so
   `permission()` is `NotApplicable` and settings hide that line.
+- **Settings** are the app's, kept on the device apart from any account, so
+  signing out leaves them. `core.settings()` reads them at start (an
+  unreadable store starts from nothing picked and reports why), keeps each
+  change through `SettingsStore` before showing it, and publishes them as an
+  `eyeball` value. The desktop keeps them in `settings.json` in the data
+  folder, written to a temp file and renamed over.
   Core logic has no `#[cfg]` for a platform.
 - **Failures are typed, never fatal.** A failed `show` is logged. A failed
   `SecretStore::set` fails sign-in rather than leave a session that cannot be
