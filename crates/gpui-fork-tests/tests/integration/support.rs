@@ -3,11 +3,20 @@
 //! system laid that line out.
 
 use gpui::{
-    Font, FontFallbacks, FontId, FontRun, GlyphId, LineLayout, PlatformTextSystem, RenderGlyphParams, font, point, px,
+    Font, FontFallbacks, FontId, FontRun, FontWeight, GlyphId, LineLayout, PlatformTextSystem, RenderGlyphParams, font,
+    point, px,
 };
 
 /// The interface family, which has no emoji.
 pub const OUTFIT: &[u8] = include_bytes!("../../../loaf-desktop/assets/fonts/Outfit[wght].ttf");
+/// The display family, whose `wght` axis runs from 400 to 700.
+pub const LORA: &[u8] = include_bytes!("../../../loaf-desktop/assets/fonts/Lora[wght].ttf");
+/// The code family, one file for each of its weights: 400, 500 and 600.
+pub const IBM_PLEX_MONO: [&[u8]; 3] = [
+    include_bytes!("../../../loaf-desktop/assets/fonts/IBMPlexMono-Regular.ttf"),
+    include_bytes!("../../../loaf-desktop/assets/fonts/IBMPlexMono-Medium.ttf"),
+    include_bytes!("../../../loaf-desktop/assets/fonts/IBMPlexMono-SemiBold.ttf"),
+];
 /// Noto Color Emoji as vectors, which Core Text draws.
 #[expect(clippy::large_include_file, reason = "the font the app embeds, whole")]
 pub const NOTO_VECTORS: &[u8] = include_bytes!("../../../loaf-desktop/assets/fonts/Noto-COLRv1.ttf");
@@ -17,6 +26,10 @@ pub const NOTO_BITMAPS: &[u8] = include_bytes!("../../../loaf-desktop/assets/fon
 
 /// The interface family's name.
 pub const OUTFIT_FAMILY: &str = "Outfit";
+/// The display family's name.
+pub const LORA_FAMILY: &str = "Lora";
+/// The code family's name.
+pub const IBM_PLEX_MONO_FAMILY: &str = "IBM Plex Mono";
 /// Both Noto files' family name.
 pub const NOTO_FAMILY: &str = "Noto Color Emoji";
 
@@ -116,6 +129,21 @@ pub fn letters(glyphs: &[Glyph]) -> Vec<Glyph> {
 #[must_use]
 pub fn starts(glyphs: &[Glyph]) -> Vec<usize> {
     glyphs.iter().map(|glyph| glyph.start).collect()
+}
+
+/// Outfit at `weight`.
+#[must_use]
+pub fn outfit_at(weight: FontWeight) -> Font {
+    Font {
+        weight,
+        ..font(OUTFIT_FAMILY)
+    }
+}
+
+/// How much of a glyph's mask is painted: its pixels' coverage, summed.
+#[must_use]
+pub fn ink(mask: &[u8]) -> u64 {
+    mask.iter().map(|&coverage| u64::from(coverage)).sum()
 }
 
 /// Outfit, falling back to `family`.

@@ -3,13 +3,14 @@
 
 use alloc::borrow::Cow;
 
-use gpui::{PlatformTextSystem as _, font};
+use gpui::{Font, FontWeight, PlatformTextSystem as _, font};
 use gpui_wgpu::CosmicTextSystem;
 
 use crate::support::{
-    EMOJI_STARTS, Glyph, LINE, LINE_EDGES, LINE_WITH_AN_UNKNOWN_EMOJI, NOTO_BITMAPS, NOTO_FAMILY, NOTO_VECTORS, OUTFIT,
-    OUTFIT_FAMILY, TAG_FLAG, UNKNOWN_SEQUENCE, emoji, has_colour, lay_out, lay_out_line, lay_out_text, letters, noto,
-    outfit_falling_back_to, rasterise, reachable_offsets, starts,
+    EMOJI_STARTS, Glyph, IBM_PLEX_MONO, IBM_PLEX_MONO_FAMILY, LINE, LINE_EDGES, LINE_WITH_AN_UNKNOWN_EMOJI, LORA,
+    LORA_FAMILY, NOTO_BITMAPS, NOTO_FAMILY, NOTO_VECTORS, OUTFIT, OUTFIT_FAMILY, TAG_FLAG, UNKNOWN_SEQUENCE, emoji,
+    has_colour, ink, lay_out, lay_out_line, lay_out_text, letters, noto, outfit_at, outfit_falling_back_to, rasterise,
+    reachable_offsets, starts,
 };
 
 /// A text system holding the machine's fonts, then Outfit and Noto.
@@ -34,6 +35,116 @@ fn an_embedded_fallback_draws_the_emoji() {
     let letters = letters(&glyphs);
     assert_eq!(starts(&letters), [0, 49]);
     assert!(letters.iter().all(|glyph| glyph.font != noto), "{letters:?}");
+}
+
+#[test]
+fn an_emoji_in_bold_text_draws_in_the_embedded_font() {
+    let text_system = text_system();
+    let noto = noto(&text_system);
+    let bold = Font {
+        weight: FontWeight::BOLD,
+        ..outfit_falling_back_to(NOTO_FAMILY)
+    };
+
+    let emoji = emoji(&lay_out(&text_system, &bold));
+
+    assert_eq!(starts(&emoji), EMOJI_STARTS);
+    assert!(emoji.iter().all(|glyph| glyph.font == noto), "{emoji:?}");
+}
+
+#[test]
+fn a_variable_font_draws_more_ink_at_each_heavier_weight() {
+    let text_system = text_system();
+    let ink_at = |weight| {
+        let glyph = *lay_out_text(&text_system, &outfit_at(weight), "a").first().unwrap();
+        ink(&rasterise(&text_system, glyph))
+    };
+
+    let (thin, regular, bold) = (
+        ink_at(FontWeight::THIN),
+        ink_at(FontWeight::NORMAL),
+        ink_at(FontWeight::BOLD),
+    );
+
+    assert!(
+        thin < regular && regular < bold,
+        "thin {thin}, regular {regular}, bold {bold}"
+    );
+}
+
+#[test]
+fn a_variable_font_is_laid_out_at_the_weight_asked_for() {
+    let text_system = text_system();
+    let width = |weight| lay_out_line(&text_system, &outfit_at(weight), "mmm").width;
+
+    let (regular, bold) = (width(FontWeight::NORMAL), width(FontWeight::BOLD));
+
+    assert!(regular < bold, "regular {regular:?}, bold {bold:?}");
+}
+
+#[test]
+fn a_variable_font_asked_for_a_weight_past_its_axis_reports_the_weight_it_draws_at() {
+    let text_system = CosmicTextSystem::new_without_system_fonts(LORA_FAMILY);
+    text_system.add_fonts(vec![Cow::Borrowed(LORA)]).unwrap();
+    let light = Font {
+        weight: FontWeight::LIGHT,
+        ..font(LORA_FAMILY)
+    };
+
+    let font_id = text_system.font_id(&light).unwrap();
+
+    assert_eq!(
+        text_system.font_weight_and_style(font_id).unwrap().0,
+        FontWeight::NORMAL
+    );
+}
+
+#[test]
+fn a_fallback_with_several_weights_draws_its_weight_nearest_the_text() {
+    let text_system = CosmicTextSystem::new_without_system_fonts(OUTFIT_FAMILY);
+    let mut fonts = vec![Cow::Borrowed(OUTFIT)];
+    fonts.extend(IBM_PLEX_MONO.map(Cow::Borrowed));
+    text_system.add_fonts(fonts).unwrap();
+    let fallback_weight = |weight| {
+        let text = Font {
+            weight,
+            ..outfit_falling_back_to(IBM_PLEX_MONO_FAMILY)
+        };
+        let cyrillic = lay_out_text(&text_system, &text, "aЖ")[1];
+        text_system.font_weight_and_style(cyrillic.font).unwrap().0
+    };
+
+    let drawn = [
+        FontWeight::NORMAL,
+        FontWeight::MEDIUM,
+        FontWeight::SEMIBOLD,
+        FontWeight::BOLD,
+    ]
+    .map(fallback_weight);
+
+    assert_eq!(
+        drawn,
+        [
+            FontWeight::NORMAL,
+            FontWeight::MEDIUM,
+            FontWeight::SEMIBOLD,
+            FontWeight::SEMIBOLD
+        ]
+    );
+}
+
+#[test]
+fn a_variable_font_found_by_fallback_is_loaded_once() {
+    let text_system = CosmicTextSystem::new_without_system_fonts(OUTFIT_FAMILY);
+    text_system
+        .add_fonts(vec![Cow::Borrowed(OUTFIT), Cow::Borrowed(LORA)])
+        .unwrap();
+    let thin = outfit_at(FontWeight::THIN);
+    let cyrillic = || lay_out_text(&text_system, &thin, "aЖ")[1].font;
+
+    let (first, second) = (cyrillic(), cyrillic());
+
+    assert_eq!(first, second);
 }
 
 #[test]
