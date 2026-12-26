@@ -30,12 +30,12 @@ pub struct Room {
 
 impl Room {
     /// The room `id`, of `kind`, as `row` lists it.
-    pub fn new(id: RoomId, kind: RoomKind, row: RowSpec) -> Self {
+    pub fn new(id: RoomId, kind: RoomKind, row: &RowSpec) -> Self {
         Self {
             id,
             kind,
-            name: row.name,
-            lead: row.lead,
+            name: row.name().clone(),
+            lead: row.leading().clone(),
         }
     }
 

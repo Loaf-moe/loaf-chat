@@ -263,7 +263,7 @@ impl Shared {
                 drop(ask.answer.send(outcome));
             }
         };
-        future::join4(show_changes, load_pages, reopen_older, answer_asks).await;
+        Box::pin(future::join4(show_changes, load_pages, reopen_older, answer_asks)).await;
     }
 
     /// Shows `items` as the room's rows.

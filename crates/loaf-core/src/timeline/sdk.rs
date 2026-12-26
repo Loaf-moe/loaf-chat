@@ -243,7 +243,6 @@ impl LiveTimeline {
             }),
             Ok(None) | Err(_) => Ok(()),
         }
-        Ok(())
     }
 }
 
