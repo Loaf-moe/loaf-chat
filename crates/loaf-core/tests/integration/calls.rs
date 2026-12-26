@@ -1589,6 +1589,10 @@ async fn an_own_backend_that_fails_once_everyone_left_leaves_nobody_unheard() {
     let fixture = account_in(room.clone()).await;
     fixture.tokens.refuse(403, "M_FORBIDDEN", "not here");
     fixture.join_lounge().await;
+    // The own backend's refusal comes after the call is connected.
+    fixture
+        .wait_for_unsent(&[NotHeard::Backend(refused_by(&fixture.tokens))])
+        .await;
     let mut statuses = fixture.calls().status().unwrap();
     let connected = next(&mut statuses).await;
 
