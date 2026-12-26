@@ -7,7 +7,7 @@ use gpui::{
     AnyElement, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
     ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window, actions, div, px,
 };
-use loaf_core::settings::{Appearance, Settings, SettingsError};
+use loaf_core::settings::{Appearance, Motion, Settings, SettingsError};
 
 use crate::bridge::{Bridge, ObservedSettings};
 use crate::messages;
@@ -39,10 +39,18 @@ const COLUMN: f32 = 480.0;
 /// reported, else light.
 #[must_use]
 pub const fn default_appearance(system: &SystemAppearance) -> Appearance {
-    match system {
-        SystemAppearance::Window | SystemAppearance::Reported(_) => Appearance::System,
-        SystemAppearance::Asking | SystemAppearance::Unavailable(_) => Appearance::Light,
+    if system.reports() {
+        Appearance::System
+    } else {
+        Appearance::Light
     }
+}
+
+/// The motion shown before one is picked: the system's where it's
+/// reported, full elsewhere.
+#[must_use]
+pub const fn default_motion(system: &SystemAppearance) -> Motion {
+    if system.reports() { Motion::System } else { Motion::Full }
 }
 
 /// The gear that opens settings.
@@ -58,11 +66,32 @@ fn offered(chosen: Appearance, system: &SystemAppearance) -> Vec<(Appearance, Sh
         (Appearance::Light, messages::LIGHT.into()),
         (Appearance::Dark, messages::DARK.into()),
     ];
-    let reported = matches!(system, SystemAppearance::Window | SystemAppearance::Reported(_));
-    if reported || chosen == Appearance::System {
+    if system.reports() || chosen == Appearance::System {
         offered.push((Appearance::System, messages::SYSTEM.into()));
     }
     offered
+}
+
+/// The motions offered: the system's where it's reported, or while it's
+/// `chosen`.
+fn offered_motion(chosen: Motion, system: &SystemAppearance) -> Vec<(Motion, SharedString)> {
+    let mut offered = vec![
+        (Motion::Full, messages::FULL.into()),
+        (Motion::Reduced, messages::REDUCED.into()),
+    ];
+    if system.reports() || chosen == Motion::System {
+        offered.push((Motion::System, messages::SYSTEM.into()));
+    }
+    offered
+}
+
+/// A setting picked on the page.
+#[derive(Clone, Copy)]
+enum Pick {
+    /// Light, dark or the system's.
+    Appearance(Appearance),
+    /// Full, reduced or the system's.
+    Motion(Motion),
 }
 
 /// Leaving the page, by back or Escape.
@@ -104,11 +133,14 @@ impl SettingsScreen {
         }
     }
 
-    /// Keeps `appearance`; the window wears it once kept.
-    fn pick(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
+    /// Keeps `pick`; the window wears it once kept.
+    fn pick(&mut self, pick: Pick, cx: &mut Context<Self>) {
         let settings = Arc::clone(&self.settings);
         self.keeping = Some(cx.spawn(async move |this, cx| {
-            let kept = settings.set_appearance(appearance).await;
+            let kept = match pick {
+                Pick::Appearance(appearance) => settings.set_appearance(appearance).await,
+                Pick::Motion(motion) => settings.set_motion(motion).await,
+            };
             drop(this.update(cx, |this, cx| {
                 this.refused = kept.err();
                 cx.notify();
@@ -118,8 +150,8 @@ impl SettingsScreen {
 
     /// The banners over the sections: why the kept settings couldn't be
     /// read, why the last change wasn't kept, and why the system's
-    /// appearance, `chosen`, can't be followed.
-    fn banners(&self, chosen: Appearance, system: &SystemAppearance) -> Vec<AnyElement> {
+    /// appearance or motion, where chosen, can't be followed.
+    fn banners(&self, chosen: Appearance, motion: Motion, system: &SystemAppearance) -> Vec<AnyElement> {
         let unread = self
             .settings
             .load_error()
@@ -128,16 +160,25 @@ impl SettingsScreen {
             (messages::COULDNT_SAVE_SETTINGS, messages::settings_store_cause(error))
         });
         let unfollowed = match system {
-            SystemAppearance::Unavailable(why) if chosen == Appearance::System => Some(
-                Banner::new(BannerTone::Info, messages::CANT_FOLLOW_SYSTEM_APPEARANCE)
-                    .body(messages::system_appearance_unavailable(why))
-                    .into_any_element(),
-            ),
-            SystemAppearance::Unavailable(_)
-            | SystemAppearance::Window
-            | SystemAppearance::Reported(_)
-            | SystemAppearance::Asking => None,
-        };
+            SystemAppearance::Unavailable(why) => [
+                (chosen == Appearance::System).then(|| {
+                    (
+                        messages::CANT_FOLLOW_SYSTEM_APPEARANCE,
+                        messages::system_appearance_unavailable(why),
+                    )
+                }),
+                (motion == Motion::System).then(|| {
+                    (
+                        messages::CANT_FOLLOW_SYSTEM_MOTION,
+                        messages::system_motion_unavailable(why),
+                    )
+                }),
+            ],
+            SystemAppearance::Window | SystemAppearance::Reported(_) | SystemAppearance::Asking => [None, None],
+        }
+        .into_iter()
+        .flatten()
+        .map(|(title, body)| Banner::new(BannerTone::Info, title).body(body).into_any_element());
         unread
             .into_iter()
             .chain(refused)
@@ -150,19 +191,22 @@ impl SettingsScreen {
 impl Render for SettingsScreen {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let system = cx.global::<SystemAppearance>().clone();
-        let chosen = self
-            .observed
-            .read(cx)
-            .settings()
-            .appearance
-            .unwrap_or_else(|| default_appearance(&system));
-        let banners = self.banners(chosen, &system);
-        let picker = Segmented::new("appearance", messages::APPEARANCE, offered(chosen, &system), chosen).on_change({
-            let this = cx.entity().downgrade();
-            move |appearance, _, cx| {
-                drop(this.update(cx, |this, cx| this.pick(appearance, cx)));
-            }
-        });
+        let picked = self.observed.read(cx).settings().clone();
+        let chosen = picked.appearance.unwrap_or_else(|| default_appearance(&system));
+        let motion = picked.motion.unwrap_or_else(|| default_motion(&system));
+        let banners = self.banners(chosen, motion, &system);
+        let this = cx.entity().downgrade();
+        let appearance_picker = Segmented::new("appearance", messages::APPEARANCE, offered(chosen, &system), chosen)
+            .on_change({
+                let this = this.clone();
+                move |appearance, _, cx| {
+                    drop(this.update(cx, |this, cx| this.pick(Pick::Appearance(appearance), cx)));
+                }
+            });
+        let motion_picker = Segmented::new("motion", messages::MOTION, offered_motion(motion, &system), motion)
+            .on_change(move |motion, _, cx| {
+                drop(this.update(cx, |this, cx| this.pick(Pick::Motion(motion), cx)));
+            });
         Surface::new(
             div()
                 .track_focus(&self.focus)
@@ -196,7 +240,9 @@ impl Render for SettingsScreen {
                             )
                             .children(banners)
                             .child(ListSection::new(messages::APPEARANCE).first(true))
-                            .child(div().pb(SPACE_4).child(picker)),
+                            .child(div().pb(SPACE_4).child(appearance_picker))
+                            .child(ListSection::new(messages::MOTION))
+                            .child(div().pb(SPACE_4).child(motion_picker)),
                     ),
                 ),
         )
@@ -205,9 +251,9 @@ impl Render for SettingsScreen {
 
 #[cfg(test)]
 mod unit_tests {
-    use loaf_core::settings::Appearance;
+    use loaf_core::settings::{Appearance, Motion};
 
-    use super::offered;
+    use super::{offered, offered_motion};
     use crate::platform::system_settings::{Scheme, SystemAppearance, Unavailable};
 
     /// The appearances offered, without their words.
@@ -244,6 +290,43 @@ mod unit_tests {
         assert_eq!(
             choices(Appearance::System, &system),
             [Appearance::Light, Appearance::Dark, Appearance::System]
+        );
+    }
+
+    /// The motions offered, without their words.
+    fn motions(chosen: Motion, system: &SystemAppearance) -> Vec<Motion> {
+        offered_motion(chosen, system)
+            .into_iter()
+            .map(|(choice, _)| choice)
+            .collect()
+    }
+
+    #[test]
+    fn the_systems_motion_is_offered_when_reported() {
+        for system in [SystemAppearance::Window, SystemAppearance::Reported(Scheme::Light)] {
+            assert_eq!(
+                motions(Motion::Full, &system),
+                [Motion::Full, Motion::Reduced, Motion::System]
+            );
+        }
+    }
+
+    #[test]
+    fn the_systems_motion_isnt_offered_when_unknown_or_unavailable() {
+        for system in [
+            SystemAppearance::Asking,
+            SystemAppearance::Unavailable(Unavailable::NotBuilt),
+        ] {
+            assert_eq!(motions(Motion::Full, &system), [Motion::Full, Motion::Reduced]);
+        }
+    }
+
+    #[test]
+    fn the_systems_motion_stays_offered_while_picked_and_unavailable() {
+        let system = SystemAppearance::Unavailable(Unavailable::NotBuilt);
+        assert_eq!(
+            motions(Motion::System, &system),
+            [Motion::Full, Motion::Reduced, Motion::System]
         );
     }
 }

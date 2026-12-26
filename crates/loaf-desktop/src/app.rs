@@ -188,12 +188,12 @@ impl Root {
         let session = bridge.observe_session(cx);
         let settings = Bridge::observe_settings(bridge.core().settings(), cx);
         cx.set_global(bridge);
-        startup::apply_appearance(window, cx);
+        startup::apply_settings(window, cx);
         let wearing = cx.observe_in(&settings, window, |_, _, window, cx| {
-            startup::apply_appearance(window, cx);
+            startup::apply_settings(window, cx);
         });
         let following_system = cx.observe_global_in::<SystemAppearance>(window, |_, window, cx| {
-            startup::apply_appearance(window, cx);
+            startup::apply_settings(window, cx);
         });
         let page = Self::build_page(&session, window, cx);
         let observing = cx.observe_in(&session, window, |this, _, window, cx| {

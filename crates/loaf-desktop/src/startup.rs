@@ -17,8 +17,9 @@ use gpui::{
     App, AppContext as _, Bounds, KeyBinding, TitlebarOptions, Window, WindowAppearance, WindowBounds, WindowOptions,
     px, size,
 };
+use gpui_base::{ReduceMotionPreference, set_reduce_motion_preference};
 use loaf_core::core::{CoreConfig, StartError};
-use loaf_core::settings::Appearance;
+use loaf_core::settings::{AppSettings, Appearance, Motion};
 #[cfg(target_os = "linux")]
 use tokio::sync::mpsc::UnboundedReceiver;
 use tracing::Level;
@@ -408,7 +409,7 @@ pub fn open_window(started: Result<Bridge, Failure>, system: SystemAppearance, h
         ..WindowOptions::default()
     };
     let opened = cx.open_window(options, |window, cx| {
-        apply_appearance(window, cx);
+        apply_settings(window, cx);
         // The window lives as long as the app, and the observer with it.
         window.observe_window_appearance(apply_appearance).detach();
         let view = cx.new(|cx| {
@@ -437,11 +438,34 @@ pub fn open_window(started: Result<Bridge, Failure>, system: SystemAppearance, h
 /// Sets Loaf's tokens, and Loaf's theme registered with gpui-component, for
 /// the appearance the settings pick, the window's for `System`.
 pub fn apply_appearance(window: &mut Window, cx: &mut App) {
-    let picked = cx
-        .try_global::<Bridge>()
-        .and_then(|bridge| bridge.core().settings().get().appearance);
+    let picked = picked_settings(cx).appearance;
     let worn = worn_appearance(picked, cx.global::<SystemAppearance>(), window.appearance());
     Theme::apply(worn, cx);
+}
+
+/// Wears the picked appearance and motion, or the platform's defaults.
+pub fn apply_settings(window: &mut Window, cx: &mut App) {
+    apply_appearance(window, cx);
+    let worn = worn_motion(picked_settings(cx).motion, cx.global::<SystemAppearance>());
+    set_reduce_motion_preference(worn, cx);
+}
+
+/// The settings picked; none before the core has started.
+fn picked_settings(cx: &App) -> AppSettings {
+    cx.try_global::<Bridge>()
+        .map_or_else(AppSettings::default, |bridge| bridge.core().settings().get())
+}
+
+/// Who decides whether transitions move, for `picked` and the system
+/// reporting `system`: the system's own reading where it reports one, the
+/// app everywhere else.
+#[must_use]
+pub const fn worn_motion(picked: Option<Motion>, system: &SystemAppearance) -> ReduceMotionPreference {
+    match picked {
+        Some(Motion::Reduced) => ReduceMotionPreference::Reduce,
+        Some(Motion::System) | None if system.reports() => ReduceMotionPreference::System,
+        Some(Motion::Full | Motion::System) | None => ReduceMotionPreference::Allow,
+    }
 }
 
 /// What the window wears for `picked`, the system reporting `system` and the
@@ -480,9 +504,10 @@ mod unit_tests {
     use tracing::Level;
 
     use gpui::WindowAppearance;
-    use loaf_core::settings::Appearance;
+    use gpui_base::ReduceMotionPreference;
+    use loaf_core::settings::{Appearance, Motion};
 
-    use super::{BridgeError, Failure, is_withheld, log_writer, worn_appearance};
+    use super::{BridgeError, Failure, is_withheld, log_writer, worn_appearance, worn_motion};
     use crate::messages;
     use crate::platform::system_settings::{Scheme, SystemAppearance, Unavailable};
 
@@ -532,6 +557,46 @@ mod unit_tests {
             SystemAppearance::Asking,
             SystemAppearance::Unavailable(Unavailable::NotBuilt),
         ]
+    }
+
+    #[test]
+    fn a_picked_full_or_reduced_motion_is_worn_whatever_the_system() {
+        for system in systems() {
+            assert_eq!(worn_motion(Some(Motion::Full), &system), ReduceMotionPreference::Allow);
+            assert_eq!(
+                worn_motion(Some(Motion::Reduced), &system),
+                ReduceMotionPreference::Reduce
+            );
+        }
+    }
+
+    #[test]
+    fn the_systems_motion_is_followed_where_it_reports() {
+        for system in [SystemAppearance::Window, SystemAppearance::Reported(Scheme::Light)] {
+            for picked in [Some(Motion::System), None] {
+                assert_eq!(
+                    worn_motion(picked, &system),
+                    ReduceMotionPreference::System,
+                    "{system:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn where_the_system_doesnt_report_the_app_takes_motion_over_as_full() {
+        for system in [
+            SystemAppearance::Asking,
+            SystemAppearance::Unavailable(Unavailable::NotBuilt),
+        ] {
+            for picked in [Some(Motion::System), None] {
+                assert_eq!(
+                    worn_motion(picked, &system),
+                    ReduceMotionPreference::Allow,
+                    "{system:?}"
+                );
+            }
+        }
     }
 
     #[test]

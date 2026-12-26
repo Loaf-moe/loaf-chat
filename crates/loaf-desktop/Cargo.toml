@@ -61,7 +61,6 @@ url = "2.5.8"
 apple-native-keyring-store = { version = "1.0.3", features = ["keychain"] }
 security-framework = "3.7"
 objc2-security = { version = "0.3.2", default-features = false, features = ["SecBase"] }
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSWorkspace"] }
 # Asks macOS for the microphone and reads its answer (AVFoundation's
 # authorisation calls are `unsafe` in `objc2-av-foundation`; this wraps them).
 # Pinned: version 0.1.0 was read in full.

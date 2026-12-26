@@ -320,7 +320,8 @@ shell.
   signing out leaves them. `core.settings()` reads them at start (an
   unreadable store starts from nothing picked and reports why), keeps each
   change through `SettingsStore` before showing it, and publishes them as an
-  `eyeball` value. The desktop keeps them in `settings.json` in the data
+  `eyeball` value. A change edits the settings as kept, so picking one
+  setting leaves the others. The desktop keeps them in `settings.json` in the data
   folder, written to a temp file and renamed over.
   Core logic has no `#[cfg]` for a platform.
 - **Failures are typed, never fatal.** A failed `show` is logged. A failed

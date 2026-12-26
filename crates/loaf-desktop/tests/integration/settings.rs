@@ -1,9 +1,9 @@
-//! The settings page: opened from anywhere, its appearance worn at once and
-//! kept.
+//! The settings page: opened from anywhere, its appearance and motion worn
+//! at once and kept.
 
 use gpui::{TestAppContext, VisualTestContext};
 use loaf_core::ports::settings_store::{SettingsStore as _, SettingsStoreError};
-use loaf_core::settings::{AppSettings, Appearance};
+use loaf_core::settings::{AppSettings, Appearance, Motion};
 use loaf_core::test_support::SyncedRoom;
 use loaf_desktop::messages;
 use loaf_desktop::ui::theme::{Scheme, Theme};
@@ -30,6 +30,21 @@ fn appearance(option: &str) -> String {
 /// The label of the appearance choice reading `option` while it's chosen.
 fn chosen(option: &str) -> String {
     format!("{} chosen", appearance(option))
+}
+
+/// The label of the motion choice reading `option`.
+fn motion(option: &str) -> String {
+    format!("segmented {} {option}", messages::MOTION)
+}
+
+/// The label of the motion choice reading `option` while it's chosen.
+fn chosen_motion(option: &str) -> String {
+    format!("{} chosen", motion(option))
+}
+
+/// Whether the app's transitions jump.
+fn reduces_motion(cx: &mut VisualTestContext) -> bool {
+    cx.read(gpui::App::reduce_motion)
 }
 
 /// A password server, with the app open on it, signed out.
@@ -131,7 +146,8 @@ fn picking_dark_wears_it_and_keeps_it(cx: &mut TestAppContext) {
     assert_eq!(
         ports.block_on(ports.settings.read()),
         Ok(Some(AppSettings {
-            appearance: Some(Appearance::Dark)
+            appearance: Some(Appearance::Dark),
+            ..AppSettings::default()
         }))
     );
 }
@@ -142,6 +158,7 @@ fn a_kept_appearance_is_worn_at_launch(cx: &mut TestAppContext) {
     ports
         .block_on(ports.settings.write(&AppSettings {
             appearance: Some(Appearance::Dark),
+            ..AppSettings::default()
         }))
         .unwrap();
 
@@ -221,6 +238,7 @@ fn pick_system(ports: &Ports) {
     ports
         .block_on(ports.settings.write(&AppSettings {
             appearance: Some(Appearance::System),
+            ..AppSettings::default()
         }))
         .unwrap();
 }
@@ -316,6 +334,112 @@ fn a_portal_that_fails_after_asking_says_why_on_the_open_page(cx: &mut TestAppCo
         &banner(
             messages::CANT_FOLLOW_SYSTEM_APPEARANCE,
             &messages::system_appearance_unavailable(&missing)
+        )
+    ));
+}
+
+#[gpui::test]
+fn picking_reduced_motion_reduces_it_and_keeps_it(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_signed_out(cx, &ports);
+    open_settings(cx);
+
+    click(cx, &motion(messages::REDUCED));
+
+    wait_until(cx, reduces_motion);
+    assert!(is_shown(cx, &chosen_motion(messages::REDUCED)));
+    assert_eq!(
+        ports.block_on(ports.settings.read()),
+        Ok(Some(AppSettings {
+            motion: Some(Motion::Reduced),
+            ..AppSettings::default()
+        }))
+    );
+}
+
+#[gpui::test]
+fn picking_full_motion_after_reduced_lets_transitions_move(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_signed_out(cx, &ports);
+    open_settings(cx);
+    click(cx, &motion(messages::REDUCED));
+    wait_until(cx, reduces_motion);
+
+    click(cx, &motion(messages::FULL));
+
+    wait_until(cx, |cx| !reduces_motion(cx));
+    assert!(is_shown(cx, &chosen_motion(messages::FULL)));
+}
+
+#[gpui::test]
+fn a_kept_reduced_motion_is_worn_at_launch(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    ports
+        .block_on(ports.settings.write(&AppSettings {
+            motion: Some(Motion::Reduced),
+            ..AppSettings::default()
+        }))
+        .unwrap();
+
+    let cx = open_signed_out(cx, &ports);
+
+    assert!(reduces_motion(cx));
+}
+
+#[gpui::test]
+fn picking_motion_keeps_the_picked_appearance(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_signed_out(cx, &ports);
+    open_settings(cx);
+    click(cx, &appearance(messages::DARK));
+    wait_until(cx, wears_dark);
+
+    click(cx, &motion(messages::REDUCED));
+
+    wait_until(cx, reduces_motion);
+    assert!(wears_dark(cx));
+    assert!(is_shown(cx, &chosen(messages::DARK)));
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn without_portal_support_motion_offers_no_system(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_signed_out_on(
+        cx,
+        &ports,
+        SystemAppearance::Unavailable(loaf_desktop::Unavailable::NotBuilt),
+    );
+    open_settings(cx);
+
+    assert!(is_shown(cx, &chosen_motion(messages::FULL)));
+    assert!(!is_shown(cx, &motion(messages::SYSTEM)));
+}
+
+#[cfg(all(target_os = "linux", feature = "portal"))]
+#[gpui::test]
+fn a_picked_system_motion_the_portal_stops_reporting_is_full_and_says_why(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    ports
+        .block_on(ports.settings.write(&AppSettings {
+            motion: Some(Motion::System),
+            ..AppSettings::default()
+        }))
+        .unwrap();
+    let cx = open_signed_out_on(cx, &ports, SystemAppearance::Reported(SystemScheme::Light));
+    open_settings(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let missing = Unavailable::Portal(PortalError::NotProvided);
+
+    report(cx, SystemAppearance::Unavailable(missing.clone()));
+
+    assert!(!reduces_motion(cx));
+    assert!(is_shown(cx, &chosen_motion(messages::SYSTEM)));
+    assert!(is_shown(
+        cx,
+        &banner(
+            messages::CANT_FOLLOW_SYSTEM_MOTION,
+            &messages::system_motion_unavailable(&missing)
         )
     ));
 }

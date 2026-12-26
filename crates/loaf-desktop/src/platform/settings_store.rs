@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 use loaf_core::ports::settings_store::{SettingsStore, SettingsStoreError};
-use loaf_core::settings::{AppSettings, Appearance};
+use loaf_core::settings::{AppSettings, Appearance, Motion};
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 use tokio::task::spawn_blocking;
@@ -88,6 +88,9 @@ struct Kept {
     /// The appearance picked; absent until one is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     appearance: Option<KeptAppearance>,
+    /// The motion picked; absent until one is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    motion: Option<KeptMotion>,
 }
 
 /// An appearance, as the file names it.
@@ -106,6 +109,7 @@ impl From<&AppSettings> for Kept {
     fn from(settings: &AppSettings) -> Self {
         Self {
             appearance: settings.appearance.map(KeptAppearance::from),
+            motion: settings.motion.map(KeptMotion::from),
         }
     }
 }
@@ -114,6 +118,7 @@ impl From<Kept> for AppSettings {
     fn from(kept: Kept) -> Self {
         Self {
             appearance: kept.appearance.map(Appearance::from),
+            motion: kept.motion.map(Motion::from),
         }
     }
 }
@@ -138,13 +143,45 @@ impl From<KeptAppearance> for Appearance {
     }
 }
 
+/// A motion, as the file names it.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum KeptMotion {
+    /// `"full"`.
+    Full,
+    /// `"reduced"`.
+    Reduced,
+    /// `"system"`.
+    System,
+}
+
+impl From<Motion> for KeptMotion {
+    fn from(motion: Motion) -> Self {
+        match motion {
+            Motion::Full => Self::Full,
+            Motion::Reduced => Self::Reduced,
+            Motion::System => Self::System,
+        }
+    }
+}
+
+impl From<KeptMotion> for Motion {
+    fn from(kept: KeptMotion) -> Self {
+        match kept {
+            KeptMotion::Full => Self::Full,
+            KeptMotion::Reduced => Self::Reduced,
+            KeptMotion::System => Self::System,
+        }
+    }
+}
+
 #[cfg(test)]
 mod unit_tests {
     use std::fs::{self, Permissions};
     use std::os::unix::fs::PermissionsExt as _;
 
     use loaf_core::ports::settings_store::{SettingsStore as _, SettingsStoreError};
-    use loaf_core::settings::{AppSettings, Appearance};
+    use loaf_core::settings::{AppSettings, Appearance, Motion};
     use tempfile::TempDir;
 
     use super::SettingsFile;
@@ -152,7 +189,16 @@ mod unit_tests {
     fn dark() -> AppSettings {
         AppSettings {
             appearance: Some(Appearance::Dark),
+            ..AppSettings::default()
         }
+    }
+
+    /// Every motion, each with an appearance picked too.
+    fn motions() -> [AppSettings; 3] {
+        [Motion::Full, Motion::Reduced, Motion::System].map(|motion| AppSettings {
+            motion: Some(motion),
+            ..dark()
+        })
     }
 
     #[tokio::test]
@@ -196,6 +242,30 @@ mod unit_tests {
         let json: serde_json::Value =
             serde_json::from_slice(&fs::read(dir.path().join("settings.json")).unwrap()).unwrap();
         assert_eq!(json, serde_json::json!({ "appearance": "dark" }));
+    }
+
+    #[tokio::test]
+    async fn a_picked_motion_reads_back() {
+        let dir = TempDir::new().unwrap();
+        let file = SettingsFile::new(dir.path());
+        for settings in motions() {
+            file.write(&settings).await.unwrap();
+
+            assert_eq!(file.read().await, Ok(Some(settings)));
+        }
+    }
+
+    #[tokio::test]
+    async fn the_file_names_motions_in_lowercase() {
+        let dir = TempDir::new().unwrap();
+        let file = SettingsFile::new(dir.path());
+        for (settings, name) in motions().into_iter().zip(["full", "reduced", "system"]) {
+            file.write(&settings).await.unwrap();
+
+            let json: serde_json::Value =
+                serde_json::from_slice(&fs::read(dir.path().join("settings.json")).unwrap()).unwrap();
+            assert_eq!(json, serde_json::json!({ "appearance": "dark", "motion": name }));
+        }
     }
 
     #[tokio::test]
@@ -258,6 +328,7 @@ mod unit_tests {
         let written = file
             .write(&AppSettings {
                 appearance: Some(Appearance::Light),
+                ..AppSettings::default()
             })
             .await;
 

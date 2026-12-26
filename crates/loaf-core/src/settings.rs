@@ -18,11 +18,25 @@ pub enum Appearance {
     System,
 }
 
-/// The app's settings.
+/// Whether the app's transitions move or jump.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Motion {
+    /// Transitions move.
+    Full,
+    /// Transitions jump.
+    Reduced,
+    /// The same as the system's.
+    System,
+}
+
+/// The app's settings. Each is `None` until picked; the app shows its
+/// platform's default.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AppSettings {
-    /// `None` until one is picked; the app shows its platform's default.
+    /// Light or dark.
     pub appearance: Option<Appearance>,
+    /// Whether transitions move.
+    pub motion: Option<Motion>,
 }
 
 /// A setting couldn't be changed.
@@ -90,18 +104,31 @@ impl Settings {
         self.load_error.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    /// Keeps `appearance`, then shows it. A change once started is kept and
-    /// shown even if the caller stops waiting, so what is shown is what is
-    /// kept.
+    /// Keeps `appearance`, then shows it. See [`Self::change`].
     ///
     /// # Errors
     ///
     /// [`SettingsError::Store`] when the store won't keep it; the settings
     /// stay as they were.
     pub async fn set_appearance(&self, appearance: Appearance) -> Result<(), SettingsError> {
-        let settings = AppSettings {
-            appearance: Some(appearance),
-        };
+        self.change(move |settings| settings.appearance = Some(appearance))
+            .await
+    }
+
+    /// Keeps `motion`, then shows it. See [`Self::change`].
+    ///
+    /// # Errors
+    ///
+    /// [`SettingsError::Store`] when the store won't keep it; the settings
+    /// stay as they were.
+    pub async fn set_motion(&self, motion: Motion) -> Result<(), SettingsError> {
+        self.change(move |settings| settings.motion = Some(motion)).await
+    }
+
+    /// Keeps the settings as `edit` changes them, then shows them. A change
+    /// once started is kept and shown even if the caller stops waiting, so
+    /// what is shown is what is kept.
+    async fn change(&self, edit: impl FnOnce(&mut AppSettings) + Send + 'static) -> Result<(), SettingsError> {
         let store = Arc::clone(&self.store);
         let current = self.current.clone();
         let load_error = Arc::clone(&self.load_error);
@@ -109,6 +136,8 @@ impl Settings {
         self.runtime
             .run_to_end(async move {
                 let _changing = one_at_a_time.lock().await;
+                let mut settings = current.get();
+                edit(&mut settings);
                 store.write(&settings).await?;
                 *load_error.lock().unwrap_or_else(PoisonError::into_inner) = None;
                 current.set(settings);

@@ -1,7 +1,7 @@
 //! The app's own settings: read at launch, kept before they show.
 
 use loaf_core::ports::settings_store::{SettingsStore as _, SettingsStoreError};
-use loaf_core::settings::{AppSettings, Appearance, SettingsError};
+use loaf_core::settings::{AppSettings, Appearance, Motion, SettingsError};
 
 use crate::support::TestDevice;
 
@@ -27,6 +27,7 @@ async fn kept_settings_are_read_at_launch() {
     let device = TestDevice::new();
     let dark = AppSettings {
         appearance: Some(Appearance::Dark),
+        ..AppSettings::default()
     };
     device.settings.write(&dark).await.unwrap();
 
@@ -44,6 +45,7 @@ async fn a_picked_appearance_is_kept_and_shown() {
 
     let dark = AppSettings {
         appearance: Some(Appearance::Dark),
+        ..AppSettings::default()
     };
     assert_eq!(device.settings.read().await.unwrap(), Some(dark.clone()));
     assert_eq!(core.settings().get(), dark);
@@ -118,7 +120,52 @@ async fn changes_start_with_the_settings_now_then_follow_each_pick() {
     assert_eq!(
         changes.next().await,
         Some(AppSettings {
-            appearance: Some(Appearance::Light)
+            appearance: Some(Appearance::Light),
+            ..AppSettings::default()
         })
     );
+}
+
+#[tokio::test]
+async fn a_picked_motion_is_kept_and_shown() {
+    let device = TestDevice::new();
+    let core = device.launch().await;
+
+    core.settings().set_motion(Motion::Reduced).await.unwrap();
+
+    let reduced = AppSettings {
+        motion: Some(Motion::Reduced),
+        ..AppSettings::default()
+    };
+    assert_eq!(device.settings.read().await.unwrap(), Some(reduced.clone()));
+    assert_eq!(core.settings().get(), reduced);
+}
+
+#[tokio::test]
+async fn a_motion_the_store_refuses_is_not_shown() {
+    let device = TestDevice::new();
+    let core = device.launch().await;
+    device.settings.fail_next_write_with(refused());
+
+    let set = core.settings().set_motion(Motion::Reduced).await;
+
+    assert_eq!(set, Err(SettingsError::Store(refused())));
+    assert_eq!(core.settings().get(), AppSettings::default());
+}
+
+#[tokio::test]
+async fn picking_one_setting_keeps_the_others() {
+    let device = TestDevice::new();
+    let core = device.launch().await;
+
+    core.settings().set_appearance(Appearance::Dark).await.unwrap();
+    core.settings().set_motion(Motion::Reduced).await.unwrap();
+    core.settings().set_appearance(Appearance::Light).await.unwrap();
+
+    let both = AppSettings {
+        appearance: Some(Appearance::Light),
+        motion: Some(Motion::Reduced),
+    };
+    assert_eq!(device.settings.read().await.unwrap(), Some(both.clone()));
+    assert_eq!(core.settings().get(), both);
 }

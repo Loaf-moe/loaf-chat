@@ -21,6 +21,15 @@ pub enum SystemAppearance {
     Unavailable(Unavailable),
 }
 
+impl SystemAppearance {
+    /// Whether the system reports its own settings, so the app can follow
+    /// them.
+    #[must_use]
+    pub const fn reports(&self) -> bool {
+        matches!(self, Self::Window | Self::Reported(_))
+    }
+}
+
 impl Global for SystemAppearance {}
 
 /// Light or dark, as the desktop reports it.

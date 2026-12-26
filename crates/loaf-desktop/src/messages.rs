@@ -387,6 +387,12 @@ pub const LIGHT: &str = "light";
 pub const DARK: &str = "dark";
 /// The system's appearance.
 pub const SYSTEM: &str = "system";
+/// The settings section and choice for whether transitions move.
+pub const MOTION: &str = "motion";
+/// Transitions move.
+pub const FULL: &str = "full";
+/// Transitions jump.
+pub const REDUCED: &str = "reduced";
 /// The banner when a setting couldn't be kept.
 pub const COULDNT_SAVE_SETTINGS: &str = "couldn't save your settings";
 /// The banner when the kept settings couldn't be read at start.
@@ -395,16 +401,29 @@ pub const COULDNT_READ_SETTINGS: &str = "couldn't read your settings";
 /// The banner when the system's appearance is picked but can't be followed.
 pub const CANT_FOLLOW_SYSTEM_APPEARANCE: &str = "can't follow the system's appearance";
 
+/// The banner when the system's motion is picked but can't be followed.
+pub const CANT_FOLLOW_SYSTEM_MOTION: &str = "can't follow the system's reduced motion";
+
 /// Why the system's appearance can't be followed, as a sentence.
 #[must_use]
 pub fn system_appearance_unavailable(why: &Unavailable) -> String {
+    system_unavailable(why, "light")
+}
+
+/// Why the system's reduced motion can't be followed, as a sentence.
+#[must_use]
+pub fn system_motion_unavailable(why: &Unavailable) -> String {
+    system_unavailable(why, "full motion")
+}
+
+/// Why a system setting can't be followed, and that loaf `shows` its own.
+fn system_unavailable(why: &Unavailable, shows: &str) -> String {
     match why {
-        Unavailable::NotBuilt => {
-            "This build of loaf has no desktop portal support (its `portal` feature is off), so it shows light."
-                .to_owned()
-        }
+        Unavailable::NotBuilt => format!(
+            "This build of loaf has no desktop portal support (its `portal` feature is off), so it shows {shows}."
+        ),
         #[cfg(all(target_os = "linux", feature = "portal"))]
-        Unavailable::Portal(error) => sentence(&format!("{}, so loaf shows light", portal_cause(error))),
+        Unavailable::Portal(error) => sentence(&format!("{}, so loaf shows {shows}", portal_cause(error))),
     }
 }
 
