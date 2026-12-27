@@ -1,7 +1,8 @@
 # The camera on hardware codecs, and Loaf's own video codec crate
 
 Date: 2026-12-27
-Status: waiting for Chris's approval
+Status: approved by Chris 2026-12-27
+Plan: [hardware video codecs](../plans/2026-12-27-hardware-video-codecs.md)
 Stacked on: `claude/screenshare-macos-1dcc69` (PR 52)
 Card: https://app.basecamp.com/6302925/buckets/49261264/card_tables/cards/10638035919
 Builds on: [video in a call](2026-12-24-voice-video-design.md),
