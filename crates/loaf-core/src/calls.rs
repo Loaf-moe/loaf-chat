@@ -53,7 +53,7 @@ pub use audio::{
 pub use camera::{
     Camera, CameraChoice, CameraError, CameraFailures, CameraId, CameraState, CameraStep, Cameras, NotSeen, SessionPart,
 };
-pub use devices::{DeviceFallback, DeviceFallbacks};
+pub use devices::{DeviceSwitch, DeviceSwitches};
 pub use pictures::{Picture, PictureId, PictureKind, PictureSender, Pictures};
 pub use reports::Reports;
 #[cfg(any(test, feature = "test-support"))]
@@ -274,14 +274,14 @@ impl Calls {
     }
 
     /// Each device that goes away while a call uses it, with the one that
-    /// took over, as it happens: the system's default takes over, and the
-    /// choice stays for the next call.
+    /// took over, and each chosen device that comes back and is in use
+    /// again, as it happens. The choice stays for the next call.
     ///
     /// # Errors
     ///
     /// [`Ended`] when the account has already been signed out.
-    pub fn device_fallbacks(&self) -> Result<DeviceFallbacks, Ended> {
-        Ok(self.session.rooms_of(&self.device)?.calls().device_fallbacks())
+    pub fn device_switches(&self) -> Result<DeviceSwitches, Ended> {
+        Ok(self.session.rooms_of(&self.device)?.calls().device_switches())
     }
 
     /// Who in the account's call is speaking and who is muted, now and as

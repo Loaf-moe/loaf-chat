@@ -727,7 +727,15 @@ pub fn device_disconnected(device: &str) -> String {
     format!("{device} disconnected")
 }
 
-/// The line under [`device_disconnected`]: the device in use now.
+/// The banner's title when the chosen device named `device` is in use
+/// again mid-call.
+#[must_use]
+pub fn device_returned(device: &str) -> String {
+    format!("{device} is back")
+}
+
+/// The line under [`device_disconnected`] and [`device_returned`]: the
+/// device in use now.
 #[must_use]
 pub fn using_device(device: &str) -> String {
     format!("Using {device}.")

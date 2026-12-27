@@ -151,6 +151,14 @@ pub enum MediaEvent {
         /// The name of the device in use now.
         now: String,
     },
+    /// The chosen device went away earlier, or was missing when the
+    /// connection opened, and is in use again.
+    DeviceReturned {
+        /// Whether it captures or plays.
+        direction: AudioDirection,
+        /// Its name.
+        device: String,
+    },
     /// The machine's audio inputs changed.
     InputsChanged,
     /// This device can't play the connection's sound, for the reason the

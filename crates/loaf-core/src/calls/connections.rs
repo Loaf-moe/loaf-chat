@@ -15,7 +15,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::{Notify, broadcast, watch};
 
 use super::backends::{Backend, backends_to_connect};
-use super::devices::DeviceFallback;
+use super::devices::DeviceSwitch;
 use super::identity::MediaIdentity;
 use super::keys::{KeyRing, MediaKey};
 use super::link::{BackendConnection, Connector, Link, LinkChange, advance_first};
@@ -216,8 +216,8 @@ pub(crate) struct CallContext {
     pub settings: watch::Receiver<CallSettings>,
     /// Notified each time the microphone may be publishable again.
     pub microphone_retries: Arc<Notify>,
-    /// Where a device that falls back is reported.
-    pub fallbacks: broadcast::Sender<DeviceFallback>,
+    /// Where a device the call moves to by itself is reported.
+    pub switches: broadcast::Sender<DeviceSwitch>,
     /// Where a camera that couldn't be started or stopped being sent is
     /// reported.
     pub camera_failures: broadcast::Sender<NotSeen>,
@@ -769,7 +769,15 @@ impl Connections {
             }
             MediaEvent::DeviceFellBack { direction, gone, now } => {
                 // Nobody may be listening.
-                drop(self.context.fallbacks.send(DeviceFallback { direction, gone, now }));
+                drop(
+                    self.context
+                        .switches
+                        .send(DeviceSwitch::FellBack { direction, gone, now }),
+                );
+            }
+            MediaEvent::DeviceReturned { direction, device } => {
+                // Nobody may be listening.
+                drop(self.context.switches.send(DeviceSwitch::Returned { direction, device }));
             }
             MediaEvent::InputsChanged => {
                 if matches!(

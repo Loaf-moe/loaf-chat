@@ -157,30 +157,37 @@ impl EngineAudio {
     /// Takes in a change of the machine's devices of `direction`, which
     /// `list` gives, or `None` where they couldn't be listed: moves through
     /// `switch` to what the choice makes of them where the device in use
-    /// went away or the system's default is another now. Reports a device
-    /// that went away. Nothing is locked while listing or switching.
+    /// went away, the chosen one is back, or the system's default is
+    /// another now. Reports a device that went away or came back. Nothing
+    /// is locked while listing or switching.
     fn follow(
         &self,
         direction: AudioDirection,
         list: impl FnOnce() -> Option<Listed>,
         switch: impl FnOnce(&Selected) -> Result<(), DeviceUnusable>,
     ) -> Option<MediaEvent> {
-        let in_use = self.state().in_use(direction).clone()?;
+        let (in_use, choice) = {
+            let mut state = self.state();
+            (state.in_use(direction).clone()?, state.choice(direction).clone())
+        };
         let list = list()?;
-        let change = in_use.after(&list);
+        let change = in_use.after(&choice, &list);
         if change == DeviceChange::None {
             return None;
         }
-        let choice = self.state().choice(direction).clone();
         let selected = list.select(&choice)?;
         if let Err(unusable) = switch(&selected) {
             let error = unusable.into_message(direction);
-            tracing::warn!(error, ?direction, "couldn't move to the system's default device");
+            tracing::warn!(error, ?direction, "couldn't move to another device");
             return None;
         }
         self.set_in_use(direction, selected.in_use);
         match change {
             DeviceChange::FellBack { gone, now } => Some(MediaEvent::DeviceFellBack { direction, gone, now }),
+            DeviceChange::Returned { name } => Some(MediaEvent::DeviceReturned {
+                direction,
+                device: name,
+            }),
             DeviceChange::None | DeviceChange::Followed => None,
         }
     }
@@ -250,6 +257,7 @@ mod unit_tests {
     fn capturing(in_use: InUse) -> (Arc<EngineAudio>, super::OpenConnection) {
         let audio = Arc::new(EngineAudio::default());
         let open = audio.count_open();
+        audio.state().choose(AudioDirection::Input, &in_use.choice);
         audio.set_in_use(AudioDirection::Input, in_use);
         (audio, open)
     }
@@ -284,6 +292,43 @@ mod unit_tests {
                 name: "Built-in".to_owned(),
             })
         );
+    }
+
+    #[test]
+    fn a_chosen_device_back_is_reported_and_taken_into_use_again() {
+        let audio = Arc::new(EngineAudio::default());
+        let _open = audio.count_open();
+        audio.state().choose(
+            AudioDirection::Input,
+            &DeviceChoice::Device(DeviceName::from("Headset")),
+        );
+        audio.set_in_use(
+            AudioDirection::Input,
+            InUse {
+                choice: DeviceChoice::SystemDefault,
+                name: "Built-in".to_owned(),
+            },
+        );
+        let mut switched = None;
+
+        let event = audio.follow(
+            AudioDirection::Input,
+            || Some(devices(&["Built-in", "Headset"])),
+            |selected| {
+                switched = Some(selected.index);
+                Ok(())
+            },
+        );
+
+        assert_eq!(
+            event,
+            Some(MediaEvent::DeviceReturned {
+                direction: AudioDirection::Input,
+                device: "Headset".to_owned(),
+            })
+        );
+        assert_eq!(switched, Some(2));
+        assert_eq!(audio.state().input_in_use, Some(input("Headset")));
     }
 
     #[test]

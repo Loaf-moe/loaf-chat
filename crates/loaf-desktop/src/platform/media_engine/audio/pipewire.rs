@@ -67,8 +67,8 @@ pub(super) struct Backend {
     /// Keeps the machine's devices watched while a connection is open.
     /// Taken only with the engine's state locked.
     watching: Mutex<Option<JoinHandle<()>>>,
-    /// Held while a connection follows a change of the devices, so one
-    /// device that went away is reported once.
+    /// Held while a connection follows a change of the devices, so a
+    /// device that went away or came back is reported once.
     following: Mutex<()>,
 }
 

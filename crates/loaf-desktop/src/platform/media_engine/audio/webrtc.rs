@@ -75,9 +75,8 @@ impl EngineAudio {
         }
     }
 
-    /// Takes in a change of the machine's devices: moves to the system's
-    /// default where the device in use went away or the default is another
-    /// now, and reports each device that went away.
+    /// Takes in a change of the machine's devices for each direction, as
+    /// [`EngineAudio::follow`] says.
     fn follow_devices(&self, audio: &PlatformAudio) -> Vec<MediaEvent> {
         FOLLOWED_DIRECTIONS
             .into_iter()

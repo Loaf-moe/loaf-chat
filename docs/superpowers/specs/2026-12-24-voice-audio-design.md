@@ -174,7 +174,8 @@ it looks is the Loaf Design System session's.
 - **Muted people show as muted**, the person's own included.
 - **Devices**: the input and the output are picked from the machine's
   devices or left on the system default, also during a call. A chosen
-  device that disappears mid-call falls back to the system default.
+  device that disappears mid-call falls back to the system default, and
+  the call moves back to it when it returns.
 - **Remembered between runs**: the chosen devices, the microphone volume,
   the playback volume, each person's volume. Not the person's own mute.
 
@@ -218,6 +219,8 @@ The component specs are the standard for every value.
     server refused the microphone track.").
   - The chosen device disappeared: Info, 5 seconds, "<device>
     disconnected" / "Using <device now in use>."
+  - The chosen device is back: Info, 5 seconds, "<device> is back" /
+    "Using <device>."
 - Not drawn, so not built: any left-click action on a person, boost on the
   microphone or sound sliders, and anything for a disappearing output
   device beyond the same Info banner.
@@ -314,9 +317,10 @@ impl Calls {
     /// it changes.
     pub fn voices(&self) -> Result<Voices, Ended>;
     /// Each device that goes away while a call uses it, with the one that
-    /// took over (`DeviceFallback { direction, gone, now }`), as it
-    /// happens.
-    pub fn device_fallbacks(&self) -> Result<DeviceFallbacks, Ended>;
+    /// took over (`DeviceSwitch::FellBack { direction, gone, now }`), and
+    /// each chosen device that is in use again
+    /// (`DeviceSwitch::Returned { direction, device }`), as it happens.
+    pub fn device_switches(&self) -> Result<DeviceSwitches, Ended>;
 }
 
 /// The microphone's or playback's volume, from silence to 100%.
@@ -376,12 +380,13 @@ pub struct Level(/* 0..=100 */);
   volume, worked out in core and set per identity on every connection that
   carries them.
 - A chosen device that isn't on the machine when a call starts, or leaves
-  during one, is replaced by the system default for that call; the choice
-  stays remembered, and is used again when the device is back at the next
-  join.
+  during one, is replaced by the system default; the choice stays
+  remembered, and the call moves back to the device as soon as the machine
+  has it again.
 - Each join tells the engine the chosen devices again, with the system
   default in place of one the machine doesn't list. Only a device that
-  goes away during a call is reported on `device_fallbacks`.
+  goes away, or comes back, during a call is reported on
+  `device_switches`.
 - A microphone that had no input to capture from is published when the
   machine's inputs change (`MediaEvent::InputsChanged`).
 
@@ -547,6 +552,8 @@ pub enum MediaEvent {
     MicrophoneNotSent(MicrophoneError),
     /// The device in use went away and the system default took over.
     DeviceFellBack { direction: AudioDirection, gone: String, now: String },
+    /// The chosen device is in use again.
+    DeviceReturned { direction: AudioDirection, device: String },
     /// The machine's audio inputs changed.
     InputsChanged,
     /// This device can't play the connection's sound; the engine keeps
@@ -653,7 +660,8 @@ and set.
     later gets theirs;
   - a chosen device reaches the engine and stays remembered when the
     engine can't move to it; devices that can't be read are an error with
-    the engine's text; a device that falls back mid-call is reported;
+    the engine's text; a device that falls back mid-call is reported, and
+    one that comes back;
   - settings changed outside a call apply to the next;
   - the settings survive signing the session out of memory and restoring
     it; mute doesn't.

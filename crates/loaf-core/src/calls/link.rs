@@ -399,6 +399,10 @@ impl BackendConnection {
                     gone: _,
                     now: _,
                 }
+                | MediaEvent::DeviceReturned {
+                    direction: _,
+                    device: _,
+                }
                 | MediaEvent::InputsChanged
                 | MediaEvent::CameraSent
                 | MediaEvent::CameraNotSent(_)

@@ -27,8 +27,8 @@ use gpui::{
     Pixels, Point, Render, SharedString, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use loaf_core::calls::{
-    AudioDevices, AudioDevicesError, CallStatus, DeviceFallback, NotSeen, Picture, PictureId, PictureKind,
-    ShareFailure, ShareState,
+    AudioDevices, AudioDevicesError, CallStatus, DeviceSwitch, NotSeen, Picture, PictureId, PictureKind, ShareFailure,
+    ShareState,
 };
 use loaf_core::rooms::{Channel, DirectRow, LiveList, Participant, RoomId, Rooms, Space, SpaceRow, SyncState};
 use loaf_core::session::{Account, Ended, UserId};
@@ -49,8 +49,8 @@ use crate::ui::window_chrome::TitleBarRow;
 use call_section::{SectionPanels, draw_call_section, microphone_control};
 use call_settings_panel::{CallDevices, CallSettingsPanel};
 use call_toasts::{
-    CallFailure, CameraTrouble, KeysMissed, MicrophoneTrouble, camera_banner, fallback_banner, lost_connection_banner,
-    lost_playback_banner, share_banner,
+    CallFailure, CameraTrouble, KeysMissed, MicrophoneTrouble, camera_banner, lost_connection_banner,
+    lost_playback_banner, share_banner, switch_banner,
 };
 use channel_column::{
     ChannelColumn, home_channel, home_entries, home_person, home_room, show_voices, space_channel, space_channels,
@@ -459,8 +459,8 @@ impl Shell {
                 cx.subscribe(&column, |this, _, opened: &RowOpening, cx| {
                     this.join_call(&opened.key, cx);
                 }),
-                cx.subscribe(&call, |this, _, fallback: &DeviceFallback, cx| {
-                    this.show_timed(fallback_banner(fallback), cx);
+                cx.subscribe(&call, |this, _, switch: &DeviceSwitch, cx| {
+                    this.show_timed(switch_banner(switch), cx);
                 }),
                 cx.subscribe(&call, |this, _, failure: &NotSeen, cx| {
                     this.show_camera_failure(failure, cx);

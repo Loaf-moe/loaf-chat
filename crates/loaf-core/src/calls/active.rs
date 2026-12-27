@@ -16,7 +16,7 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 
 use super::backends::Backend;
 use super::connections::{CallCommand, CallContext, CallMedia, Connections, MediaHealth};
-use super::devices::{DeviceFallback, DeviceFallbacks, choose_device};
+use super::devices::{DeviceSwitch, DeviceSwitches, choose_device};
 use super::membership::Membership;
 use super::pictures::Pictures;
 use super::run::{CallEnd, CallRun};
@@ -54,8 +54,8 @@ pub(crate) struct CallsService {
     voices: watch::Sender<Vec<Voice>>,
     /// Who in the call sends which picture, as the apps observe it.
     pictures: watch::Sender<Vec<Picture>>,
-    /// Where the calls report a device that fell back.
-    fallbacks: broadcast::Sender<DeviceFallback>,
+    /// Where the calls report a device they moved to by themselves.
+    switches: broadcast::Sender<DeviceSwitch>,
     /// Where the calls report a camera that couldn't be started or
     /// stopped being sent.
     camera_failures: broadcast::Sender<NotSeen>,
@@ -143,16 +143,16 @@ impl CallsService {
             microphone_retries: Arc::default(),
             voices: watch::Sender::new(Vec::new()),
             pictures: watch::Sender::new(Vec::new()),
-            fallbacks: DeviceFallbacks::sender(),
+            switches: DeviceSwitches::sender(),
             camera_failures: CameraFailures::sender(),
             share_failures: ShareFailures::sender(),
             calls: Mutex::default(),
         }
     }
 
-    /// Each device that falls back during a call, from here on.
-    pub(crate) fn device_fallbacks(&self) -> DeviceFallbacks {
-        DeviceFallbacks::of(&self.fallbacks)
+    /// Each device switch during a call, from here on.
+    pub(crate) fn device_switches(&self) -> DeviceSwitches {
+        DeviceSwitches::of(&self.switches)
     }
 
     /// Who in the account's call is speaking and who is muted, now and as
@@ -357,7 +357,7 @@ impl CallsService {
             context: CallContext {
                 settings: self.settings.subscribe(),
                 microphone_retries: Arc::clone(&self.microphone_retries),
-                fallbacks: self.fallbacks.clone(),
+                switches: self.switches.clone(),
                 camera_failures: self.camera_failures.clone(),
                 share_failures: self.share_failures.clone(),
             },

@@ -1506,6 +1506,24 @@ fn a_device_that_fell_back_names_both_for_five_seconds(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn a_chosen_device_back_says_it_is_in_use_again(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, voice) = Voice::open_joinable(cx, &ports);
+    join_hangout(cx, &ports, &voice);
+
+    ports.media.emit(
+        "sfu.",
+        MediaEvent::DeviceReturned {
+            direction: AudioDirection::Input,
+            device: "Yeti Nano".to_owned(),
+        },
+    );
+    let returned = banner("Yeti Nano is back", "Using Yeti Nano.");
+    wait_for(cx, &returned);
+    wait_until_gone(cx, &returned);
+}
+
+#[gpui::test]
 fn the_window_becoming_active_retries_the_microphone(cx: &mut TestAppContext) {
     let ports = Ports::new();
     ports.media.refuse_microphone(MicrophoneError::Refused);

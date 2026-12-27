@@ -4,7 +4,7 @@
 
 use gpui::SharedString;
 use loaf_core::calls::{
-    CallConnection, CallError, CallStage, CallStatus, CameraError, CameraState, DeviceFallback, NotHeard, NotSeen,
+    CallConnection, CallError, CallStage, CallStatus, CameraError, CameraState, DeviceSwitch, NotHeard, NotSeen,
     NotShared, Playback, ShareFailure, SharePhase,
 };
 use loaf_core::rooms::RoomId;
@@ -377,11 +377,18 @@ impl KeysMissed {
     }
 }
 
-/// The banner that says the device `fallback` names went away, and which
-/// is in use now.
-pub fn fallback_banner(fallback: &DeviceFallback) -> Banner {
-    Banner::new(BannerTone::Info, messages::device_disconnected(&fallback.gone))
-        .body(messages::using_device(&fallback.now))
+/// The banner that says which device the call moved to by itself, and why.
+pub fn switch_banner(switch: &DeviceSwitch) -> Banner {
+    match switch {
+        DeviceSwitch::FellBack {
+            direction: _,
+            gone,
+            now,
+        } => Banner::new(BannerTone::Info, messages::device_disconnected(gone)).body(messages::using_device(now)),
+        DeviceSwitch::Returned { direction: _, device } => {
+            Banner::new(BannerTone::Info, messages::device_returned(device)).body(messages::using_device(device))
+        }
+    }
 }
 
 /// A failure of `room`'s call for each error in `now` beyond those in

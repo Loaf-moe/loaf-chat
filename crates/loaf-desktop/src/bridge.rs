@@ -9,8 +9,8 @@ use futures_util::future::{Either, select};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
 use loaf_core::calls::{
     AudioDevices, AudioDevicesError, CallSettings, CallStatus, Calls, CameraChoice, Cameras, DeviceChoice,
-    DeviceFallback, NotSeen, PersonVolume, Picture, ScreenSharing, ShareFailure, ShareFrameRate, ShareResolution,
-    Voice, Volume,
+    DeviceSwitch, NotSeen, PersonVolume, Picture, ScreenSharing, ShareFailure, ShareFrameRate, ShareResolution, Voice,
+    Volume,
 };
 use loaf_core::core::{Core, CoreConfig, StartError};
 use loaf_core::ports::secret_store::SecretStoreError;
@@ -187,7 +187,7 @@ impl Bridge {
         // The status now is ready at once; none is ready only once the
         // account has been signed out, which leaves it in no call.
         let status = statuses.next().now_or_never().flatten().unwrap_or(CallStatus::None);
-        let (mut settings, mut voices, mut fallbacks) = (calls.settings()?, calls.voices()?, calls.device_fallbacks()?);
+        let (mut settings, mut voices, mut switches) = (calls.settings()?, calls.voices()?, calls.device_switches()?);
         let (mut pictures, mut camera_failures) = (calls.pictures()?, calls.camera_failures()?);
         let mut share_failures = calls.share_failures()?;
         // The settings now are ready at once, as the status is.
@@ -228,8 +228,8 @@ impl Bridge {
                     |observed: &mut ObservedCall, pictures| observed.pictures = pictures,
                 ),
                 cx.spawn(async move |observed, cx| {
-                    while let Some(fallback) = fallbacks.next().await {
-                        if observed.update(cx, |_, cx| cx.emit(fallback)).is_err() {
+                    while let Some(switch) = switches.next().await {
+                        if observed.update(cx, |_, cx| cx.emit(switch)).is_err() {
                             break;
                         }
                     }
@@ -397,12 +397,12 @@ pub struct ObservedCall {
     /// it.
     pictures: Vec<Picture>,
     /// Apply the core's statuses, settings, voices and pictures to this
-    /// entity, and emit each change of the voices, each device that falls
-    /// back and each failure of the camera and of the screen share.
+    /// entity, and emit each change of the voices, each device the call
+    /// moves to by itself and each failure of the camera and of the screen share.
     _listen: [Task<()>; 7],
 }
 
-impl EventEmitter<DeviceFallback> for ObservedCall {}
+impl EventEmitter<DeviceSwitch> for ObservedCall {}
 
 /// Who in the call speaks or is muted changed; [`ObservedCall::voices`]
 /// has them. Its observers aren't notified of this.
