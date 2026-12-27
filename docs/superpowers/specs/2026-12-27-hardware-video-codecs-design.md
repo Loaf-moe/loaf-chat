@@ -57,9 +57,10 @@ encode and decode are the standard for Loaf's video on every platform.
   decode are looked up separately, per codec, per machine. libwebrtc's own
   codecs are fine wherever they meet this (same message: "I'm cool using
   webrtc's implementation IF it gets me what I want").
-- New C or C++ of ours beyond the two changes Chris approved in the
-  fork's pass-through code: the deleted H.265 line, and the few lines that
-  carry a frame's rotation (2026-12-27).
+- New C or C++ of ours beyond the changes Chris approved in the fork: the
+  deleted H.265 line, and the decoder backend as a parameter of the
+  factory's constructor (both 2026-12-27). The lines he allowed for a
+  frame's rotation were not needed.
 - `unsafe` in Loaf's crates outside the two places Chris allowed:
   the macOS backend of `loaf-codecs` (2026-12-27) and the buffer import in
   `vendor/gpui-pre-wgpu` (2026-12-27).
@@ -162,12 +163,14 @@ side. Loaf uses both.
   on the frame in its C++, so the fork adds only the Rust field,
   `ReceivedEncodedFrame::rotation`, and no C++ (Chris had allowed a few
   lines, 2026-12-27: "Yes, add them"; none were needed).
-- Open, asked of Chris 2026-12-27: LiveKit builds its factory with
-  `with_options(zero_playout_delay, true)`, and the only constructor that
-  takes a decoder backend takes neither option. Making LiveKit's factory
-  pass frames through needs C++: a third parameter on
-  `create_peer_connection_factory_with_options` (one line in the header,
-  two in the source). Nothing in Rust alone reaches it.
+- LiveKit builds its factory with `with_options(zero_playout_delay, true)`,
+  and the pull request's only constructor that takes a decoder backend
+  takes neither option, so Rust alone can't make LiveKit's factory pass
+  frames through. `create_peer_connection_factory_with_options` takes the
+  backend as a third parameter: one line in the C++ header, two in the
+  source (Chris, 2026-12-27: "Yes, add them"). The fork's `default` and
+  `with_options` pass `PassThrough`; a factory that decodes is built with
+  `with_video_decoder_backend(Auto)`.
 - Each received track's `NativeEncodedVideoStream` feeds a
   `loaf_codecs::Decoder` for its codec. Decoded pictures go to the
   `VideoFeed` that the grid draws, as today.
