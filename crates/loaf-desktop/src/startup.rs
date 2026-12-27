@@ -1,27 +1,29 @@
 //! Startup: logging, the core, the window.
 
-use std::env::home_dir;
+/// Startup on Linux.
 #[cfg(target_os = "linux")]
-use std::env::var_os;
+mod linux;
 #[cfg(target_os = "linux")]
-use std::ffi::OsString;
-#[cfg(target_os = "linux")]
-use std::io;
-use std::path::{Path, PathBuf};
-
-#[cfg(all(target_os = "linux", feature = "portal"))]
-use gpui::AsyncApp;
-#[cfg(target_os = "linux")]
-use gpui::WindowDecorations;
-use gpui::{
-    App, AppContext as _, Bounds, KeyBinding, TitlebarOptions, Window, WindowAppearance, WindowBounds, WindowOptions,
-    px, size,
+use self::linux::{
+    OS_NAME, activate, claim_instance, data_dir, follow_system, follow_window, refocus_on_reopen,
+    system_appearance_at_launch, window_options,
 };
+
+/// Startup on macOS.
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use self::macos::{
+    OS_NAME, activate, claim_instance, data_dir, follow_system, follow_window, refocus_on_reopen,
+    system_appearance_at_launch, window_options,
+};
+
+use std::path::Path;
+
+use gpui::{App, AppContext as _, Bounds, KeyBinding, Window, WindowAppearance, WindowBounds, WindowOptions, px, size};
 use gpui_base::{ReduceMotionPreference, set_reduce_motion_preference};
 use loaf_core::core::{CoreConfig, StartError};
 use loaf_core::settings::{AppSettings, Appearance, Motion};
-#[cfg(target_os = "linux")]
-use tokio::sync::mpsc::UnboundedReceiver;
 use tracing::Level;
 use tracing_appender::non_blocking::NonBlocking;
 use tracing_appender::non_blocking::WorkerGuard;
@@ -35,70 +37,13 @@ use crate::app::{Home, Root};
 use crate::bridge::{Bridge, BridgeError};
 use crate::features::settings::{OpenSettings, SETTINGS_KEYSTROKE, default_appearance};
 use crate::features::sign_in::LOAF_MOE;
-use crate::identity::{APP_NAME, BUNDLE_ID};
+use crate::identity::APP_NAME;
 use crate::messages;
-#[cfg(all(target_os = "linux", feature = "portal"))]
-use crate::platform::portal;
-#[cfg(target_os = "linux")]
-use crate::platform::system_settings::Unavailable;
 use crate::platform::system_settings::{Scheme, SystemAppearance};
-#[cfg(all(target_os = "linux", feature = "portal"))]
-use crate::platform::system_settings::{read_cache, remove_cache, write_cache};
-#[cfg(target_os = "linux")]
-use crate::single_instance::{self, Claim};
 use crate::ui::assets::Assets;
 use crate::ui::fonts;
-#[cfg(target_os = "macos")]
-use crate::ui::motion;
 use crate::ui::theme::Theme;
 use crate::{platform, quit};
-
-/// The OS in the name the session's device gets on the homeserver.
-#[cfg(target_os = "macos")]
-const OS_NAME: &str = "macOS";
-/// The OS in the name the session's device gets on the homeserver.
-#[cfg(target_os = "linux")]
-const OS_NAME: &str = "Linux";
-
-/// Where the app keeps the Matrix store and its logs.
-#[cfg(target_os = "macos")]
-fn data_dir() -> PathBuf {
-    home_dir()
-        .unwrap_or_default()
-        .join("Library/Application Support")
-        .join(BUNDLE_ID)
-}
-
-/// Where the app keeps the Matrix store and its logs.
-#[cfg(target_os = "linux")]
-fn data_dir() -> PathBuf {
-    linux_data_dir(var_os("XDG_DATA_HOME"), home_dir())
-}
-
-/// `$XDG_DATA_HOME/moe.loaf.chat`, or `~/.local/share/moe.loaf.chat` when
-/// it's unset or relative (the XDG spec says to ignore a relative one).
-#[cfg(target_os = "linux")]
-fn linux_data_dir(xdg_data_home: Option<OsString>, home: Option<PathBuf>) -> PathBuf {
-    xdg_data_home
-        .map(PathBuf::from)
-        .filter(|dir| dir.is_absolute())
-        .or_else(|| home.map(|home| home.join(".local/share")))
-        .unwrap_or_default()
-        .join(BUNDLE_ID)
-}
-
-/// Where the running copy listens for later launches: `$XDG_RUNTIME_DIR`,
-/// or the data folder when that's unset or relative.
-#[cfg(target_os = "linux")]
-fn socket_path(runtime_dir: Option<OsString>, data_dir: &Path) -> PathBuf {
-    runtime_dir
-        .map(PathBuf::from)
-        .filter(|dir| dir.is_absolute())
-        .map_or_else(
-            || data_dir.join("instance.sock"),
-            |dir| dir.join(format!("{BUNDLE_ID}.sock")),
-        )
-}
 
 /// Opens the platform ports and starts the core on them.
 ///
@@ -190,31 +135,16 @@ fn start_logging() -> Option<WorkerGuard> {
 /// Starts the core, then runs the app until its window closes.
 pub fn run() {
     let _logs = start_logging();
-    // Before gpui connects to the display, so a second copy opens nothing.
-    #[cfg(target_os = "linux")]
-    let launches = match claim_instance() {
-        Ok(Claim::Running) => {
-            tracing::info!("loaf is already running; told it about this launch");
-            return;
-        }
-        Ok(Claim::First(instance)) => Some(instance.listen_for_launches()),
-        Err(error) => {
-            tracing::error!(%error, "couldn't claim the app's socket; running without single instance");
-            None
-        }
+    let Some(launches) = claim_instance() else {
+        return;
     };
     let application = gpui_platform::application();
-    // macOS hands a second launch to the running app.
-    #[cfg(target_os = "macos")]
-    application.on_reopen(refocus);
+    refocus_on_reopen(&application);
     // The logo's cat, and gpui-component's icons: the kit's, and the window controls' on Linux.
     let application = application.with_assets(Assets);
     application.run(move |cx: &mut App| {
         init(cx);
-        #[cfg(target_os = "linux")]
-        if let Some(launches) = launches {
-            refocus_on_launch(launches, cx);
-        }
+        launches.on_run(cx);
         quit::install(cx, |cx| cx.quit());
         // Restore is offline and quick; the window opens on the right screen.
         let system = system_appearance_at_launch();
@@ -222,33 +152,11 @@ pub fn run() {
             let started = start().await;
             cx.update(|cx| {
                 open_window(started, system, LOAF_MOE.to_owned(), cx);
-                #[cfg(all(target_os = "linux", feature = "portal"))]
-                follow_portal(system_cache(), cx);
+                follow_system(cx);
             });
         })
         .detach();
     });
-}
-
-/// Claims the app's socket, or tells the running copy about this launch.
-///
-/// # Errors
-///
-/// No copy answered and the socket couldn't be bound.
-#[cfg(target_os = "linux")]
-fn claim_instance() -> io::Result<Claim> {
-    single_instance::claim(&socket_path(var_os("XDG_RUNTIME_DIR"), &data_dir()))
-}
-
-/// Brings the window forward at each later launch.
-#[cfg(target_os = "linux")]
-fn refocus_on_launch(mut launches: UnboundedReceiver<()>, cx: &mut App) {
-    cx.spawn(async move |cx| {
-        while launches.recv().await.is_some() {
-            cx.update(refocus);
-        }
-    })
-    .detach();
 }
 
 /// Brings the app and its window to the front, a minimised window included.
@@ -259,33 +167,11 @@ fn refocus_on_launch(mut launches: UnboundedReceiver<()>, cx: &mut App) {
 /// instead. Raising it needs gpui to accept an `XDG_ACTIVATION_TOKEN` from
 /// outside.
 pub fn refocus(cx: &mut App) {
-    // Linux has no app to activate, only its window.
-    #[cfg(target_os = "macos")]
-    cx.activate(true);
+    activate(cx);
     if let Some(window) = cx.windows().first()
         && let Err(error) = window.update(cx, |_, window, _| window.activate_window())
     {
         tracing::error!(%error, "couldn't bring the window forward");
-    }
-}
-
-/// The title bar: the window's name, nothing drawn, and the traffic lights
-/// over the page.
-#[cfg(target_os = "macos")]
-fn titlebar() -> TitlebarOptions {
-    TitlebarOptions {
-        title: Some(APP_NAME.into()),
-        appears_transparent: true,
-        traffic_light_position: Some(gpui::point(px(16.0), px(16.0))),
-    }
-}
-
-/// The title bar: the window's name.
-#[cfg(target_os = "linux")]
-fn titlebar() -> TitlebarOptions {
-    TitlebarOptions {
-        title: Some(APP_NAME.into()),
-        ..TitlebarOptions::default()
     }
 }
 
@@ -300,92 +186,6 @@ pub fn init(cx: &mut App) {
     }
 }
 
-/// The system's appearance as known when the window opens.
-#[cfg(target_os = "macos")]
-const fn system_appearance_at_launch() -> SystemAppearance {
-    SystemAppearance::Window
-}
-
-/// The system's appearance as known when the window opens: nothing, in a
-/// build without portal support.
-#[cfg(all(target_os = "linux", not(feature = "portal")))]
-const fn system_appearance_at_launch() -> SystemAppearance {
-    SystemAppearance::Unavailable(Unavailable::NotBuilt)
-}
-
-/// The system's appearance as known when the window opens: the scheme the
-/// desktop reported last launch, until it answers again.
-#[cfg(all(target_os = "linux", feature = "portal"))]
-fn system_appearance_at_launch() -> SystemAppearance {
-    match read_cache(&system_cache()) {
-        Ok(Some(scheme)) => SystemAppearance::Reported(scheme),
-        Ok(None) => SystemAppearance::Asking,
-        Err(error) => {
-            tracing::warn!(%error, "couldn't read the cached system appearance");
-            SystemAppearance::Asking
-        }
-    }
-}
-
-/// Where the desktop's last reported appearance is cached.
-#[cfg(all(target_os = "linux", feature = "portal"))]
-fn system_cache() -> PathBuf {
-    linux_cache_dir(var_os("XDG_CACHE_HOME"), home_dir()).join("system.json")
-}
-
-/// `$XDG_CACHE_HOME/moe.loaf.chat`, or `~/.cache/moe.loaf.chat` when it's
-/// unset or relative (the XDG spec says to ignore a relative one).
-#[cfg(all(target_os = "linux", feature = "portal"))]
-fn linux_cache_dir(xdg_cache_home: Option<OsString>, home: Option<PathBuf>) -> PathBuf {
-    xdg_cache_home
-        .map(PathBuf::from)
-        .filter(|dir| dir.is_absolute())
-        .or_else(|| home.map(|home| home.join(".cache")))
-        .unwrap_or_default()
-        .join(BUNDLE_ID)
-}
-
-/// Asks the settings portal for the desktop's light or dark, then follows
-/// it, caching each answer at `cache`. Without an answer the system's
-/// appearance is unavailable, and the cache goes.
-#[cfg(all(target_os = "linux", feature = "portal"))]
-fn follow_portal(cache: PathBuf, cx: &mut App) {
-    use futures_util::StreamExt as _;
-
-    let report = |scheme: Scheme, cache: &Path, cx: &mut AsyncApp| {
-        cx.update(|cx| cx.set_global(SystemAppearance::Reported(scheme)));
-        if let Err(error) = write_cache(cache, scheme) {
-            tracing::warn!(%error, "couldn't cache the system appearance");
-        }
-    };
-    cx.spawn(async move |cx| {
-        let settings = match portal::connect().await {
-            Ok((settings, scheme)) => {
-                report(scheme, &cache, cx);
-                settings
-            }
-            Err(error) => {
-                tracing::info!(%error, "not following the desktop's settings");
-                cx.update(|cx| cx.set_global(SystemAppearance::Unavailable(Unavailable::Portal(error))));
-                if let Err(error) = remove_cache(&cache) {
-                    tracing::warn!(%error, "couldn't remove the cached system appearance");
-                }
-                return;
-            }
-        };
-        match settings.receive_color_scheme_changed().await {
-            Ok(changes) => {
-                let mut changes = Box::pin(changes);
-                while let Some(scheme) = changes.next().await {
-                    report(scheme.into(), &cache, cx);
-                }
-            }
-            Err(error) => tracing::warn!(%error, "couldn't follow the desktop's light or dark"),
-        }
-    })
-    .detach();
-}
-
 /// Opens the app's one window, on how startup went and what the system
 /// reports of its settings. Signing in starts by discovering `home`.
 pub fn open_window(started: Result<Bridge, Failure>, system: SystemAppearance, home: String, cx: &mut App) {
@@ -398,23 +198,14 @@ pub fn open_window(started: Result<Bridge, Failure>, system: SystemAppearance, h
             cx,
         ))),
         window_min_size: Some(size(px(760.0), px(520.0))),
-        titlebar: Some(titlebar()),
-        // The Wayland app id and X11 class, which the desktop entry
-        // `moe.loaf.chat.desktop` is named after.
-        #[cfg(target_os = "linux")]
-        app_id: Some(BUNDLE_ID.to_owned()),
-        // What the compositor grants decides the chrome (`ui::window_chrome::WindowChrome`).
-        #[cfg(target_os = "linux")]
-        window_decorations: Some(WindowDecorations::Client),
-        ..WindowOptions::default()
+        ..window_options()
     };
     let opened = cx.open_window(options, |window, cx| {
         apply_settings(window, cx);
         // The window lives as long as the app, and the observer with it.
         window.observe_window_appearance(apply_appearance).detach();
         let view = cx.new(|cx| {
-            #[cfg(target_os = "macos")]
-            motion::follow_reduced_motion(window, cx);
+            follow_window(window, cx);
             Root::new(started, window, cx)
         });
         let root = view.downgrade();
@@ -496,8 +287,6 @@ pub const fn worn_appearance(
 #[cfg(test)]
 mod unit_tests {
     use std::fs::write;
-    #[cfg(target_os = "linux")]
-    use std::path::{Path, PathBuf};
 
     use loaf_core::ports::secret_store::SecretStoreError;
     use tempfile::TempDir;
@@ -510,43 +299,6 @@ mod unit_tests {
     use super::{BridgeError, Failure, is_withheld, log_writer, worn_appearance, worn_motion};
     use crate::messages;
     use crate::platform::system_settings::{Scheme, SystemAppearance, Unavailable};
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn xdg_data_home_holds_the_data() {
-        let dir = super::linux_data_dir(Some("/data".into()), Some("/home/me".into()));
-        assert_eq!(dir, PathBuf::from("/data/moe.loaf.chat"));
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_relative_xdg_data_home_is_ignored() {
-        let dir = super::linux_data_dir(Some("data".into()), Some("/home/me".into()));
-        assert_eq!(dir, PathBuf::from("/home/me/.local/share/moe.loaf.chat"));
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn without_xdg_data_home_the_data_is_in_local_share() {
-        let dir = super::linux_data_dir(None, Some("/home/me".into()));
-        assert_eq!(dir, PathBuf::from("/home/me/.local/share/moe.loaf.chat"));
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn the_socket_is_in_the_runtime_dir() {
-        let path = super::socket_path(Some("/run/user/1000".into()), Path::new("/data"));
-        assert_eq!(path, PathBuf::from("/run/user/1000/moe.loaf.chat.sock"));
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn without_an_absolute_runtime_dir_the_socket_is_in_the_data_folder() {
-        for runtime_dir in [None, Some("run".into())] {
-            let path = super::socket_path(runtime_dir, Path::new("/data"));
-            assert_eq!(path, PathBuf::from("/data/instance.sock"));
-        }
-    }
 
     /// Every state of the system's appearance.
     fn systems() -> [SystemAppearance; 5] {
@@ -651,22 +403,6 @@ mod unit_tests {
                     "{system:?}"
                 );
             }
-        }
-    }
-
-    #[cfg(all(target_os = "linux", feature = "portal"))]
-    #[test]
-    fn xdg_cache_home_holds_the_cache() {
-        let dir = super::linux_cache_dir(Some("/cache".into()), Some("/home/me".into()));
-        assert_eq!(dir, PathBuf::from("/cache/moe.loaf.chat"));
-    }
-
-    #[cfg(all(target_os = "linux", feature = "portal"))]
-    #[test]
-    fn without_xdg_cache_home_the_cache_is_in_dot_cache() {
-        for xdg in [None, Some("relative/cache".into())] {
-            let dir = super::linux_cache_dir(xdg, Some("/home/me".into()));
-            assert_eq!(dir, PathBuf::from("/home/me/.cache/moe.loaf.chat"));
         }
     }
 
