@@ -1043,6 +1043,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "blurhash"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e79769241dcd44edf79a732545e8b5cec84c247ac060f5252cd51885d093a8fc"
+
+[[package]]
 name = "bmrng"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5594,6 +5600,7 @@ dependencies = [
  "apple-native-keyring-store",
  "ashpd",
  "async-trait",
+ "blurhash",
  "chrono",
  "frust-auth-session",
  "futures-util",
@@ -5603,6 +5610,7 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-platform",
  "http",
+ "image",
  "keyring-core",
  "libc",
  "livekit",

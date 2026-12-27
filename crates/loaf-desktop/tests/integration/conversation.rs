@@ -3,21 +3,24 @@
 
 use core::cell::RefCell;
 use core::time::Duration;
+use std::io::Cursor;
 
-use gpui::{ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px};
-use loaf_core::session::{Account, Refusal};
+use gpui::{Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px};
+use loaf_core::session::{Account, Refusal, Unreachable};
 use loaf_core::test_support::{
     HeldResponse, MessagesAnswer, RoomListAnswer, SendAnswer, SyncedEvent, SyncedRoom, break_sends, break_timelines,
     mend_sends, mend_timelines, messages_answer, messages_requests, mount_hierarchy, mount_messages, mount_sends,
 };
-use loaf_core::timeline::{Date, LoadError, SendError, Timestamp};
+use loaf_core::timeline::{Date, LoadError, MediaError, SendError, Timestamp};
 use loaf_desktop::messages;
 use serde_json::json;
 use tokio::time::{sleep, timeout};
+use wiremock::matchers::{method, path_regex};
+use wiremock::{Mock, Respond, ResponseTemplate};
 
 use crate::support::{
-    Homeserver, Ports, bounds, button, click, error, icon_button, is_shown, open_app, sign_in, text, wait_for,
-    wait_until,
+    Homeserver, Ports, bounds, button, click, error, icon_button, is_shown, matrix_error, open_app, sign_in, text,
+    wait_for, wait_until, wait_until_gone,
 };
 
 /// The server name of the account the mock homeserver signs in.
@@ -740,4 +743,175 @@ fn a_message_sent_in_a_room_still_opening_goes_once_it_opens(cx: &mut TestAppCon
 
     wait_for(cx, &text("hello"));
     wait_until(cx, |_| sends.bodies() == ["hello"]);
+}
+
+/// What the sender gave as image.png's blurred preview.
+const BLURHASH: &str = "U09?g@Q7000ytlIUt7%M0Jr@?HxaNGIUbH%M";
+
+/// Mika's image.png, four pixels by two, as message `$1`.
+fn image_message() -> SyncedEvent {
+    SyncedEvent::raw(json!({
+        "type": "m.room.message",
+        "event_id": "$1",
+        "sender": "@mika:example.org",
+        "origin_server_ts": SENT,
+        "content": {
+            "msgtype": "m.image",
+            "body": "image.png",
+            "url": "mxc://example.org/picture",
+            "info": { "w": 4_u32, "h": 2_u32, "mimetype": "image/png", "xyz.amorgan.blurhash": BLURHASH },
+        },
+    }))
+}
+
+/// A PNG four pixels by two.
+fn png() -> Vec<u8> {
+    let mut png = Vec::new();
+    image::RgbaImage::new(4, 2)
+        .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    png
+}
+
+/// The answer of a server that has the PNG.
+fn png_answer() -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_raw(png(), "image/png")
+}
+
+/// Has `server` answer requests for image.png's `kind`, `thumbnail` or
+/// `download`, with `answer`.
+async fn mount_image(server: &Homeserver, kind: &str, answer: impl Respond + 'static) {
+    Mock::given(method("GET"))
+        .and(path_regex(format!(
+            "^/_matrix/client/v1/media/{kind}/example.org/picture$"
+        )))
+        .respond_with(answer)
+        .mount(server.mock.server())
+        .await;
+}
+
+/// Message `$1`'s image in the conversation, in `state`.
+fn picture(state: &str) -> String {
+    format!("picture $1 {state}")
+}
+
+/// Message `$1`'s image over the window, in `state`.
+fn full_picture(state: &str) -> String {
+    format!("picture $1 full {state}")
+}
+
+/// Opens `general`, holding image.png, with its preview as `thumbnail`
+/// answers and its whole file as `download` does, and waits for the
+/// preview to show.
+fn open_image<'app>(
+    cx: &'app mut TestAppContext,
+    ports: &Ports,
+    download: ResponseTemplate,
+) -> &'app mut VisualTestContext {
+    let (cx, _chat) = Chat::open_before(cx, ports, &[room("general", &[image_message()])], async |server| {
+        mount_image(server, "thumbnail", png_answer()).await;
+        mount_image(server, "download", download).await;
+    });
+    pick(cx, "general");
+    wait_for(cx, &picture("shown"));
+    cx
+}
+
+#[gpui::test]
+fn an_image_shows_its_blurred_preview_until_it_arrives(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let mut held = None;
+    let (cx, _chat) = Chat::open_before(cx, &ports, &[room("general", &[image_message()])], async |server| {
+        let (preview, responder) = HeldResponse::new(png_answer());
+        mount_image(server, "thumbnail", responder).await;
+        held = Some(preview);
+    });
+
+    pick(cx, "general");
+    wait_for(cx, &picture("loading"));
+    held.unwrap().release();
+    wait_for(cx, &picture("shown"));
+}
+
+#[gpui::test]
+fn an_image_the_server_doesnt_have_says_why(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _chat) = Chat::open_before(cx, &ports, &[room("general", &[image_message()])], async |server| {
+        let missing = matrix_error(404, "M_NOT_FOUND", json!({ "error": "Not found" }));
+        mount_image(server, "thumbnail", missing).await;
+    });
+    let refused = MediaError::Refused(Refusal {
+        code: "M_NOT_FOUND".to_owned(),
+        message: "Not found".to_owned(),
+    });
+
+    pick(cx, "general");
+    wait_for(cx, &text(&messages::image_not_loaded("image.png", SERVER, &refused)));
+    assert!(is_shown(cx, &picture("failed")));
+}
+
+#[gpui::test]
+fn an_image_whose_bytes_arent_an_image_says_so(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _chat) = Chat::open_before(cx, &ports, &[room("general", &[image_message()])], async |server| {
+        mount_image(
+            server,
+            "thumbnail",
+            ResponseTemplate::new(200).set_body_raw("not an image", "image/png"),
+        )
+        .await;
+    });
+
+    pick(cx, "general");
+    wait_for(cx, &text(&messages::image_undrawable("image.png")));
+}
+
+#[gpui::test]
+fn a_click_shows_an_image_full_size_until_escape(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_image(cx, &ports, png_answer());
+
+    click(cx, &picture("shown"));
+    wait_for(cx, &full_picture("shown"));
+    cx.simulate_keystrokes("escape");
+    wait_until_gone(cx, "lightbox $1");
+}
+
+#[gpui::test]
+fn a_click_on_the_backdrop_closes_an_image_shown_full_size(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_image(cx, &ports, png_answer());
+
+    click(cx, &picture("shown"));
+    wait_for(cx, &full_picture("shown"));
+    // The backdrop's corner, away from the image in its middle.
+    let corner = bounds(cx, "lightbox $1").origin;
+    cx.simulate_click(corner, Modifiers::none());
+    wait_until_gone(cx, "lightbox $1");
+}
+
+#[gpui::test]
+fn an_image_whose_whole_file_doesnt_come_says_why_over_the_window(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_image(cx, &ports, ResponseTemplate::new(502));
+
+    click(cx, &picture("shown"));
+    wait_for(cx, &full_picture("failed"));
+    let unreachable = MediaError::CouldntReach(Unreachable::Status { code: 502 });
+    assert!(is_shown(
+        cx,
+        &text(&messages::image_not_loaded("image.png", SERVER, &unreachable))
+    ));
+}
+
+#[gpui::test]
+fn a_click_on_an_image_shown_full_size_keeps_it_shown(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_image(cx, &ports, png_answer());
+
+    click(cx, &picture("shown"));
+    wait_for(cx, &full_picture("shown"));
+    click(cx, &full_picture("shown"));
+    cx.run_until_parked();
+    assert!(is_shown(cx, "lightbox $1"));
 }

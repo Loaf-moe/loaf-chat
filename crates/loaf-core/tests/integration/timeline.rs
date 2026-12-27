@@ -16,12 +16,13 @@ use loaf_core::test_support::{
     mend_timelines, messages_answer, messages_requests, mount_messages, mount_sends, mount_sliding_sync, send_requests,
 };
 use loaf_core::timeline::{
-    Date, Delivery, Load, LoadError, MessageContent, OlderLoad, QueueError, RunPlace, SendError, Timeline, TimelineRow,
-    TimelineState, TimelineStates, Timestamp, Unsent,
+    Blurhash, Date, Delivery, Image, ImageWanted, Load, LoadError, MediaError, MessageContent, OlderLoad, PixelSize,
+    QueueError, RunPlace, SendError, Timeline, TimelineRow, TimelineState, TimelineStates, Timestamp, Unsent,
 };
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
-use wiremock::ResponseTemplate;
+use wiremock::matchers::{method, path_regex, query_param};
+use wiremock::{Mock, ResponseTemplate};
 
 use crate::support::{MockHomeserver, TestDevice, account, empty_ok, launch_signed_in, quit, wait_until};
 
@@ -141,6 +142,7 @@ fn lines(rows: &[TimelineRow]) -> Vec<String> {
                 let said = match &message.content {
                     MessageContent::Text(text) => format!("text: {}", text.body),
                     MessageContent::Notice(notice) => format!("notice: {}", notice.body),
+                    MessageContent::Image(image) => format!("image: {}", image.caption),
                     MessageContent::Unknown(unknown) => {
                         let json: Value = serde_json::from_str(&unknown.json).unwrap();
                         format!("unknown: {}", json.get("type").and_then(Value::as_str).unwrap())
@@ -260,9 +262,9 @@ async fn text_notice_and_emote_become_their_rows() {
 
 #[tokio::test]
 async fn an_event_loaf_cant_draw_carries_its_json() {
-    let image = json!({ "msgtype": "m.image", "body": "cat.png", "url": "mxc://example.org/cat" });
+    let file = json!({ "msgtype": "m.file", "body": "cat.pdf", "url": "mxc://example.org/cat" });
     let fixture = room_holding(&[
-        event("$1", SENT, "m.room.message", &image, &json!({})),
+        event("$1", SENT, "m.room.message", &file, &json!({})),
         event(
             "$2",
             SENT + 1000,
@@ -1390,4 +1392,154 @@ async fn a_failed_message_is_there_after_a_restart() {
     timeline.send_again(&unsent(rows.rows(), "hello")).await.unwrap();
     wait_for_deliveries(&mut rows, &["sent $1: morning", "sent $sent: hello"]).await;
     drop(homeserver);
+}
+
+/// An `m.image` from Mika of `mxc://example.org/{media}`, with `info`.
+fn image_event(id: &str, sent: u64, media: &str, info: &Value) -> SyncedEvent {
+    event(
+        id,
+        sent,
+        "m.room.message",
+        &json!({
+            "msgtype": "m.image",
+            "body": "image.png",
+            "url": format!("mxc://example.org/{media}"),
+            "info": info,
+        }),
+        &json!({}),
+    )
+}
+
+/// The image `$1` shows, once [`ROOM`]'s timeline holds it.
+async fn shown_image(fixture: &Fixture) -> (Timeline, Image) {
+    let timeline = fixture.timeline();
+    let mut list = timeline.rows();
+    wait_for_lines(&mut list, &[day(SENT), "lead $1 Mika image: image.png".to_owned()]).await;
+    let image = list
+        .rows()
+        .iter()
+        .find_map(|row| match row {
+            TimelineRow::Message(message) => match &message.content {
+                MessageContent::Image(image) => Some(image.clone()),
+                MessageContent::Text(_) | MessageContent::Notice(_) | MessageContent::Unknown(_) => None,
+            },
+            TimelineRow::Day(_) | TimelineRow::Emote(_) => None,
+        })
+        .unwrap();
+    (timeline, image)
+}
+
+/// Answers requests for `mxc://example.org/{media}` whose path has `kind`
+/// (`thumbnail` or `download`) with `answer`.
+async fn mount_media(homeserver: &MockHomeserver, kind: &str, media: &str, answer: ResponseTemplate) {
+    Mock::given(method("GET"))
+        .and(path_regex(format!("/{kind}/example.org/{media}$")))
+        .respond_with(answer)
+        .mount(homeserver.mock.server())
+        .await;
+}
+
+#[tokio::test]
+async fn an_image_shows_its_caption_size_and_blurhash() {
+    let fixture = room_holding(&[image_event(
+        "$1",
+        SENT,
+        "abc",
+        &json!({ "w": 1462_u32, "h": 1322_u32, "mimetype": "image/png", "xyz.amorgan.blurhash": "U09?g@Q7000y" }),
+    )])
+    .await;
+
+    let (_timeline, image) = shown_image(&fixture).await;
+
+    assert_eq!(image.caption, "image.png");
+    assert_eq!(image.size.map(|size| (size.width(), size.height())), Some((1462, 1322)));
+    assert_eq!(image.blurhash.as_ref().map(Blurhash::as_str), Some("U09?g@Q7000y"));
+}
+
+#[tokio::test]
+async fn an_images_blurhash_is_read_under_its_stable_name_too() {
+    let fixture = room_holding(&[image_event("$1", SENT, "abc", &json!({ "blurhash": "LEHV6nWB2y" }))]).await;
+
+    let (_timeline, image) = shown_image(&fixture).await;
+
+    assert_eq!(image.blurhash.as_ref().map(Blurhash::as_str), Some("LEHV6nWB2y"));
+}
+
+#[tokio::test]
+async fn an_image_with_a_size_out_of_bounds_has_none() {
+    let fixture = room_holding(&[image_event("$1", SENT, "abc", &json!({ "w": 0_u32, "h": 99_999_u32 }))]).await;
+
+    let (_timeline, image) = shown_image(&fixture).await;
+
+    assert_eq!(image.size, None);
+}
+
+#[tokio::test]
+async fn an_images_preview_is_the_servers_thumbnail_at_the_size_asked() {
+    let fixture = room_holding(&[image_event("$1", SENT, "abc", &json!({}))]).await;
+    Mock::given(method("GET"))
+        .and(path_regex("/thumbnail/example.org/abc$"))
+        .and(query_param("width", "400"))
+        .and(query_param("height", "320"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(b"thumbnail".to_vec()))
+        .mount(fixture.homeserver.mock.server())
+        .await;
+    let (timeline, image) = shown_image(&fixture).await;
+
+    let bytes = timeline
+        .image(&image.media, ImageWanted::Preview(PixelSize::new(400, 320).unwrap()))
+        .await;
+
+    assert_eq!(bytes.unwrap(), b"thumbnail");
+}
+
+#[tokio::test]
+async fn an_images_full_size_is_its_file() {
+    let fixture = room_holding(&[image_event("$1", SENT, "abc", &json!({}))]).await;
+    mount_media(
+        &fixture.homeserver,
+        "download",
+        "abc",
+        ResponseTemplate::new(200).set_body_bytes(b"the file".to_vec()),
+    )
+    .await;
+    let (timeline, image) = shown_image(&fixture).await;
+
+    let bytes = timeline.image(&image.media, ImageWanted::Full).await;
+
+    assert_eq!(bytes.unwrap(), b"the file");
+}
+
+#[tokio::test]
+async fn an_image_the_server_doesnt_have_is_refused_with_its_code() {
+    let fixture = room_holding(&[image_event("$1", SENT, "gone", &json!({}))]).await;
+    mount_media(
+        &fixture.homeserver,
+        "download",
+        "gone",
+        ResponseTemplate::new(404).set_body_json(json!({ "errcode": "M_NOT_FOUND", "error": "Not found" })),
+    )
+    .await;
+    let (timeline, image) = shown_image(&fixture).await;
+
+    let error = timeline.image(&image.media, ImageWanted::Full).await.unwrap_err();
+
+    assert_eq!(
+        error,
+        MediaError::Refused(Refusal {
+            code: "M_NOT_FOUND".to_owned(),
+            message: "Not found".to_owned(),
+        })
+    );
+}
+
+#[tokio::test]
+async fn an_image_behind_a_failing_proxy_couldnt_be_reached() {
+    let fixture = room_holding(&[image_event("$1", SENT, "abc", &json!({}))]).await;
+    mount_media(&fixture.homeserver, "download", "abc", ResponseTemplate::new(502)).await;
+    let (timeline, image) = shown_image(&fixture).await;
+
+    let error = timeline.image(&image.media, ImageWanted::Full).await.unwrap_err();
+
+    assert_eq!(error, MediaError::CouldntReach(Unreachable::Status { code: 502 }));
 }

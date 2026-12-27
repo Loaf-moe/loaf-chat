@@ -140,10 +140,15 @@ All of this is drawn on the wires' Messages page, light and dark.
 - **Emotes** (`m.emote`) stand on their own line: the sender's name then
   the action, "Mika waves", in Lora italic and `ink-muted`, with no avatar,
   name header or time, lined up with the message text.
+- **Images** (`m.image`) show in a box at their shape, at most 400×320
+  and never grown, with the sender's blurred preview (blurhash) until the
+  server's thumbnail arrives. A click shows the whole file over the window
+  on a dimmed backdrop, its caption under it, until Escape or a click on
+  the backdrop. An image that doesn't load names the file and why.
 - **Everything else** shows as its JSON exactly as the server sent it, in
   `code` on a `danger-soft` block led by an alert icon, under the sender's
   avatar and name like any message, and in a run like any message. This
-  covers images, files, stickers, polls, messages that can't be decrypted,
+  covers files, stickers, polls, messages that can't be decrypted,
   membership and other state events, and event types loaf has never heard
   of.
 - The avatar sits 1px down in its row, which leaves 3px of the row above
@@ -233,6 +238,7 @@ pub struct Message {
 pub enum MessageContent {
     Text(Text),        // m.text: its plain body
     Notice(Notice),    // m.notice: its plain body
+    Image(Image),      // m.image: caption, size, blurhash, where its file is
     Unknown(Unknown),  // anything else: the event's JSON as sent
 }
 
@@ -256,6 +262,14 @@ pub struct Sender {
   the slice that first draws it.
 - `Unknown` holds the event's JSON as the server sent it, unparsed and
   unformatted.
+- `Image` holds its caption (the body), its size in pixels when the sender
+  gave one inside 1 to 32 768 a side (`PixelSize`), the sender's blurhash,
+  and `ImageMedia`, which says where the file and its thumbnail are and
+  hides the SDK's types. `Timeline::image(media, wanted)` fetches it on
+  the core's runtime: `Preview` asks the server for a thumbnail at the
+  size given, or for an encrypted file the sender's thumbnail, else the
+  file; `Full` is the file. Failures are `MediaError`: couldn't reach,
+  refused with the server's answer, undecryptable, or the SDK's text.
 - `Date` is a day on the calendar, held as chrono's `NaiveDate` so every
   `Date` is a real day. It is built from a timestamp (`Date::local`),
   from the clock (`Date::today`) or from a `NaiveDate`, gives the day
@@ -286,8 +300,8 @@ pub struct Sender {
   the rows are worked out from the whole copy, which the rows take their
   text from, and `reconcile` turns them into inserts, removes and sets,
   as the space rows do.
-- An event item becomes `Text`, `Notice` or `Emote` when it is an
-  `m.room.message` of that type. A redacted item becomes no row: the SDK
+- An event item becomes `Text`, `Notice`, `Image` or `Emote` when it is
+  an `m.room.message` of that type. A redacted item becomes no row: the SDK
   drops a message's JSON when it is deleted (`RemoteEventTimelineItem::
   redact`). Every other event item becomes `Unknown` with its
   `original_json`. A day whose every event is deleted has no row either.
@@ -445,8 +459,9 @@ the written date. It is already in the build through matrix-sdk-ui.
 
 Core, against the mock server the room-list tests use:
 
-- Text, notice and emote events become their rows; an image, a state event
-  and a custom event type each become `Unknown` holding the JSON sent.
+- Text, notice, image and emote events become their rows; a file, a state
+  event and a custom event type each become `Unknown` holding the JSON
+  sent.
 - A run: three messages from one person are `Lead`, `Continued`,
   `Continued`; another sender, a new day, and an emote each start a new
   `Lead` after them.

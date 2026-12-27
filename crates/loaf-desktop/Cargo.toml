@@ -50,6 +50,10 @@ futures-util = { version = "0.3.34", default-features = false }
 # that publishes its microphone; in the build already through reqwest.
 sync_wrapper = { version = "1.0.2", default-features = false }
 tokio = { version = "1.54.1", features = ["rt", "sync", "time"] }
+# Decodes the images messages show; the version GPUI links.
+image = { version = "=0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
+# Draws the blurred preview a sender gives an image.
+blurhash = { version = "0.2.3", default-features = false }
 frust-auth-session = "=0.6.8"
 keyring-core = "1.1"
 tracing = "0.1.44"

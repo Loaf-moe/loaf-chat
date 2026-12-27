@@ -1,11 +1,14 @@
 //! The rows a room's messages show as, and how days and runs are worked
 //! out.
 
+use core::num::NonZeroU32;
+
 use chrono::{DateTime, Local, NaiveDate, TimeZone as _};
 
 use crate::rooms::Keyed;
 use crate::session::UserId;
 
+use super::sdk::ImageMedia;
 use super::send::{Delivery, SendError, Unsent};
 
 /// One row of a room's messages, in the order they show.
@@ -90,8 +93,79 @@ pub enum MessageContent {
     Text(Text),
     /// An `m.notice` message.
     Notice(Notice),
+    /// An `m.image` message.
+    Image(Image),
     /// Any other event.
     Unknown(Unknown),
+}
+
+/// An `m.image` message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Image {
+    /// Its caption, or its file's name when it has none.
+    pub caption: String,
+    /// Its size as the sender gave it, when that is a size an image can
+    /// have.
+    pub size: Option<PixelSize>,
+    /// The blurred preview the sender gave, to draw while it loads.
+    pub blurhash: Option<Blurhash>,
+    /// Where its file and thumbnail are, for [`Timeline::image`](super::Timeline::image).
+    pub media: ImageMedia,
+}
+
+/// A width and height in pixels, each from 1 to [`PixelSize::LARGEST`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PixelSize {
+    /// Pixels across.
+    width: NonZeroU32,
+    /// Pixels down.
+    height: NonZeroU32,
+}
+
+impl PixelSize {
+    /// The widest or tallest an image's side may be.
+    pub const LARGEST: u32 = 0x8000;
+
+    /// `width` by `height`; `None` when either is 0 or over
+    /// [`PixelSize::LARGEST`].
+    #[must_use]
+    pub fn new(width: u32, height: u32) -> Option<Self> {
+        let side = |pixels: u32| NonZeroU32::new(pixels).filter(|side| side.get() <= Self::LARGEST);
+        Some(Self {
+            width: side(width)?,
+            height: side(height)?,
+        })
+    }
+
+    /// Pixels across.
+    #[must_use]
+    pub const fn width(self) -> u32 {
+        self.width.get()
+    }
+
+    /// Pixels down.
+    #[must_use]
+    pub const fn height(self) -> u32 {
+        self.height.get()
+    }
+}
+
+/// A blurred preview of an image, as a blurhash string the sender wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Blurhash(String);
+
+impl Blurhash {
+    /// `hash` trimmed; `None` when nothing is left.
+    pub(crate) fn new(hash: &str) -> Option<Self> {
+        let hash = hash.trim();
+        (!hash.is_empty()).then(|| Self(hash.to_owned()))
+    }
+
+    /// The string as the sender wrote it.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 /// An `m.text` message.
@@ -478,5 +552,25 @@ mod unit_tests {
         let before = Local::now();
         let read = Timestamp::from_millis(u64::MAX).local();
         assert!(before <= read && read <= Local::now());
+    }
+
+    #[test]
+    fn a_size_takes_sides_from_one_to_the_largest() {
+        assert_eq!(
+            PixelSize::new(1, PixelSize::LARGEST).map(|size| (size.width(), size.height())),
+            Some((1, 0x8000))
+        );
+    }
+
+    #[test]
+    fn a_size_with_a_side_of_nothing_or_too_much_is_none() {
+        assert_eq!(PixelSize::new(0, 10), None);
+        assert_eq!(PixelSize::new(10, PixelSize::LARGEST + 1), None);
+    }
+
+    #[test]
+    fn a_blurhash_is_trimmed_and_never_empty() {
+        assert_eq!(Blurhash::new("  LEHV  ").map(|hash| hash.0), Some("LEHV".to_owned()));
+        assert_eq!(Blurhash::new("   "), None);
     }
 }

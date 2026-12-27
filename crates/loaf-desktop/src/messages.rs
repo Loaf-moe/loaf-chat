@@ -13,7 +13,7 @@ use loaf_core::session::{
     AccountError, BrowserError, DiscoverError, EmptyFields, FinishError, NotStarted, PasswordError, Refusal,
     RestoreError, Unreachable,
 };
-use loaf_core::timeline::{Date, LoadError, SendError, Timestamp};
+use loaf_core::timeline::{Date, LoadError, MediaError, SendError, Timestamp};
 
 use crate::platform::system_settings::Unavailable;
 
@@ -983,6 +983,26 @@ pub fn couldnt_delete(cause: &str) -> String {
     format!("Couldn't delete: {}.", cause.trim_end_matches('.'))
 }
 
+/// Why the image `caption` a message shows didn't come from `server`.
+#[must_use]
+pub fn image_not_loaded(caption: &str, server: &str, error: &MediaError) -> String {
+    let cause = match error {
+        MediaError::Undecryptable { message } => {
+            return format!("Couldn't decrypt {caption}: {}.", message.trim_end_matches('.'));
+        }
+        MediaError::CouldntReach(_) => RequestCause::CouldntReach,
+        MediaError::Refused(refusal) => RequestCause::Refused(refusal),
+        MediaError::Sdk { message } => RequestCause::Sdk(message),
+    };
+    format!("Couldn't load {caption}: {}.", request_cause(server, cause))
+}
+
+/// An image `caption` that came but doesn't decode.
+#[must_use]
+pub fn image_undrawable(caption: &str) -> String {
+    format!("{caption} isn't an image Loaf can draw.")
+}
+
 /// What stopped a request to a server.
 enum RequestCause<'error> {
     /// The server gave no Matrix answer.
@@ -1176,6 +1196,33 @@ mod unit_tests {
             "Couldn't send: loaf.moe answered M_FORBIDDEN: You can't post here."
         );
         assert_eq!(unreachable, "Couldn't send: can't reach loaf.moe.");
+    }
+
+    #[test]
+    fn an_image_that_didnt_load_names_the_file_and_its_cause() {
+        const NAME: &str = "loaf.moe";
+        let refused = image_not_loaded(
+            "image.png",
+            NAME,
+            &MediaError::Refused(Refusal {
+                code: "M_NOT_FOUND".to_owned(),
+                message: "Not found".to_owned(),
+            }),
+        );
+        let unreachable = image_not_loaded("image.png", NAME, &MediaError::CouldntReach(Unreachable::Timeout));
+        let undecryptable = image_not_loaded(
+            "image.png",
+            NAME,
+            &MediaError::Undecryptable {
+                message: "the hash doesn't match.".to_owned(),
+            },
+        );
+        assert_eq!(
+            refused,
+            "Couldn't load image.png: loaf.moe answered M_NOT_FOUND: Not found."
+        );
+        assert_eq!(unreachable, "Couldn't load image.png: can't reach loaf.moe.");
+        assert_eq!(undecryptable, "Couldn't decrypt image.png: the hash doesn't match.");
     }
 
     #[test]
