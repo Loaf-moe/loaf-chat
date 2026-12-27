@@ -157,15 +157,26 @@ side. Loaf uses both.
 - The pass-through's list of codecs is H.264, VP8, VP9 and AV1. The H.265
   line is deleted from the C++ the pull request adds (Chris, 2026-12-27:
   "Yes, drop H.265").
-- The pass-through's frames carry no rotation, and Loaf draws with the
-  rotation the sender marked (a phone held upright). The fork adds it to
-  the frame: a field in the C++ the pull request adds, and its Rust side
-  (Chris, 2026-12-27: "Yes, add them").
+- Loaf draws with the rotation the sender marked (a phone held upright).
+  The pull request's head as merged (f9a4ee1d) already sets the rotation
+  on the frame in its C++, so the fork adds only the Rust field,
+  `ReceivedEncodedFrame::rotation`, and no C++ (Chris had allowed a few
+  lines, 2026-12-27: "Yes, add them"; none were needed).
+- Open, asked of Chris 2026-12-27: LiveKit builds its factory with
+  `with_options(zero_playout_delay, true)`, and the only constructor that
+  takes a decoder backend takes neither option. Making LiveKit's factory
+  pass frames through needs C++: a third parameter on
+  `create_peer_connection_factory_with_options` (one line in the header,
+  two in the source). Nothing in Rust alone reaches it.
 - Each received track's `NativeEncodedVideoStream` feeds a
   `loaf_codecs::Decoder` for its codec. Decoded pictures go to the
   `VideoFeed` that the grid draws, as today.
 - When a decoder reports it needs a keyframe (start, an error, a backend
   change), the adapter calls the stream's `request_keyframe`.
+- A keyframe opens the decoder of its codec; a delta frame with no open
+  decoder of its codec asks for a keyframe. A frame the stream marks as
+  following a gap is not decoded: the stream has already asked for a
+  keyframe, and what the frame builds on is missing.
 - A track nothing draws is still switched off with `set_enabled(false)`,
   so nothing is decoded for it.
 
