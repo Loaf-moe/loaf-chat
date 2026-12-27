@@ -15,6 +15,9 @@ pub enum BackendError {
     /// used.
     #[error(transparent)]
     Io(#[from] io::Error),
+    /// The software H.264 codec's error.
+    #[error("{0}")]
+    SoftwareH264(#[from] kodecs_h264::Error),
 }
 
 /// A backend that failed, and how.

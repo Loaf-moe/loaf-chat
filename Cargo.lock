@@ -4803,6 +4803,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
+name = "kodecs-h264"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "859026f70aa8d3369150e37c94243346ab51654e41f7831440c918ce2b9d0752"
+
+[[package]]
 name = "konst"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5185,6 +5191,7 @@ dependencies = [
 name = "loaf-codecs"
 version = "0.1.0"
 dependencies = [
+ "kodecs-h264",
  "thiserror 2.0.21",
  "tracing",
 ]

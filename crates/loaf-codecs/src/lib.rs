@@ -4,11 +4,13 @@
 
 extern crate alloc;
 
+mod annex_b;
 mod backend;
 mod decoder;
 mod encoder;
 mod error;
 mod picture;
+mod software;
 
 pub use backend::BackendName;
 pub use decoder::{Decoded, Decoder};

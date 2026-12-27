@@ -85,6 +85,11 @@ impl Bitrate {
     pub const fn bits_a_second(self) -> u32 {
         self.0.get()
     }
+
+    /// Bits a second, as the type that is never zero.
+    pub(crate) const fn as_non_zero(self) -> NonZeroU32 {
+        self.0
+    }
 }
 
 /// Frames a second.

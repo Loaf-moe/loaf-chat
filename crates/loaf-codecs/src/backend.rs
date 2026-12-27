@@ -1,12 +1,14 @@
 //! Which machinery an encoder or a decoder runs on.
 
 use alloc::boxed::Box;
+use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
 
 use crate::encoder::{EncodedFrame, EncoderConfig, Keyframe};
 use crate::error::BackendError;
 use crate::picture::{Bitrate, CapturedPicture, Codec, DecodedPicture, Timestamp};
+use crate::software::h264::{SoftwareDecoder, SoftwareEncoder};
 
 /// The machinery an encoder or a decoder runs on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,10 +53,6 @@ pub(crate) trait DecoderBackend {
 
 /// Why a backend decoded nothing from an access unit.
 #[derive(Debug)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the first backend arrives with the software decoder")
-)]
 pub(crate) enum DecodeFailure {
     /// The bytes are not a frame of the codec; the decoder still works.
     Malformed,
@@ -78,10 +76,6 @@ pub(crate) struct EncoderOpener {
 
 impl EncoderOpener {
     /// The backend `name`, opened by `open`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the first backend arrives with the software encoder")
-    )]
     pub(crate) fn new(
         name: BackendName,
         open: impl Fn(&EncoderConfig) -> Result<Box<dyn EncoderBackend>, BackendError> + 'static,
@@ -113,10 +107,6 @@ pub(crate) struct DecoderOpener {
 
 impl DecoderOpener {
     /// The backend `name`, opened by `open`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the first backend arrives with the software decoder")
-    )]
     pub(crate) fn new(
         name: BackendName,
         open: impl Fn(Codec) -> Result<Box<dyn DecoderBackend>, BackendError> + 'static,
@@ -139,11 +129,16 @@ impl DecoderOpener {
 }
 
 /// The backends an encoder is opened on here, best first.
-pub(crate) const fn encoders() -> Vec<EncoderOpener> {
-    Vec::new()
+pub(crate) fn encoders() -> Vec<EncoderOpener> {
+    vec![EncoderOpener::new(BackendName::Software, SoftwareEncoder::open_backend)]
 }
 
 /// The backends a decoder of `codec` is opened on here, best first.
-pub(crate) const fn decoders(_codec: Codec) -> Vec<DecoderOpener> {
-    Vec::new()
+pub(crate) fn decoders(codec: Codec) -> Vec<DecoderOpener> {
+    match codec {
+        Codec::H264 => vec![DecoderOpener::new(BackendName::Software, |_| {
+            Ok(SoftwareDecoder::open_backend())
+        })],
+        Codec::Vp8 | Codec::Vp9 | Codec::Av1 => Vec::new(),
+    }
 }
