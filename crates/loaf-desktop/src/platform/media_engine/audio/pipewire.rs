@@ -11,6 +11,7 @@ mod playback;
 
 use alloc::sync::Arc;
 use core::future::poll_fn;
+use core::mem;
 use core::pin::pin;
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::task::Poll;
@@ -34,7 +35,7 @@ use tokio::task::JoinHandle;
 
 use self::client::{PipeWireError, StreamThread};
 use self::pipeline::{Cleaner, FRAME_SAMPLES, FarEnd, Framer, SAMPLE_RATE};
-use self::playback::{ConnectionId, Mix, Reader, TrackKey, supervise};
+use self::playback::{ConnectionId, Mix, Reader, StreamEvent, TrackKey, playback_health, supervise};
 use super::{DeviceUnusable, EngineAudio};
 use crate::messages;
 use crate::platform::media_engine::voices::capture_gain;
@@ -60,6 +61,15 @@ pub(super) struct Backend {
     /// Keeps the call's sound played while a connection is open. Taken
     /// only with the engine's state locked.
     playing: Mutex<Option<JoinHandle<()>>>,
+    /// Marked as changed each time the machine's devices change while a
+    /// connection is open.
+    devices_changed: watch::Sender<()>,
+    /// Keeps the machine's devices watched while a connection is open.
+    /// Taken only with the engine's state locked.
+    watching: Mutex<Option<JoinHandle<()>>>,
+    /// Held while a connection follows a change of the devices, so one
+    /// device that went away is reported once.
+    following: Mutex<()>,
 }
 
 impl Backend {
@@ -68,6 +78,9 @@ impl Backend {
     pub(super) fn last_closed(&self) {
         if let Some(playing) = lock(&self.playing).take() {
             playing.abort();
+        }
+        if let Some(watching) = lock(&self.watching).take() {
+            watching.abort();
         }
         self.playback.send_replace(None);
     }
@@ -124,11 +137,42 @@ impl EngineAudio {
             let supervised = supervise(
                 start,
                 self.backend.output_chosen.subscribe(),
-                self.backend.playback.clone(),
+                playback_health(self.backend.playback.clone()),
             );
             *playing = Some(tokio::spawn(supervised));
         }
+        let mut watching = lock(&self.backend.watching);
+        if watching.is_none() {
+            *watching = Some(tokio::spawn(watch_devices(self.backend.devices_changed.clone())));
+        }
         Ok(())
+    }
+
+    /// Takes in a change of the machine's devices for each direction with a
+    /// device in use, as [`EngineAudio::follow`] says. A capture or playback
+    /// that moves starts anew on what is in use now.
+    fn follow_devices(&self) -> Vec<MediaEvent> {
+        let _following = lock(&self.backend.following);
+        [AudioDirection::Input, AudioDirection::Output]
+            .into_iter()
+            .filter_map(|direction| {
+                let list = || match client::devices(direction) {
+                    Ok(devices) => Some(devices.list().clone()),
+                    Err(error) => {
+                        tracing::warn!(%error, ?direction, "couldn't list the devices after they changed");
+                        None
+                    }
+                };
+                let restart = |_: &_| {
+                    match direction {
+                        AudioDirection::Input => self.backend.input_chosen.send_replace(()),
+                        AudioDirection::Output => self.backend.output_chosen.send_replace(()),
+                    }
+                    Ok(())
+                };
+                self.follow(direction, list, restart)
+            })
+            .collect()
     }
 
     /// The machine's inputs and outputs, as `PipeWire` lists them.
@@ -257,10 +301,41 @@ impl<Track> MicrophoneMute<Track> {
     }
 }
 
+/// Marks `devices_changed` each time the machine's devices change, for as
+/// long as this runs, watching them again whenever the watch stops. A
+/// watch that starts again after one stopped marks it too: what changed
+/// meanwhile went untold.
+async fn watch_devices(devices_changed: watch::Sender<()>) {
+    let start = {
+        let devices_changed = devices_changed.clone();
+        move |stopped| {
+            let devices_changed = devices_changed.clone();
+            client::watch_devices(move || devices_changed.send_replace(()), stopped).map_err(|error| error.to_string())
+        }
+    };
+    let mut missed = false;
+    let report = move |event| match event {
+        StreamEvent::Started => {
+            if mem::take(&mut missed) {
+                devices_changed.send_replace(());
+            }
+        }
+        StreamEvent::Stopped(cause) | StreamEvent::NotStarted(cause) => {
+            missed = true;
+            tracing::warn!(cause, "PipeWire isn't telling when the machine's devices change");
+        }
+    };
+    // Nothing chooses another watch: kept, so the watch isn't stopped.
+    let (_kept, restart) = watch::channel(());
+    supervise(start, restart, report).await;
+}
+
 /// What a connection's audio waits for.
 pub(in crate::platform::media_engine) enum AudioNext {
     /// The call's sound stopped being played, or is played again.
     Playback,
+    /// The machine's devices changed.
+    Devices,
     /// `PipeWire` stopped capturing the microphone, for the reason it gives.
     MicrophoneStopped(String),
     /// Another input was chosen.
@@ -283,6 +358,8 @@ pub(in crate::platform::media_engine) struct ConnectionAudio {
     microphone_stops: UnboundedSender<String>,
     /// Marked as changed each time another input is chosen.
     input_chosen: watch::Receiver<()>,
+    /// Marked as changed each time the machine's devices change.
+    devices_changed: watch::Receiver<()>,
     /// The audio every connection shares.
     engine: Arc<EngineAudio>,
 }
@@ -315,6 +392,7 @@ impl ConnectionAudio {
             microphone_stopped,
             microphone_stops,
             input_chosen: engine.backend.input_chosen.subscribe(),
+            devices_changed: engine.backend.devices_changed.subscribe(),
             engine: Arc::clone(engine),
         }
     }
@@ -367,8 +445,9 @@ impl ConnectionAudio {
         }
     }
 
-    /// Waits for the call's sound to stop or come back, for `PipeWire` to
-    /// stop capturing the microphone, or for another input to be chosen.
+    /// Waits for the call's sound to stop or come back, for the machine's
+    /// devices to change, for `PipeWire` to stop capturing the microphone,
+    /// or for another input to be chosen.
     /// A capture that stops, or an input chosen, while the microphone's
     /// track is being published, as `publishing_idle` says it isn't, is
     /// taken once that is over. Nothing is lost when this stops being
@@ -376,12 +455,17 @@ impl ConnectionAudio {
     pub(in crate::platform::media_engine) async fn next(&mut self, publishing_idle: bool) -> AudioNext {
         // Fused: the engine, and with it the playback's changes, may be gone.
         let mut playback = pin!(self.playback.changed().fuse());
+        // Fused: the engine, and with it the devices' changes, may be gone.
+        let mut devices_changed = pin!(self.devices_changed.changed().fuse());
         let microphone_stopped = &mut self.microphone_stopped;
         // Fused: the engine, and with it the choice's changes, may be gone.
         let mut input_chosen = pin!(self.input_chosen.changed().fuse());
         poll_fn(|cx| {
             if matches!(playback.as_mut().poll(cx), Poll::Ready(Ok(()))) {
                 return Poll::Ready(AudioNext::Playback);
+            }
+            if matches!(devices_changed.as_mut().poll(cx), Poll::Ready(Ok(()))) {
+                return Poll::Ready(AudioNext::Devices);
             }
             // The connection keeps a sender.
             if publishing_idle && let Poll::Ready(Some(cause)) = microphone_stopped.poll_recv(cx) {
@@ -410,6 +494,11 @@ impl ConnectionAudio {
                     Some(message) => MediaEvent::PlaybackLost { message },
                     None => MediaEvent::PlaybackBack,
                 }]
+            }
+            AudioNext::Devices => {
+                let mut events = self.engine.follow_devices();
+                events.push(MediaEvent::InputsChanged);
+                events
             }
             AudioNext::MicrophoneStopped(cause) => {
                 let message = messages::pipewire_stopped(&cause);

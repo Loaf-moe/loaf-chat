@@ -5,15 +5,16 @@
 use alloc::rc::Rc;
 use core::cell::{Cell, RefCell};
 use core::fmt::{self, Display, Formatter};
+use std::collections::HashSet;
 use std::io::Cursor;
-use std::sync::mpsc::sync_channel;
+use std::sync::mpsc::{SyncSender, sync_channel};
 use std::thread::{Builder, JoinHandle};
 
 use livekit::webrtc::native::pipewire as webrtc_pipewire;
 use loaf_core::calls::AudioDirection;
 use pipewire::channel::{Receiver, Sender, channel};
 use pipewire::context::ContextRc;
-use pipewire::core::{CoreRc, PW_ID_CORE};
+use pipewire::core::{CoreRc, Listener, PW_ID_CORE};
 use pipewire::keys;
 use pipewire::main_loop::MainLoopRc;
 use pipewire::metadata::Metadata;
@@ -444,17 +445,30 @@ fn start(
     stopped: UnboundedSender<String>,
     process: impl FnMut(&Stream) + Send + 'static,
 ) -> Result<StreamThread, PipeWireError> {
+    on_thread(kind.name(), move |quit, started| {
+        run_stream(kind, target, process, stopped, quit, started)
+    })
+}
+
+/// Runs `run` on a thread of its own named `name`, and waits until it says
+/// it started. `run` gets what tells it to stop.
+///
+/// # Errors
+///
+/// The thread couldn't be made, or `run` failed before it started.
+fn on_thread(
+    name: &str,
+    run: impl FnOnce(Receiver<()>, Started) -> Result<(), PipeWireError> + Send + 'static,
+) -> Result<StreamThread, PipeWireError> {
     let (quit, quit_received) = channel();
     let (started, start) = sync_channel(1);
     let thread = Builder::new()
-        .name(kind.name().to_owned())
+        .name(name.to_owned())
         .spawn(move || {
-            let running = run_stream(kind, target, process, stopped, quit_received, || {
+            let failed = started.clone();
+            if let Err(error) = run(quit_received, Started(started)) {
                 // Only the waiting call is told; it is there until it hears.
-                let _told = started.send(Ok(()));
-            });
-            if let Err(error) = running {
-                let _told = started.send(Err(error));
+                let _told = failed.send(Err(error));
             }
         })
         .map_err(|error| PipeWireError {
@@ -468,9 +482,33 @@ fn start(
         Ok(Ok(())) => Ok(stream),
         Ok(Err(error)) => Err(error),
         Err(_) => Err(PipeWireError {
-            cause: "its thread ended before the stream started".to_owned(),
+            cause: "its thread ended before it started".to_owned(),
         }),
     }
+}
+
+/// Tells [`on_thread`]'s caller that the thread's work started.
+struct Started(SyncSender<Result<(), PipeWireError>>);
+
+impl Started {
+    /// Tells it.
+    fn tell(self) {
+        // Only the waiting call is told; it is there until it hears.
+        let _told = self.0.send(Ok(()));
+    }
+}
+
+/// Tells `stopped` why the connection to `PipeWire` was lost, for as long
+/// as what it returns is kept.
+fn tell_loss(core: &CoreRc, stopped: UnboundedSender<String>) -> Listener {
+    core.add_listener_local()
+        .error(move |id, _, _, message| {
+            if id == PW_ID_CORE {
+                // The connection is gone, and so is whoever listened.
+                let _told = stopped.send(message.to_owned());
+            }
+        })
+        .register()
 }
 
 /// Runs a stream of `kind` on this thread until `quit` is received;
@@ -485,24 +523,13 @@ fn run_stream(
     mut process: impl FnMut(&Stream) + 'static,
     stopped: UnboundedSender<String>,
     quit: Receiver<()>,
-    started: impl FnOnce(),
+    started: Started,
 ) -> Result<(), PipeWireError> {
     load()?;
     let main_loop = MainLoopRc::new(None)?;
     let context = ContextRc::new(&main_loop, None)?;
     let core = context.connect_rc(None)?;
-    let _core_listener = core
-        .add_listener_local()
-        .error({
-            let stopped = stopped.clone();
-            move |id, _, _, message| {
-                if id == PW_ID_CORE {
-                    // The connection is gone, and so is whoever listened.
-                    let _told = stopped.send(message.to_owned());
-                }
-            }
-        })
-        .register();
+    let _core_listener = tell_loss(&core, stopped.clone());
     let mut props = properties! {
         *keys::MEDIA_TYPE => "Audio",
         *keys::MEDIA_CATEGORY => kind.category(),
@@ -541,9 +568,139 @@ fn run_stream(
             }
         }
     });
-    started();
+    started.tell();
     main_loop.run();
     Ok(())
+}
+
+/// Calls `changed` whenever an input or output is added or removed, or
+/// another becomes the system's default, until what it returns is dropped.
+/// Why `PipeWire` stopped telling goes to `stopped`.
+///
+/// # Errors
+///
+/// `PipeWire` can't be reached.
+pub(super) fn watch_devices(
+    changed: impl Fn() + Send + 'static,
+    stopped: UnboundedSender<String>,
+) -> Result<StreamThread, PipeWireError> {
+    on_thread("loaf-devices", move |quit, started| {
+        run_watch(changed, stopped, quit, started)
+    })
+}
+
+/// Watches the devices on this thread as [`watch_devices`] says, until
+/// `quit` is received.
+///
+/// # Errors
+///
+/// `PipeWire` can't be loaded or reached.
+fn run_watch(
+    changed: impl Fn() + 'static,
+    stopped: UnboundedSender<String>,
+    quit: Receiver<()>,
+    started: Started,
+) -> Result<(), PipeWireError> {
+    load()?;
+    let main_loop = MainLoopRc::new(None)?;
+    let context = ContextRc::new(&main_loop, None)?;
+    let core = context.connect_rc(None)?;
+    let _core_listener = tell_loss(&core, stopped);
+    let registry = core.get_registry_rc()?;
+    // What `PipeWire` has when the watch starts isn't a change.
+    let listed = Rc::new(Cell::new(false));
+    let changed = Rc::new({
+        let listed = Rc::clone(&listed);
+        move || {
+            if listed.get() {
+                changed();
+            }
+        }
+    });
+    let seen = Rc::new(RefCell::new(Seen::default()));
+    // As in `devices`: the listener drops first, while its proxy exists.
+    let metadata = Rc::new(RefCell::new(None));
+    let _registry_listener = registry
+        .add_listener_local()
+        .global({
+            let (changed, seen, metadata, registry) = (
+                Rc::clone(&changed),
+                Rc::clone(&seen),
+                Rc::clone(&metadata),
+                registry.downgrade(),
+            );
+            move |global| {
+                if audio_node(global).is_some() {
+                    seen.borrow_mut().added(global.id);
+                    changed();
+                    return;
+                }
+                if is_default_metadata(global)
+                    && let Some(registry) = registry.upgrade()
+                    && let Ok(bound) = registry.bind::<Metadata, _>(global)
+                {
+                    let changed = Rc::clone(&changed);
+                    let listener = bound
+                        .add_listener_local()
+                        .property(move |_, key, _, _| {
+                            if names_a_default(key) {
+                                changed();
+                            }
+                            0_i32
+                        })
+                        .register();
+                    *metadata.borrow_mut() = Some((listener, bound));
+                }
+            }
+        })
+        .global_remove({
+            let changed = Rc::clone(&changed);
+            move |id| {
+                if seen.borrow_mut().removed(id) {
+                    changed();
+                }
+            }
+        })
+        .register();
+    // As in `devices`: the objects, then the metadata's answer.
+    for _ in 0..2_u8 {
+        round_trip(&main_loop, &core)?;
+    }
+    listed.set(true);
+    let _quit = quit.attach(main_loop.loop_(), {
+        let main_loop = main_loop.downgrade();
+        move |()| {
+            if let Some(main_loop) = main_loop.upgrade() {
+                main_loop.quit();
+            }
+        }
+    });
+    started.tell();
+    main_loop.run();
+    Ok(())
+}
+
+/// The inputs' and outputs' nodes the device watch has seen, by id: the
+/// registry gives only the id of an object that goes away.
+#[derive(Default)]
+struct Seen(HashSet<u32>);
+
+impl Seen {
+    /// The node `id` is an input or an output.
+    fn added(&mut self, id: u32) {
+        self.0.insert(id);
+    }
+
+    /// Whether the object `id` that went away was an input or an output.
+    fn removed(&mut self, id: u32) -> bool {
+        self.0.remove(&id)
+    }
+}
+
+/// Whether the default metadata's entry `key` changing may make another
+/// device the system's default; `None` clears every entry.
+fn names_a_default(key: Option<&str>) -> bool {
+    key.is_none_or(|key| key == default_key(AudioDirection::Input) || key == default_key(AudioDirection::Output))
 }
 
 /// The format streams are made in, as `PipeWire` takes it: 32-bit floats,
@@ -696,5 +853,35 @@ mod unit_tests {
             Some("alsa_input.rode")
         );
         assert_eq!(node_name_in("not json"), None);
+    }
+
+    #[test]
+    fn a_device_seen_then_removed_is_a_change_once() {
+        let mut seen = Seen::default();
+        seen.added(42);
+
+        assert!(seen.removed(42));
+        assert!(!seen.removed(42));
+    }
+
+    #[test]
+    fn an_object_never_seen_as_a_device_going_away_is_no_change() {
+        let mut seen = Seen::default();
+        seen.added(42);
+
+        assert!(!seen.removed(7));
+    }
+
+    #[test]
+    fn only_the_default_devices_in_the_metadata_are_changes() {
+        for (key, is_change) in [
+            (Some("default.audio.source"), true),
+            (Some("default.audio.sink"), true),
+            (None, true),
+            (Some("default.configured.audio.sink"), false),
+            (Some("default.video.source"), false),
+        ] {
+            assert_eq!(names_a_default(key), is_change, "{key:?}");
+        }
     }
 }

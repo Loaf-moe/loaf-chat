@@ -20,7 +20,7 @@ use loaf_core::calls::{
 use loaf_core::ports::media_engine::{DeviceNotUsed, MediaError, MediaEvent, MicrophoneError};
 use tokio::sync::watch;
 
-use super::devices::{DeviceChange, Listed};
+use super::devices::Listed;
 use super::{DeviceUnusable, EngineAudio};
 use crate::platform::media_engine::voices::capture_gain;
 use crate::platform::media_engine::{MICROPHONE_TRACK, MicrophoneMute, Sound, lock};
@@ -77,33 +77,18 @@ impl EngineAudio {
 
     /// Takes in a change of the machine's devices: moves to the system's
     /// default where the device in use went away or the default is another
-    /// now, and reports each device that went away. The machine is asked
-    /// with nothing locked.
+    /// now, and reports each device that went away.
     fn follow_devices(&self, audio: &PlatformAudio) -> Vec<MediaEvent> {
-        let mut events = Vec::new();
-        for direction in FOLLOWED_DIRECTIONS {
-            let Some(in_use) = self.state().in_use(direction).clone() else {
-                continue;
-            };
-            let list = list_devices(audio, direction);
-            let change = in_use.after(&list);
-            if change == DeviceChange::None {
-                continue;
-            }
-            let Some(default) = list.select(&DeviceChoice::SystemDefault) else {
-                continue;
-            };
-            if let Err(unusable) = switch_device(audio, direction, default.index) {
-                let error = unusable.into_message(direction);
-                tracing::warn!(error, ?direction, "couldn't move to the system's default device");
-                continue;
-            }
-            if let DeviceChange::FellBack { gone, now } = change {
-                events.push(MediaEvent::DeviceFellBack { direction, gone, now });
-            }
-            self.set_in_use(direction, default.in_use);
-        }
-        events
+        FOLLOWED_DIRECTIONS
+            .into_iter()
+            .filter_map(|direction| {
+                self.follow(
+                    direction,
+                    || Some(list_devices(audio, direction)),
+                    |selected| switch_device(audio, direction, selected.index),
+                )
+            })
+            .collect()
     }
 
     /// The machine's inputs and outputs, as `WebRTC` lists them.

@@ -14,7 +14,7 @@ use alloc::sync::Arc;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use loaf_core::calls::{AudioDirection, DeviceChoice, Volume};
-use loaf_core::ports::media_engine::MicrophoneError;
+use loaf_core::ports::media_engine::{MediaEvent, MicrophoneError};
 
 #[cfg(all(target_os = "linux", feature = "pipewire"))]
 use self::pipewire as backend;
@@ -22,7 +22,7 @@ use self::pipewire as backend;
 use self::webrtc as backend;
 
 pub(super) use self::backend::{AudioNext, ConnectionAudio, MicrophoneCapture};
-use self::devices::InUse;
+use self::devices::{DeviceChange, InUse, Listed, Selected};
 use crate::messages;
 
 /// The audio every connection shares: what was chosen, and what is in use
@@ -153,6 +153,37 @@ impl EngineAudio {
             *state.in_use(direction) = Some(device);
         }
     }
+
+    /// Takes in a change of the machine's devices of `direction`, which
+    /// `list` gives, or `None` where they couldn't be listed: moves through
+    /// `switch` to what the choice makes of them where the device in use
+    /// went away or the system's default is another now. Reports a device
+    /// that went away. Nothing is locked while listing or switching.
+    fn follow(
+        &self,
+        direction: AudioDirection,
+        list: impl FnOnce() -> Option<Listed>,
+        switch: impl FnOnce(&Selected) -> Result<(), DeviceUnusable>,
+    ) -> Option<MediaEvent> {
+        let in_use = self.state().in_use(direction).clone()?;
+        let list = list()?;
+        let change = in_use.after(&list);
+        if change == DeviceChange::None {
+            return None;
+        }
+        let choice = self.state().choice(direction).clone();
+        let selected = list.select(&choice)?;
+        if let Err(unusable) = switch(&selected) {
+            let error = unusable.into_message(direction);
+            tracing::warn!(error, ?direction, "couldn't move to the system's default device");
+            return None;
+        }
+        self.set_in_use(direction, selected.in_use);
+        match change {
+            DeviceChange::FellBack { gone, now } => Some(MediaEvent::DeviceFellBack { direction, gone, now }),
+            DeviceChange::None | DeviceChange::Followed => None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -161,8 +192,11 @@ mod unit_tests {
 
     use loaf_core::calls::{AudioDirection, DeviceChoice};
 
-    use super::EngineAudio;
-    use super::devices::InUse;
+    use loaf_core::calls::DeviceName;
+    use loaf_core::ports::media_engine::MediaEvent;
+
+    use super::devices::{InUse, Listed};
+    use super::{DeviceUnusable, EngineAudio};
 
     /// The speakers, in use as the system's default.
     fn speakers() -> InUse {
@@ -196,5 +230,143 @@ mod unit_tests {
         audio.set_in_use(AudioDirection::Input, speakers());
 
         assert_eq!(audio.state().input_in_use, None);
+    }
+
+    /// The input `name`, in use as itself.
+    fn input(name: &str) -> InUse {
+        InUse {
+            choice: DeviceChoice::Device(DeviceName::from(name)),
+            name: name.to_owned(),
+        }
+    }
+
+    /// The machine's devices `names`, the first being the system's default.
+    fn devices(names: &[&str]) -> Listed {
+        let default = names.first().map(|name| format!("default ({name})"));
+        Listed::read(default.into_iter().chain(names.iter().map(|&name| name.to_owned())))
+    }
+
+    /// The audio of one open connection, `in_use` capturing.
+    fn capturing(in_use: InUse) -> (Arc<EngineAudio>, super::OpenConnection) {
+        let audio = Arc::new(EngineAudio::default());
+        let open = audio.count_open();
+        audio.set_in_use(AudioDirection::Input, in_use);
+        (audio, open)
+    }
+
+    #[test]
+    fn a_device_that_went_away_is_reported_and_the_default_taken_into_use() {
+        let (audio, _open) = capturing(input("Headset"));
+        let mut switched = None;
+
+        let event = audio.follow(
+            AudioDirection::Input,
+            || Some(devices(&["Built-in"])),
+            |selected| {
+                switched = Some(selected.index);
+                Ok(())
+            },
+        );
+
+        assert_eq!(
+            event,
+            Some(MediaEvent::DeviceFellBack {
+                direction: AudioDirection::Input,
+                gone: "Headset".to_owned(),
+                now: "Built-in".to_owned(),
+            })
+        );
+        assert_eq!(switched, Some(0));
+        assert_eq!(
+            audio.state().input_in_use,
+            Some(InUse {
+                choice: DeviceChoice::SystemDefault,
+                name: "Built-in".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn a_new_system_default_is_followed_without_a_report() {
+        let (audio, _open) = capturing(InUse {
+            choice: DeviceChoice::SystemDefault,
+            name: "Built-in".to_owned(),
+        });
+        let mut switched = None;
+
+        let event = audio.follow(
+            AudioDirection::Input,
+            || Some(devices(&["Headset", "Built-in"])),
+            |selected| {
+                switched = Some(selected.index);
+                Ok(())
+            },
+        );
+
+        assert_eq!(event, None);
+        assert_eq!(switched, Some(0));
+        assert_eq!(
+            audio.state().input_in_use.clone().map(|in_use| in_use.name),
+            Some("Headset".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_device_still_on_the_machine_stays_in_use() {
+        let (audio, _open) = capturing(input("Headset"));
+        let mut switched = false;
+
+        let event = audio.follow(
+            AudioDirection::Input,
+            || Some(devices(&["Built-in", "Headset"])),
+            |_| {
+                switched = true;
+                Ok(())
+            },
+        );
+
+        assert_eq!(event, None);
+        assert!(!switched);
+        assert_eq!(audio.state().input_in_use, Some(input("Headset")));
+    }
+
+    #[test]
+    fn a_switch_that_fails_reports_nothing_and_keeps_the_device_in_use() {
+        let (audio, _open) = capturing(input("Headset"));
+
+        let event = audio.follow(
+            AudioDirection::Input,
+            || Some(devices(&["Built-in"])),
+            |_| {
+                Err(DeviceUnusable::NotSwitched {
+                    message: "busy".to_owned(),
+                })
+            },
+        );
+
+        assert_eq!(event, None);
+        assert_eq!(audio.state().input_in_use, Some(input("Headset")));
+    }
+
+    #[test]
+    fn nothing_is_followed_while_no_device_is_in_use() {
+        let audio = Arc::new(EngineAudio::default());
+        let _open = audio.count_open();
+        let (mut listed, mut switched) = (false, false);
+
+        let event = audio.follow(
+            AudioDirection::Input,
+            || {
+                listed = true;
+                Some(devices(&["Built-in"]))
+            },
+            |_| {
+                switched = true;
+                Ok(())
+            },
+        );
+
+        assert_eq!(event, None);
+        assert!(!listed && !switched);
     }
 }

@@ -616,10 +616,13 @@ and set.
   so its synthetic device drives the tracks. The stream starts with the
   first connection and stops with the last; when it stops or can't be
   started, the engine reports `PlaybackLost` and starts it again after
-  1 s, doubling to 8 s, then `PlaybackBack`. The machine's devices aren't
-  followed as they change: `PipeWire` itself moves a stream whose device
-  goes away. Without the feature, both directions are the device
-  module's.
+  1 s, doubling to 8 s, then `PlaybackBack`. While a connection is open,
+  `PipeWire`'s registry is watched for inputs and outputs coming and going
+  and for another default; each change is followed as the device module's
+  are (`DeviceFellBack`, then `InputsChanged`), the capture or playback
+  starting anew on what is in use. The watch starts again the same way
+  playback does, and checks the devices once it is back. Without the
+  feature, both directions are the device module's.
 - `ui/`: the components the wires name (a slider, the pickers' select or
   menu, the per-person control), each on gpui-component's.
 - `features/shell/`: the controls where the wires put them, drawn from

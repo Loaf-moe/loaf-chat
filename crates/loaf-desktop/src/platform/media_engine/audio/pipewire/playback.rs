@@ -182,40 +182,64 @@ fn sample(pcm: i16) -> f32 {
     f32::from(pcm) / 32_768.0
 }
 
-/// How long playback waits before it is tried again the first time.
+/// How long a stream waits before it is tried again the first time.
 const FIRST_WAIT: Duration = Duration::from_secs(1);
 
-/// The longest playback waits before it is tried again: each wait doubles
+/// The longest a stream waits before it is tried again: each wait doubles
 /// up to it.
 const LONGEST_WAIT: Duration = Duration::from_secs(8);
 
-/// Keeps a stream playing for as long as this runs: starts one with
+/// What happened to a stream [`supervise`] keeps running.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum StreamEvent {
+    /// It started.
+    Started,
+    /// It stopped, for the reason `PipeWire` gave.
+    Stopped(String),
+    /// It couldn't be started, for this reason.
+    NotStarted(String),
+}
+
+/// A report for [`supervise`] that keeps whether the call's sound plays in
+/// `health`: `None` while it does, why not while it doesn't.
+pub(super) fn playback_health(health: watch::Sender<Option<String>>) -> impl FnMut(StreamEvent) {
+    move |event| {
+        let now = match event {
+            StreamEvent::Started => None,
+            StreamEvent::Stopped(cause) => Some(messages::pipewire_stopped_playing(&cause)),
+            StreamEvent::NotStarted(cause) => Some(cause),
+        };
+        tell(&health, now);
+    }
+}
+
+/// Keeps a stream running for as long as this runs: starts one with
 /// `start`, and starts one again whenever it stops or can't be started,
 /// waiting longer each time it failed in a row. `start` gets where the
 /// stream tells why it stopped, in `PipeWire`'s words, and gives back the
-/// stream, which plays until it is dropped, or why it couldn't be started.
-/// Whether it plays is in `health`: `None` while it does, why not while
-/// it doesn't. Each change of `chosen` starts the stream anew, at once.
+/// stream, which runs until it is dropped, or why it couldn't be started.
+/// Each of these goes to `report`. Each change of `restart` starts the
+/// stream anew, at once.
 pub(super) async fn supervise<S>(
     mut start: impl FnMut(UnboundedSender<String>) -> Result<S, String>,
-    mut chosen: watch::Receiver<()>,
-    health: watch::Sender<Option<String>>,
+    mut restart: watch::Receiver<()>,
+    mut report: impl FnMut(StreamEvent),
 ) {
     let mut wait = FIRST_WAIT;
     loop {
         let (stops, mut stopped) = unbounded_channel();
         match start(stops) {
             Ok(stream) => {
-                tell(&health, None);
+                report(StreamEvent::Started);
                 wait = FIRST_WAIT;
                 select! {
                     cause = stopped.recv() => {
                         drop(stream);
                         // The stream's sender goes with its thread.
                         let cause = cause.unwrap_or_else(|| "its thread ended".to_owned());
-                        tell(&health, Some(messages::pipewire_stopped_playing(&cause)));
+                        report(StreamEvent::Stopped(cause));
                     }
-                    changed = chosen.changed() => {
+                    changed = restart.changed() => {
                         drop(stream);
                         if changed.is_err() {
                             return;
@@ -224,11 +248,11 @@ pub(super) async fn supervise<S>(
                     }
                 }
             }
-            Err(cause) => tell(&health, Some(cause)),
+            Err(cause) => report(StreamEvent::NotStarted(cause)),
         }
         select! {
             () = sleep(wait) => wait = wait.saturating_mul(2).min(LONGEST_WAIT),
-            changed = chosen.changed() => {
+            changed = restart.changed() => {
                 if changed.is_err() {
                     return;
                 }
@@ -413,7 +437,7 @@ mod unit_tests {
                 }
             },
             chosen,
-            health,
+            playback_health(health),
         ));
         Supervised {
             starts,
@@ -591,5 +615,42 @@ mod unit_tests {
         advance(LONGEST_WAIT).await;
         settle().await;
         assert_eq!(starts.lock().unwrap().at.len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stream_started_again_after_it_stopped_says_it_started() {
+        let reports = Arc::new(Mutex::new(Vec::new()));
+        let (_choose, chosen) = watch::channel(());
+        let stops = Arc::new(Mutex::new(None));
+        let _task = tokio::spawn(supervise(
+            {
+                let stops = Arc::clone(&stops);
+                move |stopped| {
+                    *stops.lock().unwrap() = Some(stopped);
+                    Ok::<(), String>(())
+                }
+            },
+            chosen,
+            {
+                let reports = Arc::clone(&reports);
+                move |event| reports.lock().unwrap().push(event)
+            },
+        ));
+        settle().await;
+
+        let stopped = stops.lock().unwrap().take().unwrap();
+        stopped.send("connection reset".to_owned()).unwrap();
+        settle().await;
+        advance(FIRST_WAIT).await;
+        settle().await;
+
+        assert_eq!(
+            *reports.lock().unwrap(),
+            vec![
+                StreamEvent::Started,
+                StreamEvent::Stopped("connection reset".to_owned()),
+                StreamEvent::Started,
+            ]
+        );
     }
 }
