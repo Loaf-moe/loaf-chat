@@ -30,8 +30,8 @@ use pipewire::types::ObjectType;
 use serde::Deserialize;
 use tokio::sync::mpsc::UnboundedSender;
 
-use super::audio_pipeline::SAMPLE_RATE;
-use super::devices::Listed;
+use super::super::devices::Listed;
+use super::pipeline::SAMPLE_RATE;
 use crate::messages;
 
 /// The inputs or the outputs `PipeWire` has, as the device list knows

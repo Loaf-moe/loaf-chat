@@ -1,26 +1,16 @@
 //! A call's media over `LiveKit`: connects to an SFU, plays what its
-//! participants send through `WebRTC`'s own audio device, and decrypts with
-//! the keys the core hands over.
+//! participants send, and decrypts with the keys the core hands over.
 
-/// What the microphone's sound goes through before it is sent.
-#[cfg(all(target_os = "linux", feature = "pipewire"))]
-mod audio_pipeline;
+/// A call's audio, and the backend that captures and plays it.
+mod audio;
 /// This device's camera on a connection.
 mod camera;
 /// The thread that encodes the camera's pictures.
 mod camera_encoder;
-/// The machine's audio devices and which a call uses.
-mod devices;
 /// The thread that decodes one received picture's frames.
 mod picture_decoder;
 /// The pictures a connection carries, and their frames.
 mod pictures;
-/// The call's audio through `PipeWire`.
-#[cfg(all(target_os = "linux", feature = "pipewire"))]
-mod pipewire;
-/// The call's sound as Loaf plays it.
-#[cfg(all(target_os = "linux", feature = "pipewire"))]
-mod playback;
 /// This device's screen share on a connection.
 mod share;
 /// Who is speaking and muted, and `WebRTC`'s volume scales.
@@ -31,37 +21,26 @@ use alloc::sync::Arc;
 use core::future::poll_fn;
 use core::mem;
 use core::pin::pin;
-#[cfg(all(target_os = "linux", feature = "pipewire"))]
-use core::sync::atomic::{AtomicU64, Ordering};
 use core::task::Poll;
-use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
 use futures_util::FutureExt as _;
 use futures_util::future::BoxFuture;
-#[cfg(not(all(target_os = "linux", feature = "pipewire")))]
-use livekit::PlatformAudio;
 use livekit::e2ee::key_provider::{KeyProvider, KeyProviderOptions};
 use livekit::e2ee::manager::E2eeManager;
 use livekit::e2ee::{E2eeOptions, EncryptionType};
 use livekit::id::ParticipantIdentity;
 use livekit::options::TrackPublishOptions;
 use livekit::participant::LocalParticipant;
-#[cfg(not(all(target_os = "linux", feature = "pipewire")))]
-use livekit::participant::RemoteParticipant;
 use livekit::rtc_engine::EngineError;
-#[cfg(not(all(target_os = "linux", feature = "pipewire")))]
-use livekit::rtc_engine::lk_runtime::LkRuntime;
-use livekit::track::{LocalAudioTrack, LocalTrack, RemoteTrack, TrackKind, TrackSource};
+use livekit::track::{LocalAudioTrack, LocalTrack, TrackKind, TrackSource};
 use livekit::webrtc::native::frame_cryptor::KeyDerivationAlgorithm;
-#[cfg(not(all(target_os = "linux", feature = "pipewire")))]
-use livekit::webrtc::peer_connection_factory::native::PeerConnectionFactoryExt as _;
 use livekit::{DisconnectReason, Room, RoomError, RoomEvent, RoomOptions};
 use livekit_signaling::SignalError;
 use loaf_core::calls::{
-    AudioDevices, AudioDevicesError, AudioDirection, CameraChoice, CameraError, Cameras, DeviceChoice, DeviceName,
-    PlayedVolume, ScreenSharing, ShareQuality, Volume,
+    AudioDevices, AudioDevicesError, AudioDirection, CameraChoice, CameraError, Cameras, DeviceChoice, PlayedVolume,
+    ScreenSharing, ShareQuality, Volume,
 };
 use loaf_core::ports::media_engine::{
     CameraUnsent, DeviceNotUsed, MediaConnection, MediaEncryption, MediaEnd, MediaEngine, MediaError, MediaEvent,
@@ -70,40 +49,19 @@ use loaf_core::ports::media_engine::{
 use rustls::crypto::aws_lc_rs;
 use sync_wrapper::SyncWrapper;
 use tokio::sync::mpsc::UnboundedReceiver;
-#[cfg(all(target_os = "linux", feature = "pipewire"))]
-use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio::sync::watch;
-#[cfg(all(target_os = "linux", feature = "pipewire"))]
-use tokio::task::JoinHandle;
 
+use self::audio::{AudioNext, ConnectionAudio, EngineAudio, MicrophoneCapture, OpenConnection};
 use self::camera::{Camera, CameraStart, CameraTrack, begin_camera};
-use self::devices::InUse;
-#[cfg(not(all(target_os = "linux", feature = "pipewire")))]
-use self::devices::{DeviceChange, Listed};
 pub use self::picture_decoder::Wanted;
 use self::pictures::ConnectionPictures;
 pub use self::pictures::{PictureFrames, PictureSubscription};
 use self::share::{ShareOver, ShareStart, ShareSwitch, StartedShare, start_share};
-#[cfg(all(target_os = "linux", feature = "pipewire"))]
-use livekit::webrtc::audio_frame::AudioFrame;
-#[cfg(all(target_os = "linux", feature = "pipewire"))]
-use livekit::webrtc::audio_source::native::NativeAudioSource;
-#[cfg(all(target_os = "linux", feature = "pipewire"))]
-use livekit::webrtc::audio_source::{AudioSourceOptions, RtcAudioSource};
 
-#[cfg(all(target_os = "linux", feature = "pipewire"))]
-use self::audio_pipeline::{Cleaner, FRAME_SAMPLES, Framer, SAMPLE_RATE};
-#[cfg(all(target_os = "linux", feature = "pipewire"))]
-use self::pipewire::{PipeWireError, StreamThread};
-#[cfg(all(target_os = "linux", feature = "pipewire"))]
-use self::playback::{ConnectionId, Mix, Reader, TrackKey, supervise};
-#[cfg(not(all(target_os = "linux", feature = "pipewire")))]
-use self::voices::track_volume;
-use self::voices::{Participant, capture_gain};
+use self::voices::Participant;
 use super::camera::list as list_cameras;
 use super::device_access::{Access, GuardedDevice};
 use super::screen_capture::SCREEN_SHARING;
-use crate::messages;
 
 /// How many of a sender's ratcheted keys are tried for a frame; Element
 /// Call's value, which every sender in a call assumes.
@@ -128,300 +86,6 @@ pub struct LiveKitEngine {
     pictures: PictureFrames,
 }
 
-/// The audio every connection shares: what was chosen, and what is in use
-/// while a connection is open.
-#[derive(Default)]
-struct EngineAudio {
-    /// What was chosen and what is in use.
-    state: Mutex<AudioState>,
-    /// Marked as changed each time the machine's devices change.
-    #[cfg(not(all(target_os = "linux", feature = "pipewire")))]
-    devices_changed: watch::Sender<()>,
-    /// Marked as changed each time another input is chosen while one is
-    /// captured from.
-    #[cfg(all(target_os = "linux", feature = "pipewire"))]
-    input_chosen: watch::Sender<()>,
-    /// Marked as changed each time another output is chosen while the call
-    /// is played.
-    #[cfg(all(target_os = "linux", feature = "pipewire"))]
-    output_chosen: watch::Sender<()>,
-    /// Every connection's sound, as it is played.
-    #[cfg(all(target_os = "linux", feature = "pipewire"))]
-    mix: Arc<Mutex<Mix>>,
-    /// Why the call's sound isn't played; `None` while it is.
-    #[cfg(all(target_os = "linux", feature = "pipewire"))]
-    playback: watch::Sender<Option<String>>,
-    /// The number the next connection is told apart by.
-    #[cfg(all(target_os = "linux", feature = "pipewire"))]
-    next_connection: AtomicU64,
-    /// Held while `WebRTC` is told who watches the machine's devices, which
-    /// it takes from one caller at a time.
-    #[cfg(not(all(target_os = "linux", feature = "pipewire")))]
-    watching: Mutex<()>,
-}
-
-/// What was chosen for a call's audio, and what is in use.
-#[derive(Default)]
-struct AudioState {
-    /// What to capture from.
-    input: DeviceChoice,
-    /// What to play on.
-    output: DeviceChoice,
-    /// How loud the microphone is sent.
-    microphone_volume: Volume,
-    /// What is captured from; `None` while nothing is.
-    input_in_use: Option<InUse>,
-    /// What is played on; `None` while no connection is open.
-    output_in_use: Option<InUse>,
-    /// How many connections are open.
-    open: usize,
-    /// Keeps the call's sound played while a connection is open.
-    #[cfg(all(target_os = "linux", feature = "pipewire"))]
-    playing: Option<JoinHandle<()>>,
-}
-
-impl AudioState {
-    /// What is in use for `direction`.
-    const fn in_use(&mut self, direction: AudioDirection) -> &mut Option<InUse> {
-        match direction {
-            AudioDirection::Input => &mut self.input_in_use,
-            AudioDirection::Output => &mut self.output_in_use,
-        }
-    }
-
-    /// What was chosen for `direction`.
-    const fn choice(&self, direction: AudioDirection) -> &DeviceChoice {
-        match direction {
-            AudioDirection::Input => &self.input,
-            AudioDirection::Output => &self.output,
-        }
-    }
-}
-
-/// A connection counted as open until this is dropped.
-struct OpenConnection(Arc<EngineAudio>);
-
-impl Drop for OpenConnection {
-    /// With the last connection closed, the call's sound isn't played and
-    /// nothing is in use.
-    fn drop(&mut self) {
-        let mut state = self.0.state();
-        state.open = state.open.saturating_sub(1);
-        if state.open == 0 {
-            state.input_in_use = None;
-            state.output_in_use = None;
-            #[cfg(all(target_os = "linux", feature = "pipewire"))]
-            if let Some(playing) = state.playing.take() {
-                playing.abort();
-            }
-            #[cfg(all(target_os = "linux", feature = "pipewire"))]
-            self.0.playback.send_replace(None);
-        }
-    }
-}
-
-/// Why a device of the machine can't be captured from or played on.
-enum DeviceUnusable {
-    /// The machine has none for that direction.
-    NoDevice,
-    /// `WebRTC` couldn't switch to it, in its own words.
-    NotSwitched {
-        /// `WebRTC`'s own text.
-        message: String,
-    },
-}
-
-impl DeviceUnusable {
-    /// Why, in words, for a device that captures or plays as `direction`
-    /// says.
-    fn into_message(self, direction: AudioDirection) -> String {
-        match self {
-            Self::NoDevice => messages::no_device_found(direction).to_owned(),
-            Self::NotSwitched { message } => message,
-        }
-    }
-}
-
-impl From<DeviceUnusable> for MicrophoneError {
-    /// Why the microphone isn't published, when its input is what can't be
-    /// used.
-    fn from(unusable: DeviceUnusable) -> Self {
-        match unusable {
-            DeviceUnusable::NoDevice => Self::NoInputDevice,
-            DeviceUnusable::NotSwitched { message } => Self::InputNotOpened { message },
-        }
-    }
-}
-
-impl EngineAudio {
-    /// What was chosen and what is in use. A poisoned lock only means a
-    /// panic elsewhere; each value is assigned whole.
-    fn state(&self) -> MutexGuard<'_, AudioState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Whether a connection is open, and so `WebRTC`'s audio device on.
-    #[cfg(not(all(target_os = "linux", feature = "pipewire")))]
-    fn is_open(&self) -> bool {
-        self.state().open > 0
-    }
-
-    /// Counts one more connection as open, until what it returns is
-    /// dropped. A connection is counted before it takes a device into use:
-    /// the last one closing then leaves that device in use.
-    fn count_open(self: &Arc<Self>) -> OpenConnection {
-        let mut state = self.state();
-        state.open = state.open.saturating_add(1);
-        OpenConnection(Arc::clone(self))
-    }
-
-    /// Holds `device` as what `direction` uses, while a connection is open.
-    fn set_in_use(&self, direction: AudioDirection, device: InUse) {
-        let mut state = self.state();
-        if state.open > 0 {
-            *state.in_use(direction) = Some(device);
-        }
-    }
-
-    /// Captures from or plays on what was chosen for `direction`, or the
-    /// system's default when the machine doesn't have it. The machine is
-    /// asked with nothing locked, since it can take a while to answer.
-    ///
-    /// # Errors
-    ///
-    /// The machine has no such device, or `WebRTC` couldn't switch to it.
-    #[cfg(not(all(target_os = "linux", feature = "pipewire")))]
-    fn use_chosen(&self, audio: &PlatformAudio, direction: AudioDirection) -> Result<(), DeviceUnusable> {
-        let choice = self.state().choice(direction).clone();
-        let list = list_devices(audio, direction);
-        let selected = list.select(&choice).ok_or(DeviceUnusable::NoDevice)?;
-        switch_device(audio, direction, selected.index)?;
-        self.set_in_use(direction, selected.in_use);
-        Ok(())
-    }
-
-    /// The `PipeWire` node to capture from or play on for what was chosen
-    /// for `direction`, or `None` to follow the system's default, which is
-    /// then in use. The machine is asked with nothing locked.
-    ///
-    /// # Errors
-    ///
-    /// `PipeWire` can't be reached, or has no device of `direction`.
-    #[cfg(all(target_os = "linux", feature = "pipewire"))]
-    fn chosen_device(&self, direction: AudioDirection) -> Result<Option<String>, DeviceUnusable> {
-        let choice = self.state().choice(direction).clone();
-        let devices = pipewire::devices(direction).map_err(|error| DeviceUnusable::NotSwitched {
-            message: error.to_string(),
-        })?;
-        let selected = devices.list().select(&choice).ok_or(DeviceUnusable::NoDevice)?;
-        let target = devices.target(selected.index);
-        self.set_in_use(direction, selected.in_use);
-        Ok(target)
-    }
-
-    /// Plays every connection's sound on the output that was chosen, from
-    /// now until the last connection closes, starting it again whenever it
-    /// stops. Needs a Tokio runtime.
-    ///
-    /// # Errors
-    ///
-    /// [`MediaError::NoAudioOutput`] when `PipeWire` can't be reached or has
-    /// no output to play on.
-    #[cfg(all(target_os = "linux", feature = "pipewire"))]
-    fn play_connections(self: &Arc<Self>) -> Result<(), MediaError> {
-        self.chosen_device(AudioDirection::Output)
-            .map_err(|unusable| MediaError::NoAudioOutput {
-                message: unusable.into_message(AudioDirection::Output),
-            })?;
-        let mut state = self.state();
-        if state.playing.is_none() {
-            let engine = Arc::clone(self);
-            let start = move |stopped| {
-                let target = engine
-                    .chosen_device(AudioDirection::Output)
-                    .map_err(|unusable| unusable.into_message(AudioDirection::Output))?;
-                let mix = Arc::clone(&engine.mix);
-                pipewire::play(target, move |out| lock(&mix).fill(out), stopped).map_err(|error| error.to_string())
-            };
-            let playing = supervise(start, self.output_chosen.subscribe(), self.playback.clone());
-            state.playing = Some(tokio::spawn(playing));
-        }
-        Ok(())
-    }
-
-    /// Sends the microphone at the volume that was set.
-    #[cfg(not(all(target_os = "linux", feature = "pipewire")))]
-    fn apply_microphone_volume(&self) {
-        let gain = capture_gain(self.state().microphone_volume);
-        if !LkRuntime::instance().pc_factory().set_capture_gain(gain) {
-            tracing::warn!("WebRTC has no audio processing to set the microphone's volume with");
-        }
-    }
-
-    /// Takes in a change of the machine's devices: moves to the system's
-    /// default where the device in use went away or the default is another
-    /// now, and reports each device that went away. The machine is asked
-    /// with nothing locked.
-    #[cfg(not(all(target_os = "linux", feature = "pipewire")))]
-    fn follow_devices(&self, audio: &PlatformAudio) -> Vec<MediaEvent> {
-        let mut events = Vec::new();
-        for direction in FOLLOWED_DIRECTIONS {
-            let Some(in_use) = self.state().in_use(direction).clone() else {
-                continue;
-            };
-            let list = list_devices(audio, direction);
-            let change = in_use.after(&list);
-            if change == DeviceChange::None {
-                continue;
-            }
-            let Some(default) = list.select(&DeviceChoice::SystemDefault) else {
-                continue;
-            };
-            if let Err(unusable) = switch_device(audio, direction, default.index) {
-                let error = unusable.into_message(direction);
-                tracing::warn!(error, ?direction, "couldn't move to the system's default device");
-                continue;
-            }
-            if let DeviceChange::FellBack { gone, now } = change {
-                events.push(MediaEvent::DeviceFellBack { direction, gone, now });
-            }
-            self.set_in_use(direction, default.in_use);
-        }
-        events
-    }
-}
-
-/// The directions whose devices `WebRTC` captures from or plays on, and
-/// so follows as the machine's devices change.
-#[cfg(not(all(target_os = "linux", feature = "pipewire")))]
-const FOLLOWED_DIRECTIONS: [AudioDirection; 2] = [AudioDirection::Input, AudioDirection::Output];
-
-/// The inputs or the outputs `WebRTC` lists now.
-#[cfg(not(all(target_os = "linux", feature = "pipewire")))]
-fn list_devices(audio: &PlatformAudio, direction: AudioDirection) -> Listed {
-    match direction {
-        AudioDirection::Input => Listed::read(audio.recording_devices().map(|device| device.name)),
-        AudioDirection::Output => Listed::read(audio.playout_devices().map(|device| device.name)),
-    }
-}
-
-/// Moves capture or playout to the device at `index` of `WebRTC`'s list,
-/// also while it is running.
-///
-/// # Errors
-///
-/// `WebRTC` couldn't switch to it.
-#[cfg(not(all(target_os = "linux", feature = "pipewire")))]
-fn switch_device(audio: &PlatformAudio, direction: AudioDirection, index: usize) -> Result<(), DeviceUnusable> {
-    let switched = match direction {
-        AudioDirection::Input => audio.switch_recording_device_by_index(index),
-        AudioDirection::Output => audio.switch_playout_device_by_index(index),
-    };
-    switched.map_err(|error| DeviceUnusable::NotSwitched {
-        message: error.to_string(),
-    })
-}
-
 #[async_trait]
 impl MediaEngine for LiveKitEngine {
     async fn connect(
@@ -433,50 +97,17 @@ impl MediaEngine for LiveKitEngine {
         // Before anything is dialled: a machine with nothing to play on
         // connects to nothing.
         let open = self.audio.count_open();
-        #[cfg(not(all(target_os = "linux", feature = "pipewire")))]
-        let audio = self.open_audio_output()?;
-        #[cfg(all(target_os = "linux", feature = "pipewire"))]
-        self.audio.play_connections()?;
+        let audio = ConnectionAudio::open(&self.audio)?;
         let keys = (encryption == MediaEncryption::PerSender).then(build_key_provider);
         let (room, events) = connect_room(url, token, room_options(keys.as_ref())).await?;
-        #[cfg(all(target_os = "linux", feature = "pipewire"))]
-        let (microphone_stops, microphone_stopped) = unbounded_channel();
-        #[cfg(all(target_os = "linux", feature = "pipewire"))]
-        let playback = {
-            let mut playback = self.audio.playback.subscribe();
-            // One opened while the sound isn't played says so first.
-            if playback.borrow().is_some() {
-                playback.mark_changed();
-            }
-            playback
-        };
         Ok(Box::new(LiveKitConnection {
             room,
             events,
             keys,
-            #[cfg(not(all(target_os = "linux", feature = "pipewire")))]
+            _open: open,
             audio,
-            #[cfg(not(all(target_os = "linux", feature = "pipewire")))]
-            devices_changed: self.audio.devices_changed.subscribe(),
-            #[cfg(all(target_os = "linux", feature = "pipewire"))]
-            id: self.audio.next_connection.fetch_add(1, Ordering::Relaxed),
-            #[cfg(all(target_os = "linux", feature = "pipewire"))]
-            playback,
-            #[cfg(all(target_os = "linux", feature = "pipewire"))]
-            readers: HashMap::new(),
-            open,
             publishing: None,
             mute: Arc::new(MicrophoneMute::default()),
-            #[cfg(all(target_os = "linux", feature = "pipewire"))]
-            microphone: Arc::new(Mutex::new(None)),
-            #[cfg(all(target_os = "linux", feature = "pipewire"))]
-            microphone_stopped,
-            #[cfg(all(target_os = "linux", feature = "pipewire"))]
-            microphone_stops,
-            #[cfg(all(target_os = "linux", feature = "pipewire"))]
-            input_chosen: self.audio.input_chosen.subscribe(),
-            #[cfg(not(all(target_os = "linux", feature = "pipewire")))]
-            volumes: Mutex::new(HashMap::new()),
             own_key_index: Arc::new(Mutex::new(None)),
             camera: Camera::Off,
             camera_track: None,
@@ -490,54 +121,19 @@ impl MediaEngine for LiveKitEngine {
     }
 
     fn audio_devices(&self) -> Result<AudioDevices, AudioDevicesError> {
-        #[cfg(not(all(target_os = "linux", feature = "pipewire")))]
-        let (inputs, outputs) = {
-            let audio = PlatformAudio::new().map_err(|error| AudioDevicesError {
-                text: error.to_string(),
-            })?;
-            (
-                list_devices(&audio, AudioDirection::Input),
-                list_devices(&audio, AudioDirection::Output),
-            )
-        };
-        #[cfg(all(target_os = "linux", feature = "pipewire"))]
-        let (inputs, outputs) = {
-            let listed = |direction| {
-                pipewire::devices(direction)
-                    .map(|devices| devices.list().clone())
-                    .map_err(|error| AudioDevicesError {
-                        text: error.to_string(),
-                    })
-            };
-            (listed(AudioDirection::Input)?, listed(AudioDirection::Output)?)
-        };
-        Ok(AudioDevices {
-            inputs: inputs.devices(),
-            default_input: inputs.default_name().map(DeviceName::from),
-            outputs: outputs.devices(),
-            default_output: outputs.default_name().map(DeviceName::from),
-        })
+        EngineAudio::audio_devices()
     }
 
     fn choose_input(&self, choice: &DeviceChoice) -> Result<(), DeviceNotUsed> {
-        self.audio.state().input = choice.clone();
-        self.move_input()
+        self.audio.choose(AudioDirection::Input, choice)
     }
 
     fn choose_output(&self, choice: &DeviceChoice) -> Result<(), DeviceNotUsed> {
-        self.audio.state().output = choice.clone();
-        self.move_output()
+        self.audio.choose(AudioDirection::Output, choice)
     }
 
     fn set_microphone_volume(&self, volume: Volume) {
-        self.audio.state().microphone_volume = volume;
-        // With no connection open there is no audio processing to set it
-        // on; publishing the microphone sets it. A capture through
-        // PipeWire reads it for each batch it sends.
-        #[cfg(not(all(target_os = "linux", feature = "pipewire")))]
-        if self.audio.is_open() {
-            self.audio.apply_microphone_volume();
-        }
+        self.audio.set_microphone_volume(volume);
     }
 
     fn cameras(&self) -> Cameras {
@@ -573,114 +169,6 @@ impl LiveKitEngine {
     #[must_use]
     pub fn picture_frames(&self) -> PictureFrames {
         self.pictures.clone()
-    }
-
-    /// Turns `WebRTC`'s audio device on, which plays every subscribed track
-    /// on the chosen output; `LiveKit` turns it off with the last one
-    /// dropped. The machine's device changes are watched from here on.
-    ///
-    /// # Errors
-    ///
-    /// [`MediaError::NoAudioOutput`] when the device can't be initialised, or
-    /// lists no output.
-    #[cfg(not(all(target_os = "linux", feature = "pipewire")))]
-    fn open_audio_output(&self) -> Result<PlatformAudio, MediaError> {
-        let audio = PlatformAudio::new().map_err(|error| MediaError::NoAudioOutput {
-            message: error.to_string(),
-        })?;
-        // The microphone is captured through PipeWire; `WebRTC` recording
-        // too would mix its own capture into the track.
-        #[cfg(all(target_os = "linux", feature = "pipewire"))]
-        LkRuntime::instance().pc_factory().set_adm_recording_enabled(false);
-        self.audio
-            .use_chosen(&audio, AudioDirection::Output)
-            .map_err(|unusable| MediaError::NoAudioOutput {
-                message: unusable.into_message(AudioDirection::Output),
-            })?;
-        let devices_changed = self.audio.devices_changed.clone();
-        // LiveKit makes WebRTC anew once every connection has closed, so
-        // each connection sets the handler, one at a time.
-        let _one_at_a_time = lock(&self.audio.watching);
-        // Called on one of the system's audio threads, which must not be
-        // made to wait: the connections read the devices on their own.
-        LkRuntime::instance().pc_factory().set_devices_updated_handler(move || {
-            devices_changed.send_replace(());
-        });
-        Ok(audio)
-    }
-
-    /// Moves playback to the output that was chosen, while the call is
-    /// played.
-    ///
-    /// # Errors
-    ///
-    /// `WebRTC` couldn't switch to it.
-    #[cfg(not(all(target_os = "linux", feature = "pipewire")))]
-    fn move_output(&self) -> Result<(), DeviceNotUsed> {
-        self.use_chosen_if_in_use(AudioDirection::Output)
-    }
-
-    /// Has playback start anew on the output that was chosen, while the
-    /// call is played.
-    ///
-    /// # Errors
-    ///
-    /// `PipeWire` can't be reached, or has no such output.
-    #[cfg(all(target_os = "linux", feature = "pipewire"))]
-    fn move_output(&self) -> Result<(), DeviceNotUsed> {
-        if self.audio.state().output_in_use.is_none() {
-            return Ok(());
-        }
-        self.audio
-            .chosen_device(AudioDirection::Output)
-            .map_err(|unusable| DeviceNotUsed {
-                message: unusable.into_message(AudioDirection::Output),
-            })?;
-        self.audio.output_chosen.send_replace(());
-        Ok(())
-    }
-
-    /// Moves capture to the input that was chosen, when one is in use.
-    ///
-    /// # Errors
-    ///
-    /// `WebRTC` couldn't switch to it.
-    #[cfg(not(all(target_os = "linux", feature = "pipewire")))]
-    fn move_input(&self) -> Result<(), DeviceNotUsed> {
-        self.use_chosen_if_in_use(AudioDirection::Input)
-    }
-
-    /// Has the connection capturing move to the input that was chosen,
-    /// when one is in use; it reports a failure itself.
-    #[cfg(all(target_os = "linux", feature = "pipewire"))]
-    #[expect(clippy::unnecessary_wraps, reason = "the result other builds give")]
-    fn move_input(&self) -> Result<(), DeviceNotUsed> {
-        if self.audio.state().input_in_use.is_some() {
-            self.audio.input_chosen.send_replace(());
-        }
-        Ok(())
-    }
-
-    /// Moves to what was chosen for `direction` when a device of that
-    /// direction is in use; one chosen while none is, is used from the next
-    /// call on.
-    ///
-    /// # Errors
-    ///
-    /// `WebRTC` couldn't switch to it.
-    #[cfg(not(all(target_os = "linux", feature = "pipewire")))]
-    fn use_chosen_if_in_use(&self, direction: AudioDirection) -> Result<(), DeviceNotUsed> {
-        if self.audio.state().in_use(direction).is_none() {
-            return Ok(());
-        }
-        let audio = PlatformAudio::new().map_err(|error| DeviceNotUsed {
-            message: error.to_string(),
-        })?;
-        self.audio
-            .use_chosen(&audio, direction)
-            .map_err(|unusable| DeviceNotUsed {
-                message: unusable.into_message(direction),
-            })
     }
 }
 
@@ -750,42 +238,14 @@ struct LiveKitConnection {
     events: UnboundedReceiver<RoomEvent>,
     /// The senders' keys; `None` for an unencrypted call.
     keys: Option<KeyProvider>,
-    /// Keeps `WebRTC`'s audio device on until the connection is left.
-    #[cfg(not(all(target_os = "linux", feature = "pipewire")))]
-    audio: PlatformAudio,
-    /// Marked as changed each time the machine's devices change.
-    #[cfg(not(all(target_os = "linux", feature = "pipewire")))]
-    devices_changed: watch::Receiver<()>,
-    /// What the connection is told apart by in the mix.
-    #[cfg(all(target_os = "linux", feature = "pipewire"))]
-    id: ConnectionId,
-    /// Why the call's sound isn't played, as each change of it comes.
-    #[cfg(all(target_os = "linux", feature = "pipewire"))]
-    playback: watch::Receiver<Option<String>>,
-    /// What reads each subscribed audio track into the mix, by its id.
-    #[cfg(all(target_os = "linux", feature = "pipewire"))]
-    readers: HashMap<String, Reader>,
     /// Counts the connection as open, and holds the audio it shares.
-    open: OpenConnection,
+    _open: OpenConnection,
+    /// Captures the microphone and plays the call's sound.
+    audio: ConnectionAudio,
     /// The microphone being published; `None` while none is.
     publishing: Option<SyncWrapper<BoxFuture<'static, Result<(), MicrophoneError>>>>,
     /// Whether the microphone is muted, and its track once there is one.
     mute: Arc<MicrophoneMute>,
-    /// The microphone's capture through `PipeWire`, once it is published.
-    #[cfg(all(target_os = "linux", feature = "pipewire"))]
-    microphone: Arc<Mutex<Option<PipeWireMicrophone>>>,
-    /// Why `PipeWire` stopped capturing the microphone, as it says.
-    #[cfg(all(target_os = "linux", feature = "pipewire"))]
-    microphone_stopped: UnboundedReceiver<String>,
-    /// Where a capture tells why it stopped.
-    #[cfg(all(target_os = "linux", feature = "pipewire"))]
-    microphone_stops: UnboundedSender<String>,
-    /// Marked as changed each time another input is chosen.
-    #[cfg(all(target_os = "linux", feature = "pipewire"))]
-    input_chosen: watch::Receiver<()>,
-    /// What each sound of each identity is played at, when it was set.
-    #[cfg(not(all(target_os = "linux", feature = "pipewire")))]
-    volumes: Mutex<HashMap<(String, Sound), PlayedVolume>>,
     /// Which of this device's keys its frames are encrypted with, once one
     /// was set.
     own_key_index: Arc<Mutex<Option<u8>>>,
@@ -833,20 +293,10 @@ enum Share {
 enum Next {
     /// Something happened to the room; `None` once it is gone.
     Room(Option<Box<RoomEvent>>),
-    /// The machine's devices changed.
-    #[cfg(not(all(target_os = "linux", feature = "pipewire")))]
-    Devices,
-    /// The call's sound stopped being played, or is played again.
-    #[cfg(all(target_os = "linux", feature = "pipewire"))]
-    Playback,
     /// The microphone was published, or couldn't be.
     Published(Result<(), MicrophoneError>),
-    /// `PipeWire` stopped capturing the microphone, for the reason it gives.
-    #[cfg(all(target_os = "linux", feature = "pipewire"))]
-    MicrophoneStopped(String),
-    /// Another input was chosen.
-    #[cfg(all(target_os = "linux", feature = "pipewire"))]
-    InputChosen,
+    /// Something happened to the call's audio.
+    Audio(AudioNext),
     /// The camera's start ended.
     CameraStarted(Result<CameraStart, CameraUnsent>),
     /// The camera stopped giving frames.
@@ -895,7 +345,7 @@ impl MediaConnection for LiveKitConnection {
     }
 
     fn set_volume(&self, identity: &str, volume: PlayedVolume) {
-        self.play_at(identity, Sound::Voice, volume);
+        self.audio.play_at(&self.room, identity, Sound::Voice, volume);
     }
 
     fn start_camera(&mut self) {
@@ -938,7 +388,7 @@ impl MediaConnection for LiveKitConnection {
     }
 
     fn set_share_volume(&self, identity: &str, volume: PlayedVolume) {
-        self.play_at(identity, Sound::Share, volume);
+        self.audio.play_at(&self.room, identity, Sound::Share, volume);
     }
 
     async fn next_event(&mut self) -> Option<MediaEvent> {
@@ -954,20 +404,6 @@ impl MediaConnection for LiveKitConnection {
                     }
                     self.take_in(&event);
                 }
-                #[cfg(not(all(target_os = "linux", feature = "pipewire")))]
-                Next::Devices => {
-                    let fell_back = self.open.0.follow_devices(&self.audio);
-                    self.pending.extend(fell_back);
-                    self.pending.push_back(MediaEvent::InputsChanged);
-                }
-                #[cfg(all(target_os = "linux", feature = "pipewire"))]
-                Next::Playback => {
-                    let lost = self.playback.borrow_and_update().clone();
-                    self.pending.push_back(match lost {
-                        Some(message) => MediaEvent::PlaybackLost { message },
-                        None => MediaEvent::PlaybackBack,
-                    });
-                }
                 Next::Published(published) => {
                     self.publishing = None;
                     self.pending.push_back(match published {
@@ -975,14 +411,11 @@ impl MediaConnection for LiveKitConnection {
                         Err(error) => MediaEvent::MicrophoneNotSent(error),
                     });
                 }
-                #[cfg(all(target_os = "linux", feature = "pipewire"))]
-                Next::MicrophoneStopped(cause) => {
-                    let message = messages::pipewire_stopped(&cause);
-                    self.give_up_microphone(MicrophoneError::InputNotOpened { message })
-                        .await;
+                Next::Audio(next) => {
+                    let participant = self.room.local_participant();
+                    let events = self.audio.take_in_next(next, &participant, &self.mute).await;
+                    self.pending.extend(events);
                 }
-                #[cfg(all(target_os = "linux", feature = "pipewire"))]
-                Next::InputChosen => self.move_microphone().await,
                 Next::CameraStarted(started) => self.take_in_camera_start(started),
                 Next::CameraStopped(error) => self.give_up_camera(error.into()),
                 Next::CameraChosen => {
@@ -1013,12 +446,7 @@ impl MediaConnection for LiveKitConnection {
         // LiveKit can take a while to close a room; its audio stops now,
         // and so do the share's picker and capture.
         self.share = Share::Off;
-        #[cfg(all(target_os = "linux", feature = "pipewire"))]
-        lock(&self.microphone).take();
-        #[cfg(not(all(target_os = "linux", feature = "pipewire")))]
-        drop(self.audio);
-        #[cfg(all(target_os = "linux", feature = "pipewire"))]
-        self.readers.clear();
+        self.audio.close();
         close(&self.room).await;
     }
 }
@@ -1039,42 +467,16 @@ fn media_event(event: &RoomEvent) -> Option<MediaEvent> {
 }
 
 impl LiveKitConnection {
-    /// Has `sound` of the participant `identity` played at `volume`, now
-    /// and whenever a track of it starts.
-    #[cfg(all(target_os = "linux", feature = "pipewire"))]
-    fn play_at(&self, identity: &str, sound: Sound, volume: PlayedVolume) {
-        lock(&self.open.0.mix).set_volume(identity, sound, volume);
-    }
-
-    /// Has `sound` of the participant `identity` played at `volume`, now
-    /// and whenever a track of it starts.
-    #[cfg(not(all(target_os = "linux", feature = "pipewire")))]
-    fn play_at(&self, identity: &str, sound: Sound, volume: PlayedVolume) {
-        lock(&self.volumes).insert((identity.to_owned(), sound), volume);
-        let participants = self.room.remote_participants();
-        if let Some(participant) = participants.get(&ParticipantIdentity(identity.to_owned())) {
-            play_at(participant, sound, volume);
-        }
-    }
-    /// Waits for the room's next event, the next change of the machine's
-    /// devices or of the chosen camera, the microphone being published, or
-    /// the camera starting or stopping. Nothing is lost when this stops
-    /// being awaited.
+    /// Waits for the room's next event, the next change of the chosen
+    /// camera, the microphone being published, the call's audio, or the
+    /// camera starting or stopping. Nothing is lost when this stops being
+    /// awaited.
     async fn wait(&mut self) -> Next {
         let mut room = pin!(self.events.recv());
-        #[cfg(not(all(target_os = "linux", feature = "pipewire")))]
-        let mut devices = pin!(self.devices_changed.changed());
-        // Fused: the engine, and with it the playback's changes, may be gone.
-        #[cfg(all(target_os = "linux", feature = "pipewire"))]
-        let mut playback = pin!(self.playback.changed().fuse());
         // Fused: the engine, and with it the choice's changes, may be gone.
         let mut chosen = pin!(self.camera_choice.changed().fuse());
         let publishing = &mut self.publishing;
-        #[cfg(all(target_os = "linux", feature = "pipewire"))]
-        let microphone_stopped = &mut self.microphone_stopped;
-        // Fused: the engine, and with it the choice's changes, may be gone.
-        #[cfg(all(target_os = "linux", feature = "pipewire"))]
-        let mut input_chosen = pin!(self.input_chosen.changed().fuse());
+        let mut audio = pin!(self.audio.next(publishing.is_none()));
         let camera = &mut self.camera;
         let mut quality = pin!(self.share_quality.changed().fuse());
         let share = &mut self.share;
@@ -1082,31 +484,13 @@ impl LiveKitConnection {
             if let Poll::Ready(event) = room.as_mut().poll(cx) {
                 return Poll::Ready(Next::Room(event.map(Box::new)));
             }
-            // The engine, which the connection holds, keeps the sender.
-            #[cfg(not(all(target_os = "linux", feature = "pipewire")))]
-            if devices.as_mut().poll(cx).is_ready() {
-                return Poll::Ready(Next::Devices);
-            }
-            #[cfg(all(target_os = "linux", feature = "pipewire"))]
-            if matches!(playback.as_mut().poll(cx), Poll::Ready(Ok(()))) {
-                return Poll::Ready(Next::Playback);
-            }
             if let Some(publishing) = publishing
                 && let Poll::Ready(published) = publishing.get_mut().as_mut().poll(cx)
             {
                 return Poll::Ready(Next::Published(published));
             }
-            // A capture that stops while its track is being published is
-            // given up once that is over. The connection keeps a sender.
-            #[cfg(all(target_os = "linux", feature = "pipewire"))]
-            if publishing.is_none()
-                && let Poll::Ready(Some(cause)) = microphone_stopped.poll_recv(cx)
-            {
-                return Poll::Ready(Next::MicrophoneStopped(cause));
-            }
-            #[cfg(all(target_os = "linux", feature = "pipewire"))]
-            if matches!(input_chosen.as_mut().poll(cx), Poll::Ready(Ok(()))) {
-                return Poll::Ready(Next::InputChosen);
+            if let Poll::Ready(next) = audio.as_mut().poll(cx) {
+                return Poll::Ready(Next::Audio(next));
             }
             match camera {
                 Camera::Off => {}
@@ -1151,47 +535,6 @@ impl LiveKitConnection {
         let choice = self.camera_choice.borrow().clone();
         let (participant, track) = (self.room.local_participant(), self.camera_track.clone());
         self.camera = Camera::starting(|wanted| begin_camera(participant, choice, track, wanted));
-    }
-
-    /// Stops capturing the microphone and takes its track down because of
-    /// `error`, and reports it; publishing it again starts anew.
-    #[cfg(all(target_os = "linux", feature = "pipewire"))]
-    async fn give_up_microphone(&mut self, error: MicrophoneError) {
-        lock(&self.microphone).take();
-        if let Some(track) = self.mute.release_track() {
-            let participant = self.room.local_participant();
-            if let Err(error) = participant.unpublish_track(&track.sid()).await {
-                tracing::warn!(%error, "the microphone's track couldn't be taken down");
-            }
-        }
-        self.pending.push_back(MediaEvent::MicrophoneNotSent(error));
-    }
-
-    /// Moves the microphone's capture to the input that was chosen; one
-    /// not captured yet starts on it.
-    #[cfg(all(target_os = "linux", feature = "pipewire"))]
-    async fn move_microphone(&mut self) {
-        let engine = Arc::clone(&self.open.0);
-        let moved = {
-            let mut microphone = lock(&self.microphone);
-            // The old capture stops before the new one starts, so the two
-            // never feed the source at once.
-            let Some(PipeWireMicrophone { source, capture }) = microphone.take() else {
-                return;
-            };
-            drop(capture);
-            engine
-                .chosen_device(AudioDirection::Input)
-                .map_err(MicrophoneError::from)
-                .and_then(|target| {
-                    let capture = capture_microphone(target, &source, &engine, self.microphone_stops.clone())?;
-                    *microphone = Some(PipeWireMicrophone { source, capture });
-                    Ok(())
-                })
-        };
-        if let Err(error) = moved {
-            self.give_up_microphone(error).await;
-        }
     }
 
     /// Turns the camera off because of `error`, and reports it.
@@ -1326,23 +669,7 @@ impl LiveKitConnection {
                     .push_back(MediaEvent::ShareNotSent(ShareUnsent::NotSentAgain));
             }
         }
-        #[cfg(all(target_os = "linux", feature = "pipewire"))]
-        self.follow_tracks(event);
-        #[cfg(not(all(target_os = "linux", feature = "pipewire")))]
-        if let RoomEvent::TrackSubscribed {
-            track: _,
-            publication: _,
-            participant,
-        } = event
-        {
-            for sound in [Sound::Voice, Sound::Share] {
-                let identity = participant.identity().as_str().to_owned();
-                let volume = lock(&self.volumes).get(&(identity, sound)).copied();
-                if let Some(volume) = volume {
-                    play_at(participant, sound, volume);
-                }
-            }
-        }
+        self.audio.take_in(event);
         if matches!(
             event,
             RoomEvent::LocalTrackRepublished {
@@ -1369,42 +696,6 @@ impl LiveKitConnection {
             && let Some(pictures) = self.pictures.follow(&self.room)
         {
             self.pending.push_back(MediaEvent::Pictures(pictures));
-        }
-    }
-
-    /// Reads each audio track subscribed in `event` into the mix, and takes
-    /// out each that `event` ends.
-    #[cfg(all(target_os = "linux", feature = "pipewire"))]
-    fn follow_tracks(&mut self, event: &RoomEvent) {
-        if let RoomEvent::TrackSubscribed {
-            track: RemoteTrack::Audio(track),
-            publication,
-            participant,
-        } = event
-        {
-            let sid = publication.sid().to_string();
-            // Out of the mix before its new reader is in: they share a key.
-            self.readers.remove(&sid);
-            let key = TrackKey {
-                connection: self.id,
-                sid: sid.clone(),
-            };
-            let sound = Sound::of(publication.source());
-            let identity = participant.identity().as_str().to_owned();
-            let reader = Reader::start(track.rtc_track(), Arc::clone(&self.open.0.mix), key, identity, sound);
-            self.readers.insert(sid, reader);
-        }
-        if let RoomEvent::TrackUnsubscribed {
-            track: _,
-            publication,
-            participant: _,
-        } = event
-        {
-            self.readers.remove(&publication.sid().to_string());
-        }
-        if let RoomEvent::ParticipantDisconnected(participant) = event {
-            let identity = participant.identity();
-            self.readers.retain(|_, reader| reader.identity() != identity.as_str());
         }
     }
 
@@ -1476,68 +767,6 @@ fn encrypt_with_key_at(e2ee: &E2eeManager, own: &ParticipantIdentity, index: u8)
         .for_each(|(_, cryptor)| cryptor.set_key_index(i32::from(index)));
 }
 
-/// The microphone captured through `PipeWire`, and where its sound goes.
-#[cfg(all(target_os = "linux", feature = "pipewire"))]
-struct PipeWireMicrophone {
-    /// Takes the cleaned sound for the microphone's track.
-    source: NativeAudioSource,
-    /// The capture; dropping it stops it.
-    capture: StreamThread,
-}
-
-#[cfg(all(target_os = "linux", feature = "pipewire"))]
-impl From<PipeWireError> for MicrophoneError {
-    /// The microphone can't be captured because `PipeWire` can't be used.
-    fn from(error: PipeWireError) -> Self {
-        Self::InputNotOpened {
-            message: error.to_string(),
-        }
-    }
-}
-
-/// Captures `target`, or the system's default for `None`, cleans it and
-/// sends it to `source` at the volume `engine` holds. Why `PipeWire` stopped
-/// goes to `stopped`.
-///
-/// # Errors
-///
-/// `PipeWire` can't be reached, or won't capture.
-#[cfg(all(target_os = "linux", feature = "pipewire"))]
-fn capture_microphone(
-    target: Option<String>,
-    source: &NativeAudioSource,
-    engine: &Arc<EngineAudio>,
-    stopped: UnboundedSender<String>,
-) -> Result<StreamThread, PipeWireError> {
-    let (source, engine) = (source.clone(), Arc::clone(engine));
-    let mut framer = Framer::default();
-    let mut cleaner = Cleaner::default();
-    let samples_per_channel = u32::try_from(FRAME_SAMPLES).unwrap_or(u32::MAX);
-    pipewire::capture(
-        target,
-        move |samples| {
-            let gain = capture_gain(engine.state().microphone_volume);
-            framer.push(samples, |frame| {
-                let Some(sound) = cleaner.clean(frame, gain) else {
-                    return;
-                };
-                let frame = AudioFrame {
-                    data: sound.as_slice().into(),
-                    sample_rate: SAMPLE_RATE,
-                    num_channels: 1,
-                    samples_per_channel,
-                };
-                // A source with no queue takes the frame before it
-                // returns, so this is over at its first poll.
-                if let Some(Err(error)) = source.capture_frame(&frame).now_or_never() {
-                    tracing::warn!(%error, "the microphone's sound wasn't taken");
-                }
-            });
-        },
-        stopped,
-    )
-}
-
 /// This device's microphone, yet to be published on a connection.
 struct NewMicrophone {
     /// Publishes it.
@@ -1545,16 +774,7 @@ struct NewMicrophone {
     /// Encrypts its frames, in an encrypted call.
     e2ee: E2eeManager,
     /// Captures it.
-    #[cfg(not(all(target_os = "linux", feature = "pipewire")))]
-    audio: PlatformAudio,
-    /// Holds its capture through `PipeWire` once it is published.
-    #[cfg(all(target_os = "linux", feature = "pipewire"))]
-    microphone: Arc<Mutex<Option<PipeWireMicrophone>>>,
-    /// Where its capture tells why it stopped.
-    #[cfg(all(target_os = "linux", feature = "pipewire"))]
-    stops: UnboundedSender<String>,
-    /// The input chosen and the volume set.
-    engine: Arc<EngineAudio>,
+    capture: MicrophoneCapture,
     /// Whether it is muted, and its track once made.
     mute: Arc<MicrophoneMute>,
     /// Which of this device's keys its frames are encrypted with.
@@ -1567,13 +787,7 @@ impl NewMicrophone {
         Self {
             participant: connection.room.local_participant(),
             e2ee: connection.room.e2ee_manager().clone(),
-            #[cfg(not(all(target_os = "linux", feature = "pipewire")))]
-            audio: connection.audio.clone(),
-            #[cfg(all(target_os = "linux", feature = "pipewire"))]
-            microphone: Arc::clone(&connection.microphone),
-            #[cfg(all(target_os = "linux", feature = "pipewire"))]
-            stops: connection.microphone_stops.clone(),
-            engine: Arc::clone(&connection.open.0),
+            capture: connection.audio.microphone(),
             mute: Arc::clone(&connection.mute),
             own_key_index: Arc::clone(&connection.own_key_index),
         }
@@ -1598,23 +812,9 @@ impl NewMicrophone {
             }
         }
         // Capture starts only now, so nothing is recorded before macOS
-        // allows it.
-        #[cfg(not(all(target_os = "linux", feature = "pipewire")))]
-        let track = {
-            self.engine.use_chosen(&self.audio, AudioDirection::Input)?;
-            self.engine.apply_microphone_volume();
-            LocalAudioTrack::create_audio_track(MICROPHONE_TRACK, self.audio.rtc_source())
-        };
-        // Held once the track is published: dropped before, it stops.
-        #[cfg(all(target_os = "linux", feature = "pipewire"))]
-        let (track, captured) = {
-            let target = self.engine.chosen_device(AudioDirection::Input)?;
-            // Cleaned before it gets here: `WebRTC` leaves it as it is.
-            let source = NativeAudioSource::new(AudioSourceOptions::default(), SAMPLE_RATE, 1, 0);
-            let capture = capture_microphone(target, &source, &self.engine, self.stops.clone())?;
-            let track = LocalAudioTrack::create_audio_track(MICROPHONE_TRACK, RtcAudioSource::Native(source.clone()));
-            (track, PipeWireMicrophone { source, capture })
-        };
+        // allows it. Held once the track is published: dropped before, it
+        // stops.
+        let (track, captured) = self.capture.start()?;
         // Muted as it is asked to be now, before it is published, so it is
         // never live for a moment; a mute set from here on reaches it.
         self.mute.take_track(track.clone());
@@ -1632,8 +832,7 @@ impl NewMicrophone {
         if let Some(index) = *lock(&self.own_key_index) {
             encrypt_with_key_at(&self.e2ee, &self.participant.identity(), index);
         }
-        #[cfg(all(target_os = "linux", feature = "pipewire"))]
-        lock(&self.microphone).replace(captured);
+        captured.keep();
         Ok(())
     }
 }
@@ -1697,12 +896,6 @@ impl<Track: Mutable> MicrophoneMute<Track> {
         }
     }
 
-    /// The microphone's track, which it no longer holds.
-    #[cfg(all(target_os = "linux", feature = "pipewire"))]
-    fn release_track(&self) -> Option<Track> {
-        lock(&self.state).track.take()
-    }
-
     /// Makes `track` the microphone's, muted as the microphone is now.
     fn take_track(&self, track: Track) {
         let mut state = lock(&self.state);
@@ -1727,20 +920,6 @@ impl Sound {
             Self::Share
         } else {
             Self::Voice
-        }
-    }
-}
-
-/// Plays every audio track of `participant` that is subscribed and is
-/// their `sound` at `volume`.
-#[cfg(not(all(target_os = "linux", feature = "pipewire")))]
-fn play_at(participant: &RemoteParticipant, sound: Sound, volume: PlayedVolume) {
-    for publication in participant.track_publications().into_values() {
-        if Sound::of(publication.source()) != sound {
-            continue;
-        }
-        if let Some(RemoteTrack::Audio(track)) = publication.track() {
-            track.rtc_track().set_volume(track_volume(volume));
         }
     }
 }
@@ -1875,60 +1054,7 @@ mod unit_tests {
     use loaf_core::ports::media_engine::{MediaEnd, MediaError, MediaEvent};
     use tokio::net::TcpListener;
 
-    use loaf_core::calls::{AudioDirection, DeviceChoice};
-
-    use super::devices::InUse;
-    use super::{
-        EngineAudio, MicrophoneMute, Mutable, connect_room, lock, media_end, media_error, media_event, room_options,
-    };
-
-    /// The speakers, in use as the system's default.
-    fn speakers() -> InUse {
-        InUse {
-            choice: DeviceChoice::SystemDefault,
-            name: "Speakers".to_owned(),
-        }
-    }
-
-    #[test]
-    fn a_connection_opened_as_the_last_closes_keeps_its_output_in_use() {
-        let audio = Arc::new(EngineAudio::default());
-        let leaving = audio.count_open();
-        audio.set_in_use(AudioDirection::Output, speakers());
-
-        // The next call's connection opens while the last of this one's
-        // closes.
-        let joining = audio.count_open();
-        audio.set_in_use(AudioDirection::Output, speakers());
-        drop(leaving);
-
-        assert_eq!(audio.state().output_in_use, Some(speakers()));
-        drop(joining);
-        assert_eq!(audio.state().output_in_use, None);
-    }
-
-    #[cfg(all(target_os = "linux", feature = "pipewire"))]
-    #[test]
-    fn the_next_call_doesnt_start_with_the_last_ones_lost_sound() {
-        let audio = Arc::new(EngineAudio::default());
-        let leaving = audio.count_open();
-        audio
-            .playback
-            .send_replace(Some("PipeWire stopped playing: gone".to_owned()));
-
-        drop(leaving);
-
-        assert_eq!(*audio.playback.borrow(), None);
-    }
-
-    #[test]
-    fn a_device_isnt_in_use_with_no_connection_open() {
-        let audio = Arc::new(EngineAudio::default());
-
-        audio.set_in_use(AudioDirection::Input, speakers());
-
-        assert_eq!(audio.state().input_in_use, None);
-    }
+    use super::{MicrophoneMute, Mutable, connect_room, lock, media_end, media_error, media_event, room_options};
 
     /// A track that keeps whether it was muted last.
     #[derive(Clone, Default)]

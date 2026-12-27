@@ -17,9 +17,9 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::sleep;
 
-use super::audio_pipeline::SAMPLE_RATE;
-use super::{Sound, lock};
+use super::pipeline::SAMPLE_RATE;
 use crate::messages;
+use crate::platform::media_engine::{Sound, lock};
 
 /// Samples a track may wait with before its oldest are dropped: 100 ms at
 /// [`SAMPLE_RATE`], so a track that arrives faster than it is played never
