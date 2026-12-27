@@ -26,7 +26,8 @@ use livekit::webrtc::audio_source::native::NativeAudioSource;
 use livekit::webrtc::audio_source::{AudioSourceOptions, RtcAudioSource};
 use livekit::{Room, RoomEvent};
 use loaf_core::calls::{
-    AudioDevices, AudioDevicesError, AudioDirection, DeviceChoice, DeviceName, PlayedVolume, Volume,
+    AudioDevices, AudioDevicesError, AudioDirection, DeviceChoice, DeviceName, MicrophoneProcessing, PlayedVolume,
+    Volume,
 };
 use loaf_core::ports::media_engine::{DeviceNotUsed, MediaError, MediaEvent, MicrophoneError};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -67,6 +68,9 @@ pub(super) struct Backend {
     /// Keeps the machine's devices watched while a connection is open.
     /// Taken only with the engine's state locked.
     watching: Mutex<Option<JoinHandle<()>>>,
+    /// What the microphone's sound goes through; a capture reads it for
+    /// each batch it sends.
+    processing: Mutex<MicrophoneProcessing>,
     /// Held while a connection follows a change of the devices, so a
     /// device that went away or came back is reported once.
     following: Mutex<()>,
@@ -233,6 +237,11 @@ impl EngineAudio {
     pub(in crate::platform::media_engine) fn set_microphone_volume(&self, volume: Volume) {
         self.state().microphone_volume = volume;
     }
+
+    /// Has the microphone's sound go through `processing` from now on.
+    pub(in crate::platform::media_engine) fn set_microphone_processing(&self, processing: MicrophoneProcessing) {
+        *lock(&self.backend.processing) = processing;
+    }
 }
 
 /// The microphone captured through `PipeWire`, and where its sound goes.
@@ -267,14 +276,15 @@ fn capture_microphone(
 ) -> Result<StreamThread, PipeWireError> {
     let (source, engine) = (source.clone(), Arc::clone(engine));
     let mut framer = Framer::default();
-    let mut cleaner = Cleaner::new(&engine.backend.far_end);
+    let mut cleaner = Cleaner::new(Arc::clone(&engine.backend.far_end), *lock(&engine.backend.processing));
     let samples_per_channel = u32::try_from(FRAME_SAMPLES).unwrap_or(u32::MAX);
     client::capture(
         target,
         move |samples| {
             let gain = capture_gain(engine.state().microphone_volume);
+            let processing = *lock(&engine.backend.processing);
             framer.push(samples, |frame| {
-                let Some(sound) = cleaner.clean(frame, gain) else {
+                let Some(sound) = cleaner.clean(frame, gain, processing) else {
                     return;
                 };
                 let frame = AudioFrame {

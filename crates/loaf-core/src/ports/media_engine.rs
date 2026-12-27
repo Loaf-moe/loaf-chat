@@ -4,7 +4,7 @@ use async_trait::async_trait;
 
 use crate::calls::{
     AudioDevices, AudioDevicesError, AudioDirection, CameraChoice, CameraError, Cameras, DeviceChoice, Level,
-    PictureId, PictureKind, PlayedVolume, ScreenSharing, ShareError, ShareQuality, Volume,
+    MicrophoneProcessing, PictureId, PictureKind, PlayedVolume, ScreenSharing, ShareError, ShareQuality, Volume,
 };
 
 /// Carries a call's media: connects to a call backend and plays what the
@@ -54,6 +54,10 @@ pub trait MediaEngine: Send + Sync {
 
     /// Sends the microphone at `volume` from here on.
     fn set_microphone_volume(&self, volume: Volume);
+
+    /// Has the microphone's sound go through `processing` from here on. An
+    /// engine whose processing can't be switched keeps its own.
+    fn set_microphone_processing(&self, processing: MicrophoneProcessing);
 
     /// The machine's cameras as they are now.
     fn cameras(&self) -> Cameras;

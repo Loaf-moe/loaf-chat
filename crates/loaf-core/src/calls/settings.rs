@@ -4,7 +4,10 @@
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
-use super::audio::{DeviceChoice, DeviceName, PercentOutOfRange, PersonVolume, PersonVolumes, PlayedVolume, Volume};
+use super::audio::{
+    DeviceChoice, DeviceName, MicrophoneProcessing, PercentOutOfRange, PersonVolume, PersonVolumes, PlayedVolume,
+    Volume,
+};
 use super::camera::{CameraChoice, CameraId};
 use super::sdk::StoredSettings;
 use super::share::{ShareFrameRate, ShareQuality, ShareResolution};
@@ -27,6 +30,8 @@ pub struct CallSettings {
     pub camera: CameraChoice,
     /// How a screen share is sent.
     pub share: ShareQuality,
+    /// What the microphone's sound goes through before it is sent.
+    pub microphone_processing: MicrophoneProcessing,
     /// How loud each person is heard.
     pub volumes: PersonVolumes,
 }
@@ -88,6 +93,10 @@ pub(crate) struct KeptSettings {
     /// were shares.
     #[serde(default)]
     share: Option<KeptShare>,
+    /// What the microphone's sound goes through; `None` in what was kept
+    /// before it could be switched.
+    #[serde(default)]
+    microphone_processing: Option<KeptProcessing>,
     /// The percent of each person whose volume isn't 100.
     volumes: Vec<(UserId, u8)>,
 }
@@ -125,6 +134,7 @@ impl From<&CallSettings> for KeptSettings {
             output: settings.output.device().map(|name| name.as_str().to_owned()),
             camera: kept_camera(&settings.camera),
             share: Some(KeptShare::from(settings.share)),
+            microphone_processing: Some(KeptProcessing::from(settings.microphone_processing)),
             volumes: settings
                 .volumes
                 .iter()
@@ -151,6 +161,9 @@ impl TryFrom<KeptSettings> for CallSettings {
             output: kept.output.map(DeviceName::from).into(),
             camera: camera_choice(kept.camera),
             share: kept.share.map_or_else(ShareQuality::default, ShareQuality::from),
+            microphone_processing: kept
+                .microphone_processing
+                .map_or_else(MicrophoneProcessing::default, MicrophoneProcessing::from),
             volumes: PersonVolumes::default(),
         };
         for (person, percent) in kept.volumes {
@@ -186,6 +199,62 @@ impl From<KeptShare> for ShareQuality {
         Self {
             resolution: ShareResolution::from_rows(kept.rows).unwrap_or_default(),
             frame_rate: ShareFrameRate::from_frames_a_second(kept.frames_a_second).unwrap_or_default(),
+        }
+    }
+}
+
+/// What is kept of the microphone's processing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[expect(clippy::struct_excessive_bools, reason = "as `MicrophoneProcessing` is")]
+struct KeptProcessing {
+    /// Whether any process is used.
+    on: bool,
+    /// Whether echo is cancelled.
+    echo_cancellation: bool,
+    /// Whether rumble is cut.
+    high_pass: bool,
+    /// Whether noise is taken out.
+    noise_suppression: bool,
+    /// Whether the voice is levelled.
+    gain_control: bool,
+}
+
+impl From<MicrophoneProcessing> for KeptProcessing {
+    /// What is kept of `processing`.
+    fn from(processing: MicrophoneProcessing) -> Self {
+        let MicrophoneProcessing {
+            on,
+            echo_cancellation,
+            high_pass,
+            noise_suppression,
+            gain_control,
+        } = processing;
+        Self {
+            on,
+            echo_cancellation,
+            high_pass,
+            noise_suppression,
+            gain_control,
+        }
+    }
+}
+
+impl From<KeptProcessing> for MicrophoneProcessing {
+    /// The processing `kept` holds.
+    fn from(kept: KeptProcessing) -> Self {
+        let KeptProcessing {
+            on,
+            echo_cancellation,
+            high_pass,
+            noise_suppression,
+            gain_control,
+        } = kept;
+        Self {
+            on,
+            echo_cancellation,
+            high_pass,
+            noise_suppression,
+            gain_control,
         }
     }
 }
@@ -304,5 +373,21 @@ mod unit_tests {
         let kept: KeptSettings = serde_json::from_slice(&json).unwrap();
 
         assert_eq!(CallSettings::try_from(kept).unwrap(), chosen);
+    }
+
+    #[test]
+    fn settings_kept_before_microphone_processing_load_with_every_process_on() {
+        let kept_before_processing = r#"{
+            "microphone_volume": 100,
+            "playback_volume": 100,
+            "input": null,
+            "output": null,
+            "volumes": []
+        }"#;
+
+        let kept: KeptSettings = serde_json::from_str(kept_before_processing).unwrap();
+        let settings = CallSettings::try_from(kept).unwrap();
+
+        assert_eq!(settings.microphone_processing, MicrophoneProcessing::default());
     }
 }

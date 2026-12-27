@@ -9,8 +9,8 @@ use futures_util::future::{Either, select};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
 use loaf_core::calls::{
     AudioDevices, AudioDevicesError, CallSettings, CallStatus, Calls, CameraChoice, Cameras, DeviceChoice,
-    DeviceSwitch, NotSeen, PersonVolume, Picture, ScreenSharing, ShareFailure, ShareFrameRate, ShareResolution, Voice,
-    Volume,
+    DeviceSwitch, MicrophoneProcessing, NotSeen, PersonVolume, Picture, ScreenSharing, ShareFailure, ShareFrameRate,
+    ShareResolution, Voice, Volume,
 };
 use loaf_core::core::{Core, CoreConfig, StartError};
 use loaf_core::ports::secret_store::SecretStoreError;
@@ -542,6 +542,11 @@ impl ObservedCall {
     /// Sends the microphone at `volume`.
     pub fn set_microphone_volume(&self, volume: Volume) {
         self.calls.set_microphone_volume(volume);
+    }
+
+    /// Sets what the microphone's sound goes through before it is sent.
+    pub fn set_microphone_processing(&self, processing: MicrophoneProcessing) {
+        self.calls.set_microphone_processing(processing);
     }
 
     /// Plays every call at `volume`.

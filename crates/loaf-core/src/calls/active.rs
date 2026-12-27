@@ -27,8 +27,8 @@ use super::settings::{CallSettingsChanges, keep_settings, load_settings};
 use super::voices::Voices;
 use super::{
     AudioDevices, AudioDevicesError, AudioDirection, Call, CallError, CallSettings, CallStage, CallStatus,
-    CallStatuses, CameraChoice, CameraFailures, Cameras, DeviceChoice, NotSeen, PersonVolume, Picture, ScreenSharing,
-    ShareFailure, ShareFailures, ShareFrameRate, ShareQuality, ShareResolution, Voice, Volume,
+    CallStatuses, CameraChoice, CameraFailures, Cameras, DeviceChoice, MicrophoneProcessing, NotSeen, PersonVolume,
+    Picture, ScreenSharing, ShareFailure, ShareFailures, ShareFrameRate, ShareQuality, ShareResolution, Voice, Volume,
 };
 use crate::core::CoreRuntime;
 use crate::ports::media_engine::{MediaEncryption, MediaEngine};
@@ -128,6 +128,7 @@ impl CallsService {
         let stored = StoredSettings::new(client);
         let settings = load_settings(&stored).await;
         media.set_microphone_volume(settings.microphone_volume);
+        media.set_microphone_processing(settings.microphone_processing);
         choose_device(&*media, AudioDirection::Input, &settings.input);
         choose_device(&*media, AudioDirection::Output, &settings.output);
         media.choose_camera(&settings.camera);
@@ -184,6 +185,12 @@ impl CallsService {
     pub(crate) fn set_microphone_volume(&self, volume: Volume) {
         self.change_settings(|settings| settings.microphone_volume = volume);
         self.media.set_microphone_volume(volume);
+    }
+
+    /// Sets what the microphone's sound goes through before it is sent.
+    pub(crate) fn set_microphone_processing(&self, processing: MicrophoneProcessing) {
+        self.change_settings(|settings| settings.microphone_processing = processing);
+        self.media.set_microphone_processing(processing);
     }
 
     /// Sets how loud every call is heard.

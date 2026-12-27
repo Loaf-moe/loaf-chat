@@ -47,8 +47,8 @@ use tokio::sync::watch;
 
 pub(crate) use active::CallsService;
 pub use audio::{
-    AudioDevices, AudioDevicesError, AudioDirection, DeviceChoice, DeviceName, Level, PercentOutOfRange, PersonVolume,
-    PersonVolumes, PlayedVolume, Voice, Volume,
+    AudioDevices, AudioDevicesError, AudioDirection, DeviceChoice, DeviceName, Level, MicrophoneProcessing,
+    PercentOutOfRange, PersonVolume, PersonVolumes, PlayedVolume, Voice, Volume,
 };
 pub use camera::{
     Camera, CameraChoice, CameraError, CameraFailures, CameraId, CameraState, CameraStep, Cameras, NotSeen, SessionPart,
@@ -128,6 +128,11 @@ impl Calls {
     /// Sets how loud the microphone is sent.
     pub fn set_microphone_volume(&self, volume: Volume) {
         self.tell_calls(|calls| calls.set_microphone_volume(volume));
+    }
+
+    /// Sets what the microphone's sound goes through before it is sent.
+    pub fn set_microphone_processing(&self, processing: MicrophoneProcessing) {
+        self.tell_calls(|calls| calls.set_microphone_processing(processing));
     }
 
     /// Sets how loud every call is heard.

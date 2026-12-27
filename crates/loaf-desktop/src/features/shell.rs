@@ -426,6 +426,11 @@ fn row_keyed<'entries>(entries: &'entries [ListEntry], key: &str) -> Option<&'en
 }
 
 impl Shell {
+    /// The account's call, whose settings the settings page shows too.
+    pub fn call(&self) -> Entity<ObservedCall> {
+        self.call.clone()
+    }
+
     /// The app for `account`, whose sync is `sync`, open on Home.
     ///
     /// # Errors

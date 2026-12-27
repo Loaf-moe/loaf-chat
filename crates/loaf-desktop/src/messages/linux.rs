@@ -5,6 +5,26 @@ use loaf_core::ports::secret_store::SecretStoreError;
 #[cfg(feature = "portal")]
 use crate::platform::portal::{PORTAL, PortalError};
 
+/// The switch for every process of the microphone at once.
+#[cfg(feature = "pipewire")]
+pub const MICROPHONE_PROCESSING: &str = "microphone processing";
+
+/// The switch for taking the call's own sound out of the microphone.
+#[cfg(feature = "pipewire")]
+pub const ECHO_CANCELLATION: &str = "echo cancellation";
+
+/// The switch for cutting rumble below the voice.
+#[cfg(feature = "pipewire")]
+pub const HIGH_PASS_FILTER: &str = "high-pass filter";
+
+/// The switch for taking noise out of the microphone.
+#[cfg(feature = "pipewire")]
+pub const NOISE_SUPPRESSION: &str = "noise suppression";
+
+/// The switch for levelling the voice to an even loudness.
+#[cfg(feature = "pipewire")]
+pub const GAIN_CONTROL: &str = "automatic gain control";
+
 /// The heading when the Secret Service couldn't be reached.
 pub const COULDNT_OPEN_SECRET_STORE: &str = "couldn't reach the Secret Service";
 

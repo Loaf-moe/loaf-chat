@@ -39,8 +39,8 @@ use livekit::webrtc::native::frame_cryptor::KeyDerivationAlgorithm;
 use livekit::{DisconnectReason, Room, RoomError, RoomEvent, RoomOptions};
 use livekit_signaling::SignalError;
 use loaf_core::calls::{
-    AudioDevices, AudioDevicesError, AudioDirection, CameraChoice, CameraError, Cameras, DeviceChoice, PlayedVolume,
-    ScreenSharing, ShareQuality, Volume,
+    AudioDevices, AudioDevicesError, AudioDirection, CameraChoice, CameraError, Cameras, DeviceChoice,
+    MicrophoneProcessing, PlayedVolume, ScreenSharing, ShareQuality, Volume,
 };
 use loaf_core::ports::media_engine::{
     CameraUnsent, DeviceNotUsed, MediaConnection, MediaEncryption, MediaEnd, MediaEngine, MediaError, MediaEvent,
@@ -134,6 +134,10 @@ impl MediaEngine for LiveKitEngine {
 
     fn set_microphone_volume(&self, volume: Volume) {
         self.audio.set_microphone_volume(volume);
+    }
+
+    fn set_microphone_processing(&self, processing: MicrophoneProcessing) {
+        self.audio.set_microphone_processing(processing);
     }
 
     fn cameras(&self) -> Cameras {

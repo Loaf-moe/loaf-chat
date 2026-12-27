@@ -437,7 +437,7 @@ async fn a_share_is_heard_at_its_own_level_apart_from_its_persons_volume() {
     fixture.join_lounge().await;
     fixture.wait_for_connection_to(&theirs).await;
     let share_on = |service: &TokenService| {
-        let connection = fixture.connection_to(service).unwrap();
+        let connection = fixture.connection_to(service)?;
         connection
             .share_volumes
             .iter()

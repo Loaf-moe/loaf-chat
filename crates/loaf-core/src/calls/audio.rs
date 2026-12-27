@@ -304,6 +304,66 @@ pub struct Voice {
     pub muted: bool,
 }
 
+/// What the microphone's sound goes through before it is sent, each process
+/// switched on or off on its own. A process is used only while processing
+/// is on; with it off, the sound goes out as captured.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each process is a switch of its own, as the settings show them"
+)]
+pub struct MicrophoneProcessing {
+    /// Whether any process is used.
+    pub on: bool,
+    /// Whether the call's own sound is taken out of the microphone.
+    pub echo_cancellation: bool,
+    /// Whether rumble below the voice is cut.
+    pub high_pass: bool,
+    /// Whether noise is taken out.
+    pub noise_suppression: bool,
+    /// Whether the voice is levelled to an even loudness.
+    pub gain_control: bool,
+}
+
+impl Default for MicrophoneProcessing {
+    /// Every process on.
+    fn default() -> Self {
+        Self {
+            on: true,
+            echo_cancellation: true,
+            high_pass: true,
+            noise_suppression: true,
+            gain_control: true,
+        }
+    }
+}
+
+impl MicrophoneProcessing {
+    /// Whether the call's own sound is taken out of the microphone.
+    #[must_use]
+    pub const fn uses_echo_cancellation(&self) -> bool {
+        self.on && self.echo_cancellation
+    }
+
+    /// Whether rumble below the voice is cut.
+    #[must_use]
+    pub const fn uses_high_pass(&self) -> bool {
+        self.on && self.high_pass
+    }
+
+    /// Whether noise is taken out.
+    #[must_use]
+    pub const fn uses_noise_suppression(&self) -> bool {
+        self.on && self.noise_suppression
+    }
+
+    /// Whether the voice is levelled to an even loudness.
+    #[must_use]
+    pub const fn uses_gain_control(&self) -> bool {
+        self.on && self.gain_control
+    }
+}
+
 #[cfg(test)]
 mod unit_tests {
     use super::*;
@@ -334,5 +394,41 @@ mod unit_tests {
         assert_eq!(played(0, 170), 0);
         assert_eq!(played(50, 50), 25);
         assert_eq!(played(100, 100), 100);
+    }
+
+    #[test]
+    fn every_process_is_used_by_default() {
+        let processing = MicrophoneProcessing::default();
+
+        assert!(processing.uses_echo_cancellation());
+        assert!(processing.uses_high_pass());
+        assert!(processing.uses_noise_suppression());
+        assert!(processing.uses_gain_control());
+    }
+
+    #[test]
+    fn processing_switched_off_uses_no_process_whatever_each_says() {
+        let processing = MicrophoneProcessing {
+            on: false,
+            ..MicrophoneProcessing::default()
+        };
+
+        assert!(!processing.uses_echo_cancellation());
+        assert!(!processing.uses_high_pass());
+        assert!(!processing.uses_noise_suppression());
+        assert!(!processing.uses_gain_control());
+    }
+
+    #[test]
+    fn a_process_switched_off_alone_is_the_only_one_unused() {
+        let processing = MicrophoneProcessing {
+            noise_suppression: false,
+            ..MicrophoneProcessing::default()
+        };
+
+        assert!(processing.uses_echo_cancellation());
+        assert!(processing.uses_high_pass());
+        assert!(!processing.uses_noise_suppression());
+        assert!(processing.uses_gain_control());
     }
 }

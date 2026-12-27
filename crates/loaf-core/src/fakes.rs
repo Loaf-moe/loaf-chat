@@ -13,8 +13,8 @@ use tokio::sync::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard, Notify, wa
 use url::Url;
 
 use crate::calls::{
-    AudioDevices, AudioDevicesError, CameraChoice, Cameras, DeviceChoice, PlayedVolume, ScreenSharing, ShareQuality,
-    Volume,
+    AudioDevices, AudioDevicesError, CameraChoice, Cameras, DeviceChoice, MicrophoneProcessing, PlayedVolume,
+    ScreenSharing, ShareQuality, Volume,
 };
 use crate::ports::auth_browser::{AuthBrowser, AuthBrowserError};
 use crate::ports::media_engine::{
@@ -345,6 +345,8 @@ struct FakeAudio {
     microphone_refusal: Option<MicrophoneError>,
     /// The microphone volume set last.
     microphone_volume: Volume,
+    /// The microphone processing set last.
+    microphone_processing: MicrophoneProcessing,
     /// The input chosen last.
     input: DeviceChoice,
     /// The output chosen last.
@@ -515,6 +517,13 @@ impl FakeMediaEngine {
         lock(&self.audio).microphone_volume
     }
 
+    /// The microphone processing the core set last; every process on
+    /// before it set any.
+    #[must_use]
+    pub fn microphone_processing(&self) -> MicrophoneProcessing {
+        lock(&self.audio).microphone_processing
+    }
+
     /// The input and the output the core chose last; the system default
     /// before it chose one.
     #[must_use]
@@ -678,6 +687,10 @@ impl MediaEngine for FakeMediaEngine {
 
     fn set_microphone_volume(&self, volume: Volume) {
         lock(&self.audio).microphone_volume = volume;
+    }
+
+    fn set_microphone_processing(&self, processing: MicrophoneProcessing) {
+        lock(&self.audio).microphone_processing = processing;
     }
 
     fn cameras(&self) -> Cameras {

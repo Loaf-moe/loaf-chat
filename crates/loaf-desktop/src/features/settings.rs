@@ -1,15 +1,19 @@
-//! The settings page: the app's own settings, over whatever page it was
-//! opened from. Back or Escape returns there.
+//! The settings page: the app's own settings and, while signed in, the
+//! call's, over whatever page it was opened from. Back or Escape returns
+//! there.
 
 use alloc::sync::Arc;
 
 use gpui::{
     AnyElement, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window, actions, div, px,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
+    actions, div, px,
 };
+#[cfg(all(target_os = "linux", feature = "pipewire"))]
+use loaf_core::calls::MicrophoneProcessing;
 use loaf_core::settings::{Appearance, Motion, Settings, SettingsError};
 
-use crate::bridge::{Bridge, ObservedSettings};
+use crate::bridge::{Bridge, ObservedCall, ObservedSettings};
 use crate::messages;
 use crate::platform::system_settings::SystemAppearance;
 use crate::ui::banner::{Banner, BannerTone};
@@ -19,6 +23,8 @@ use crate::ui::icon_button::IconButton;
 use crate::ui::list_row::ListSection;
 use crate::ui::segmented::Segmented;
 use crate::ui::surface::Surface;
+#[cfg(all(target_os = "linux", feature = "pipewire"))]
+use crate::ui::switch::Switch;
 use crate::ui::text::TextStyle;
 use crate::ui::theme::{SPACE_3, SPACE_4, SPACE_8};
 use crate::ui::window_chrome::TitleBarRow;
@@ -103,6 +109,13 @@ pub struct SettingsScreen {
     settings: Arc<Settings>,
     /// The settings as kept.
     observed: Entity<ObservedSettings>,
+    /// The account's call, whose settings are shown too; `None` while no
+    /// one is signed in.
+    #[cfg_attr(
+        not(all(target_os = "linux", feature = "pipewire")),
+        expect(dead_code, reason = "only the PipeWire backend's processing is shown")
+    )]
+    call: Option<Entity<ObservedCall>>,
     /// Why the last change wasn't kept, until the next one is.
     refused: Option<SettingsError>,
     /// Takes Escape.
@@ -111,16 +124,20 @@ pub struct SettingsScreen {
     keeping: Option<Task<()>>,
     /// Redraws with each change kept.
     _observing: Subscription,
+    /// Redraws with each change of the call's settings.
+    _observing_call: Option<Subscription>,
 }
 
 impl EventEmitter<Closed> for SettingsScreen {}
 
 impl SettingsScreen {
-    /// The page for the bridge's settings, holding the keyboard.
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// The page for the bridge's settings and those of `call`, holding the
+    /// keyboard.
+    pub fn new(call: Option<Entity<ObservedCall>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = Arc::clone(cx.global::<Bridge>().core().settings());
         let observed = Bridge::observe_settings(&settings, cx);
         let observing = cx.observe(&observed, |_, _, cx| cx.notify());
+        let observing_call = call.as_ref().map(|call| cx.observe(call, |_, _, cx| cx.notify()));
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         Self {
@@ -129,7 +146,9 @@ impl SettingsScreen {
             refused: None,
             focus,
             keeping: None,
+            call,
             _observing: observing,
+            _observing_call: observing_call,
         }
     }
 
@@ -220,32 +239,122 @@ impl Render for SettingsScreen {
                 .flex_col()
                 .child(TitleBarRow)
                 .child(
-                    div().flex_1().flex().justify_center().px(SPACE_8).child(
-                        div()
-                            .w_full()
-                            .max_w(px(COLUMN))
-                            .flex()
-                            .flex_col()
-                            .gap(SPACE_3)
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(SPACE_3)
-                                    .child(
-                                        IconButton::new("back", IconName::ArrowLeft, messages::BACK)
-                                            .on_click(cx.listener(|_, _, _, cx| cx.emit(Closed))),
-                                    )
-                                    .child(Heading::new(TextStyle::TitleLg, messages::SETTINGS)),
-                            )
-                            .children(banners)
-                            .child(ListSection::new(messages::APPEARANCE).first(true))
-                            .child(div().pb(SPACE_4).child(appearance_picker))
-                            .child(ListSection::new(messages::MOTION))
-                            .child(div().pb(SPACE_4).child(motion_picker)),
-                    ),
+                    div()
+                        .id("settings page")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .flex()
+                        .justify_center()
+                        // The column is as tall as what it holds, so the
+                        // page can scroll past the window's foot.
+                        .items_start()
+                        .px(SPACE_8)
+                        .pb(SPACE_4)
+                        .child(
+                            div()
+                                .w_full()
+                                .max_w(px(COLUMN))
+                                .flex()
+                                .flex_col()
+                                .gap(SPACE_3)
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(SPACE_3)
+                                        .child(
+                                            IconButton::new("back", IconName::ArrowLeft, messages::BACK)
+                                                .on_click(cx.listener(|_, _, _, cx| cx.emit(Closed))),
+                                        )
+                                        .child(Heading::new(TextStyle::TitleLg, messages::SETTINGS)),
+                                )
+                                .children(banners)
+                                .child(ListSection::new(messages::APPEARANCE).first(true))
+                                .child(div().pb(SPACE_4).child(appearance_picker))
+                                .child(ListSection::new(messages::MOTION))
+                                .child(div().pb(SPACE_4).child(motion_picker))
+                                .children(self.microphone_section(cx)),
+                        ),
                 ),
         )
+    }
+}
+
+impl SettingsScreen {
+    /// The microphone's processes, each with its switch, under one for
+    /// them all; `None` while no one is signed in.
+    #[cfg(all(target_os = "linux", feature = "pipewire"))]
+    fn microphone_section(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let call = self.call.clone()?;
+        let processing = call.read(cx).settings().microphone_processing;
+        let switch = |id: &'static str, label: &'static str, on: bool, change: fn(&mut MicrophoneProcessing, bool)| {
+            let call = call.clone();
+            Switch::new(id, label, on).on_toggle(move |on, _, cx| {
+                let mut changed = processing;
+                change(&mut changed, on);
+                call.read(cx).set_microphone_processing(changed);
+            })
+        };
+        // Each process holds its state while processing is off.
+        let held = !processing.on;
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(SPACE_3)
+                .child(ListSection::new(messages::MICROPHONE))
+                .child(switch(
+                    "microphone-processing",
+                    messages::MICROPHONE_PROCESSING,
+                    processing.on,
+                    |processing, on| processing.on = on,
+                ))
+                .child(
+                    switch(
+                        "echo-cancellation",
+                        messages::ECHO_CANCELLATION,
+                        processing.echo_cancellation,
+                        |processing, on| processing.echo_cancellation = on,
+                    )
+                    .disabled(held),
+                )
+                .child(
+                    switch(
+                        "high-pass",
+                        messages::HIGH_PASS_FILTER,
+                        processing.high_pass,
+                        |processing, on| processing.high_pass = on,
+                    )
+                    .disabled(held),
+                )
+                .child(
+                    switch(
+                        "noise-suppression",
+                        messages::NOISE_SUPPRESSION,
+                        processing.noise_suppression,
+                        |processing, on| processing.noise_suppression = on,
+                    )
+                    .disabled(held),
+                )
+                .child(
+                    switch(
+                        "gain-control",
+                        messages::GAIN_CONTROL,
+                        processing.gain_control,
+                        |processing, on| processing.gain_control = on,
+                    )
+                    .disabled(held),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// Nothing: `WebRTC`'s audio device keeps its own processing.
+    #[cfg(not(all(target_os = "linux", feature = "pipewire")))]
+    #[expect(clippy::unused_self, reason = "the PipeWire build's reads the call")]
+    const fn microphone_section(&self, _cx: &Context<Self>) -> Option<AnyElement> {
+        None
     }
 }
 

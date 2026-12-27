@@ -743,7 +743,7 @@ pub fn using_device(device: &str) -> String {
 
 // The call settings panel and a person's volume.
 
-/// The title over the input device and the microphone's volume.
+/// The title over the microphone's settings.
 pub const MICROPHONE: &str = "microphone";
 /// The title over the output device and the playback volume.
 pub const SOUND: &str = "sound";

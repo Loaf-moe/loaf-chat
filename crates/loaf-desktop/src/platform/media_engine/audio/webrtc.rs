@@ -15,7 +15,8 @@ use livekit::track::{LocalAudioTrack, RemoteTrack};
 use livekit::webrtc::peer_connection_factory::native::PeerConnectionFactoryExt as _;
 use livekit::{Room, RoomEvent};
 use loaf_core::calls::{
-    AudioDevices, AudioDevicesError, AudioDirection, DeviceChoice, DeviceName, PlayedVolume, Volume,
+    AudioDevices, AudioDevicesError, AudioDirection, DeviceChoice, DeviceName, MicrophoneProcessing, PlayedVolume,
+    Volume,
 };
 use loaf_core::ports::media_engine::{DeviceNotUsed, MediaError, MediaEvent, MicrophoneError};
 use tokio::sync::watch;
@@ -131,6 +132,15 @@ impl EngineAudio {
         self.use_chosen(&audio, direction).map_err(|unusable| DeviceNotUsed {
             message: unusable.into_message(direction),
         })
+    }
+
+    /// `WebRTC`'s audio device keeps its own processing, which can't be
+    /// switched.
+    #[expect(
+        clippy::unused_self,
+        reason = "called as the PipeWire backend's, which switches its processes"
+    )]
+    pub(in crate::platform::media_engine) const fn set_microphone_processing(&self, _processing: MicrophoneProcessing) {
     }
 
     /// Sends the microphone at `volume` from now on.

@@ -177,7 +177,8 @@ it looks is the Loaf Design System session's.
   device that disappears mid-call falls back to the system default, and
   the call moves back to it when it returns.
 - **Remembered between runs**: the chosen devices, the microphone volume,
-  the playback volume, each person's volume. Not the person's own mute.
+  the microphone's processing, the playback volume, each person's volume.
+  Not the person's own mute.
 
 ### As the wires draw it
 
@@ -609,6 +610,13 @@ and set.
   default input unless one is chosen. Each 10 ms goes through WebRTC's
   echo canceller and high-pass filter, then RNNoise, then WebRTC's gain
   control, is scaled by the microphone volume and sent as a native track.
+  Each of the four processes has its own switch in the settings page's
+  microphone section (while signed in), under one, "microphone
+  processing", that turns them all off and sends the sound as captured
+  (for a filter chain of one's own); the four hold their state while it's
+  off. All are on by default (`MicrophoneProcessing`, kept with the call
+  settings). Only this backend can switch them, so the page draws them
+  only on Linux with the feature.
   The echo canceller of each capture takes in the played mix 10 ms at a
   time as its far end; libwebrtc's own recording
   is switched off. libwebrtc links its own copies of `PipeWire`'s functions,

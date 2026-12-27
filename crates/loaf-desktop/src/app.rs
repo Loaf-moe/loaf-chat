@@ -340,14 +340,18 @@ impl Root {
         let Self::Started {
             settings: shown @ None,
             session: _,
-            page: _,
+            page,
             _observing: _,
             _wearing: _,
         } = self
         else {
             return;
         };
-        let screen = cx.new(|cx| SettingsScreen::new(window, cx));
+        let call = match page {
+            Page::Shell(shell) => Some(shell.read(cx).call()),
+            Page::SignIn(_) | Page::FirstSync { page: _, _following: _ } | Page::Ending => None,
+        };
+        let screen = cx.new(|cx| SettingsScreen::new(call, window, cx));
         let closing = cx.subscribe(&screen, |this, _, _: &Closed, cx| this.close_settings(cx));
         *shown = Some((screen, closing));
         cx.notify();
