@@ -60,18 +60,6 @@ pub const NO_CAMERA_HERE: &str = "This computer has no camera.";
 pub fn pipewire_unreachable(cause: &str) -> String {
     format!("can't reach PipeWire: {cause}")
 }
-/// Why the call's sound stopped being played, in `PipeWire`'s words.
-#[cfg(feature = "pipewire")]
-#[must_use]
-pub fn pipewire_stopped_playing(cause: &str) -> String {
-    format!("PipeWire stopped playing: {cause}")
-}
-/// Why the microphone stopped being sent, in `PipeWire`'s words.
-#[cfg(feature = "pipewire")]
-#[must_use]
-pub fn pipewire_stopped(cause: &str) -> String {
-    format!("PipeWire stopped capturing the microphone: {cause}")
-}
 
 /// What went wrong asking the settings portal.
 #[cfg(feature = "portal")]

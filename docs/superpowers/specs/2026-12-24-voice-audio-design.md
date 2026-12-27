@@ -403,22 +403,25 @@ ends the call:
 | `NoInputDevice` | the machine has no input device | goes on, listen-only |
 | `InputNotOpened { text }` | the input device couldn't be opened, or the OS couldn't be asked for access; `text` is the engine's own | goes on, listen-only |
 | `MicrophoneNotSent { host, text }` | the backend refused the published track, whole | goes on, listen-only |
+| `MicrophoneInterrupted` | the microphone dropped out; the engine captures it again on its own | goes on, listen-only, until it's back |
 | `KeysNotSent { people, cause }` | the media key didn't reach some people's devices in the call; `cause` is the homeserver's error when it gave one | goes on; those people don't hear this one |
 
 These are reported on `Call` beside `unheard`, as `unsent: Vec<NotHeard>`,
 which the app words as toasts: `InputNotOpened` is a Danger banner that
 stays while the input can't be opened, "can't be heard" / "Couldn't open
-the audio input: <text>.". `CallError` has no microphone variants: a
+the audio input: <text>.". `MicrophoneInterrupted` is a blip the engine
+gets over on its own, so it is a short Info notice instead, "microphone
+dropped out" / "Reconnecting.", while it lasts; the engine logs why.
+`CallError` has no microphone variants: a
 connect never fails for the microphone. A call the person can hear is
 never ended because they can't be heard.
 
 Playing the call's sound can fail too, while the call goes on: the media
-engine reports `MediaEvent::PlaybackLost { message }` and keeps trying,
+engine reports `MediaEvent::PlaybackLost`, logs why and keeps trying,
 then `MediaEvent::PlaybackBack` once it plays again. `Call::playback` is
-`Playback::Lost { text }` while any connection's sound can't be played,
-else `Playback::Playing`. The app words it as a Warning banner that stays
-while it lasts: "can't hear the call" / "Couldn't play the call's sound:
-<text>. Trying again.". The call is never ended over it.
+`Playback::Lost` while any connection's sound can't be played, else
+`Playback::Playing`. The app shows a short Info notice while it lasts:
+"sound dropped out" / "Reconnecting.". The call is never ended over it.
 
 ### Joining, what changes
 
@@ -557,9 +560,12 @@ pub enum MediaEvent {
     DeviceReturned { direction: AudioDirection, device: String },
     /// The machine's audio inputs changed.
     InputsChanged,
+    /// This device's microphone dropped out; the engine captures it again,
+    /// then reports `MicrophoneSent`.
+    MicrophoneInterrupted,
     /// This device can't play the connection's sound; the engine keeps
     /// trying, until it plays again.
-    PlaybackLost { message: String },
+    PlaybackLost,
     PlaybackBack,
 }
 ```
@@ -620,10 +626,11 @@ and set.
   The echo canceller of each capture takes in the played mix 10 ms at a
   time as its far end; libwebrtc's own recording
   is switched off. A capture that stops, or can't move to a chosen input,
-  keeps its published track, silent meanwhile: the engine reports
-  `MicrophoneNotSent` and starts the capture again after 1 s, doubling to
-  8 s, then `MicrophoneSent`. A core that publishes the microphone again
-  meanwhile has it tried at once, and is told how that went.
+  keeps its published track, silent meanwhile: the engine logs why,
+  reports `MicrophoneInterrupted` and starts the capture again after 1 s,
+  doubling to 8 s, then `MicrophoneSent`. A core that publishes the
+  microphone again meanwhile has it tried at once, and is told how that
+  went.
   libwebrtc links its own copies of `PipeWire`'s functions,
   so the fork's `native::pipewire::initialize()` loads the library before
   Loaf's first `PipeWire` call. Inputs and outputs are listed from
@@ -635,7 +642,7 @@ and set.
   volume, at most 100 ms behind. libwebrtc's device module isn't opened,
   so its synthetic device drives the tracks. The stream starts with the
   first connection and stops with the last; when it stops or can't be
-  started, the engine reports `PlaybackLost` and starts it again after
+  started, the engine logs why, reports `PlaybackLost` and starts it again after
   1 s, doubling to 8 s, then `PlaybackBack`. While a connection is open,
   `PipeWire`'s registry is watched for inputs and outputs coming and going
   and for another default; each change is followed as the device module's

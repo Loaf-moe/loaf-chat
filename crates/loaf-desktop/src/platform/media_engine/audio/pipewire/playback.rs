@@ -18,7 +18,6 @@ use tokio::task::JoinHandle;
 use tokio::time::sleep;
 
 use super::pipeline::SAMPLE_RATE;
-use crate::messages;
 use crate::platform::media_engine::{Sound, lock};
 
 /// Samples a track may wait with before its oldest are dropped: 100 ms at
@@ -113,7 +112,7 @@ fn gain(volume: PlayedVolume) -> f32 {
 
 /// Puts `now` in `health`, telling those who watch it only when it is
 /// news.
-fn tell(health: &watch::Sender<Option<String>>, now: Option<String>) {
+fn tell(health: &watch::Sender<bool>, now: bool) {
     health.send_if_modified(|was| {
         let news = *was != now;
         *was = now;
@@ -200,16 +199,22 @@ pub(super) enum StreamEvent {
     NotStarted(String),
 }
 
-/// A report for [`supervise`] that keeps whether the call's sound plays in
-/// `health`: `None` while it does, why not while it doesn't.
-pub(super) fn playback_health(health: watch::Sender<Option<String>>) -> impl FnMut(StreamEvent) {
+/// A report for [`supervise`] that keeps whether the call's sound is lost
+/// in `health`, and logs why it is.
+pub(super) fn playback_health(health: watch::Sender<bool>) -> impl FnMut(StreamEvent) {
     move |event| {
-        let now = match event {
-            StreamEvent::Started => None,
-            StreamEvent::Stopped(cause) => Some(messages::pipewire_stopped_playing(&cause)),
-            StreamEvent::NotStarted(cause) => Some(cause),
+        let lost = match event {
+            StreamEvent::Started => false,
+            StreamEvent::Stopped(cause) => {
+                tracing::warn!(cause, "PipeWire stopped playing the call");
+                true
+            }
+            StreamEvent::NotStarted(cause) => {
+                tracing::warn!(cause, "PipeWire couldn't start playing the call");
+                true
+            }
         };
-        tell(&health, now);
+        tell(&health, lost);
     }
 }
 
@@ -407,8 +412,8 @@ mod unit_tests {
         starts: Arc<Mutex<Starts>>,
         /// Chooses another output.
         choose: watch::Sender<()>,
-        /// Whether it plays.
-        healths: watch::Receiver<Option<String>>,
+        /// Whether its sound is lost.
+        healths: watch::Receiver<bool>,
         /// The task supervising.
         task: JoinHandle<()>,
     }
@@ -421,7 +426,7 @@ mod unit_tests {
             ..Starts::default()
         }));
         let (choose, chosen) = watch::channel(());
-        let (health, healths) = watch::channel(Some("not started yet".to_owned()));
+        let (health, healths) = watch::channel(true);
         let task = tokio::spawn(supervise(
             {
                 let starts = Arc::clone(&starts);
@@ -470,12 +475,12 @@ mod unit_tests {
         } = supervised(&[]);
         settle().await;
 
-        assert_eq!(*healths.borrow(), None);
+        assert!(!*healths.borrow());
         assert_eq!(starts.lock().unwrap().playing, 1);
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_stream_that_stops_is_lost_with_its_reason_then_started_again() {
+    async fn a_stream_that_stops_is_lost_then_started_again() {
         let Supervised {
             starts,
             choose: _choose,
@@ -487,20 +492,17 @@ mod unit_tests {
         let stops = starts.lock().unwrap().stops.take().unwrap();
         stops.send("connection reset".to_owned()).unwrap();
         settle().await;
-        assert_eq!(
-            *healths.borrow(),
-            Some(messages::pipewire_stopped_playing("connection reset"))
-        );
+        assert!(*healths.borrow());
         assert_eq!(starts.lock().unwrap().playing, 0);
 
         advance(FIRST_WAIT).await;
         settle().await;
-        assert_eq!(*healths.borrow(), None);
+        assert!(!*healths.borrow());
         assert_eq!(starts.lock().unwrap().playing, 1);
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_stream_that_cant_start_says_why() {
+    async fn a_stream_that_cant_start_is_lost() {
         let Supervised {
             starts: _,
             choose: _choose,
@@ -509,7 +511,7 @@ mod unit_tests {
         } = supervised(&["no outputs"]);
         settle().await;
 
-        assert_eq!(*healths.borrow(), Some("no outputs".to_owned()));
+        assert!(*healths.borrow());
     }
 
     #[tokio::test(start_paused = true)]
@@ -577,7 +579,7 @@ mod unit_tests {
 
         assert_eq!(starts.lock().unwrap().at.len(), 2);
         assert_eq!(starts.lock().unwrap().playing, 1);
-        assert_eq!(*healths.borrow(), None);
+        assert!(!*healths.borrow());
         assert!(!changes.has_changed().unwrap(), "playback was never lost");
     }
 
@@ -595,7 +597,7 @@ mod unit_tests {
         settle().await;
 
         assert_eq!(starts.lock().unwrap().at.len(), 2);
-        assert_eq!(*healths.borrow(), None);
+        assert!(!*healths.borrow());
     }
 
     #[tokio::test(start_paused = true)]

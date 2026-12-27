@@ -41,7 +41,6 @@ use self::playback::{
     ConnectionId, FIRST_WAIT, LONGEST_WAIT, Mix, Reader, StreamEvent, TrackKey, playback_health, supervise,
 };
 use super::{DeviceUnusable, EngineAudio};
-use crate::messages;
 use crate::platform::media_engine::voices::capture_gain;
 use crate::platform::media_engine::{MICROPHONE_TRACK, Sound, lock};
 
@@ -58,8 +57,9 @@ pub(super) struct Backend {
     mix: Arc<Mutex<Mix>>,
     /// The sound played, for the microphone's echo cancellers.
     far_end: Arc<Mutex<FarEnd>>,
-    /// Why the call's sound isn't played; `None` while it is.
-    playback: watch::Sender<Option<String>>,
+    /// Whether the call's sound is lost: not played while the engine tries
+    /// again.
+    playback: watch::Sender<bool>,
     /// The number the next connection is told apart by.
     next_connection: AtomicU64,
     /// Keeps the call's sound played while a connection is open. Taken
@@ -89,7 +89,7 @@ impl Backend {
         if let Some(watching) = lock(&self.watching).take() {
             watching.abort();
         }
-        self.playback.send_replace(None);
+        self.playback.send_replace(false);
     }
 }
 
@@ -390,8 +390,8 @@ pub(in crate::platform::media_engine) enum AudioNext {
 pub(in crate::platform::media_engine) struct ConnectionAudio {
     /// What the connection is told apart by in the mix.
     id: ConnectionId,
-    /// Why the call's sound isn't played, as each change of it comes.
-    playback: watch::Receiver<Option<String>>,
+    /// Whether the call's sound is lost, as each change of it comes.
+    playback: watch::Receiver<bool>,
     /// What reads each subscribed audio track into the mix, by its id.
     readers: HashMap<String, Reader>,
     /// The microphone's capture, once it is published.
@@ -428,7 +428,7 @@ impl ConnectionAudio {
         let (microphone_stops, microphone_stopped) = unbounded_channel();
         let mut playback = engine.backend.playback.subscribe();
         // One opened while the sound isn't played says so first.
-        if playback.borrow().is_some() {
+        if *playback.borrow() {
             playback.mark_changed();
         }
         Self {
@@ -541,10 +541,10 @@ impl ConnectionAudio {
     pub(in crate::platform::media_engine) fn take_in_next(&mut self, next: AudioNext) -> Vec<MediaEvent> {
         match next {
             AudioNext::Playback => {
-                let lost = self.playback.borrow_and_update().clone();
-                vec![match lost {
-                    Some(message) => MediaEvent::PlaybackLost { message },
-                    None => MediaEvent::PlaybackBack,
+                vec![if *self.playback.borrow_and_update() {
+                    MediaEvent::PlaybackLost
+                } else {
+                    MediaEvent::PlaybackBack
                 }]
             }
             AudioNext::Devices => {
@@ -553,29 +553,27 @@ impl ConnectionAudio {
                 events
             }
             AudioNext::MicrophoneStopped(cause) => {
-                let message = messages::pipewire_stopped(&cause);
-                self.stop_microphone(MicrophoneError::InputNotOpened { message })
-                    .into_iter()
-                    .collect()
+                tracing::warn!(cause, "PipeWire stopped capturing the microphone");
+                self.stop_microphone().into_iter().collect()
             }
             AudioNext::MicrophoneRetry => self.retry_microphone().into_iter().collect(),
             AudioNext::InputChosen => self.move_microphone().into_iter().collect(),
         }
     }
 
-    /// Stops the microphone's capture because of `error`, keeping its
-    /// track, and tries it again after a wait. Returns what the core is
-    /// told; nothing when no microphone is held.
-    fn stop_microphone(&mut self, error: MicrophoneError) -> Option<MediaEvent> {
+    /// Stops the microphone's capture, keeping its track, and tries it
+    /// again after a wait. Returns what the core is told; nothing when no
+    /// microphone is held.
+    fn stop_microphone(&mut self) -> Option<MediaEvent> {
         lock(&self.microphone).as_mut()?.capture = None;
         self.microphone_retry = Some(Retry::first(Instant::now()));
-        Some(MediaEvent::MicrophoneNotSent(error))
+        Some(MediaEvent::MicrophoneInterrupted)
     }
 
     /// Captures the held microphone again, on the input that was chosen.
     /// Returns what the core is told: that it's sent again, or, when the
-    /// core asked for it, why it still isn't. A retry nobody asked for
-    /// that fails is tried again after a longer wait.
+    /// core asked for it, that it's still interrupted. One that fails is
+    /// tried again after a longer wait.
     fn retry_microphone(&mut self) -> Option<MediaEvent> {
         let retry = self.microphone_retry.take();
         match self.start_capture()? {
@@ -587,7 +585,7 @@ impl ConnectionAudio {
                     || Retry::first(Instant::now()),
                     |retry| retry.after_failure(Instant::now()),
                 ));
-                asked.then_some(MediaEvent::MicrophoneNotSent(error))
+                asked.then_some(MediaEvent::MicrophoneInterrupted)
             }
         }
     }
@@ -603,7 +601,10 @@ impl ConnectionAudio {
         }
         match self.start_capture()? {
             Ok(()) => None,
-            Err(error) => self.stop_microphone(error),
+            Err(error) => {
+                tracing::warn!(%error, "the microphone's capture couldn't move to the input chosen");
+                self.stop_microphone()
+            }
         }
     }
 
@@ -718,7 +719,7 @@ mod unit_tests {
     use livekit::webrtc::audio_source::AudioSourceOptions;
     use livekit::webrtc::audio_source::native::NativeAudioSource;
     use loaf_core::calls::{AudioDirection, DeviceChoice, DeviceName};
-    use loaf_core::ports::media_engine::{MediaEvent, MicrophoneError};
+    use loaf_core::ports::media_engine::MediaEvent;
     use tokio::time::{Instant, timeout};
 
     use super::super::devices::InUse;
@@ -759,18 +760,13 @@ mod unit_tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_stopped_capture_says_the_microphone_isnt_sent() {
+    async fn a_stopped_capture_says_the_microphone_dropped_out() {
         let audio = Arc::new(EngineAudio::default());
         let mut connection = holding_a_microphone(&audio);
 
         let events = connection.take_in_next(AudioNext::MicrophoneStopped("node error".to_owned()));
 
-        assert!(matches!(
-            events.as_slice(),
-            [MediaEvent::MicrophoneNotSent(MicrophoneError::InputNotOpened {
-                message: _
-            })]
-        ));
+        assert_eq!(events, [MediaEvent::MicrophoneInterrupted]);
     }
 
     #[tokio::test(start_paused = true)]
@@ -845,13 +841,10 @@ mod unit_tests {
     fn the_next_call_doesnt_start_with_the_last_ones_lost_sound() {
         let audio = Arc::new(EngineAudio::default());
         let leaving = audio.count_open();
-        audio
-            .backend
-            .playback
-            .send_replace(Some("PipeWire stopped playing: gone".to_owned()));
+        audio.backend.playback.send_replace(true);
 
         drop(leaving);
 
-        assert_eq!(*audio.backend.playback.borrow(), None);
+        assert!(!*audio.backend.playback.borrow());
     }
 }

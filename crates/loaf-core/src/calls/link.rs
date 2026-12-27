@@ -103,8 +103,9 @@ pub(crate) struct BackendConnection {
     voices: Vec<MediaVoice>,
     /// The pictures it carries, as it reported last.
     pictures: Vec<MediaPicture>,
-    /// Why this device can't play its sound, while the engine tries again.
-    playback_lost: Option<String>,
+    /// Whether this device can't play its sound, while the engine tries
+    /// again.
+    playback_lost: bool,
 }
 
 /// How a connection that was made is.
@@ -306,7 +307,7 @@ impl BackendConnection {
             health: ConnectionHealth::Up,
             voices: Vec::new(),
             pictures: Vec::new(),
-            playback_lost: None,
+            playback_lost: false,
         }
     }
 
@@ -371,9 +372,9 @@ impl BackendConnection {
         self.health == ConnectionHealth::Reconnecting
     }
 
-    /// Why this device can't play its sound; `None` while it plays.
-    pub(crate) fn playback_lost(&self) -> Option<&str> {
-        self.playback_lost.as_deref()
+    /// Whether this device can't play its sound.
+    pub(crate) const fn playback_lost(&self) -> bool {
+        self.playback_lost
     }
 
     /// Waits for the next event of the connection and takes it in; gives
@@ -388,12 +389,13 @@ impl BackendConnection {
             Some(MediaEvent::Reconnected) => self.health = ConnectionHealth::Up,
             Some(MediaEvent::Voices(voices)) => self.voices = voices,
             Some(MediaEvent::Pictures(pictures)) => self.pictures = pictures,
-            Some(MediaEvent::PlaybackLost { message }) => self.playback_lost = Some(message),
-            Some(MediaEvent::PlaybackBack) => self.playback_lost = None,
+            Some(MediaEvent::PlaybackLost) => self.playback_lost = true,
+            Some(MediaEvent::PlaybackBack) => self.playback_lost = false,
             Some(MediaEvent::Ended(end)) => return Err(CallError::from_media_end(end, &self.host)),
             Some(
                 event @ (MediaEvent::MicrophoneSent
                 | MediaEvent::MicrophoneNotSent(_)
+                | MediaEvent::MicrophoneInterrupted
                 | MediaEvent::DeviceFellBack {
                     direction: _,
                     gone: _,

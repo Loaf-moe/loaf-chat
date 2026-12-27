@@ -29,14 +29,15 @@ pub fn lost_connection_banner(status: &CallStatus) -> Option<Banner> {
     }
 }
 
-/// The banner for a call whose sound this device can't play, for as long
-/// as it can't; `None` while it plays, and outside a call.
+/// The notice for a call whose sound dropped out, for as long as the media
+/// engine tries to play it again; `None` while it plays, and outside a
+/// call.
 pub fn lost_playback_banner(status: &CallStatus) -> Option<Banner> {
     match status {
         CallStatus::Active(call) => match &call.playback {
             Playback::Playing => None,
-            Playback::Lost { text } => {
-                Some(Banner::new(BannerTone::Warning, messages::CANT_HEAR_THE_CALL).body(messages::playback_lost(text)))
+            Playback::Lost => {
+                Some(Banner::new(BannerTone::Info, messages::SOUND_DROPPED_OUT).body(messages::RECONNECTING))
             }
         },
         CallStatus::None
@@ -137,6 +138,8 @@ pub enum MicrophoneTrouble {
         /// The media engine's own text.
         text: String,
     },
+    /// It dropped out, while the media engine captures it again.
+    DroppedOut,
 }
 
 impl MicrophoneTrouble {
@@ -178,6 +181,9 @@ impl MicrophoneTrouble {
             Self::NotSent { host, text } => {
                 Banner::new(BannerTone::Danger, messages::CANT_BE_HEARD).body(messages::microphone_not_sent(host, text))
             }
+            Self::DroppedOut => {
+                Banner::new(BannerTone::Info, messages::MICROPHONE_DROPPED_OUT).body(messages::RECONNECTING)
+            }
         }
     }
 }
@@ -202,6 +208,7 @@ impl TryFrom<&NotHeard> for MicrophoneTrouble {
                 host: host.clone(),
                 text: text.clone(),
             }),
+            NotHeard::MicrophoneInterrupted => Ok(Self::DroppedOut),
             NotHeard::KeysNotSent { people: _, cause: _ } => Err(MicrophoneSent),
         }
     }
@@ -364,6 +371,7 @@ impl KeysMissed {
                 | NotHeard::MicrophoneRefused
                 | NotHeard::NoInputDevice
                 | NotHeard::InputNotOpened { text: _ }
+                | NotHeard::MicrophoneInterrupted
                 | NotHeard::MicrophoneNotSent { host: _, text: _ } => None,
             })
             .collect()

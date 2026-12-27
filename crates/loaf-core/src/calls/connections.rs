@@ -743,6 +743,9 @@ impl Connections {
         let is_own = self.own_index() == Some(index);
         match event {
             MediaEvent::MicrophoneSent if is_own => self.microphone = Microphone::Sent,
+            MediaEvent::MicrophoneInterrupted if is_own => {
+                self.microphone = Microphone::NotSent(NotHeard::MicrophoneInterrupted);
+            }
             MediaEvent::MicrophoneNotSent(error) if is_own => {
                 let error = NotHeard::from_microphone(error, host);
                 tracing::warn!(%error, "the microphone isn't sent");
@@ -799,7 +802,8 @@ impl Connections {
             | MediaEvent::ShareNotSent(_)
             | MediaEvent::ShareEnded
             | MediaEvent::Pictures(_)
-            | MediaEvent::PlaybackLost { message: _ }
+            | MediaEvent::MicrophoneInterrupted
+            | MediaEvent::PlaybackLost
             | MediaEvent::PlaybackBack => {}
         }
     }
@@ -1004,12 +1008,16 @@ impl CallMedia for Connections {
             camera: CameraState::from(&self.camera),
             share: ShareState::from(&self.share),
             share_volumes: self.share_volumes.clone(),
-            playback: self
+            playback: if self
                 .links
                 .iter()
                 .filter_map(Link::connection)
-                .find_map(BackendConnection::playback_lost)
-                .map_or(Playback::Playing, |text| Playback::Lost { text: text.to_owned() }),
+                .any(BackendConnection::playback_lost)
+            {
+                Playback::Lost
+            } else {
+                Playback::Playing
+            },
         }
     }
 

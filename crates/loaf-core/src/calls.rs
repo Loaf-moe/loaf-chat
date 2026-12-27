@@ -455,6 +455,10 @@ pub enum NotHeard {
         /// The media engine's own text.
         text: String,
     },
+    /// The microphone dropped out: nobody hears it until the media engine
+    /// has it back, which it keeps trying.
+    #[error("the microphone dropped out")]
+    MicrophoneInterrupted,
     /// The backend at `host` didn't take this device's microphone: nobody
     /// hears it.
     #[error("{host} didn't take the microphone: {text}")]
@@ -481,12 +485,9 @@ pub enum NotHeard {
 pub enum Playback {
     /// It plays everyone it connects to.
     Playing,
-    /// It plays nobody, for the reason held, while the media engine tries
-    /// again; the call goes on.
-    Lost {
-        /// The media engine's own text.
-        text: String,
-    },
+    /// It plays nobody while the media engine tries again; the call goes
+    /// on.
+    Lost,
 }
 
 /// How far along a call's connection is.

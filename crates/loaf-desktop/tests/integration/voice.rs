@@ -671,26 +671,25 @@ fn a_lost_connection_says_it_is_reconnecting(cx: &mut TestAppContext) {
     assert!(is_shown(cx, &call_section("hangout")));
 }
 
-/// The debug label of the banner for a call whose sound can't be played,
-/// for the reason `text`.
-fn lost_playback(text: &str) -> String {
-    banner(messages::CANT_HEAR_THE_CALL, &messages::playback_lost(text))
+/// The debug label of the notice for a call whose sound dropped out.
+fn lost_playback() -> String {
+    banner(messages::SOUND_DROPPED_OUT, messages::RECONNECTING)
+}
+
+/// The debug label of the notice for a microphone that dropped out.
+fn dropped_microphone() -> String {
+    banner(messages::MICROPHONE_DROPPED_OUT, messages::RECONNECTING)
 }
 
 #[gpui::test]
-fn lost_playback_says_why_until_it_plays_again(cx: &mut TestAppContext) {
+fn lost_playback_shows_a_notice_until_it_plays_again(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let (cx, voice) = Voice::open_joinable(cx, &ports);
     join_hangout(cx, &ports, &voice);
-    let lost = lost_playback("PipeWire stopped playing: connection reset");
+    let lost = lost_playback();
     assert!(!is_shown(cx, &lost));
 
-    ports.media.emit(
-        "sfu.",
-        MediaEvent::PlaybackLost {
-            message: "PipeWire stopped playing: connection reset".to_owned(),
-        },
-    );
+    ports.media.emit("sfu.", MediaEvent::PlaybackLost);
     wait_for(cx, &lost);
     cx.executor().advance_clock(ERROR_SHOWS.saturating_mul(2));
     cx.run_until_parked();
@@ -706,13 +705,8 @@ fn leaving_while_playback_is_lost_clears_it(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let (cx, voice) = Voice::open_joinable(cx, &ports);
     join_hangout(cx, &ports, &voice);
-    ports.media.emit(
-        "sfu.",
-        MediaEvent::PlaybackLost {
-            message: "connection reset".to_owned(),
-        },
-    );
-    let lost = lost_playback("connection reset");
+    ports.media.emit("sfu.", MediaEvent::PlaybackLost);
+    let lost = lost_playback();
     wait_for(cx, &lost);
 
     click(cx, &icon_button(messages::LEAVE_CALL));
@@ -1399,6 +1393,26 @@ fn no_microphone_shows_its_banner_while_there_is_none(cx: &mut TestAppContext) {
     ports.media.emit("sfu.", MediaEvent::InputsChanged);
     wait_until_gone(cx, &no_microphone);
     wait_until(cx, |_| ports.media.connections()[0].published == [false]);
+}
+
+#[gpui::test]
+fn a_microphone_that_dropped_out_shows_a_notice_until_it_is_back(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, voice) = Voice::open_joinable(cx, &ports);
+    join_hangout(cx, &ports, &voice);
+    wait_until(cx, |_| ports.media.connections()[0].published == [false]);
+
+    ports.media.emit("sfu.", MediaEvent::MicrophoneInterrupted);
+    wait_for(cx, &dropped_microphone());
+    cx.executor().advance_clock(ERROR_SHOWS.saturating_mul(2));
+    cx.run_until_parked();
+    assert!(
+        is_shown(cx, &dropped_microphone()),
+        "it stays until the microphone is back"
+    );
+
+    ports.media.emit("sfu.", MediaEvent::MicrophoneSent);
+    wait_until_gone(cx, &dropped_microphone());
 }
 
 #[gpui::test]

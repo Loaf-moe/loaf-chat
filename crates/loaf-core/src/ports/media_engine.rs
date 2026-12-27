@@ -165,12 +165,12 @@ pub enum MediaEvent {
     },
     /// The machine's audio inputs changed.
     InputsChanged,
-    /// This device can't play the connection's sound, for the reason the
-    /// engine gives; the engine keeps trying to.
-    PlaybackLost {
-        /// The engine's own words.
-        message: String,
-    },
+    /// This device's microphone dropped out; the engine keeps trying to
+    /// capture it, logs why, and reports `MicrophoneSent` once it's back.
+    MicrophoneInterrupted,
+    /// This device can't play the connection's sound; the engine keeps
+    /// trying to, and logs why.
+    PlaybackLost,
     /// This device plays the connection's sound again.
     PlaybackBack,
     /// This device's camera is captured and sent.
