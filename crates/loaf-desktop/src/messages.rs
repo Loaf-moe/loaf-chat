@@ -550,6 +550,18 @@ pub const fn no_device_found(direction: AudioDirection) -> &'static str {
         AudioDirection::Output => "no output device was found",
     }
 }
+/// Why `PipeWire` can't be used, for the microphone or its list of inputs.
+#[cfg(all(target_os = "linux", feature = "pipewire"))]
+#[must_use]
+pub fn pipewire_unreachable(cause: &str) -> String {
+    format!("can't reach PipeWire: {cause}")
+}
+/// Why the microphone stopped being sent, in `PipeWire`'s words.
+#[cfg(all(target_os = "linux", feature = "pipewire"))]
+#[must_use]
+pub fn pipewire_stopped(cause: &str) -> String {
+    format!("PipeWire stopped capturing the microphone: {cause}")
+}
 /// The banner's title when an error ends a call the account was in.
 pub const CALL_ENDED: &str = "call ended";
 /// The banner's title when the people on one call backend can't be heard.

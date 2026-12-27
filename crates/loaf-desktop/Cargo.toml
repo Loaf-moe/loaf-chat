@@ -9,14 +9,16 @@ publish.workspace = true
 [lints]
 workspace = true
 
-# The display servers the app runs on, on Linux, and whether it asks the
-# desktop portal for the system's light or dark. A plain build has all three; a
-# packager turns off what it doesn't ship.
+# On Linux: the display servers the app runs on, whether it asks the desktop
+# portal for the system's light or dark, and whether it captures the
+# microphone through PipeWire. A plain build has all four; a packager turns off
+# what it doesn't ship.
 [features]
-default = ["x11", "wayland", "portal"]
+default = ["x11", "wayland", "portal", "pipewire"]
 x11 = ["gpui_platform/x11"]
 wayland = ["gpui_platform/wayland"]
 portal = ["dep:ashpd"]
+pipewire = ["dep:pipewire", "dep:nnnoiseless"]
 
 # macOS and Linux for now; on Windows the crate builds as an empty binary.
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
@@ -77,6 +79,9 @@ zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-async-i
 v4l = "=0.14.0"
 # Names the system's error numbers the camera's failures are told apart by.
 libc = "0.2"
+# The microphone, captured through PipeWire and cleaned of noise by RNNoise.
+pipewire = { version = "0.10.1", features = ["v0_3_44"], optional = true }
+nnnoiseless = { version = "0.5.2", default-features = false, optional = true }
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dev-dependencies]
 # Builds the HTTP status a LiveKit signal error carries, in the adapter's tests.

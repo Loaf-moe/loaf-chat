@@ -584,8 +584,19 @@ and set.
   vetted at plan time (`objc2-av-foundation` is the candidate; `objc2` is
   already in the build). No `unsafe` of ours: if no crate gives it safely,
   it goes back to Chris.
-- Linux: PulseAudio or ALSA through the device module; nothing asks for
-  permission.
+- Linux: nothing asks for permission. With the `pipewire` build feature
+  (on by default) the microphone is Loaf's own `PipeWire` capture stream
+  (`node.name` `loaf`, media role Communication), following the system's
+  default input unless one is chosen. Each 10 ms is cleaned by RNNoise,
+  then WebRTC's audio processing (gain control, high-pass), scaled by the
+  microphone volume and sent as a native track; libwebrtc's own recording
+  is switched off. libwebrtc links its own copies of `PipeWire`'s functions,
+  so the fork's `native::pipewire::initialize()` loads the library before
+  Loaf's first `PipeWire` call. Inputs are listed from `PipeWire`'s
+  registry and default metadata. Playback stays on libwebrtc's
+  PulseAudio/ALSA device module, so there is no echo cancellation on the
+  microphone. Without the feature, both directions are the device
+  module's.
 - `ui/`: the components the wires name (a slider, the pickers' select or
   menu, the per-person control), each on gpui-component's.
 - `features/shell/`: the controls where the wires put them, drawn from
@@ -621,7 +632,10 @@ and set.
   - the settings survive signing the session out of memory and restoring
     it; mute doesn't.
 - **Desktop, adapter:** what can be tested without a LiveKit server: the
-  conversions between LiveKit's and the port's types.
+  conversions between LiveKit's and the port's types; on Linux, the
+  microphone's framing into 10 ms, the first frame held back, the volume
+  scaling and holding samples to their range, and the input list read
+  from `PipeWire`'s nodes and default.
 - **Desktop, `TestAppContext`, fake engine:** whatever the wires show:
   mute toggles and shows; each control sets its value; a speaking and a
   muted person are marked; a picker lists the devices and chooses one;
@@ -630,7 +644,8 @@ and set.
   heard; mute silences him; each volume
   changes what is heard; switching devices mid-call; unplugging the chosen
   device; an encrypted room. Screenshots of each wire state. Which room
-  and when is Chris's call. Linux audio is Chris's to check.
+  and when is Chris's call. On Linux: a call with the web client, Chris
+  heard and his room noise removed.
 
 ## Order of the work
 
