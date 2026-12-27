@@ -1,5 +1,6 @@
-//! The microphone through `PipeWire`: the inputs it has, and capture from one
-//! of them on a thread of its own.
+//! The call's audio through `PipeWire`: the inputs and outputs it has,
+//! capture from an input and playback on an output, each stream on a
+//! thread of its own.
 
 use alloc::rc::Rc;
 use core::cell::{Cell, RefCell};
@@ -9,6 +10,7 @@ use std::sync::mpsc::sync_channel;
 use std::thread::{Builder, JoinHandle};
 
 use livekit::webrtc::native::pipewire as webrtc_pipewire;
+use loaf_core::calls::AudioDirection;
 use pipewire::channel::{Receiver, Sender, channel};
 use pipewire::context::ContextRc;
 use pipewire::core::{CoreRc, PW_ID_CORE};
@@ -23,7 +25,7 @@ use pipewire::spa::pod::serialize::PodSerializer;
 use pipewire::spa::pod::{Object, Pod, Value};
 use pipewire::spa::utils::dict::DictRef;
 use pipewire::spa::utils::{Direction, SpaTypes};
-use pipewire::stream::{StreamBox, StreamFlags, StreamState};
+use pipewire::stream::{Stream, StreamBox, StreamFlags, StreamState};
 use pipewire::types::ObjectType;
 use serde::Deserialize;
 use tokio::sync::mpsc::UnboundedSender;
@@ -32,32 +34,34 @@ use super::audio_pipeline::SAMPLE_RATE;
 use super::devices::Listed;
 use crate::messages;
 
-/// The inputs `PipeWire` has, as the device list knows them, and the node a
-/// capture targets for each entry of that list.
-pub(super) struct Inputs {
+/// The inputs or the outputs `PipeWire` has, as the device list knows
+/// them, and the node a stream targets for each entry of that list.
+pub(super) struct Devices {
     /// Their names, the system's default first.
     list: Listed,
-    /// The node to capture from for each entry of `list`; `None` for the
-    /// default's entry, so capture follows the default as it changes.
+    /// The node to target for each entry of `list`; `None` for the
+    /// default's entry, so the stream follows the default as it changes.
     targets: Vec<Option<String>>,
 }
 
-impl Inputs {
+impl Devices {
     /// Their names, the system's default first.
     pub(super) const fn list(&self) -> &Listed {
         &self.list
     }
 
-    /// The node to capture from for the list's entry at `index`; `None`
-    /// follows the system's default.
+    /// The node to target for the list's entry at `index`; `None` follows
+    /// the system's default.
     pub(super) fn target(&self, index: usize) -> Option<String> {
         self.targets.get(index).cloned().flatten()
     }
 }
 
-/// An input node as the registry gives it.
+/// An audio device's node as the registry gives it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Node {
+    /// Whether it is captured from or played on.
+    direction: AudioDirection,
     /// What it is known by in `PipeWire`, and targeted by.
     name: String,
     /// What it is called for people.
@@ -105,12 +109,13 @@ fn load() -> Result<(), PipeWireError> {
     }
 }
 
-/// The inputs `PipeWire` has now, asked of it once.
+/// The inputs or the outputs `PipeWire` has now, as `direction` says, asked
+/// of it once.
 ///
 /// # Errors
 ///
 /// `PipeWire` can't be loaded or reached.
-pub(super) fn inputs() -> Result<Inputs, PipeWireError> {
+pub(super) fn devices(direction: AudioDirection) -> Result<Devices, PipeWireError> {
     load()?;
     let main_loop = MainLoopRc::new(None)?;
     let context = ContextRc::new(&main_loop, None)?;
@@ -131,7 +136,7 @@ pub(super) fn inputs() -> Result<Inputs, PipeWireError> {
                 registry.downgrade(),
             );
             move |global| {
-                if let Some(node) = input_node(global) {
+                if let Some(node) = audio_node(global) {
                     nodes.borrow_mut().push(node);
                     return;
                 }
@@ -143,7 +148,7 @@ pub(super) fn inputs() -> Result<Inputs, PipeWireError> {
                     let listener = bound
                         .add_listener_local()
                         .property(move |_, key, _, value| {
-                            if key == Some("default.audio.source") {
+                            if key == Some(default_key(direction)) {
                                 *default.borrow_mut() = value.and_then(node_name_in);
                             }
                             0_i32
@@ -160,7 +165,7 @@ pub(super) fn inputs() -> Result<Inputs, PipeWireError> {
     }
     let nodes = nodes.borrow().clone();
     let default = default.borrow().clone();
-    Ok(read_inputs(nodes, default.as_deref()))
+    Ok(read_devices(nodes, direction, default.as_deref()))
 }
 
 /// Waits until `PipeWire` has answered everything asked of it so far.
@@ -206,15 +211,17 @@ fn round_trip(main_loop: &MainLoopRc, core: &CoreRc) -> Result<(), PipeWireError
     Ok(())
 }
 
-/// The input node `global` is; `None` for any other object.
-fn input_node(global: &GlobalObject<&DictRef>) -> Option<Node> {
+/// The audio device's node `global` is; `None` for any other object.
+fn audio_node(global: &GlobalObject<&DictRef>) -> Option<Node> {
     if global.type_ != ObjectType::Node {
         return None;
     }
     let props = global.props?;
-    if props.get(*keys::MEDIA_CLASS) != Some("Audio/Source") {
-        return None;
-    }
+    let direction = match props.get(*keys::MEDIA_CLASS)? {
+        "Audio/Source" => AudioDirection::Input,
+        "Audio/Sink" => AudioDirection::Output,
+        _ => return None,
+    };
     let name = props.get(*keys::NODE_NAME)?.to_owned();
     let description = props.get(*keys::NODE_DESCRIPTION).unwrap_or(&name).to_owned();
     let priority = props
@@ -222,10 +229,20 @@ fn input_node(global: &GlobalObject<&DictRef>) -> Option<Node> {
         .and_then(|value| value.parse().ok())
         .unwrap_or(0_i32);
     Some(Node {
+        direction,
         name,
         description,
         priority,
     })
+}
+
+/// The key of the default metadata that names the default device of
+/// `direction`.
+const fn default_key(direction: AudioDirection) -> &'static str {
+    match direction {
+        AudioDirection::Input => "default.audio.source",
+        AudioDirection::Output => "default.audio.sink",
+    }
 }
 
 /// Whether `global` is the metadata that names the default devices.
@@ -243,9 +260,11 @@ fn node_name_in(value: &str) -> Option<String> {
     serde_json::from_str::<Named>(value).ok().map(|named| named.name)
 }
 
-/// The inputs `nodes` make, `default` being the default's node name. With
-/// no default set, `PipeWire` captures from the node it prefers most.
-fn read_inputs(nodes: Vec<Node>, default: Option<&str>) -> Inputs {
+/// The devices of `direction` that `nodes` make, `default` being the
+/// default's node name. With no default set, `PipeWire` uses the node it
+/// prefers most.
+fn read_devices(nodes: Vec<Node>, direction: AudioDirection, default: Option<&str>) -> Devices {
+    let nodes: Vec<Node> = nodes.into_iter().filter(|node| node.direction == direction).collect();
     let default = default
         .and_then(|name| nodes.iter().find(|node| node.name == name))
         .or_else(|| nodes.iter().max_by_key(|node| node.priority))
@@ -255,28 +274,63 @@ fn read_inputs(nodes: Vec<Node>, default: Option<&str>) -> Inputs {
     let entries = default
         .into_iter()
         .chain(nodes.into_iter().map(|node| node.description));
-    Inputs {
+    Devices {
         list: Listed::read(entries),
         targets,
     }
 }
 
-/// Capture from an input, running until it is dropped.
-pub(super) struct Capture {
-    /// Tells the capture's thread to stop.
+/// A stream on a thread of its own, running until it is dropped.
+pub(super) struct StreamThread {
+    /// Tells the stream's thread to stop.
     quit: Sender<()>,
-    /// The capture's thread.
+    /// The stream's thread.
     thread: Option<JoinHandle<()>>,
 }
 
-impl Drop for Capture {
+impl Drop for StreamThread {
     fn drop(&mut self) {
         // A thread whose loop is gone has stopped already.
         let _gone = self.quit.send(());
         if let Some(thread) = self.thread.take()
             && thread.join().is_err()
         {
-            tracing::error!("the microphone's PipeWire thread panicked");
+            tracing::error!("a PipeWire stream's thread panicked");
+        }
+    }
+}
+
+/// Which way a stream goes, and what it is called.
+#[derive(Clone, Copy)]
+enum StreamKind {
+    /// The microphone, captured.
+    Capture,
+    /// The call's sound, played.
+    Playback,
+}
+
+impl StreamKind {
+    /// What its node and thread are called.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Capture => "loaf-microphone",
+            Self::Playback => "loaf-playback",
+        }
+    }
+
+    /// Which way its samples go, for `PipeWire`.
+    const fn direction(self) -> Direction {
+        match self {
+            Self::Capture => Direction::Input,
+            Self::Playback => Direction::Output,
+        }
+    }
+
+    /// What `PipeWire` files it under.
+    const fn category(self) -> &'static str {
+        match self {
+            Self::Capture => "Capture",
+            Self::Playback => "Playback",
         }
     }
 }
@@ -291,15 +345,111 @@ impl Drop for Capture {
 /// `PipeWire` can't be reached, or won't make the capture.
 pub(super) fn capture(
     target: Option<String>,
-    samples: impl FnMut(&[f32]) + Send + 'static,
+    mut samples: impl FnMut(&[f32]) + Send + 'static,
     stopped: UnboundedSender<String>,
-) -> Result<Capture, PipeWireError> {
+) -> Result<StreamThread, PipeWireError> {
+    start(StreamKind::Capture, target, stopped, move |stream| {
+        let Some(mut buffer) = stream.dequeue_buffer() else {
+            return;
+        };
+        let Some(data) = buffer.datas_mut().first_mut() else {
+            return;
+        };
+        let chunk = data.chunk();
+        let (offset, size) = (usize::try_from(chunk.offset()), usize::try_from(chunk.size()));
+        let (Ok(offset), Ok(size)) = (offset, size) else {
+            return;
+        };
+        if let Some(bytes) = data
+            .data()
+            .and_then(|bytes| bytes.get(offset..offset.saturating_add(size)))
+        {
+            // The format asked for is little-endian floats.
+            #[expect(clippy::little_endian_bytes, reason = "PipeWire gives F32LE as asked")]
+            let floats: Vec<f32> = bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|sample| f32::from_le_bytes(*sample))
+                .collect();
+            samples(&floats);
+        }
+    })
+}
+
+/// Plays on `target`, or the system's default for `None`, one channel at
+/// [`SAMPLE_RATE`] with samples from -1 to 1, asking `fill` on the
+/// playback's thread for each batch it plays. Why `PipeWire` stopped
+/// playing goes to `stopped`.
+///
+/// # Errors
+///
+/// `PipeWire` can't be reached, or won't make the playback.
+pub(super) fn play(
+    target: Option<String>,
+    mut fill: impl FnMut(&mut [f32]) + Send + 'static,
+    stopped: UnboundedSender<String>,
+) -> Result<StreamThread, PipeWireError> {
+    let mut floats = Vec::new();
+    start(StreamKind::Playback, target, stopped, move |stream| {
+        let Some(mut buffer) = stream.dequeue_buffer() else {
+            return;
+        };
+        let requested = usize::try_from(buffer.requested()).unwrap_or(usize::MAX);
+        let Some(data) = buffer.datas_mut().first_mut() else {
+            return;
+        };
+        let Some(bytes) = data.data() else {
+            return;
+        };
+        let (room, _) = bytes.as_chunks_mut::<SAMPLE_BYTES>();
+        // Asked for nothing in particular, the whole buffer is filled.
+        let frames = if requested == 0 {
+            room.len()
+        } else {
+            requested.min(room.len())
+        };
+        floats.resize(frames, 0.0);
+        fill(&mut floats);
+        for (sample, out) in floats.iter().zip(room) {
+            // The format asked for is little-endian floats.
+            #[expect(clippy::little_endian_bytes, reason = "PipeWire takes F32LE as asked")]
+            let le = sample.to_le_bytes();
+            *out = le;
+        }
+        let chunk = data.chunk_mut();
+        *chunk.offset_mut() = 0;
+        *chunk.stride_mut() = STRIDE;
+        *chunk.size_mut() = u32::try_from(frames.saturating_mul(SAMPLE_BYTES)).unwrap_or(u32::MAX);
+    })
+}
+
+/// Bytes in one sample of the format streams are made in.
+const SAMPLE_BYTES: usize = 4;
+
+/// Bytes from one frame to the next: one channel of one sample.
+const STRIDE: i32 = 4;
+
+/// Starts a stream of `kind` on `target`, or the system's default for
+/// `None`, on a thread of its own, calling `process` there each time
+/// `PipeWire` has a buffer for it. Why `PipeWire` stopped it goes to
+/// `stopped`.
+///
+/// # Errors
+///
+/// `PipeWire` can't be reached, or won't make the stream.
+fn start(
+    kind: StreamKind,
+    target: Option<String>,
+    stopped: UnboundedSender<String>,
+    process: impl FnMut(&Stream) + Send + 'static,
+) -> Result<StreamThread, PipeWireError> {
     let (quit, quit_received) = channel();
     let (started, start) = sync_channel(1);
     let thread = Builder::new()
-        .name("loaf-microphone".to_owned())
+        .name(kind.name().to_owned())
         .spawn(move || {
-            let running = run_capture(target, samples, stopped, quit_received, || {
+            let running = run_stream(kind, target, process, stopped, quit_received, || {
                 // Only the waiting call is told; it is there until it hears.
                 let _told = started.send(Ok(()));
             });
@@ -310,28 +460,29 @@ pub(super) fn capture(
         .map_err(|error| PipeWireError {
             cause: error.to_string(),
         })?;
-    let capture = Capture {
+    let stream = StreamThread {
         quit,
         thread: Some(thread),
     };
     match start.recv() {
-        Ok(Ok(())) => Ok(capture),
+        Ok(Ok(())) => Ok(stream),
         Ok(Err(error)) => Err(error),
         Err(_) => Err(PipeWireError {
-            cause: "its thread ended before capturing".to_owned(),
+            cause: "its thread ended before the stream started".to_owned(),
         }),
     }
 }
 
-/// Runs a capture on this thread until `quit` is received; `started` is
-/// called once it is connected.
+/// Runs a stream of `kind` on this thread until `quit` is received;
+/// `started` is called once it is connected.
 ///
 /// # Errors
 ///
-/// `PipeWire` can't be loaded or reached, or won't make the capture.
-fn run_capture(
+/// `PipeWire` can't be loaded or reached, or won't make the stream.
+fn run_stream(
+    kind: StreamKind,
     target: Option<String>,
-    mut samples: impl FnMut(&[f32]) + 'static,
+    mut process: impl FnMut(&Stream) + 'static,
     stopped: UnboundedSender<String>,
     quit: Receiver<()>,
     started: impl FnOnce(),
@@ -354,15 +505,15 @@ fn run_capture(
         .register();
     let mut props = properties! {
         *keys::MEDIA_TYPE => "Audio",
-        *keys::MEDIA_CATEGORY => "Capture",
+        *keys::MEDIA_CATEGORY => kind.category(),
         *keys::MEDIA_ROLE => "Communication",
-        *keys::NODE_NAME => "loaf",
+        *keys::NODE_NAME => kind.name(),
         *keys::APP_NAME => "Loaf",
     };
     if let Some(target) = target {
         props.insert(*keys::TARGET_OBJECT, target);
     }
-    let stream = StreamBox::new(&core, "loaf-microphone", props)?;
+    let stream = StreamBox::new(&core, kind.name(), props)?;
     let _stream_listener = stream
         .add_local_listener_with_user_data(())
         .state_changed(move |_, (), _, now| {
@@ -370,40 +521,14 @@ fn run_capture(
                 let _told = stopped.send(message);
             }
         })
-        .process(move |stream, ()| {
-            let Some(mut buffer) = stream.dequeue_buffer() else {
-                return;
-            };
-            let Some(data) = buffer.datas_mut().first_mut() else {
-                return;
-            };
-            let chunk = data.chunk();
-            let (offset, size) = (usize::try_from(chunk.offset()), usize::try_from(chunk.size()));
-            let (Ok(offset), Ok(size)) = (offset, size) else {
-                return;
-            };
-            if let Some(bytes) = data
-                .data()
-                .and_then(|bytes| bytes.get(offset..offset.saturating_add(size)))
-            {
-                // The format asked for is little-endian floats.
-                #[expect(clippy::little_endian_bytes, reason = "PipeWire gives F32LE as asked")]
-                let floats: Vec<f32> = bytes
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|sample| f32::from_le_bytes(*sample))
-                    .collect();
-                samples(&floats);
-            }
-        })
+        .process(move |stream, ()| process(stream))
         .register()?;
     let format = format_pod()?;
     let mut params = [Pod::from_bytes(&format).ok_or_else(|| PipeWireError {
-        cause: "the capture's format didn't serialize".to_owned(),
+        cause: "the stream's format didn't serialize".to_owned(),
     })?];
     stream.connect(
-        Direction::Input,
+        kind.direction(),
         None,
         StreamFlags::AUTOCONNECT | StreamFlags::MAP_BUFFERS,
         &mut params,
@@ -421,8 +546,8 @@ fn run_capture(
     Ok(())
 }
 
-/// The format the microphone is captured in, as `PipeWire` takes it: 32-bit
-/// floats, one channel, at [`SAMPLE_RATE`]. `PipeWire` converts to it.
+/// The format streams are made in, as `PipeWire` takes it: 32-bit floats,
+/// one channel, at [`SAMPLE_RATE`]. `PipeWire` converts from and to it.
 ///
 /// # Errors
 ///
@@ -440,7 +565,7 @@ fn format_pod() -> Result<Vec<u8>, PipeWireError> {
     PodSerializer::serialize(Cursor::new(Vec::new()), &Value::Object(object))
         .map(|(bytes, _)| bytes.into_inner())
         .map_err(|error| PipeWireError {
-            cause: format!("the capture's format didn't serialize: {error:?}"),
+            cause: format!("the stream's format didn't serialize: {error:?}"),
         })
 }
 
@@ -452,15 +577,71 @@ mod unit_tests {
 
     fn node(name: &str, description: &str, priority: i32) -> Node {
         Node {
+            direction: AudioDirection::Input,
             name: name.to_owned(),
             description: description.to_owned(),
             priority,
         }
     }
 
+    fn output(name: &str, description: &str, priority: i32) -> Node {
+        Node {
+            direction: AudioDirection::Output,
+            ..node(name, description, priority)
+        }
+    }
+
+    fn read_inputs_of(nodes: Vec<Node>, default: Option<&str>) -> Devices {
+        read_devices(nodes, AudioDirection::Input, default)
+    }
+
+    #[test]
+    fn outputs_are_listed_by_their_descriptions_with_the_default_named() {
+        let outputs = read_devices(
+            vec![
+                output("alsa_output.headset", "Headset", 1000),
+                output("alsa_output.speakers", "Speakers", 2000),
+            ],
+            AudioDirection::Output,
+            Some("alsa_output.headset"),
+        );
+        assert_eq!(outputs.list().default_name(), Some("Headset"));
+        assert_eq!(
+            outputs.list().devices(),
+            vec![DeviceName::from("Headset"), DeviceName::from("Speakers")]
+        );
+    }
+
+    #[test]
+    fn outputs_arent_inputs() {
+        let inputs = read_inputs_of(
+            vec![
+                node("alsa_input.rode", "RØDE NT-USB", 0),
+                output("alsa_output.headset", "Headset", 9),
+            ],
+            None,
+        );
+        assert_eq!(inputs.list().devices(), vec![DeviceName::from("RØDE NT-USB")]);
+        assert_eq!(inputs.list().default_name(), Some("RØDE NT-USB"));
+    }
+
+    #[test]
+    fn inputs_arent_outputs() {
+        let outputs = read_devices(
+            vec![
+                node("alsa_input.rode", "RØDE NT-USB", 9),
+                output("alsa_output.headset", "Headset", 0),
+            ],
+            AudioDirection::Output,
+            Some("alsa_input.rode"),
+        );
+        assert_eq!(outputs.list().devices(), vec![DeviceName::from("Headset")]);
+        assert_eq!(outputs.list().default_name(), Some("Headset"));
+    }
+
     #[test]
     fn inputs_are_listed_by_their_descriptions_with_the_default_named() {
-        let inputs = read_inputs(
+        let inputs = read_inputs_of(
             vec![
                 node("alsa_input.rode", "RØDE NT-USB", 1000),
                 node("alsa_input.builtin", "Built-in", 2000),
@@ -476,7 +657,7 @@ mod unit_tests {
 
     #[test]
     fn a_chosen_input_targets_its_node() {
-        let inputs = read_inputs(vec![node("alsa_input.rode", "RØDE NT-USB", 0)], Some("alsa_input.rode"));
+        let inputs = read_inputs_of(vec![node("alsa_input.rode", "RØDE NT-USB", 0)], Some("alsa_input.rode"));
         let choice = DeviceChoice::Device(DeviceName::from("RØDE NT-USB"));
         let selected = inputs.list().select(&choice).expect("an input");
         assert_eq!(inputs.target(selected.index).as_deref(), Some("alsa_input.rode"));
@@ -484,27 +665,27 @@ mod unit_tests {
 
     #[test]
     fn the_default_follows_the_system_rather_than_one_node() {
-        let inputs = read_inputs(vec![node("alsa_input.rode", "RØDE NT-USB", 0)], Some("alsa_input.rode"));
+        let inputs = read_inputs_of(vec![node("alsa_input.rode", "RØDE NT-USB", 0)], Some("alsa_input.rode"));
         let selected = inputs.list().select(&DeviceChoice::SystemDefault).expect("an input");
         assert_eq!(inputs.target(selected.index), None);
     }
 
     #[test]
     fn with_no_default_set_the_preferred_input_is_the_default() {
-        let inputs = read_inputs(vec![node("a", "Low", 1), node("b", "High", 9)], None);
+        let inputs = read_inputs_of(vec![node("a", "Low", 1), node("b", "High", 9)], None);
         assert_eq!(inputs.list().default_name(), Some("High"));
     }
 
     #[test]
     fn with_no_inputs_there_is_no_default() {
-        let inputs = read_inputs(Vec::new(), Some("gone"));
+        let inputs = read_inputs_of(Vec::new(), Some("gone"));
         assert_eq!(inputs.list().default_name(), None);
         assert_eq!(inputs.list().select(&DeviceChoice::SystemDefault), None);
     }
 
     #[test]
     fn a_default_naming_a_node_that_isnt_there_falls_to_the_preferred() {
-        let inputs = read_inputs(vec![node("a", "Only", 0)], Some("unplugged"));
+        let inputs = read_inputs_of(vec![node("a", "Only", 0)], Some("unplugged"));
         assert_eq!(inputs.list().default_name(), Some("Only"));
     }
 

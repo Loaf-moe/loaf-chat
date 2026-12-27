@@ -560,11 +560,17 @@ pub const fn no_device_found(direction: AudioDirection) -> &'static str {
         AudioDirection::Output => "no output device was found",
     }
 }
-/// Why `PipeWire` can't be used, for the microphone or its list of inputs.
+/// Why `PipeWire` can't be used, to capture, to play, or to list devices.
 #[cfg(all(target_os = "linux", feature = "pipewire"))]
 #[must_use]
 pub fn pipewire_unreachable(cause: &str) -> String {
     format!("can't reach PipeWire: {cause}")
+}
+/// Why the call's sound stopped being played, in `PipeWire`'s words.
+#[cfg(all(target_os = "linux", feature = "pipewire"))]
+#[must_use]
+pub fn pipewire_stopped_playing(cause: &str) -> String {
+    format!("PipeWire stopped playing: {cause}")
 }
 /// Why the microphone stopped being sent, in `PipeWire`'s words.
 #[cfg(all(target_os = "linux", feature = "pipewire"))]

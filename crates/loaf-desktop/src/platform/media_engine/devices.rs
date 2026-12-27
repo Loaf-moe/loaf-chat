@@ -36,6 +36,7 @@ pub(super) struct InUse {
 }
 
 /// What a change of the machine's devices means for the one in use.
+#[cfg(not(all(target_os = "linux", feature = "pipewire")))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum DeviceChange {
     /// It is still the one to use.
@@ -109,11 +110,13 @@ impl Listed {
     }
 
     /// Whether the machine has a device named `name`.
+    #[cfg(not(all(target_os = "linux", feature = "pipewire")))]
     fn has(&self, name: &str) -> bool {
         self.names.iter().any(|listed| listed == name)
     }
 }
 
+#[cfg(not(all(target_os = "linux", feature = "pipewire")))]
 impl InUse {
     /// What the machine's devices being `list` now means for this one.
     pub(super) fn after(&self, list: &Listed) -> DeviceChange {
@@ -224,6 +227,7 @@ mod unit_tests {
         assert_eq!(selected.in_use.choice, DeviceChoice::SystemDefault);
     }
 
+    #[cfg(not(all(target_os = "linux", feature = "pipewire")))]
     #[test]
     fn a_chosen_device_that_went_away_falls_back_to_the_default() {
         let in_use = listed(&["Built-in", "Yeti Nano"])
@@ -242,6 +246,7 @@ mod unit_tests {
         );
     }
 
+    #[cfg(not(all(target_os = "linux", feature = "pipewire")))]
     #[test]
     fn a_chosen_device_that_is_still_there_stays() {
         let in_use = listed(&["Built-in", "Yeti Nano"])
@@ -252,6 +257,7 @@ mod unit_tests {
         assert_eq!(in_use.after(&listed(&["Yeti Nano", "Built-in"])), DeviceChange::None);
     }
 
+    #[cfg(not(all(target_os = "linux", feature = "pipewire")))]
     #[test]
     fn the_default_going_away_falls_back_to_the_new_default() {
         let in_use = listed(&["AirPods", "Built-in"])
@@ -270,6 +276,7 @@ mod unit_tests {
         );
     }
 
+    #[cfg(not(all(target_os = "linux", feature = "pipewire")))]
     #[test]
     fn a_new_default_is_followed_without_a_word() {
         let in_use = listed(&["Built-in"])
@@ -280,6 +287,7 @@ mod unit_tests {
         assert_eq!(in_use.after(&listed(&["AirPods", "Built-in"])), DeviceChange::Followed);
     }
 
+    #[cfg(not(all(target_os = "linux", feature = "pipewire")))]
     #[test]
     fn the_last_device_going_away_changes_nothing() {
         let in_use = listed(&["Built-in"])

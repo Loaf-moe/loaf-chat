@@ -604,10 +604,20 @@ and set.
   microphone volume and sent as a native track; libwebrtc's own recording
   is switched off. libwebrtc links its own copies of `PipeWire`'s functions,
   so the fork's `native::pipewire::initialize()` loads the library before
-  Loaf's first `PipeWire` call. Inputs are listed from `PipeWire`'s
-  registry and default metadata. Playback stays on libwebrtc's
-  PulseAudio/ALSA device module, so there is no echo cancellation on the
-  microphone. Without the feature, both directions are the device
+  Loaf's first `PipeWire` call. Inputs and outputs are listed from
+  `PipeWire`'s registry and default metadata. The call is played through
+  Loaf's own `PipeWire` stream too (`loaf-playback`, media role
+  Communication), on the chosen output or the system's default: each
+  subscribed remote audio track is read as 48 kHz mono and mixed, every
+  connection's into one, each person's voice and share at its own
+  volume, at most 100 ms behind. libwebrtc's device module isn't opened,
+  so its synthetic device drives the tracks. The stream starts with the
+  first connection and stops with the last; when it stops or can't be
+  started, the engine reports `PlaybackLost` and starts it again after
+  1 s, doubling to 8 s, then `PlaybackBack`. There is no echo
+  cancellation on the microphone yet, and no following of the machine's
+  devices as they change: `PipeWire` itself moves a stream whose device
+  goes away. Without the feature, both directions are the device
   module's.
 - `ui/`: the components the wires name (a slider, the pickers' select or
   menu, the per-person control), each on gpui-component's.
@@ -646,8 +656,10 @@ and set.
 - **Desktop, adapter:** what can be tested without a LiveKit server: the
   conversions between LiveKit's and the port's types; on Linux, the
   microphone's framing into 10 ms, the first frame held back, the volume
-  scaling and holding samples to their range, and the input list read
-  from `PipeWire`'s nodes and default.
+  scaling and holding samples to their range, the input and output lists
+  read from `PipeWire`'s nodes and default, the playback mix (volumes,
+  range, the 100 ms cap), and the playback being started again with its
+  waits.
 - **Desktop, `TestAppContext`, fake engine:** whatever the wires show:
   mute toggles and shows; each control sets its value; a speaking and a
   muted person are marked; a picker lists the devices and chooses one;
