@@ -8,6 +8,8 @@ mod camera;
 mod camera_encoder;
 /// The machine's audio devices and which a call uses.
 mod devices;
+/// The thread that decodes one received picture's frames.
+mod picture_decoder;
 /// The pictures a connection carries, and their frames.
 mod pictures;
 /// This device's screen share on a connection.
