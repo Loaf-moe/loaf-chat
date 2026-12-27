@@ -7,7 +7,6 @@ use std::path::Path;
 
 use chrono::{NaiveDate, Timelike as _};
 use loaf_core::calls::{AudioDirection, CallError, CameraError, CameraStep, SessionPart, ShareError, ShareStep};
-use loaf_core::ports::secret_store::SecretStoreError;
 use loaf_core::ports::settings_store::SettingsStoreError;
 use loaf_core::rooms::RequiredFeature;
 use loaf_core::session::{
@@ -16,9 +15,19 @@ use loaf_core::session::{
 };
 use loaf_core::timeline::{Date, LoadError, SendError, Timestamp};
 
-#[cfg(all(target_os = "linux", feature = "portal"))]
-use crate::platform::portal::{PORTAL, PortalError};
 use crate::platform::system_settings::Unavailable;
+
+/// Wording on Linux.
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use self::linux::*;
+
+/// Wording on macOS.
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use self::macos::*;
 
 // Everywhere.
 
@@ -73,12 +82,6 @@ pub fn couldnt_create_data_folder(folder: &Path) -> String {
     format!("couldn't create the data folder at {}", folder.display())
 }
 
-/// The heading when the Secret Service couldn't be reached.
-#[cfg(target_os = "linux")]
-pub const COULDNT_OPEN_SECRET_STORE: &str = "couldn't reach the Secret Service";
-/// The heading when the keychain couldn't be opened.
-#[cfg(not(target_os = "linux"))]
-pub const COULDNT_OPEN_SECRET_STORE: &str = "couldn't open your keychain";
 /// The heading when the app's runtime couldn't start.
 pub const LOAF_COULDNT_START: &str = "loaf couldn't start";
 
@@ -331,41 +334,6 @@ fn finish_error(error: &FinishError) -> String {
     }
 }
 
-/// Why the Secret Service couldn't be used, as a sentence.
-#[cfg(target_os = "linux")]
-#[must_use]
-pub fn secret_store_cause(error: &SecretStoreError) -> String {
-    match error {
-        SecretStoreError::NotRunning => {
-            "No Secret Service is running: there's no session bus, or nothing on it provides org.freedesktop.secrets."
-                .to_owned()
-        }
-        SecretStoreError::NoDefault => "The Secret Service has no default collection.".to_owned(),
-        SecretStoreError::Locked => "The Secret Service's default collection is locked.".to_owned(),
-        SecretStoreError::Denied => "The Secret Service's unlock prompt was dismissed.".to_owned(),
-        SecretStoreError::PromptFailed => {
-            "The Secret Service's unlock prompt closed before it was answered.".to_owned()
-        }
-        SecretStoreError::Other { message } => {
-            format!("The Secret Service failed: {}.", message.trim_end_matches('.'))
-        }
-    }
-}
-
-/// Why the keychain couldn't be used, as a sentence.
-#[cfg(not(target_os = "linux"))]
-#[must_use]
-pub fn secret_store_cause(error: &SecretStoreError) -> String {
-    match error {
-        SecretStoreError::NotRunning => "No keychain is available.".to_owned(),
-        SecretStoreError::NoDefault => "There's no default keychain.".to_owned(),
-        SecretStoreError::Locked => "Your keychain is locked.".to_owned(),
-        SecretStoreError::Denied => "Keychain access was denied.".to_owned(),
-        SecretStoreError::PromptFailed => "The keychain's unlock prompt closed before it was answered.".to_owned(),
-        SecretStoreError::Other { message } => format!("Your keychain failed: {}.", message.trim_end_matches('.')),
-    }
-}
-
 // First sync.
 
 /// The heading's words before its emphasis.
@@ -423,19 +391,7 @@ fn system_unavailable(why: &Unavailable, shows: &str) -> String {
             "This build of loaf has no desktop portal support (its `portal` feature is off), so it shows {shows}."
         ),
         #[cfg(all(target_os = "linux", feature = "portal"))]
-        Unavailable::Portal(error) => sentence(&format!("{}, so loaf shows {shows}", portal_cause(error))),
-    }
-}
-
-/// What went wrong asking the settings portal.
-#[cfg(all(target_os = "linux", feature = "portal"))]
-fn portal_cause(error: &PortalError) -> String {
-    match error {
-        PortalError::NoBus { message } => format!("there's no session bus to ask: {message}"),
-        PortalError::NotProvided => {
-            format!("nothing on the session bus provides {PORTAL}: xdg-desktop-portal isn't running or installed")
-        }
-        PortalError::NoSettings { message } => format!("{PORTAL} doesn't answer for its settings: {message}"),
+        Unavailable::Portal(error) => sentence(&format!("{}, so loaf shows {shows}", linux::portal_cause(error))),
     }
 }
 
@@ -560,24 +516,6 @@ pub const fn no_device_found(direction: AudioDirection) -> &'static str {
         AudioDirection::Output => "no output device was found",
     }
 }
-/// Why `PipeWire` can't be used, to capture, to play, or to list devices.
-#[cfg(all(target_os = "linux", feature = "pipewire"))]
-#[must_use]
-pub fn pipewire_unreachable(cause: &str) -> String {
-    format!("can't reach PipeWire: {cause}")
-}
-/// Why the call's sound stopped being played, in `PipeWire`'s words.
-#[cfg(all(target_os = "linux", feature = "pipewire"))]
-#[must_use]
-pub fn pipewire_stopped_playing(cause: &str) -> String {
-    format!("PipeWire stopped playing: {cause}")
-}
-/// Why the microphone stopped being sent, in `PipeWire`'s words.
-#[cfg(all(target_os = "linux", feature = "pipewire"))]
-#[must_use]
-pub fn pipewire_stopped(cause: &str) -> String {
-    format!("PipeWire stopped capturing the microphone: {cause}")
-}
 /// The banner's title when an error ends a call the account was in.
 pub const CALL_ENDED: &str = "call ended";
 /// The banner's title when the people on one call backend can't be heard.
@@ -592,12 +530,6 @@ pub const MICROPHONE_REFUSED: &str = "macOS denied loaf access to the microphone
 pub const OPEN_SETTINGS: &str = "open settings";
 /// The banner's title when the machine has no microphone to capture from.
 pub const NO_MICROPHONE: &str = "no microphone";
-/// The line under [`NO_MICROPHONE`].
-#[cfg(target_os = "macos")]
-pub const NO_INPUT_DEVICE_HERE: &str = "This Mac has no input device.";
-/// The line under [`NO_MICROPHONE`].
-#[cfg(not(target_os = "macos"))]
-pub const NO_INPUT_DEVICE_HERE: &str = "This computer has no input device.";
 /// The banner's title when the microphone isn't sent and the call goes on.
 pub const CANT_BE_HEARD: &str = "you can't be heard";
 /// The banner's title when the call's key didn't reach some people's
@@ -611,12 +543,6 @@ pub const CAMERA_BLOCKED: &str = "camera blocked";
 pub const CAMERA_REFUSED: &str = "macOS denied loaf access to the camera.";
 /// The banner's title when the machine has no camera.
 pub const NO_CAMERA: &str = "no camera";
-/// The line under [`NO_CAMERA`].
-#[cfg(target_os = "macos")]
-pub const NO_CAMERA_HERE: &str = "This Mac has no camera.";
-/// The line under [`NO_CAMERA`].
-#[cfg(not(target_os = "macos"))]
-pub const NO_CAMERA_HERE: &str = "This computer has no camera.";
 /// The banner's title when the camera couldn't be opened or sent.
 pub const CAMERA_DIDNT_START: &str = "camera didn't start";
 
@@ -1097,6 +1023,7 @@ fn request_cause<'error>(server: &str, cause: impl Into<RequestCause<'error>>) -
 
 #[cfg(test)]
 mod unit_tests {
+    use loaf_core::ports::secret_store::SecretStoreError;
     use loaf_core::session::UserId;
 
     use super::*;
@@ -1139,7 +1066,7 @@ mod unit_tests {
     }
 
     /// Every case a secret store reports.
-    fn secret_store_errors() -> [SecretStoreError; 6] {
+    pub(super) fn secret_store_errors() -> [SecretStoreError; 6] {
         [
             SecretStoreError::NotRunning,
             SecretStoreError::NoDefault,
@@ -1150,16 +1077,6 @@ mod unit_tests {
                 message: "its words.".to_owned(),
             },
         ]
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn every_secret_store_cause_names_the_secret_service() {
-        for error in secret_store_errors() {
-            let cause = secret_store_cause(&error);
-            assert!(cause.contains("Secret Service"), "{cause}");
-            assert!(!cause.to_lowercase().contains("keychain"), "{cause}");
-        }
     }
 
     #[test]
@@ -1197,35 +1114,6 @@ mod unit_tests {
     fn a_build_without_portal_support_names_the_feature() {
         let why = system_appearance_unavailable(&Unavailable::NotBuilt);
         assert!(why.contains("`portal`"), "{why}");
-    }
-
-    #[cfg(all(target_os = "linux", feature = "portal"))]
-    #[test]
-    fn a_missing_portal_names_it_and_the_program() {
-        let why = system_appearance_unavailable(&Unavailable::Portal(PortalError::NotProvided));
-        assert!(why.contains("org.freedesktop.portal.Desktop"), "{why}");
-        assert!(why.contains("xdg-desktop-portal"), "{why}");
-    }
-
-    #[cfg(all(target_os = "linux", feature = "portal"))]
-    #[test]
-    fn a_portal_that_cant_be_asked_keeps_its_words() {
-        let causes = [
-            PortalError::NoBus {
-                message: "Address not found".to_owned(),
-            },
-            PortalError::NoSettings {
-                message: "Unknown interface".to_owned(),
-            },
-        ];
-        for cause in causes {
-            let why = system_appearance_unavailable(&Unavailable::Portal(cause));
-            assert!(
-                why.contains("Address not found") || why.contains("Unknown interface"),
-                "{why}"
-            );
-            assert!(why.starts_with(char::is_uppercase) && why.ends_with('.'), "{why}");
-        }
     }
 
     #[test]
