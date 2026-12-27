@@ -10,16 +10,16 @@ mod pipeline;
 mod playback;
 
 use alloc::sync::Arc;
-use core::future::poll_fn;
+use core::future::{pending, poll_fn};
 use core::mem;
 use core::pin::pin;
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::task::Poll;
+use core::time::Duration;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
 use futures_util::FutureExt as _;
-use livekit::participant::LocalParticipant;
 use livekit::track::{LocalAudioTrack, RemoteTrack};
 use livekit::webrtc::audio_frame::AudioFrame;
 use livekit::webrtc::audio_source::native::NativeAudioSource;
@@ -33,14 +33,17 @@ use loaf_core::ports::media_engine::{DeviceNotUsed, MediaError, MediaEvent, Micr
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
+use tokio::time::{Instant, sleep_until};
 
 use self::client::{PipeWireError, StreamThread};
 use self::pipeline::{Cleaner, FRAME_SAMPLES, FarEnd, Framer, SAMPLE_RATE};
-use self::playback::{ConnectionId, Mix, Reader, StreamEvent, TrackKey, playback_health, supervise};
+use self::playback::{
+    ConnectionId, FIRST_WAIT, LONGEST_WAIT, Mix, Reader, StreamEvent, TrackKey, playback_health, supervise,
+};
 use super::{DeviceUnusable, EngineAudio};
 use crate::messages;
 use crate::platform::media_engine::voices::capture_gain;
-use crate::platform::media_engine::{MICROPHONE_TRACK, MicrophoneMute, Sound, lock};
+use crate::platform::media_engine::{MICROPHONE_TRACK, Sound, lock};
 
 /// What the `PipeWire` backend keeps for every connection.
 #[derive(Default)]
@@ -244,12 +247,48 @@ impl EngineAudio {
     }
 }
 
+/// When a stopped capture of the microphone is tried again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Retry {
+    /// When.
+    at: Instant,
+    /// How long it waited since the last try, which doubles with each that
+    /// fails.
+    wait: Duration,
+    /// Whether the core asked for it, and is told how it went.
+    asked: bool,
+}
+
+#[expect(clippy::arithmetic_side_effects, reason = "a wait of seconds after now")]
+impl Retry {
+    /// The first, after a capture stopped at `now`.
+    fn first(now: Instant) -> Self {
+        Self {
+            at: now + FIRST_WAIT,
+            wait: FIRST_WAIT,
+            asked: false,
+        }
+    }
+
+    /// The next, after this one failed at `now`: it waits twice as long,
+    /// up to the longest wait.
+    fn after_failure(self, now: Instant) -> Self {
+        let wait = self.wait.saturating_mul(2).min(LONGEST_WAIT);
+        Self {
+            at: now + wait,
+            wait,
+            asked: false,
+        }
+    }
+}
+
 /// The microphone captured through `PipeWire`, and where its sound goes.
 struct PipeWireMicrophone {
     /// Takes the cleaned sound for the microphone's track.
     source: NativeAudioSource,
-    /// The capture; dropping it stops it.
-    capture: StreamThread,
+    /// The capture, dropped to stop it; `None` while it is stopped, until
+    /// it is tried again. The track stays published meanwhile.
+    capture: Option<StreamThread>,
 }
 
 impl From<PipeWireError> for MicrophoneError {
@@ -304,13 +343,6 @@ fn capture_microphone(
     )
 }
 
-impl<Track> MicrophoneMute<Track> {
-    /// The microphone's track, which it no longer holds.
-    fn release_track(&self) -> Option<Track> {
-        lock(&self.state).track.take()
-    }
-}
-
 /// Marks `devices_changed` each time the machine's devices change, for as
 /// long as this runs, watching them again whenever the watch stops. A
 /// watch that starts again after one stopped marks it too: what changed
@@ -348,6 +380,8 @@ pub(in crate::platform::media_engine) enum AudioNext {
     Devices,
     /// `PipeWire` stopped capturing the microphone, for the reason it gives.
     MicrophoneStopped(String),
+    /// The microphone's stopped capture is to be tried again.
+    MicrophoneRetry,
     /// Another input was chosen.
     InputChosen,
 }
@@ -364,6 +398,9 @@ pub(in crate::platform::media_engine) struct ConnectionAudio {
     microphone: Arc<Mutex<Option<PipeWireMicrophone>>>,
     /// Why `PipeWire` stopped capturing the microphone, as it says.
     microphone_stopped: UnboundedReceiver<String>,
+    /// When the microphone's stopped capture is tried again; `None` while
+    /// it runs, or with no microphone.
+    microphone_retry: Option<Retry>,
     /// Where a capture tells why it stopped.
     microphone_stops: UnboundedSender<String>,
     /// Marked as changed each time another input is chosen.
@@ -400,6 +437,7 @@ impl ConnectionAudio {
             readers: HashMap::new(),
             microphone: Arc::new(Mutex::new(None)),
             microphone_stopped,
+            microphone_retry: None,
             microphone_stops,
             input_chosen: engine.backend.input_chosen.subscribe(),
             devices_changed: engine.backend.devices_changed.subscribe(),
@@ -457,10 +495,10 @@ impl ConnectionAudio {
 
     /// Waits for the call's sound to stop or come back, for the machine's
     /// devices to change, for `PipeWire` to stop capturing the microphone,
-    /// or for another input to be chosen.
-    /// A capture that stops, or an input chosen, while the microphone's
-    /// track is being published, as `publishing_idle` says it isn't, is
-    /// taken once that is over. Nothing is lost when this stops being
+    /// for another input to be chosen, or for a stopped capture's retry.
+    /// A capture that stops, an input chosen or a retry, while the
+    /// microphone's track is being published, as `publishing_idle` says it
+    /// isn't, is taken once that is over. Nothing is lost when this stops being
     /// awaited.
     pub(in crate::platform::media_engine) async fn next(&mut self, publishing_idle: bool) -> AudioNext {
         // Fused: the engine, and with it the playback's changes, may be gone.
@@ -468,6 +506,13 @@ impl ConnectionAudio {
         // Fused: the engine, and with it the devices' changes, may be gone.
         let mut devices_changed = pin!(self.devices_changed.changed().fuse());
         let microphone_stopped = &mut self.microphone_stopped;
+        let retry_at = self.microphone_retry.map(|retry| retry.at);
+        let mut retry = pin!(async move {
+            match retry_at {
+                Some(at) => sleep_until(at).await,
+                None => pending().await,
+            }
+        });
         // Fused: the engine, and with it the choice's changes, may be gone.
         let mut input_chosen = pin!(self.input_chosen.changed().fuse());
         poll_fn(|cx| {
@@ -484,19 +529,16 @@ impl ConnectionAudio {
             if publishing_idle && matches!(input_chosen.as_mut().poll(cx), Poll::Ready(Ok(()))) {
                 return Poll::Ready(AudioNext::InputChosen);
             }
+            if publishing_idle && retry.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(AudioNext::MicrophoneRetry);
+            }
             Poll::Pending
         })
         .await
     }
 
     /// Takes in what `next` waited for, and what it means for the call.
-    /// `participant` publishes the microphone, which `mute` holds.
-    pub(in crate::platform::media_engine) async fn take_in_next(
-        &mut self,
-        next: AudioNext,
-        participant: &LocalParticipant,
-        mute: &MicrophoneMute,
-    ) -> Vec<MediaEvent> {
+    pub(in crate::platform::media_engine) fn take_in_next(&mut self, next: AudioNext) -> Vec<MediaEvent> {
         match next {
             AudioNext::Playback => {
                 let lost = self.playback.borrow_and_update().clone();
@@ -512,54 +554,94 @@ impl ConnectionAudio {
             }
             AudioNext::MicrophoneStopped(cause) => {
                 let message = messages::pipewire_stopped(&cause);
-                let error = MicrophoneError::InputNotOpened { message };
-                vec![self.give_up_microphone(error, participant, mute).await]
+                self.stop_microphone(MicrophoneError::InputNotOpened { message })
+                    .into_iter()
+                    .collect()
             }
-            AudioNext::InputChosen => self.move_microphone(participant, mute).await.into_iter().collect(),
+            AudioNext::MicrophoneRetry => self.retry_microphone().into_iter().collect(),
+            AudioNext::InputChosen => self.move_microphone().into_iter().collect(),
         }
     }
 
-    /// Stops capturing the microphone and has `participant` take its track,
-    /// which `mute` holds, down because of `error`; publishing it again
-    /// starts anew. Returns what the core is told.
-    async fn give_up_microphone(
-        &self,
-        error: MicrophoneError,
-        participant: &LocalParticipant,
-        mute: &MicrophoneMute,
-    ) -> MediaEvent {
-        lock(&self.microphone).take();
-        if let Some(track) = mute.release_track()
-            && let Err(error) = participant.unpublish_track(&track.sid()).await
-        {
-            tracing::warn!(%error, "the microphone's track couldn't be taken down");
-        }
-        MediaEvent::MicrophoneNotSent(error)
+    /// Stops the microphone's capture because of `error`, keeping its
+    /// track, and tries it again after a wait. Returns what the core is
+    /// told; nothing when no microphone is held.
+    fn stop_microphone(&mut self, error: MicrophoneError) -> Option<MediaEvent> {
+        lock(&self.microphone).as_mut()?.capture = None;
+        self.microphone_retry = Some(Retry::first(Instant::now()));
+        Some(MediaEvent::MicrophoneNotSent(error))
     }
 
-    /// Moves the microphone's capture to the input that was chosen. With
-    /// no capture there is nothing to move: the next one starts on the
-    /// chosen input. Returns what the core is told when it can't move.
-    async fn move_microphone(&self, participant: &LocalParticipant, mute: &MicrophoneMute) -> Option<MediaEvent> {
-        let moved = {
-            let mut microphone = lock(&self.microphone);
-            // The old capture stops before the new one starts, so the two
-            // never feed the source at once.
-            let PipeWireMicrophone { source, capture } = microphone.take()?;
-            drop(capture);
+    /// Captures the held microphone again, on the input that was chosen.
+    /// Returns what the core is told: that it's sent again, or, when the
+    /// core asked for it, why it still isn't. A retry nobody asked for
+    /// that fails is tried again after a longer wait.
+    fn retry_microphone(&mut self) -> Option<MediaEvent> {
+        let retry = self.microphone_retry.take();
+        match self.start_capture()? {
+            Ok(()) => Some(MediaEvent::MicrophoneSent),
+            Err(error) => {
+                let asked = retry.is_some_and(|retry| retry.asked);
+                tracing::warn!(%error, "the microphone's capture couldn't start again");
+                self.microphone_retry = Some(retry.map_or_else(
+                    || Retry::first(Instant::now()),
+                    |retry| retry.after_failure(Instant::now()),
+                ));
+                asked.then_some(MediaEvent::MicrophoneNotSent(error))
+            }
+        }
+    }
+
+    /// Moves the microphone's capture to the input that was chosen; one
+    /// that was stopped is tried again there. With no microphone held,
+    /// the next one starts on the chosen input. Returns what the core is
+    /// told.
+    fn move_microphone(&mut self) -> Option<MediaEvent> {
+        let running = lock(&self.microphone).as_ref()?.capture.is_some();
+        if !running {
+            return self.retry_microphone();
+        }
+        match self.start_capture()? {
+            Ok(()) => None,
+            Err(error) => self.stop_microphone(error),
+        }
+    }
+
+    /// Starts the held microphone's capture on the input that was chosen,
+    /// stopping the one it had first; `None` when no microphone is held.
+    fn start_capture(&self) -> Option<Result<(), MicrophoneError>> {
+        let mut microphone = lock(&self.microphone);
+        let held = microphone.as_mut()?;
+        // The old capture stops before the new one starts, so the two
+        // never feed the source at once.
+        held.capture = None;
+        Some(
             self.engine
                 .chosen_device(AudioDirection::Input)
                 .map_err(MicrophoneError::from)
                 .and_then(|target| {
-                    let capture = capture_microphone(target, &source, &self.engine, self.microphone_stops.clone())?;
-                    *microphone = Some(PipeWireMicrophone { source, capture });
+                    let capture =
+                        capture_microphone(target, &held.source, &self.engine, self.microphone_stops.clone())?;
+                    held.capture = Some(capture);
                     Ok(())
-                })
-        };
-        match moved {
-            Ok(()) => None,
-            Err(error) => Some(self.give_up_microphone(error, participant, mute).await),
+                }),
+        )
+    }
+
+    /// Has a held microphone captured again at once, as the core asked it
+    /// published again, and answers the core either way. Whether a
+    /// microphone is held: when none is, it is published anew.
+    pub(in crate::platform::media_engine) fn retry_microphone_now(&mut self) -> bool {
+        if lock(&self.microphone).is_none() {
+            return false;
         }
+        let wait = self.microphone_retry.map_or(FIRST_WAIT, |retry| retry.wait);
+        self.microphone_retry = Some(Retry {
+            at: Instant::now(),
+            wait,
+            asked: true,
+        });
+        true
     }
 
     /// The microphone this connection is to publish.
@@ -603,7 +685,10 @@ impl MicrophoneCapture {
         let track = LocalAudioTrack::create_audio_track(MICROPHONE_TRACK, RtcAudioSource::Native(source.clone()));
         let captured = Captured {
             microphone: Arc::clone(&self.microphone),
-            captured: PipeWireMicrophone { source, capture },
+            captured: PipeWireMicrophone {
+                source,
+                capture: Some(capture),
+            },
         };
         Ok((track, captured))
     }
@@ -630,11 +715,16 @@ mod unit_tests {
     use alloc::sync::Arc;
     use core::time::Duration;
 
+    use livekit::webrtc::audio_source::AudioSourceOptions;
+    use livekit::webrtc::audio_source::native::NativeAudioSource;
     use loaf_core::calls::{AudioDirection, DeviceChoice, DeviceName};
-    use tokio::time::timeout;
+    use loaf_core::ports::media_engine::{MediaEvent, MicrophoneError};
+    use tokio::time::{Instant, timeout};
 
     use super::super::devices::InUse;
-    use super::{AudioNext, ConnectionAudio, EngineAudio};
+    use super::pipeline::SAMPLE_RATE;
+    use super::playback::{FIRST_WAIT, LONGEST_WAIT};
+    use super::{AudioNext, ConnectionAudio, EngineAudio, PipeWireMicrophone, Retry, lock};
 
     #[tokio::test(start_paused = true)]
     async fn an_input_chosen_while_the_microphone_is_published_is_taken_once_published() {
@@ -657,6 +747,98 @@ mod unit_tests {
 
         assert!(while_publishing.is_err());
         assert!(matches!(once_published, Ok(AudioNext::InputChosen)));
+    }
+
+    /// A connection of `audio` holding a published microphone whose
+    /// capture isn't running.
+    fn holding_a_microphone(audio: &Arc<EngineAudio>) -> ConnectionAudio {
+        let connection = ConnectionAudio::new(audio);
+        let source = NativeAudioSource::new(AudioSourceOptions::default(), SAMPLE_RATE, 1, 0);
+        lock(&connection.microphone).replace(PipeWireMicrophone { source, capture: None });
+        connection
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stopped_capture_says_the_microphone_isnt_sent() {
+        let audio = Arc::new(EngineAudio::default());
+        let mut connection = holding_a_microphone(&audio);
+
+        let events = connection.take_in_next(AudioNext::MicrophoneStopped("node error".to_owned()));
+
+        assert!(matches!(
+            events.as_slice(),
+            [MediaEvent::MicrophoneNotSent(MicrophoneError::InputNotOpened {
+                message: _
+            })]
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stopped_capture_is_tried_again_after_its_wait() {
+        let audio = Arc::new(EngineAudio::default());
+        let mut connection = holding_a_microphone(&audio);
+        connection.take_in_next(AudioNext::MicrophoneStopped("node error".to_owned()));
+
+        let too_soon = timeout(
+            FIRST_WAIT.saturating_sub(Duration::from_millis(1)),
+            connection.next(true),
+        )
+        .await;
+        let in_time = timeout(Duration::from_millis(1), connection.next(true)).await;
+
+        assert!(too_soon.is_err());
+        assert!(matches!(in_time, Ok(AudioNext::MicrophoneRetry)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_retry_waits_while_the_microphone_is_published() {
+        let audio = Arc::new(EngineAudio::default());
+        let mut connection = holding_a_microphone(&audio);
+        connection.take_in_next(AudioNext::MicrophoneStopped("node error".to_owned()));
+
+        let while_publishing = timeout(FIRST_WAIT * 2, connection.next(false)).await;
+        let once_published = timeout(Duration::ZERO, connection.next(true)).await;
+
+        assert!(while_publishing.is_err());
+        assert!(matches!(once_published, Ok(AudioNext::MicrophoneRetry)));
+    }
+
+    #[test]
+    fn each_failed_retry_waits_twice_as_long_up_to_the_longest_wait() {
+        let start = Instant::now();
+        let mut retry = Retry::first(start);
+        let mut waits = vec![retry.wait];
+        for _ in 0..5_u8 {
+            retry = retry.after_failure(start);
+            waits.push(retry.wait);
+        }
+
+        assert_eq!(waits.first(), Some(&FIRST_WAIT));
+        assert_eq!(
+            waits,
+            [1, 2, 4, 8, 8, 8].map(Duration::from_secs),
+            "doubling from {FIRST_WAIT:?} up to {LONGEST_WAIT:?}"
+        );
+        assert_eq!(retry.at, start + LONGEST_WAIT);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn asked_to_publish_again_a_held_microphone_is_tried_again_at_once() {
+        let audio = Arc::new(EngineAudio::default());
+        let mut connection = holding_a_microphone(&audio);
+
+        assert!(connection.retry_microphone_now());
+        let next = timeout(Duration::ZERO, connection.next(true)).await;
+
+        assert!(matches!(next, Ok(AudioNext::MicrophoneRetry)));
+    }
+
+    #[test]
+    fn asked_to_publish_again_with_no_microphone_nothing_is_retried() {
+        let audio = Arc::new(EngineAudio::default());
+        let mut connection = ConnectionAudio::new(&audio);
+
+        assert!(!connection.retry_microphone_now());
     }
 
     #[test]

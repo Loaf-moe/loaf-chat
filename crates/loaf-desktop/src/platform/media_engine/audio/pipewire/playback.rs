@@ -183,11 +183,11 @@ fn sample(pcm: i16) -> f32 {
 }
 
 /// How long a stream waits before it is tried again the first time.
-const FIRST_WAIT: Duration = Duration::from_secs(1);
+pub(super) const FIRST_WAIT: Duration = Duration::from_secs(1);
 
 /// The longest a stream waits before it is tried again: each wait doubles
 /// up to it.
-const LONGEST_WAIT: Duration = Duration::from_secs(8);
+pub(super) const LONGEST_WAIT: Duration = Duration::from_secs(8);
 
 /// What happened to a stream [`supervise`] keeps running.
 #[derive(Clone, Debug, PartialEq, Eq)]

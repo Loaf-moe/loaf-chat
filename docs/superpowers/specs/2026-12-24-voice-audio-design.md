@@ -619,7 +619,12 @@ and set.
   only on Linux with the feature.
   The echo canceller of each capture takes in the played mix 10 ms at a
   time as its far end; libwebrtc's own recording
-  is switched off. libwebrtc links its own copies of `PipeWire`'s functions,
+  is switched off. A capture that stops, or can't move to a chosen input,
+  keeps its published track, silent meanwhile: the engine reports
+  `MicrophoneNotSent` and starts the capture again after 1 s, doubling to
+  8 s, then `MicrophoneSent`. A core that publishes the microphone again
+  meanwhile has it tried at once, and is told how that went.
+  libwebrtc links its own copies of `PipeWire`'s functions,
   so the fork's `native::pipewire::initialize()` loads the library before
   Loaf's first `PipeWire` call. Inputs and outputs are listed from
   `PipeWire`'s registry and default metadata. The call is played through

@@ -337,8 +337,9 @@ impl MediaConnection for LiveKitConnection {
     fn publish_microphone(&mut self, muted: bool) {
         self.mute.set_muted(muted);
         // One still being published is muted as asked from when its track
-        // is made.
-        if self.publishing.is_none() {
+        // is made. One still held, its capture stopped, is captured again
+        // rather than published twice.
+        if self.publishing.is_none() && !self.audio.retry_microphone_now() {
             let publishing = NewMicrophone::of(self).publish();
             self.publishing = Some(SyncWrapper::new(publishing.boxed()));
         }
@@ -415,11 +416,7 @@ impl MediaConnection for LiveKitConnection {
                         Err(error) => MediaEvent::MicrophoneNotSent(error),
                     });
                 }
-                Next::Audio(next) => {
-                    let participant = self.room.local_participant();
-                    let events = self.audio.take_in_next(next, &participant, &self.mute).await;
-                    self.pending.extend(events);
-                }
+                Next::Audio(next) => self.pending.extend(self.audio.take_in_next(next)),
                 Next::CameraStarted(started) => self.take_in_camera_start(started),
                 Next::CameraStopped(error) => self.give_up_camera(error.into()),
                 Next::CameraChosen => {

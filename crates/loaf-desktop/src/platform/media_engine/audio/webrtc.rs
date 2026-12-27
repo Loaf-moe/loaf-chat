@@ -3,13 +3,12 @@
 //! tells when the machine's devices change.
 
 use alloc::sync::Arc;
-use core::future::{Ready, ready};
 use std::collections::HashMap;
 use std::sync::Mutex;
 
 use livekit::PlatformAudio;
 use livekit::id::ParticipantIdentity;
-use livekit::participant::{LocalParticipant, RemoteParticipant};
+use livekit::participant::RemoteParticipant;
 use livekit::rtc_engine::lk_runtime::LkRuntime;
 use livekit::track::{LocalAudioTrack, RemoteTrack};
 use livekit::webrtc::peer_connection_factory::native::PeerConnectionFactoryExt as _;
@@ -24,7 +23,7 @@ use tokio::sync::watch;
 use super::devices::Listed;
 use super::{DeviceUnusable, EngineAudio};
 use crate::platform::media_engine::voices::capture_gain;
-use crate::platform::media_engine::{MICROPHONE_TRACK, MicrophoneMute, Sound, lock};
+use crate::platform::media_engine::{MICROPHONE_TRACK, Sound, lock};
 
 /// What `WebRTC`'s audio device keeps for every connection.
 #[derive(Default)]
@@ -306,20 +305,24 @@ impl ConnectionAudio {
     }
 
     /// Takes in what `next` waited for, and what it means for the call.
-    /// Awaited as the `PipeWire` backend's is, which takes a track down.
-    pub(in crate::platform::media_engine) fn take_in_next(
-        &mut self,
-        next: AudioNext,
-        _participant: &LocalParticipant,
-        _mute: &MicrophoneMute,
-    ) -> Ready<Vec<MediaEvent>> {
+    pub(in crate::platform::media_engine) fn take_in_next(&mut self, next: AudioNext) -> Vec<MediaEvent> {
         match next {
             AudioNext::Devices => {
                 let mut events = self.engine.follow_devices(&self.audio);
                 events.push(MediaEvent::InputsChanged);
-                ready(events)
+                events
             }
         }
+    }
+
+    /// `WebRTC`'s audio device holds no capture of Loaf's to start again:
+    /// the microphone is always published anew.
+    #[expect(
+        clippy::unused_self,
+        reason = "called as the PipeWire backend's, which holds its capture"
+    )]
+    pub(in crate::platform::media_engine) const fn retry_microphone_now(&mut self) -> bool {
+        false
     }
 
     /// The microphone this connection is to publish.
