@@ -1,0 +1,76 @@
+//! Why an encoder or a decoder could not do its work.
+
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+use std::io;
+
+use crate::backend::BackendName;
+use crate::picture::Codec;
+
+/// A backend's own error, kept whole.
+#[derive(Debug, thiserror::Error)]
+pub enum BackendError {
+    /// A device or a library the backend needs could not be opened or
+    /// used.
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
+/// A backend that failed, and how.
+#[derive(Debug, thiserror::Error)]
+#[error("{backend}: {error}")]
+pub struct BackendFailure {
+    /// The backend.
+    pub backend: BackendName,
+    /// Its error.
+    #[source]
+    pub error: BackendError,
+}
+
+/// Why nothing was encoded.
+#[derive(Debug, thiserror::Error)]
+pub enum EncoderError {
+    /// No backend, software included, opened an encoder.
+    #[error("no encoder could be opened{}", listed(tried))]
+    NoEncoder {
+        /// Every backend tried, in order.
+        tried: Vec<BackendFailure>,
+    },
+    /// The encoder failed and no other backend took its place.
+    #[error(transparent)]
+    Failed(BackendFailure),
+}
+
+/// Why nothing was decoded.
+#[derive(Debug, thiserror::Error)]
+pub enum DecoderError {
+    /// No backend, software included, opened a decoder of the codec.
+    #[error("no {codec} decoder could be opened{}", listed(tried))]
+    NoDecoder {
+        /// The codec.
+        codec: Codec,
+        /// Every backend tried, in order.
+        tried: Vec<BackendFailure>,
+    },
+    /// The decoder failed and no other backend took its place.
+    #[error(transparent)]
+    Failed(BackendFailure),
+    /// The bytes are not a frame of the codec.
+    #[error("the frame is not {codec}")]
+    Malformed {
+        /// The codec the frame was said to be.
+        codec: Codec,
+    },
+}
+
+/// The failures of `tried` as the end of a sentence: empty when nothing
+/// was tried.
+fn listed(tried: &[BackendFailure]) -> String {
+    let failures: Vec<String> = tried.iter().map(ToString::to_string).collect();
+    if failures.is_empty() {
+        String::new()
+    } else {
+        format!(": {}", failures.join("; "))
+    }
+}
