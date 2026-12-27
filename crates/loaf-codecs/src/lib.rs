@@ -10,6 +10,8 @@ mod decoder;
 mod encoder;
 mod error;
 mod picture;
+#[cfg(test)]
+mod samples;
 mod software;
 
 pub use backend::BackendName;

@@ -7,9 +7,11 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+dav1d = "=0.12.1"
 kodecs-h264 = "=0.6.2"
 thiserror = "2.0.20"
 tracing = "0.1.44"
+vpx-rs = "=0.2.1"
 
 # The workspace's lints, written out: `unsafe_code` is "forbid" there, which
 # no module can lift, and the macOS backend's bridge to VideoToolbox needs

@@ -18,6 +18,21 @@ pub enum BackendError {
     /// The software H.264 codec's error.
     #[error("{0}")]
     SoftwareH264(#[from] kodecs_h264::Error),
+    /// libvpx's error.
+    #[error(transparent)]
+    Vpx(#[from] vpx_rs::Error),
+    /// dav1d's error.
+    #[error(transparent)]
+    Dav1d(#[from] dav1d::Error),
+    /// The backend has no decoder for the codec.
+    #[error("it has no {codec} decoder")]
+    NotOffered {
+        /// The codec.
+        codec: Codec,
+    },
+    /// The stream's pictures are not 8-bit 4:2:0, the one layout drawn.
+    #[error("the pictures are not 8-bit 4:2:0")]
+    NotEightBit420,
 }
 
 /// A backend that failed, and how.

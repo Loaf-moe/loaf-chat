@@ -8,7 +8,9 @@ use core::fmt;
 use crate::encoder::{EncodedFrame, EncoderConfig, Keyframe};
 use crate::error::BackendError;
 use crate::picture::{Bitrate, CapturedPicture, Codec, DecodedPicture, Timestamp};
+use crate::software::av1::Av1Decoder;
 use crate::software::h264::{SoftwareDecoder, SoftwareEncoder};
+use crate::software::vpx::VpxDecoder;
 
 /// The machinery an encoder or a decoder runs on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,6 +141,9 @@ pub(crate) fn decoders(codec: Codec) -> Vec<DecoderOpener> {
         Codec::H264 => vec![DecoderOpener::new(BackendName::Software, |_| {
             Ok(SoftwareDecoder::open_backend())
         })],
-        Codec::Vp8 | Codec::Vp9 | Codec::Av1 => Vec::new(),
+        Codec::Vp8 | Codec::Vp9 => vec![DecoderOpener::new(BackendName::Software, VpxDecoder::open_backend)],
+        Codec::Av1 => vec![DecoderOpener::new(BackendName::Software, |_| {
+            Av1Decoder::open_backend()
+        })],
     }
 }

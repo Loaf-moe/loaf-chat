@@ -1,0 +1,55 @@
+//! The sample streams under `tests/samples`, for the decoders' tests.
+
+use alloc::vec::Vec;
+
+use crate::picture::I420Picture;
+
+/// Five frames of VP8.
+pub(crate) const VP8: &[u8] = include_bytes!("../tests/samples/vp8.ivf");
+/// Five frames of VP9.
+pub(crate) const VP9: &[u8] = include_bytes!("../tests/samples/vp9.ivf");
+/// Five frames of AV1.
+pub(crate) const AV1: &[u8] = include_bytes!("../tests/samples/av1.ivf");
+
+/// How many frames each sample holds.
+pub(crate) const FRAMES: usize = 5;
+
+/// The frames of an IVF file: after its 32-byte header, each frame follows
+/// a 12-byte header that starts with the frame's length.
+pub(crate) fn frames(ivf: &[u8]) -> Vec<&[u8]> {
+    let mut rest = &ivf[32..];
+    let mut found = Vec::new();
+    while let Some((header, after)) = rest.split_at_checked(12) {
+        // The length is written least significant byte first.
+        let length = header[..4]
+            .iter()
+            .rev()
+            .fold(0_u32, |length, byte| (length << 8_u32) | u32::from(*byte));
+        let (frame, following) = after.split_at(usize::try_from(length).unwrap());
+        found.push(frame);
+        rest = following;
+    }
+    found
+}
+
+/// The mean of the picture's luma samples.
+#[expect(
+    clippy::arithmetic_side_effects,
+    clippy::cast_precision_loss,
+    clippy::as_conversions,
+    clippy::float_arithmetic,
+    reason = "the mean of a few thousand bytes"
+)]
+pub(crate) fn mean_luma(picture: &I420Picture) -> f64 {
+    let width = usize::try_from(picture.size().width()).unwrap();
+    let rows = usize::try_from(picture.size().height()).unwrap();
+    let luma = picture.luma();
+    let total: u64 = luma
+        .bytes()
+        .chunks(usize::try_from(luma.stride()).unwrap())
+        .take(rows)
+        .flat_map(|row| &row[..width])
+        .map(|sample| u64::from(*sample))
+        .sum();
+    total as f64 / (width * rows) as f64
+}

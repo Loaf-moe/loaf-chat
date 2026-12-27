@@ -132,25 +132,45 @@ impl Timestamp {
 }
 
 /// One plane of a picture: rows of samples, each row `stride` bytes apart.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Plane {
-    /// The rows, one after another.
-    bytes: Arc<[u8]>,
+    /// The rows, one after another, in whatever memory holds them.
+    bytes: Arc<dyn AsRef<[u8]> + Send + Sync>,
     /// Bytes from one row's start to the next's.
     stride: u32,
+}
+
+impl fmt::Debug for Plane {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Plane")
+            .field("bytes", &self.bytes().len())
+            .field("stride", &self.stride)
+            .finish()
+    }
 }
 
 impl Plane {
     /// The rows in `bytes`, `stride` bytes apart.
     #[must_use]
-    pub const fn new(bytes: Arc<[u8]>, stride: u32) -> Self {
-        Self { bytes, stride }
+    pub fn new(bytes: Arc<[u8]>, stride: u32) -> Self {
+        Self::lent_by(bytes, stride)
+    }
+
+    /// The rows in the memory `owner` holds, `stride` bytes apart. The
+    /// plane keeps `owner`, so a decoder's own picture is read where it
+    /// is.
+    #[must_use]
+    pub fn lent_by(owner: impl AsRef<[u8]> + Send + Sync + 'static, stride: u32) -> Self {
+        Self {
+            bytes: Arc::new(owner),
+            stride,
+        }
     }
 
     /// The rows, one after another.
     #[must_use]
     pub fn bytes(&self) -> &[u8] {
-        &self.bytes
+        (*self.bytes).as_ref()
     }
 
     /// Bytes from one row's start to the next's.
@@ -168,7 +188,7 @@ impl Plane {
         let needed = u64::from(self.stride)
             .saturating_mul(u64::from(last_row))
             .saturating_add(u64::from(row_bytes));
-        self.stride >= row_bytes && u64::try_from(self.bytes.len()).is_ok_and(|held| held >= needed)
+        self.stride >= row_bytes && u64::try_from(self.bytes().len()).is_ok_and(|held| held >= needed)
     }
 }
 
