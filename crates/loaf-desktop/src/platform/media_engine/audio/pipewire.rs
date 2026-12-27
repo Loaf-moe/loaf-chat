@@ -33,7 +33,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use self::client::{PipeWireError, StreamThread};
-use self::pipeline::{Cleaner, FRAME_SAMPLES, Framer, SAMPLE_RATE};
+use self::pipeline::{Cleaner, FRAME_SAMPLES, FarEnd, Framer, SAMPLE_RATE};
 use self::playback::{ConnectionId, Mix, Reader, TrackKey, supervise};
 use super::{DeviceUnusable, EngineAudio};
 use crate::messages;
@@ -51,6 +51,8 @@ pub(super) struct Backend {
     output_chosen: watch::Sender<()>,
     /// Every connection's sound, as it is played.
     mix: Arc<Mutex<Mix>>,
+    /// The sound played, for the microphone's echo cancellers.
+    far_end: Arc<Mutex<FarEnd>>,
     /// Why the call's sound isn't played; `None` while it is.
     playback: watch::Sender<Option<String>>,
     /// The number the next connection is told apart by.
@@ -112,8 +114,12 @@ impl EngineAudio {
                 let target = engine
                     .chosen_device(AudioDirection::Output)
                     .map_err(|unusable| unusable.into_message(AudioDirection::Output))?;
-                let mix = Arc::clone(&engine.backend.mix);
-                client::play(target, move |out| lock(&mix).fill(out), stopped).map_err(|error| error.to_string())
+                let (mix, far_end) = (Arc::clone(&engine.backend.mix), Arc::clone(&engine.backend.far_end));
+                let fill = move |out: &mut [f32]| {
+                    lock(&mix).fill(out);
+                    lock(&far_end).played(out);
+                };
+                client::play(target, fill, stopped).map_err(|error| error.to_string())
             };
             let supervised = supervise(
                 start,
@@ -217,7 +223,7 @@ fn capture_microphone(
 ) -> Result<StreamThread, PipeWireError> {
     let (source, engine) = (source.clone(), Arc::clone(engine));
     let mut framer = Framer::default();
-    let mut cleaner = Cleaner::default();
+    let mut cleaner = Cleaner::new(&engine.backend.far_end);
     let samples_per_channel = u32::try_from(FRAME_SAMPLES).unwrap_or(u32::MAX);
     client::capture(
         target,

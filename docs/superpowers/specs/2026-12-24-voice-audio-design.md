@@ -598,10 +598,12 @@ and set.
   it goes back to Chris.
 - Linux: nothing asks for permission. With the `pipewire` build feature
   (on by default) the microphone is Loaf's own `PipeWire` capture stream
-  (`node.name` `loaf`, media role Communication), following the system's
-  default input unless one is chosen. Each 10 ms is cleaned by RNNoise,
-  then WebRTC's audio processing (gain control, high-pass), scaled by the
-  microphone volume and sent as a native track; libwebrtc's own recording
+  (`node.name` `loaf-microphone`, media role Communication), following the system's
+  default input unless one is chosen. Each 10 ms goes through WebRTC's
+  echo canceller and high-pass filter, then RNNoise, then WebRTC's gain
+  control, is scaled by the microphone volume and sent as a native track.
+  The echo canceller of each capture takes in the played mix 10 ms at a
+  time as its far end; libwebrtc's own recording
   is switched off. libwebrtc links its own copies of `PipeWire`'s functions,
   so the fork's `native::pipewire::initialize()` loads the library before
   Loaf's first `PipeWire` call. Inputs and outputs are listed from
@@ -614,9 +616,8 @@ and set.
   so its synthetic device drives the tracks. The stream starts with the
   first connection and stops with the last; when it stops or can't be
   started, the engine reports `PlaybackLost` and starts it again after
-  1 s, doubling to 8 s, then `PlaybackBack`. There is no echo
-  cancellation on the microphone yet, and no following of the machine's
-  devices as they change: `PipeWire` itself moves a stream whose device
+  1 s, doubling to 8 s, then `PlaybackBack`. The machine's devices aren't
+  followed as they change: `PipeWire` itself moves a stream whose device
   goes away. Without the feature, both directions are the device
   module's.
 - `ui/`: the components the wires name (a slider, the pickers' select or
@@ -669,7 +670,8 @@ and set.
   changes what is heard; switching devices mid-call; unplugging the chosen
   device; an encrypted room. Screenshots of each wire state. Which room
   and when is Chris's call. On Linux: a call with the web client, Chris
-  heard and his room noise removed.
+  heard and his room noise removed; on speakers, the web client doesn't
+  hear itself back.
 
 ## Order of the work
 

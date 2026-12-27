@@ -1,9 +1,15 @@
 //! What the microphone's sound goes through before it is sent: cut into
-//! 10 ms frames, cleaned of noise by `RNNoise`, levelled by `WebRTC`'s gain
-//! control and high-pass filter, and set to the volume that was chosen.
+//! 10 ms frames, cleaned of the call's own sound and of rumble by `WebRTC`'s
+//! echo canceller and high-pass filter, of noise by `RNNoise`, levelled by
+//! `WebRTC`'s gain control, and set to the volume that was chosen.
+
+use alloc::sync::{Arc, Weak};
+use std::sync::Mutex;
 
 use livekit::webrtc::native::apm::AudioProcessingModule;
 use nnnoiseless::DenoiseState;
+
+use crate::platform::media_engine::lock;
 
 /// Samples in one frame: 10 ms at [`SAMPLE_RATE`], one channel. `RNNoise`
 /// works on frames of this size, and `WebRTC` takes 10 ms at a time.
@@ -36,35 +42,81 @@ impl Framer {
     }
 }
 
+/// The call's sound as it is played, for each capture's echo canceller to
+/// take out of the microphone.
+#[derive(Default)]
+pub(super) struct FarEnd {
+    /// Cuts the played sound into frames.
+    framer: Framer,
+    /// The echo canceller of each capture; one whose capture stopped is let
+    /// go at the next frame.
+    cancellers: Vec<Weak<Mutex<AudioProcessingModule>>>,
+}
+
+impl FarEnd {
+    /// Takes in `samples` as they are played, from -1 to 1, and gives each
+    /// frame they complete to every echo canceller.
+    pub(super) fn played(&mut self, samples: &[f32]) {
+        let cancellers = &mut self.cancellers;
+        self.framer.push(samples, |frame| {
+            let played = frame.map(to_sixteen_bits);
+            cancellers.retain(|canceller| {
+                let Some(canceller) = canceller.upgrade() else {
+                    return false;
+                };
+                // Each its own copy: the canceller works on what it's given in place.
+                let mut copy = played;
+                if let Err(error) = lock(&canceller).process_reverse_stream(&mut copy, rate(), 1) {
+                    tracing::warn!(%error, "WebRTC's echo canceller couldn't take in the call's sound");
+                }
+                true
+            });
+        });
+    }
+}
+
 /// Cleans the microphone's frames one after another.
 pub(super) struct Cleaner {
+    /// `WebRTC`'s echo canceller and high-pass filter, which [`FarEnd`]
+    /// gives the call's sound as it is played.
+    echo: Arc<Mutex<AudioProcessingModule>>,
     /// `RNNoise`, which carries what it heard from one frame to the next.
     denoise: Box<DenoiseState<'static>>,
-    /// `WebRTC`'s gain control and high-pass filter.
-    processing: AudioProcessingModule,
+    /// `WebRTC`'s gain control.
+    levelling: AudioProcessingModule,
     /// Whether `RNNoise` gave its first frame, which fades in and is dropped.
     warmed_up: bool,
 }
 
-impl Default for Cleaner {
-    fn default() -> Self {
+impl Cleaner {
+    /// A cleaner whose echo canceller `far_end` gives the call's sound.
+    pub(super) fn new(far_end: &Mutex<FarEnd>) -> Self {
+        let echo = Arc::new(Mutex::new(AudioProcessingModule::new(true, false, true, false)));
+        let mut far_end = lock(far_end);
+        // Stopped captures go here too, for when nothing is played.
+        far_end.cancellers.retain(|canceller| canceller.strong_count() > 0);
+        far_end.cancellers.push(Arc::downgrade(&echo));
+        drop(far_end);
         Self {
+            echo,
             denoise: DenoiseState::new(),
-            // Echo isn't cancelled: that needs the sound played, which
-            // `WebRTC` plays itself. RNNoise suppresses the noise.
-            processing: AudioProcessingModule::new(false, true, true, false),
+            levelling: AudioProcessingModule::new(false, true, false, false),
             warmed_up: false,
         }
     }
-}
 
-impl Cleaner {
     /// The frame to send for `frame`, captured with samples from -1 to 1,
     /// at `gain` times its levelled loudness. `None` for the first frame.
     #[expect(clippy::float_arithmetic, reason = "RNNoise and the volume work on float samples")]
     pub(super) fn clean(&mut self, frame: &[f32; FRAME_SAMPLES], gain: f32) -> Option<[i16; FRAME_SAMPLES]> {
+        // Echo goes first: RNNoise changes the sound in ways the canceller
+        // can't follow.
+        let mut captured = frame.map(to_sixteen_bits);
+        if let Err(error) = lock(&self.echo).process_stream(&mut captured, rate(), 1) {
+            tracing::warn!(%error, "WebRTC's echo canceller couldn't clean the microphone");
+        }
         // RNNoise takes samples in the range of 16-bit ones.
-        let scaled = frame.map(|sample| sample * f32::from(i16::MAX));
+        let scaled = captured.map(f32::from);
         let mut denoised = [0.0; FRAME_SAMPLES];
         self.denoise.process_frame(&mut denoised, &scaled);
         if !self.warmed_up {
@@ -72,12 +124,22 @@ impl Cleaner {
             return None;
         }
         let mut levelled = denoised.map(to_sample);
-        let rate = i32::try_from(SAMPLE_RATE).unwrap_or(i32::MAX);
-        if let Err(error) = self.processing.process_stream(&mut levelled, rate, 1) {
+        if let Err(error) = self.levelling.process_stream(&mut levelled, rate(), 1) {
             tracing::warn!(%error, "WebRTC's gain control couldn't level the microphone");
         }
         Some(levelled.map(|sample| to_sample(f32::from(sample) * gain)))
     }
+}
+
+/// [`SAMPLE_RATE`] as `WebRTC` takes it.
+fn rate() -> i32 {
+    i32::try_from(SAMPLE_RATE).unwrap_or(i32::MAX)
+}
+
+/// `sample`, from -1 to 1, as a 16-bit one.
+#[expect(clippy::float_arithmetic, reason = "the stream's samples are floats")]
+fn to_sixteen_bits(sample: f32) -> i16 {
+    to_sample(sample * f32::from(i16::MAX))
 }
 
 /// `value` as a 16-bit sample, held to the range one can take.
@@ -146,22 +208,26 @@ mod unit_tests {
 
     #[test]
     fn the_first_frame_is_not_sent() {
-        let mut cleaner = Cleaner::default();
+        let mut cleaner = Cleaner::new(&Mutex::default());
         assert_eq!(cleaner.clean(&[0.0; FRAME_SAMPLES], 1.0), None);
         assert!(cleaner.clean(&[0.0; FRAME_SAMPLES], 1.0).is_some());
     }
 
     #[test]
     fn a_volume_of_zero_sends_silence() {
-        let sent = cleaned(&mut Cleaner::default(), &rumble(FRAME_SAMPLES * 20, 0.5), 0.0);
+        let sent = cleaned(
+            &mut Cleaner::new(&Mutex::default()),
+            &rumble(FRAME_SAMPLES * 20, 0.5),
+            0.0,
+        );
         assert!(sent.iter().flatten().all(|&sample| sample == 0));
     }
 
     #[test]
     fn a_volume_scales_what_is_sent() {
         let captured = rumble(FRAME_SAMPLES * 20, 0.05);
-        let full = cleaned(&mut Cleaner::default(), &captured, 1.0);
-        let half = cleaned(&mut Cleaner::default(), &captured, 0.5);
+        let full = cleaned(&mut Cleaner::new(&Mutex::default()), &captured, 1.0);
+        let half = cleaned(&mut Cleaner::new(&Mutex::default()), &captured, 0.5);
         for (full, half) in full.iter().flatten().zip(half.iter().flatten()) {
             assert!((i32::from(*full) - 2_i32 * i32::from(*half)).abs() <= 2_i32);
         }
@@ -170,8 +236,8 @@ mod unit_tests {
     #[test]
     fn a_volume_past_full_holds_samples_to_their_range_without_wrapping() {
         let captured = rumble(FRAME_SAMPLES * 20, 0.5);
-        let full = cleaned(&mut Cleaner::default(), &captured, 1.0);
-        let loud = cleaned(&mut Cleaner::default(), &captured, 1000.0);
+        let full = cleaned(&mut Cleaner::new(&Mutex::default()), &captured, 1.0);
+        let loud = cleaned(&mut Cleaner::new(&Mutex::default()), &captured, 1000.0);
         for (full, loud) in full.iter().flatten().zip(loud.iter().flatten()) {
             assert!(full.signum() == loud.signum() && loud.unsigned_abs() >= full.unsigned_abs());
         }
