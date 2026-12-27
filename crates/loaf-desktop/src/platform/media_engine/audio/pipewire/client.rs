@@ -24,6 +24,7 @@ use pipewire::spa::param::ParamType;
 use pipewire::spa::param::audio::{AudioFormat, AudioInfoRaw};
 use pipewire::spa::pod::serialize::PodSerializer;
 use pipewire::spa::pod::{Object, Pod, Value};
+use pipewire::spa::sys::{SPA_AUDIO_CHANNEL_FL, SPA_AUDIO_CHANNEL_FR};
 use pipewire::spa::utils::dict::DictRef;
 use pipewire::spa::utils::{Direction, SpaTypes};
 use pipewire::stream::{Stream, StreamBox, StreamFlags, StreamState};
@@ -378,10 +379,10 @@ pub(super) fn capture(
     })
 }
 
-/// Plays on `target`, or the system's default for `None`, one channel at
-/// [`SAMPLE_RATE`] with samples from -1 to 1, asking `fill` on the
-/// playback's thread for each batch it plays. Why `PipeWire` stopped
-/// playing goes to `stopped`.
+/// Plays on `target`, or the system's default for `None`, at
+/// [`SAMPLE_RATE`], asking `fill` on the playback's thread for each batch
+/// it plays: one sample from -1 to 1 a frame, which both ears hear. Why
+/// `PipeWire` stopped playing goes to `stopped`.
 ///
 /// # Errors
 ///
@@ -403,7 +404,7 @@ pub(super) fn play(
         let Some(bytes) = data.data() else {
             return;
         };
-        let (room, _) = bytes.as_chunks_mut::<SAMPLE_BYTES>();
+        let (room, _) = bytes.as_chunks_mut::<FRAME_BYTES>();
         // Asked for nothing in particular, the whole buffer is filled.
         let frames = if requested == 0 {
             room.len()
@@ -412,24 +413,43 @@ pub(super) fn play(
         };
         floats.resize(frames, 0.0);
         fill(&mut floats);
-        for (sample, out) in floats.iter().zip(room) {
-            // The format asked for is little-endian floats.
-            #[expect(clippy::little_endian_bytes, reason = "PipeWire takes F32LE as asked")]
-            let le = sample.to_le_bytes();
-            *out = le;
-        }
+        write_frames(&floats, room);
         let chunk = data.chunk_mut();
         *chunk.offset_mut() = 0;
-        *chunk.stride_mut() = STRIDE;
-        *chunk.size_mut() = u32::try_from(frames.saturating_mul(SAMPLE_BYTES)).unwrap_or(u32::MAX);
+        *chunk.stride_mut() = PLAYBACK_STRIDE;
+        *chunk.size_mut() = u32::try_from(frames.saturating_mul(FRAME_BYTES)).unwrap_or(u32::MAX);
     })
 }
 
 /// Bytes in one sample of the format streams are made in.
 const SAMPLE_BYTES: usize = 4;
 
-/// Bytes from one frame to the next: one channel of one sample.
-const STRIDE: i32 = 4;
+/// The playback's channels: left and right.
+const PLAYBACK_CHANNELS: u8 = 2;
+
+/// Bytes in one frame of the playback: a sample for each ear.
+#[expect(clippy::as_conversions, reason = "widening a u8; `From` isn't const")]
+const FRAME_BYTES: usize = SAMPLE_BYTES * PLAYBACK_CHANNELS as usize;
+
+/// Bytes from one frame of the playback to the next.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    reason = "eight bytes; `TryFrom` isn't const"
+)]
+const PLAYBACK_STRIDE: i32 = FRAME_BYTES as i32;
+
+/// Writes each of `samples` into the frame it plays in, for both ears, as
+/// the playback's format has it.
+fn write_frames(samples: &[f32], frames: &mut [[u8; FRAME_BYTES]]) {
+    for (sample, frame) in samples.iter().zip(frames) {
+        // The format asked for is little-endian floats.
+        #[expect(clippy::little_endian_bytes, reason = "PipeWire takes F32LE as asked")]
+        let le = sample.to_le_bytes();
+        frame.as_chunks_mut::<SAMPLE_BYTES>().0.fill(le);
+    }
+}
 
 /// Starts a stream of `kind` on `target`, or the system's default for
 /// `None`, on a thread of its own, calling `process` there each time
@@ -550,7 +570,7 @@ fn run_stream(
         })
         .process(move |stream, ()| process(stream))
         .register()?;
-    let format = format_pod()?;
+    let format = format_pod(kind)?;
     let mut params = [Pod::from_bytes(&format).ok_or_else(|| PipeWireError {
         cause: "the stream's format didn't serialize".to_owned(),
     })?];
@@ -703,17 +723,28 @@ fn names_a_default(key: Option<&str>) -> bool {
     key.is_none_or(|key| key == default_key(AudioDirection::Input) || key == default_key(AudioDirection::Output))
 }
 
-/// The format streams are made in, as `PipeWire` takes it: 32-bit floats,
-/// one channel, at [`SAMPLE_RATE`]. `PipeWire` converts from and to it.
+/// The format a stream of `kind` is made in, as `PipeWire` takes it:
+/// 32-bit floats at [`SAMPLE_RATE`], one channel captured and two played,
+/// left and right. `PipeWire` converts from and to it.
 ///
 /// # Errors
 ///
 /// It didn't serialize.
-fn format_pod() -> Result<Vec<u8>, PipeWireError> {
+fn format_pod(kind: StreamKind) -> Result<Vec<u8>, PipeWireError> {
     let mut info = AudioInfoRaw::new();
     info.set_format(AudioFormat::F32LE);
     info.set_rate(SAMPLE_RATE);
-    info.set_channels(1);
+    match kind {
+        StreamKind::Capture => info.set_channels(1),
+        StreamKind::Playback => {
+            // A mono stream can end up linked to the left ear alone.
+            info.set_channels(PLAYBACK_CHANNELS.into());
+            let mut position = info.position();
+            position[0] = SPA_AUDIO_CHANNEL_FL;
+            position[1] = SPA_AUDIO_CHANNEL_FR;
+            info.set_position(position);
+        }
+    }
     let object = Object {
         type_: SpaTypes::ObjectParamFormat.as_raw(),
         id: ParamType::EnumFormat.as_raw(),
@@ -731,6 +762,22 @@ mod unit_tests {
     use loaf_core::calls::{DeviceChoice, DeviceName};
 
     use super::*;
+
+    #[test]
+    #[expect(clippy::little_endian_bytes, reason = "the playback's format is F32LE")]
+    fn each_sample_played_goes_to_both_ears_in_order() {
+        let mut frames = [[0_u8; FRAME_BYTES]; 2];
+        write_frames(&[0.5, -0.25], &mut frames);
+        let ears = |frame: &[u8; FRAME_BYTES]| {
+            let (left, right) = frame.split_at(SAMPLE_BYTES);
+            (
+                f32::from_le_bytes(left.try_into().unwrap()),
+                f32::from_le_bytes(right.try_into().unwrap()),
+            )
+        };
+        assert_eq!(ears(&frames[0]), (0.5, 0.5));
+        assert_eq!(ears(&frames[1]), (-0.25, -0.25));
+    }
 
     fn node(name: &str, description: &str, priority: i32) -> Node {
         Node {

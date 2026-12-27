@@ -639,8 +639,10 @@ and set.
   Communication), on the chosen output or the system's default: each
   subscribed remote audio track is read as 48 kHz mono and mixed, every
   connection's into one, each person's voice and share at its own
-  volume, at most 100 ms behind. libwebrtc's device module isn't opened,
-  so its synthetic device drives the tracks. The stream starts with the
+  volume, at most 100 ms behind. The mix plays in stereo, the same in
+  both ears: a mono stream can be linked to the left ear alone.
+  libwebrtc's device module isn't opened, so its synthetic device drives
+  the tracks. The stream starts with the
   first connection and stops with the last; when it stops or can't be
   started, the engine logs why, reports `PlaybackLost` and starts it again after
   1 s, doubling to 8 s, then `PlaybackBack`. While a connection is open,
