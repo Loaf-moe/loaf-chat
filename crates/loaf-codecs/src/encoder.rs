@@ -124,12 +124,17 @@ impl Encoder {
     }
 
     /// Encodes `picture` into one frame, a keyframe when `wanted` forces
-    /// one. When the backend fails, the next
-    /// one is opened and gives the frame, as a keyframe.
+    /// one; `None` when the encoder dropped the picture to hold its
+    /// bitrate. When the backend fails, the next one is opened and gives
+    /// the frame, as a keyframe.
     ///
     /// # Errors
     /// [`EncoderError::Failed`] when the backend fails and no other opens.
-    pub fn encode(&mut self, picture: &CapturedPicture, wanted: Keyframe) -> Result<EncodedFrame, EncoderError> {
+    pub fn encode(
+        &mut self,
+        picture: &CapturedPicture,
+        wanted: Keyframe,
+    ) -> Result<Option<EncodedFrame>, EncoderError> {
         let mut keyframe = wanted;
         loop {
             let error = match self.current.encode(picture, keyframe) {
@@ -215,15 +220,15 @@ mod unit_tests {
     }
 
     impl EncoderBackend for FakeEncoder {
-        fn encode(&mut self, _: &CapturedPicture, keyframe: Keyframe) -> Result<EncodedFrame, BackendError> {
+        fn encode(&mut self, _: &CapturedPicture, keyframe: Keyframe) -> Result<Option<EncodedFrame>, BackendError> {
             self.asked.borrow_mut().keyframes.push((self.name, keyframe));
             if self.fails {
                 return Err(BackendError::Io(io::Error::other("the encoder stopped")));
             }
-            Ok(EncodedFrame {
+            Ok(Some(EncodedFrame {
                 data: self.name.to_string().into_bytes(),
                 kind: FrameKind::Delta,
-            })
+            }))
         }
 
         fn set_bitrate(&mut self, bitrate: Bitrate) -> Result<(), BackendError> {
@@ -300,7 +305,7 @@ mod unit_tests {
         )
         .unwrap();
 
-        let frame = encoder.encode(&grey_nv12(), Keyframe::AsNeeded).unwrap();
+        let frame = encoder.encode(&grey_nv12(), Keyframe::AsNeeded).unwrap().unwrap();
 
         assert_eq!(frame.data, b"software");
         assert_eq!(encoder.backend(), BackendName::Software);
@@ -340,7 +345,7 @@ mod unit_tests {
         let lower = Bitrate::new(400_000).unwrap();
 
         encoder.set_bitrate(lower);
-        encoder.encode(&grey_nv12(), Keyframe::AsNeeded).unwrap();
+        encoder.encode(&grey_nv12(), Keyframe::AsNeeded).unwrap().unwrap();
 
         let asked = asked.borrow();
         assert_eq!(asked.bitrates, [(BackendName::VaApi, lower)]);

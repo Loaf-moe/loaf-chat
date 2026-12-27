@@ -10,3 +10,6 @@ disallowed-types = [
   { path = "gpui_kit_assets::IconName", reason = "name the icon in ui/icon.rs, whose test checks its file ships" },
   { path = "gpui_component::IconName", reason = "name the icon in ui/icon.rs, whose test checks its file ships" },
 ]
+
+# Apple's framework names, and the codec names, are written as they are.
+doc-valid-idents = ["..", "VideoToolbox", "CoreMedia", "CoreVideo", "CoreFoundation", "IOSurface", "QuickTime", "PixelBuffer"]

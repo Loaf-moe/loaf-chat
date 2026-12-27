@@ -59,8 +59,17 @@ const fn rate_of(bitrate: Bitrate) -> encode::Rate {
 }
 
 impl EncoderBackend for SoftwareEncoder {
-    fn encode(&mut self, picture: &CapturedPicture, keyframe: Keyframe) -> Result<EncodedFrame, BackendError> {
-        let CapturedPicture::Nv12(picture) = picture;
+    fn encode(&mut self, picture: &CapturedPicture, keyframe: Keyframe) -> Result<Option<EncodedFrame>, BackendError> {
+        #[cfg(target_os = "macos")]
+        let copied;
+        let picture = match picture {
+            CapturedPicture::Nv12(picture) => picture,
+            #[cfg(target_os = "macos")]
+            CapturedPicture::PixelBuffer(buffer) => {
+                copied = buffer.copied_to_memory()?;
+                &copied
+            }
+        };
         let size = picture.size();
         split_chroma(picture, &mut self.blue, &mut self.red);
         let (chroma_width, chroma_height) = (half(size.width()), half(size.height()));
@@ -83,10 +92,10 @@ impl EncoderBackend for SoftwareEncoder {
             &mut data,
         )?;
         let is_key = annex_b::units(&data).any(|unit| UnitKind::of(unit) == Some(UnitKind::KeySlice));
-        Ok(EncodedFrame {
+        Ok(Some(EncodedFrame {
             data,
             kind: if is_key { FrameKind::Key } else { FrameKind::Delta },
-        })
+        }))
     }
 
     fn set_bitrate(&mut self, bitrate: Bitrate) -> Result<(), BackendError> {
@@ -248,10 +257,12 @@ mod unit_tests {
         let mut decoder = SoftwareDecoder::open();
         let source = gradient(size, 0);
 
-        let frame = encoder.encode(&source, Keyframe::AsNeeded).unwrap();
+        let frame = encoder.encode(&source, Keyframe::AsNeeded).unwrap().unwrap();
         let picture = decoded(&mut decoder, &frame.data);
 
-        let CapturedPicture::Nv12(source) = source;
+        let CapturedPicture::Nv12(source) = source else {
+            panic!("expected a picture in memory");
+        };
         assert_eq!(picture.size(), size);
         let stride = usize::try_from(picture.luma().stride()).unwrap();
         let width = usize::try_from(size.width()).unwrap();
@@ -272,8 +283,8 @@ mod unit_tests {
         let size = Size::new(320, 240).unwrap();
         let mut encoder = SoftwareEncoder::open(&config(size, 500_000)).unwrap();
 
-        let first = encoder.encode(&gradient(size, 0), Keyframe::AsNeeded).unwrap();
-        let second = encoder.encode(&gradient(size, 1), Keyframe::AsNeeded).unwrap();
+        let first = encoder.encode(&gradient(size, 0), Keyframe::AsNeeded).unwrap().unwrap();
+        let second = encoder.encode(&gradient(size, 1), Keyframe::AsNeeded).unwrap().unwrap();
 
         assert_eq!(first.kind, FrameKind::Key);
         assert_eq!(
@@ -292,9 +303,9 @@ mod unit_tests {
     fn a_forced_keyframe_is_a_keyframe() {
         let size = Size::new(320, 240).unwrap();
         let mut encoder = SoftwareEncoder::open(&config(size, 500_000)).unwrap();
-        encoder.encode(&gradient(size, 0), Keyframe::AsNeeded).unwrap();
+        encoder.encode(&gradient(size, 0), Keyframe::AsNeeded).unwrap().unwrap();
 
-        let forced = encoder.encode(&gradient(size, 1), Keyframe::Forced).unwrap();
+        let forced = encoder.encode(&gradient(size, 1), Keyframe::Forced).unwrap().unwrap();
 
         assert_eq!(forced.kind, FrameKind::Key);
         assert!(kinds(&forced.data).contains(&UnitKind::KeySlice));
@@ -309,6 +320,7 @@ mod unit_tests {
                 .map(|frame| {
                     encoder
                         .encode(&gradient(size, frame), Keyframe::AsNeeded)
+                        .unwrap()
                         .unwrap()
                         .data
                         .len()
@@ -334,7 +346,7 @@ mod unit_tests {
     fn a_truncated_unit_is_malformed() {
         let size = Size::new(320, 240).unwrap();
         let mut encoder = SoftwareEncoder::open(&config(size, 500_000)).unwrap();
-        let frame = encoder.encode(&gradient(size, 0), Keyframe::AsNeeded).unwrap();
+        let frame = encoder.encode(&gradient(size, 0), Keyframe::AsNeeded).unwrap().unwrap();
         let mut decoder = SoftwareDecoder::open();
 
         let cut = &frame.data[..frame.data.len().div_ceil(2)];
@@ -350,5 +362,30 @@ mod unit_tests {
         let outcome = decoder.decode(&[1, 2, 3, 4, 5], Timestamp::from_micros(0));
 
         assert!(matches!(outcome, Err(DecodeFailure::Malformed)), "{outcome:?}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_pixel_buffer_is_encoded_from_its_memory() {
+        use crate::macos::bridge::PixelBuffer;
+        use crate::samples;
+
+        let size = Size::new(320, 240).unwrap();
+        let mut encoder = SoftwareEncoder::open(&config(size, 2_000_000)).unwrap();
+        let mut decoder = SoftwareDecoder::open();
+        let source = PixelBuffer::patterned(size, 1);
+        let expected = samples::mean_of(source.copied_to_memory().unwrap().luma(), size);
+
+        let frame = encoder
+            .encode(&CapturedPicture::PixelBuffer(source), Keyframe::AsNeeded)
+            .unwrap()
+            .unwrap();
+        let shown = decoder.decode(&frame.data, Timestamp::from_micros(0)).unwrap();
+
+        let Some(DecodedPicture::I420(shown)) = shown else {
+            panic!("expected an I420 picture, got {shown:?}");
+        };
+        let mean = samples::mean_of(shown.luma(), size);
+        assert!((mean - expected).abs() < 3.0_f64, "mean luma {mean}, source {expected}");
     }
 }

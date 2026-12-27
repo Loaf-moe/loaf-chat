@@ -5,10 +5,14 @@
 extern crate alloc;
 
 mod annex_b;
+#[cfg(target_os = "macos")]
+mod avcc;
 mod backend;
 mod decoder;
 mod encoder;
 mod error;
+#[cfg(target_os = "macos")]
+mod macos;
 mod picture;
 #[cfg(test)]
 mod samples;
@@ -18,6 +22,8 @@ pub use backend::BackendName;
 pub use decoder::{Decoded, Decoder};
 pub use encoder::{EncodedFrame, Encoder, EncoderConfig, FrameKind, Keyframe};
 pub use error::{BackendError, BackendFailure, DecoderError, EncoderError};
+#[cfg(target_os = "macos")]
+pub use macos::bridge::PixelBuffer;
 pub use picture::{
     Bitrate, CapturedPicture, Codec, DecodedPicture, FrameRate, I420Picture, Nv12Picture, Plane, Size, Timestamp,
 };

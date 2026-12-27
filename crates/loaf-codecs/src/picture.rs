@@ -4,6 +4,9 @@ use alloc::sync::Arc;
 use core::fmt;
 use core::num::NonZeroU32;
 
+#[cfg(target_os = "macos")]
+use crate::macos::bridge::PixelBuffer;
+
 /// A video codec Loaf receives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Codec {
@@ -290,6 +293,9 @@ impl I420Picture {
 pub enum CapturedPicture {
     /// NV12 in memory.
     Nv12(Nv12Picture),
+    /// A pixel buffer, as a camera on macOS fills one.
+    #[cfg(target_os = "macos")]
+    PixelBuffer(PixelBuffer),
 }
 
 /// A decoded picture, as it can be drawn.
@@ -299,6 +305,9 @@ pub enum DecodedPicture {
     I420(I420Picture),
     /// NV12 in memory.
     Nv12(Nv12Picture),
+    /// A pixel buffer, from VideoToolbox.
+    #[cfg(target_os = "macos")]
+    PixelBuffer(PixelBuffer),
 }
 
 #[cfg(test)]

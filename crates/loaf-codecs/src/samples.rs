@@ -2,7 +2,7 @@
 
 use alloc::vec::Vec;
 
-use crate::picture::I420Picture;
+use crate::picture::{I420Picture, Plane, Size};
 
 /// Five frames of VP8.
 pub(crate) const VP8: &[u8] = include_bytes!("../tests/samples/vp8.ivf");
@@ -33,6 +33,11 @@ pub(crate) fn frames(ivf: &[u8]) -> Vec<&[u8]> {
 }
 
 /// The mean of the picture's luma samples.
+pub(crate) fn mean_luma(picture: &I420Picture) -> f64 {
+    mean_of(picture.luma(), picture.size())
+}
+
+/// The mean of the samples of `plane` that lie inside `size`.
 #[expect(
     clippy::arithmetic_side_effects,
     clippy::cast_precision_loss,
@@ -40,13 +45,12 @@ pub(crate) fn frames(ivf: &[u8]) -> Vec<&[u8]> {
     clippy::float_arithmetic,
     reason = "the mean of a few thousand bytes"
 )]
-pub(crate) fn mean_luma(picture: &I420Picture) -> f64 {
-    let width = usize::try_from(picture.size().width()).unwrap();
-    let rows = usize::try_from(picture.size().height()).unwrap();
-    let luma = picture.luma();
-    let total: u64 = luma
+pub(crate) fn mean_of(plane: &Plane, size: Size) -> f64 {
+    let width = usize::try_from(size.width()).unwrap();
+    let rows = usize::try_from(size.height()).unwrap();
+    let total: u64 = plane
         .bytes()
-        .chunks(usize::try_from(luma.stride()).unwrap())
+        .chunks(usize::try_from(plane.stride()).unwrap())
         .take(rows)
         .flat_map(|row| &row[..width])
         .map(|sample| u64::from(*sample))

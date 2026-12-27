@@ -30,6 +30,35 @@ pub enum BackendError {
         /// The codec.
         codec: Codec,
     },
+    /// VideoToolbox's error.
+    #[cfg(target_os = "macos")]
+    #[error(transparent)]
+    VideoToolbox(#[from] videotoolbox::VTError),
+    /// A CoreMedia or CoreVideo call failed.
+    #[cfg(target_os = "macos")]
+    #[error("{call} failed with status {status}")]
+    Os {
+        /// The call.
+        call: &'static str,
+        /// The `OSStatus` it gave.
+        status: i32,
+    },
+    /// The picture is not in a pixel buffer on a surface, which
+    /// VideoToolbox encodes from.
+    #[cfg(target_os = "macos")]
+    #[error("the picture is not in a pixel buffer on a surface")]
+    NotOnASurface,
+    /// The pixel buffer is not NV12.
+    #[cfg(target_os = "macos")]
+    #[error("the pixel buffer's format {format:#010x} is not NV12")]
+    NotNv12 {
+        /// The buffer's format, as its four characters.
+        format: u32,
+    },
+    /// A sample ends before a unit its lengths count.
+    #[cfg(target_os = "macos")]
+    #[error("an encoded sample ends inside a unit")]
+    TruncatedSample,
     /// The stream's pictures are not 8-bit 4:2:0, the one layout drawn.
     #[error("the pictures are not 8-bit 4:2:0")]
     NotEightBit420,

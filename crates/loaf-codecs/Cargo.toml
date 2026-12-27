@@ -13,6 +13,12 @@ thiserror = "2.0.20"
 tracing = "0.1.44"
 vpx-rs = "=0.2.1"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-cf = "=0.12.0"
+objc2-core-foundation = "0.3.2"
+objc2-core-video = "0.3.2"
+videotoolbox = "=0.23.0"
+
 # The workspace's lints, written out: `unsafe_code` is "forbid" there, which
 # no module can lift, and the macOS backend's bridge to VideoToolbox needs
 # `unsafe`. Here it is "deny", lifted on that one module with `#[expect]`.
