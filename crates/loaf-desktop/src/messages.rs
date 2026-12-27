@@ -541,6 +541,16 @@ pub const LEAVE_CALL: &str = "leave call";
 pub const LOST_CONNECTION: &str = "lost connection";
 /// The line under [`LOST_CONNECTION`].
 pub const RECONNECTING: &str = "Reconnecting.";
+/// The banner's title while the call's sound can't be played.
+pub const CANT_HEAR_THE_CALL: &str = "can't hear the call";
+/// The line under [`CANT_HEAR_THE_CALL`]: the media engine's `text`.
+#[must_use]
+pub fn playback_lost(text: &str) -> String {
+    match text.trim_end_matches('.') {
+        "" => "Couldn't play the call's sound. Trying again.".to_owned(),
+        text => format!("Couldn't play the call's sound: {text}. Trying again."),
+    }
+}
 /// Why the audio of a machine with nothing to play on, or nothing to
 /// capture from, can't be opened.
 #[must_use]
@@ -1084,6 +1094,19 @@ mod unit_tests {
     use loaf_core::session::UserId;
 
     use super::*;
+
+    #[test]
+    fn lost_playback_names_the_engines_cause_once() {
+        assert_eq!(
+            playback_lost("connection reset."),
+            "Couldn't play the call's sound: connection reset. Trying again."
+        );
+    }
+
+    #[test]
+    fn lost_playback_without_a_cause_is_still_a_sentence() {
+        assert_eq!(playback_lost(""), "Couldn't play the call's sound. Trying again.");
+    }
 
     #[test]
     fn a_cameras_failure_says_what_it_was_doing_and_ends_with_one_full_stop() {

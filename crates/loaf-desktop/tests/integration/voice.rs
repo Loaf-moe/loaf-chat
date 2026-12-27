@@ -671,6 +671,54 @@ fn a_lost_connection_says_it_is_reconnecting(cx: &mut TestAppContext) {
     assert!(is_shown(cx, &call_section("hangout")));
 }
 
+/// The debug label of the banner for a call whose sound can't be played,
+/// for the reason `text`.
+fn lost_playback(text: &str) -> String {
+    banner(messages::CANT_HEAR_THE_CALL, &messages::playback_lost(text))
+}
+
+#[gpui::test]
+fn lost_playback_says_why_until_it_plays_again(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, voice) = Voice::open_joinable(cx, &ports);
+    join_hangout(cx, &ports, &voice);
+    let lost = lost_playback("PipeWire stopped playing: connection reset");
+    assert!(!is_shown(cx, &lost));
+
+    ports.media.emit(
+        "sfu.",
+        MediaEvent::PlaybackLost {
+            message: "PipeWire stopped playing: connection reset".to_owned(),
+        },
+    );
+    wait_for(cx, &lost);
+    cx.executor().advance_clock(ERROR_SHOWS.saturating_mul(2));
+    cx.run_until_parked();
+    assert!(is_shown(cx, &lost), "it stays until the sound plays again");
+    assert!(is_shown(cx, &call_section("hangout")));
+
+    ports.media.emit("sfu.", MediaEvent::PlaybackBack);
+    wait_until_gone(cx, &lost);
+}
+
+#[gpui::test]
+fn leaving_while_playback_is_lost_clears_it(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, voice) = Voice::open_joinable(cx, &ports);
+    join_hangout(cx, &ports, &voice);
+    ports.media.emit(
+        "sfu.",
+        MediaEvent::PlaybackLost {
+            message: "connection reset".to_owned(),
+        },
+    );
+    let lost = lost_playback("connection reset");
+    wait_for(cx, &lost);
+
+    click(cx, &icon_button(messages::LEAVE_CALL));
+    wait_until_gone(cx, &lost);
+}
+
 #[gpui::test]
 fn leaving_while_reconnecting_clears_the_lost_connection(cx: &mut TestAppContext) {
     let ports = Ports::new();

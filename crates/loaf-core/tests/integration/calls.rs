@@ -39,6 +39,8 @@ mod camera;
 mod devices;
 /// This device's key in an encrypted call.
 mod own_key;
+/// Whether this device plays the call's sound.
+mod playback;
 /// This device's screen share.
 mod share;
 

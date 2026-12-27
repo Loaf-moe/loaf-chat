@@ -470,6 +470,7 @@ impl CallReport {
             &call.camera,
             &call.share,
             &call.share_volumes,
+            &call.playback,
         );
         let stands = (
             health.connection,
@@ -478,6 +479,7 @@ impl CallReport {
             &health.camera,
             &health.share,
             &health.share_volumes,
+            &health.playback,
         );
         if stood == stands {
             return;
@@ -488,6 +490,7 @@ impl CallReport {
         self.call.camera = health.camera;
         self.call.share = health.share;
         self.call.share_volumes = health.share_volumes;
+        self.call.playback = health.playback;
         self.publish(CallStatus::Active(self.call.clone()));
     }
 
@@ -767,7 +770,7 @@ mod unit_tests {
     use tokio::time::Instant;
 
     use super::*;
-    use crate::calls::{CallConnection, CameraState, PersonVolumes, ShareState};
+    use crate::calls::{CallConnection, CameraState, PersonVolumes, Playback, ShareState};
 
     /// A call in `room` that was joined, and its task.
     fn joined(room: &RoomId) -> (RunningCalls, CallRun) {
@@ -819,6 +822,7 @@ mod unit_tests {
                 camera: CameraState::Off { unseen: None },
                 share: ShareState::Off { unshared: None },
                 share_volumes: PersonVolumes::none(),
+                playback: Playback::Playing,
             }
         }
 

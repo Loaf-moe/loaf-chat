@@ -5,7 +5,7 @@
 use gpui::SharedString;
 use loaf_core::calls::{
     CallConnection, CallError, CallStage, CallStatus, CameraError, CameraState, DeviceFallback, NotHeard, NotSeen,
-    NotShared, ShareFailure, SharePhase,
+    NotShared, Playback, ShareFailure, SharePhase,
 };
 use loaf_core::rooms::RoomId;
 use loaf_core::session::UserId;
@@ -20,6 +20,25 @@ pub fn lost_connection_banner(status: &CallStatus) -> Option<Banner> {
     match status {
         CallStatus::Active(call) => (call.connection == CallConnection::Reconnecting)
             .then(|| Banner::new(BannerTone::Warning, messages::LOST_CONNECTION).body(messages::RECONNECTING)),
+        CallStatus::None
+        | CallStatus::Ended {
+            room: _,
+            error: _,
+            during: _,
+        } => None,
+    }
+}
+
+/// The banner for a call whose sound this device can't play, for as long
+/// as it can't; `None` while it plays, and outside a call.
+pub fn lost_playback_banner(status: &CallStatus) -> Option<Banner> {
+    match status {
+        CallStatus::Active(call) => match &call.playback {
+            Playback::Playing => None,
+            Playback::Lost { text } => {
+                Some(Banner::new(BannerTone::Warning, messages::CANT_HEAR_THE_CALL).body(messages::playback_lost(text)))
+            }
+        },
         CallStatus::None
         | CallStatus::Ended {
             room: _,
@@ -410,6 +429,7 @@ mod unit_tests {
             camera: CameraState::Off { unseen: None },
             share: ShareState::Off { unshared: None },
             share_volumes: PersonVolumes::none(),
+            playback: Playback::Playing,
         })
     }
 
@@ -491,6 +511,7 @@ mod unit_tests {
             camera: CameraState::Off { unseen: None },
             share: ShareState::Off { unshared: None },
             share_volumes: PersonVolumes::none(),
+            playback: Playback::Playing,
         })
     }
 
@@ -518,6 +539,7 @@ mod unit_tests {
             camera,
             share: ShareState::Off { unshared: None },
             share_volumes: PersonVolumes::none(),
+            playback: Playback::Playing,
         })
     }
 

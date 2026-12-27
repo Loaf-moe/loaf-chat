@@ -103,6 +103,8 @@ pub(crate) struct BackendConnection {
     voices: Vec<MediaVoice>,
     /// The pictures it carries, as it reported last.
     pictures: Vec<MediaPicture>,
+    /// Why this device can't play its sound, while the engine tries again.
+    playback_lost: Option<String>,
 }
 
 /// How a connection that was made is.
@@ -304,6 +306,7 @@ impl BackendConnection {
             health: ConnectionHealth::Up,
             voices: Vec::new(),
             pictures: Vec::new(),
+            playback_lost: None,
         }
     }
 
@@ -368,6 +371,11 @@ impl BackendConnection {
         self.health == ConnectionHealth::Reconnecting
     }
 
+    /// Why this device can't play its sound; `None` while it plays.
+    pub(crate) fn playback_lost(&self) -> Option<&str> {
+        self.playback_lost.as_deref()
+    }
+
     /// Waits for the next event of the connection and takes it in; gives
     /// back one that is the call's to take in.
     ///
@@ -380,6 +388,8 @@ impl BackendConnection {
             Some(MediaEvent::Reconnected) => self.health = ConnectionHealth::Up,
             Some(MediaEvent::Voices(voices)) => self.voices = voices,
             Some(MediaEvent::Pictures(pictures)) => self.pictures = pictures,
+            Some(MediaEvent::PlaybackLost { message }) => self.playback_lost = Some(message),
+            Some(MediaEvent::PlaybackBack) => self.playback_lost = None,
             Some(MediaEvent::Ended(end)) => return Err(CallError::from_media_end(end, &self.host)),
             Some(
                 event @ (MediaEvent::MicrophoneSent

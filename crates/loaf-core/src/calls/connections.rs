@@ -25,7 +25,7 @@ use super::sdk::{CallRoom, MediaKeys, OtherMember, RoomChanges, Standing};
 use super::voices::voices_of;
 use super::{
     CallConnection, CallError, CallSettings, CameraState, NotHeard, NotSeen, NotShared, PersonVolume, PersonVolumes,
-    Picture, ShareFailure, SharePhase, ShareState, Voice,
+    Picture, Playback, ShareFailure, SharePhase, ShareState, Voice,
 };
 use crate::ports::media_engine::{
     CameraUnsent, MediaEncryption, MediaEngine, MediaEvent, MediaPicture, MediaVoice, MicrophoneError,
@@ -181,6 +181,9 @@ pub(crate) struct MediaHealth {
     pub share: ShareState,
     /// How loud each person's screen share is heard.
     pub share_volumes: PersonVolumes,
+    /// Whether this device plays the call's sound: lost while any
+    /// connection's sound can't be played.
+    pub playback: Playback,
 }
 
 /// Something the account asks of the call it is in.
@@ -787,7 +790,9 @@ impl Connections {
             | MediaEvent::ShareSent
             | MediaEvent::ShareNotSent(_)
             | MediaEvent::ShareEnded
-            | MediaEvent::Pictures(_) => {}
+            | MediaEvent::Pictures(_)
+            | MediaEvent::PlaybackLost { message: _ }
+            | MediaEvent::PlaybackBack => {}
         }
     }
 
@@ -991,6 +996,12 @@ impl CallMedia for Connections {
             camera: CameraState::from(&self.camera),
             share: ShareState::from(&self.share),
             share_volumes: self.share_volumes.clone(),
+            playback: self
+                .links
+                .iter()
+                .filter_map(Link::connection)
+                .find_map(BackendConnection::playback_lost)
+                .map_or(Playback::Playing, |text| Playback::Lost { text: text.to_owned() }),
         }
     }
 

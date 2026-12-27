@@ -406,6 +406,14 @@ the audio input: <text>.". `CallError` has no microphone variants: a
 connect never fails for the microphone. A call the person can hear is
 never ended because they can't be heard.
 
+Playing the call's sound can fail too, while the call goes on: the media
+engine reports `MediaEvent::PlaybackLost { message }` and keeps trying,
+then `MediaEvent::PlaybackBack` once it plays again. `Call::playback` is
+`Playback::Lost { text }` while any connection's sound can't be played,
+else `Playback::Playing`. The app words it as a Warning banner that stays
+while it lasts: "can't hear the call" / "Couldn't play the call's sound:
+<text>. Trying again.". The call is never ended over it.
+
 ### Joining, what changes
 
 - The backends to connect to always include the homeserver's own, which
@@ -541,6 +549,10 @@ pub enum MediaEvent {
     DeviceFellBack { direction: AudioDirection, gone: String, now: String },
     /// The machine's audio inputs changed.
     InputsChanged,
+    /// This device can't play the connection's sound; the engine keeps
+    /// trying, until it plays again.
+    PlaybackLost { message: String },
+    PlaybackBack,
 }
 ```
 

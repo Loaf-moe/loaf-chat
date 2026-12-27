@@ -401,6 +401,8 @@ pub struct Call {
     pub share: ShareState,
     /// How loud each person's screen share is heard, as set in this call.
     pub share_volumes: PersonVolumes,
+    /// Whether this device plays the call's sound.
+    pub playback: Playback,
 }
 
 impl Call {
@@ -415,6 +417,7 @@ impl Call {
             camera: CameraState::Off { unseen: None },
             share: ShareState::Off { unshared: None },
             share_volumes: PersonVolumes::none(),
+            playback: Playback::Playing,
         }
     }
 
@@ -465,6 +468,19 @@ pub enum NotHeard {
         /// Why the homeserver kept it from them, when it said; `None` when
         /// their devices have no keys to encrypt it for.
         cause: Option<CallError>,
+    },
+}
+
+/// Whether this device plays the call's sound.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Playback {
+    /// It plays everyone it connects to.
+    Playing,
+    /// It plays nobody, for the reason held, while the media engine tries
+    /// again; the call goes on.
+    Lost {
+        /// The media engine's own text.
+        text: String,
     },
 }
 

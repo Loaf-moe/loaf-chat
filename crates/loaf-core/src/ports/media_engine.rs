@@ -153,6 +153,14 @@ pub enum MediaEvent {
     },
     /// The machine's audio inputs changed.
     InputsChanged,
+    /// This device can't play the connection's sound, for the reason the
+    /// engine gives; the engine keeps trying to.
+    PlaybackLost {
+        /// The engine's own words.
+        message: String,
+    },
+    /// This device plays the connection's sound again.
+    PlaybackBack,
     /// This device's camera is captured and sent.
     CameraSent,
     /// This device's camera isn't sent, or stopped being sent.
