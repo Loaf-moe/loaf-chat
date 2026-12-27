@@ -290,13 +290,18 @@ impl ConnectionAudio {
     /// [`MediaError::NoAudioOutput`] when there is nothing to play on.
     pub(in crate::platform::media_engine) fn open(engine: &Arc<EngineAudio>) -> Result<Self, MediaError> {
         engine.play_connections()?;
+        Ok(Self::new(engine))
+    }
+
+    /// The connection's audio, without starting the call's sound.
+    fn new(engine: &Arc<EngineAudio>) -> Self {
         let (microphone_stops, microphone_stopped) = unbounded_channel();
         let mut playback = engine.backend.playback.subscribe();
         // One opened while the sound isn't played says so first.
         if playback.borrow().is_some() {
             playback.mark_changed();
         }
-        Ok(Self {
+        Self {
             id: engine.backend.next_connection.fetch_add(1, Ordering::Relaxed),
             playback,
             readers: HashMap::new(),
@@ -305,7 +310,7 @@ impl ConnectionAudio {
             microphone_stops,
             input_chosen: engine.backend.input_chosen.subscribe(),
             engine: Arc::clone(engine),
-        })
+        }
     }
 
     /// Has `sound` of the participant `identity` played at `volume`, now
@@ -358,9 +363,10 @@ impl ConnectionAudio {
 
     /// Waits for the call's sound to stop or come back, for `PipeWire` to
     /// stop capturing the microphone, or for another input to be chosen.
-    /// A capture that stops while its track is being published, as
-    /// `publishing_idle` says it isn't, is taken once that is over. Nothing
-    /// is lost when this stops being awaited.
+    /// A capture that stops, or an input chosen, while the microphone's
+    /// track is being published, as `publishing_idle` says it isn't, is
+    /// taken once that is over. Nothing is lost when this stops being
+    /// awaited.
     pub(in crate::platform::media_engine) async fn next(&mut self, publishing_idle: bool) -> AudioNext {
         // Fused: the engine, and with it the playback's changes, may be gone.
         let mut playback = pin!(self.playback.changed().fuse());
@@ -375,7 +381,7 @@ impl ConnectionAudio {
             if publishing_idle && let Poll::Ready(Some(cause)) = microphone_stopped.poll_recv(cx) {
                 return Poll::Ready(AudioNext::MicrophoneStopped(cause));
             }
-            if matches!(input_chosen.as_mut().poll(cx), Poll::Ready(Ok(()))) {
+            if publishing_idle && matches!(input_chosen.as_mut().poll(cx), Poll::Ready(Ok(()))) {
                 return Poll::Ready(AudioNext::InputChosen);
             }
             Poll::Pending
@@ -426,9 +432,9 @@ impl ConnectionAudio {
         MediaEvent::MicrophoneNotSent(error)
     }
 
-    /// Moves the microphone's capture to the input that was chosen; one
-    /// not captured yet starts on it. Returns what the core is told when it
-    /// can't move.
+    /// Moves the microphone's capture to the input that was chosen. With
+    /// no capture there is nothing to move: the next one starts on the
+    /// chosen input. Returns what the core is told when it can't move.
     async fn move_microphone(&self, participant: &LocalParticipant, mute: &MicrophoneMute) -> Option<MediaEvent> {
         let moved = {
             let mut microphone = lock(&self.microphone);
@@ -517,8 +523,36 @@ impl Captured {
 #[cfg(test)]
 mod unit_tests {
     use alloc::sync::Arc;
+    use core::time::Duration;
 
-    use super::EngineAudio;
+    use loaf_core::calls::{AudioDirection, DeviceChoice, DeviceName};
+    use tokio::time::timeout;
+
+    use super::super::devices::InUse;
+    use super::{AudioNext, ConnectionAudio, EngineAudio};
+
+    #[tokio::test(start_paused = true)]
+    async fn an_input_chosen_while_the_microphone_is_published_is_taken_once_published() {
+        let audio = Arc::new(EngineAudio::default());
+        let _open = audio.count_open();
+        audio.set_in_use(
+            AudioDirection::Input,
+            InUse {
+                choice: DeviceChoice::SystemDefault,
+                name: "built-in".to_owned(),
+            },
+        );
+        let mut connection = ConnectionAudio::new(&audio);
+        audio
+            .choose(AudioDirection::Input, &DeviceChoice::Device(DeviceName::from("other")))
+            .unwrap();
+
+        let while_publishing = timeout(Duration::from_secs(1), connection.next(false)).await;
+        let once_published = timeout(Duration::from_secs(1), connection.next(true)).await;
+
+        assert!(while_publishing.is_err());
+        assert!(matches!(once_published, Ok(AudioNext::InputChosen)));
+    }
 
     #[test]
     fn the_next_call_doesnt_start_with_the_last_ones_lost_sound() {
