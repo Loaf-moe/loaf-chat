@@ -4,6 +4,8 @@
 
 /// This device's camera on a connection.
 mod camera;
+/// The thread that encodes the camera's pictures.
+mod camera_encoder;
 /// The machine's audio devices and which a call uses.
 mod devices;
 /// The pictures a connection carries, and their frames.

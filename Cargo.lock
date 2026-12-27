@@ -5349,6 +5349,7 @@ dependencies = [
  "libc",
  "livekit",
  "livekit-signaling",
+ "loaf-codecs",
  "loaf-core",
  "macos-privacy",
  "matrix-sdk",

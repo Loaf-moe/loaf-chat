@@ -271,7 +271,8 @@ pub fn camera_banner(why: &NotSeen, channel: &str) -> Banner {
             }
             | CameraError::StoppedWithoutError { camera: _ }
             | CameraError::ThreadNotStarted { camera: _, text: _ }
-            | CameraError::CaptureLost),
+            | CameraError::CaptureLost
+            | CameraError::NotEncoded { message: _ }),
         ) => didnt_start(messages::camera_error(error)),
         NotSeen::BackendUnreachable { host } => didnt_start(messages::backend_unreachable(host)),
         NotSeen::CameraNotSent { host, text } => didnt_start(messages::camera_not_sent(host, text)),

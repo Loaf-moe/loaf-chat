@@ -118,9 +118,11 @@ side. Loaf uses both.
 - Each captured frame goes to a `loaf_codecs::Encoder`; the access unit it
   returns goes to `capture_encoded_frame`. LiveKit copies the payload once
   and encrypts it in encrypted calls, as it does any frame.
-- After each frame the adapter reads `take_keyframe_request` and
-  `take_rate_control_request`. A keyframe request makes the next frame a
-  keyframe. A new bitrate target is given to the encoder with
+- Before each picture is encoded the adapter reads `take_keyframe_request`
+  and `take_rate_control_request`. A keyframe request makes that frame a
+  keyframe, and so does having sent no frame yet: an encoder that drops
+  its first pictures is asked for a keyframe until one frame has gone
+  out. A new bitrate target is given to the encoder with
   `set_bitrate`. A new frame-rate target is not applied: no backend changes
   frame rate without being reopened, and the camera runs at one rate.
 - LiveKit only moves these requests forward while frames arrive, so they
@@ -255,6 +257,14 @@ Typed, per CLAUDE.md. Working shape:
 types are plain blocking values; the desktop adapter gives each its own
 thread: one for the camera's encoder, one per received track being drawn.
 
+The camera's encoder is opened on its own thread, and the camera starts
+only once it has opened. The capture hands each picture over without
+waiting: one picture waits while another is encoded, and a picture taken
+while one already waits is dropped, so a slow encoder lowers the frame
+rate and never delays the camera or the self view. An encoder that fails
+with no backend left reports once and its thread ends; the camera stops
+with that cause.
+
 ### `unsafe`
 
 The workspace forbids `unsafe`. `loaf-codecs` allows it in one module, its
@@ -321,6 +331,7 @@ format.
 | Path | Copies and conversions of ours |
 |---|---|
 | Own camera to the encoder, macOS | none: VideoToolbox reads the camera's pixel buffer |
+| Own camera to the software encoder, macOS | one copy of the pixel buffer's planes into memory |
 | Own camera to the screen, macOS | none: the same pixel buffer is drawn |
 | Own camera to the encoder, Linux, VA-API | one conversion (YUYV to NV12, 0.63 ms measured at 720p), one copy into the encoder's GPU surface |
 | Own camera to the encoder, Linux, NVENC | the same conversion, one upload to the GPU |
@@ -329,7 +340,8 @@ format.
 | Received video decoded by VideoToolbox | none: the decoder's pixel buffer is drawn |
 | Received video decoded by VA-API | none: the decoder's GPU buffer is imported and drawn |
 | Received video, Linux, NVIDIA | one download, one upload: `kodecs-nvenc` can't hand out a buffer the renderer can import |
-| Received video decoded in software | one upload of the planes; the shader converts |
+| Received video decoded in software, AV1 | one upload of dav1d's own planes; the shader converts |
+| Received video decoded in software, H.264, VP8, VP9 | one copy of the decoder's planes, then one upload; the shader converts |
 
 Measured 2026-12-26 on the AMD machine (Radeon RX 9070, Mesa 26.3.3): the
 camera's own buffer can't be given to VA-API. Mesa refuses it at 1280 by
