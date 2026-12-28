@@ -323,6 +323,17 @@ libva 1.24), 2026-12-28:
   0.72), `vpx-rs` (the plane length), `cros-libva` (libva 1.23 and
   later), `cros-codecs` (the placeholder context takes the driver's
   smallest size) and `kodecs` (the H.264 profile).
+- Loaf's `kodecs` branch adds `Config::h264_profile` to the VA-API
+  encoder (Main stays its default). With Constrained Baseline the AMD
+  driver opens its own profile for it, the stream's SPS says profile 66
+  with `constraint_set1_flag`, its PPS says CAVLC, and `kodecs-h264`
+  decodes ten frames of it within 35 dB of their source.
+- The same branch adds VP8 and VP9 to the NVIDIA decoder. A VP9 picture
+  shown again comes out at the showing frame's time, as AV1's does. Both
+  pass on the crate's fake driver; neither has run on an NVIDIA card.
+- `cros-codecs` asks for a new frame for every picture, so VP9 and AV1
+  decode makes and exports one VA surface a picture. Nothing is copied;
+  reusing surfaces is a later saving.
 
 ### Errors
 
