@@ -276,14 +276,32 @@ On the Mac (M2 Max, macOS 27), 2026-12-27 and 2026-12-28:
   keeps the connection's own smoothing when the new configuration names
   none (Rust only; fork commit `b503e2da`).
 
-On the AMD machine (Radeon RX 9070, Mesa 26.3, libva 1.24): not yet run.
-The double import and `cros-codecs` on radeonsi are proved before
-anything is built on them; a failure goes back to Chris.
+On the AMD machine (Radeon RX 9070, RADV and radeonsi from Mesa 26.3.3,
+libva 1.24), 2026-12-28:
 
-- Found while building the proof: `cros-libva` 0.0.12, which
-  `cros-codecs` 0.0.6 pins exactly, does not compile against libva 1.23
-  or later (a VP9 encode struct gained two fields). Its repository has
-  the fix (pull request 37); no release on crates.io does.
+- The double import works. `kodecs-vaapi` decodes an H.264 frame and
+  exports one buffer holding both planes (one layer, NV12, AMD's tiled
+  modifier). wgpu-hal imports that buffer twice, the luma plane as
+  `R8Unorm` and the chroma plane as `Rg8Unorm`, each at its offset and
+  pitch; the picture drawn from them is within 1 per channel of the same
+  frame converted on the CPU.
+- `cros-codecs` 0.0.6 does not decode on this machine as published. Three
+  things stop it, in order:
+  1. `cros-libva` 0.0.12, which it pins exactly, does not compile against
+     libva 1.23 or later (a VP9 encode struct gained two fields). Its
+     repository has the fix (pull request 37); no release does.
+  2. Its VA-API backend opens a placeholder context for H.264 Main at 16
+     by 16 pixels and panics when the driver refuses; radeonsi refuses
+     (VA error 19, resolution not supported). The size is hard-coded,
+     in the release and in its repository.
+  3. Its GBM helper asks for a ChromeOS buffer flag Mesa doesn't have,
+     and Mesa's GBM on this GPU doesn't allocate NV12 with any flag. So
+     "frames Loaf allocates through GBM" does not hold here.
+  With 1 and 2 patched in local copies, VP9 and AV1 streams are parsed
+  and their formats reported; no picture has been decoded. VP8 is refused
+  by the driver, as expected on AMD.
+  How VP9 and AV1 are decoded in hardware on Linux is open, and is
+  Chris's call.
 
 ### Errors
 
