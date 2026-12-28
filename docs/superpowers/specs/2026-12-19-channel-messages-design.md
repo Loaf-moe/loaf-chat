@@ -146,6 +146,10 @@ All of this is drawn on the wires' Messages page, light and dark.
 - **Emotes** (`m.emote`) stand on their own line: the sender's name then
   the action, "Mika waves", in Lora italic and `ink-muted`, with no avatar,
   name header or time, lined up with the message text.
+- **Bridged people.** Someone a bridge brings in from Discord carries a
+  small Discord mark in `ink-muted`: after their name on a run's first
+  message, before the line of an emote. Resting the pointer on it reads
+  "from Discord".
 - **Images** (`m.image`) show in a box at their shape, at most 400×320
   and never grown, with the sender's blurred preview (blurhash) until the
   server's thumbnail arrives. A click shows the whole file over the window
@@ -288,6 +292,8 @@ pub struct Sender {
     pub id: UserId,
     /// Their display name in this room, when they have one.
     pub name: Option<String>,
+    /// The network a bridge brought them in from.
+    pub network: Option<Network>,  // Discord
 }
 ```
 
@@ -296,6 +302,15 @@ pub struct Sender {
   the slice that first draws it.
 - `Unknown` holds the event's JSON as the server sent it, unparsed and
   unformatted.
+- `Sender::network` comes from the room's bridges. Sync doesn't carry
+  bridge state, so the core asks the server for the room's state when a
+  timeline opens, and rows mark their senders once it answers; a failed
+  ask is logged and marks no one. A bridge is an `m.bridge` or
+  `uk.half-shot.bridge` event naming a bridge bot and protocol
+  `discord`. Its bot is from that network, and so is anyone on the bot's
+  server named with the bot's name up to its last `_` (OOYE's
+  `_ooye_bot` brings in `_ooye_…`); a bot without `_` in its name brings
+  in only itself.
 - `Image` holds its caption (the body), its size in pixels when the sender
   gave one inside 1 to 32 768 a side (`PixelSize`), the sender's blurhash,
   and `ImageMedia`, which says where the file is and hides the SDK's

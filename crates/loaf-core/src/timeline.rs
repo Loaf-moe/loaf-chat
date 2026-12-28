@@ -1,6 +1,8 @@
 //! A room's messages, as rows ready to draw that stay current, and how far
 //! they have loaded.
 
+/// The bridges in a room, and whom they bring in.
+mod bridges;
 /// A message's formatted text, as the HTML Loaf allows.
 mod formatted;
 /// How far the messages have loaded, and why a load failed.
@@ -20,8 +22,8 @@ pub use formatted::Formatted;
 pub use load::{Load, LoadError, OlderLoad, TimelineState, TimelineStates};
 pub use media::{ImageWanted, MediaError};
 pub use rows::{
-    Blurhash, Date, Emote, EventId, Image, Message, MessageContent, Notice, PixelSize, RowKey, RunPlace, Sender, Text,
-    TimelineRow, Timestamp, Unknown,
+    Blurhash, Date, Emote, EventId, Image, Message, MessageContent, Network, Notice, PixelSize, RowKey, RunPlace,
+    Sender, Text, TimelineRow, Timestamp, Unknown,
 };
 pub(crate) use sdk::JoinedRoom;
 pub use sdk::{GifLink, ImageMedia, MatrixImage};

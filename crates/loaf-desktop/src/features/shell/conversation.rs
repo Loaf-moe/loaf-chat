@@ -18,8 +18,8 @@ use loaf_core::links::LoneLink;
 use loaf_core::rooms::RoomId;
 use loaf_core::settings::DevMode;
 use loaf_core::timeline::{
-    Date, Delivery, EventId, Formatted, Image, ImageWanted, Load, MessageContent, OlderLoad, PixelSize, QueueError,
-    RunPlace, SendError, Sender, Timeline, TimelineRow, TimelineState, Unsent,
+    Date, Delivery, EventId, Formatted, Image, ImageWanted, Load, MessageContent, Network, OlderLoad, PixelSize,
+    QueueError, RunPlace, SendError, Sender, Timeline, TimelineRow, TimelineState, Unsent,
 };
 use pictures::{Changed, LinkShown, Pictures, load, pixels_of, release};
 
@@ -683,6 +683,8 @@ enum ShownRow {
         name: SharedString,
         /// When it was sent, on the clock.
         time: SharedString,
+        /// The network a bridge brought the sender in from.
+        network: Option<Network>,
         /// What it says.
         body: ShownBody,
         /// How it stands with the server.
@@ -704,6 +706,8 @@ enum ShownRow {
         id: SharedString,
         /// The sender's name, then the action.
         line: SharedString,
+        /// The network a bridge brought the sender in from.
+        network: Option<Network>,
         /// The event.
         event: EventId,
     },
@@ -745,6 +749,7 @@ impl From<&TimelineRow> for ShownRow {
                         person: message.sender.id.as_str().to_owned().into(),
                         name: shown_name(&message.sender).to_owned().into(),
                         time: messages::clock_time(message.sent).into(),
+                        network: message.sender.network,
                         body,
                         delivery,
                     },
@@ -754,6 +759,7 @@ impl From<&TimelineRow> for ShownRow {
             TimelineRow::Emote(emote) => Self::Emote {
                 id: emote.id.as_str().to_owned().into(),
                 line: messages::emote(shown_name(&emote.sender), &emote.action).into(),
+                network: emote.sender.network,
                 event: emote.id.clone(),
             },
         }
@@ -841,6 +847,7 @@ impl ShownRow {
                 person: _,
                 name: _,
                 time: _,
+                network: _,
                 body: _,
                 delivery: _,
             }
@@ -849,7 +856,12 @@ impl ShownRow {
                 body: _,
                 delivery: _,
             }
-            | Self::Emote { id, line: _, event: _ } => Some(id),
+            | Self::Emote {
+                id,
+                line: _,
+                network: _,
+                event: _,
+            } => Some(id),
         }
     }
 
@@ -862,6 +874,7 @@ impl ShownRow {
                 person: _,
                 name: _,
                 time: _,
+                network: _,
                 body: _,
                 delivery,
             }
@@ -873,7 +886,12 @@ impl ShownRow {
                 ShownDelivery::Sent(event) => Some(event),
                 ShownDelivery::Sending | ShownDelivery::Failed { unsent: _, error: _ } => None,
             },
-            Self::Emote { id: _, line: _, event } => Some(event),
+            Self::Emote {
+                id: _,
+                line: _,
+                network: _,
+                event,
+            } => Some(event),
         }
     }
 
@@ -900,11 +918,13 @@ impl ShownRow {
                 person,
                 name,
                 time,
+                network,
                 body,
                 delivery,
             } => {
                 let body = body.draw(id, conversation, pictures, window, cx);
-                let row = MessageRow::lead(id.clone(), person.clone(), name.clone(), time.clone(), body);
+                let row =
+                    MessageRow::lead(id.clone(), person.clone(), name.clone(), time.clone(), body).network(*network);
                 delivery.show_on(row, server, conversation).into_any_element()
             }
             Self::Continued { id, body, delivery } => {
@@ -913,7 +933,14 @@ impl ShownRow {
                     .show_on(MessageRow::continued(id.clone(), body), server, conversation)
                     .into_any_element()
             }
-            Self::Emote { id, line, event: _ } => EmoteRow::new(id.clone(), line.clone()).into_any_element(),
+            Self::Emote {
+                id,
+                line,
+                network,
+                event: _,
+            } => EmoteRow::new(id.clone(), line.clone())
+                .network(*network)
+                .into_any_element(),
         }
     }
 
@@ -985,6 +1012,7 @@ mod unit_tests {
         Sender {
             id: UserId::try_from("@mika:loaf.moe").unwrap(),
             name: name.map(str::to_owned),
+            network: None,
         }
     }
 

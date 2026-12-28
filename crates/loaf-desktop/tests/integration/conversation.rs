@@ -17,7 +17,8 @@ use loaf_core::session::{Account, Refusal, Unreachable};
 use loaf_core::settings::{AppSettings, DevMode, LinkPreviews};
 use loaf_core::test_support::{
     HeldResponse, MessagesAnswer, RoomListAnswer, SendAnswer, SyncedEvent, SyncedRoom, break_sends, break_timelines,
-    mend_sends, mend_timelines, messages_answer, messages_requests, mount_hierarchy, mount_messages, mount_sends,
+    mend_sends, mend_timelines, messages_answer, messages_requests, mount_hierarchy, mount_messages, mount_room_state,
+    mount_sends,
 };
 use loaf_core::timeline::{Date, Delivery, LoadError, MediaError, SendError, TimelineRow, Timestamp};
 use loaf_desktop::{Bridge, messages};
@@ -1533,4 +1534,66 @@ fn with_dev_mode_on_a_right_click_on_formatted_text_offers_its_source(cx: &mut T
     right_click(cx, &rich_text("$1"));
 
     wait_for(cx, &view_source());
+}
+
+/// OOYE's bridge from `general` to a Discord channel.
+fn ooye_bridge() -> SyncedEvent {
+    SyncedEvent::raw(json!({
+        "type": "uk.half-shot.bridge",
+        "state_key": "moe.cadence.ooye://discord/1/1",
+        "event_id": "$bridge",
+        "sender": "@_ooye_bot:example.org",
+        "origin_server_ts": SENT,
+        "content": {
+            "bridgebot": "@_ooye_bot:example.org",
+            "protocol": { "id": "discord", "displayname": "Discord" },
+        },
+    }))
+}
+
+/// Opens `general`, bridged to Discord by OOYE, holding `events`.
+fn open_bridged<'app>(
+    cx: &'app mut TestAppContext,
+    ports: &Ports,
+    events: &[SyncedEvent],
+) -> &'app mut VisualTestContext {
+    let (cx, _chat) = Chat::open_before(cx, ports, &[room("general", events)], async |server| {
+        mount_room_state(&server.mock, GENERAL, &[ooye_bridge()]).await;
+    });
+    pick(cx, "general");
+    cx
+}
+
+/// How the Discord mark on message `id` is named.
+fn discord_mark(id: &str) -> String {
+    format!("message-network {id} discord")
+}
+
+#[gpui::test]
+fn a_message_from_discord_carries_the_discord_mark(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_bridged(cx, &ports, &[said("$1", "_ooye_juno", "m.text", "from discord")]);
+
+    wait_for(cx, &discord_mark("$1"));
+}
+
+#[gpui::test]
+fn a_message_from_matrix_in_a_bridged_room_carries_no_mark(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let events = [
+        said("$1", "_ooye_juno", "m.text", "from discord"),
+        said("$2", "mika", "m.text", "from matrix"),
+    ];
+    let cx = open_bridged(cx, &ports, &events);
+
+    wait_for(cx, &discord_mark("$1"));
+    assert!(!is_shown(cx, &discord_mark("$2")));
+}
+
+#[gpui::test]
+fn an_action_from_discord_carries_the_discord_mark(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_bridged(cx, &ports, &[said("$1", "_ooye_juno", "m.emote", "waves")]);
+
+    wait_for(cx, &discord_mark("$1"));
 }

@@ -217,6 +217,13 @@ pub struct Emote {
     pub action: String,
 }
 
+/// A chat network a bridge brings people in from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Network {
+    /// Discord.
+    Discord,
+}
+
 /// Who sent an event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sender {
@@ -224,6 +231,8 @@ pub struct Sender {
     pub id: UserId,
     /// Their display name in the room, when they have one.
     pub name: Option<String>,
+    /// The network a bridge brought them in from, when one did.
+    pub network: Option<Network>,
 }
 
 /// A Matrix event id such as `$abc`.
@@ -446,6 +455,7 @@ mod unit_tests {
         Sender {
             id: UserId::try_from(user).unwrap(),
             name: None,
+            network: None,
         }
     }
 

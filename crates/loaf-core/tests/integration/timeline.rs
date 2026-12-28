@@ -14,12 +14,13 @@ use loaf_core::rooms::{LiveList, RoomId, SyncState};
 use loaf_core::session::{Ended, Refusal, Unreachable};
 use loaf_core::test_support::{
     HeldResponse, RoomListAnswer, SLIDING_SYNC_PATH, SendAnswer, SyncedEvent, SyncedRoom, break_timelines,
-    mend_timelines, messages_answer, messages_requests, mount_messages, mount_sends, mount_sliding_sync, send_requests,
+    mend_timelines, messages_answer, messages_requests, mount_messages, mount_room_state, mount_sends,
+    mount_sliding_sync, send_requests,
 };
 use loaf_core::timeline::{
-    Blurhash, Date, Delivery, EventId, Image, ImageWanted, Load, LoadError, MediaError, MessageContent, Notice,
-    OlderLoad, PixelSize, QueueError, RunPlace, SendError, SourceError, Timeline, TimelineRow, TimelineState,
-    TimelineStates, Timestamp, Unsent,
+    Blurhash, Date, Delivery, EventId, Image, ImageWanted, Load, LoadError, MediaError, Message, MessageContent,
+    Network, Notice, OlderLoad, PixelSize, QueueError, RunPlace, SendError, SourceError, Timeline, TimelineRow,
+    TimelineState, TimelineStates, Timestamp, Unsent,
 };
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
@@ -1846,4 +1847,57 @@ async fn a_notice_with_only_a_body_has_no_formatted_text() {
     wait_for_lines(&mut rows, &[day(SENT), "lead $1 Mika notice: plain".to_owned()]).await;
 
     assert_eq!(first_notice(rows.rows()).formatted, None);
+}
+
+/// OOYE's bridge to a Discord channel: its bot is `@_ooye_bot:example.org`.
+fn ooye_bridge(id: &str, sent: u64) -> SyncedEvent {
+    let content = json!({
+        "bridgebot": "@_ooye_bot:example.org",
+        "protocol": { "id": "discord", "displayname": "Discord" },
+        "channel": { "id": "1", "displayname": "general" },
+    });
+    event(
+        id,
+        sent,
+        "uk.half-shot.bridge",
+        &content,
+        &json!({ "state_key": "moe.cadence.ooye://discord/1/1" }),
+    )
+}
+
+/// Message `id` in `rows`, when they hold it.
+fn message<'rows>(rows: &'rows [TimelineRow], id: &str) -> Option<&'rows Message> {
+    rows.iter().find_map(|row| match row {
+        TimelineRow::Message(message) if message.id() == id => Some(message),
+        TimelineRow::Message(_) | TimelineRow::Day(_) | TimelineRow::Emote(_) => None,
+    })
+}
+
+#[tokio::test]
+async fn a_message_from_a_bridges_namespace_carries_its_network() {
+    let fixture = room_holding(&[
+        said("$1", "_ooye_juno", SENT, "m.text", "from discord"),
+        said("$2", "mika", SENT.saturating_add(1), "m.text", "from matrix"),
+    ])
+    .await;
+    mount_room_state(&fixture.homeserver.mock, ROOM, &[ooye_bridge("$0", SENT)]).await;
+    let timeline = fixture.timeline();
+    let mut rows = timeline.rows();
+
+    let from_discord = |rows: &[TimelineRow]| {
+        message(rows, "$1").is_some_and(|message| message.sender.network == Some(Network::Discord))
+    };
+    timeout(Duration::from_secs(5), async {
+        while !from_discord(rows.rows()) {
+            assert!(
+                rows.next().await.is_some(),
+                "the rows ended at {:?}",
+                lines(rows.rows())
+            );
+        }
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(message(rows.rows(), "$2").unwrap().sender.network, None);
 }

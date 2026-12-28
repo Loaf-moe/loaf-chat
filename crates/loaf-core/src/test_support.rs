@@ -1007,6 +1007,19 @@ pub async fn mount_members(server: &MatrixMockServer, room: &str, members: &[(&s
     answer
 }
 
+/// Mounts the answer to every request for `room`'s whole state: `events`.
+pub async fn mount_room_state(server: &MatrixMockServer, room: &str, events: &[SyncedEvent]) {
+    let state: Vec<Value> = events.iter().map(|event| event.0.clone()).collect();
+    Mock::given(method("GET"))
+        .and(path_regex(format!(
+            "^/_matrix/client/v3/rooms/{}/state$",
+            room_id_pattern(room)
+        )))
+        .respond_with(ResponseTemplate::new(200).set_body_json(state))
+        .mount(server.server())
+        .await;
+}
+
 /// What the mock homeserver answers a room's `/messages` with, which a
 /// test changes while the client runs.
 #[derive(Clone)]

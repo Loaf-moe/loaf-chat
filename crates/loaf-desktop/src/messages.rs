@@ -386,6 +386,8 @@ pub const COPY_SOURCE: &str = "copy source";
 pub const COPY_EDIT: &str = "copy latest edit";
 /// A copy button once it has copied.
 pub const COPIED: &str = "copied";
+/// Beside the name of someone a bridge brings in from Discord.
+pub const FROM_DISCORD: &str = "from Discord";
 /// While a message's source loads.
 pub const SOURCE_LOADING: &str = "Loading the source…";
 
