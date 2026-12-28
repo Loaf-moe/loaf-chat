@@ -58,8 +58,6 @@ use tokio::sync::watch;
 use self::camera::{Camera, CameraStart, CameraTrack, begin_camera};
 use self::devices::{DeviceChange, InUse, Listed};
 use self::pictures::ConnectionPictures;
-#[cfg(target_os = "linux")]
-pub(in crate::platform) use self::pictures::plane_of;
 pub use self::pictures::{PictureFrames, PictureSubscription};
 use self::share::{ShareOver, ShareStart, ShareSwitch, StartedShare, start_share};
 use self::voices::{Participant, capture_gain, track_volume};

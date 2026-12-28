@@ -174,6 +174,10 @@ side. Loaf uses both.
 - Each received track's `NativeEncodedVideoStream` feeds a
   `loaf_codecs::Decoder` for its codec. Decoded pictures go to the
   `VideoFeed` that the grid draws, as today.
+- The stream lets up to 30 frames wait for a track's decoder
+  (`max_pending_frames`, about a second; this doc's pick, a tuning
+  number). Past that it lets them all go and asks for a keyframe, which is
+  the stream's own behaviour.
 - When a decoder reports it needs a keyframe (start, an error, a backend
   change), the adapter calls the stream's `request_keyframe`.
 - A keyframe opens the decoder of its codec; a delta frame with no open

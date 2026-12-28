@@ -1,12 +1,5 @@
 //! One received picture's frames, decoded on a thread of their own and
 //! shown on the picture's feed.
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "received tracks are read through this once the rust-sdks pin hands their frames over encoded"
-    )
-)]
 
 use alloc::sync::Arc;
 use core::fmt::Display;
