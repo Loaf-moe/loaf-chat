@@ -97,6 +97,10 @@ opt-level = 1
 # rotation). Loaf's commits sit on livekit/rust-sdks.
 libwebrtc = { git = "https://github.com/Loaf-moe/rust-sdks", rev = "b503e2da9028391e369802d4fbb2729e462c6719" }
 webrtc-sys = { git = "https://github.com/Loaf-moe/rust-sdks", rev = "b503e2da9028391e369802d4fbb2729e462c6719" }
+# libvpx's bindings generated with bindgen 0.72: the release's 0.68 emits
+# the structs without their fields under clang 23, and `vpx-rs` then
+# doesn't compile.
+env-libvpx-sys = { git = "https://github.com/Loaf-moe/env-libvpx-sys", rev = "310720d7b76dc956caead7df44184dc3acc30081" }
 # The GPUI fork: crates.io's sources at the pinned version, with Loaf's
 # patches (docs/superpowers/specs/2026-11-21-rust-rewrite-architecture-design.md).
 gpui-pre = { path = "vendor/gpui-pre" }
