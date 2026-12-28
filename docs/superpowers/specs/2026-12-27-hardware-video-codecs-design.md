@@ -356,6 +356,13 @@ libva 1.24), 2026-12-28:
 - The tests that need a GPU are ignored in `mise run test` and run by
   `mise run test:vaapi` (written against AMD's driver, which has no VP8)
   and `mise run test:nvidia`.
+- The wgpu renderer draws a picture VA-API decoded straight from its
+  buffer on the AMD GPU: a 640 by 360 H.264 picture (368 rows in the
+  buffer) imported and drawn has every pixel within 1 of the same
+  picture downloaded and uploaded; the renderer lets go of a picture when
+  its stream's next frame is drawn and when the stream is no longer
+  painted. NV12 from memory draws within 1 of the same picture as I420
+  on Metal and on wgpu.
 - A picture from `cros-codecs` holds its own handle on the buffer, which
   no later picture is decoded into. Reading one back opens a VA-API
   display for the read, since the decoder's display stays on the
@@ -426,14 +433,26 @@ It gains two sources:
   buffer and samples it: Y as a one-channel texture, UV as a two-channel
   texture. No copy. The import is wgpu-hal's
   `texture_from_dmabuf_fd` on Vulkan, which is `unsafe`; it lives in the
-  vendored renderer (Chris, 2026-12-27: "Yes, in this PR"). The decoded
-  picture is held until the GPU has drawn it. wgpu-hal 30.0.2 documents
+  vendored renderer (Chris, 2026-12-27: "Yes, in this PR"). The renderer
+  holds the decoded picture until the next frame of its stream replaces
+  it or the stream is no longer painted, so the decoder writes nothing
+  into a buffer that can still be drawn. A buffer that fails to import
+  draws nothing and is logged once. wgpu-hal 30.0.2 documents
   the call as taking single-plane buffers only, and VA-API exports NV12 as
   one buffer holding both planes, so the same buffer is imported twice at
   the two planes' offsets. The device must be created with
   `Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF`.
 - **NV12 in memory** (the own camera's preview, NVIDIA decode). Two plane
-  uploads, as I420 has three.
+  uploads, as I420 has three. The Metal renderer draws this layout too,
+  so the fork's render tests cover it on both renderers on the Mac.
+
+GPUI's frame type holds one of the three layouts (`VideoPixels`: I420,
+NV12, and on Linux NV12 in a GPU buffer), made by `VideoStream::frame`,
+`nv12_frame` and `gpu_nv12_frame`. One shader draws all three: an NV12
+frame binds its two-channel chroma texture where I420 binds U and V, and a
+flag in the surface's parameters says which channel holds V.
+`GpuSpecs::imports_gpu_buffers` says whether a window's renderer draws a
+GPU buffer.
 
 No Rust project was found shipping this import for NV12, so it is the
 least proven piece. The plan's first task proves exactly that double

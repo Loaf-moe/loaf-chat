@@ -5,8 +5,8 @@
 use alloc::sync::Arc;
 
 use gpui::{
-    DevicePixels, I420Planes, IntoElement as _, ObjectFit, Styled as _, TestAppContext, VideoFrame, VideoFrameError,
-    VideoRotation, VideoStream, YuvMatrix, YuvRange, point, px, size, surface,
+    DevicePixels, I420Planes, IntoElement as _, Nv12Planes, ObjectFit, Styled as _, TestAppContext, VideoFrame,
+    VideoFrameError, VideoRotation, VideoStream, YuvMatrix, YuvRange, point, px, size, surface,
 };
 use naga::front::wgsl;
 use naga::valid::{Capabilities, ValidationFlags, Validator};
@@ -45,6 +45,111 @@ impl I420Planes for Owned {
         let (data, stride) = &self.planes[index];
         (data, *stride)
     }
+}
+
+impl Owned {
+    /// The same picture as NV12: its U and V rows interleaved into one plane.
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(dead_code, reason = "the render tests draw it, and they run on macOS")
+    )]
+    pub(super) fn interleaved(&self) -> OwnedNv12 {
+        let [luma, (blue, blue_stride), (red, red_stride)] = &self.planes;
+        let chroma_width = usize::try_from(self.width.div_ceil(2)).unwrap();
+        let rows = blue
+            .chunks(usize::try_from(*blue_stride).unwrap())
+            .zip(red.chunks(usize::try_from(*red_stride).unwrap()));
+        let chroma = rows
+            .flat_map(|(blue_row, red_row)| {
+                blue_row[..chroma_width]
+                    .iter()
+                    .zip(&red_row[..chroma_width])
+                    .flat_map(|(blue_sample, red_sample)| [*blue_sample, *red_sample])
+            })
+            .collect();
+        OwnedNv12 {
+            width: self.width,
+            height: self.height,
+            planes: [luma.clone(), (chroma, self.width.div_ceil(2).strict_mul(2))],
+        }
+    }
+}
+
+/// An NV12 frame that owns its pixels.
+pub(super) struct OwnedNv12 {
+    /// The width of the luma plane.
+    width: u32,
+    /// The height of the luma plane.
+    height: u32,
+    /// Y, then Cb and Cr interleaved: each plane's bytes and its stride.
+    planes: [(Vec<u8>, u32); 2],
+}
+
+impl Nv12Planes for OwnedNv12 {
+    fn width(&self) -> u32 {
+        self.width
+    }
+
+    fn height(&self) -> u32 {
+        self.height
+    }
+
+    fn plane(&self, index: usize) -> (&[u8], u32) {
+        let (data, stride) = &self.planes[index];
+        (data, *stride)
+    }
+}
+
+/// A black `width` by `height` NV12 frame whose chroma plane has
+/// `chroma_stride` bytes to a row and `chroma_rows` rows.
+fn nv12(width: u32, height: u32, chroma_stride: u32, chroma_rows: u32) -> OwnedNv12 {
+    let bytes = |stride: u32, rows: u32| vec![0; usize::try_from(stride.strict_mul(rows)).unwrap()];
+    OwnedNv12 {
+        width,
+        height,
+        planes: [
+            (bytes(width, height), width),
+            (bytes(chroma_stride, chroma_rows), chroma_stride),
+        ],
+    }
+}
+
+/// The next frame of `stream`, holding the NV12 `planes`, upright.
+fn nv12_frame(stream: &VideoStream, planes: OwnedNv12) -> Result<Arc<VideoFrame>, VideoFrameError> {
+    stream.nv12_frame(
+        Arc::new(planes),
+        YuvMatrix::Bt709,
+        YuvRange::Limited,
+        VideoRotation::None,
+    )
+}
+
+#[test]
+fn an_nv12_frame_takes_a_chroma_plane_as_wide_as_the_picture() {
+    let stream = VideoStream::new();
+
+    let even = nv12_frame(&stream, nv12(64, 32, 64, 16)).unwrap();
+    // An odd picture's last chroma pair still takes two bytes, and its last row a whole row.
+    let odd = nv12_frame(&stream, nv12(63, 31, 64, 16)).unwrap();
+
+    assert_eq!((even.width(), even.height()), (64, 32));
+    assert_eq!((odd.width(), odd.height()), (63, 31));
+    assert_eq!(odd.generation(), 2);
+}
+
+#[test]
+fn an_nv12_frame_whose_chroma_is_too_small_is_refused() {
+    let stream = VideoStream::new();
+
+    let narrow = nv12_frame(&stream, nv12(64, 32, 32, 16)).unwrap_err();
+    let short = nv12_frame(&stream, nv12(64, 32, 64, 15)).unwrap_err();
+    let odd = nv12_frame(&stream, nv12(63, 31, 63, 16)).unwrap_err();
+    let empty = nv12_frame(&stream, nv12(0, 32, 64, 16)).unwrap_err();
+
+    assert_eq!(narrow, VideoFrameError::BadPlane { index: 1 });
+    assert_eq!(short, VideoFrameError::BadPlane { index: 1 });
+    assert_eq!(odd, VideoFrameError::BadPlane { index: 1 });
+    assert_eq!(empty, VideoFrameError::BadDimensions { width: 0, height: 32 });
 }
 
 /// A black `width` by `height` frame whose rows carry `pad` unused bytes.

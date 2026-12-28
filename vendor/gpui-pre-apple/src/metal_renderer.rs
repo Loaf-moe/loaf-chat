@@ -1286,24 +1286,32 @@ impl MetalRenderer {
                     self.bind_pixel_buffer(image_buffer, command_encoder, surface_textures)?
                 }
                 gpui::SurfaceSource::Frame(frame) => {
-                    let [y, u, v] = self.video_textures.planes_of(&self.device, frame)?;
-                    command_encoder.setRenderPipelineState(&self.planar_surfaces_pipeline_state);
-                    // SAFETY: The three planes match the planar fragment shader's
-                    // texture slots. The encoder retains them until the GPU has
-                    // read them.
-                    unsafe {
-                        command_encoder.setFragmentTexture_atIndex(
-                            Some(y),
-                            SurfaceInputIndex::YTexture as usize,
-                        );
-                        command_encoder.setFragmentTexture_atIndex(
-                            Some(u),
-                            SurfaceInputIndex::UTexture as usize,
-                        );
-                        command_encoder.setFragmentTexture_atIndex(
-                            Some(v),
-                            SurfaceInputIndex::VTexture as usize,
-                        );
+                    let (pipeline, textures): (_, &[_]) =
+                        match self.video_textures.planes_of(&self.device, frame)? {
+                            crate::metal_video::Planes::Planar([y, u, v]) => (
+                                &self.planar_surfaces_pipeline_state,
+                                &[
+                                    (y, SurfaceInputIndex::YTexture as usize),
+                                    (u, SurfaceInputIndex::UTexture as usize),
+                                    (v, SurfaceInputIndex::VTexture as usize),
+                                ],
+                            ),
+                            crate::metal_video::Planes::Biplanar([y, chroma]) => (
+                                &self.surfaces_pipeline_state,
+                                &[
+                                    (y, SurfaceInputIndex::YTexture as usize),
+                                    (chroma, SurfaceInputIndex::CbCrTexture as usize),
+                                ],
+                            ),
+                        };
+                    command_encoder.setRenderPipelineState(pipeline);
+                    for (texture, slot) in textures {
+                        // SAFETY: Each texture goes to the slot its fragment
+                        // shader reads that plane from. The encoder retains
+                        // it until the GPU has read it.
+                        unsafe {
+                            command_encoder.setFragmentTexture_atIndex(Some(texture), *slot);
+                        }
                     }
                 }
             }

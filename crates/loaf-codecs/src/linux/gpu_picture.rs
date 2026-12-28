@@ -31,6 +31,8 @@ pub struct GpuPlane {
 pub struct GpuNv12Picture {
     /// The buffer, and what keeps the decoder from writing into it again.
     buffer: Arc<Buffer>,
+    /// The picture's own handle on the buffer.
+    fd: Arc<OwnedFd>,
     /// The picture's size.
     size: Size,
     /// How the buffer's memory is laid out, as DRM names it.
@@ -39,16 +41,14 @@ pub struct GpuNv12Picture {
     planes: [GpuPlane; 2],
 }
 
-/// The buffer a picture is in.
+/// What keeps a picture's buffer the picture's.
 enum Buffer {
     /// The H.264 decoder's export of a surface, which holds the surface.
     Exported(ExportedFrame),
-    /// A buffer no decoder writes into again, of a surface made for this
-    /// one picture.
-    Owned {
-        /// The buffer.
-        fd: OwnedFd,
-        /// The size the surface was made at, which the picture's size lies within.
+    /// Nothing more than the handle: the surface was made for this one
+    /// picture, at a size the picture's lies within.
+    OfOnePicture {
+        /// The size the surface was made at.
         coded: Size,
     },
 }
@@ -108,6 +108,7 @@ impl GpuNv12Picture {
             size,
             modifier: object.modifier,
             planes,
+            fd: Arc::new(object.fd.try_clone_to_owned()?),
             buffer: Arc::new(Buffer::Exported(frame)),
         })
     }
@@ -132,10 +133,8 @@ impl GpuNv12Picture {
             size,
             modifier: object.drm_format_modifier,
             planes,
-            buffer: Arc::new(Buffer::Owned {
-                fd: object.fd.try_clone()?,
-                coded,
-            }),
+            fd: Arc::new(object.fd.try_clone()?),
+            buffer: Arc::new(Buffer::OfOnePicture { coded }),
         })
     }
 
@@ -149,11 +148,8 @@ impl GpuNv12Picture {
     /// the picture, so whoever imports it keeps a clone of the picture
     /// until the GPU has finished reading.
     #[must_use]
-    pub fn fd(&self) -> Option<BorrowedFd<'_>> {
-        match &*self.buffer {
-            Buffer::Exported(frame) => frame.objects().next().map(|object| object.fd),
-            Buffer::Owned { fd, coded: _ } => Some(fd.as_fd()),
-        }
+    pub fn fd(&self) -> BorrowedFd<'_> {
+        self.fd.as_fd()
     }
 
     /// How the buffer's memory is laid out, as DRM names it.
@@ -190,8 +186,8 @@ impl GpuNv12Picture {
                 let frame = frame.download()?;
                 unpacked(frame.data, self.size)
             }
-            Buffer::Owned { fd, coded } => {
-                let bytes = vaapi_cros::read_back(fd.as_fd(), *coded, self.size, self.modifier, self.planes)?;
+            Buffer::OfOnePicture { coded } => {
+                let bytes = vaapi_cros::read_back(self.fd(), *coded, self.size, self.modifier, self.planes)?;
                 unpacked(bytes, self.size)
             }
         }
