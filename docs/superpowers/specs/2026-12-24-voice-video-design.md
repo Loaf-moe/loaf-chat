@@ -671,8 +671,8 @@ started, stopped and chosen.
   Video4Linux nodes that capture video, each known by its name, the first
   the default. A camera is asked for YUYV at 1280 by 720 and 30 frames a
   second and gives the nearest it has; a thread reads its mapped buffers
-  and converts each once into an NV12 picture, in Rust (the fork binds
-  no YUYV to NV12 conversion of libyuv's), and that picture is both
+  and converts each once into an NV12 picture with libyuv's
+  `YUY2ToNV12`, which the fork binds, and that picture is both
   encoded and drawn. The format the camera
   settles on is checked once, at the start: anything but YUYV is
   `WrongFormat` (an MJPEG-only camera), and YUYV of a size no frame has

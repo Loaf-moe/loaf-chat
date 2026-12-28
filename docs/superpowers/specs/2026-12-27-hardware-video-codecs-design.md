@@ -58,9 +58,12 @@ encode and decode are the standard for Loaf's video on every platform.
   codecs are fine wherever they meet this (same message: "I'm cool using
   webrtc's implementation IF it gets me what I want").
 - New C or C++ of ours beyond the changes Chris approved in the fork: the
-  deleted H.265 line, and the decoder backend as a parameter of the
-  factory's constructor (both 2026-12-27). The lines he allowed for a
-  frame's rotation were not needed.
+  deleted H.265 line, the decoder backend as a parameter of the
+  factory's constructor (both 2026-12-27), and the binding of libyuv's
+  `YUY2ToNV12` as `yuv_helper::yuy2_to_nv12` (2026-12-27, chosen over a
+  loop of ours in Rust and over the `yuv` crate, which has no YUYV to
+  NV12 conversion). The lines he allowed for a frame's rotation were not
+  needed.
 - `unsafe` in Loaf's crates outside the two places Chris allowed:
   the macOS backend of `loaf-codecs` (2026-12-27) and the buffer import in
   `vendor/gpui-pre-wgpu` (2026-12-27).
@@ -485,7 +488,7 @@ format.
 | Own camera to the encoder, macOS | none: VideoToolbox reads the camera's pixel buffer |
 | Own camera to the software encoder, macOS | one copy of the pixel buffer's planes into memory, one pass splitting the chroma pairs into the two planes OpenH264 takes |
 | Own camera to the screen, macOS | none: the same pixel buffer is drawn |
-| Own camera to the encoder, Linux, VA-API | one conversion (YUYV to NV12 with its rows packed as the encoder takes them; the spike's loop took 0.63 ms at 720p, the shipped loop is not timed on that machine), one copy into the encoder's GPU surface |
+| Own camera to the encoder, Linux, VA-API | one conversion (YUYV to NV12 by libyuv's `YUY2ToNV12`, with its rows packed as the encoder takes them; 0.054 ms a frame at 720p, measured there 2026-12-27), one copy into the encoder's GPU surface |
 | Own camera to the encoder, Linux, NVENC | the same conversion, one upload to the GPU |
 | Own camera to the software encoder, Linux | the same conversion, one pass splitting the chroma pairs into the two planes OpenH264 takes |
 | Own camera to the screen, Linux | one upload of the same NV12 picture |
