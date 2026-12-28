@@ -1,7 +1,8 @@
 # Sharing your screen in a call, on Linux
 
 Date: 2026-12-27
-Status: draft, not yet approved by Chris
+Status: approved by Chris 2026-12-27
+Plan: [screen share on Linux](../plans/2026-12-27-screen-share-linux.md)
 Stacked on: `claude/hardware-video-codecs` (PR 56)
 Wires and component specs: the ones the macOS share was built from
 ([sharing your screen on macOS](2026-12-25-screen-share-macos-design.md));
