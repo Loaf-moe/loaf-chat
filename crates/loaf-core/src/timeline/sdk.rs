@@ -29,6 +29,7 @@ use super::rows::{
     Timestamp, Unknown, UnsentText,
 };
 use super::send::{QueueError, SendError, Unsent};
+use super::source::{EventSource, SourceError};
 use crate::ports::web_pages::WebPages;
 use crate::rooms::RecentRooms;
 #[cfg(any(test, feature = "test-support"))]
@@ -133,6 +134,28 @@ impl LiveTimeline {
             core_items(&items)
         });
         (now, later)
+    }
+
+    /// The source of `id`: the server's copy of it, and of its latest
+    /// edit, pretty-printed.
+    ///
+    /// # Errors
+    ///
+    /// [`SourceError::NotInTimeline`] when the timeline doesn't hold
+    /// `id`; [`SourceError::NotEchoed`] when the server hasn't sent the
+    /// account's event back yet; [`SourceError::NotHeld`] when it holds it
+    /// without the server's copy.
+    pub(crate) async fn source(&self, id: &EventId) -> Result<EventSource, SourceError> {
+        let id = ruma::EventId::parse(id.as_str()).map_err(|_not_an_id| SourceError::NotInTimeline)?;
+        let item = self.0.item_by_event_id(&id).await.ok_or(SourceError::NotInTimeline)?;
+        if item.is_local_echo() {
+            return Err(SourceError::NotEchoed);
+        }
+        let original = item.original_json().ok_or(SourceError::NotHeld)?;
+        Ok(EventSource {
+            original: pretty(original.json().get()),
+            latest_edit: item.latest_edit_json().map(|edit| pretty(edit.json().get())),
+        })
     }
 
     /// The oldest event the timeline holds, whether or not it shows it
@@ -745,6 +768,14 @@ impl From<MilliSecondsSinceUnixEpoch> for Timestamp {
     fn from(moment: MilliSecondsSinceUnixEpoch) -> Self {
         Self::from_millis(moment.get().into())
     }
+}
+
+/// `json` laid out with indents; as it is if it doesn't parse, which JSON
+/// the SDK holds always does.
+fn pretty(json: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(json)
+        .and_then(|value| serde_json::to_string_pretty(&value))
+        .unwrap_or_else(|_unparsed| json.to_owned())
 }
 
 #[cfg(test)]

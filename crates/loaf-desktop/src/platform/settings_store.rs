@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 use loaf_core::ports::settings_store::{SettingsStore, SettingsStoreError};
-use loaf_core::settings::{AppSettings, Appearance, LinkPreviews, Motion};
+use loaf_core::settings::{AppSettings, Appearance, DevMode, LinkPreviews, Motion};
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 use tokio::task::spawn_blocking;
@@ -94,6 +94,37 @@ struct Kept {
     /// Whether link previews are on; absent until picked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     link_previews: Option<KeptLinkPreviews>,
+    /// Whether dev mode is on; absent until picked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dev_mode: Option<KeptDevMode>,
+}
+
+/// Whether dev mode is on, as the file names it.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum KeptDevMode {
+    /// `"on"`.
+    On,
+    /// `"off"`.
+    Off,
+}
+
+impl From<DevMode> for KeptDevMode {
+    fn from(dev_mode: DevMode) -> Self {
+        match dev_mode {
+            DevMode::On => Self::On,
+            DevMode::Off => Self::Off,
+        }
+    }
+}
+
+impl From<KeptDevMode> for DevMode {
+    fn from(kept: KeptDevMode) -> Self {
+        match kept {
+            KeptDevMode::On => Self::On,
+            KeptDevMode::Off => Self::Off,
+        }
+    }
 }
 
 /// Whether link previews are on, as the file names it.
@@ -142,6 +173,7 @@ impl From<&AppSettings> for Kept {
             appearance: settings.appearance.map(KeptAppearance::from),
             motion: settings.motion.map(KeptMotion::from),
             link_previews: settings.link_previews.map(KeptLinkPreviews::from),
+            dev_mode: settings.dev_mode.map(KeptDevMode::from),
         }
     }
 }
@@ -152,6 +184,7 @@ impl From<Kept> for AppSettings {
             appearance: kept.appearance.map(Appearance::from),
             motion: kept.motion.map(Motion::from),
             link_previews: kept.link_previews.map(LinkPreviews::from),
+            dev_mode: kept.dev_mode.map(DevMode::from),
         }
     }
 }
@@ -214,7 +247,7 @@ mod unit_tests {
     use std::os::unix::fs::PermissionsExt as _;
 
     use loaf_core::ports::settings_store::{SettingsStore as _, SettingsStoreError};
-    use loaf_core::settings::{AppSettings, Appearance, LinkPreviews, Motion};
+    use loaf_core::settings::{AppSettings, Appearance, DevMode, LinkPreviews, Motion};
     use tempfile::TempDir;
 
     use super::SettingsFile;
@@ -302,6 +335,24 @@ mod unit_tests {
             let json: serde_json::Value =
                 serde_json::from_slice(&fs::read(dir.path().join("settings.json")).unwrap()).unwrap();
             assert_eq!(json, serde_json::json!({ "link_previews": name }));
+            assert_eq!(file.read().await, Ok(Some(settings)));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_picked_dev_mode_reads_back_named_in_lowercase() {
+        let dir = TempDir::new().unwrap();
+        let file = SettingsFile::new(dir.path());
+        for (dev_mode, name) in [(DevMode::On, "on"), (DevMode::Off, "off")] {
+            let settings = AppSettings {
+                dev_mode: Some(dev_mode),
+                ..AppSettings::default()
+            };
+            file.write(&settings).await.unwrap();
+
+            let json: serde_json::Value =
+                serde_json::from_slice(&fs::read(dir.path().join("settings.json")).unwrap()).unwrap();
+            assert_eq!(json, serde_json::json!({ "dev_mode": name }));
             assert_eq!(file.read().await, Ok(Some(settings)));
         }
     }

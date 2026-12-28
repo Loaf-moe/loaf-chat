@@ -17,8 +17,9 @@ use loaf_core::test_support::{
     mend_timelines, messages_answer, messages_requests, mount_messages, mount_sends, mount_sliding_sync, send_requests,
 };
 use loaf_core::timeline::{
-    Blurhash, Date, Delivery, Image, ImageWanted, Load, LoadError, MediaError, MessageContent, OlderLoad, PixelSize,
-    QueueError, RunPlace, SendError, Timeline, TimelineRow, TimelineState, TimelineStates, Timestamp, Unsent,
+    Blurhash, Date, Delivery, EventId, Image, ImageWanted, Load, LoadError, MediaError, MessageContent, OlderLoad,
+    PixelSize, QueueError, RunPlace, SendError, SourceError, Timeline, TimelineRow, TimelineState, TimelineStates,
+    Timestamp, Unsent,
 };
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
@@ -1716,4 +1717,87 @@ async fn a_loaf_gif_with_no_link_shows_as_unknown() {
         &[day(SENT), "lead $1 Mika unknown: m.room.message".to_owned()],
     )
     .await;
+}
+
+/// The event id of the message row at `index` of `rows`.
+fn sent_id(rows: &[TimelineRow], index: usize) -> EventId {
+    match &rows[index] {
+        TimelineRow::Message(message) => match &message.delivery {
+            Delivery::Sent(id) => id.clone(),
+            other @ (Delivery::Sending(_) | Delivery::Failed(..)) => panic!("row {index} isn't sent: {other:?}"),
+        },
+        other @ (TimelineRow::Day(_) | TimelineRow::Emote(_)) => panic!("row {index} isn't a message: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_messages_source_is_its_event_as_the_server_sent_it() {
+    let fixture = room_holding(&[text("$1", "mika", SENT, "morning")]).await;
+    let timeline = fixture.timeline();
+    let mut rows = timeline.rows();
+    wait_for_lines(&mut rows, &[day(SENT), "lead $1 Mika text: morning".to_owned()]).await;
+
+    let source = timeline.source(&sent_id(rows.rows(), 1)).await.unwrap();
+
+    let original: Value = serde_json::from_str(&source.original).unwrap();
+    assert_eq!(
+        (&original["event_id"], &original["content"]["body"], &original["type"]),
+        (&json!("$1"), &json!("morning"), &json!("m.room.message"))
+    );
+    assert_eq!(source.latest_edit, None);
+}
+
+#[tokio::test]
+async fn an_edited_messages_source_holds_its_latest_edit() {
+    let fixture = room_holding(&[text("$1", "mika", SENT, "mornign")]).await;
+    let timeline = fixture.timeline();
+    let mut rows = timeline.rows();
+    wait_for_lines(&mut rows, &[day(SENT), "lead $1 Mika text: mornign".to_owned()]).await;
+    let edit = json!({
+        "msgtype": "m.text",
+        "body": "* morning",
+        "m.new_content": { "msgtype": "m.text", "body": "morning" },
+        "m.relates_to": { "rel_type": "m.replace", "event_id": "$1" },
+    });
+    fixture.sync(&[event("$2", SENT + 1000, "m.room.message", &edit, &json!({}))]);
+    wait_for_lines(&mut rows, &[day(SENT), "lead $1 Mika text: morning".to_owned()]).await;
+
+    let source = timeline.source(&sent_id(rows.rows(), 1)).await.unwrap();
+
+    let latest: Value = serde_json::from_str(&source.latest_edit.unwrap()).unwrap();
+    assert_eq!(latest["event_id"], json!("$2"));
+}
+
+#[tokio::test]
+async fn a_deleted_messages_source_isnt_held() {
+    let fixture = room_holding(&[text("$1", "mika", SENT, "morning")]).await;
+    let timeline = fixture.timeline();
+    let mut rows = timeline.rows();
+    wait_for_lines(&mut rows, &[day(SENT), "lead $1 Mika text: morning".to_owned()]).await;
+    let id = sent_id(rows.rows(), 1);
+    fixture.sync(&[event(
+        "$3",
+        SENT + 1000,
+        "m.room.redaction",
+        &json!({ "redacts": "$1" }),
+        &json!({ "redacts": "$1" }),
+    )]);
+    wait_for_lines(&mut rows, &[]).await;
+
+    assert_eq!(timeline.source(&id).await, Err(SourceError::NotHeld));
+}
+
+#[tokio::test]
+async fn a_sent_messages_source_waits_for_the_servers_copy() {
+    let fixture = room_holding(&[text("$1", "mika", SENT, "morning")]).await;
+    mount_sends(&fixture.homeserver.mock, ROOM, "$sent").await;
+    let timeline = fixture.timeline();
+    let mut rows = timeline.rows();
+    wait_for_deliveries(&mut rows, &["sent $1: morning"]).await;
+    timeline.send("hello").await.unwrap();
+    wait_for_deliveries(&mut rows, &["sent $1: morning", "sent $sent: hello"]).await;
+
+    let source = timeline.source(&sent_id(rows.rows(), 3)).await;
+
+    assert_eq!(source, Err(SourceError::NotEchoed));
 }

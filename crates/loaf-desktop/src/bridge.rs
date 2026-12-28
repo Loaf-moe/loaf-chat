@@ -19,7 +19,8 @@ use loaf_core::rooms::{LiveList, RoomId, Rooms, SyncState, VectorDiff};
 use loaf_core::session::{Account, Ended, Profile, SessionState, UserId};
 use loaf_core::settings::{AppSettings, Settings};
 use loaf_core::timeline::{
-    ImageMedia, ImageWanted, MediaError, QueueError, Timeline, TimelineRow, TimelineState, Unsent,
+    EventId, EventSource, ImageMedia, ImageWanted, MediaError, QueueError, SourceError, Timeline, TimelineRow,
+    TimelineState, Unsent,
 };
 
 use crate::platform::PortsError;
@@ -637,6 +638,11 @@ impl<R> ObservedTimeline<R> {
     /// Takes `unsent` out of the queue; see [`Timeline::delete`].
     pub fn delete(&self, unsent: &Unsent, cx: &App) -> Task<Result<(), QueueError>> {
         cx.background_spawn(self.timeline.delete(unsent))
+    }
+
+    /// The source of event `id`; see [`Timeline::source`].
+    pub fn source(&self, id: &EventId, cx: &App) -> Task<Result<EventSource, SourceError>> {
+        cx.background_spawn(self.timeline.source(id))
     }
 
     /// The bytes of `wanted` of an image the room's messages show; see

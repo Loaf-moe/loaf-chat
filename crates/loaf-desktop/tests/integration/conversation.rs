@@ -1,6 +1,7 @@
 //! A channel's messages: picking a row in the column shows that room's
 //! messages beside it, and older ones load as its top comes into view.
 
+use alloc::sync::Arc;
 use core::cell::RefCell;
 use core::iter::repeat_n;
 use core::time::Duration;
@@ -11,14 +12,15 @@ use image::codecs::gif::GifEncoder;
 use loaf_core::links::LinkPreviewError;
 use loaf_core::ports::settings_store::SettingsStore as _;
 use loaf_core::ports::web_pages::WebPageError;
+use loaf_core::rooms::RoomId;
 use loaf_core::session::{Account, Refusal, Unreachable};
-use loaf_core::settings::{AppSettings, LinkPreviews};
+use loaf_core::settings::{AppSettings, DevMode, LinkPreviews};
 use loaf_core::test_support::{
     HeldResponse, MessagesAnswer, RoomListAnswer, SendAnswer, SyncedEvent, SyncedRoom, break_sends, break_timelines,
     mend_sends, mend_timelines, messages_answer, messages_requests, mount_hierarchy, mount_messages, mount_sends,
 };
-use loaf_core::timeline::{Date, LoadError, MediaError, SendError, Timestamp};
-use loaf_desktop::messages;
+use loaf_core::timeline::{Date, Delivery, LoadError, MediaError, SendError, TimelineRow, Timestamp};
+use loaf_desktop::{Bridge, messages};
 use serde_json::json;
 use tokio::time::{sleep, timeout};
 use url::Url;
@@ -26,9 +28,10 @@ use wiremock::matchers::{method, path_regex};
 use wiremock::{Mock, Respond, ResponseTemplate};
 
 use crate::support::{
-    Homeserver, Ports, bounds, button, click, error, icon_button, is_shown, matrix_error, open_app, sign_in, text,
-    wait_for, wait_until, wait_until_gone,
+    Homeserver, Ports, account, bounds, button, click, error, icon_button, is_shown, matrix_error, open_app, sign_in,
+    text, wait_for, wait_until, wait_until_gone,
 };
+use crate::voice::right_click;
 
 /// The server name of the account the mock homeserver signs in.
 const SERVER: &str = "example.org";
@@ -1219,4 +1222,182 @@ fn a_link_whose_page_gives_no_size_shows_its_words_until_its_gif_arrives(cx: &mu
 
     assert!(waiting);
     wait_for(cx, &picture("shown"));
+}
+
+/// The menu row that shows a message's source.
+fn view_source() -> String {
+    format!("menu-row {}", messages::VIEW_SOURCE)
+}
+
+/// Opens `general`, holding Mika's "morning", with dev mode `on` or off.
+fn open_morning<'app>(cx: &'app mut TestAppContext, ports: &Ports, on: bool) -> &'app mut VisualTestContext {
+    ports
+        .block_on(ports.settings.write(&AppSettings {
+            dev_mode: Some(if on { DevMode::On } else { DevMode::Off }),
+            ..AppSettings::default()
+        }))
+        .unwrap();
+    let (cx, _chat) = Chat::open(cx, ports, &[room("general", &[wrote("$1", "mika", "morning")])]);
+    pick(cx, "general");
+    wait_for(cx, &text("morning"));
+    cx
+}
+
+/// The source of `general`'s first message, as the core gives it.
+fn morning_source(cx: &mut VisualTestContext, ports: &Ports) -> String {
+    let timeline = account(cx)
+        .rooms()
+        .timeline(&RoomId::try_from(GENERAL).unwrap())
+        .unwrap()
+        .unwrap();
+    let first_sent = || {
+        timeline.rows().rows().iter().find_map(|row| match row {
+            TimelineRow::Message(message) => match &message.delivery {
+                Delivery::Sent(id) => Some(id.clone()),
+                Delivery::Sending(_) | Delivery::Failed(_, _) => None,
+            },
+            TimelineRow::Day(_) | TimelineRow::Emote(_) => None,
+        })
+    };
+    wait_until(cx, |_| first_sent().is_some());
+    let id = first_sent().unwrap();
+    ports.block_on(timeline.source(&id)).unwrap().original
+}
+
+#[gpui::test]
+fn with_dev_mode_off_a_right_click_on_a_message_offers_nothing(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_morning(cx, &ports, false);
+
+    right_click(cx, &text("morning"));
+
+    assert!(!is_shown(cx, &view_source()));
+}
+
+#[gpui::test]
+fn with_dev_mode_on_a_right_click_on_a_message_offers_its_source(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_morning(cx, &ports, true);
+
+    right_click(cx, &text("morning"));
+
+    wait_for(cx, &view_source());
+}
+
+#[gpui::test]
+fn switching_dev_mode_on_offers_an_open_rooms_message_menus(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_morning(cx, &ports, false);
+    let settings = cx.read(|cx| Arc::clone(cx.global::<Bridge>().core().settings()));
+    ports.block_on(settings.set_dev_mode(DevMode::On)).unwrap();
+    cx.run_until_parked();
+
+    right_click(cx, &text("morning"));
+
+    wait_for(cx, &view_source());
+}
+
+#[gpui::test]
+fn viewing_a_messages_source_shows_its_event(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_morning(cx, &ports, true);
+    right_click(cx, &text("morning"));
+    wait_for(cx, &view_source());
+
+    click(cx, &view_source());
+
+    let source = morning_source(cx, &ports);
+    wait_for(cx, &text(&source));
+    assert!(!is_shown(cx, &view_source()));
+}
+
+#[gpui::test]
+fn escape_closes_a_messages_source(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_morning(cx, &ports, true);
+    right_click(cx, &text("morning"));
+    wait_for(cx, &view_source());
+    click(cx, &view_source());
+    let source = morning_source(cx, &ports);
+    wait_for(cx, &text(&source));
+
+    cx.simulate_keystrokes("escape");
+
+    wait_until_gone(cx, &text(&source));
+}
+
+#[gpui::test]
+fn a_click_on_a_messages_source_keeps_it_open(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_morning(cx, &ports, true);
+    right_click(cx, &text("morning"));
+    wait_for(cx, &view_source());
+    click(cx, &view_source());
+    let source = morning_source(cx, &ports);
+    wait_for(cx, &text(&source));
+
+    click(cx, &text(&source));
+
+    assert!(is_shown(cx, &text(&source)));
+}
+
+/// Opens the source of `general`'s "morning", and returns it as the core
+/// gives it once it shows.
+fn show_morning_source(cx: &mut VisualTestContext, ports: &Ports) -> String {
+    right_click(cx, &text("morning"));
+    wait_for(cx, &view_source());
+    click(cx, &view_source());
+    let source = morning_source(cx, ports);
+    wait_for(cx, &text(&source));
+    source
+}
+
+#[gpui::test]
+fn the_close_button_closes_a_messages_source(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_morning(cx, &ports, true);
+    let source = show_morning_source(cx, &ports);
+
+    click(cx, &icon_button(messages::CLOSE));
+
+    wait_until_gone(cx, &text(&source));
+}
+
+#[gpui::test]
+fn copying_a_messages_source_puts_its_event_on_the_clipboard(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_morning(cx, &ports, true);
+    let source = show_morning_source(cx, &ports);
+
+    click(cx, &icon_button(messages::COPY_SOURCE));
+
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied, Some(source));
+}
+
+#[gpui::test]
+fn a_copied_source_says_so(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_morning(cx, &ports, true);
+    show_morning_source(cx, &ports);
+
+    click(cx, &icon_button(messages::COPY_SOURCE));
+
+    wait_for(cx, &icon_button(messages::COPIED));
+    assert!(!is_shown(cx, &icon_button(messages::COPY_SOURCE)));
+}
+
+#[gpui::test]
+fn a_source_shown_again_offers_to_copy_again(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_morning(cx, &ports, true);
+    let source = show_morning_source(cx, &ports);
+    click(cx, &icon_button(messages::COPY_SOURCE));
+    wait_for(cx, &icon_button(messages::COPIED));
+    cx.simulate_keystrokes("escape");
+    wait_until_gone(cx, &text(&source));
+
+    show_morning_source(cx, &ports);
+
+    assert!(is_shown(cx, &icon_button(messages::COPY_SOURCE)));
 }

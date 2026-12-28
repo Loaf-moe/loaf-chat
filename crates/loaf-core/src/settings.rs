@@ -37,6 +37,14 @@ pub enum LinkPreviews {
     Off,
 }
 
+/// Whether the app shows the tools for looking inside it, such as a
+/// message's source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DevMode {
+    On,
+    Off,
+}
+
 /// The app's settings. Each is `None` until picked; the app shows its
 /// platform's default.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -47,6 +55,8 @@ pub struct AppSettings {
     pub motion: Option<Motion>,
     /// Whether link-only messages show what their page offers.
     pub link_previews: Option<LinkPreviews>,
+    /// Whether the tools for looking inside the app show.
+    pub dev_mode: Option<DevMode>,
 }
 
 impl AppSettings {
@@ -55,6 +65,12 @@ impl AppSettings {
     #[must_use]
     pub fn link_previews(&self) -> LinkPreviews {
         self.link_previews.unwrap_or(LinkPreviews::On)
+    }
+
+    /// Whether the tools for looking inside the app show: off until picked.
+    #[must_use]
+    pub fn dev_mode(&self) -> DevMode {
+        self.dev_mode.unwrap_or(DevMode::Off)
     }
 }
 
@@ -153,6 +169,16 @@ impl Settings {
     pub async fn set_link_previews(&self, link_previews: LinkPreviews) -> Result<(), SettingsError> {
         self.change(move |settings| settings.link_previews = Some(link_previews))
             .await
+    }
+
+    /// Keeps `dev_mode`, then shows it. See [`Self::change`].
+    ///
+    /// # Errors
+    ///
+    /// [`SettingsError::Store`] when the store won't keep it; the settings
+    /// stay as they were.
+    pub async fn set_dev_mode(&self, dev_mode: DevMode) -> Result<(), SettingsError> {
+        self.change(move |settings| settings.dev_mode = Some(dev_mode)).await
     }
 
     /// Keeps the settings as `edit` changes them, then shows them. A change

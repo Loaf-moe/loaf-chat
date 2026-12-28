@@ -15,7 +15,7 @@ use loaf_core::session::{
     AccountError, BrowserError, DiscoverError, EmptyFields, FinishError, NotStarted, PasswordError, Refusal,
     RestoreError, Unreachable,
 };
-use loaf_core::timeline::{Date, LoadError, MediaError, SendError, Timestamp};
+use loaf_core::timeline::{Date, LoadError, MediaError, SendError, SourceError, Timestamp};
 
 use crate::platform::system_settings::Unavailable;
 
@@ -368,6 +368,42 @@ pub const LINK_PREVIEWS: &str = "link previews";
 /// What switching link previews on means.
 pub const LINK_PREVIEWS_HINT: &str =
     "Loaf fetches a link-only message's page itself, so the site sees your IP address.";
+/// The settings section and switch for the tools for looking inside Loaf.
+pub const DEV_MODE: &str = "dev mode";
+/// What switching dev mode on means.
+pub const DEV_MODE_HINT: &str = "Shows tools for looking inside Loaf, like a message's source.";
+/// The menu row that shows a message's event as the server sent it.
+pub const VIEW_SOURCE: &str = "View source";
+/// Over a message's event in its source.
+pub const EVENT_SOURCE: &str = "Source";
+/// Over the latest edit of a message in its source.
+pub const LATEST_EDIT: &str = "Latest edit";
+/// The button that closes a message's source.
+pub const CLOSE: &str = "close";
+/// The button that copies a message's event.
+pub const COPY_SOURCE: &str = "copy source";
+/// The button that copies a message's latest edit.
+pub const COPY_EDIT: &str = "copy latest edit";
+/// A copy button once it has copied.
+pub const COPIED: &str = "copied";
+/// While a message's source loads.
+pub const SOURCE_LOADING: &str = "Loading the source…";
+
+/// Why a message's source isn't shown.
+#[must_use]
+pub fn source_not_shown(error: &SourceError) -> String {
+    match error {
+        SourceError::Ended => "Couldn't show the source: the room's timeline has closed.".to_owned(),
+        SourceError::NotInTimeline => {
+            "Couldn't show the source: the room's timeline no longer holds the event.".to_owned()
+        }
+        SourceError::NotEchoed => {
+            "Couldn't show the source: the server hasn't sent its copy of the event back yet.".to_owned()
+        }
+        SourceError::NotHeld => "Couldn't show the source: the event was deleted, so its copy isn't held.".to_owned(),
+    }
+}
+
 /// The banner when a setting couldn't be kept.
 pub const COULDNT_SAVE_SETTINGS: &str = "couldn't save your settings";
 /// The banner when the kept settings couldn't be read at start.
