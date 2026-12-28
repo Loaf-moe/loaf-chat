@@ -1,6 +1,6 @@
 //! The machine's cameras and their capture through `Video4Linux`, by the
 //! `v4l` crate. A camera is asked for YUYV, which is converted once into
-//! the I420 that is both sent and drawn.
+//! the NV12 that is both encoded and drawn.
 
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -9,10 +9,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::thread::{self, JoinHandle};
 
-use gpui::{I420Planes, SurfaceSource, VideoStream, YuvMatrix, YuvRange};
-use livekit::webrtc::native::yuv_helper;
-use livekit::webrtc::video_frame::{I420Buffer, VideoBuffer, VideoFrame, VideoRotation};
-use livekit::webrtc::video_source::native::NativeVideoSource;
+use gpui::{SurfaceSource, VideoRotation, VideoStream, YuvMatrix, YuvRange};
+use loaf_codecs::{CapturedPicture, Nv12Picture, Plane, Size};
 use loaf_core::calls::{Camera, CameraChoice, CameraError, CameraId, CameraStep, Cameras};
 use v4l::buffer::{Flags as BufferFlags, Type};
 use v4l::capability::Flags;
@@ -24,7 +22,7 @@ use v4l::video::capture::Parameters;
 use v4l::{Device, Format, FourCC};
 
 use super::{CAPTURE_HEIGHT, CAPTURE_WIDTH, Captured};
-use crate::platform::media_engine::plane_of;
+use crate::platform::pixels::Nv12Pixels;
 
 /// The frames a second a camera is asked for.
 const FRAMES_A_SECOND: u32 = 30;
@@ -119,33 +117,6 @@ pub fn list() -> Cameras {
     Nodes::read().listed()
 }
 
-/// A frame's I420 pixels.
-struct Pixels(I420Buffer);
-
-impl I420Planes for Pixels {
-    fn width(&self) -> u32 {
-        self.0.width()
-    }
-
-    fn height(&self) -> u32 {
-        self.0.height()
-    }
-
-    fn plane(&self, index: usize) -> (&[u8], u32) {
-        plane_of(&self.0, index)
-    }
-}
-
-/// A frame's pixels, shared by what sends them and what draws them.
-#[derive(Clone)]
-struct SharedPixels(Arc<Pixels>);
-
-impl AsRef<dyn VideoBuffer> for SharedPixels {
-    fn as_ref(&self) -> &(dyn VideoBuffer + 'static) {
-        &self.0.0
-    }
-}
-
 /// How a camera lays out the YUYV frames it gives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Layout {
@@ -153,8 +124,6 @@ struct Layout {
     width: u32,
     /// A frame's height in pixels.
     height: u32,
-    /// The width and the height as the conversion takes them.
-    size: (i32, i32),
     /// How many bytes apart a frame's rows are.
     stride: u32,
     /// How many bytes a whole frame takes.
@@ -169,11 +138,9 @@ impl Layout {
         let rows_before_last = usize::try_from(height.checked_sub(1)?).ok()?;
         let apart = usize::try_from(stride).ok()?;
         let bytes = apart.checked_mul(rows_before_last)?.checked_add(row)?;
-        let size = (i32::try_from(width).ok()?, i32::try_from(height).ok()?);
         (width > 0 && apart >= row).then_some(Self {
             width,
             height,
-            size,
             stride,
             bytes,
         })
@@ -201,62 +168,65 @@ impl Layout {
         })
     }
 
-    /// The I420 picture of `yuyv`, a frame of this layout; `None` when
-    /// `yuyv` is shorter than a whole frame.
-    fn convert(self, yuyv: &[u8]) -> Option<I420Buffer> {
-        if yuyv.len() < self.bytes {
-            return None;
+    /// The NV12 picture of `yuyv`, a frame of this layout; `None` when
+    /// `yuyv` is shorter than a whole frame. Each pair of rows gives one
+    /// row of chroma, the mean of the two rows' samples.
+    fn convert(self, yuyv: &[u8]) -> Option<Nv12Picture> {
+        let size = Size::new(self.width, self.height)?;
+        let width = usize::try_from(self.width).ok()?;
+        let height = usize::try_from(self.height).ok()?;
+        let stride = usize::try_from(self.stride).ok()?;
+        // Four bytes hold two pixels: their lumas, with one blue and one
+        // red sample between them.
+        let row = width.div_ceil(2).checked_mul(4)?;
+        let mut luma = Vec::with_capacity(width.checked_mul(height)?);
+        let mut chroma = Vec::with_capacity(row.checked_mul(height.div_ceil(2))?.div_ceil(2));
+        for pair in yuyv.get(..self.bytes)?.chunks(stride.checked_mul(2)?) {
+            let upper = pair.get(..row)?;
+            // A picture with an odd number of rows ends in a row alone.
+            let lower = pair.get(stride..).and_then(|rest| rest.get(..row));
+            for rows in [Some(upper), lower].into_iter().flatten() {
+                luma.extend(rows.iter().step_by(2).take(width));
+            }
+            let (above, below) = (
+                upper.iter().skip(1).step_by(2),
+                lower.unwrap_or(upper).iter().skip(1).step_by(2),
+            );
+            chroma.extend(above.zip(below).map(|(first, second)| first.midpoint(*second)));
         }
-        let mut picture = I420Buffer::new(self.width, self.height);
-        let (luma_stride, blue_stride, red_stride) = picture.strides();
-        let (luma, blue, red) = picture.data_mut();
-        yuv_helper::yuy2_to_i420(
-            yuyv,
-            self.stride,
-            luma,
-            luma_stride,
-            blue,
-            blue_stride,
-            red,
-            red_stride,
-            self.size.0,
-            self.size.1,
-        );
-        Some(picture)
+        let chroma_stride = u32::try_from(row.div_ceil(2)).ok()?;
+        Nv12Picture::new(
+            size,
+            Plane::new(luma.into(), self.width),
+            Plane::new(chroma.into(), chroma_stride),
+        )
     }
 }
 
 /// One frame a camera took.
 pub struct CameraFrame {
     /// Its pixels.
-    pixels: SharedPixels,
+    picture: Nv12Picture,
     /// The stream of frames it is one of, as GPUI draws them.
     stream: Arc<VideoStream>,
 }
 
 impl CameraFrame {
-    /// Hands the frame to `source` to encode and send; the frame's pixels
-    /// are shared with it.
-    pub fn send_to(&self, source: &NativeVideoSource) {
-        source.capture_frame(&VideoFrame {
-            rotation: VideoRotation::VideoRotation0,
-            // The source stamps it with the time it arrives.
-            timestamp_us: 0,
-            frame_metadata: None,
-            buffer: self.pixels.clone(),
-        });
+    /// The frame's picture as an encoder takes it, its pixels shared.
+    #[must_use]
+    pub fn picture(&self) -> CapturedPicture {
+        CapturedPicture::Nv12(self.picture.clone())
     }
 
     /// The frame as GPUI draws it, its pixels shared with it; `None` for a
     /// frame GPUI can't draw.
     #[must_use]
     pub fn surface(&self) -> Option<SurfaceSource> {
-        let pixels: Arc<dyn I420Planes> = Arc::<Pixels>::clone(&self.pixels.0);
-        let frame = self.stream.frame(
-            pixels,
+        let frame = self.stream.nv12_frame(
+            Arc::new(Nv12Pixels::from(self.picture.clone())),
             YuvMatrix::default(),
             YuvRange::default(),
-            gpui::VideoRotation::None,
+            VideoRotation::None,
         );
         frame.ok().map(SurfaceSource::from)
     }
@@ -323,7 +293,7 @@ impl Capture {
                         Ok((yuyv, _)) => match layout.convert(yuyv) {
                             Some(picture) => {
                                 on_event(Captured::Frame(CameraFrame {
-                                    pixels: SharedPixels(Arc::new(Pixels(picture))),
+                                    picture,
                                     stream: Arc::clone(&stream),
                                 }));
                                 None
@@ -449,21 +419,31 @@ mod unit_tests {
     }
 
     #[test]
-    fn yuyv_becomes_a_picture_of_its_size() {
+    fn yuyv_becomes_nv12_of_its_size() {
         // Two rows of two pixels, each row padded to six bytes.
         let yuyv = [10, 100, 20, 200, 0, 0, 30, 110, 40, 210];
 
         let picture = Layout::new(2, 2, 6).unwrap().convert(&yuyv).unwrap();
 
-        assert_eq!((picture.width(), picture.height()), (2, 2));
-        let (luma, blue, red) = picture.data();
-        let (luma_stride, _, _) = picture.strides();
-        let second_row = usize::try_from(luma_stride).unwrap();
-        assert_eq!(
-            (luma.get(..2), luma.get(second_row..second_row.saturating_add(2))),
-            (Some(&[10, 20][..]), Some(&[30, 40][..]))
-        );
-        assert_eq!((blue.first(), red.first()), (Some(&105), Some(&205)));
+        assert_eq!((picture.size().width(), picture.size().height()), (2, 2));
+        assert_eq!(picture.luma().bytes(), [10, 20, 30, 40]);
+        assert_eq!(picture.chroma().bytes(), [105, 205]);
+    }
+
+    #[test]
+    fn a_picture_of_odd_size_keeps_its_last_row_and_column() {
+        // Three rows of three pixels: each row holds two pairs.
+        let yuyv = [
+            [1, 100, 2, 200, 3, 90, 0, 190],
+            [4, 110, 5, 210, 6, 80, 0, 180],
+            [7, 120, 8, 220, 9, 70, 0, 170],
+        ]
+        .concat();
+
+        let picture = Layout::new(3, 3, 8).unwrap().convert(&yuyv).unwrap();
+
+        assert_eq!(picture.luma().bytes(), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        assert_eq!(picture.chroma().bytes(), [105, 205, 85, 185, 120, 220, 70, 170]);
     }
 
     #[test]
@@ -553,7 +533,6 @@ mod unit_tests {
             Ok(Layout {
                 width: 640,
                 height: 480,
-                size: (640_i32, 480_i32),
                 stride: 1280,
                 bytes: 614_400,
             })

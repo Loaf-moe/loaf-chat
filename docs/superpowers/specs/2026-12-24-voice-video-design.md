@@ -182,7 +182,7 @@ What each frame goes through, and why what stays, stays:
 |---|---|
 | Own camera to the encoder, macOS | none: VideoToolbox reads the pixel buffer. See `2026-12-27-hardware-video-codecs-design.md`, "Copies per frame", for every path since `loaf-codecs` |
 | Own camera to the screen, macOS | none: the same pixel buffer is drawn |
-| Own camera, Linux | one conversion from the camera's format (YUYV) into I420, which the encoder needs; that I420 buffer is the one sent and the one drawn, with one upload of its planes to the GPU per frame drawn |
+| Own camera, Linux | one conversion from the camera's format (YUYV) into NV12, which the encoders take; that NV12 picture is the one encoded and the one drawn, with one upload of its planes to the GPU per frame drawn |
 | Received video decoded in software, both platforms | one upload of the planes to the GPU per new frame. No conversion: the shader does it |
 | Received video decoded in hardware, macOS | none: the pixel buffer is drawn, turned in the shader when the sender marked a rotation |
 | A window repainting faster than the video | nothing: a frame is uploaded once, by its generation |
@@ -671,9 +671,9 @@ started, stopped and chosen.
   Video4Linux nodes that capture video, each known by its name, the first
   the default. A camera is asked for YUYV at 1280 by 720 and 30 frames a
   second and gives the nearest it has; a thread reads its mapped buffers
-  and converts each once into an I420 buffer with the fork's
-  `yuv_helper::yuy2_to_i420` (libyuv's `YUY2ToI420`; the C++ is Chris's
-  yes), and that buffer is both sent and drawn. The format the camera
+  and converts each once into an NV12 picture, in Rust (the fork binds
+  no YUYV to NV12 conversion of libyuv's), and that picture is both
+  encoded and drawn. The format the camera
   settles on is checked once, at the start: anything but YUYV is
   `WrongFormat` (an MJPEG-only camera), and YUYV of a size no frame has
   is `UnusableFrameSize`. Each failure is the
@@ -773,7 +773,7 @@ started, stopped and chosen.
   undrawn included; a capture that stops says why, and one whose thread
   ended has stopped; macOS's answers as `Access`; each AVFoundation
   failure as its `CameraError`. On Linux: a camera frame's format to
-  I420, each system error at each step as its `CameraError`, a format
+  NV12, odd sizes included, each system error at each step as its `CameraError`, a format
   that isn't YUYV, a wait that runs out against a read that fails, and
   nodes the account can't open.
 - **Desktop, pure:** the grid's column count and tile size for a pane and

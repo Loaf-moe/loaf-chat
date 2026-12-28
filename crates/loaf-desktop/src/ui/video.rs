@@ -3,8 +3,14 @@
 //! a call's track or a played file is shown by writing into a
 //! [`VideoFeed`] and adding a [`Video`].
 
+#[cfg(target_os = "linux")]
+use alloc::sync::Arc;
+#[cfg(target_os = "linux")]
+use core::sync::atomic::AtomicBool;
 use core::sync::atomic::{AtomicU64, Ordering};
 
+#[cfg(target_os = "linux")]
+use gpui::GpuSpecs;
 use gpui::{
     App, Context, ElementId, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Pixels, RenderOnce,
     Styled as _, SurfaceSource, Task, Window, div, px, surface,
@@ -18,6 +24,10 @@ pub struct VideoFeed {
     id: u64,
     /// The newest frame; `None` until the first is shown.
     newest: watch::Sender<Option<SurfaceSource>>,
+    /// Whether the renderer of the window the feed is drawn in draws
+    /// pictures from GPU buffers; false until the feed is drawn.
+    #[cfg(target_os = "linux")]
+    drawn_from_gpu_buffers: Arc<AtomicBool>,
 }
 
 impl Default for VideoFeed {
@@ -35,6 +45,8 @@ impl VideoFeed {
         Self {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             newest: watch::Sender::new(None),
+            #[cfg(target_os = "linux")]
+            drawn_from_gpu_buffers: Arc::default(),
         }
     }
 
@@ -61,6 +73,23 @@ impl VideoFeed {
     #[must_use]
     pub fn latest(&self) -> Option<SurfaceSource> {
         self.newest.borrow().clone()
+    }
+
+    /// Whether a frame that is a picture in a GPU buffer is drawn: the
+    /// feed is drawn in a window whose renderer imports such buffers.
+    /// What makes the feed's frames asks, from any thread.
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub fn is_drawn_from_gpu_buffers(&self) -> bool {
+        self.drawn_from_gpu_buffers.load(Ordering::Relaxed)
+    }
+
+    /// Notes what the renderer that draws the feed draws pictures from:
+    /// `renderer` is what the feed's window says of its GPU.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn note_renderer(&self, renderer: Option<&GpuSpecs>) {
+        let imports = renderer.is_some_and(|specs| specs.imports_gpu_buffers);
+        self.drawn_from_gpu_buffers.store(imports, Ordering::Relaxed);
     }
 }
 
@@ -136,9 +165,17 @@ impl RenderOnce for Video {
         // Kept while this element is drawn: redraws the view it is in when
         // the feed gets a frame.
         let feed = self.feed.clone();
-        window.use_keyed_state(ElementId::NamedInteger("video".into(), self.feed.id), cx, |_, cx| {
-            Redraw::new(&feed, cx)
-        });
+        window.use_keyed_state(
+            ElementId::NamedInteger("video".into(), self.feed.id),
+            cx,
+            |window, cx| {
+                #[cfg(target_os = "linux")]
+                feed.note_renderer(window.gpu_specs().as_ref());
+                #[cfg(not(target_os = "linux"))]
+                let _: &mut Window = window;
+                Redraw::new(&feed, cx)
+            },
+        );
         let picture = self.feed.latest().map(|frame| {
             let picture = surface(frame)
                 .object_fit(self.fit.into())

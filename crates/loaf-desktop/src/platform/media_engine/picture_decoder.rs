@@ -10,10 +10,17 @@ use std::thread;
 use futures_util::future::{Either, select};
 use futures_util::{Stream, StreamExt as _};
 use gpui::{I420Planes, SurfaceSource, VideoFrameError, VideoStream, YuvMatrix, YuvRange};
-use loaf_codecs::{Codec, Decoded, DecodedPicture, Decoder, DecoderError, FrameKind, I420Picture, Timestamp};
+#[cfg(target_os = "linux")]
+use loaf_codecs::GpuNv12Picture;
+use loaf_codecs::{
+    Codec, Decoded, DecodedPicture, Decoder, DecoderError, FrameKind, I420Picture, Nv12Picture, Timestamp,
+};
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 
+#[cfg(target_os = "linux")]
+use crate::platform::pixels::GpuPixels;
+use crate::platform::pixels::Nv12Pixels;
 use crate::ui::video::VideoFeed;
 
 /// The name of each thread that decodes a picture's frames.
@@ -101,6 +108,10 @@ struct Drawing {
     /// Whether the last frame went without a warning: a run of failures
     /// is said once.
     is_quiet: bool,
+    /// Whether the last picture the GPU decoded was read back into
+    /// memory: a run of them is said once.
+    #[cfg(target_os = "linux")]
+    is_reading_back: bool,
 }
 
 impl Drawing {
@@ -111,6 +122,8 @@ impl Drawing {
             stream: VideoStream::new(),
             feed,
             is_quiet: true,
+            #[cfg(target_os = "linux")]
+            is_reading_back: false,
         }
     }
 
@@ -150,7 +163,7 @@ impl Drawing {
             return;
         };
         match open.decoder.decode(frame.data(), frame.kind(), frame.at()) {
-            Ok(Decoded::Picture(picture)) => match surface_of(picture, &self.stream, frame.rotation()) {
+            Ok(Decoded::Picture(picture)) => match self.surface_of(picture, frame.rotation()) {
                 Ok(surface) => {
                     self.is_quiet = true;
                     self.feed.show(surface);
@@ -166,6 +179,90 @@ impl Drawing {
                 frame.request_keyframe();
             }
         }
+    }
+
+    /// `picture`, the stream's next frame, as GPUI draws it turned by
+    /// `rotation`, its pixels shared.
+    ///
+    /// # Errors
+    ///
+    /// Why GPUI can't draw the picture.
+    fn surface_of(
+        &mut self,
+        picture: DecodedPicture,
+        rotation: gpui::VideoRotation,
+    ) -> Result<SurfaceSource, NotDrawn> {
+        match picture {
+            DecodedPicture::I420(planes) => self
+                .stream
+                .frame(
+                    Arc::new(Planes(planes)),
+                    YuvMatrix::default(),
+                    YuvRange::default(),
+                    rotation,
+                )
+                .map(SurfaceSource::from)
+                .map_err(NotDrawn::Planes),
+            DecodedPicture::Nv12(picture) => self.nv12_surface(picture, rotation),
+            #[cfg(target_os = "linux")]
+            DecodedPicture::Gpu(picture) => self.gpu_surface(picture, rotation),
+            #[cfg(target_os = "macos")]
+            DecodedPicture::PixelBuffer(buffer) => {
+                SurfaceSource::drawable(buffer.into(), rotation).ok_or(NotDrawn::PixelFormat)
+            }
+        }
+    }
+
+    /// `picture`, in memory, as the stream's next frame.
+    ///
+    /// # Errors
+    ///
+    /// [`NotDrawn::Planes`] when GPUI refuses its planes.
+    fn nv12_surface(&self, picture: Nv12Picture, rotation: gpui::VideoRotation) -> Result<SurfaceSource, NotDrawn> {
+        self.stream
+            .nv12_frame(
+                Arc::new(Nv12Pixels::from(picture)),
+                YuvMatrix::default(),
+                YuvRange::default(),
+                rotation,
+            )
+            .map(SurfaceSource::from)
+            .map_err(NotDrawn::Planes)
+    }
+
+    /// `picture`, in the GPU buffer it was decoded into, as the stream's
+    /// next frame: drawn from that buffer where the feed's window draws
+    /// GPU buffers, and read back into memory where it doesn't.
+    ///
+    /// # Errors
+    ///
+    /// [`NotDrawn::Planes`] when GPUI refuses the picture's layout, and
+    /// [`NotDrawn::ReadBack`] when the buffer can't be read.
+    #[cfg(target_os = "linux")]
+    fn gpu_surface(
+        &mut self,
+        picture: GpuNv12Picture,
+        rotation: gpui::VideoRotation,
+    ) -> Result<SurfaceSource, NotDrawn> {
+        if self.feed.is_drawn_from_gpu_buffers() {
+            self.is_reading_back = false;
+            return self
+                .stream
+                .gpu_nv12_frame(
+                    Arc::new(GpuPixels::from(picture)),
+                    YuvMatrix::default(),
+                    YuvRange::default(),
+                    rotation,
+                )
+                .map(SurfaceSource::from)
+                .map_err(NotDrawn::Planes);
+        }
+        if !self.is_reading_back {
+            tracing::info!("the window's renderer draws no GPU buffers: decoded pictures are read back into memory");
+        }
+        self.is_reading_back = true;
+        let in_memory = picture.download().map_err(NotDrawn::ReadBack)?;
+        self.nv12_surface(in_memory, rotation)
     }
 
     /// Logs why a frame isn't drawn, once for a run of such frames.
@@ -187,38 +284,10 @@ enum NotDrawn {
     #[cfg(target_os = "macos")]
     #[error("its pixel buffer isn't in the format that is drawn")]
     PixelFormat,
-    /// The picture is NV12 in memory, which isn't drawn.
-    #[error("NV12 pictures in memory aren't drawn")]
-    Nv12,
-}
-
-/// `picture`, a frame of `stream`, as GPUI draws it turned by `rotation`,
-/// its pixels shared.
-///
-/// # Errors
-///
-/// Why GPUI can't draw the picture.
-fn surface_of(
-    picture: DecodedPicture,
-    stream: &VideoStream,
-    rotation: gpui::VideoRotation,
-) -> Result<SurfaceSource, NotDrawn> {
-    match picture {
-        DecodedPicture::I420(planes) => stream
-            .frame(
-                Arc::new(Planes(planes)),
-                YuvMatrix::default(),
-                YuvRange::default(),
-                rotation,
-            )
-            .map(SurfaceSource::from)
-            .map_err(NotDrawn::Planes),
-        DecodedPicture::Nv12(_) => Err(NotDrawn::Nv12),
-        #[cfg(target_os = "macos")]
-        DecodedPicture::PixelBuffer(buffer) => {
-            SurfaceSource::drawable(buffer.into(), rotation).ok_or(NotDrawn::PixelFormat)
-        }
-    }
+    /// The picture's GPU buffer can't be read back into memory.
+    #[cfg(target_os = "linux")]
+    #[error("its GPU buffer can't be read: {0}")]
+    ReadBack(DecoderError),
 }
 
 /// A decoded picture's three planes, as GPUI reads them.
@@ -318,16 +387,22 @@ mod unit_tests {
     }
 
     impl Sent {
-        /// `count` frames from the crate's own encoder.
+        /// `count` frames of 64 by 64 from the crate's own encoder.
         fn new(count: usize) -> Self {
-            let size = Size::new(64, 64).unwrap();
+            Self::of_size(64, count)
+        }
+
+        /// `count` square frames `edge` wide from the crate's own encoder.
+        fn of_size(edge: u32, count: usize) -> Self {
+            let size = Size::new(edge, edge).unwrap();
+            let pixels = usize::try_from(edge.strict_mul(edge)).unwrap();
             let config = EncoderConfig::new(size, FrameRate::new(30).unwrap(), Bitrate::new(300_000).unwrap());
             let mut encoder = Encoder::open(config).unwrap();
             let picture = CapturedPicture::Nv12(
                 Nv12Picture::new(
                     size,
-                    Plane::new(vec![128; 64 * 64].into(), 64),
-                    Plane::new(vec![128; 64 * 32].into(), 64),
+                    Plane::new(vec![128; pixels].into(), edge),
+                    Plane::new(vec![128; pixels.div_ceil(2)].into(), edge),
                 )
                 .unwrap(),
             );
@@ -371,6 +446,74 @@ mod unit_tests {
             SurfaceSource::Surface(_, rotation) => *rotation,
             SurfaceSource::Frame(frame) => frame.rotation(),
         }
+    }
+
+    #[test]
+    fn an_nv12_picture_in_memory_is_drawn_as_nv12() {
+        let size = Size::new(4, 2).unwrap();
+        let picture = Nv12Picture::new(
+            size,
+            Plane::new(vec![128; 8].into(), 4),
+            Plane::new(vec![128; 4].into(), 4),
+        );
+        let mut drawing = Drawing::new(VideoFeed::new());
+
+        let surface = drawing
+            .surface_of(DecodedPicture::Nv12(picture.unwrap()), gpui::VideoRotation::None)
+            .unwrap();
+
+        assert!(
+            matches!(&surface, SurfaceSource::Frame(frame) if matches!(frame.pixels(), gpui::VideoPixels::Nv12(_))),
+            "{surface:?}"
+        );
+    }
+
+    /// Whether the frame `feed` shows is a picture in a GPU buffer.
+    #[cfg(target_os = "linux")]
+    fn shows_a_gpu_buffer(feed: &VideoFeed) -> bool {
+        let Some(SurfaceSource::Frame(frame)) = feed.latest() else {
+            panic!("expected a frame");
+        };
+        matches!(frame.pixels(), gpui::VideoPixels::Gpu(_))
+    }
+
+    /// What a window says of a GPU whose renderer draws GPU buffers.
+    #[cfg(target_os = "linux")]
+    fn importing_renderer() -> gpui::GpuSpecs {
+        gpui::GpuSpecs {
+            is_software_emulated: false,
+            device_name: String::new(),
+            driver_name: String::new(),
+            driver_info: String::new(),
+            imports_gpu_buffers: true,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "needs a GPU with VA-API"]
+    fn a_picture_the_gpu_decoded_is_read_back_until_its_window_draws_gpu_buffers() {
+        let sent = Sent::of_size(256, 1);
+        let feed = VideoFeed::new();
+        let mut drawing = Drawing::new(feed.clone());
+
+        drawing.take(&sent.frame(0));
+
+        assert!(!shows_a_gpu_buffer(&feed));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "needs a GPU with VA-API"]
+    fn a_picture_the_gpu_decoded_is_drawn_from_its_buffer_where_the_window_draws_them() {
+        let sent = Sent::of_size(256, 1);
+        let feed = VideoFeed::new();
+        feed.note_renderer(Some(&importing_renderer()));
+        let mut drawing = Drawing::new(feed.clone());
+
+        drawing.take(&sent.frame(0));
+
+        assert!(shows_a_gpu_buffer(&feed));
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -51,8 +51,8 @@ description = "Run the unit tests: each module's own, inside the crate"
 run = "cargo nextest run --workspace --locked --lib --bins"
 
 [tasks."test:vaapi"]
-description = "Run the codec tests that need a GPU with VA-API (written against AMD's driver), which CI has none of"
-run = "cargo nextest run -p loaf-codecs --locked --run-ignored ignored-only -E 'test(linux::vaapi) | test(without_the_driver)'"
+description = "Run the codec, renderer and drawing tests that need a GPU with VA-API (written against AMD's driver), which CI has none of"
+run = "cargo nextest run -p loaf-codecs -p gpui-fork-tests -p loaf-desktop --locked --run-ignored ignored-only -E 'test(linux::vaapi) | test(without_the_driver) | test(video_gpu) | test(a_picture_the_gpu_decoded)'"
 
 [tasks."test:nvidia"]
 description = "Run the codec tests that need an NVIDIA card, which CI has none of"

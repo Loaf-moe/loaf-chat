@@ -462,8 +462,11 @@ goes back to Chris; it is not swapped for the copy.
 
 A machine where the import isn't available at run time (the renderer is
 not on Vulkan, or the driver lacks the DMA-BUF import feature) is found
-once when the first decoder opens; its VA-API pictures are downloaded to
-memory and uploaded. That is logged once.
+when a picture's video is first drawn: the `Video` element notes on its
+feed what its window's renderer says (`GpuSpecs::imports_gpu_buffers`),
+and the picture's decoder thread asks the feed before each frame. There,
+and until the feed is first drawn, VA-API pictures are read back into
+memory and uploaded. Each picture's decoder logs that once.
 
 ## Copies per frame
 
