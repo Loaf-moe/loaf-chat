@@ -260,8 +260,10 @@ mod unit_tests {
         let frame = encoder.encode(&source, Keyframe::AsNeeded).unwrap().unwrap();
         let picture = decoded(&mut decoder, &frame.data);
 
-        let CapturedPicture::Nv12(source) = source else {
-            panic!("expected a picture in memory");
+        let source = match source {
+            CapturedPicture::Nv12(source) => source,
+            #[cfg(target_os = "macos")]
+            CapturedPicture::PixelBuffer(_) => panic!("expected a picture in memory"),
         };
         assert_eq!(picture.size(), size);
         let stride = usize::try_from(picture.luma().stride()).unwrap();
