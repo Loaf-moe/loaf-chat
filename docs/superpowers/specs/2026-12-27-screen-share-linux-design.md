@@ -170,7 +170,7 @@ them on this machine, and for buffers in memory otherwise.
 
 | Machine | Capture to encoder | The sharer's own view |
 |---|---|---|
-| VA-API encodes (Intel, AMD) | the desktop's GPU buffer is imported into VA-API, converted to NV12 and scaled to the chosen resolution on the GPU, and encoded from that surface | the same NV12 GPU buffer, imported and drawn |
+| VA-API encodes (Intel, AMD) | the desktop's GPU buffer is imported into VA-API and converted to NV12 and scaled to the chosen resolution on the GPU (`vpp::Processor::resize`); the encoder takes that GPU buffer (`submit_dmabuf`) | the same NV12 GPU buffer, imported and drawn |
 | NVENC | BGRx in PipeWire's mapped buffer is converted to NV12 in memory, then uploaded to the encoder | the same NV12 picture, uploaded |
 | No hardware encoder | the same conversion, then software H.264 | the same NV12 picture, uploaded |
 
@@ -229,7 +229,7 @@ sent up to 17 ms later than the camera's would be.
 
 | Path | Copies and conversions of ours |
 |---|---|
-| The share to the encoder, VA-API | none on the CPU: import, conversion and scaling happen on the GPU |
+| The share to the encoder, VA-API | none on the CPU: import, conversion and scaling happen on the GPU. The encoder reads whole 16-row blocks, so it encodes the converted buffer in place at 720, 1440 and 2160 rows, and blits it once more on the GPU at 1080 |
 | The share to the sharer's own screen, VA-API | none: the converted GPU buffer is drawn |
 | The share to the encoder, NVENC | one conversion (BGRx to NV12), one upload |
 | The share to the software encoder | the same conversion, one pass splitting the chroma pairs (as the camera's) |
@@ -343,9 +343,10 @@ system with no capture at all, which Linux no longer is.
 - `CapturedPicture` gains, on Linux, a picture in a GPU buffer: its
   descriptors, format, modifier, planes and size.
 - A converter (working name `GpuConverter`): `open()` succeeds on a
-  machine whose VA-API converts; `convert(&gpu_buffer, size)` gives the
-  NV12 GPU picture the renderer draws and the VA-API encoder encodes with
-  no copy. NVENC and the software encoder, given one, read it back.
+  machine whose VA-API converts; `convert(gpu_buffer, size)` gives the
+  NV12 GPU picture PR 56's decoder already gives (`GpuNv12Picture`), which
+  the renderer draws and the VA-API encoder takes as a GPU buffer. NVENC
+  and the software encoder, given one, read it back.
 - The conversion in memory is not the crate's: `loaf-desktop` converts
   the desktop's packed RGB layouts to NV12 with the fork's
   `yuv_helper::argb_to_nv12` and `abgr_to_nv12`, where the camera's
