@@ -8,10 +8,17 @@ publish.workspace = true
 
 [dependencies]
 dav1d = "=0.12.1"
-kodecs-h264 = "=0.6.2"
+# The kodecs crates come from Loaf's branch of moq-dev/kodecs, which adds
+# Constrained Baseline to the VA-API encoder and VP8 and VP9 to the NVIDIA
+# decoder. All three are taken from it so the build has one `kodecs-h264`.
+kodecs-h264 = { git = "https://github.com/Loaf-moe/kodecs", rev = "d4d250de367606152f8ce0b7ee942583eea0883d" }
 thiserror = "2.0.20"
 tracing = "0.1.44"
 vpx-rs = "=0.2.1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+anyhow = "1.0.100"
+kodecs-vaapi = { git = "https://github.com/Loaf-moe/kodecs", rev = "d4d250de367606152f8ce0b7ee942583eea0883d" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 apple-cf = "=0.12.0"

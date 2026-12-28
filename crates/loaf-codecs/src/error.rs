@@ -5,6 +5,11 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use std::io;
 
+#[cfg(target_os = "linux")]
+use kodecs_vaapi::Error as VaApiEncodeError;
+#[cfg(target_os = "linux")]
+use kodecs_vaapi::decode::DecodeError as VaApiDecodeError;
+
 use crate::backend::BackendName;
 use crate::picture::Codec;
 
@@ -59,6 +64,28 @@ pub enum BackendError {
     #[cfg(target_os = "macos")]
     #[error("an encoded sample ends inside a unit")]
     TruncatedSample,
+    /// VA-API could not be opened or set up for the codec.
+    #[cfg(target_os = "linux")]
+    #[error("{0:#}")]
+    VaApi(#[from] anyhow::Error),
+    /// VA-API's encoder failed on a picture.
+    #[cfg(target_os = "linux")]
+    #[error("{0:#}")]
+    VaApiEncode(#[from] VaApiEncodeError),
+    /// VA-API's decoder failed on a frame.
+    #[cfg(target_os = "linux")]
+    #[error("{0:#}")]
+    VaApiDecode(#[from] VaApiDecodeError),
+    /// The driver exported a decoded picture in a layout no renderer here
+    /// imports.
+    #[cfg(target_os = "linux")]
+    #[error("the decoded picture is exported as {buffers} buffers and {planes} planes, not one buffer of two planes")]
+    GpuLayout {
+        /// How many buffers hold the picture.
+        buffers: usize,
+        /// How many planes the picture has.
+        planes: usize,
+    },
     /// The stream's pictures are not 8-bit 4:2:0, the one layout drawn.
     #[error("the pictures are not 8-bit 4:2:0")]
     NotEightBit420,

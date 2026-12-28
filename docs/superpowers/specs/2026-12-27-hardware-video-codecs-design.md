@@ -331,6 +331,14 @@ libva 1.24), 2026-12-28:
 - The same branch adds VP8 and VP9 to the NVIDIA decoder. A VP9 picture
   shown again comes out at the showing frame's time, as AV1's does. Both
   pass on the crate's fake driver; neither has run on an NVIDIA card.
+- Loaf's VA-API H.264 backend passes on the AMD GPU: its frames decode
+  in software within 8 per luma sample, a forced keyframe is one, the
+  decoder's pictures stay on the GPU and read back within 8 of their
+  source, a stream that changes size is followed, and a picture is still
+  readable after its decoder is dropped.
+- VA-API encode copies each camera picture twice: once to pack its rows
+  as `kodecs-vaapi` takes them, once into the GPU's surface. A camera
+  that hands over GPU buffers would need neither.
 - `cros-codecs` asks for a new frame for every picture, so VP9 and AV1
   decode makes and exports one VA surface a picture. Nothing is copied;
   reusing surfaces is a later saving.

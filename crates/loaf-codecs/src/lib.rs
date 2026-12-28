@@ -11,6 +11,8 @@ mod backend;
 mod decoder;
 mod encoder;
 mod error;
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 mod picture;
@@ -22,6 +24,8 @@ pub use backend::BackendName;
 pub use decoder::{Decoded, Decoder};
 pub use encoder::{EncodedFrame, Encoder, EncoderConfig, FrameKind, Keyframe};
 pub use error::{BackendError, BackendFailure, DecoderError, EncoderError};
+#[cfg(target_os = "linux")]
+pub use linux::gpu_picture::{GpuNv12Picture, GpuPlane};
 #[cfg(target_os = "macos")]
 pub use macos::bridge::PixelBuffer;
 pub use picture::{

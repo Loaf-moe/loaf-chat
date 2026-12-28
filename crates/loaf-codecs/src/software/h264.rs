@@ -60,18 +60,9 @@ const fn rate_of(bitrate: Bitrate) -> encode::Rate {
 
 impl EncoderBackend for SoftwareEncoder {
     fn encode(&mut self, picture: &CapturedPicture, keyframe: Keyframe) -> Result<Option<EncodedFrame>, BackendError> {
-        #[cfg(target_os = "macos")]
-        let copied;
-        let picture = match picture {
-            CapturedPicture::Nv12(picture) => picture,
-            #[cfg(target_os = "macos")]
-            CapturedPicture::PixelBuffer(buffer) => {
-                copied = buffer.copied_to_memory()?;
-                &copied
-            }
-        };
+        let picture = picture.in_memory()?;
         let size = picture.size();
-        split_chroma(picture, &mut self.blue, &mut self.red);
+        split_chroma(&picture, &mut self.blue, &mut self.red);
         let (chroma_width, chroma_height) = (half(size.width()), half(size.height()));
         let chroma = |data| PlaneRef {
             data,
@@ -207,33 +198,16 @@ fn copy_of(picture: &kodecs_h264::Picture) -> Option<I420Picture> {
 
 #[cfg(test)]
 mod unit_tests {
-    use alloc::vec;
     use alloc::vec::Vec;
 
     use super::*;
     use crate::annex_b::{self, UnitKind};
     use crate::backend::DecodeFailure;
     use crate::encoder::{EncoderConfig, FrameKind, Keyframe};
-    use crate::picture::{Bitrate, CapturedPicture, DecodedPicture, FrameRate, Nv12Picture, Plane, Size, Timestamp};
-
-    #[expect(
-        clippy::arithmetic_side_effects,
-        clippy::integer_division,
-        clippy::integer_division_remainder_used,
-        reason = "small numbers that make a test picture"
-    )]
-    /// A picture whose brightness rises from left to right and moves one
-    /// step each `frame`, with flat chroma.
-    fn gradient(size: Size, frame: u32) -> CapturedPicture {
-        let (width, height) = (size.width(), size.height());
-        let luma: Vec<u8> = (0..height)
-            .flat_map(|_| (0..width).map(move |x| u8::try_from((x * 200 / width + frame * 3) % 220 + 16).unwrap()))
-            .collect();
-        let chroma = vec![128; usize::try_from(width * height / 2).unwrap()];
-        CapturedPicture::Nv12(
-            Nv12Picture::new(size, Plane::new(luma.into(), width), Plane::new(chroma.into(), width)).unwrap(),
-        )
-    }
+    #[cfg(target_os = "macos")]
+    use crate::picture::CapturedPicture;
+    use crate::picture::{Bitrate, DecodedPicture, FrameRate, Size, Timestamp};
+    use crate::samples::gradient;
 
     fn config(size: Size, bitrate: u32) -> EncoderConfig {
         EncoderConfig::new(size, FrameRate::new(30).unwrap(), Bitrate::new(bitrate).unwrap())
@@ -260,11 +234,7 @@ mod unit_tests {
         let frame = encoder.encode(&source, Keyframe::AsNeeded).unwrap().unwrap();
         let picture = decoded(&mut decoder, &frame.data);
 
-        let source = match source {
-            CapturedPicture::Nv12(source) => source,
-            #[cfg(target_os = "macos")]
-            CapturedPicture::PixelBuffer(_) => panic!("expected a picture in memory"),
-        };
+        let source = source.in_memory().unwrap();
         assert_eq!(picture.size(), size);
         let stride = usize::try_from(picture.luma().stride()).unwrap();
         let width = usize::try_from(size.width()).unwrap();

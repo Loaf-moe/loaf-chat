@@ -1,8 +1,9 @@
 //! The sample streams under `tests/samples`, for the decoders' tests.
 
+use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::picture::{I420Picture, Plane, Size};
+use crate::picture::{CapturedPicture, I420Picture, Nv12Picture, Plane, Size};
 
 /// Five frames of VP8.
 pub(crate) const VP8: &[u8] = include_bytes!("../tests/samples/vp8.ivf");
@@ -30,6 +31,25 @@ pub(crate) fn frames(ivf: &[u8]) -> Vec<&[u8]> {
         rest = following;
     }
     found
+}
+
+/// A picture whose brightness rises from left to right and moves one
+/// step each `frame`, with flat chroma.
+#[expect(
+    clippy::arithmetic_side_effects,
+    clippy::integer_division,
+    clippy::integer_division_remainder_used,
+    reason = "small numbers that make a test picture"
+)]
+pub(crate) fn gradient(size: Size, frame: u32) -> CapturedPicture {
+    let (width, height) = (size.width(), size.height());
+    let luma: Vec<u8> = (0..height)
+        .flat_map(|_| (0..width).map(move |x| u8::try_from((x * 200 / width + frame * 3) % 220 + 16).unwrap()))
+        .collect();
+    let chroma = vec![128; usize::try_from(width * height / 2).unwrap()];
+    CapturedPicture::Nv12(
+        Nv12Picture::new(size, Plane::new(luma.into(), width), Plane::new(chroma.into(), width)).unwrap(),
+    )
 }
 
 /// The mean of the picture's luma samples.

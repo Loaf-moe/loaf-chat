@@ -1,9 +1,14 @@
 //! Pictures, and the measures an encoder and a decoder are told.
 
+use alloc::borrow::Cow;
 use alloc::sync::Arc;
 use core::fmt;
 use core::num::NonZeroU32;
 
+use crate::error::BackendError;
+
+#[cfg(target_os = "linux")]
+use crate::linux::gpu_picture::GpuNv12Picture;
 #[cfg(target_os = "macos")]
 use crate::macos::bridge::PixelBuffer;
 
@@ -299,6 +304,25 @@ pub enum CapturedPicture {
 }
 
 /// A decoded picture, as it can be drawn.
+impl CapturedPicture {
+    /// The picture in memory: itself, or a copy of the pixel buffer it is
+    /// in.
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(
+            clippy::unnecessary_wraps,
+            reason = "only a pixel buffer's copy can fail, and only macOS has one"
+        )
+    )]
+    pub(crate) fn in_memory(&self) -> Result<Cow<'_, Nv12Picture>, BackendError> {
+        match self {
+            Self::Nv12(picture) => Ok(Cow::Borrowed(picture)),
+            #[cfg(target_os = "macos")]
+            Self::PixelBuffer(buffer) => Ok(Cow::Owned(buffer.copied_to_memory()?)),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum DecodedPicture {
     /// I420 in memory, from a software decoder.
@@ -308,6 +332,9 @@ pub enum DecodedPicture {
     /// A pixel buffer, from VideoToolbox.
     #[cfg(target_os = "macos")]
     PixelBuffer(PixelBuffer),
+    /// NV12 in the GPU buffer a hardware decoder wrote it into on Linux.
+    #[cfg(target_os = "linux")]
+    Gpu(GpuNv12Picture),
 }
 
 #[cfg(test)]

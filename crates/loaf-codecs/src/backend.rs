@@ -7,6 +7,8 @@ use core::fmt;
 
 use crate::encoder::{EncodedFrame, EncoderConfig, Keyframe};
 use crate::error::BackendError;
+#[cfg(target_os = "linux")]
+use crate::linux::vaapi_h264::{VaApiH264Decoder, VaApiH264Encoder};
 #[cfg(target_os = "macos")]
 use crate::macos::decoder::VideoToolboxDecoder;
 #[cfg(target_os = "macos")]
@@ -143,7 +145,12 @@ pub(crate) fn encoders() -> Vec<EncoderOpener> {
         EncoderOpener::new(BackendName::VideoToolbox, VideoToolboxEncoder::open_backend),
         software,
     ];
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    let openers = vec![
+        EncoderOpener::new(BackendName::VaApi, VaApiH264Encoder::open_backend),
+        software,
+    ];
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let openers = vec![software];
     openers
 }
@@ -158,6 +165,12 @@ pub(crate) fn decoders(codec: Codec) -> Vec<DecoderOpener> {
             BackendName::VideoToolbox,
             VideoToolboxDecoder::open_backend,
         ));
+    }
+    #[cfg(target_os = "linux")]
+    if codec == Codec::H264 {
+        openers.push(DecoderOpener::new(BackendName::VaApi, |_| {
+            VaApiH264Decoder::open_backend()
+        }));
     }
     openers.push(match codec {
         Codec::H264 => DecoderOpener::new(BackendName::Software, |_| Ok(SoftwareDecoder::open_backend())),
