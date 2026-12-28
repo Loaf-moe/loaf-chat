@@ -313,6 +313,16 @@ libva 1.24), 2026-12-28:
   5.1.3 generates its bindings with bindgen 0.68.1, which with clang 23
   emits libvpx's structs without their fields. With bindgen 0.72.1 (one
   line of that crate's manifest) they are whole.
+- `vpx-rs` 0.2.1 lends each decoded plane as width times height bytes,
+  while libvpx places rows a stride apart. This machine's libvpx (1.17)
+  pads the rows of a 128-wide VP9 frame to 192, so the last rows were
+  out of reach and Loaf refused the picture. With the plane running to
+  the last sample of its last row, the codec crate's 33 tests pass here.
+- Loaf builds five crates from its own forks, each pinned by commit in
+  `[patch.crates-io]` or as a git dependency: `env-libvpx-sys` (bindgen
+  0.72), `vpx-rs` (the plane length), `cros-libva` (libva 1.23 and
+  later), `cros-codecs` (the placeholder context takes the driver's
+  smallest size) and `kodecs` (the H.264 profile).
 
 ### Errors
 

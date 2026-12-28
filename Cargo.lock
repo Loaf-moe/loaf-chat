@@ -10739,8 +10739,7 @@ dependencies = [
 [[package]]
 name = "vpx-rs"
 version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b4e40f45ae445d686326aa4c6a3af56eca3ea482605f74d6e61f52e8e0064a4d"
+source = "git+https://github.com/Loaf-moe/vpx-rs?rev=a6d7b3b6f9afc9158948b1b6de82ddd4f7e9ca13#a6d7b3b6f9afc9158948b1b6de82ddd4f7e9ca13"
 dependencies = [
  "bitflags 2.13.2",
  "env-libvpx-sys",

@@ -101,6 +101,10 @@ webrtc-sys = { git = "https://github.com/Loaf-moe/rust-sdks", rev = "b503e2da902
 # the structs without their fields under clang 23, and `vpx-rs` then
 # doesn't compile.
 env-libvpx-sys = { git = "https://github.com/Loaf-moe/env-libvpx-sys", rev = "310720d7b76dc956caead7df44184dc3acc30081" }
+# vpx-rs lending each decoded plane up to the last sample of its last
+# row: the release lends width times height samples, which stops short
+# when libvpx pads its rows.
+vpx-rs = { git = "https://github.com/Loaf-moe/vpx-rs", rev = "a6d7b3b6f9afc9158948b1b6de82ddd4f7e9ca13" }
 # The GPUI fork: crates.io's sources at the pinned version, with Loaf's
 # patches (docs/superpowers/specs/2026-11-21-rust-rewrite-architecture-design.md).
 gpui-pre = { path = "vendor/gpui-pre" }
