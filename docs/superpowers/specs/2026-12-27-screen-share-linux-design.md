@@ -195,19 +195,35 @@ memory) to encode again as a keyframe, and the fork reports when one is
 wanted (Chris, 2026-12-27: "Yes, C++ in the fork"; chosen over a timer of
 ours and over a keyframe only when someone subscribes).
 
-- The request is raised in the fork's pass-through encoder
+Run on the Mac, 2026-12-27, in the fork's own loopback tests:
+
+- As the fork is, a keyframe asked for while nothing is captured is never
+  seen: the request is raised in the pass-through encoder
   (`webrtc-sys/src/passthrough_video_encoder.cpp`), which runs only when
-  libwebrtc hands it a frame. For a screen-share source libwebrtc hands
-  the last frame over again when a keyframe is asked for (its zero-hertz
-  mode); the fork's source is made as a screen share, and already passes
-  the constraints that mode reads. That this happens for a pre-encoded
-  source is the spike's first check, on the Mac.
-- The change: beside the flag `take_keyframe_request` reads, the source
-  holds a callback the encoder calls when it raises the flag; Rust sets
-  it. About 30 lines of C++ and its bridge, in the fork.
-- If libwebrtc doesn't hand the frame over again, the report can't be
-  made in the fork's own C++ (libwebrtc is prebuilt), and that goes back
-  to Chris before anything else is built.
+  libwebrtc hands it a frame, and a pre-encoded source is not made as a
+  screen share.
+- With the source made as a screen share that reports a lowest frame rate
+  of zero, libwebrtc hands the last frame over again when a keyframe is
+  asked for, and once a second while nothing changes (its zero-hertz
+  mode), and the request is seen. The fork's 19 loopback tests pass with
+  it, run one at a time.
+
+The change in the fork, all on the pre-encoded path:
+
+- A pre-encoded source can be made as a screen share
+  (`NativeVideoSource::new_encoded_screen`, working name), which reports
+  those frame rates. The camera's source stays as it is.
+- The pass-through encoder sends nothing for a frame handed over again
+  (the same stream and sequence number as the last), and keeps its chain;
+  when a keyframe is asked for with it, the request is raised.
+- The source holds a callback the encoder calls when it raises a request;
+  Rust sets it (`on_keyframe_request`, working name). The share's encoder
+  thread waits on pictures and on that report.
+
+About 60 lines of C++ and its bridge. In zero-hertz mode libwebrtc holds
+each frame for one frame's time at the highest frame rate the source
+reports before encoding it; the source reports 60, so a share's frame is
+sent up to 17 ms later than the camera's would be.
 
 ### Copies per frame
 
@@ -400,9 +416,8 @@ backend is what a field report carries.
 
 ## Order of the work
 
-One plan. First, on the Mac: a pre-encoded screen-share source is asked
-for a keyframe while no frame is sent, and the fork's encoder is seen to
-raise the request. Then a spike on the AMD machine, with Chris at its screen for
+One plan. The fork's keyframe report first, on the Mac, where its tests
+run. Then a spike on the AMD machine, with Chris at its screen for
 the picker: a share's GPU buffers from PipeWire imported into VA-API,
 converted, encoded and drawn, and `pw-dump` read for how Loaf's own
 playback streams are told from others. If any of it differs from this
