@@ -95,8 +95,8 @@ opt-level = 1
 # decoded frame's pixel buffer, and received video handed over encoded
 # (livekit/rust-sdks pull request 1515, without H.265, with each frame's
 # rotation). Loaf's commits sit on livekit/rust-sdks.
-libwebrtc = { git = "https://github.com/Loaf-moe/rust-sdks", rev = "07f6136727685d2c6c874380bb42c9a5e37bbef4" }
-webrtc-sys = { git = "https://github.com/Loaf-moe/rust-sdks", rev = "07f6136727685d2c6c874380bb42c9a5e37bbef4" }
+libwebrtc = { git = "https://github.com/Loaf-moe/rust-sdks", rev = "b503e2da9028391e369802d4fbb2729e462c6719" }
+webrtc-sys = { git = "https://github.com/Loaf-moe/rust-sdks", rev = "b503e2da9028391e369802d4fbb2729e462c6719" }
 # The GPUI fork: crates.io's sources at the pinned version, with Loaf's
 # patches (docs/superpowers/specs/2026-11-21-rust-rewrite-architecture-design.md).
 gpui-pre = { path = "vendor/gpui-pre" }
