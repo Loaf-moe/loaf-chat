@@ -155,7 +155,7 @@ Ask Chris before creating `Loaf-moe/kodecs` (a fork of moq-dev/kodecs) and befor
 - VA-API H.264 encode uses `submit_nv12` with `H264Profile::ConstrainedBaseline`; decode returns `GpuNv12Picture` from `receive_exported()`. `cros-codecs` decoders are handed GBM frames this module allocates, keeping a duplicate of each fd for the picture. NVIDIA decode returns `DecodedPicture::Nv12` from `Buffer::download()`; NVENC uploads with `Buffer::upload`.
 
 - [ ] **Step 1: Failing tests, `#[ignore = "needs a GPU"]`:** `vaapi_encodes_what_software_decodes`; `vaapi_decodes_what_software_encoded` (downloaded picture within 8 per luma sample); `a_stream_that_changes_size_is_followed` (Review Focus 2: 1280x720 then 640x360, both decode at their size); `a_gpu_picture_outlives_its_decoder` (Review Focus 3: drop the `Decoder`, then `download()` still succeeds); `vp9_and_av1_decode_on_vaapi`; `a_codec_the_gpu_lacks_falls_to_software` (VP8 on AMD: `backend()` is `Software`). Not ignored: `a_machine_without_the_libraries_falls_to_software` (opener errors become `BackendFailure`, shown with a missing render node path).
-- [ ] **Step 2:** Run `mise run test:hardware` on chris-pc. Expected: FAIL.
+- [ ] **Step 2:** Run `mise run test:vaapi` on chris-pc. Expected: FAIL.
 - [ ] **Step 3:** Implement. Each backend's open logs its name once at info; a skipped backend logs its failure once at warn.
 - [ ] **Step 4:** Run on chris-pc: hardware tests PASS; `mise run test` and `mise run lint` PASS on both machines (CI has no GPU: the ignored tests don't run there).
 - [ ] **Step 5:** Commit: "feat(codecs): VA-API and NVIDIA encode and decode on Linux".
@@ -258,7 +258,7 @@ Work in `~/code/rust-sdks`, a new branch `loaf/encoded-receive` from `loaf/video
 - Modify: `docs/superpowers/specs/2026-12-24-voice-video-design.md` (the VP8 lines and copies table → a pointer to the new spec), `2026-12-25-screen-share-macos-design.md` (received shares are decoded by `loaf-codecs`), `2026-11-21-rust-rewrite-architecture-design.md` (hardware decode and buffer import are done), the new spec (anything a task decided)
 
 - [ ] **Step 1:** Edit the specs. Commit: "docs: the specs name the codecs video uses".
-- [ ] **Step 2:** `mise run lint` and `mise run test` on the Mac; `mise run lint`, `mise run test`, `mise run test:hardware` on chris-pc. Expected: all PASS.
+- [ ] **Step 2:** `mise run lint` and `mise run test` on the Mac; `mise run lint`, `mise run test`, `mise run test:vaapi` on chris-pc. Expected: all PASS.
 - [ ] **Step 3:** On the Mac: check `pgrep` for the installed Loaf Chat, run the debug build, and ask Chris before joining a call. In a call with a second client: the camera is seen by the other side, the other side's camera and a screen share are seen, in an encrypted call too. Screenshot each. The log names VideoToolbox for both directions.
 - [ ] **Step 4:** Hand Chris the spec's six-step list for the AMD machine.
 - [ ] **Step 5:** Final whole-branch code review (superpowers:requesting-code-review), fixes, then superpowers:finishing-a-development-branch: with Chris's OK, push and open the PR against `claude/screenshare-macos-1dcc69`; move the Basecamp card to Code Review; tell the coordinator session it has landed.

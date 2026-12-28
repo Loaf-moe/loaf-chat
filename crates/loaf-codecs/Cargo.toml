@@ -22,6 +22,13 @@ anyhow = "1.0.100"
 # context it opens takes the driver's smallest size. Its `cros-libva` is
 # Loaf's too, through the workspace's [patch.crates-io].
 cros-codecs = { git = "https://github.com/Loaf-moe/cros-codecs", rev = "ed3ef6ed20fb1bb84737e83613d38896b2bed3f3", features = ["vaapi"] }
+# The CUDA context `kodecs-nvenc` opens is this crate's type; the features
+# are the ones `kodecs-nvenc` builds it with, which load the driver at run
+# time and need no toolkit at build time.
+cudarc = { version = "0.19", default-features = false, features = ["driver", "fallback-dynamic-loading", "cuda-12020"] }
+# NVENC encode and the NVIDIA decoder, from Loaf's branch: VP8 and VP9 are
+# among the codecs it decodes.
+kodecs-nvenc = { git = "https://github.com/Loaf-moe/kodecs", rev = "d4d250de367606152f8ce0b7ee942583eea0883d" }
 libva = { package = "cros-libva", version = "=0.0.12" }
 kodecs-vaapi = { git = "https://github.com/Loaf-moe/kodecs", rev = "d4d250de367606152f8ce0b7ee942583eea0883d" }
 

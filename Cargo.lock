@@ -1912,6 +1912,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cudarc"
+version = "0.19.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7359bf1de037ddada72729c3acec9b040f3468400c6e9e740b01ba0cd2e89562"
+dependencies = [
+ "libloading 0.9.1",
+]
+
+[[package]]
 name = "curve25519-dalek"
 version = "5.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5030,6 +5039,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "kodecs-nvenc"
+version = "0.7.1"
+source = "git+https://github.com/Loaf-moe/kodecs?rev=d4d250de367606152f8ce0b7ee942583eea0883d#d4d250de367606152f8ce0b7ee942583eea0883d"
+dependencies = [
+ "cudarc",
+ "libloading 0.9.1",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "kodecs-vaapi"
 version = "0.8.2"
 source = "git+https://github.com/Loaf-moe/kodecs?rev=d4d250de367606152f8ce0b7ee942583eea0883d#d4d250de367606152f8ce0b7ee942583eea0883d"
@@ -5446,8 +5465,10 @@ dependencies = [
  "apple-cf",
  "cros-codecs",
  "cros-libva",
+ "cudarc",
  "dav1d",
  "kodecs-h264",
+ "kodecs-nvenc",
  "kodecs-vaapi",
  "objc2-core-foundation",
  "objc2-core-video",

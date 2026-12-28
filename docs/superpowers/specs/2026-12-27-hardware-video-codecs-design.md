@@ -347,6 +347,15 @@ libva 1.24), 2026-12-28:
   streams give one picture a frame with the luma libvpx and dav1d decode,
   a picture reads back after its decoder is dropped, and VP8 is refused
   at open and decoded by libvpx.
+- Loaf's NVIDIA backend compiles and is linted, and on a machine with no
+  NVIDIA driver its opens fail with the driver's load error, so the next
+  backend is tried (run on the AMD machine). Its encoder writes NVENC's
+  Baseline profile at a constant bitrate with a tenth of a second of
+  buffer, and its decoder copies each picture off the card. None of it
+  has run on an NVIDIA card.
+- The tests that need a GPU are ignored in `mise run test` and run by
+  `mise run test:vaapi` (written against AMD's driver, which has no VP8)
+  and `mise run test:nvidia`.
 - A picture from `cros-codecs` holds its own handle on the buffer, which
   no later picture is decoded into. Reading one back opens a VA-API
   display for the read, since the decoder's display stays on the

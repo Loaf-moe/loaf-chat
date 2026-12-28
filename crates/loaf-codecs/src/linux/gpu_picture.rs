@@ -11,8 +11,9 @@ use libva::DrmPrimeSurfaceDescriptor;
 
 use crate::backend::BackendName;
 use crate::error::{BackendError, BackendFailure, DecoderError};
+use crate::linux::packed::unpacked;
 use crate::linux::vaapi_cros;
-use crate::picture::{Nv12Picture, Plane, Size};
+use crate::picture::{Nv12Picture, Size};
 
 /// Where one plane of a picture lies in its buffer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -187,58 +188,12 @@ impl GpuNv12Picture {
         match &*self.buffer {
             Buffer::Exported(frame) => {
                 let frame = frame.download()?;
-                packed_nv12(frame.data, self.size)
+                unpacked(frame.data, self.size)
             }
             Buffer::Owned { fd, coded } => {
                 let bytes = vaapi_cros::read_back(fd.as_fd(), *coded, self.size, self.modifier, self.planes)?;
-                packed_nv12(bytes, self.size)
+                unpacked(bytes, self.size)
             }
         }
-    }
-}
-
-/// The picture of `size` whose rows `bytes` holds packed together: every
-/// luma row, then every chroma row.
-fn packed_nv12(bytes: Vec<u8>, size: Size) -> Result<Nv12Picture, BackendError> {
-    let luma_bytes = usize::try_from(u64::from(size.width()).saturating_mul(u64::from(size.height())))
-        .ok()
-        .ok_or(BackendError::NotEightBit420)?;
-    let bytes = Arc::new(bytes);
-    let luma = Plane::lent_by(
-        Rows {
-            bytes: Arc::clone(&bytes),
-            from: 0,
-            to: luma_bytes,
-        },
-        size.width(),
-    );
-    let chroma = Plane::lent_by(
-        Rows {
-            to: bytes.len(),
-            bytes,
-            from: luma_bytes,
-        },
-        size.width().next_multiple_of(2),
-    );
-    Nv12Picture::new(size, luma, chroma).ok_or(BackendError::NotEightBit420)
-}
-
-/// One plane's rows inside a downloaded picture's bytes.
-struct Rows {
-    /// The whole picture.
-    #[expect(
-        clippy::rc_buffer,
-        reason = "the Vec is the download's own memory, which an Arc<[u8]> would copy"
-    )]
-    bytes: Arc<Vec<u8>>,
-    /// Where the plane starts.
-    from: usize,
-    /// Where the plane ends.
-    to: usize,
-}
-
-impl AsRef<[u8]> for Rows {
-    fn as_ref(&self) -> &[u8] {
-        self.bytes.get(self.from..self.to).unwrap_or(&[])
     }
 }

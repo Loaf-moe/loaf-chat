@@ -8,6 +8,8 @@ use core::fmt;
 use crate::encoder::{EncodedFrame, EncoderConfig, Keyframe};
 use crate::error::BackendError;
 #[cfg(target_os = "linux")]
+use crate::linux::nvidia::{NvidiaDecoder, NvidiaEncoder};
+#[cfg(target_os = "linux")]
 use crate::linux::vaapi_cros::VaApiCrosDecoder;
 #[cfg(target_os = "linux")]
 use crate::linux::vaapi_h264::{VaApiH264Decoder, VaApiH264Encoder};
@@ -150,6 +152,7 @@ pub(crate) fn encoders() -> Vec<EncoderOpener> {
     #[cfg(target_os = "linux")]
     let openers = vec![
         EncoderOpener::new(BackendName::VaApi, VaApiH264Encoder::open_backend),
+        EncoderOpener::new(BackendName::Nvidia, NvidiaEncoder::open_backend),
         software,
     ];
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -181,6 +184,7 @@ pub(crate) fn decoders(codec: Codec) -> Vec<DecoderOpener> {
                 DecoderOpener::new(BackendName::VaApi, VaApiCrosDecoder::open_backend)
             }
         },
+        DecoderOpener::new(BackendName::Nvidia, NvidiaDecoder::open_backend),
         software,
     ];
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]

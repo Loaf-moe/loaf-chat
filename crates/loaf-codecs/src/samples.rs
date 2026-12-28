@@ -3,7 +3,15 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
+#[cfg(target_os = "linux")]
+use crate::backend::EncoderBackend as _;
+#[cfg(target_os = "linux")]
+use crate::encoder::{EncodedFrame, EncoderConfig, Keyframe};
+#[cfg(target_os = "linux")]
+use crate::picture::{Bitrate, FrameRate};
 use crate::picture::{CapturedPicture, I420Picture, Nv12Picture, Plane, Size};
+#[cfg(target_os = "linux")]
+use crate::software::h264::SoftwareEncoder;
 
 /// Five frames of VP8.
 pub(crate) const VP8: &[u8] = include_bytes!("../tests/samples/vp8.ivf");
@@ -76,4 +84,44 @@ pub(crate) fn mean_of(plane: &Plane, size: Size) -> f64 {
         .map(|sample| u64::from(*sample))
         .sum();
     total as f64 / (width * rows) as f64
+}
+
+/// An encoder's settings for the tests' pictures of `size`.
+#[cfg(target_os = "linux")]
+pub(crate) fn config(size: Size) -> EncoderConfig {
+    EncoderConfig::new(size, FrameRate::new(30).unwrap(), Bitrate::new(4_000_000).unwrap())
+}
+
+/// The first `frames` pictures of the moving gradient, encoded on the processor.
+#[cfg(target_os = "linux")]
+pub(crate) fn software_stream(size: Size, frames: u32) -> Vec<EncodedFrame> {
+    let mut encoder = SoftwareEncoder::open(&config(size)).unwrap();
+    (0..frames)
+        .map(|frame| {
+            encoder
+                .encode(&gradient(size, frame), Keyframe::AsNeeded)
+                .unwrap()
+                .unwrap()
+        })
+        .collect()
+}
+
+/// Whether each luma sample of `got` is within 8 of `wanted`'s.
+#[cfg(target_os = "linux")]
+pub(crate) fn assert_close(got: &Nv12Picture, wanted: &Nv12Picture) {
+    assert_eq!(got.size(), wanted.size());
+    let width = usize::try_from(got.size().width()).unwrap();
+    let rows = |picture: &Nv12Picture| -> Vec<Vec<u8>> {
+        picture
+            .luma()
+            .bytes()
+            .chunks(usize::try_from(picture.luma().stride()).unwrap())
+            .map(|row| row[..width].to_vec())
+            .collect()
+    };
+    for (row, sent) in rows(got).iter().zip(rows(wanted)) {
+        for (sample, source) in row.iter().zip(sent) {
+            assert!(sample.abs_diff(source) <= 8, "luma {sample} for {source}");
+        }
+    }
 }

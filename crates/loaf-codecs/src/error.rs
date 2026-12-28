@@ -6,6 +6,12 @@ use alloc::vec::Vec;
 use std::io;
 
 #[cfg(target_os = "linux")]
+use kodecs_nvenc::cuda::Error as CudaError;
+#[cfg(target_os = "linux")]
+use kodecs_nvenc::decode::Error as NvidiaDecodeError;
+#[cfg(target_os = "linux")]
+use kodecs_nvenc::encode::Error as NvidiaEncodeError;
+#[cfg(target_os = "linux")]
 use kodecs_vaapi::Error as VaApiEncodeError;
 #[cfg(target_os = "linux")]
 use kodecs_vaapi::decode::DecodeError as VaApiDecodeError;
@@ -76,6 +82,19 @@ pub enum BackendError {
     #[cfg(target_os = "linux")]
     #[error("{0:#}")]
     VaApiDecode(#[from] VaApiDecodeError),
+    /// The NVIDIA driver is missing, or failed to open the card or move a
+    /// picture to or from it.
+    #[cfg(target_os = "linux")]
+    #[error(transparent)]
+    Cuda(#[from] CudaError),
+    /// The NVIDIA encoder could not be opened or failed on a picture.
+    #[cfg(target_os = "linux")]
+    #[error(transparent)]
+    NvidiaEncode(#[from] NvidiaEncodeError),
+    /// The NVIDIA decoder could not be opened or failed on a frame.
+    #[cfg(target_os = "linux")]
+    #[error(transparent)]
+    NvidiaDecode(#[from] NvidiaDecodeError),
     /// The driver exported a decoded picture in a layout no renderer here
     /// imports.
     #[cfg(target_os = "linux")]

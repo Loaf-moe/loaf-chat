@@ -14,7 +14,8 @@ use crate::backend::{DecodeFailure, DecoderBackend, EncoderBackend};
 use crate::encoder::{EncodedFrame, EncoderConfig, FrameKind, Keyframe};
 use crate::error::BackendError;
 use crate::linux::gpu_picture::GpuNv12Picture;
-use crate::picture::{Bitrate, CapturedPicture, DecodedPicture, Nv12Picture, Plane, Timestamp};
+use crate::linux::packed::pack;
+use crate::picture::{Bitrate, CapturedPicture, DecodedPicture, Timestamp};
 
 /// How many frames may pass between keyframes nobody asked for: none in
 /// any call, so a keyframe is sent only when a viewer needs one.
@@ -84,33 +85,6 @@ impl EncoderBackend for VaApiH264Encoder {
     }
 }
 
-/// Writes `picture` into `packed` as the encoder takes it: every luma row
-/// and then every chroma row, each exactly as wide as the picture.
-fn pack(picture: &Nv12Picture, packed: &mut Vec<u8>) {
-    let size = picture.size();
-    packed.clear();
-    pack_rows(picture.luma(), size.width(), size.height(), packed);
-    pack_rows(
-        picture.chroma(),
-        size.width().next_multiple_of(2),
-        size.height().div_ceil(2),
-        packed,
-    );
-}
-
-/// Appends the first `row_bytes` bytes of each of `plane`'s first `rows` rows.
-fn pack_rows(plane: &Plane, row_bytes: u32, rows: u32, packed: &mut Vec<u8>) {
-    let width = usize::try_from(row_bytes).unwrap_or(usize::MAX);
-    let stride = usize::try_from(plane.stride()).unwrap_or(usize::MAX).max(1);
-    for row in plane
-        .bytes()
-        .chunks(stride)
-        .take(usize::try_from(rows).unwrap_or(usize::MAX))
-    {
-        packed.extend_from_slice(row.get(..width).unwrap_or(row));
-    }
-}
-
 /// An H.264 decoder on the GPU, through VA-API. Its pictures stay in the
 /// buffers it decoded them into.
 pub(crate) struct VaApiH264Decoder {
@@ -172,56 +146,19 @@ fn failure_of(error: decode::DecodeError) -> DecodeFailure {
 
 #[cfg(test)]
 mod unit_tests {
-    use alloc::vec::Vec;
     use std::path::PathBuf;
 
     use super::*;
-    use crate::encoder::{EncodedFrame, EncoderConfig, FrameKind, Keyframe};
-    use crate::picture::{Bitrate, DecodedPicture, FrameRate, Nv12Picture, Size, Timestamp};
-    use crate::samples::gradient;
-    use crate::software::h264::{SoftwareDecoder, SoftwareEncoder};
-
-    fn config(size: Size) -> EncoderConfig {
-        EncoderConfig::new(size, FrameRate::new(30).unwrap(), Bitrate::new(4_000_000).unwrap())
-    }
-
-    /// The first `frames` pictures of the moving gradient, encoded on the processor.
-    fn software_stream(size: Size, frames: u32) -> Vec<EncodedFrame> {
-        let mut encoder = SoftwareEncoder::open(&config(size)).unwrap();
-        (0..frames)
-            .map(|frame| {
-                encoder
-                    .encode(&gradient(size, frame), Keyframe::AsNeeded)
-                    .unwrap()
-                    .unwrap()
-            })
-            .collect()
-    }
+    use crate::encoder::{EncodedFrame, FrameKind, Keyframe};
+    use crate::picture::{DecodedPicture, Size, Timestamp};
+    use crate::samples::{assert_close, config, gradient, software_stream};
+    use crate::software::h264::SoftwareDecoder;
 
     /// The picture the decoder gives for `frame`, which stays on the GPU.
     fn on_the_gpu(decoder: &mut VaApiH264Decoder, frame: &EncodedFrame) -> GpuNv12Picture {
         match decoder.decode(&frame.data, Timestamp::from_micros(0)).unwrap() {
             Some(DecodedPicture::Gpu(picture)) => picture,
             other => panic!("expected a picture on the GPU, got {other:?}"),
-        }
-    }
-
-    /// Whether each luma sample of `got` is within 8 of `wanted`'s.
-    fn assert_close(got: &Nv12Picture, wanted: &Nv12Picture) {
-        assert_eq!(got.size(), wanted.size());
-        let width = usize::try_from(got.size().width()).unwrap();
-        let rows = |picture: &Nv12Picture| -> Vec<Vec<u8>> {
-            picture
-                .luma()
-                .bytes()
-                .chunks(usize::try_from(picture.luma().stride()).unwrap())
-                .map(|row| row[..width].to_vec())
-                .collect()
-        };
-        for (row, sent) in rows(got).iter().zip(rows(wanted)) {
-            for (sample, source) in row.iter().zip(sent) {
-                assert!(sample.abs_diff(source) <= 8, "luma {sample} for {source}");
-            }
         }
     }
 
