@@ -138,11 +138,16 @@ All of this is drawn on the wires' Messages page, light and dark.
   when they carry Matrix HTML (`org.matrix.custom.html`) with anything
   left to show, else their plain-text body. Formatted text keeps the
   spec's tags and attributes, drops the reply fallback, scripts and
-  styles, shows an image as its alt text and a spoiler as the word
-  "spoiler", and links only to http, https and mailto; a link opens in
-  the browser. A plain-text body's http and https links are links too,
-  without the punctuation after them or a closing bracket they didn't
-  open.
+  styles, shows an image as its alt text, and links only to http, https
+  and mailto; a link opens in the browser. A plain-text body's http and
+  https links are links too, without the punctuation after them or a
+  closing bracket they didn't open.
+- **Spoilers** (`<span data-mx-spoiler>`) draw covered by an `ink-muted`
+  block the width of their words, after their reason in italics when the
+  sender gave one. A click on the block shows that spoiler alone, for as
+  long as Loaf runs, the room left and opened again included; an edit
+  covers it again. A link inside a covered spoiler is only its words
+  until it shows.
 - **Emotes** (`m.emote`) stand on their own line: the sender's name then
   the action, "Mika waves", in Lora italic and `ink-muted`, with no avatar,
   name header or time, lined up with the message text.

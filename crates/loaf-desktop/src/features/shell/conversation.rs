@@ -4,12 +4,14 @@
 
 mod pictures;
 
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::sync::Arc;
 
 use gpui::{
-    AnchoredPositionMode, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString, Styled as _,
-    Subscription, Task, WeakEntity, Window, anchored, deferred, div, prelude::FluentBuilder as _, px,
+    AnchoredPositionMode, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Global,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render,
+    SharedString, Styled as _, Subscription, Task, WeakEntity, Window, anchored, deferred, div,
+    prelude::FluentBuilder as _, px,
 };
 
 use super::room::Room;
@@ -34,6 +36,7 @@ use crate::ui::message_list::{ListChange, MessageList, MessageListState};
 use crate::ui::pane_header::PaneHeader;
 use crate::ui::picture::{LARGEST, Picture, PictureState, fit};
 use crate::ui::popover::Popover;
+use crate::ui::rich_text::Spoilers;
 use crate::ui::source_view::{SourceState, SourceView};
 use crate::ui::text::{Text, TextStyle, Tone};
 use crate::ui::theme::SPACE_4;
@@ -285,6 +288,34 @@ impl Conversation {
             }));
         })
         .detach();
+    }
+
+    /// Shows spoiler `spoiler` of message `id` while it reads `formatted`,
+    /// for as long as Loaf runs.
+    fn reveal(&mut self, id: &SharedString, formatted: &Formatted, spoiler: usize, cx: &mut Context<Self>) {
+        let revealed = cx.default_global::<RevealedSpoilers>();
+        let shown = revealed.0.entry(id.clone()).or_insert_with(|| Revealed {
+            formatted: formatted.clone(),
+            spoilers: BTreeSet::new(),
+        });
+        if shown.formatted != *formatted {
+            *shown = Revealed {
+                formatted: formatted.clone(),
+                spoilers: BTreeSet::new(),
+            };
+        }
+        shown.spoilers.insert(spoiler);
+        let index = self
+            .timeline
+            .read(cx)
+            .rows()
+            .iter()
+            .position(|row| row.id() == Some(id));
+        if let Some(index) = index {
+            self.list
+                .update(cx, |list, cx| list.apply(ListChange::Set { index }, cx));
+        }
+        cx.notify();
     }
 
     /// Shows message `id`'s `image` full size: the whole file the
@@ -643,11 +674,28 @@ impl ShownDelivery {
     }
 }
 
+/// The spoilers shown while Loaf runs, by the message that holds them.
+#[derive(Default)]
+struct RevealedSpoilers(BTreeMap<SharedString, Revealed>);
+
+impl Global for RevealedSpoilers {}
+
+/// A message's spoilers shown: their numbers, while it reads `formatted`;
+/// an edit covers them again.
+struct Revealed {
+    /// What the message read when they were shown.
+    formatted: Formatted,
+    /// Their numbers.
+    spoilers: BTreeSet<usize>,
+}
+
 /// What a shown message holds.
 #[derive(Clone)]
 enum ShownBody {
     /// Words, or what stands in for an event Loaf can't draw.
     Words(MessageBody),
+    /// Words with formatting, their spoilers as revealed when drawn.
+    Formatted(Formatted),
     /// An image, drawn as it arrives.
     Image(Arc<Image>),
     /// A message that is only a link: the image its page offers, else the
@@ -714,11 +762,33 @@ enum ShownRow {
 }
 
 /// A message's words: formatted when it has formatting, else `body`.
-fn words(body: &str, formatted: Option<&Formatted>) -> MessageBody {
+fn words(body: &str, formatted: Option<&Formatted>) -> ShownBody {
     formatted.map_or_else(
-        || MessageBody::Text(body.to_owned().into()),
-        |formatted| MessageBody::Formatted(formatted.clone()),
+        || ShownBody::Words(MessageBody::Text(body.to_owned().into())),
+        |formatted| ShownBody::Formatted(formatted.clone()),
     )
+}
+
+/// Message `id`'s spoilers while it reads `formatted`: those shown so
+/// far, a click on another revealed through `conversation`.
+fn spoilers_of(
+    id: &SharedString,
+    formatted: &Formatted,
+    conversation: &WeakEntity<Conversation>,
+    cx: &App,
+) -> Spoilers {
+    let revealed = cx
+        .try_global::<RevealedSpoilers>()
+        .and_then(|revealed| revealed.0.get(id))
+        .filter(|shown| shown.formatted == *formatted)
+        .map_or_else(BTreeSet::new, |shown| shown.spoilers.clone());
+    let (named, reading, conversation) = (id.clone(), formatted.clone(), conversation.clone());
+    let on_reveal = Arc::new(move |spoiler, cx: &mut App| {
+        drop(conversation.update(cx, |conversation, cx| {
+            conversation.reveal(&named, &reading, spoiler, cx);
+        }));
+    });
+    Spoilers::new(revealed, on_reveal)
 }
 
 impl From<&TimelineRow> for ShownRow {
@@ -735,9 +805,9 @@ impl From<&TimelineRow> for ShownRow {
                 let body = match &message.content {
                     MessageContent::Text(text) => match (text.lone_link(), text.formatted.clone()) {
                         (Some(link), Some(words)) => ShownBody::Link { link, words },
-                        (Some(_) | None, _) => ShownBody::Words(words(&text.body, text.formatted.as_ref())),
+                        (Some(_) | None, _) => words(&text.body, text.formatted.as_ref()),
                     },
-                    MessageContent::Notice(notice) => ShownBody::Words(words(&notice.body, notice.formatted.as_ref())),
+                    MessageContent::Notice(notice) => words(&notice.body, notice.formatted.as_ref()),
                     MessageContent::Image(image) => ShownBody::Image(Arc::new(image.clone())),
                     MessageContent::Unknown(unknown) => {
                         ShownBody::Words(MessageBody::RawJson(unknown.json.clone().into()))
@@ -780,7 +850,9 @@ impl ShownBody {
     ) -> MessageBody {
         let (state, size) = match pictures.update(cx, |pictures, cx| pictures.link_state(id, link, cx)) {
             LinkShown::Picture { state, size } => (state, size),
-            LinkShown::Words(None) => return MessageBody::Formatted(words.clone()),
+            LinkShown::Words(None) => {
+                return MessageBody::Formatted(words.clone(), spoilers_of(id, words, conversation, cx));
+            }
             LinkShown::Words(Some(why)) => {
                 return MessageBody::Noted {
                     text: link.url().as_str().to_owned().into(),
@@ -817,6 +889,9 @@ impl ShownBody {
     ) -> MessageBody {
         let image = match self {
             Self::Words(body) => return body.clone(),
+            Self::Formatted(formatted) => {
+                return MessageBody::Formatted(formatted.clone(), spoilers_of(id, formatted, conversation, cx));
+            }
             Self::Image(image) => image,
             Self::Link { link, words } => return Self::draw_link(id, link, words, conversation, pictures, cx),
         };

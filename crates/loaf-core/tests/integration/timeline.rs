@@ -1836,7 +1836,7 @@ async fn a_notice_in_html_carries_its_formatted_text() {
 
     let formatted = first_notice(rows.rows()).formatted.unwrap();
 
-    assert_eq!(formatted.html(), embed);
+    assert_eq!(formatted.html(|_| false), embed);
 }
 
 #[tokio::test]

@@ -4,10 +4,13 @@
 use alloc::sync::Arc;
 use core::cell::RefCell;
 use core::iter::repeat_n;
+use core::slice;
 use core::time::Duration;
 use std::io::Cursor;
 
-use gpui::{Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px};
+use gpui::{
+    Background, Bounds, Modifiers, Pixels, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px,
+};
 use image::codecs::gif::GifEncoder;
 use loaf_core::links::LinkPreviewError;
 use loaf_core::ports::settings_store::SettingsStore as _;
@@ -21,6 +24,7 @@ use loaf_core::test_support::{
     mount_sends,
 };
 use loaf_core::timeline::{Date, Delivery, LoadError, MediaError, SendError, TimelineRow, Timestamp};
+use loaf_desktop::ui::theme::Scheme;
 use loaf_desktop::{Bridge, messages};
 use serde_json::json;
 use tokio::time::{sleep, timeout};
@@ -1511,6 +1515,161 @@ fn a_formatted_link_only_message_still_shows_its_pages_gif(cx: &mut TestAppConte
     pick(cx, "general");
 
     wait_for(cx, &picture("shown"));
+}
+
+/// The blocks covering spoilers in message `id`'s formatted text, left to
+/// right, in window pixels.
+#[expect(clippy::float_arithmetic, reason = "scaled pixels back to window pixels")]
+fn covers(cx: &mut VisualTestContext, id: &str) -> Vec<Bounds<Pixels>> {
+    let shown = bounds(cx, &rich_text(id));
+    let mut covers: Vec<Bounds<Pixels>> = cx.update(|window, cx| {
+        let cover = Background::from(cx.global::<Scheme>().ink_muted);
+        let scale = window.scale_factor();
+        window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| quad.background == cover)
+            .map(|quad| {
+                let drawn = quad.bounds;
+                Bounds::new(
+                    point(px(drawn.origin.x.0 / scale), px(drawn.origin.y.0 / scale)),
+                    gpui::size(px(drawn.size.width.0 / scale), px(drawn.size.height.0 / scale)),
+                )
+            })
+            .filter(|cover| shown.contains(&cover.center()))
+            .collect()
+    });
+    covers.sort_by(|one, other| one.origin.x.as_f32().total_cmp(&other.origin.x.as_f32()));
+    covers
+}
+
+#[gpui::test]
+fn a_spoiler_is_covered(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let spoiler = formatted(
+        "$1",
+        "it was <span data-mx-spoiler>the butler</span>",
+        "it was the butler",
+    );
+    let (cx, _chat) = Chat::open(cx, &ports, &[room("general", &[spoiler])]);
+
+    pick(cx, "general");
+    wait_for(cx, &rich_text("$1"));
+
+    assert_eq!(covers(cx, "$1").len(), 1);
+}
+
+#[gpui::test]
+fn a_click_on_a_spoiler_reveals_it(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let spoiler = formatted(
+        "$1",
+        "it was <span data-mx-spoiler>the butler</span>",
+        "it was the butler",
+    );
+    let (cx, _chat) = Chat::open(cx, &ports, &[room("general", &[spoiler])]);
+    pick(cx, "general");
+    wait_for(cx, &rich_text("$1"));
+    let cover = covers(cx, "$1")[0];
+
+    cx.simulate_click(cover.center(), Modifiers::none());
+    cx.run_until_parked();
+
+    assert_eq!(covers(cx, "$1"), []);
+    assert_eq!(cx.opened_url(), None);
+}
+
+#[gpui::test]
+fn revealing_one_spoiler_leaves_the_next_covered(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let spoilers = formatted(
+        "$1",
+        "<span data-mx-spoiler>the butler</span> and <span data-mx-spoiler>the cook</span>",
+        "the butler and the cook",
+    );
+    let (cx, _chat) = Chat::open(cx, &ports, &[room("general", &[spoilers])]);
+    pick(cx, "general");
+    wait_for(cx, &rich_text("$1"));
+    let [first, second] = covers(cx, "$1")[..] else {
+        panic!("two covers");
+    };
+
+    cx.simulate_click(first.center(), Modifiers::none());
+    cx.run_until_parked();
+
+    let left = covers(cx, "$1");
+    assert_eq!(left.len(), 1);
+    assert!(
+        left[0].origin.x >= first.right(),
+        "{left:?} after {first:?}, {second:?}"
+    );
+}
+
+#[gpui::test]
+fn a_revealed_spoiler_stays_revealed_after_another_room(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let spoiler = formatted(
+        "$1",
+        "it was <span data-mx-spoiler>the butler</span>",
+        "it was the butler",
+    );
+    let (cx, _chat) = Chat::open(cx, &ports, &[room("general", &[spoiler]), room("random", &[])]);
+    pick(cx, "general");
+    wait_for(cx, &rich_text("$1"));
+    let cover = covers(cx, "$1")[0];
+    cx.simulate_click(cover.center(), Modifiers::none());
+    cx.run_until_parked();
+
+    pick(cx, "random");
+    wait_until_gone(cx, &rich_text("$1"));
+    pick(cx, "general");
+    wait_for(cx, &rich_text("$1"));
+
+    assert_eq!(covers(cx, "$1"), []);
+}
+
+#[gpui::test]
+fn an_edit_covers_a_revealed_spoiler_again(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let spoiler = formatted(
+        "$1",
+        "it was <span data-mx-spoiler>the butler</span>",
+        "it was the butler",
+    );
+    let (cx, chat) = Chat::open(cx, &ports, &[room("general", slice::from_ref(&spoiler))]);
+    pick(cx, "general");
+    wait_for(cx, &rich_text("$1"));
+    let cover = covers(cx, "$1")[0];
+    cx.simulate_click(cover.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(covers(cx, "$1"), []);
+    let edit = SyncedEvent::raw(json!({
+        "type": "m.room.message",
+        "event_id": "$2",
+        "sender": "@mika:example.org",
+        "origin_server_ts": SENT + 1,
+        "content": {
+            "msgtype": "m.notice",
+            "body": "* it was the cook",
+            "m.new_content": {
+                "msgtype": "m.notice",
+                "body": "it was the cook",
+                "format": "org.matrix.custom.html",
+                "formatted_body": "it was <span data-mx-spoiler>the cook</span>",
+            },
+            "m.relates_to": {"rel_type": "m.replace", "event_id": "$1"},
+        },
+    }));
+
+    chat.synced.set(
+        &[
+            room("general", &[spoiler, edit]),
+            SyncedRoom::space("!loaf:example.org", "Loaf"),
+        ],
+        2,
+    );
+
+    wait_until(cx, |cx| covers(cx, "$1").len() == 1);
 }
 
 #[gpui::test]

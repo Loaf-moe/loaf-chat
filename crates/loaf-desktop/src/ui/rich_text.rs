@@ -1,5 +1,8 @@
 //! A message's formatted text, set in Loaf's type and colours.
 
+use alloc::collections::BTreeSet;
+use alloc::sync::Arc;
+
 use gpui::{
     App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
     StyleRefinement, Styled as _, Window, div, rems,
@@ -10,9 +13,31 @@ use loaf_core::timeline::Formatted;
 use crate::ui::text::{TextStyle, Tone};
 use crate::ui::theme::Scheme;
 
+/// What a click on a covered spoiler does, given its number.
+pub type OnReveal = Arc<dyn Fn(usize, &mut App) + Send + Sync>;
+
+/// Which of formatted text's spoilers show, and what a click on a covered
+/// one does.
+#[derive(Clone)]
+pub struct Spoilers {
+    /// The numbers of the spoilers shown; the rest are covered.
+    revealed: BTreeSet<usize>,
+    /// What a click on a covered one does.
+    on_reveal: OnReveal,
+}
+
+impl Spoilers {
+    /// The spoilers numbered in `revealed` shown, a click on another
+    /// handed to `on_reveal`.
+    #[must_use]
+    pub fn new(revealed: BTreeSet<usize>, on_reveal: OnReveal) -> Self {
+        Self { revealed, on_reveal }
+    }
+}
+
 /// Formatted text: paragraphs, quotes, lists, headings, code and links,
-/// selectable, with links that open in the browser. Tests find it by
-/// `rich-text {name}`.
+/// selectable, with links that open in the browser and spoilers covered
+/// until clicked. Tests find it by `rich-text {name}`.
 #[derive(IntoElement)]
 pub struct RichText {
     /// Names it in the window's selection.
@@ -23,16 +48,25 @@ pub struct RichText {
     html: SharedString,
     /// The colour of its words.
     tone: Tone,
+    /// What a click on a covered spoiler does.
+    on_reveal: OnReveal,
 }
 
 impl RichText {
-    /// `formatted` in body type and ink, as `id`, named `name`.
-    pub fn new(id: impl Into<ElementId>, name: impl Into<SharedString>, formatted: &Formatted) -> Self {
+    /// `formatted` in body type and ink, as `id`, named `name`, with its
+    /// spoilers as `spoilers` has them.
+    pub fn new(
+        id: impl Into<ElementId>,
+        name: impl Into<SharedString>,
+        formatted: &Formatted,
+        spoilers: &Spoilers,
+    ) -> Self {
         Self {
             id: id.into(),
             name: name.into(),
-            html: formatted.html().to_owned().into(),
+            html: formatted.html(|spoiler| spoilers.revealed.contains(&spoiler)).into(),
             tone: Tone::Ink,
+            on_reveal: Arc::clone(&spoilers.on_reveal),
         }
     }
 
@@ -49,6 +83,7 @@ impl RenderOnce for RichText {
         let scheme = *cx.global::<Scheme>();
         let dark = gpui_component::Theme::global(cx).mode.is_dark();
         let name = self.name;
+        let on_reveal = self.on_reveal;
         let quote = StyleRefinement::default()
             .border_color(scheme.accent)
             .text_color(self.tone.color(&scheme));
@@ -60,6 +95,7 @@ impl RenderOnce for RichText {
             .with_selection(scheme.selection)
             .with_code_background(scheme.surface_sunken)
             .with_border(scheme.border)
+            .with_spoiler(scheme.ink_muted)
             .with_paragraph_gap(rems(0.5))
             .with_blockquote_style(quote);
         TextStyle::Body
@@ -67,6 +103,17 @@ impl RenderOnce for RichText {
             .debug_selector(move || format!("rich-text {name}"))
             .w_full()
             .min_w_0()
-            .child(TextView::html(self.id, self.html).style(style))
+            .child(TextView::html(self.id, self.html).style(style).on_link_click(
+                move |url, _, _, cx| match spoiler_of(url) {
+                    Some(spoiler) => on_reveal(spoiler, cx),
+                    None => cx.open_url(url),
+                },
+            ))
     }
+}
+
+/// The number of the covered spoiler a link to `url` reveals; `None` for
+/// a link elsewhere.
+fn spoiler_of(url: &str) -> Option<usize> {
+    url.strip_prefix("#spoiler-")?.parse().ok()
 }

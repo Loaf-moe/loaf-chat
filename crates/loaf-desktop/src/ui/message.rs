@@ -22,7 +22,7 @@ use crate::ui::icon::IconName;
 use crate::ui::loading_loaf::LoadingLoaf;
 use crate::ui::motion::part_key;
 use crate::ui::picture::Picture;
-use crate::ui::rich_text::RichText;
+use crate::ui::rich_text::{RichText, Spoilers};
 use crate::ui::selectable_text::SelectableText;
 use crate::ui::text::{Text, TextStyle, Tone};
 use crate::ui::theme::{ICON_SM, LINE_HAIRLINE, RADIUS_LG, SPACE_1, SPACE_2, SPACE_3, SPACE_4, Scheme};
@@ -50,8 +50,9 @@ const EMOTE_LINE: Pixels = px(22.0);
 pub enum MessageBody {
     /// What the person typed, shown whole with its line breaks.
     Text(SharedString),
-    /// What the person wrote, with its formatting.
-    Formatted(Formatted),
+    /// What the person wrote, with its formatting, and which of its
+    /// spoilers show.
+    Formatted(Formatted, Spoilers),
     /// An image.
     Picture(Picture),
     /// What the person typed, with a quiet line under it saying something
@@ -290,11 +291,11 @@ fn draw_body(id: &SharedString, body: MessageBody, tone: Tone, scheme: &Scheme) 
             .min_w_0()
             .child(SelectableText::new(key, TextStyle::Body, text).tone(tone)),
         MessageBody::Picture(picture) => div().debug_selector(name).py(SPACE_1).child(picture),
-        MessageBody::Formatted(formatted) => div()
+        MessageBody::Formatted(formatted, spoilers) => div()
             .debug_selector(name)
             .w_full()
             .min_w_0()
-            .child(RichText::new(key, id.clone(), &formatted).tone(tone)),
+            .child(RichText::new(key, id.clone(), &formatted, &spoilers).tone(tone)),
         MessageBody::Noted { text, note } => div()
             .debug_selector(name)
             .w_full()

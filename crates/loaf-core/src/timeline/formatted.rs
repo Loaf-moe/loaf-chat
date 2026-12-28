@@ -1,6 +1,8 @@
 //! A message's formatted text: its `formatted_body`, cut down to the HTML
 //! the Matrix spec allows and Loaf draws.
 
+use core::mem;
+
 use ruma_html::{Html, NodeData, NodeRef, SanitizerConfig};
 use url::Url;
 
@@ -11,9 +13,31 @@ const LINKED: [&str; 3] = ["http", "https", "mailto"];
 
 /// A message's formatted text as HTML that holds only what Loaf allows:
 /// the spec's tags and attributes, links to the web and mail, no reply
-/// fallback, no images and no spoiler's words.
+/// fallback and no images, with its spoilers kept apart so each can be
+/// shown covered or revealed.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Formatted(String);
+pub struct Formatted(Vec<Part>);
+
+/// A run of formatted text: HTML as it is, or a spoiler.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Part {
+    /// HTML shown as it is.
+    Html(String),
+    /// A spoiler (`<span data-mx-spoiler>`).
+    Spoiler(Spoiler),
+}
+
+/// A spoiler's words, and why they are hidden.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Spoiler {
+    /// What the sender says it spoils, when they say.
+    reason: Option<String>,
+    /// Its HTML, shown when it is revealed.
+    revealed: String,
+    /// Its HTML with its links as their words, for under the cover, which
+    /// is itself a link.
+    covered: String,
+}
 
 impl Formatted {
     /// `html` as Loaf allows it; `None` when nothing in it would show.
@@ -25,11 +49,11 @@ impl Formatted {
             .remove_reply_fallback()
             .remove_elements(["script", "style"]);
         parsed.sanitize_with(&config);
-        let mut written = Written::default();
+        let mut written = Written::new(Links::Kept, Spoilers::Apart);
         for node in parsed.children() {
             written.node(&node);
         }
-        written.shows.then_some(Self(written.html))
+        written.shows.then(|| Self(written.parts()))
     }
 
     /// `body`, a plain-text body, with its web links as links; `None` when
@@ -63,23 +87,101 @@ impl Formatted {
         if linked { Self::from_html(&html) } else { None }
     }
 
-    /// The HTML.
+    /// The HTML, with the spoilers `revealed` names shown and the rest
+    /// covered. Spoilers are numbered from 0 in reading order. A covered
+    /// spoiler is its reason, when it has one, in `<em>`, then a link to
+    /// `#spoiler-N` around a `<span data-mx-spoiler>` that holds its words,
+    /// N being its number.
     #[must_use]
-    pub fn html(&self) -> &str {
-        &self.0
+    pub fn html(&self, revealed: impl Fn(usize) -> bool) -> String {
+        let mut html = String::new();
+        let mut number = 0;
+        for part in &self.0 {
+            match part {
+                Part::Html(shown) => html.push_str(shown),
+                Part::Spoiler(spoiler) => {
+                    if revealed(number) {
+                        html.push_str(&spoiler.revealed);
+                    } else {
+                        if let Some(reason) = &spoiler.reason {
+                            html.push_str("<em>");
+                            html.push_str(&escaped(reason, false));
+                            html.push_str("</em> ");
+                        }
+                        html.push_str("<a href=\"#spoiler-");
+                        html.push_str(&number.to_string());
+                        html.push_str("\"><span data-mx-spoiler>");
+                        html.push_str(&spoiler.covered);
+                        html.push_str("</span></a>");
+                    }
+                    number = number.saturating_add(1);
+                }
+            }
+        }
+        html
     }
 }
 
+/// What becomes of a link as HTML is written.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Links {
+    /// A link to the web or mail stays one.
+    Kept,
+    /// Every link is only its words.
+    Words,
+}
+
+/// What becomes of a spoiler as HTML is written.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Spoilers {
+    /// Each is a part of its own.
+    Apart,
+    /// Each is only its words: inside another spoiler.
+    Words,
+}
+
 /// HTML being written out of a sanitized tree.
-#[derive(Default)]
 struct Written {
-    /// What is written so far.
+    /// The parts finished so far.
+    parts: Vec<Part>,
+    /// The HTML written since the last part.
     html: String,
     /// Whether any of it shows: words that aren't only whitespace.
     shows: bool,
+    /// What becomes of links.
+    links: Links,
+    /// What becomes of spoilers.
+    spoilers: Spoilers,
 }
 
 impl Written {
+    /// Nothing written yet, with `links` and `spoilers` as given.
+    const fn new(links: Links, spoilers: Spoilers) -> Self {
+        Self {
+            parts: Vec::new(),
+            html: String::new(),
+            shows: false,
+            links,
+            spoilers,
+        }
+    }
+
+    /// The parts written, the HTML since the last one included.
+    fn parts(mut self) -> Vec<Part> {
+        if !self.html.is_empty() {
+            self.parts.push(Part::Html(self.html));
+        }
+        self.parts
+    }
+
+    /// `node`'s children written as HTML with `links`, inside a spoiler,
+    /// and whether any of it shows.
+    fn inside_spoiler(node: &NodeRef, links: Links) -> (String, bool) {
+        let mut written = Self::new(links, Spoilers::Words);
+        written.children(node);
+        (written.html, written.shows)
+    }
+
     /// Writes `node` and what it holds.
     fn node(&mut self, node: &NodeRef) {
         match node.data() {
@@ -93,14 +195,27 @@ impl Written {
                         .find(|attr| &*attr.name.local == wanted)
                         .map(|attr| attr.value.to_string())
                 };
+                let spoiler = (name == "span").then(|| attr("data-mx-spoiler")).flatten();
                 if name == "img" {
                     if let Some(alt) = attr("alt") {
                         self.text(&alt);
                     }
-                } else if name == "span" && attr("data-mx-spoiler").is_some() {
-                    self.html.push_str("<em>spoiler</em>");
-                    self.shows = true;
-                } else if name == "a" && !attr("href").is_some_and(|href| linked(&href)) {
+                } else if let Some(reason) = spoiler.as_deref().filter(|_| self.spoilers == Spoilers::Apart) {
+                    let (revealed, shows) = Self::inside_spoiler(node, Links::Kept);
+                    let (covered, _) = Self::inside_spoiler(node, Links::Words);
+                    let reason = Some(reason.trim().to_owned()).filter(|reason| !reason.is_empty());
+                    self.shows |= shows || reason.is_some();
+                    if !self.html.is_empty() {
+                        self.parts.push(Part::Html(mem::take(&mut self.html)));
+                    }
+                    self.parts.push(Part::Spoiler(Spoiler {
+                        reason,
+                        revealed,
+                        covered,
+                    }));
+                } else if spoiler.is_some()
+                    || (name == "a" && (self.links == Links::Words || !attr("href").is_some_and(|href| linked(&href))))
+                {
                     self.children(node);
                 } else {
                     self.html.push('<');
@@ -206,9 +321,14 @@ fn escaped(text: &str, in_attribute: bool) -> String {
 mod unit_tests {
     use super::*;
 
-    /// What `html` becomes.
+    /// What `html` becomes, every spoiler covered.
     fn allowed(html: &str) -> Option<String> {
-        Formatted::from_html(html).map(|formatted| formatted.html().to_owned())
+        Formatted::from_html(html).map(|formatted| formatted.html(|_| false))
+    }
+
+    /// What `html` becomes with the spoilers `revealed` says shown.
+    fn revealing(html: &str, revealed: impl Fn(usize) -> bool) -> String {
+        Formatted::from_html(html).unwrap().html(revealed)
     }
 
     #[test]
@@ -254,11 +374,67 @@ mod unit_tests {
     }
 
     #[test]
-    fn a_spoilers_words_are_hidden() {
+    fn a_covered_spoiler_keeps_its_words_inside_its_link_and_cover() {
         assert_eq!(
-            allowed(r#"it was <span data-mx-spoiler="plot">the butler</span>"#).as_deref(),
-            Some("it was <em>spoiler</em>")
+            allowed("it was <span data-mx-spoiler>the <strong>butler</strong></span>").as_deref(),
+            Some(r##"it was <a href="#spoiler-0"><span data-mx-spoiler>the <strong>butler</strong></span></a>"##)
         );
+    }
+
+    #[test]
+    fn a_revealed_spoiler_is_its_words() {
+        assert_eq!(
+            revealing(
+                "it was <span data-mx-spoiler>the <strong>butler</strong></span>",
+                |_| true
+            ),
+            "it was the <strong>butler</strong>"
+        );
+    }
+
+    #[test]
+    fn a_covered_spoilers_reason_shows_before_it() {
+        assert_eq!(
+            allowed(r#"<span data-mx-spoiler=" book &lt;2&gt; ">twist</span>"#).as_deref(),
+            Some(r##"<em>book &lt;2&gt;</em> <a href="#spoiler-0"><span data-mx-spoiler>twist</span></a>"##)
+        );
+    }
+
+    #[test]
+    fn a_reason_of_only_whitespace_shows_nothing() {
+        assert_eq!(
+            allowed(r#"<span data-mx-spoiler="  ">twist</span>"#).as_deref(),
+            Some(r##"<a href="#spoiler-0"><span data-mx-spoiler>twist</span></a>"##)
+        );
+    }
+
+    #[test]
+    fn spoilers_are_numbered_in_order_and_revealed_one_by_one() {
+        let html = "<span data-mx-spoiler>a</span>, <span data-mx-spoiler>b</span>";
+        assert_eq!(
+            revealing(html, |spoiler| spoiler == 1),
+            r##"<a href="#spoiler-0"><span data-mx-spoiler>a</span></a>, b"##
+        );
+    }
+
+    #[test]
+    fn a_spoiler_inside_a_spoiler_counts_once() {
+        let html = "<span data-mx-spoiler>a <span data-mx-spoiler>b</span></span>";
+        assert_eq!(
+            allowed(html).as_deref(),
+            Some(r##"<a href="#spoiler-0"><span data-mx-spoiler>a b</span></a>"##)
+        );
+        assert_eq!(revealing(html, |spoiler| spoiler == 0), "a b");
+    }
+
+    #[test]
+    fn a_link_in_a_covered_spoiler_keeps_only_its_words() {
+        let html = r#"<span data-mx-spoiler>see <a href="https://loaf.moe/">here</a></span>"#;
+        assert_eq!(
+            allowed(html).as_deref(),
+            Some(r##"<a href="#spoiler-0"><span data-mx-spoiler>see here</span></a>"##)
+        );
+        assert_eq!(revealing(html, |_| true), r#"see <a href="https://loaf.moe/">here</a>"#);
     }
 
     #[test]
@@ -284,7 +460,7 @@ mod unit_tests {
         let linked = Formatted::from_plain("see https://loaf.moe/a?b=1&c=2 now").unwrap();
 
         assert_eq!(
-            linked.html(),
+            linked.html(|_| false),
             r#"see <a href="https://loaf.moe/a?b=1&amp;c=2">https://loaf.moe/a?b=1&amp;c=2</a> now"#
         );
     }
@@ -294,7 +470,7 @@ mod unit_tests {
         let linked = Formatted::from_plain("(look: https://loaf.moe/x). ok? https://loaf.moe/y!").unwrap();
 
         assert_eq!(
-            linked.html(),
+            linked.html(|_| false),
             r#"(look: <a href="https://loaf.moe/x">https://loaf.moe/x</a>). ok? <a href="https://loaf.moe/y">https://loaf.moe/y</a>!"#
         );
     }
@@ -304,7 +480,7 @@ mod unit_tests {
         let linked = Formatted::from_plain("<https://loaf.moe/x>").unwrap();
 
         assert_eq!(
-            linked.html(),
+            linked.html(|_| false),
             r#"&lt;<a href="https://loaf.moe/x">https://loaf.moe/x</a>&gt;"#
         );
     }
@@ -314,7 +490,7 @@ mod unit_tests {
         let linked = Formatted::from_plain("https://en.wikipedia.org/wiki/Loaf_(bread)").unwrap();
 
         assert_eq!(
-            linked.html(),
+            linked.html(|_| false),
             r#"<a href="https://en.wikipedia.org/wiki/Loaf_(bread)">https://en.wikipedia.org/wiki/Loaf_(bread)</a>"#
         );
     }
@@ -324,7 +500,7 @@ mod unit_tests {
         let linked = Formatted::from_plain("1 < 2 & <b>\nhttp://loaf.moe").unwrap();
 
         assert_eq!(
-            linked.html(),
+            linked.html(|_| false),
             r#"1 &lt; 2 &amp; &lt;b&gt;<br><a href="http://loaf.moe/">http://loaf.moe</a>"#
         );
     }
