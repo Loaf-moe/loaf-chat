@@ -100,7 +100,7 @@ Which crates do the work (each put to Chris by name):
 | VP8 and VP9 decode on NVIDIA | `kodecs-nvenc`, with the two codecs added in Loaf's copy and offered upstream | this doc's call, on the pattern of the profile option |
 | AV1 and VP9 decode on macOS | the same `videotoolbox` crate, through its raw calls | this doc's call, inside the `unsafe` Chris allowed |
 | VP8 and VP9 decode in software | `vpx-rs` 0.2 on the system's libvpx | Chris, 2026-12-27: "Yes, add them" |
-| AV1 decode in software | `dav1d` 0.12 on the system's libdav1d | same |
+| AV1 decode in software | `dav1d` 0.12 on the system's libdav1d; of a frame that holds several pictures (spatial layers) the last, highest one is drawn | same |
 
 kodecs is a month old and changes fast (0.x, breaking minor versions), so
 each kodecs crate is pinned to an exact version.
@@ -128,8 +128,9 @@ side. Loaf uses both.
   frame rate without being reopened, and the camera runs at one rate.
 - LiveKit only moves these requests forward while frames arrive, so they
   are read once per frame and nothing polls on a timer.
-- The stream is 1280 by 720 at 30 frames a second, the camera's size
-  today. Starting bitrate: 1.7 Mbit/s, LiveKit's own figure for this size
+- The stream is 30 frames a second at the size of the camera's pictures:
+  1280 by 720 is asked of the camera, and a camera that gives another
+  size is encoded and sent at that size. Starting bitrate: 1.7 Mbit/s, LiveKit's own figure for this size
   (this doc's pick, a tuning number; LiveKit's targets replace it as soon
   as the call reports them).
 - Every backend encodes Constrained Baseline with no frame reordering,
@@ -337,9 +338,10 @@ libva 1.24), 2026-12-28:
   decoder's pictures stay on the GPU and read back within 8 of their
   source, a stream that changes size is followed, and a picture is still
   readable after its decoder is dropped.
-- VA-API encode copies each camera picture twice: once to pack its rows
-  as `kodecs-vaapi` takes them, once into the GPU's surface. A camera
-  that hands over GPU buffers would need neither.
+- VA-API encode copies each camera picture once, into the GPU's surface:
+  the camera's conversion already packs the rows as `kodecs-vaapi` takes
+  them. A picture that isn't packed (none is made today) is packed first.
+  A camera that hands over GPU buffers would need no copy.
 - `cros-codecs` asks for a new frame for every picture, so VP9 and AV1
   decode makes and exports one VA surface a picture. Nothing is copied;
   reusing surfaces is a later saving.
@@ -387,8 +389,11 @@ Typed, per CLAUDE.md. Working shape:
 types are plain blocking values; the desktop adapter gives each its own
 thread: one for the camera's encoder, one per received track being drawn.
 
-The camera's encoder is opened on its own thread, and the camera starts
-only once it has opened. The capture hands each picture over without
+The camera's encoder is opened on its own thread, for the size of the
+first picture the camera gives, and opened again for a picture of another
+size; the new encoder starts with a keyframe and keeps the bitrate last
+asked for. An encoder that doesn't open stops the camera the way one that
+fails does. The capture hands each picture over without
 waiting: one picture waits while another is encoded, and a picture taken
 while one already waits is dropped, so a slow encoder lowers the frame
 rate and never delays the camera or the self view. An encoder that fails
@@ -437,7 +442,9 @@ It gains two sources:
   holds the decoded picture until the next frame of its stream replaces
   it or the stream is no longer painted, so the decoder writes nothing
   into a buffer that can still be drawn. A buffer that fails to import
-  draws nothing and is logged once. wgpu-hal 30.0.2 documents
+  draws nothing and is logged once, and the renderer tells the picture
+  (`GpuNv12::mark_not_imported`): the feed's pictures are read back into
+  memory from the next one on, for as long as the feed lasts. wgpu-hal 30.0.2 documents
   the call as taking single-plane buffers only, and VA-API exports NV12 as
   one buffer holding both planes, so the same buffer is imported twice at
   the two planes' offsets. The device must be created with
@@ -476,17 +483,19 @@ format.
 | Path | Copies and conversions of ours |
 |---|---|
 | Own camera to the encoder, macOS | none: VideoToolbox reads the camera's pixel buffer |
-| Own camera to the software encoder, macOS | one copy of the pixel buffer's planes into memory |
+| Own camera to the software encoder, macOS | one copy of the pixel buffer's planes into memory, one pass splitting the chroma pairs into the two planes OpenH264 takes |
 | Own camera to the screen, macOS | none: the same pixel buffer is drawn |
-| Own camera to the encoder, Linux, VA-API | one conversion (YUYV to NV12, 0.63 ms measured at 720p), one copy into the encoder's GPU surface |
+| Own camera to the encoder, Linux, VA-API | one conversion (YUYV to NV12 with its rows packed as the encoder takes them; the spike's loop took 0.63 ms at 720p, the shipped loop is not timed on that machine), one copy into the encoder's GPU surface |
 | Own camera to the encoder, Linux, NVENC | the same conversion, one upload to the GPU |
+| Own camera to the software encoder, Linux | the same conversion, one pass splitting the chroma pairs into the two planes OpenH264 takes |
 | Own camera to the screen, Linux | one upload of the same NV12 picture |
 | Encoded frame to LiveKit, both | one copy of the access unit, inside LiveKit |
 | Received video decoded by VideoToolbox | none: the decoder's pixel buffer is drawn |
 | Received video decoded by VA-API | none: the decoder's GPU buffer is imported and drawn |
 | Received video, Linux, NVIDIA | one download, one upload: `kodecs-nvenc` can't hand out a buffer the renderer can import |
+| Received video decoded by VA-API, where the buffer isn't imported | one download, one upload |
 | Received video decoded in software, AV1 | one upload of dav1d's own planes; the shader converts |
-| Received video decoded in software, H.264, VP8, VP9 | one copy of the decoder's planes, then one upload; the shader converts |
+| Received video decoded in software, H.264, VP8, VP9 | one copy of the decoder's planes, row by row without the padding the decoder keeps beside them, then one upload; the shader converts |
 
 Measured 2026-12-26 on the AMD machine (Radeon RX 9070, Mesa 26.3.3): the
 camera's own buffer can't be given to VA-API. Mesa refuses it at 1280 by

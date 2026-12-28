@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::thread::{self, JoinHandle};
 
 use gpui::{SurfaceSource, VideoRotation, VideoStream, YuvMatrix, YuvRange};
-use loaf_codecs::{CapturedPicture, Nv12Picture, Plane, Size};
+use loaf_codecs::{CapturedPicture, Nv12Picture, Size};
 use loaf_core::calls::{Camera, CameraChoice, CameraError, CameraId, CameraStep, Cameras};
 use v4l::buffer::{Flags as BufferFlags, Type};
 use v4l::capability::Flags;
@@ -170,7 +170,9 @@ impl Layout {
 
     /// The NV12 picture of `yuyv`, a frame of this layout; `None` when
     /// `yuyv` is shorter than a whole frame. Each pair of rows gives one
-    /// row of chroma, the mean of the two rows' samples.
+    /// row of chroma, the mean of the two rows' samples. The picture's
+    /// rows are packed in one piece of memory, as a GPU's encoder takes
+    /// them.
     fn convert(self, yuyv: &[u8]) -> Option<Nv12Picture> {
         let size = Size::new(self.width, self.height)?;
         let width = usize::try_from(self.width).ok()?;
@@ -179,27 +181,35 @@ impl Layout {
         // Four bytes hold two pixels: their lumas, with one blue and one
         // red sample between them.
         let row = width.div_ceil(2).checked_mul(4)?;
-        let mut luma = Vec::with_capacity(width.checked_mul(height)?);
-        let mut chroma = Vec::with_capacity(row.checked_mul(height.div_ceil(2))?.div_ceil(2));
-        for pair in yuyv.get(..self.bytes)?.chunks(stride.checked_mul(2)?) {
+        // A row of chroma is as long as half a row of the camera's.
+        let chroma_row = row.div_ceil(2);
+        let luma_bytes = width.checked_mul(height)?;
+        let mut packed = vec![0; luma_bytes.checked_add(chroma_row.checked_mul(height.div_ceil(2))?)?];
+        let (luma, chroma) = packed.split_at_mut(luma_bytes);
+        let pairs_of_rows = yuyv.get(..self.bytes)?.chunks(stride.checked_mul(2)?);
+        let lumas = luma.chunks_mut(width.checked_mul(2)?);
+        for ((pair, lumas_of_pair), chroma_of_pair) in pairs_of_rows.zip(lumas).zip(chroma.chunks_mut(chroma_row)) {
             let upper = pair.get(..row)?;
             // A picture with an odd number of rows ends in a row alone.
             let lower = pair.get(stride..).and_then(|rest| rest.get(..row));
-            for rows in [Some(upper), lower].into_iter().flatten() {
-                luma.extend(rows.iter().step_by(2).take(width));
+            // Of a row of odd width, the last pair's second luma is left
+            // out.
+            let kept = [Some(upper), lower]
+                .into_iter()
+                .flatten()
+                .flat_map(|from| from.iter().step_by(2).take(width));
+            for (to, from) in lumas_of_pair.iter_mut().zip(kept) {
+                *to = *from;
             }
             let (above, below) = (
                 upper.iter().skip(1).step_by(2),
                 lower.unwrap_or(upper).iter().skip(1).step_by(2),
             );
-            chroma.extend(above.zip(below).map(|(first, second)| first.midpoint(*second)));
+            for (to, (first, second)) in chroma_of_pair.iter_mut().zip(above.zip(below)) {
+                *to = first.midpoint(*second);
+            }
         }
-        let chroma_stride = u32::try_from(row.div_ceil(2)).ok()?;
-        Nv12Picture::new(
-            size,
-            Plane::new(luma.into(), self.width),
-            Plane::new(chroma.into(), chroma_stride),
-        )
+        Nv12Picture::from_packed(packed, size)
     }
 }
 
@@ -444,6 +454,15 @@ mod unit_tests {
 
         assert_eq!(picture.luma().bytes(), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
         assert_eq!(picture.chroma().bytes(), [105, 205, 85, 185, 120, 220, 70, 170]);
+    }
+
+    #[test]
+    fn a_converted_picture_is_packed_for_a_gpu_encoder() {
+        let yuyv = [10, 100, 20, 200, 0, 0, 30, 110, 40, 210];
+
+        let picture = Layout::new(2, 2, 6).unwrap().convert(&yuyv).unwrap();
+
+        assert_eq!(picture.packed(), Some([10, 20, 30, 40, 105, 205].as_slice()));
     }
 
     #[test]

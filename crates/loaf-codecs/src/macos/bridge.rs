@@ -5,7 +5,6 @@
     reason = "the VideoToolbox, CoreMedia and CoreVideo calls that no crate wraps safely"
 )]
 
-use alloc::sync::Arc;
 use core::ffi::c_void;
 use core::fmt;
 use core::ptr::{self, NonNull};
@@ -133,7 +132,7 @@ impl PixelBuffer {
             // is dropped.
             let bytes = unsafe { guard.plane_data(plane) }?;
             let stride = u32::try_from(guard.bytes_per_row_of_plane(plane)).ok()?;
-            Some(Plane::new(Arc::from(bytes), stride))
+            Some(Plane::lent_by(bytes.to_vec(), stride))
         };
         self.size()
             .and_then(|size| Nv12Picture::new(size, copy_of(0)?, copy_of(1)?))

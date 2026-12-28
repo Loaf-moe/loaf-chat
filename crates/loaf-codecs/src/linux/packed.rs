@@ -1,12 +1,10 @@
 //! NV12 with its rows packed together, as the GPU's encoders take a picture
-//! from memory and as a picture read back from the GPU arrives: every luma
-//! row and then every chroma row, each exactly as wide as the picture.
+//! from memory: every luma row and then every chroma row, each exactly as
+//! wide as the picture.
 
-use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use crate::error::BackendError;
-use crate::picture::{Nv12Picture, Plane, Size};
+use crate::picture::{Nv12Picture, Plane};
 
 /// Writes `picture` into `packed` as the encoder takes it: every luma row
 /// and then every chroma row, each exactly as wide as the picture.
@@ -35,48 +33,13 @@ fn pack_rows(plane: &Plane, row_bytes: u32, rows: u32, packed: &mut Vec<u8>) {
     }
 }
 
-/// The picture of `size` whose rows `bytes` holds packed together: every
-/// luma row, then every chroma row.
-pub(crate) fn unpacked(bytes: Vec<u8>, size: Size) -> Result<Nv12Picture, BackendError> {
-    let luma_bytes = usize::try_from(u64::from(size.width()).saturating_mul(u64::from(size.height())))
-        .ok()
-        .ok_or(BackendError::NotEightBit420)?;
-    let bytes = Arc::new(bytes);
-    let luma = Plane::lent_by(
-        Rows {
-            bytes: Arc::clone(&bytes),
-            from: 0,
-            to: luma_bytes,
-        },
-        size.width(),
-    );
-    let chroma = Plane::lent_by(
-        Rows {
-            to: bytes.len(),
-            bytes,
-            from: luma_bytes,
-        },
-        size.width().next_multiple_of(2),
-    );
-    Nv12Picture::new(size, luma, chroma).ok_or(BackendError::NotEightBit420)
-}
-
-/// One plane's rows inside a downloaded picture's bytes.
-struct Rows {
-    /// The whole picture.
-    #[expect(
-        clippy::rc_buffer,
-        reason = "the Vec is the download's own memory, which an Arc<[u8]> would copy"
-    )]
-    bytes: Arc<Vec<u8>>,
-    /// Where the plane starts.
-    from: usize,
-    /// Where the plane ends.
-    to: usize,
-}
-
-impl AsRef<[u8]> for Rows {
-    fn as_ref(&self) -> &[u8] {
-        self.bytes.get(self.from..self.to).unwrap_or(&[])
+/// `picture` as the encoder takes it: its own rows where it was made
+/// packed, and otherwise a copy of them written into `scratch`.
+pub(crate) fn packed_of<'rows>(picture: &'rows Nv12Picture, scratch: &'rows mut Vec<u8>) -> &'rows [u8] {
+    if let Some(rows) = picture.packed() {
+        rows
+    } else {
+        pack(picture, scratch);
+        scratch
     }
 }

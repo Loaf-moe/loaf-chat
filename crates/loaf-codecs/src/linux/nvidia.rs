@@ -14,8 +14,8 @@ use kodecs_nvenc::encode::{self, Color, Force, Framerate, Profile, Rate};
 use crate::backend::{DecodeFailure, DecoderBackend, EncoderBackend};
 use crate::encoder::{EncodedFrame, EncoderConfig, FrameKind, Keyframe};
 use crate::error::BackendError;
-use crate::linux::packed::{pack, unpacked};
-use crate::picture::{Bitrate, CapturedPicture, Codec, DecodedPicture, Size, Timestamp};
+use crate::linux::packed::packed_of;
+use crate::picture::{Bitrate, CapturedPicture, Codec, DecodedPicture, Nv12Picture, Size, Timestamp};
 
 /// The card codecs are opened on: the first one.
 const FIRST_CARD: usize = 0;
@@ -76,12 +76,13 @@ impl NvidiaEncoder {
 
 impl EncoderBackend for NvidiaEncoder {
     fn encode(&mut self, picture: &CapturedPicture, keyframe: Keyframe) -> Result<Option<EncodedFrame>, BackendError> {
-        pack(&*picture.in_memory()?, &mut self.packed);
+        let in_memory = picture.in_memory()?;
+        let rows = packed_of(&in_memory, &mut self.packed);
         let mut input = match self.on_the_card.take() {
             Some(buffer) => buffer,
             None => Buffer::new(&self.card, self.size)?,
         };
-        input.upload(&self.packed)?;
+        input.upload(rows)?;
         let force = match keyframe {
             Keyframe::Forced => Force::Idr,
             Keyframe::AsNeeded => Force::None,
@@ -153,7 +154,8 @@ impl DecoderBackend for NvidiaDecoder {
             .buffer
             .download(&mut bytes)
             .map_err(|error| DecodeFailure::Backend(error.into()))?;
-        unpacked(bytes, size)
+        Nv12Picture::from_packed(bytes, size)
+            .ok_or(BackendError::NotEightBit420)
             .map(|in_memory| Some(DecodedPicture::Nv12(in_memory)))
             .map_err(DecodeFailure::Backend)
     }

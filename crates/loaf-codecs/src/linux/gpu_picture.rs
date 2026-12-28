@@ -11,7 +11,6 @@ use libva::DrmPrimeSurfaceDescriptor;
 
 use crate::backend::BackendName;
 use crate::error::{BackendError, BackendFailure, DecoderError};
-use crate::linux::packed::unpacked;
 use crate::linux::vaapi_cros;
 use crate::picture::{Nv12Picture, Size};
 
@@ -184,11 +183,11 @@ impl GpuNv12Picture {
         match &*self.buffer {
             Buffer::Exported(frame) => {
                 let frame = frame.download()?;
-                unpacked(frame.data, self.size)
+                Nv12Picture::from_packed(frame.data, self.size).ok_or(BackendError::NotEightBit420)
             }
             Buffer::OfOnePicture { coded } => {
                 let bytes = vaapi_cros::read_back(self.fd(), *coded, self.size, self.modifier, self.planes)?;
-                unpacked(bytes, self.size)
+                Nv12Picture::from_packed(bytes, self.size).ok_or(BackendError::NotEightBit420)
             }
         }
     }

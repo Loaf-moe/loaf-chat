@@ -17,7 +17,7 @@ use loaf_core::calls::{PictureId, PictureKind};
 use loaf_core::ports::media_engine::MediaPicture;
 
 use super::lock;
-use super::picture_decoder::{PictureDecoder, ReceivedFrame};
+use super::picture_decoder::{PictureDecoder, ReceivedFrame, Wanted};
 use crate::ui::video::VideoFeed;
 
 /// The frames of the pictures the engine's connections carry: each
@@ -51,9 +51,16 @@ impl Pictures {
 struct Shown {
     /// The picture's newest frame.
     feed: VideoFeed,
-    /// What the picture is received through; `None` for this device's own
-    /// camera.
-    subscription: Option<Arc<dyn PictureSubscription>>,
+    /// How the picture is received; `None` for one of this device's own.
+    received: Option<Received>,
+}
+
+/// How a picture someone else sends is received.
+struct Received {
+    /// What it is received through.
+    subscription: Arc<dyn PictureSubscription>,
+    /// Whether its frames are wanted, as its decoder reads it.
+    wanted: Wanted,
 }
 
 /// What a picture someone else sends is received through.
@@ -78,33 +85,47 @@ impl PictureFrames {
     }
 
     /// Receives the pictures `drawn` and no other: the backend stops
-    /// sending the rest until they are drawn again.
+    /// sending the rest until they are drawn again. A picture that is no
+    /// longer drawn shows nothing, and the frames still on their way to
+    /// it are let go, so it starts from a new frame when it is drawn
+    /// again.
     pub fn set_drawn(&self, drawn: &[PictureId]) {
         let pictures = lock(&self.pictures);
         for (id, shown) in &pictures.shown {
-            if let Some(subscription) = &shown.subscription {
-                subscription.set_received(drawn.contains(id));
+            let Some(received) = &shown.received else {
+                continue;
+            };
+            let is_drawn = drawn.contains(id);
+            received.subscription.set_received(is_drawn);
+            if received.wanted.get() && !is_drawn {
+                received.wanted.set(false);
+                shown.feed.clear();
+            } else {
+                received.wanted.set(is_drawn);
             }
         }
     }
 
     /// A new picture someone else sends, received through `subscription`:
-    /// its id and the feed its frames go into. It isn't received until it
-    /// is drawn.
+    /// its id, the feed its frames go into, and whether its frames are
+    /// wanted, for what decodes them. It isn't received until it is drawn.
     #[must_use]
-    pub fn add_received(&self, subscription: Arc<dyn PictureSubscription>) -> (PictureId, VideoFeed) {
+    pub fn add_received(&self, subscription: Arc<dyn PictureSubscription>) -> (PictureId, VideoFeed, Wanted) {
         let mut pictures = lock(&self.pictures);
         let id = pictures.next_id();
-        let feed = VideoFeed::new();
+        let (feed, wanted) = (VideoFeed::new(), Wanted::new(false));
         subscription.set_received(false);
         pictures.shown.insert(
             id,
             Shown {
                 feed: feed.clone(),
-                subscription: Some(subscription),
+                received: Some(Received {
+                    subscription,
+                    wanted: wanted.clone(),
+                }),
             },
         );
-        (id, feed)
+        (id, feed, wanted)
     }
 
     /// A new picture of this device's own, whose frames are in `feed`.
@@ -112,13 +133,7 @@ impl PictureFrames {
     pub fn add_own(&self, feed: VideoFeed) -> PictureId {
         let mut pictures = lock(&self.pictures);
         let id = pictures.next_id();
-        pictures.shown.insert(
-            id,
-            Shown {
-                feed,
-                subscription: None,
-            },
-        );
+        pictures.shown.insert(id, Shown { feed, received: None });
         id
     }
 
@@ -274,12 +289,12 @@ impl ConnectionPictures {
             if self.remote.contains_key(&track_id) {
                 continue;
             }
-            let (id, feed) = self.frames.add_received(Arc::new(publication));
+            let (id, feed, wanted) = self.frames.add_received(Arc::new(publication));
             self.remote.insert(
                 track_id,
                 RemotePicture {
                     picture: MediaPicture { identity, kind, id },
-                    _decoder: decoder_of(track.rtc_track(), feed),
+                    _decoder: decoder_of(track.rtc_track(), feed, wanted),
                 },
             );
         }
@@ -316,13 +331,13 @@ impl Drop for ConnectionPictures {
 /// lets them all go and asks the sender for a keyframe: about a second.
 const WAITING_FRAMES: usize = 30;
 
-/// Starts decoding the frames of `track` into `feed`; `None` when the
-/// system doesn't start the decoder's thread, which leaves the picture
-/// without frames. Needs a Tokio runtime.
-fn decoder_of(track: RtcVideoTrack, feed: VideoFeed) -> Option<PictureDecoder> {
+/// Starts decoding the frames of `track` into `feed` while they are
+/// `wanted`; `None` when the system doesn't start the decoder's thread,
+/// which leaves the picture without frames. Needs a Tokio runtime.
+fn decoder_of(track: RtcVideoTrack, feed: VideoFeed, wanted: Wanted) -> Option<PictureDecoder> {
     let mut options = NativeEncodedVideoStreamOptions::default();
     options.max_pending_frames = Some(WAITING_FRAMES);
-    PictureDecoder::start(NativeEncodedVideoStream::new(track, options), feed)
+    PictureDecoder::start(NativeEncodedVideoStream::new(track, options), feed, wanted)
         .inspect_err(|error| tracing::error!(%error, "a picture's decoder thread couldn't be started"))
         .ok()
 }
@@ -382,6 +397,7 @@ mod unit_tests {
 
     use super::super::lock;
     use super::{ConnectionPictures, PictureFrames, PictureSubscription, picture_kind};
+    use crate::test_support::grey_frame;
     use crate::ui::video::VideoFeed;
 
     #[test]
@@ -464,8 +480,8 @@ mod unit_tests {
     fn a_picture_is_received_only_while_it_is_drawn() {
         let frames = PictureFrames::default();
         let (camera, screen) = (FakeSubscription::default(), FakeSubscription::default());
-        let (camera_id, _) = frames.add_received(camera.subscription());
-        let (_, _) = frames.add_received(screen.subscription());
+        let (camera_id, _, _) = frames.add_received(camera.subscription());
+        let (_, _, _) = frames.add_received(screen.subscription());
 
         frames.set_drawn(&[camera_id]);
         assert_eq!((camera.received(), screen.received()), (Some(true), Some(false)));
@@ -475,12 +491,27 @@ mod unit_tests {
     }
 
     #[test]
+    fn a_picture_that_stops_being_drawn_shows_nothing_and_isnt_decoded() {
+        let frames = PictureFrames::default();
+        let (id, feed, wanted) = frames.add_received(FakeSubscription::default().subscription());
+        assert!(!wanted.get(), "nothing is decoded before the picture is drawn");
+        frames.set_drawn(&[id]);
+        assert!(wanted.get());
+        feed.show(grey_frame());
+
+        frames.set_drawn(&[]);
+
+        assert!(!feed.has_frame());
+        assert!(!wanted.get());
+    }
+
+    #[test]
     fn a_picture_that_starts_while_none_is_drawn_isnt_received() {
         let frames = PictureFrames::default();
         let camera = FakeSubscription::default();
         frames.set_drawn(&[]);
 
-        let (_, _) = frames.add_received(camera.subscription());
+        let (_, _, _) = frames.add_received(camera.subscription());
 
         assert_eq!(camera.received(), Some(false));
     }

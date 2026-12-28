@@ -69,7 +69,7 @@ impl Size {
 
     /// The size of a plane holding one sample for every two by two
     /// pixels, rounded up.
-    const fn halved(self) -> (u32, u32) {
+    pub(crate) const fn halved(self) -> (u32, u32) {
         (self.width().div_ceil(2), self.height().div_ceil(2))
     }
 }
@@ -175,6 +175,21 @@ impl Plane {
         }
     }
 
+    /// A copy of `rows` rows of `row_bytes` samples out of `lent`, where
+    /// they lie `stride` bytes apart: in the copy they lie one after
+    /// another. `None` when `lent` is too short for them. The last row
+    /// lent may end where its samples do.
+    #[must_use]
+    pub fn of_rows_in(lent: &[u8], stride: usize, row_bytes: u32, rows: u32) -> Option<Self> {
+        let row = usize::try_from(row_bytes).ok()?;
+        let count = usize::try_from(rows).ok()?;
+        let mut copy = Vec::with_capacity(row.checked_mul(count)?);
+        for from in lent.chunks(stride.max(1)).take(count) {
+            copy.extend_from_slice(from.get(..row)?);
+        }
+        (stride >= row && copy.len() == row.checked_mul(count)?).then(|| Self::lent_by(copy, row_bytes))
+    }
+
     /// The rows, one after another.
     #[must_use]
     pub fn bytes(&self) -> &[u8] {
@@ -187,15 +202,11 @@ impl Plane {
         self.stride
     }
 
-    /// Whether the plane holds `rows` rows of `row_bytes` bytes. The last
-    /// row may end where its samples do.
+    /// Whether the plane holds `rows` whole rows, each of at least
+    /// `row_bytes` bytes: what reads a plane reads every row to its
+    /// stride.
     fn holds(&self, row_bytes: u32, rows: u32) -> bool {
-        let Some(last_row) = rows.checked_sub(1) else {
-            return true;
-        };
-        let needed = u64::from(self.stride)
-            .saturating_mul(u64::from(last_row))
-            .saturating_add(u64::from(row_bytes));
+        let needed = u64::from(self.stride).saturating_mul(u64::from(rows));
         self.stride >= row_bytes && u64::try_from(self.bytes().len()).is_ok_and(|held| held >= needed)
     }
 }
@@ -210,6 +221,30 @@ pub struct Nv12Picture {
     luma: Plane,
     /// Two bytes for every two by two pixels.
     chroma: Plane,
+    /// The rows of both planes in one piece of memory, for a picture
+    /// made packed.
+    packed: Option<Rows>,
+}
+
+/// Some of the bytes of a piece of memory that is shared.
+#[derive(Debug, Clone)]
+struct Rows {
+    /// The memory.
+    #[expect(
+        clippy::rc_buffer,
+        reason = "the Vec is the memory handed over, which an Arc<[u8]> would copy"
+    )]
+    bytes: Arc<Vec<u8>>,
+    /// Where the rows start.
+    from: usize,
+    /// Where they end.
+    to: usize,
+}
+
+impl AsRef<[u8]> for Rows {
+    fn as_ref(&self) -> &[u8] {
+        self.bytes.get(self.from..self.to).unwrap_or(&[])
+    }
 }
 
 impl Nv12Picture {
@@ -222,7 +257,41 @@ impl Nv12Picture {
             size,
             luma,
             chroma,
+            packed: None,
         })
+    }
+
+    /// The picture of `size` whose rows `bytes` holds packed together:
+    /// every luma row, each as wide as the picture, then every chroma
+    /// row, each a whole number of pairs. `None` when `bytes` is too
+    /// short for those rows. The picture keeps `bytes` and copies
+    /// nothing.
+    #[must_use]
+    pub fn from_packed(bytes: Vec<u8>, size: Size) -> Option<Self> {
+        let (pairs, rows) = size.halved();
+        let chroma_stride = pairs.checked_mul(2)?;
+        let luma_bytes = usize::try_from(u64::from(size.width()).checked_mul(u64::from(size.height()))?).ok()?;
+        let chroma_bytes = usize::try_from(u64::from(chroma_stride).checked_mul(u64::from(rows))?).ok()?;
+        let end = luma_bytes.checked_add(chroma_bytes)?;
+        let bytes = Arc::new(bytes);
+        let rows_in = |from, to| Rows {
+            bytes: Arc::clone(&bytes),
+            from,
+            to,
+        };
+        (bytes.len() >= end).then(|| Self {
+            size,
+            luma: Plane::lent_by(rows_in(0, luma_bytes), size.width()),
+            chroma: Plane::lent_by(rows_in(luma_bytes, end), chroma_stride),
+            packed: Some(rows_in(0, end)),
+        })
+    }
+
+    /// The picture's rows packed together, for a picture that was made
+    /// so: what a GPU's encoder takes from memory.
+    #[must_use]
+    pub fn packed(&self) -> Option<&[u8]> {
+        self.packed.as_ref().map(AsRef::as_ref)
     }
 
     /// Its size.
@@ -303,8 +372,17 @@ pub enum CapturedPicture {
     PixelBuffer(PixelBuffer),
 }
 
-/// A decoded picture, as it can be drawn.
 impl CapturedPicture {
+    /// The picture's size; `None` for a pixel buffer with an empty side.
+    #[must_use]
+    pub fn size(&self) -> Option<Size> {
+        match self {
+            Self::Nv12(picture) => Some(picture.size()),
+            #[cfg(target_os = "macos")]
+            Self::PixelBuffer(buffer) => buffer.size(),
+        }
+    }
+
     /// The picture in memory: itself, or a copy of the pixel buffer it is
     /// in.
     #[cfg_attr(
@@ -323,6 +401,7 @@ impl CapturedPicture {
     }
 }
 
+/// A decoded picture, as it can be drawn.
 #[derive(Debug, Clone)]
 pub enum DecodedPicture {
     /// I420 in memory, from a software decoder.
@@ -396,9 +475,62 @@ pub(crate) mod unit_tests {
     #[test]
     fn a_plane_may_have_rows_wider_than_the_picture() {
         let size = Size::new(4, 2).unwrap();
-        // Rows of 6 bytes; the last row needs only the picture's 4.
+        let luma = Plane::new(vec![0; 12].into(), 6);
+
+        assert!(Nv12Picture::new(size, luma, Plane::new(vec![0; 6].into(), 6)).is_some());
+    }
+
+    #[test]
+    fn a_packed_picture_is_read_as_planes_and_whole() {
+        // 3 by 3: three luma rows of 3, then two chroma rows of 4.
+        let bytes: Vec<u8> = (1..=17).collect();
+
+        let picture = Nv12Picture::from_packed(bytes.clone(), Size::new(3, 3).unwrap()).unwrap();
+
+        assert_eq!((picture.luma().bytes(), picture.luma().stride()), (&bytes[..9], 3));
+        assert_eq!((picture.chroma().bytes(), picture.chroma().stride()), (&bytes[9..], 4));
+        assert_eq!(picture.packed(), Some(bytes.as_slice()));
+    }
+
+    #[test]
+    fn packed_bytes_too_few_for_the_size_are_no_picture() {
+        assert!(Nv12Picture::from_packed(vec![0; 11], Size::new(4, 2).unwrap()).is_none());
+    }
+
+    #[test]
+    fn bytes_after_a_packed_picture_are_left_out() {
+        let picture = Nv12Picture::from_packed(vec![0; 16], Size::new(4, 2).unwrap()).unwrap();
+
+        assert_eq!(picture.chroma().bytes().len(), 4);
+        assert_eq!(picture.packed().map(<[u8]>::len), Some(12));
+    }
+
+    #[test]
+    fn a_picture_made_of_two_planes_isnt_packed() {
+        let size = Size::new(4, 2).unwrap();
+        let picture = Nv12Picture::new(size, Plane::new(vec![0; 8].into(), 4), Plane::new(vec![0; 4].into(), 4));
+
+        assert_eq!(picture.unwrap().packed(), None);
+    }
+
+    #[test]
+    fn a_plane_whose_last_row_ends_before_its_stride_is_refused() {
+        let size = Size::new(4, 2).unwrap();
+        // Rows of 6 bytes, the last cut where the picture's 4 end: a
+        // renderer reads whole rows.
         let luma = Plane::new(vec![0; 10].into(), 6);
 
-        assert!(Nv12Picture::new(size, luma, Plane::new(vec![0; 4].into(), 6)).is_some());
+        assert!(Nv12Picture::new(size, luma, Plane::new(vec![0; 6].into(), 6)).is_none());
+    }
+
+    #[test]
+    fn rows_copied_out_of_wider_ones_lie_one_after_another() {
+        // Two rows of 3 samples, 5 bytes apart, the last cut short.
+        let lent = [1, 2, 3, 0, 0, 4, 5, 6];
+
+        let plane = Plane::of_rows_in(&lent, 5, 3, 2).unwrap();
+
+        assert_eq!((plane.bytes(), plane.stride()), (&[1, 2, 3, 4, 5, 6][..], 3));
+        assert!(Plane::of_rows_in(&lent, 5, 3, 3).is_none(), "a third row isn't there");
     }
 }

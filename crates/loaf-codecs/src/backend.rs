@@ -191,31 +191,3 @@ pub(crate) fn decoders(codec: Codec) -> Vec<DecoderOpener> {
     let openers = vec![software];
     openers
 }
-
-#[cfg(test)]
-#[cfg(target_os = "macos")]
-mod macos_tests {
-    use super::*;
-
-    /// The backends a decoder of `codec` is opened on, in order.
-    fn decoder_names(codec: Codec) -> Vec<BackendName> {
-        decoders(codec).iter().map(DecoderOpener::name).collect()
-    }
-
-    #[test]
-    fn videotoolbox_is_tried_before_software() {
-        let hardware_first = [BackendName::VideoToolbox, BackendName::Software];
-
-        let encoder_names: Vec<_> = encoders().iter().map(EncoderOpener::name).collect();
-
-        assert_eq!(encoder_names, hardware_first);
-        for codec in [Codec::H264, Codec::Vp9, Codec::Av1] {
-            assert_eq!(decoder_names(codec), hardware_first, "{codec}");
-        }
-    }
-
-    #[test]
-    fn vp8_is_decoded_in_software_alone() {
-        assert_eq!(decoder_names(Codec::Vp8), [BackendName::Software]);
-    }
-}

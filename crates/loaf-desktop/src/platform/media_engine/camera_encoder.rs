@@ -13,8 +13,6 @@ use loaf_codecs::{
 };
 use loaf_core::calls::CameraError;
 
-use crate::platform::camera::{CAPTURE_HEIGHT, CAPTURE_WIDTH};
-
 /// How many frames a second the camera's track is encoded for.
 const FRAMES_A_SECOND: u32 = 30;
 
@@ -28,8 +26,8 @@ const THREAD_NAME: &str = "camera-encoder";
 /// Where the camera's encoded frames go to be sent, and what the far side
 /// asks of the encoder.
 pub(super) trait EncodedSource: Send + 'static {
-    /// Hands over one encoded frame.
-    fn capture(&self, frame: &EncodedFrame);
+    /// Hands over one encoded frame of a picture of `size`.
+    fn capture(&self, frame: &EncodedFrame, size: Size);
 
     /// Whether a keyframe was asked for since this was last called.
     fn take_keyframe_request(&self) -> bool;
@@ -39,7 +37,7 @@ pub(super) trait EncodedSource: Send + 'static {
 }
 
 impl EncodedSource for NativeVideoSource {
-    fn capture(&self, frame: &EncodedFrame) {
+    fn capture(&self, frame: &EncodedFrame, size: Size) {
         // A source with no track yet takes no frame, and none is owed it.
         self.capture_encoded_frame(&EncodedVideoFrame {
             codec: EncodedVideoCodec::H264,
@@ -51,8 +49,8 @@ impl EncodedSource for NativeVideoSource {
                 FrameKind::Delta => EncodedFrameType::Delta,
             },
             resolution: VideoResolution {
-                width: CAPTURE_WIDTH,
-                height: CAPTURE_HEIGHT,
+                width: size.width(),
+                height: size.height(),
             },
             frame_metadata: None,
         });
@@ -122,23 +120,25 @@ pub(super) struct CameraEncoder {
 }
 
 impl CameraEncoder {
-    /// Opens the encoder for the camera's track and starts encoding into
-    /// `source`. `report` gets why the encoder stopped, when it does.
+    /// Starts encoding the camera's pictures into `source`, with an
+    /// encoder opened for the size of the pictures the camera gives.
+    /// `report` gets why the encoder stopped, when it does: none opened,
+    /// or the one that ran failed.
     ///
     /// # Errors
     ///
-    /// Why no encoder opened, or its thread didn't start.
+    /// [`NotEncoded::Thread`] when the encoder's thread didn't start.
     pub(super) fn start(
         source: impl EncodedSource,
         report: impl Fn(NotEncoded) + Send + 'static,
     ) -> Result<Self, NotEncoded> {
-        Self::start_with(|| Encoder::open(camera_config()?), source, report)
+        Self::start_with(|size| Encoder::open(camera_config(size)?), source, report)
     }
 
-    /// [`Self::start`], with the encoder `open` opens on the thread that
-    /// then runs it.
+    /// [`Self::start`], with the encoders `open` opens on the thread that
+    /// then runs them.
     fn start_with<Opened>(
-        open: impl FnOnce() -> Result<Opened, EncoderError> + Send + 'static,
+        open: impl FnMut(Size) -> Result<Opened, EncoderError> + Send + 'static,
         source: impl EncodedSource,
         report: impl Fn(NotEncoded) + Send + 'static,
     ) -> Result<Self, NotEncoded>
@@ -146,29 +146,15 @@ impl CameraEncoder {
         Opened: PictureEncoder,
     {
         let (pictures, taken) = sync_channel(1);
-        let (opened, opening) = sync_channel(1);
         thread::Builder::new()
             .name(THREAD_NAME.to_owned())
             .spawn(move || {
-                let encoder = match open() {
-                    Ok(encoder) => encoder,
-                    Err(error) => return drop(opened.send(Err(error))),
-                };
-                // The start waits for this, so it is there to take it.
-                drop(opened.send(Ok(())));
-                if let Err(error) = encode_each(encoder, &taken, &source) {
+                if let Err(error) = encode_each(open, &taken, &source) {
                     report(error.into());
                 }
             })
             .map_err(NotEncoded::Thread)?;
-        match opening.recv() {
-            Ok(Ok(())) => Ok(Self { pictures }),
-            Ok(Err(error)) => Err(error.into()),
-            // The thread ended before it said how the open went.
-            Err(_) => Err(NotEncoded::Thread(io::Error::other(
-                "it ended while the encoder opened",
-            ))),
-        }
+        Ok(Self { pictures })
     }
 
     /// Hands `picture` to the encoder. It is dropped when the encoder is
@@ -181,44 +167,82 @@ impl CameraEncoder {
     }
 }
 
+/// An encoder that is open, and what it has done.
+struct Open<Opened> {
+    /// The size of the pictures it was opened for.
+    size: Size,
+    /// The encoder.
+    encoder: Opened,
+    /// Whether a frame of its has been sent.
+    has_sent: bool,
+}
+
 /// Encodes each picture from `pictures` into `source` until the camera's
-/// encoder is dropped. A keyframe is forced until one frame has been sent,
-/// and whenever `source` asks for one.
+/// encoder is dropped. An encoder is opened with `open` for the size of
+/// the first picture, and again for a picture of another size. A keyframe
+/// is forced until an encoder has sent one frame, and whenever `source`
+/// asks for one. The bitrate `source` last asked for is kept across
+/// encoders.
 ///
 /// # Errors
 ///
-/// The encoder's, when it fails and none replaces it.
-fn encode_each(
-    mut encoder: impl PictureEncoder,
+/// Why no encoder opened, or the encoder's own, when it fails and none
+/// replaces it.
+fn encode_each<Opened>(
+    mut open: impl FnMut(Size) -> Result<Opened, EncoderError>,
     pictures: &Receiver<CapturedPicture>,
     source: &impl EncodedSource,
-) -> Result<(), EncoderError> {
-    let mut has_sent = false;
+) -> Result<(), EncoderError>
+where
+    Opened: PictureEncoder,
+{
+    let mut current: Option<Open<Opened>> = None;
+    let mut bitrate = None;
     for picture in pictures {
-        if let Some(bitrate) = source.take_bitrate() {
-            encoder.set_bitrate(bitrate);
+        // A picture with an empty side holds nothing to encode.
+        let Some(size) = picture.size() else {
+            continue;
+        };
+        let wanted = source.take_bitrate();
+        bitrate = wanted.or(bitrate);
+        match (current.as_mut().filter(|open| open.size == size), wanted) {
+            (None, _) => {
+                let mut encoder = open(size)?;
+                if let Some(kept) = bitrate {
+                    encoder.set_bitrate(kept);
+                }
+                current = Some(Open {
+                    size,
+                    encoder,
+                    has_sent: false,
+                });
+            }
+            (Some(open), Some(asked)) => open.encoder.set_bitrate(asked),
+            (Some(_), None) => {}
         }
+        let Some(ready) = current.as_mut() else {
+            continue;
+        };
         let asked = source.take_keyframe_request();
-        let keyframe = if asked || !has_sent {
+        let keyframe = if asked || !ready.has_sent {
             Keyframe::Forced
         } else {
             Keyframe::AsNeeded
         };
-        if let Some(frame) = encoder.encode(&picture, keyframe)? {
-            source.capture(&frame);
-            has_sent = true;
+        if let Some(frame) = ready.encoder.encode(&picture, keyframe)? {
+            source.capture(&frame, size);
+            ready.has_sent = true;
         }
     }
     Ok(())
 }
 
-/// How the camera's track is encoded: at the size it is captured.
-fn camera_config() -> Result<EncoderConfig, EncoderError> {
-    let config = Size::new(CAPTURE_WIDTH, CAPTURE_HEIGHT)
-        .zip(FrameRate::new(FRAMES_A_SECOND))
+/// How the camera's track is encoded for pictures of `size`.
+fn camera_config(size: Size) -> Result<EncoderConfig, EncoderError> {
+    let config = FrameRate::new(FRAMES_A_SECOND)
         .zip(Bitrate::new(STARTING_BITS_A_SECOND))
-        .map(|((size, frame_rate), bitrate)| EncoderConfig::new(size, frame_rate, bitrate));
-    // The three are constants above zero.
+        .map(|(frame_rate, bitrate)| EncoderConfig::new(size, frame_rate, bitrate));
+    // The two are constants above zero.
     config.ok_or(EncoderError::NoEncoder { tried: Vec::new() })
 }
 
@@ -314,8 +338,9 @@ mod unit_tests {
 
     /// A source that records the frames it is given.
     struct FakeSource {
-        /// Each frame's kind, as it is captured.
-        captured: Sender<FrameKind>,
+        /// Each frame's kind and the size it is said to be, as it is
+        /// captured.
+        captured: Sender<(FrameKind, Size)>,
         /// Whether a viewer asked for a keyframe.
         keyframe_wanted: Arc<AtomicBool>,
         /// The bitrate the network asked for.
@@ -323,8 +348,8 @@ mod unit_tests {
     }
 
     impl EncodedSource for FakeSource {
-        fn capture(&self, frame: &EncodedFrame) {
-            self.captured.send(frame.kind).unwrap();
+        fn capture(&self, frame: &EncodedFrame, size: Size) {
+            self.captured.send((frame.kind, size)).unwrap();
         }
 
         fn take_keyframe_request(&self) -> bool {
@@ -345,8 +370,10 @@ mod unit_tests {
         encoder: CameraEncoder,
         /// What the fake encoder was asked for.
         asked: Arc<Mutex<Asked>>,
-        /// Each captured frame's kind.
-        captured: Receiver<FrameKind>,
+        /// Each captured frame's kind and size.
+        captured: Receiver<(FrameKind, Size)>,
+        /// The size each encoder was opened for.
+        opened: Receiver<Size>,
         /// Set to ask for a keyframe.
         keyframe_wanted: Arc<AtomicBool>,
         /// Set to ask for a bitrate.
@@ -358,28 +385,34 @@ mod unit_tests {
     impl Rig {
         /// A rig whose encoder gives `answers`, held at `gate` when there
         /// is one.
-        fn new(answers: Vec<Answer>, gate: Option<(Sender<()>, Receiver<()>)>) -> Self {
+        fn new(answers: Vec<Answer>, mut gate: Option<(Sender<()>, Receiver<()>)>) -> Self {
             let asked = Arc::new(Mutex::new(Asked::default()));
             let (captured_by, captured) = channel();
             let keyframe_wanted = Arc::new(AtomicBool::new(false));
             let bitrate_wanted = Arc::new(Mutex::new(None));
             let (report, stopped) = channel();
-            let fake = FakeEncoder {
-                asked: Arc::clone(&asked),
-                answers,
-                gate,
+            let (opened_for, opened) = channel();
+            let asked_of_each = Arc::clone(&asked);
+            // The gate goes to the first encoder opened.
+            let open = move |size| {
+                opened_for.send(size).unwrap();
+                Ok(FakeEncoder {
+                    asked: Arc::clone(&asked_of_each),
+                    answers: answers.clone(),
+                    gate: gate.take(),
+                })
             };
             let source = FakeSource {
                 captured: captured_by,
                 keyframe_wanted: Arc::clone(&keyframe_wanted),
                 bitrate_wanted: Arc::clone(&bitrate_wanted),
             };
-            let encoder =
-                CameraEncoder::start_with(move || Ok(fake), source, move |error| drop(report.send(error))).unwrap();
+            let encoder = CameraEncoder::start_with(open, source, move |error| drop(report.send(error))).unwrap();
             Self {
                 encoder,
                 asked,
                 captured,
+                opened,
                 keyframe_wanted,
                 bitrate_wanted,
                 stopped,
@@ -388,7 +421,13 @@ mod unit_tests {
 
         /// Sends a picture and waits for its frame to be captured.
         fn send_and_capture(&self) -> FrameKind {
-            self.encoder.send(picture());
+            self.send_and_capture_sized(4, 2).0
+        }
+
+        /// Sends a picture `width` by `height` and waits for its frame to
+        /// be captured.
+        fn send_and_capture_sized(&self, width: u32, height: u32) -> (FrameKind, Size) {
+            self.encoder.send(picture_sized(width, height));
             self.captured.recv_timeout(WAIT).unwrap()
         }
 
@@ -413,10 +452,40 @@ mod unit_tests {
 
     /// A 4 by 2 picture of mid grey.
     fn picture() -> CapturedPicture {
-        let size = Size::new(4, 2).unwrap();
-        let luma = Plane::new(vec![128; 8].into(), 4);
-        let chroma = Plane::new(vec![128; 4].into(), 4);
+        picture_sized(4, 2)
+    }
+
+    /// A picture of mid grey, `width` by `height`, both even.
+    fn picture_sized(width: u32, height: u32) -> CapturedPicture {
+        let size = Size::new(width, height).unwrap();
+        let samples = usize::try_from(width.strict_mul(height)).unwrap();
+        let luma = Plane::new(vec![128; samples].into(), width);
+        let chroma = Plane::new(vec![128; samples.div_ceil(2)].into(), width);
         CapturedPicture::Nv12(Nv12Picture::new(size, luma, chroma).unwrap())
+    }
+
+    #[test]
+    fn the_encoder_is_opened_for_the_size_of_the_cameras_pictures() {
+        let rig = Rig::new(vec![Answer::Frame], None);
+        let vga = Size::new(640, 480).unwrap();
+
+        let (_, said) = rig.send_and_capture_sized(640, 480);
+        rig.send_and_capture_sized(640, 480);
+
+        assert_eq!(said, vga, "the frame is sent as the size it was encoded at");
+        assert_eq!(rig.opened.try_iter().collect::<Vec<_>>(), [vga]);
+    }
+
+    #[test]
+    fn pictures_of_a_new_size_get_a_new_encoder_that_starts_with_a_keyframe() {
+        let rig = Rig::new(vec![Answer::Frame], None);
+        rig.send_and_capture_sized(640, 480);
+        rig.send_and_capture_sized(640, 480);
+
+        let (kind, said) = rig.send_and_capture_sized(320, 240);
+
+        assert_eq!((kind, said), (FrameKind::Key, Size::new(320, 240).unwrap()));
+        assert_eq!(rig.opened.try_iter().count(), 2);
     }
 
     #[test]
@@ -519,23 +588,26 @@ mod unit_tests {
     }
 
     #[test]
-    fn an_encoder_that_does_not_open_is_not_started() {
+    fn an_encoder_that_does_not_open_stops_the_camera_with_its_error() {
         let (captured_by, _captured) = channel();
         let source = FakeSource {
             captured: captured_by,
             keyframe_wanted: Arc::default(),
             bitrate_wanted: Arc::default(),
         };
-
-        let started = CameraEncoder::start_with(
-            || Err::<FakeEncoder, _>(EncoderError::NoEncoder { tried: Vec::new() }),
+        let (report, stopped) = channel();
+        let encoder = CameraEncoder::start_with(
+            |_| Err::<FakeEncoder, _>(EncoderError::NoEncoder { tried: Vec::new() }),
             source,
-            |_| {},
-        );
+            move |error| drop(report.send(error)),
+        )
+        .unwrap();
+
+        encoder.send(picture());
 
         assert!(matches!(
-            started,
-            Err(NotEncoded::Encoder(EncoderError::NoEncoder { tried: _ }))
+            stopped.recv_timeout(WAIT),
+            Ok(NotEncoded::Encoder(EncoderError::NoEncoder { tried: _ }))
         ));
     }
 }

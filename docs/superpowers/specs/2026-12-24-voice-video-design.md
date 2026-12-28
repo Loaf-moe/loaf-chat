@@ -717,7 +717,9 @@ started, stopped and chosen.
   pictures the pane draws (the cameras and the share on the stage while
   the call's voice channel is the open room, none otherwise) so the
   backend stops sending the rest. A picture that starts while it isn't
-  drawn is switched off as it is subscribed. Which share is on the stage
+  drawn is switched off as it is subscribed. A picture that stops being
+  drawn shows nothing, and frames of it still on their way aren't
+  decoded, so it starts from a keyframe when it is drawn again. Which share is on the stage
   is decided in one place (`voice_pane::staged`), for the pane and for
   what is received.
 - `ui/video.rs`: `VideoFeed`, a handle a producer writes its newest frame

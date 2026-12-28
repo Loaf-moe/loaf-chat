@@ -1,8 +1,6 @@
 //! VP8 and VP9 on the processor, through libvpx.
 
 use alloc::boxed::Box;
-use alloc::sync::Arc;
-use alloc::vec::Vec;
 
 use vpx_rs::dec::{CodecId, DecodedImageData, DecoderConfig};
 use vpx_rs::image::UVImagePlanes;
@@ -59,12 +57,15 @@ impl DecoderBackend for VpxDecoder {
         let UVImagePlanes::Separate(chroma) = planes.uv else {
             return Err(DecodeFailure::Backend(BackendError::NotEightBit420));
         };
+        // libvpx lends its rows until the next frame, wider than the
+        // picture; the copy's rows are the picture's.
         let picture = Size::new(image.width(), image.height()).and_then(|size| {
+            let (samples, rows) = size.halved();
             I420Picture::new(
                 size,
-                copy_of(luma, luma_stride)?,
-                copy_of(chroma.u, chroma.u_stride())?,
-                copy_of(chroma.v, chroma.v_stride())?,
+                Plane::of_rows_in(luma, luma_stride, size.width(), size.height())?,
+                Plane::of_rows_in(chroma.u, chroma.u_stride(), samples, rows)?,
+                Plane::of_rows_in(chroma.v, chroma.v_stride(), samples, rows)?,
             )
         });
         // A picture of a shape I420 can't hold is 4:2:2 or 4:4:4.
@@ -72,12 +73,6 @@ impl DecoderBackend for VpxDecoder {
             .map(|picture| Some(DecodedPicture::I420(picture)))
             .ok_or(DecodeFailure::Backend(BackendError::NotEightBit420))
     }
-}
-
-/// A copy of the rows in `bytes`, which libvpx lends until the next frame.
-fn copy_of(bytes: &[u8], stride: usize) -> Option<Plane> {
-    let copy: Vec<u8> = bytes.to_vec();
-    Some(Plane::new(Arc::from(copy), u32::try_from(stride).ok()?))
 }
 
 #[cfg(test)]
@@ -103,6 +98,9 @@ mod unit_tests {
         assert_eq!(first.size(), Size::new(128, 72).unwrap());
         let mean = samples::mean_luma(first);
         assert!((mean - 97.30_f64).abs() < 0.5_f64, "mean luma {mean}");
+        // libvpx's rows are wider than the picture; the copy's aren't.
+        assert_eq!((first.luma().bytes().len(), first.luma().stride()), (128 * 72, 128));
+        assert_eq!((first.blue().bytes().len(), first.blue().stride()), (64 * 36, 64));
     }
 
     #[test]

@@ -4,6 +4,7 @@
 use alloc::sync::Arc;
 use core::fmt::Display;
 use core::pin::pin;
+use core::sync::atomic::{AtomicBool, Ordering};
 use std::io;
 use std::thread;
 
@@ -52,6 +53,30 @@ pub(super) trait ReceivedFrame: Send + 'static {
     fn request_keyframe(&self);
 }
 
+/// Whether a picture's frames are wanted: it is drawn. Clones share the
+/// answer, between what decides it and what decodes the frames.
+#[derive(Clone, Debug)]
+pub struct Wanted(Arc<AtomicBool>);
+
+impl Wanted {
+    /// Frames that are `wanted` from the start, or aren't.
+    #[must_use]
+    pub fn new(wanted: bool) -> Self {
+        Self(Arc::new(AtomicBool::new(wanted)))
+    }
+
+    /// Whether the frames are wanted now.
+    #[must_use]
+    pub fn get(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    /// Wants the frames from now on, or stops wanting them.
+    pub fn set(&self, wanted: bool) {
+        self.0.store(wanted, Ordering::Relaxed);
+    }
+}
+
 /// The decoder of one received picture, on a thread of its own. Dropping
 /// it ends the thread after the frame it is decoding.
 pub(super) struct PictureDecoder {
@@ -60,8 +85,8 @@ pub(super) struct PictureDecoder {
 }
 
 impl PictureDecoder {
-    /// Decodes each of `frames` and shows it on `feed`, until this is
-    /// dropped or `frames` end. Needs a Tokio runtime.
+    /// Decodes each of `frames` that is `wanted` and shows it on `feed`,
+    /// until this is dropped or `frames` end. Needs a Tokio runtime.
     ///
     /// # Errors
     ///
@@ -69,6 +94,7 @@ impl PictureDecoder {
     pub(super) fn start<Frame>(
         frames: impl Stream<Item = Frame> + Send + Unpin + 'static,
         feed: VideoFeed,
+        wanted: Wanted,
     ) -> io::Result<Self>
     where
         Frame: ReceivedFrame,
@@ -76,7 +102,7 @@ impl PictureDecoder {
         let (stop, stopped) = oneshot::channel::<()>();
         let runtime = Handle::current();
         thread::Builder::new().name(THREAD_NAME.to_owned()).spawn(move || {
-            let mut drawing = Drawing::new(feed);
+            let mut drawing = Drawing::new(feed, wanted);
             let (mut frames, mut stopped) = (frames, stopped);
             runtime.block_on(async {
                 while let Either::Left((Some(frame), _)) = select(pin!(frames.next()), &mut stopped).await {
@@ -105,6 +131,8 @@ struct Drawing {
     stream: VideoStream,
     /// Where the decoded frames are shown.
     feed: VideoFeed,
+    /// Whether the picture's frames are wanted.
+    wanted: Wanted,
     /// Whether the last frame went without a warning: a run of failures
     /// is said once.
     is_quiet: bool,
@@ -115,12 +143,14 @@ struct Drawing {
 }
 
 impl Drawing {
-    /// Nothing decoded yet; frames will be shown on `feed`.
-    fn new(feed: VideoFeed) -> Self {
+    /// Nothing decoded yet; frames that are `wanted` will be shown on
+    /// `feed`.
+    fn new(feed: VideoFeed, wanted: Wanted) -> Self {
         Self {
             open: None,
             stream: VideoStream::new(),
             feed,
+            wanted,
             is_quiet: true,
             #[cfg(target_os = "linux")]
             is_reading_back: false,
@@ -138,6 +168,12 @@ impl Drawing {
     /// keyframe of a codec other than the open one's; a frame that can't
     /// be decoded asks its sender for a keyframe.
     fn take(&mut self, frame: &impl ReceivedFrame) {
+        if !self.wanted.get() {
+            // The frames that follow build on this one: the picture
+            // starts again from a keyframe.
+            self.open = None;
+            return;
+        }
         if frame.follows_a_gap() {
             return;
         }
@@ -167,6 +203,12 @@ impl Drawing {
                 Ok(surface) => {
                     self.is_quiet = true;
                     self.feed.show(surface);
+                    // The picture stopped being drawn while this frame
+                    // was decoded: it would be the first one shown when
+                    // the picture is drawn again.
+                    if !self.wanted.get() {
+                        self.feed.clear();
+                    }
                 }
                 Err(error) => self.warn(error),
             },
@@ -232,7 +274,8 @@ impl Drawing {
 
     /// `picture`, in the GPU buffer it was decoded into, as the stream's
     /// next frame: drawn from that buffer where the feed's window draws
-    /// GPU buffers, and read back into memory where it doesn't.
+    /// GPU buffers, and read back into memory where it doesn't or
+    /// couldn't import one.
     ///
     /// # Errors
     ///
@@ -249,7 +292,7 @@ impl Drawing {
             return self
                 .stream
                 .gpu_nv12_frame(
-                    Arc::new(GpuPixels::from(picture)),
+                    Arc::new(GpuPixels::new(picture, self.feed.gpu_buffers())),
                     YuvMatrix::default(),
                     YuvRange::default(),
                     rotation,
@@ -258,7 +301,9 @@ impl Drawing {
                 .map_err(NotDrawn::Planes);
         }
         if !self.is_reading_back {
-            tracing::info!("the window's renderer draws no GPU buffers: decoded pictures are read back into memory");
+            tracing::info!(
+                "the window's renderer doesn't draw this picture's GPU buffers: they are read back into memory"
+            );
         }
         self.is_reading_back = true;
         let in_memory = picture.download().map_err(NotDrawn::ReadBack)?;
@@ -449,6 +494,25 @@ mod unit_tests {
     }
 
     #[test]
+    fn an_i420_picture_with_rows_wider_than_it_is_drawn() {
+        // 4 by 2, in rows of 8 and 4 as a software decoder may keep them.
+        let picture = I420Picture::new(
+            Size::new(4, 2).unwrap(),
+            Plane::new(vec![128; 16].into(), 8),
+            Plane::new(vec![128; 4].into(), 4),
+            Plane::new(vec![128; 4].into(), 4),
+        );
+        let mut drawing = Drawing::new(VideoFeed::new(), Wanted::new(true));
+
+        let surface = drawing.surface_of(DecodedPicture::I420(picture.unwrap()), gpui::VideoRotation::None);
+
+        assert!(
+            matches!(&surface, Ok(SurfaceSource::Frame(frame)) if matches!(frame.pixels(), gpui::VideoPixels::I420(_))),
+            "{surface:?}"
+        );
+    }
+
+    #[test]
     fn an_nv12_picture_in_memory_is_drawn_as_nv12() {
         let size = Size::new(4, 2).unwrap();
         let picture = Nv12Picture::new(
@@ -456,7 +520,7 @@ mod unit_tests {
             Plane::new(vec![128; 8].into(), 4),
             Plane::new(vec![128; 4].into(), 4),
         );
-        let mut drawing = Drawing::new(VideoFeed::new());
+        let mut drawing = Drawing::new(VideoFeed::new(), Wanted::new(true));
 
         let surface = drawing
             .surface_of(DecodedPicture::Nv12(picture.unwrap()), gpui::VideoRotation::None)
@@ -495,7 +559,7 @@ mod unit_tests {
     fn a_picture_the_gpu_decoded_is_read_back_until_its_window_draws_gpu_buffers() {
         let sent = Sent::of_size(256, 1);
         let feed = VideoFeed::new();
-        let mut drawing = Drawing::new(feed.clone());
+        let mut drawing = Drawing::new(feed.clone(), Wanted::new(true));
 
         drawing.take(&sent.frame(0));
 
@@ -509,11 +573,37 @@ mod unit_tests {
         let sent = Sent::of_size(256, 1);
         let feed = VideoFeed::new();
         feed.note_renderer(Some(&importing_renderer()));
-        let mut drawing = Drawing::new(feed.clone());
+        let mut drawing = Drawing::new(feed.clone(), Wanted::new(true));
 
         drawing.take(&sent.frame(0));
 
         assert!(shows_a_gpu_buffer(&feed));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "needs a GPU with VA-API"]
+    fn a_picture_the_gpu_decoded_is_read_back_after_a_buffer_that_wasnt_imported() {
+        let sent = Sent::of_size(256, 2);
+        let feed = VideoFeed::new();
+        feed.note_renderer(Some(&importing_renderer()));
+        let mut drawing = Drawing::new(feed.clone(), Wanted::new(true));
+        drawing.take(&sent.frame(0));
+        let Some(SurfaceSource::Frame(first)) = feed.latest() else {
+            panic!("expected a frame");
+        };
+        let gpui::VideoPixels::Gpu(buffer) = first.pixels() else {
+            panic!("expected a picture in a GPU buffer");
+        };
+
+        // As the renderer does when it can't import the buffer.
+        buffer.mark_not_imported();
+        drawing.take(&sent.frame(1));
+
+        assert!(!shows_a_gpu_buffer(&feed));
+        // Another view of the feed doesn't bring the buffers back.
+        feed.note_renderer(Some(&importing_renderer()));
+        assert!(!feed.is_drawn_from_gpu_buffers());
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -521,7 +611,12 @@ mod unit_tests {
         let sent = Sent::new(3);
         let feed = VideoFeed::new();
         let (frames, mut received) = unbounded_channel();
-        let _decoder = PictureDecoder::start(stream::poll_fn(move |cx| received.poll_recv(cx)), feed.clone()).unwrap();
+        let _decoder = PictureDecoder::start(
+            stream::poll_fn(move |cx| received.poll_recv(cx)),
+            feed.clone(),
+            Wanted::new(true),
+        )
+        .unwrap();
 
         for frame in &sent.frames {
             frames.send(frame.clone()).unwrap();
@@ -538,7 +633,7 @@ mod unit_tests {
     fn a_stream_that_starts_without_a_keyframe_asks_for_one() {
         let sent = Sent::new(2);
         let feed = VideoFeed::new();
-        let mut drawing = Drawing::new(feed.clone());
+        let mut drawing = Drawing::new(feed.clone(), Wanted::new(true));
 
         drawing.take(&sent.frame(1));
 
@@ -550,7 +645,7 @@ mod unit_tests {
     fn a_frame_after_a_gap_is_not_drawn_until_a_keyframe_arrives() {
         let sent = Sent::new(2);
         let feed = VideoFeed::new();
-        let mut drawing = Drawing::new(feed.clone());
+        let mut drawing = Drawing::new(feed.clone(), Wanted::new(true));
         drawing.take(&sent.frame(0));
         assert!(feed.has_frame());
         feed.clear();
@@ -566,10 +661,33 @@ mod unit_tests {
     }
 
     #[test]
+    fn a_picture_that_isnt_wanted_is_not_decoded_and_starts_again_from_a_keyframe() {
+        let sent = Sent::new(3);
+        let feed = VideoFeed::new();
+        let wanted = Wanted::new(true);
+        let mut drawing = Drawing::new(feed.clone(), wanted.clone());
+        drawing.take(&sent.frame(0));
+        assert!(feed.has_frame());
+
+        wanted.set(false);
+        feed.clear();
+        drawing.take(&sent.frame(1));
+        assert!(!feed.has_frame(), "a frame that arrives late isn't shown");
+
+        wanted.set(true);
+        drawing.take(&sent.frame(2));
+        assert!(!feed.has_frame(), "a frame that builds on ones not decoded isn't shown");
+        assert_eq!(sent.asked(), 1);
+
+        drawing.take(&sent.frame(0));
+        assert!(feed.has_frame());
+    }
+
+    #[test]
     fn a_frame_marked_turned_is_drawn_turned() {
         let sent = Sent::new(1);
         let feed = VideoFeed::new();
-        let mut drawing = Drawing::new(feed.clone());
+        let mut drawing = Drawing::new(feed.clone(), Wanted::new(true));
 
         drawing.take(&FakeFrame {
             rotation: gpui::VideoRotation::Quarter,
@@ -583,7 +701,7 @@ mod unit_tests {
     fn a_codec_change_reopens_the_decoder() {
         let sent = Sent::new(1);
         let feed = VideoFeed::new();
-        let mut drawing = Drawing::new(feed.clone());
+        let mut drawing = Drawing::new(feed.clone(), Wanted::new(true));
         assert_eq!(drawing.codec(), None, "nothing is opened before a frame arrives");
         drawing.take(&sent.frame(0));
         assert_eq!(drawing.codec(), Some(Codec::H264));
@@ -600,7 +718,7 @@ mod unit_tests {
     fn garbage_from_the_network_asks_for_a_keyframe() {
         let sent = Sent::new(1);
         let feed = VideoFeed::new();
-        let mut drawing = Drawing::new(feed.clone());
+        let mut drawing = Drawing::new(feed.clone(), Wanted::new(true));
 
         drawing.take(&FakeFrame {
             data: vec![0xA5; 300],
@@ -615,7 +733,7 @@ mod unit_tests {
     fn a_frame_of_a_codec_with_no_decoder_is_left_alone() {
         let sent = Sent::new(1);
         let feed = VideoFeed::new();
-        let mut drawing = Drawing::new(feed.clone());
+        let mut drawing = Drawing::new(feed.clone(), Wanted::new(true));
 
         drawing.take(&FakeFrame {
             codec: None,

@@ -14,7 +14,7 @@ use crate::backend::{DecodeFailure, DecoderBackend, EncoderBackend};
 use crate::encoder::{EncodedFrame, EncoderConfig, FrameKind, Keyframe};
 use crate::error::BackendError;
 use crate::linux::gpu_picture::GpuNv12Picture;
-use crate::linux::packed::pack;
+use crate::linux::packed::packed_of;
 use crate::picture::{Bitrate, CapturedPicture, DecodedPicture, Timestamp};
 
 /// How many frames may pass between keyframes nobody asked for: none in
@@ -65,8 +65,9 @@ impl VaApiH264Encoder {
 
 impl EncoderBackend for VaApiH264Encoder {
     fn encode(&mut self, picture: &CapturedPicture, keyframe: Keyframe) -> Result<Option<EncodedFrame>, BackendError> {
-        pack(&*picture.in_memory()?, &mut self.packed);
-        self.encoder.submit_nv12(&self.packed, keyframe == Keyframe::Forced)?;
+        let in_memory = picture.in_memory()?;
+        let rows = packed_of(&in_memory, &mut self.packed);
+        self.encoder.submit_nv12(rows, keyframe == Keyframe::Forced)?;
         let mut data = Vec::new();
         let Some(encoded) = self.encoder.receive(&mut data)? else {
             return Ok(None);

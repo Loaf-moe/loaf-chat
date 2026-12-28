@@ -2,8 +2,9 @@
 //! Vulkan: pictures VA-API decoded, imported without a copy.
 
 use alloc::sync::Arc;
-use core::sync::atomic::{AtomicUsize, Ordering};
-use std::os::fd::BorrowedFd;
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::fs::File;
+use std::os::fd::{AsFd as _, BorrowedFd};
 
 use gpui::{
     Bounds, ContentMask, Corners, DevicePixels, GpuNv12, Nv12Planes, PaintSurface, PlatformHeadlessRenderer as _,
@@ -50,6 +51,45 @@ impl GpuNv12 for OnTheGpu {
     fn plane(&self, index: usize) -> (u32, u32) {
         let plane = self.picture.planes()[index];
         (plane.offset, plane.pitch)
+    }
+
+    fn mark_not_imported(&self) {}
+}
+
+/// What claims to be a picture in a GPU buffer and holds a file that is
+/// none, which keeps in `told` whether the renderer said it wasn't
+/// imported.
+struct NoBuffer {
+    /// The file that is no GPU buffer.
+    file: File,
+    /// Whether the renderer said the picture wasn't imported.
+    told: Arc<AtomicBool>,
+}
+
+impl GpuNv12 for NoBuffer {
+    fn width(&self) -> u32 {
+        WIDTH
+    }
+
+    fn height(&self) -> u32 {
+        HEIGHT
+    }
+
+    fn fd(&self) -> BorrowedFd<'_> {
+        self.file.as_fd()
+    }
+
+    fn modifier(&self) -> u64 {
+        // Rows one after another, as DRM names it.
+        0
+    }
+
+    fn plane(&self, index: usize) -> (u32, u32) {
+        (if index == 0 { 0 } else { WIDTH.strict_mul(HEIGHT) }, WIDTH)
+    }
+
+    fn mark_not_imported(&self) {
+        self.told.store(true, Ordering::SeqCst);
     }
 }
 
@@ -241,4 +281,29 @@ fn a_newer_gpu_frame_replaces_the_picture() {
 
     // The second picture's luma is 60 above the first's everywhere.
     assert!(lighter[1] > darker[1].strict_add(40), "{lighter:?} after {darker:?}");
+}
+
+#[test]
+#[ignore = "needs a GPU with Vulkan"]
+fn a_gpu_frame_that_isnt_imported_draws_nothing_and_tells_its_maker() {
+    let mut renderer = WgpuHeadlessRenderer::new().unwrap();
+    let told = Arc::new(AtomicBool::new(false));
+    let no_buffer = NoBuffer {
+        file: File::open("/dev/null").unwrap(),
+        told: Arc::clone(&told),
+    };
+    let frame = VideoStream::new()
+        .gpu_nv12_frame(
+            Arc::new(no_buffer),
+            YuvMatrix::Bt709,
+            YuvRange::Limited,
+            VideoRotation::None,
+        )
+        .unwrap();
+    let bare = pixels_of(&mut renderer, []);
+
+    let drawn = pixels_of(&mut renderer, [surface(frame)]);
+
+    assert!(drawn == bare, "a picture that wasn't imported drew something");
+    assert!(told.load(Ordering::SeqCst));
 }

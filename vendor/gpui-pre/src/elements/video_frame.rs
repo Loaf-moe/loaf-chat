@@ -57,6 +57,10 @@ pub trait GpuNv12: Send + Sync + 'static {
     /// the buffer it starts, and the distance in bytes between the starts
     /// of consecutive rows.
     fn plane(&self, index: usize) -> (u32, u32);
+    /// Tells whoever made the picture that the renderer couldn't import
+    /// its buffer and draws nothing of it, so the pictures that follow can
+    /// come from memory. Called on the thread that renders.
+    fn mark_not_imported(&self);
 }
 
 /// Where a frame's pixels are, and how they are laid out.

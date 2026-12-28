@@ -271,8 +271,10 @@ impl VideoResources {
                             }
                             Err(error) => {
                                 // The stream draws nothing, where the frame
-                                // before this one would be a stale picture.
+                                // before this one would be a stale picture,
+                                // until its maker sends one from memory.
                                 self.streams.remove(&id);
+                                picture.mark_not_imported();
                                 if !self.import_failure_logged {
                                     self.import_failure_logged = true;
                                     log::error!(

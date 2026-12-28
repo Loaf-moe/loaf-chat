@@ -23,6 +23,9 @@ impl Av1Decoder {
         settings.set_n_threads(frame_threads());
         // No frame is held back to decode several at once.
         settings.set_max_frame_delay(1);
+        // Of a frame's spatial layers only the highest is given: the one
+        // that is drawn.
+        settings.set_all_layers(false);
         Ok(Self {
             decoder: dav1d::Decoder::with_settings(&settings)?,
         })
@@ -54,13 +57,29 @@ impl DecoderBackend for Av1Decoder {
     fn decode(&mut self, access_unit: &[u8], at: Timestamp) -> Result<Option<DecodedPicture>, DecodeFailure> {
         // dav1d keeps the bytes until it has decoded them.
         let frame: Vec<u8> = access_unit.to_vec();
-        if let Err(error) = self.decoder.send_data(frame, None, Some(at.micros()), None) {
-            return Err(self.failure_of(error));
-        }
-        let picture = match self.decoder.get_picture() {
-            Ok(picture) => picture,
-            Err(dav1d::Error::Again) => return Ok(None),
+        // dav1d takes a frame in parts when it holds more pictures than
+        // it has room for: `Again` says a part is still to be taken.
+        let mut is_all_taken = match self.decoder.send_data(frame, None, Some(at.micros()), None) {
+            Ok(()) => true,
+            Err(dav1d::Error::Again) => false,
             Err(error) => return Err(self.failure_of(error)),
+        };
+        // The last picture of the frame is the one shown.
+        let mut latest = None;
+        loop {
+            match self.decoder.get_picture() {
+                Ok(picture) => latest = Some(picture),
+                Err(dav1d::Error::Again) if is_all_taken => break,
+                Err(dav1d::Error::Again) => match self.decoder.send_pending_data() {
+                    Ok(()) => is_all_taken = true,
+                    // No picture came out and no more went in.
+                    Err(error) => return Err(self.failure_of(error)),
+                },
+                Err(error) => return Err(self.failure_of(error)),
+            }
+        }
+        let Some(picture) = latest else {
+            return Ok(None);
         };
         if picture.pixel_layout() != PixelLayout::I420 || picture.bit_depth() != 8 {
             return Err(DecodeFailure::Backend(BackendError::NotEightBit420));
@@ -104,6 +123,33 @@ mod unit_tests {
         assert_eq!(first.size(), Size::new(128, 72).unwrap());
         let mean = samples::mean_luma(first);
         assert!((mean - 97.27_f64).abs() < 0.5_f64, "mean luma {mean}");
+    }
+
+    #[test]
+    fn a_frame_that_holds_two_pictures_gives_the_last() {
+        // As a sender with layers puts several pictures in one frame.
+        let frames = samples::frames(samples::AV1);
+        let mut alone = Av1Decoder::open().unwrap();
+        let wanted: Vec<_> = frames[..2]
+            .iter()
+            .filter_map(|frame| alone.decode(frame, Timestamp::from_micros(0)).unwrap())
+            .collect();
+        let Some(DecodedPicture::I420(second)) = wanted.get(1) else {
+            panic!("expected two I420 pictures, got {wanted:?}");
+        };
+        let mut decoder = Av1Decoder::open().unwrap();
+
+        let both = decoder.decode(&frames[..2].concat(), Timestamp::from_micros(0));
+
+        let Ok(Some(DecodedPicture::I420(picture))) = both else {
+            panic!("expected an I420 picture, got {both:?}");
+        };
+        assert!(
+            picture.luma().bytes() == second.luma().bytes(),
+            "the picture isn't the second one"
+        );
+        // The decoder is left ready for the frames that follow.
+        assert!(decoder.decode(frames[2], Timestamp::from_micros(0)).unwrap().is_some());
     }
 
     #[test]

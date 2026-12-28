@@ -57,6 +57,7 @@ use tokio::sync::watch;
 
 use self::camera::{Camera, CameraStart, CameraTrack, begin_camera};
 use self::devices::{DeviceChange, InUse, Listed};
+pub use self::picture_decoder::Wanted;
 use self::pictures::ConnectionPictures;
 pub use self::pictures::{PictureFrames, PictureSubscription};
 use self::share::{ShareOver, ShareStart, ShareSwitch, StartedShare, start_share};

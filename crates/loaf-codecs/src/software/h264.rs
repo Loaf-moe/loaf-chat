@@ -1,7 +1,6 @@
 //! H.264 on the processor, both ways, through `kodecs-h264`.
 
 use alloc::boxed::Box;
-use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::num::NonZeroUsize;
 use std::thread;
@@ -183,17 +182,24 @@ fn failure_of(error: kodecs_h264::Error) -> DecodeFailure {
     }
 }
 
-/// A copy of `picture`, which the decoder lends until its next unit.
+/// A copy of `picture`, which the decoder lends until its next unit. The
+/// decoder's rows are wider than the picture; the copy's are not.
 fn copy_of(picture: &kodecs_h264::Picture) -> Option<I420Picture> {
     let size = Size::new(
         u32::try_from(picture.width()).ok()?,
         u32::try_from(picture.height()).ok()?,
     )?;
-    let plane = |index| {
+    let (samples, rows) = size.halved();
+    let plane = |index, row_bytes, count| {
         let plane = picture.plane(index);
-        Some(Plane::new(Arc::from(plane.data), u32::try_from(plane.stride).ok()?))
+        Plane::of_rows_in(plane.data, plane.stride, row_bytes, count)
     };
-    I420Picture::new(size, plane(0)?, plane(1)?, plane(2)?)
+    I420Picture::new(
+        size,
+        plane(0, size.width(), size.height())?,
+        plane(1, samples, rows)?,
+        plane(2, samples, rows)?,
+    )
 }
 
 #[cfg(test)]
@@ -248,6 +254,28 @@ mod unit_tests {
                 assert!(got.abs_diff(*wanted) <= 8, "luma {got} for {wanted}");
             }
         }
+    }
+
+    #[test]
+    fn a_decoded_picture_is_one_a_picture_type_holds() {
+        // The decoder's own planes are wider than the picture and end
+        // where the last row's samples do.
+        let size = Size::new(320, 240).unwrap();
+        let mut encoder = SoftwareEncoder::open(&config(size, 500_000)).unwrap();
+        let mut decoder = SoftwareDecoder::open();
+        let frame = encoder.encode(&gradient(size, 0), Keyframe::AsNeeded).unwrap().unwrap();
+
+        let picture = decoded(&mut decoder, &frame.data);
+
+        let rebuilt = I420Picture::new(
+            size,
+            picture.luma().clone(),
+            picture.blue().clone(),
+            picture.red().clone(),
+        );
+        assert!(rebuilt.is_some());
+        assert_eq!(picture.luma().bytes().len(), 320 * 240);
+        assert_eq!(picture.blue().bytes().len(), 160 * 120);
     }
 
     #[test]
