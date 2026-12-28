@@ -53,7 +53,8 @@ core interface and the UI the macOS share already has.
 - A codec that runs in software on a machine whose hardware can do it.
 - A per-frame copy or conversion that isn't needed. The ones that stay
   are under "Copies per frame".
-- `unsafe`, C or C++ of ours.
+- `unsafe` or C of ours, and C++ beyond the keyframe report Chris allowed
+  in the fork (2026-12-27).
 - A timer, retry or queue of ours over what the portal, PipeWire or
   LiveKit runs.
 - A portal, PipeWire, LiveKit, GPUI or kodecs type in core's public API.
@@ -176,8 +177,23 @@ someone who joins while the shared screen is still, or who lost the last
 frame, asks for a keyframe and nothing answers until the content changes.
 On macOS libwebrtc's own encoder answers. On Linux the share keeps its
 newest picture (the converted NV12, one GPU buffer or one picture in
-memory) to encode again as a keyframe; what wakes it is asked of Chris
-under "Asked of Chris".
+memory) to encode again as a keyframe, and the fork reports when one is
+wanted (Chris, 2026-12-27: "Yes, C++ in the fork"; chosen over a timer of
+ours and over a keyframe only when someone subscribes).
+
+- The request is raised in the fork's pass-through encoder
+  (`webrtc-sys/src/passthrough_video_encoder.cpp`), which runs only when
+  libwebrtc hands it a frame. For a screen-share source libwebrtc hands
+  the last frame over again when a keyframe is asked for (its zero-hertz
+  mode); the fork's source is made as a screen share, and already passes
+  the constraints that mode reads. That this happens for a pre-encoded
+  source is the spike's first check, on the Mac.
+- The change: beside the flag `take_keyframe_request` reads, the source
+  holds a callback the encoder calls when it raises the flag; Rust sets
+  it. About 30 lines of C++ and its bridge, in the fork.
+- If libwebrtc doesn't hand the frame over again, the report can't be
+  made in the fork's own C++ (libwebrtc is prebuilt), and that goes back
+  to Chris before anything else is built.
 
 ### Copies per frame
 
@@ -329,8 +345,9 @@ PR 56's spec lists:
 
 - No new system package: `kodecs-pipewire` builds without PipeWire's
   headers, and `ashpd`'s feature adds no crate.
-- Asked of Chris before each happens: every push, and any change to the
-  kodecs fork if the spike shows one is needed.
+- Asked of Chris before each happens: every push (the fork's included),
+  moving the fork's pin, and any change to the kodecs fork if the spike
+  shows one is needed.
 
 ## Tests
 
@@ -369,7 +386,9 @@ backend is what a field report carries.
 
 ## Order of the work
 
-One plan. First a spike on the AMD machine, with Chris at its screen for
+One plan. First, on the Mac: a pre-encoded screen-share source is asked
+for a keyframe while no frame is sent, and the fork's encoder is seen to
+raise the request. Then a spike on the AMD machine, with Chris at its screen for
 the picker: a share's GPU buffers from PipeWire imported into VA-API,
 converted, encoded and drawn, and `pw-dump` read for how Loaf's own
 playback streams are told from others. If any of it differs from this
@@ -403,13 +422,3 @@ Marked so Chris can overrule them:
   person's doing; a stream error is a failure.
 - The sandbox is not checked in this slice.
 
-## Asked of Chris
-
-- What wakes the share to answer a keyframe request while the screen is
-  still:
-  1. a report from the fork when a keyframe is wanted, which is new C++
-     in the fork (a callback beside `take_keyframe_request`; its size is
-     known once that path is read for the plan);
-  2. a timer of ours that looks for the request while a share runs;
-  3. a keyframe only when LiveKit reports a new subscriber, which misses a
-     request after a lost frame.
