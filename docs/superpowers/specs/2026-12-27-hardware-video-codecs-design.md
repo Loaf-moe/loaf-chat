@@ -249,9 +249,13 @@ so H.264 is the one codec with an encoder.
 - VA-API decode comes from two crates: `kodecs-vaapi` for H.264 and
   `cros-codecs` for VP8, VP9 and AV1. A GPU that lacks a codec (AMD has
   no VP8) refuses the open and the next backend is tried.
-- `cros-codecs` writes into frames Loaf hands it. Loaf allocates them as
-  GPU buffers and keeps its own handle to each, so the renderer imports
-  and draws them like `kodecs-vaapi`'s.
+- `cros-codecs` writes into frames Loaf hands it. Loaf's frame type has
+  VA-API allocate each surface and exports its buffer as the surface is
+  made, so the renderer imports and draws it like `kodecs-vaapi`'s. (The
+  design first said GBM; Mesa's GBM on AMD allocates no NV12.)
+- Loaf builds `cros-codecs` and `cros-libva` from its own forks (Chris,
+  2026-12-28: "Fork cros-codecs"), which carry the two fixes named under
+  "Proved".
 - What has been run, and what has not, is under "Proved" below.
 
 ### Proved
@@ -286,7 +290,7 @@ libva 1.24), 2026-12-28:
   pitch; the picture drawn from them is within 1 per channel of the same
   frame converted on the CPU.
 - `cros-codecs` 0.0.6 does not decode on this machine as published. Three
-  things stop it, in order:
+  things stop it:
   1. `cros-libva` 0.0.12, which it pins exactly, does not compile against
      libva 1.23 or later (a VP9 encode struct gained two fields). Its
      repository has the fix (pull request 37); no release does.
@@ -295,13 +299,20 @@ libva 1.24), 2026-12-28:
      (VA error 19, resolution not supported). The size is hard-coded,
      in the release and in its repository.
   3. Its GBM helper asks for a ChromeOS buffer flag Mesa doesn't have,
-     and Mesa's GBM on this GPU doesn't allocate NV12 with any flag. So
-     "frames Loaf allocates through GBM" does not hold here.
-  With 1 and 2 patched in local copies, VP9 and AV1 streams are parsed
-  and their formats reported; no picture has been decoded. VP8 is refused
-  by the driver, as expected on AMD.
-  How VP9 and AV1 are decoded in hardware on Linux is open, and is
-  Chris's call.
+     and Mesa's GBM on this GPU doesn't allocate NV12 with any flag.
+- With 1 fixed, the placeholder opened at 256 by 256, and a frame type
+  of Loaf's that has VA-API allocate each surface and exports it at once,
+  `cros-codecs` decodes VP9 and AV1 here in `BlockingMode::Blocking`: 30
+  frames in, 30 pictures out for each, none late, and the pictures are
+  byte for byte what libvpx and dav1d decode from the same streams. The
+  exported buffer has the layout `kodecs-vaapi` exports (one buffer, NV12,
+  the same modifier), so the import proved above draws it.
+- VP8 is refused by the driver, as expected on AMD, at the first frame
+  rather than at open ("Could not create VAConfig!").
+- `vpx-rs` 0.2.1 does not compile on this machine: `env-libvpx-sys`
+  5.1.3 generates its bindings with bindgen 0.68.1, which with clang 23
+  emits libvpx's structs without their fields. With bindgen 0.72.1 (one
+  line of that crate's manifest) they are whole.
 
 ### Errors
 
