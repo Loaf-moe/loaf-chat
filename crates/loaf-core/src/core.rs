@@ -10,10 +10,12 @@ use tokio::fs::create_dir_all;
 use tokio::runtime::{Builder, EnterGuard, Handle, Runtime};
 use tokio::task::{JoinError, JoinHandle};
 
+use crate::links::Links;
 use crate::ports::auth_browser::AuthBrowser;
 use crate::ports::media_engine::MediaEngine;
 use crate::ports::secret_store::SecretStore;
 use crate::ports::settings_store::SettingsStore;
+use crate::ports::web_pages::WebPages;
 use crate::session::Session;
 use crate::settings::Settings;
 
@@ -32,6 +34,7 @@ pub struct Platform {
     pub auth_browser: Arc<dyn AuthBrowser>,
     pub media: Arc<dyn MediaEngine>,
     pub settings: Arc<dyn SettingsStore>,
+    pub web_pages: Arc<dyn WebPages>,
 }
 
 /// Whether the app is on screen, as the shell reports it.
@@ -52,6 +55,8 @@ pub struct Core {
     session: Arc<Session>,
     /// The app's own settings.
     settings: Arc<Settings>,
+    /// Previews of link-only messages.
+    links: Links,
 }
 
 /// The core couldn't start.
@@ -76,10 +81,16 @@ impl Core {
         let runtime = Arc::new(CoreRuntime::new().map_err(StartError::Runtime)?);
         let session_runtime = Arc::clone(&runtime);
         let settings_runtime = Arc::clone(&runtime);
+        let links_runtime = Arc::clone(&runtime);
         runtime
             .run_to_end(async move {
                 create_dir_all(&config.data_dir).await.map_err(StartError::DataDir)?;
                 let settings = Arc::new(Settings::load(settings_runtime, Arc::clone(&config.platform.settings)).await);
+                let links = Links::new(
+                    links_runtime,
+                    Arc::clone(&settings),
+                    Arc::clone(&config.platform.web_pages),
+                );
                 let session = Arc::new(Session::new(
                     session_runtime,
                     config.platform,
@@ -87,7 +98,11 @@ impl Core {
                     config.data_dir,
                 ));
                 session.restore_stored_session().await;
-                Ok(Arc::new(Self { session, settings }))
+                Ok(Arc::new(Self {
+                    session,
+                    settings,
+                    links,
+                }))
             })
             .await
     }
@@ -103,6 +118,12 @@ impl Core {
     #[must_use]
     pub const fn settings(&self) -> &Arc<Settings> {
         &self.settings
+    }
+
+    /// Previews of link-only messages.
+    #[must_use]
+    pub const fn links(&self) -> &Links {
+        &self.links
     }
 }
 

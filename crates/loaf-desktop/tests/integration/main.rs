@@ -20,6 +20,8 @@ mod conversation;
 #[cfg(test)]
 mod password;
 #[cfg(test)]
+mod picture;
+#[cfg(test)]
 mod restore_error;
 #[cfg(test)]
 mod settings;

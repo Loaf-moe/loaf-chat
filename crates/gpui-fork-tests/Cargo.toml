@@ -12,6 +12,8 @@ workspace = true
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
 gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.14" }
+# Builds the frames of the animated images; the version GPUI links.
+image = { version = "=0.25.10", default-features = false }
 # The version wgpu validates the renderer's shaders with.
 naga = { version = "=30.0.2", features = ["wgsl-in"] }
 

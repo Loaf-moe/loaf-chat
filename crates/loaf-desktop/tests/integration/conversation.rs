@@ -2,11 +2,17 @@
 //! messages beside it, and older ones load as its top comes into view.
 
 use core::cell::RefCell;
+use core::iter::repeat_n;
 use core::time::Duration;
 use std::io::Cursor;
 
 use gpui::{Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px};
+use image::codecs::gif::GifEncoder;
+use loaf_core::links::LinkPreviewError;
+use loaf_core::ports::settings_store::SettingsStore as _;
+use loaf_core::ports::web_pages::WebPageError;
 use loaf_core::session::{Account, Refusal, Unreachable};
+use loaf_core::settings::{AppSettings, LinkPreviews};
 use loaf_core::test_support::{
     HeldResponse, MessagesAnswer, RoomListAnswer, SendAnswer, SyncedEvent, SyncedRoom, break_sends, break_timelines,
     mend_sends, mend_timelines, messages_answer, messages_requests, mount_hierarchy, mount_messages, mount_sends,
@@ -15,6 +21,7 @@ use loaf_core::timeline::{Date, LoadError, MediaError, SendError, Timestamp};
 use loaf_desktop::messages;
 use serde_json::json;
 use tokio::time::{sleep, timeout};
+use url::Url;
 use wiremock::matchers::{method, path_regex};
 use wiremock::{Mock, Respond, ResponseTemplate};
 
@@ -914,4 +921,257 @@ fn a_click_on_an_image_shown_full_size_keeps_it_shown(cx: &mut TestAppContext) {
     click(cx, &full_picture("shown"));
     cx.run_until_parked();
     assert!(is_shown(cx, "lightbox $1"));
+}
+
+/// Opens `general`, holding image.gif, whose whole file is a GIF of two
+/// frames, and waits for it to show.
+fn open_gif<'app>(cx: &'app mut TestAppContext, ports: &Ports) -> &'app mut VisualTestContext {
+    let gif_message = SyncedEvent::raw(json!({
+        "type": "m.room.message",
+        "event_id": "$1",
+        "sender": "@mika:example.org",
+        "origin_server_ts": SENT,
+        "content": {
+            "msgtype": "m.image",
+            "body": "image.gif",
+            "url": "mxc://example.org/picture",
+            "info": { "w": 4_u32, "h": 2_u32, "mimetype": "image/gif" },
+        },
+    }));
+    let mut gif = Vec::new();
+    let frame = image::Frame::from_parts(
+        image::RgbaImage::new(4, 2),
+        0,
+        0,
+        image::Delay::from_numer_denom_ms(100, 1),
+    );
+    let frames = repeat_n(frame, 2);
+    GifEncoder::new(&mut gif).encode_frames(frames).unwrap();
+    let (cx, _chat) = Chat::open_before(cx, ports, &[room("general", &[gif_message])], async |server| {
+        mount_image(
+            server,
+            "download",
+            ResponseTemplate::new(200).set_body_raw(gif, "image/gif"),
+        )
+        .await;
+    });
+
+    pick(cx, "general");
+    wait_for(cx, &picture("shown"));
+    cx
+}
+
+#[gpui::test]
+fn a_gif_shows_from_its_whole_file(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    open_gif(cx, &ports);
+}
+
+#[gpui::test]
+fn a_gif_opens_full_size_at_once_as_it_already_holds_its_whole_file(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_gif(cx, &ports);
+
+    click(cx, &picture("shown"));
+    cx.run_until_parked();
+
+    assert!(is_shown(cx, &full_picture("shown")));
+}
+
+/// Tenor's page for a dog, as posted alone.
+const DOG_PAGE: &str = "https://tenor.com/view/stagger-dog";
+/// The dog's GIF, which the page offers.
+const DOG_GIF: &str = "https://media1.tenor.com/m/x/dog.gif";
+
+/// A GIF of two frames, 4×2.
+fn gif() -> Vec<u8> {
+    let mut gif = Vec::new();
+    let frame = image::Frame::from_parts(
+        image::RgbaImage::new(4, 2),
+        0,
+        0,
+        image::Delay::from_numer_denom_ms(100, 1),
+    );
+    GifEncoder::new(&mut gif).encode_frames(repeat_n(frame, 2)).unwrap();
+    gif
+}
+
+/// Puts tenor's dog page, and its GIF, on `ports`' web.
+fn put_up_the_dog(ports: &Ports) {
+    let page = Url::parse(DOG_PAGE).unwrap();
+    ports.web_pages.put_page(
+        &page,
+        &format!(r#"<head><meta property="og:image" content="{DOG_GIF}"></head>"#),
+    );
+    ports.web_pages.put_image(&Url::parse(DOG_GIF).unwrap(), &gif());
+}
+
+/// Opens `general`, holding a message that is only the dog's link.
+fn open_link<'app>(cx: &'app mut TestAppContext, ports: &Ports) -> &'app mut VisualTestContext {
+    let (cx, _chat) = Chat::open_before(
+        cx,
+        ports,
+        &[room("general", &[wrote("$1", "mika", DOG_PAGE)])],
+        async |_| {},
+    );
+    pick(cx, "general");
+    cx
+}
+
+#[gpui::test]
+fn a_link_only_message_shows_the_gif_its_page_offers(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    put_up_the_dog(&ports);
+
+    let cx = open_link(cx, &ports);
+
+    wait_for(cx, &picture("shown"));
+}
+
+#[gpui::test]
+fn a_click_shows_a_links_gif_full_size(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    put_up_the_dog(&ports);
+    let cx = open_link(cx, &ports);
+    wait_for(cx, &picture("shown"));
+
+    click(cx, &picture("shown"));
+    cx.run_until_parked();
+
+    assert!(is_shown(cx, &full_picture("shown")));
+}
+
+#[gpui::test]
+fn a_link_that_cant_be_previewed_shows_its_words_and_why(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let refused = WebPageError::Refused {
+        host: "tenor.com".to_owned(),
+        status: 404,
+    };
+    ports.web_pages.fail(&Url::parse(DOG_PAGE).unwrap(), refused.clone());
+
+    let cx = open_link(cx, &ports);
+
+    let why = messages::link_not_previewed("tenor.com", &LinkPreviewError::Fetch(refused)).unwrap();
+    wait_for(cx, &text(&why));
+    assert!(is_shown(cx, &text(DOG_PAGE)));
+}
+
+#[gpui::test]
+fn with_link_previews_off_a_link_shows_its_words_and_nothing_is_fetched(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    put_up_the_dog(&ports);
+    ports
+        .block_on(ports.settings.write(&AppSettings {
+            link_previews: Some(LinkPreviews::Off),
+            ..AppSettings::default()
+        }))
+        .unwrap();
+
+    let cx = open_link(cx, &ports);
+
+    wait_for(cx, &text(DOG_PAGE));
+    assert_eq!(ports.web_pages.fetches(), 0);
+}
+
+/// Flips the link previews switch on the settings page, and leaves it.
+fn flip_link_previews(cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes(loaf_desktop::SETTINGS_KEYSTROKE);
+    wait_for(cx, "switch link-previews track");
+    click(cx, "switch link-previews track");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn switching_link_previews_off_shows_an_open_rooms_links_as_words(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    put_up_the_dog(&ports);
+    let cx = open_link(cx, &ports);
+    wait_for(cx, &picture("shown"));
+
+    flip_link_previews(cx);
+
+    wait_for(cx, &text(DOG_PAGE));
+    assert!(!is_shown(cx, &picture("shown")));
+}
+
+#[gpui::test]
+fn switching_link_previews_on_previews_an_open_rooms_links(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    put_up_the_dog(&ports);
+    ports
+        .block_on(ports.settings.write(&AppSettings {
+            link_previews: Some(LinkPreviews::Off),
+            ..AppSettings::default()
+        }))
+        .unwrap();
+    let cx = open_link(cx, &ports);
+    wait_for(cx, &text(DOG_PAGE));
+
+    flip_link_previews(cx);
+
+    wait_for(cx, &picture("shown"));
+}
+
+#[gpui::test]
+fn a_link_whose_image_doesnt_draw_shows_its_words_and_why(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    put_up_the_dog(&ports);
+    ports.web_pages.put_image(&Url::parse(DOG_GIF).unwrap(), b"not a gif");
+
+    let cx = open_link(cx, &ports);
+
+    wait_for(cx, &text(&messages::image_undrawable("tenor.com's image")));
+    assert!(is_shown(cx, &text(DOG_PAGE)));
+}
+
+#[gpui::test]
+fn a_link_shows_its_words_while_its_page_loads(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    put_up_the_dog(&ports);
+    let _held = ports.web_pages.hold(&Url::parse(DOG_PAGE).unwrap());
+
+    let cx = open_link(cx, &ports);
+
+    wait_for(cx, &text(DOG_PAGE));
+    assert!(!is_shown(cx, &picture("loading")));
+}
+
+#[gpui::test]
+fn a_links_gif_loads_in_a_box_at_the_size_its_page_gives(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    ports.web_pages.put_page(
+        &Url::parse(DOG_PAGE).unwrap(),
+        &format!(
+            r#"<head><meta property="og:image" content="{DOG_GIF}">
+            <meta property="og:image:width" content="200"><meta property="og:image:height" content="100"></head>"#
+        ),
+    );
+    ports.web_pages.put_image(&Url::parse(DOG_GIF).unwrap(), &gif());
+    let held = ports.web_pages.hold(&Url::parse(DOG_GIF).unwrap());
+    let cx = open_link(cx, &ports);
+
+    wait_for(cx, &picture("loading"));
+    let size = bounds(cx, &picture("loading")).size;
+    held.release();
+
+    assert_eq!((size.width, size.height), (px(200.0), px(100.0)));
+    wait_for(cx, &picture("shown"));
+}
+
+#[gpui::test]
+fn a_link_whose_page_gives_no_size_shows_its_words_until_its_gif_arrives(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    put_up_the_dog(&ports);
+    let held = ports.web_pages.hold(&Url::parse(DOG_GIF).unwrap());
+    let cx = open_link(cx, &ports);
+
+    wait_until(cx, |_| ports.web_pages.fetches() == 2);
+    let waiting = is_shown(cx, &text(DOG_PAGE)) && !is_shown(cx, &picture("loading"));
+    held.release();
+
+    assert!(waiting);
+    wait_for(cx, &picture("shown"));
 }

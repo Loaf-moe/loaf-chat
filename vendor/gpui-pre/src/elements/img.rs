@@ -127,6 +127,7 @@ pub struct ImageStyle {
     object_fit: ObjectFit,
     loading: Option<Box<dyn Fn() -> AnyElement>>,
     fallback: Option<Box<dyn Fn() -> AnyElement>>,
+    playing: Option<bool>,
 }
 
 impl Default for ImageStyle {
@@ -136,6 +137,7 @@ impl Default for ImageStyle {
             object_fit: ObjectFit::Contain,
             loading: None,
             fallback: None,
+            playing: None,
         }
     }
 }
@@ -168,6 +170,13 @@ pub trait StyledImage: Sized {
     /// is still being loaded.
     fn with_loading(mut self, loading: impl Fn() -> AnyElement + 'static) -> Self {
         self.image_style().loading = Some(Box::new(loading));
+        self
+    }
+
+    /// Whether an animated image plays, in place of the app's reduced-motion
+    /// setting.
+    fn playing(mut self, playing: bool) -> Self {
+        self.image_style().playing = Some(playing);
         self
     }
 }
@@ -250,6 +259,9 @@ struct ImgState {
     frame_index: usize,
     last_frame_time: Option<Instant>,
     started_loading: Option<(Instant, Task<()>)>,
+    /// When the shown frame's delay ends, and the task that redraws the
+    /// view then. A playing image wakes the window only for its frames.
+    wake: Option<(Instant, Task<()>)>,
 }
 
 /// The image layout state between frames
@@ -288,6 +300,7 @@ impl Element for Img {
                     frame_index: 0,
                     last_frame_time: None,
                     started_loading: None,
+                    wake: None,
                 })
             });
 
@@ -314,9 +327,9 @@ impl Element for Img {
 
                             if let Some(state) = &mut state {
                                 state.frame_index = state.frame_index.min(max_frame_index);
-                                if frame_count > 1 && !cx.reduce_motion() {
-                                    if window.is_window_active() {
-                                        let current_time = Instant::now();
+                                if frame_count > 1 && self.style.playing.unwrap_or(!cx.reduce_motion()) {
+                                    if window.is_window_active() && window.is_visible() {
+                                        let current_time = cx.background_executor().now();
                                         if let Some(last_frame_time) = state.last_frame_time {
                                             let elapsed = current_time - last_frame_time;
                                             let frame_duration =
@@ -331,11 +344,24 @@ impl Element for Img {
                                         } else {
                                             state.last_frame_time = Some(current_time);
                                         }
+                                        let due = state.last_frame_time.unwrap_or(current_time)
+                                            + Duration::from(data.delay(state.frame_index));
+                                        if state.wake.as_ref().is_none_or(|(wake, _)| *wake <= current_time) {
+                                            let view = window.current_view();
+                                            let wait = due.saturating_duration_since(current_time);
+                                            let task = window.spawn(cx, async move |cx| {
+                                                cx.background_executor().timer(wait).await;
+                                                cx.update(move |_, cx| cx.notify(view)).ok();
+                                            });
+                                            state.wake = Some((due, task));
+                                        }
                                     } else {
                                         state.last_frame_time = None;
+                                        state.wake = None;
                                     }
                                 } else {
                                     state.last_frame_time = None;
+                                    state.wake = None;
                                 }
                                 state.started_loading = None;
                                 frame_index = state.frame_index;
@@ -374,14 +400,6 @@ impl Element for Img {
                                     _ => Length::Definite(image_size.height.into()),
                                 };
                             }
-
-                            if global_id.is_some()
-                                && data.frame_count() > 1
-                                && window.is_window_active()
-                                && !cx.reduce_motion()
-                            {
-                                window.request_animation_frame();
-                            }
                         }
                         Some(_err) => {
                             if let Some(fallback) = self.style.fallback.as_ref() {
@@ -396,7 +414,7 @@ impl Element for Img {
                         None => {
                             if let Some(state) = &mut state {
                                 if let Some((started_loading, _)) = state.started_loading {
-                                    if started_loading.elapsed() > LOADING_DELAY
+                                    if cx.background_executor().now() - started_loading > LOADING_DELAY
                                         && let Some(loading) = self.style.loading.as_ref()
                                     {
                                         let mut element = loading();
@@ -412,7 +430,8 @@ impl Element for Img {
                                         })
                                         .ok();
                                     });
-                                    state.started_loading = Some((Instant::now(), task));
+                                    state.started_loading =
+                                        Some((cx.background_executor().now(), task));
                                 }
                             }
                         }

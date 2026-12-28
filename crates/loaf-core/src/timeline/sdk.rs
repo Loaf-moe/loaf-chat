@@ -452,6 +452,9 @@ impl Image {
             media: ImageMedia {
                 file: image.source.clone(),
                 thumbnail: info.and_then(|info| info.thumbnail_source.clone()),
+                gif: info
+                    .and_then(|info| info.mimetype.as_deref())
+                    .is_some_and(|mimetype| mimetype.eq_ignore_ascii_case("image/gif")),
             },
         }
     }
@@ -464,6 +467,8 @@ pub struct ImageMedia {
     file: MediaSource,
     /// The sender's thumbnail of it.
     thumbnail: Option<MediaSource>,
+    /// Whether the sender says it is a GIF, whose thumbnails are stills.
+    gif: bool,
 }
 
 // `MediaSource` has no `PartialEq` of its own.
@@ -473,6 +478,7 @@ impl PartialEq for ImageMedia {
     fn eq(&self, other: &Self) -> bool {
         place(&self.file) == place(&other.file)
             && self.thumbnail.as_ref().map(place) == other.thumbnail.as_ref().map(place)
+            && self.gif == other.gif
     }
 }
 
@@ -491,19 +497,24 @@ const fn place(source: &MediaSource) -> &ruma::OwnedMxcUri {
 }
 
 impl ImageMedia {
+    /// Whether a preview of it is its whole file: a GIF, whose thumbnails
+    /// are stills, or an encrypted file the sender gave no thumbnail of,
+    /// which the server can't make one of.
+    #[must_use]
+    pub fn preview_is_full(&self) -> bool {
+        self.gif || matches!((&self.file, &self.thumbnail), (MediaSource::Encrypted(_), None))
+    }
+
     /// What to ask matrix-sdk for to get `wanted` of this image.
     fn request(&self, wanted: ImageWanted) -> MediaRequestParameters {
-        let (source, format) = match (wanted, &self.file, &self.thumbnail) {
-            (ImageWanted::Preview(size), MediaSource::Plain(_), _) => (
+        let (source, format) = match (wanted, &self.thumbnail) {
+            (ImageWanted::Preview(_), _) if self.preview_is_full() => (self.file.clone(), MediaFormat::File),
+            (ImageWanted::Preview(size), _) if matches!(self.file, MediaSource::Plain(_)) => (
                 self.file.clone(),
                 MediaFormat::Thumbnail(MediaThumbnailSettings::new(size.width().into(), size.height().into())),
             ),
-            (ImageWanted::Preview(_), MediaSource::Encrypted(_), Some(thumbnail)) => {
-                (thumbnail.clone(), MediaFormat::File)
-            }
-            (ImageWanted::Preview(_), MediaSource::Encrypted(_), None) | (ImageWanted::Full, _, _) => {
-                (self.file.clone(), MediaFormat::File)
-            }
+            (ImageWanted::Preview(_), Some(thumbnail)) => (thumbnail.clone(), MediaFormat::File),
+            (ImageWanted::Preview(_), None) | (ImageWanted::Full, _) => (self.file.clone(), MediaFormat::File),
         };
         MediaRequestParameters { source, format }
     }
@@ -652,6 +663,7 @@ mod unit_tests {
         let media = ImageMedia {
             file: plain("file"),
             thumbnail: Some(plain("thumb")),
+            gif: false,
         };
 
         assert_eq!(fetched(&media, preview()), ("mxc://example.org/file".to_owned(), true));
@@ -662,6 +674,7 @@ mod unit_tests {
         let media = ImageMedia {
             file: encrypted("file"),
             thumbnail: Some(encrypted("thumb")),
+            gif: false,
         };
 
         assert_eq!(
@@ -675,6 +688,7 @@ mod unit_tests {
         let media = ImageMedia {
             file: encrypted("file"),
             thumbnail: None,
+            gif: false,
         };
 
         assert_eq!(fetched(&media, preview()), ("mxc://example.org/file".to_owned(), false));
@@ -685,10 +699,44 @@ mod unit_tests {
         let media = ImageMedia {
             file: encrypted("file"),
             thumbnail: Some(encrypted("thumb")),
+            gif: false,
         };
 
         assert_eq!(
             fetched(&media, ImageWanted::Full),
+            ("mxc://example.org/file".to_owned(), false)
+        );
+    }
+
+    #[test]
+    fn a_preview_is_the_whole_file_only_when_its_fetched_as_the_file() {
+        let thumbnailed = |file, thumbnail, gif| ImageMedia { file, thumbnail, gif };
+
+        assert!(thumbnailed(plain("file"), None, true).preview_is_full());
+        assert!(thumbnailed(encrypted("file"), None, false).preview_is_full());
+        assert!(!thumbnailed(plain("file"), None, false).preview_is_full());
+        assert!(!thumbnailed(encrypted("file"), Some(encrypted("thumb")), false).preview_is_full());
+    }
+
+    #[test]
+    fn a_gifs_preview_is_its_whole_file() {
+        let unencrypted = ImageMedia {
+            file: plain("file"),
+            thumbnail: Some(plain("thumb")),
+            gif: true,
+        };
+        let encrypted = ImageMedia {
+            file: encrypted("file"),
+            thumbnail: Some(encrypted("thumb")),
+            gif: true,
+        };
+
+        assert_eq!(
+            fetched(&unencrypted, preview()),
+            ("mxc://example.org/file".to_owned(), false)
+        );
+        assert_eq!(
+            fetched(&encrypted, preview()),
             ("mxc://example.org/file".to_owned(), false)
         );
     }

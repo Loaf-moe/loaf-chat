@@ -144,7 +144,27 @@ All of this is drawn on the wires' Messages page, light and dark.
   and never grown, with the sender's blurred preview (blurhash) until the
   server's thumbnail arrives. A click shows the whole file over the window
   on a dimmed backdrop, its caption under it, until Escape or a click on
-  the backdrop. An image that doesn't load names the file and why.
+  the backdrop. A GIF plays, inline and full size, from its whole file,
+  while its window is focused and visible; under reduced motion it holds
+  still and plays only while the pointer is over it; a frame of 10 ms or
+  less shows for 100 ms, as in browsers; one whose frames need more than
+  256 MiB says it is too big. An image whose inline copy is already its whole file opens
+  full size from that copy, without fetching it again. An image that doesn't load names the file
+  and why.
+- **A message that is only one https link** shows the image its page
+  offers (`og:image`, else `twitter:image`), drawn like an image: a GIF
+  plays, and a click shows it full size. The link's words show while the
+  page is fetched, then a plain box at the image size the page gives
+  (`og:image:width`/`height`), or the words still when it gives none,
+  while the image is. Loaf fetches the page and image
+  itself, not through the homeserver (whose preview whitelist can't hold
+  every GIF site), over https from public addresses only, so a message
+  can't make the reader's Loaf reach a device on their network. A preview
+  once fetched is kept for the session. A link that can't be previewed shows its
+  words with a quiet line under them naming the host and why. A setting
+  turns previews off; they are on until it is picked, and with them off
+  the link shows as words and nothing is fetched. The page's `og:video` is
+  read for when Loaf plays video.
 - **Everything else** shows as its JSON exactly as the server sent it, in
   `code` on a `danger-soft` block led by an alert icon, under the sender's
   avatar and name like any message, and in a run like any message. This
@@ -268,7 +288,9 @@ pub struct Sender {
   hides the SDK's types. `Timeline::image(media, wanted)` fetches it on
   the core's runtime: `Preview` asks the server for a thumbnail at the
   size given, or for an encrypted file the sender's thumbnail, else the
-  file; `Full` is the file. Failures are `MediaError`: couldn't reach,
+  file, and for a GIF (by the sender's mimetype) the file, since its
+  thumbnails are stills; `Full` is the file. `ImageMedia::preview_is_full`
+  says when a preview is the whole file. Failures are `MediaError`: couldn't reach,
   refused with the server's answer, undecryptable, or the SDK's text.
 - `Date` is a day on the calendar, held as chrono's `NaiveDate` so every
   `Date` is a real day. It is built from a timestamp (`Date::local`),

@@ -5,6 +5,7 @@ use std::path::Path;
 
 use frust_auth_session::{AuthSessionError, AuthSessionOutcome};
 use loaf_core::core::Platform;
+use loaf_core::links::http::{HttpWebPages, WebClientError};
 use loaf_core::ports::auth_browser::AuthBrowserError;
 use loaf_core::ports::secret_store::SecretStoreError;
 use url::Url;
@@ -26,13 +27,25 @@ pub mod secret_store;
 pub mod settings_store;
 pub mod system_settings;
 
+/// A port couldn't be made.
+#[derive(Debug, thiserror::Error)]
+pub enum PortsError {
+    /// The platform's secret store couldn't be opened.
+    #[error(transparent)]
+    SecretStore(#[from] SecretStoreError),
+    /// The web client for link previews couldn't start.
+    #[error(transparent)]
+    WebClient(#[from] WebClientError),
+}
+
 /// The ports for this platform, keeping the app's settings in `data_dir`,
 /// and the frames of the pictures its media engine's calls carry.
 ///
 /// # Errors
 ///
-/// The secret store couldn't be opened.
-pub fn ports(data_dir: &Path) -> Result<(Platform, PictureFrames), SecretStoreError> {
+/// [`PortsError::SecretStore`] when the secret store couldn't be opened;
+/// [`PortsError::WebClient`] when the web client couldn't start.
+pub fn ports(data_dir: &Path) -> Result<(Platform, PictureFrames), PortsError> {
     let media = media_engine::LiveKitEngine::default();
     let frames = media.picture_frames();
     let platform = Platform {
@@ -43,6 +56,7 @@ pub fn ports(data_dir: &Path) -> Result<(Platform, PictureFrames), SecretStoreEr
         auth_browser: Arc::new(loopback::Loopback::default()),
         media: Arc::new(media),
         settings: Arc::new(settings_store::SettingsFile::new(data_dir)),
+        web_pages: Arc::new(HttpWebPages::public()?),
     };
     Ok((platform, frames))
 }

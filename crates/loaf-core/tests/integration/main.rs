@@ -13,6 +13,8 @@ mod discovery;
 #[cfg(test)]
 mod keeping_the_session;
 #[cfg(test)]
+mod links;
+#[cfg(test)]
 mod lists;
 #[cfg(test)]
 mod logs;

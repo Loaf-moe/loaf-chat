@@ -5,6 +5,7 @@ use core::num::NonZeroU32;
 
 use chrono::{DateTime, Local, NaiveDate, TimeZone as _};
 
+use crate::links::LoneLink;
 use crate::rooms::Keyed;
 use crate::session::UserId;
 
@@ -173,6 +174,15 @@ impl Blurhash {
 pub struct Text {
     /// Its plain-text body, as the sender wrote it.
     pub body: String,
+}
+
+impl Text {
+    /// The link the message is, when it is one https link and nothing
+    /// else.
+    #[must_use]
+    pub fn lone_link(&self) -> Option<LoneLink> {
+        LoneLink::of(&self.body)
+    }
 }
 
 /// An `m.notice` message: text a bot or a bridge sent.

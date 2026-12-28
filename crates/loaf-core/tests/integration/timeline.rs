@@ -1511,6 +1511,38 @@ async fn an_images_full_size_is_its_file() {
 }
 
 #[tokio::test]
+async fn a_gifs_preview_is_its_whole_file() {
+    for mimetype in ["image/gif", "IMAGE/GIF"] {
+        assert_eq!(gif_preview(mimetype).await, b"the gif", "{mimetype}");
+    }
+}
+
+/// The preview of a GIF whose sender gives `mimetype`, with only its whole
+/// file served.
+async fn gif_preview(mimetype: &str) -> Vec<u8> {
+    let fixture = room_holding(&[image_event(
+        "$1",
+        SENT,
+        "gif",
+        &json!({ "w": 400_u32, "h": 300_u32, "mimetype": mimetype }),
+    )])
+    .await;
+    mount_media(
+        &fixture.homeserver,
+        "download",
+        "gif",
+        ResponseTemplate::new(200).set_body_bytes(b"the gif".to_vec()),
+    )
+    .await;
+    let (timeline, image) = shown_image(&fixture).await;
+
+    timeline
+        .image(&image.media, ImageWanted::Preview(PixelSize::new(400, 300).unwrap()))
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
 async fn an_image_the_server_doesnt_have_is_refused_with_its_code() {
     let fixture = room_holding(&[image_event("$1", SENT, "gone", &json!({}))]).await;
     mount_media(

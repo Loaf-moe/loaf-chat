@@ -82,7 +82,7 @@ impl From<BridgeError> for Failure {
                 heading: messages::COULDNT_OPEN_SECRET_STORE.to_owned(),
                 detail: messages::secret_store_cause(store),
             },
-            BridgeError::Core(StartError::Runtime(_)) => Self {
+            BridgeError::Core(StartError::Runtime(_)) | BridgeError::WebClient(_) => Self {
                 heading: messages::LOAF_COULDNT_START.to_owned(),
                 detail: error.to_string(),
             },

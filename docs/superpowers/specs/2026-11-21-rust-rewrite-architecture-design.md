@@ -232,6 +232,13 @@ what fontconfig's rules give the default pattern. The text system rasterises
 subpixel masks in that order, so the renderer ignores the order GPUI's Linux
 backends report (`Xft.rgba` on X11, the output's subpixel on Wayland).
 
+In `gpui-pre`, an `img` playing an animated image redraws its view once when
+the shown frame's delay ends, on a timer, instead of asking for a frame at
+every display refresh; it reads the time from the executor's clock, which
+tests advance. It plays only while its window is focused and visible, and a
+window shown again redraws, so a stopped image picks up. `playing(bool)`
+sets whether an image plays in place of the app's reduced-motion setting.
+
 It lives in `vendor/gpui-pre`, `vendor/gpui-pre-apple` and
 `vendor/gpui-pre-wgpu`, applied with
 `[patch.crates-io]`, and is reviewed in the same PRs as the code using it.

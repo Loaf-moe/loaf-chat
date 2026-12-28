@@ -11,7 +11,7 @@ use gpui::{
 };
 #[cfg(all(target_os = "linux", feature = "pipewire"))]
 use loaf_core::calls::MicrophoneProcessing;
-use loaf_core::settings::{Appearance, Motion, Settings, SettingsError};
+use loaf_core::settings::{Appearance, LinkPreviews, Motion, Settings, SettingsError};
 
 use crate::bridge::{Bridge, ObservedCall, ObservedSettings};
 use crate::messages;
@@ -23,10 +23,9 @@ use crate::ui::icon_button::IconButton;
 use crate::ui::list_row::ListSection;
 use crate::ui::segmented::Segmented;
 use crate::ui::surface::Surface;
-#[cfg(all(target_os = "linux", feature = "pipewire"))]
 use crate::ui::switch::Switch;
-use crate::ui::text::TextStyle;
-use crate::ui::theme::{SPACE_3, SPACE_4, SPACE_8};
+use crate::ui::text::{Text, TextStyle, Tone};
+use crate::ui::theme::{SPACE_2, SPACE_3, SPACE_4, SPACE_8};
 use crate::ui::window_chrome::TitleBarRow;
 
 actions!(loaf, [OpenSettings]);
@@ -98,6 +97,8 @@ enum Pick {
     Appearance(Appearance),
     /// Full, reduced or the system's.
     Motion(Motion),
+    /// On or off.
+    LinkPreviews(LinkPreviews),
 }
 
 /// Leaving the page, by back or Escape.
@@ -159,6 +160,7 @@ impl SettingsScreen {
             let kept = match pick {
                 Pick::Appearance(appearance) => settings.set_appearance(appearance).await,
                 Pick::Motion(motion) => settings.set_motion(motion).await,
+                Pick::LinkPreviews(link_previews) => settings.set_link_previews(link_previews).await,
             };
             drop(this.update(cx, |this, cx| {
                 this.refused = kept.err();
@@ -223,8 +225,17 @@ impl Render for SettingsScreen {
                 }
             });
         let motion_picker = Segmented::new("motion", messages::MOTION, offered_motion(motion, &system), motion)
-            .on_change(move |motion, _, cx| {
-                drop(this.update(cx, |this, cx| this.pick(Pick::Motion(motion), cx)));
+            .on_change({
+                let this = this.clone();
+                move |motion, _, cx| {
+                    drop(this.update(cx, |this, cx| this.pick(Pick::Motion(motion), cx)));
+                }
+            });
+        let previews_on = picked.link_previews() == LinkPreviews::On;
+        let link_previews =
+            Switch::new("link-previews", messages::LINK_PREVIEWS, previews_on).on_toggle(move |on, _, cx| {
+                let link_previews = if on { LinkPreviews::On } else { LinkPreviews::Off };
+                drop(this.update(cx, |this, cx| this.pick(Pick::LinkPreviews(link_previews), cx)));
             });
         Surface::new(
             div()
@@ -274,6 +285,19 @@ impl Render for SettingsScreen {
                                 .child(div().pb(SPACE_4).child(appearance_picker))
                                 .child(ListSection::new(messages::MOTION))
                                 .child(div().pb(SPACE_4).child(motion_picker))
+                                .child(ListSection::new(messages::LINK_PREVIEWS))
+                                .child(
+                                    div()
+                                        .pb(SPACE_4)
+                                        .flex()
+                                        .flex_col()
+                                        .gap(SPACE_2)
+                                        .child(link_previews)
+                                        .child(
+                                            Text::new(TextStyle::BodySm, messages::LINK_PREVIEWS_HINT)
+                                                .tone(Tone::Muted),
+                                        ),
+                                )
                                 .children(self.microphone_section(cx)),
                         ),
                 ),
