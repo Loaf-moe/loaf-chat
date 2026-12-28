@@ -215,6 +215,8 @@ pub struct Emote {
     pub sent: Timestamp,
     /// What follows the sender's name: "waves".
     pub action: String,
+    /// The action with its formatting, when it has any that shows.
+    pub formatted: Option<Formatted>,
 }
 
 /// A chat network a bridge brings people in from.
@@ -372,7 +374,12 @@ pub(crate) enum Content {
     /// What shows as a message: a text, a notice, or any other event.
     Message(MessageContent),
     /// An `m.emote` message's action.
-    Emote(String),
+    Emote {
+        /// Its plain words.
+        action: String,
+        /// Its formatting, when it has any that shows.
+        formatted: Option<Formatted>,
+    },
 }
 
 /// `items` as rows: each day that has an event under it, each emote on its
@@ -401,11 +408,12 @@ impl Event {
     fn into_row(self, above: Option<&TimelineRow>) -> TimelineRow {
         let place = place_under(&self.sender, above);
         match self.content {
-            Content::Emote(action) => TimelineRow::Emote(Emote {
+            Content::Emote { action, formatted } => TimelineRow::Emote(Emote {
                 id: self.id,
                 sender: self.sender,
                 sent: self.sent,
                 action,
+                formatted,
             }),
             Content::Message(content) => TimelineRow::Message(Message {
                 delivery: Delivery::Sent(self.id),
@@ -546,7 +554,14 @@ mod unit_tests {
     fn an_emote_ends_the_run_and_the_next_message_leads() {
         let rows = rows_of(vec![
             text("$1", "@mika:x.org"),
-            said("$2", "@mika:x.org", Content::Emote("waves".to_owned())),
+            said(
+                "$2",
+                "@mika:x.org",
+                Content::Emote {
+                    action: "waves".to_owned(),
+                    formatted: None,
+                },
+            ),
             text("$3", "@mika:x.org"),
         ]);
         assert_eq!(shape(&rows), ["lead", "emote", "lead"]);

@@ -87,6 +87,16 @@ impl Formatted {
         if linked { Self::from_html(&html) } else { None }
     }
 
+    /// This text after `lead`, as plain words and a space: an emote's line
+    /// after its sender's name.
+    #[must_use]
+    pub fn led_by(&self, lead: &str) -> Self {
+        let mut parts = Vec::with_capacity(self.0.len().saturating_add(1));
+        parts.push(Part::Html(format!("{} ", escaped(lead, false))));
+        parts.extend(self.0.iter().cloned());
+        Self(parts)
+    }
+
     /// The HTML, with the spoilers `revealed` names shown and the rest
     /// covered. Spoilers are numbered from 0 in reading order. A covered
     /// spoiler is its reason, when it has one, in `<em>`, then a link to
@@ -435,6 +445,25 @@ mod unit_tests {
             Some(r##"<a href="#spoiler-0"><span data-mx-spoiler>see here</span></a>"##)
         );
         assert_eq!(revealing(html, |_| true), r#"see <a href="https://loaf.moe/">here</a>"#);
+    }
+
+    #[test]
+    fn a_lead_goes_first_as_text() {
+        let led = Formatted::from_html("waves <strong>hard</strong>")
+            .unwrap()
+            .led_by("Mika <3");
+        assert_eq!(led.html(|_| false), "Mika &lt;3 waves <strong>hard</strong>");
+    }
+
+    #[test]
+    fn a_lead_leaves_the_spoilers_numbers() {
+        let led = Formatted::from_html("waves <span data-mx-spoiler>hard</span>")
+            .unwrap()
+            .led_by("Mika");
+        assert_eq!(
+            led.html(|_| false),
+            r##"Mika waves <a href="#spoiler-0"><span data-mx-spoiler>hard</span></a>"##
+        );
     }
 
     #[test]

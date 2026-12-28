@@ -48,6 +48,8 @@ pub struct RichText {
     html: SharedString,
     /// The colour of its words.
     tone: Tone,
+    /// Its type; `None` takes its parent's.
+    text_style: Option<TextStyle>,
     /// What a click on a covered spoiler does.
     on_reveal: OnReveal,
 }
@@ -66,6 +68,7 @@ impl RichText {
             name: name.into(),
             html: formatted.html(|spoiler| spoilers.revealed.contains(&spoiler)).into(),
             tone: Tone::Ink,
+            text_style: Some(TextStyle::Body),
             on_reveal: Arc::clone(&spoilers.on_reveal),
         }
     }
@@ -74,6 +77,13 @@ impl RichText {
     #[must_use]
     pub const fn tone(mut self, tone: Tone) -> Self {
         self.tone = tone;
+        self
+    }
+
+    /// Sets its words in the type of what holds it, not body type.
+    #[must_use]
+    pub const fn inherit_type(mut self) -> Self {
+        self.text_style = None;
         self
     }
 }
@@ -98,8 +108,8 @@ impl RenderOnce for RichText {
             .with_spoiler(scheme.ink_muted)
             .with_paragraph_gap(rems(0.5))
             .with_blockquote_style(quote);
-        TextStyle::Body
-            .apply(div())
+        self.text_style
+            .map_or_else(div, |text_style| text_style.apply(div()))
             .debug_selector(move || format!("rich-text {name}"))
             .w_full()
             .min_w_0()

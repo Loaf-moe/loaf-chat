@@ -33,8 +33,8 @@ use wiremock::matchers::{method, path_regex};
 use wiremock::{Mock, Respond, ResponseTemplate};
 
 use crate::support::{
-    Homeserver, Ports, account, bounds, button, click, error, icon_button, is_shown, matrix_error, open_app, sign_in,
-    text, wait_for, wait_until, wait_until_gone,
+    Homeserver, Ports, account, bounds, button, click, error, glyph_lines, icon_button, is_shown, matrix_error,
+    open_app, real_text, sign_in, text, wait_for, wait_until, wait_until_gone,
 };
 use crate::voice::right_click;
 
@@ -1670,6 +1670,144 @@ fn an_edit_covers_a_revealed_spoiler_again(cx: &mut TestAppContext) {
     );
 
     wait_until(cx, |cx| covers(cx, "$1").len() == 1);
+}
+
+/// Mika's emote `id`, as `html` with `body` as its plain words.
+fn formatted_emote(id: &str, html: &str, body: &str) -> SyncedEvent {
+    SyncedEvent::raw(json!({
+        "type": "m.room.message",
+        "event_id": id,
+        "sender": "@mika:example.org",
+        "origin_server_ts": SENT,
+        "content": {
+            "msgtype": "m.emote",
+            "body": body,
+            "format": "org.matrix.custom.html",
+            "formatted_body": html,
+        },
+    }))
+}
+
+#[gpui::test]
+fn a_formatted_emote_shows_its_formatted_text(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let emote = formatted_emote("$1", "waves <strong>hard</strong>", "waves **hard**");
+    let (cx, _chat) = Chat::open(cx, &ports, &[room("general", &[emote])]);
+
+    pick(cx, "general");
+
+    wait_for(cx, &rich_text("$1"));
+    assert!(!is_shown(cx, &text("Mika waves **hard**")));
+}
+
+#[gpui::test]
+fn a_revealed_spoiler_in_an_emote_stays_revealed_when_the_sender_is_renamed(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let events = [
+        formatted_emote("$1", "waves <span data-mx-spoiler>hard</span>", "waves hard"),
+        said("$2", "mika", "m.emote", "naps"),
+    ];
+    let (cx, chat) = Chat::open(cx, &ports, &[room("general", &events)]);
+    pick(cx, "general");
+    wait_for(cx, &rich_text("$1"));
+    let cover = covers(cx, "$1")[0];
+    cx.simulate_click(cover.center(), Modifiers::none());
+    cx.run_until_parked();
+
+    let renamed = SyncedRoom::room(GENERAL, "general")
+        .with_members(&[("@mika:example.org", "Miko")])
+        .with_events(&events);
+    chat.synced
+        .set(&[renamed, SyncedRoom::space("!loaf:example.org", "Loaf")], 2);
+    wait_for(cx, &text(&messages::emote("Miko", "naps")));
+
+    assert_eq!(covers(cx, "$1"), []);
+}
+
+#[test]
+fn a_formatted_emotes_name_and_action_paint_on_one_line() {
+    let mut cx = real_text();
+    let ports = Ports::new();
+    let emote = formatted_emote("$1", "waves <strong>hard</strong>", "waves **hard**");
+    let (cx, _chat) = Chat::open(&mut cx, &ports, &[room("general", &[emote])]);
+    pick(cx, "general");
+    wait_for(cx, &rich_text("$1"));
+
+    let shown = bounds(cx, &rich_text("$1"));
+    let lines = glyph_lines(cx, shown);
+
+    assert_eq!(lines.iter().map(Vec::len).collect::<Vec<_>>(), ["Mikawaveshard".len()]);
+}
+
+#[test]
+fn a_formatted_emote_paints_in_a_plain_emotes_type() {
+    let mut cx = real_text();
+    let ports = Ports::new();
+    let plain = said("$1", "mika", "m.emote", "waves");
+    let formatted = formatted_emote("$2", "waves <strong>hard</strong>", "waves **hard**");
+    let (cx, _chat) = Chat::open(&mut cx, &ports, &[room("general", &[plain, formatted])]);
+    pick(cx, "general");
+    wait_for(cx, &rich_text("$2"));
+    let plain = bounds(cx, &text(&messages::emote("Mika", "waves")));
+    let formatted = bounds(cx, &rich_text("$2"));
+
+    let sizes = |lines: Vec<Vec<Bounds<Pixels>>>| -> Vec<_> {
+        lines[0]
+            .iter()
+            .take("Mikawaves".len())
+            .map(|glyph| glyph.size)
+            .collect()
+    };
+    let (plain, formatted) = (sizes(glyph_lines(cx, plain)), sizes(glyph_lines(cx, formatted)));
+
+    assert_eq!(plain.len(), "Mikawaves".len());
+    for (plain, formatted) in plain.iter().zip(&formatted) {
+        assert!(
+            (plain.width - formatted.width).abs() <= px(1.0) && (plain.height - formatted.height).abs() <= px(1.0),
+            "{plain:?} plain, {formatted:?} formatted"
+        );
+    }
+}
+
+#[test]
+fn a_long_formatted_emote_wraps_back_under_the_name() {
+    let mut cx = real_text();
+    let ports = Ports::new();
+    let action = "waves <strong>hard</strong> at everyone in the room, then keeps on waving for quite a while longer \
+                  than anyone expected, until the whole channel is waving back at once";
+    let emote = formatted_emote("$1", action, "waves hard at everyone");
+    let (cx, _chat) = Chat::open(&mut cx, &ports, &[room("general", &[emote])]);
+    pick(cx, "general");
+    wait_for(cx, &rich_text("$1"));
+
+    let action = bounds(cx, &rich_text("$1"));
+    let row = Bounds::new(
+        point(px(0.0), action.origin.y),
+        gpui::size(px(f32::MAX), action.size.height),
+    );
+    let lines = glyph_lines(cx, row);
+
+    assert!(lines.len() > 1, "the emote wraps: {lines:?}");
+    let (name, wrapped) = (lines[0][0].center().x, lines[1][0].center().x);
+    assert!(
+        (wrapped - name).abs() < px(4.0),
+        "line 2 starts at {wrapped:?}, the name at {name:?}"
+    );
+}
+
+#[gpui::test]
+fn a_click_on_an_emotes_spoiler_reveals_it(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let emote = formatted_emote("$1", "waves <span data-mx-spoiler>hard</span>", "waves hard");
+    let (cx, _chat) = Chat::open(cx, &ports, &[room("general", &[emote])]);
+    pick(cx, "general");
+    wait_for(cx, &rich_text("$1"));
+    let cover = covers(cx, "$1")[0];
+
+    cx.simulate_click(cover.center(), Modifiers::none());
+    cx.run_until_parked();
+
+    assert_eq!(covers(cx, "$1"), []);
 }
 
 #[gpui::test]

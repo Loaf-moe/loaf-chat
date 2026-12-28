@@ -507,7 +507,10 @@ impl Content {
                 body: notice.body.clone(),
                 formatted: formatted(&notice.body, notice.formatted.as_ref()),
             })),
-            Some(MessageType::Emote(emote)) => Self::Emote(emote.body.clone()),
+            Some(MessageType::Emote(emote)) => Self::Emote {
+                action: emote.body.clone(),
+                formatted: formatted(&emote.body, emote.formatted.as_ref()),
+            },
             Some(MessageType::Image(image)) => Self::Message(MessageContent::Image(Image::from_sdk(image, item))),
             Some(other) if other.msgtype() == LOAF_GIF => match Image::from_loaf_gif(other) {
                 Some(image) => Self::Message(MessageContent::Image(image)),

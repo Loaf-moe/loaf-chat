@@ -1817,6 +1817,31 @@ fn first_notice(rows: &[TimelineRow]) -> Notice {
 }
 
 #[tokio::test]
+async fn an_emote_in_html_carries_its_formatted_text() {
+    let content = json!({
+        "msgtype": "m.emote",
+        "body": "waves **hard**",
+        "format": "org.matrix.custom.html",
+        "formatted_body": "waves <strong>hard</strong>",
+    });
+    let fixture = room_holding(&[event("$1", SENT, "m.room.message", &content, &json!({}))]).await;
+    let timeline = fixture.timeline();
+    let mut rows = timeline.rows();
+    wait_for_lines(&mut rows, &[day(SENT), "emote $1 Mika waves **hard**".to_owned()]).await;
+
+    let formatted = rows
+        .rows()
+        .iter()
+        .find_map(|row| match row {
+            TimelineRow::Emote(emote) => emote.formatted.clone(),
+            TimelineRow::Day(_) | TimelineRow::Message(_) => None,
+        })
+        .unwrap();
+
+    assert_eq!(formatted.html(|_| false), "waves <strong>hard</strong>");
+}
+
+#[tokio::test]
 async fn a_notice_in_html_carries_its_formatted_text() {
     let embed = "<blockquote><p><strong>r/ClaudeAI</strong></p></blockquote>";
     let content = json!({

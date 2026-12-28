@@ -406,9 +406,17 @@ pub struct EmoteRow {
     /// Names the row and its selectable line.
     id: SharedString,
     /// The line: "Mika waves".
-    line: SharedString,
+    line: EmoteLine,
     /// The network a bridge brought the sender in from.
     network: Option<Network>,
+}
+
+/// An emote's line: its words, or its words with their formatting.
+enum EmoteLine {
+    /// Plain words.
+    Plain(SharedString),
+    /// Formatted words, and which of their spoilers show.
+    Formatted(Formatted, Spoilers),
 }
 
 impl EmoteRow {
@@ -416,7 +424,17 @@ impl EmoteRow {
     pub fn new(id: impl Into<SharedString>, line: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
-            line: line.into(),
+            line: EmoteLine::Plain(line.into()),
+            network: None,
+        }
+    }
+
+    /// The emote reading `line`, formatted, its spoilers as `spoilers`
+    /// has them.
+    pub fn formatted(id: impl Into<SharedString>, line: Formatted, spoilers: Spoilers) -> Self {
+        Self {
+            id: id.into(),
+            line: EmoteLine::Formatted(line, spoilers),
             network: None,
         }
     }
@@ -433,10 +451,24 @@ impl RenderOnce for EmoteRow {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = *cx.global::<Scheme>();
         let named = self.id.clone();
-        let words = self.line.clone();
         let hovering = draw_row(&self.id, INDENT, RowFill::Hover, &scheme);
         let mark = self.network.map(|network| draw_network(&self.id, network, &scheme));
-        let key = part_key(&ElementId::Name(self.id), "text");
+        let key = part_key(&ElementId::Name(self.id.clone()), "text");
+        let line = match self.line {
+            EmoteLine::Plain(words) => {
+                let shown = words.clone();
+                div()
+                    .debug_selector(move || format!("text {shown}"))
+                    .flex_1()
+                    .min_w_0()
+                    .child(Selectable::new(key, words).selection_color(scheme.selection))
+            }
+            EmoteLine::Formatted(formatted, spoilers) => div().flex_1().min_w_0().child(
+                RichText::new(key, self.id, &formatted, &spoilers)
+                    .tone(Tone::Muted)
+                    .inherit_type(),
+            ),
+        };
         div().w_full().pt(SPACE_4).child(
             hovering.child(
                 div()
@@ -453,13 +485,7 @@ impl RenderOnce for EmoteRow {
                     .text_size(EMOTE_SIZE)
                     .line_height(EMOTE_LINE)
                     .text_color(scheme.ink_muted)
-                    .child(
-                        div()
-                            .debug_selector(move || format!("text {words}"))
-                            .flex_1()
-                            .min_w_0()
-                            .child(Selectable::new(key, self.line).selection_color(scheme.selection)),
-                    ),
+                    .child(line),
             ),
         )
     }

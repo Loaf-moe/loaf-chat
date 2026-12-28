@@ -150,7 +150,9 @@ All of this is drawn on the wires' Messages page, light and dark.
   until it shows.
 - **Emotes** (`m.emote`) stand on their own line: the sender's name then
   the action, "Mika waves", in Lora italic and `ink-muted`, with no avatar,
-  name header or time, lined up with the message text.
+  name header or time, lined up with the message text. An action in Matrix
+  HTML keeps its formatting inline in that line, as messages do, spoilers
+  included.
 - **Bridged people.** Someone a bridge brings in from Discord carries a
   small Discord mark in `ink-muted`: after their name on a run's first
   message, before the line of an emote. Resting the pointer on it reads
@@ -291,6 +293,8 @@ pub struct Emote {
     pub sent: Timestamp,
     /// What follows the name: "waves".
     pub action: String,
+    /// The action with its formatting, when it has any that shows.
+    pub formatted: Option<Formatted>,
 }
 
 pub struct Sender {

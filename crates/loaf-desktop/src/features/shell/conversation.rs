@@ -689,6 +689,28 @@ struct Revealed {
     spoilers: BTreeSet<usize>,
 }
 
+/// Message `id`'s spoilers while it reads `formatted`: those shown so
+/// far, a click on another revealed through `conversation`.
+fn spoilers_of(
+    id: &SharedString,
+    formatted: &Formatted,
+    conversation: &WeakEntity<Conversation>,
+    cx: &App,
+) -> Spoilers {
+    let revealed = cx
+        .try_global::<RevealedSpoilers>()
+        .and_then(|revealed| revealed.0.get(id))
+        .filter(|shown| shown.formatted == *formatted)
+        .map_or_else(BTreeSet::new, |shown| shown.spoilers.clone());
+    let (named, reading, conversation) = (id.clone(), formatted.clone(), conversation.clone());
+    let on_reveal = Arc::new(move |spoiler, cx: &mut App| {
+        drop(conversation.update(cx, |conversation, cx| {
+            conversation.reveal(&named, &reading, spoiler, cx);
+        }));
+    });
+    Spoilers::new(revealed, on_reveal)
+}
+
 /// What a shown message holds.
 #[derive(Clone)]
 enum ShownBody {
@@ -754,6 +776,10 @@ enum ShownRow {
         id: SharedString,
         /// The sender's name, then the action.
         line: SharedString,
+        /// The sender's name, as the line leads with it.
+        name: SharedString,
+        /// The action with its formatting, when it has any.
+        formatted: Option<Formatted>,
         /// The network a bridge brought the sender in from.
         network: Option<Network>,
         /// The event.
@@ -767,28 +793,6 @@ fn words(body: &str, formatted: Option<&Formatted>) -> ShownBody {
         || ShownBody::Words(MessageBody::Text(body.to_owned().into())),
         |formatted| ShownBody::Formatted(formatted.clone()),
     )
-}
-
-/// Message `id`'s spoilers while it reads `formatted`: those shown so
-/// far, a click on another revealed through `conversation`.
-fn spoilers_of(
-    id: &SharedString,
-    formatted: &Formatted,
-    conversation: &WeakEntity<Conversation>,
-    cx: &App,
-) -> Spoilers {
-    let revealed = cx
-        .try_global::<RevealedSpoilers>()
-        .and_then(|revealed| revealed.0.get(id))
-        .filter(|shown| shown.formatted == *formatted)
-        .map_or_else(BTreeSet::new, |shown| shown.spoilers.clone());
-    let (named, reading, conversation) = (id.clone(), formatted.clone(), conversation.clone());
-    let on_reveal = Arc::new(move |spoiler, cx: &mut App| {
-        drop(conversation.update(cx, |conversation, cx| {
-            conversation.reveal(&named, &reading, spoiler, cx);
-        }));
-    });
-    Spoilers::new(revealed, on_reveal)
 }
 
 impl From<&TimelineRow> for ShownRow {
@@ -829,6 +833,8 @@ impl From<&TimelineRow> for ShownRow {
             TimelineRow::Emote(emote) => Self::Emote {
                 id: emote.id.as_str().to_owned().into(),
                 line: messages::emote(shown_name(&emote.sender), &emote.action).into(),
+                name: shown_name(&emote.sender).to_owned().into(),
+                formatted: emote.formatted.clone(),
                 network: emote.sender.network,
                 event: emote.id.clone(),
             },
@@ -934,6 +940,8 @@ impl ShownRow {
             | Self::Emote {
                 id,
                 line: _,
+                name: _,
+                formatted: _,
                 network: _,
                 event: _,
             } => Some(id),
@@ -964,6 +972,8 @@ impl ShownRow {
             Self::Emote {
                 id: _,
                 line: _,
+                name: _,
+                formatted: _,
                 network: _,
                 event,
             } => Some(event),
@@ -1011,9 +1021,22 @@ impl ShownRow {
             Self::Emote {
                 id,
                 line,
+                name,
+                formatted,
                 network,
                 event: _,
-            } => EmoteRow::new(id.clone(), line.clone())
+            } => formatted
+                .as_ref()
+                .map_or_else(
+                    || EmoteRow::new(id.clone(), line.clone()),
+                    |formatted| {
+                        EmoteRow::formatted(
+                            id.clone(),
+                            formatted.led_by(name),
+                            spoilers_of(id, formatted, conversation, cx),
+                        )
+                    },
+                )
                 .network(*network)
                 .into_any_element(),
         }
