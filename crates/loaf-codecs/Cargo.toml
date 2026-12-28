@@ -18,6 +18,11 @@ vpx-rs = "=0.2.1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 anyhow = "1.0.100"
+# VP8, VP9 and AV1 decode through VA-API, from Loaf's branch: the placeholder
+# context it opens takes the driver's smallest size. Its `cros-libva` is
+# Loaf's too, through the workspace's [patch.crates-io].
+cros-codecs = { git = "https://github.com/Loaf-moe/cros-codecs", rev = "ed3ef6ed20fb1bb84737e83613d38896b2bed3f3", features = ["vaapi"] }
+libva = { package = "cros-libva", version = "=0.0.12" }
 kodecs-vaapi = { git = "https://github.com/Loaf-moe/kodecs", rev = "d4d250de367606152f8ce0b7ee942583eea0883d" }
 
 [target.'cfg(target_os = "macos")'.dependencies]

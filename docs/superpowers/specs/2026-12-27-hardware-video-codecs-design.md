@@ -247,8 +247,9 @@ so H.264 is the one codec with an encoder.
 - The backend in use is logged at open, so a report from the field says
   which path a machine took.
 - VA-API decode comes from two crates: `kodecs-vaapi` for H.264 and
-  `cros-codecs` for VP8, VP9 and AV1. A GPU that lacks a codec (AMD has
-  no VP8) refuses the open and the next backend is tried.
+  `cros-codecs` for VP8, VP9 and AV1. Loaf asks the driver whether it
+  decodes the codec before opening, so a GPU that lacks one (AMD has no
+  VP8) refuses the open and the next backend is tried.
 - `cros-codecs` writes into frames Loaf hands it. Loaf's frame type has
   VA-API allocate each surface and exports its buffer as the surface is
   made, so the renderer imports and draws it like `kodecs-vaapi`'s. (The
@@ -342,6 +343,14 @@ libva 1.24), 2026-12-28:
 - `cros-codecs` asks for a new frame for every picture, so VP9 and AV1
   decode makes and exports one VA surface a picture. Nothing is copied;
   reusing surfaces is a later saving.
+- Loaf's `cros-codecs` backend passes on the AMD GPU: VP9 and AV1 sample
+  streams give one picture a frame with the luma libvpx and dav1d decode,
+  a picture reads back after its decoder is dropped, and VP8 is refused
+  at open and decoded by libvpx.
+- A picture from `cros-codecs` holds its own handle on the buffer, which
+  no later picture is decoded into. Reading one back opens a VA-API
+  display for the read, since the decoder's display stays on the
+  decoder's thread.
 
 ### Errors
 
@@ -489,7 +498,8 @@ Flatpak is the primary Linux distribution.
 ## Build and CI
 
 - `mise run linux-deps` adds `libvpx-dev`, `libdav1d-dev` (Chris,
-  2026-12-27) and `libva-dev`, which `cros-codecs` builds against. `libclang-dev` is already there. The workflow doesn't
+  2026-12-27), `libva-dev`, which `cros-codecs` builds against, and
+  `libgbm-dev`, which it links. `libclang-dev` is already there. The workflow doesn't
   change.
 - macOS gets libvpx and dav1d from Homebrew through a mise task.
 - The kodecs crates need no headers or toolkits at build time.

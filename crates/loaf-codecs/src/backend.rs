@@ -8,6 +8,8 @@ use core::fmt;
 use crate::encoder::{EncodedFrame, EncoderConfig, Keyframe};
 use crate::error::BackendError;
 #[cfg(target_os = "linux")]
+use crate::linux::vaapi_cros::VaApiCrosDecoder;
+#[cfg(target_os = "linux")]
 use crate::linux::vaapi_h264::{VaApiH264Decoder, VaApiH264Encoder};
 #[cfg(target_os = "macos")]
 use crate::macos::decoder::VideoToolboxDecoder;
@@ -157,26 +159,32 @@ pub(crate) fn encoders() -> Vec<EncoderOpener> {
 
 /// The backends a decoder of `codec` is opened on here, best first.
 pub(crate) fn decoders(codec: Codec) -> Vec<DecoderOpener> {
-    let mut openers = Vec::new();
-    // VideoToolbox has no VP8 decoder.
-    #[cfg(target_os = "macos")]
-    if codec != Codec::Vp8 {
-        openers.push(DecoderOpener::new(
-            BackendName::VideoToolbox,
-            VideoToolboxDecoder::open_backend,
-        ));
-    }
-    #[cfg(target_os = "linux")]
-    if codec == Codec::H264 {
-        openers.push(DecoderOpener::new(BackendName::VaApi, |_| {
-            VaApiH264Decoder::open_backend()
-        }));
-    }
-    openers.push(match codec {
+    let software = match codec {
         Codec::H264 => DecoderOpener::new(BackendName::Software, |_| Ok(SoftwareDecoder::open_backend())),
         Codec::Vp8 | Codec::Vp9 => DecoderOpener::new(BackendName::Software, VpxDecoder::open_backend),
         Codec::Av1 => DecoderOpener::new(BackendName::Software, |_| Av1Decoder::open_backend()),
-    });
+    };
+    // VideoToolbox has no VP8 decoder.
+    #[cfg(target_os = "macos")]
+    let openers = match codec {
+        Codec::Vp8 => vec![software],
+        Codec::H264 | Codec::Vp9 | Codec::Av1 => vec![
+            DecoderOpener::new(BackendName::VideoToolbox, VideoToolboxDecoder::open_backend),
+            software,
+        ],
+    };
+    #[cfg(target_os = "linux")]
+    let openers = vec![
+        match codec {
+            Codec::H264 => DecoderOpener::new(BackendName::VaApi, |_| VaApiH264Decoder::open_backend()),
+            Codec::Vp8 | Codec::Vp9 | Codec::Av1 => {
+                DecoderOpener::new(BackendName::VaApi, VaApiCrosDecoder::open_backend)
+            }
+        },
+        software,
+    ];
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let openers = vec![software];
     openers
 }
 

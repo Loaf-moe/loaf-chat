@@ -4,12 +4,14 @@
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt;
-use std::os::fd::BorrowedFd;
+use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
 
 use kodecs_vaapi::decode::ExportedFrame;
+use libva::DrmPrimeSurfaceDescriptor;
 
 use crate::backend::BackendName;
 use crate::error::{BackendError, BackendFailure, DecoderError};
+use crate::linux::vaapi_cros;
 use crate::picture::{Nv12Picture, Plane, Size};
 
 /// Where one plane of a picture lies in its buffer.
@@ -26,14 +28,28 @@ pub struct GpuPlane {
 /// it lives: the decoder writes no later picture into it.
 #[derive(Clone)]
 pub struct GpuNv12Picture {
-    /// The decoder's export of the surface, which holds the surface.
-    frame: Arc<ExportedFrame>,
+    /// The buffer, and what keeps the decoder from writing into it again.
+    buffer: Arc<Buffer>,
     /// The picture's size.
     size: Size,
     /// How the buffer's memory is laid out, as DRM names it.
     modifier: u64,
     /// The luma plane, then the chroma plane.
     planes: [GpuPlane; 2],
+}
+
+/// The buffer a picture is in.
+enum Buffer {
+    /// The H.264 decoder's export of a surface, which holds the surface.
+    Exported(ExportedFrame),
+    /// A buffer no decoder writes into again, of a surface made for this
+    /// one picture.
+    Owned {
+        /// The buffer.
+        fd: OwnedFd,
+        /// The size the surface was made at, which the picture's size lies within.
+        coded: Size,
+    },
 }
 
 impl fmt::Debug for GpuNv12Picture {
@@ -46,48 +62,79 @@ impl fmt::Debug for GpuNv12Picture {
     }
 }
 
+/// The planes of a surface's export: for each, the buffer it is in and
+/// where it lies there. `layers` gives each layer's plane count, then its
+/// planes' buffers, offsets and pitches.
+fn planes_of(layers: impl Iterator<Item = (u32, [u8; 4], [u32; 4], [u32; 4])>) -> Vec<(u8, GpuPlane)> {
+    layers
+        .flat_map(|(count, buffers, offsets, pitches)| {
+            buffers
+                .into_iter()
+                .zip(offsets.into_iter().zip(pitches))
+                .take(usize::try_from(count).unwrap_or(usize::MAX))
+                .map(|(buffer, (offset, pitch))| (buffer, GpuPlane { offset, pitch }))
+        })
+        .collect()
+}
+
+/// The luma and chroma planes among `planes`, when the picture is `buffers`
+/// buffers and that is one buffer holding exactly those two.
+fn luma_and_chroma(buffers: usize, planes: &[(u8, GpuPlane)]) -> Result<[GpuPlane; 2], BackendError> {
+    match (buffers, planes) {
+        (1, [(0, luma), (0, chroma)]) => Ok([*luma, *chroma]),
+        _ => Err(BackendError::GpuLayout {
+            buffers,
+            planes: planes.len(),
+        }),
+    }
+}
+
 impl GpuNv12Picture {
     /// The picture `frame` exports, when it is one buffer holding a luma
     /// and a chroma plane.
     pub(crate) fn from_exported(frame: ExportedFrame) -> Result<Self, BackendError> {
-        let planes: Vec<(u8, GpuPlane)> = frame
-            .layers()
-            .iter()
-            .flat_map(|layer| {
-                let count = usize::try_from(layer.num_planes).unwrap_or(usize::MAX);
-                layer
-                    .object_index
-                    .iter()
-                    .zip(layer.offset.iter().zip(&layer.pitch))
-                    .take(count)
-                    .map(|(object, (offset, pitch))| {
-                        (
-                            *object,
-                            GpuPlane {
-                                offset: *offset,
-                                pitch: *pitch,
-                            },
-                        )
-                    })
-            })
-            .collect();
-        let objects = frame.objects().len();
-        let layout = BackendError::GpuLayout {
-            buffers: objects,
-            planes: planes.len(),
-        };
-        let (Some(object), [(0, luma), (0, chroma)], Some(size)) = (
-            frame.objects().next().filter(|_| objects == 1),
-            planes.as_slice(),
-            Size::new(frame.width, frame.height),
-        ) else {
-            return Err(layout);
+        let planes = planes_of(
+            frame
+                .layers()
+                .iter()
+                .map(|layer| (layer.num_planes, layer.object_index, layer.offset, layer.pitch)),
+        );
+        let planes = luma_and_chroma(frame.objects().len(), &planes)?;
+        let (Some(object), Some(size)) = (frame.objects().next(), Size::new(frame.width, frame.height)) else {
+            return Err(BackendError::NotEightBit420);
         };
         Ok(Self {
             size,
             modifier: object.modifier,
-            planes: [*luma, *chroma],
-            frame: Arc::new(frame),
+            planes,
+            buffer: Arc::new(Buffer::Exported(frame)),
+        })
+    }
+
+    /// The picture of `size` in the surface `exported` describes, which was
+    /// made at `coded` for this picture alone. The picture keeps its own
+    /// handle on the buffer.
+    pub(crate) fn from_surface_export(
+        exported: &DrmPrimeSurfaceDescriptor,
+        size: Size,
+        coded: Size,
+    ) -> Result<Self, BackendError> {
+        let planes = planes_of(
+            exported
+                .layers
+                .iter()
+                .map(|layer| (layer.num_planes, layer.object_index, layer.offset, layer.pitch)),
+        );
+        let planes = luma_and_chroma(exported.objects.len(), &planes)?;
+        let object = exported.objects.first().ok_or(BackendError::NotEightBit420)?;
+        Ok(Self {
+            size,
+            modifier: object.drm_format_modifier,
+            planes,
+            buffer: Arc::new(Buffer::Owned {
+                fd: object.fd.try_clone()?,
+                coded,
+            }),
         })
     }
 
@@ -102,7 +149,10 @@ impl GpuNv12Picture {
     /// until the GPU has finished reading.
     #[must_use]
     pub fn fd(&self) -> Option<BorrowedFd<'_>> {
-        self.frame.objects().next().map(|object| object.fd)
+        match &*self.buffer {
+            Buffer::Exported(frame) => frame.objects().next().map(|object| object.fd),
+            Buffer::Owned { fd, coded: _ } => Some(fd.as_fd()),
+        }
     }
 
     /// How the buffer's memory is laid out, as DRM names it.
@@ -134,30 +184,43 @@ impl GpuNv12Picture {
 
     /// The picture, read back through VA-API.
     fn downloaded(&self) -> Result<Nv12Picture, BackendError> {
-        let frame = self.frame.download()?;
-        let size = Size::new(frame.width, frame.height).ok_or(BackendError::NotEightBit420)?;
-        let luma_bytes = usize::try_from(u64::from(frame.width).saturating_mul(u64::from(frame.height)))
-            .ok()
-            .ok_or(BackendError::NotEightBit420)?;
-        let bytes = Arc::new(frame.data);
-        let luma = Plane::lent_by(
-            Rows {
-                bytes: Arc::clone(&bytes),
-                from: 0,
-                to: luma_bytes,
-            },
-            frame.width,
-        );
-        let chroma = Plane::lent_by(
-            Rows {
-                to: bytes.len(),
-                bytes,
-                from: luma_bytes,
-            },
-            frame.width.next_multiple_of(2),
-        );
-        Nv12Picture::new(size, luma, chroma).ok_or(BackendError::NotEightBit420)
+        match &*self.buffer {
+            Buffer::Exported(frame) => {
+                let frame = frame.download()?;
+                packed_nv12(frame.data, self.size)
+            }
+            Buffer::Owned { fd, coded } => {
+                let bytes = vaapi_cros::read_back(fd.as_fd(), *coded, self.size, self.modifier, self.planes)?;
+                packed_nv12(bytes, self.size)
+            }
+        }
     }
+}
+
+/// The picture of `size` whose rows `bytes` holds packed together: every
+/// luma row, then every chroma row.
+fn packed_nv12(bytes: Vec<u8>, size: Size) -> Result<Nv12Picture, BackendError> {
+    let luma_bytes = usize::try_from(u64::from(size.width()).saturating_mul(u64::from(size.height())))
+        .ok()
+        .ok_or(BackendError::NotEightBit420)?;
+    let bytes = Arc::new(bytes);
+    let luma = Plane::lent_by(
+        Rows {
+            bytes: Arc::clone(&bytes),
+            from: 0,
+            to: luma_bytes,
+        },
+        size.width(),
+    );
+    let chroma = Plane::lent_by(
+        Rows {
+            to: bytes.len(),
+            bytes,
+            from: luma_bytes,
+        },
+        size.width().next_multiple_of(2),
+    );
+    Nv12Picture::new(size, luma, chroma).ok_or(BackendError::NotEightBit420)
 }
 
 /// One plane's rows inside a downloaded picture's bytes.
