@@ -72,6 +72,7 @@ rust branch
 │  ├─ loaf-desktop/        GPUI app
 │  └─ gpui-fork-tests/     tests for vendor/ (see "The GPUI fork")
 ├─ vendor/gpui-pre*/       the GPUI fork
+├─ vendor/gpui-base/       gpui-component's foundation crate (its text views among it)
 ├─ ios/                    project.yml; app; Notification Service Extension
 └─ docs/superpowers/       specs, plans
 ```
@@ -239,13 +240,15 @@ tests advance. It plays only while its window is focused and visible, and a
 window shown again redraws, so a stopped image picks up. `playing(bool)`
 sets whether an image plays in place of the app's reduced-motion setting.
 
-It lives in `vendor/gpui-pre`, `vendor/gpui-pre-apple` and
-`vendor/gpui-pre-wgpu`, applied with
+It lives in `vendor/gpui-pre`, `vendor/gpui-pre-apple`, `vendor/gpui-pre-wgpu`
+and `vendor/gpui-base` (gpui-component's foundation crate), applied with
 `[patch.crates-io]`, and is reviewed in the same PRs as the code using it.
-Upstreaming is not a goal. Snapshots move only when gpui-component moves, all
-`gpui-pre-*` crates together, by re-vendoring and replaying the patch, gated on
-the patch tests. The DirectX renderer (Windows) gets the
-same primitive as part of the calls feature.
+Upstreaming is not a goal. Each crate is vendored unmodified first and Loaf's
+changes come after, so the patch is the diff of `vendor/<crate>` since its
+unmodified commit. Snapshots move only when gpui-component moves, all vendored
+crates together, by re-vendoring and replaying that diff, gated on the patch
+tests. The DirectX renderer (Windows) gets the same primitive as part of the
+calls feature.
 
 The vendored crates' own test targets cannot build outside Zed's monorepo
 (they read its assets and dev-dependencies), so the fork's tests live in a
