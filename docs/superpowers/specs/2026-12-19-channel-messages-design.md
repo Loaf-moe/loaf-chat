@@ -134,9 +134,15 @@ All of this is drawn on the wires' Messages page, light and dark.
 - **Day labels.** Each day that has messages opens with a label in
   `eyebrow` with a hairline to its right: "Today", "Yesterday", or the
   date written "Dec 10, 2026". Days are local days.
-- **Text and notices** (`m.text`, `m.notice`) show their plain-text body.
-  A formatted message shows the plain text it carries, which is usually
-  the markdown the person typed.
+- **Text and notices** (`m.text`, `m.notice`) show their formatted body
+  when they carry Matrix HTML (`org.matrix.custom.html`) with anything
+  left to show, else their plain-text body. Formatted text keeps the
+  spec's tags and attributes, drops the reply fallback, scripts and
+  styles, shows an image as its alt text and a spoiler as the word
+  "spoiler", and links only to http, https and mailto; a link opens in
+  the browser. A plain-text body's http and https links are links too,
+  without the punctuation after them or a closing bracket they didn't
+  open.
 - **Emotes** (`m.emote`) stand on their own line: the sender's name then
   the action, "Mika waves", in Lora italic and `ink-muted`, with no avatar,
   name header or time, lined up with the message text.
@@ -264,8 +270,8 @@ pub struct Message {
 }
 
 pub enum MessageContent {
-    Text(Text),        // m.text: its plain body
-    Notice(Notice),    // m.notice: its plain body
+    Text(Text),        // m.text: its plain body, and its formatted text
+    Notice(Notice),    // m.notice: its plain body, and its formatted text
     Image(Image),      // m.image: caption, size, blurhash, where its file is
     Unknown(Unknown),  // anything else: the event's JSON as sent
 }

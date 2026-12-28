@@ -1118,8 +1118,28 @@ fn with_link_previews_off_a_link_shows_its_words_and_nothing_is_fetched(cx: &mut
 
     let cx = open_link(cx, &ports);
 
-    wait_for(cx, &text(DOG_PAGE));
+    wait_for(cx, &rich_text("$1"));
     assert_eq!(ports.web_pages.fetches(), 0);
+}
+
+#[gpui::test]
+#[expect(clippy::arithmetic_side_effects, reason = "pixel positions are small")]
+fn a_click_on_a_link_that_isnt_previewed_opens_it(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    put_up_the_dog(&ports);
+    ports
+        .block_on(ports.settings.write(&AppSettings {
+            link_previews: Some(LinkPreviews::Off),
+            ..AppSettings::default()
+        }))
+        .unwrap();
+    let cx = open_link(cx, &ports);
+    wait_for(cx, &rich_text("$1"));
+    let shown = bounds(cx, &rich_text("$1"));
+
+    cx.simulate_click(point(shown.origin.x + px(8.0), shown.center().y), Modifiers::none());
+
+    assert_eq!(cx.opened_url().as_deref(), Some(DOG_PAGE));
 }
 
 /// Flips the link previews switch on the settings page, and leaves it.
@@ -1141,7 +1161,7 @@ fn switching_link_previews_off_shows_an_open_rooms_links_as_words(cx: &mut TestA
 
     flip_link_previews(cx);
 
-    wait_for(cx, &text(DOG_PAGE));
+    wait_for(cx, &rich_text("$1"));
     assert!(!is_shown(cx, &picture("shown")));
 }
 
@@ -1156,7 +1176,7 @@ fn switching_link_previews_on_previews_an_open_rooms_links(cx: &mut TestAppConte
         }))
         .unwrap();
     let cx = open_link(cx, &ports);
-    wait_for(cx, &text(DOG_PAGE));
+    wait_for(cx, &rich_text("$1"));
 
     flip_link_previews(cx);
 
@@ -1183,7 +1203,7 @@ fn a_link_shows_its_words_while_its_page_loads(cx: &mut TestAppContext) {
 
     let cx = open_link(cx, &ports);
 
-    wait_for(cx, &text(DOG_PAGE));
+    wait_for(cx, &rich_text("$1"));
     assert!(!is_shown(cx, &picture("loading")));
 }
 
@@ -1217,7 +1237,7 @@ fn a_link_whose_page_gives_no_size_shows_its_words_until_its_gif_arrives(cx: &mu
     let cx = open_link(cx, &ports);
 
     wait_until(cx, |_| ports.web_pages.fetches() == 2);
-    let waiting = is_shown(cx, &text(DOG_PAGE)) && !is_shown(cx, &picture("loading"));
+    let waiting = is_shown(cx, &rich_text("$1")) && !is_shown(cx, &picture("loading"));
     held.release();
 
     assert!(waiting);
@@ -1400,4 +1420,117 @@ fn a_source_shown_again_offers_to_copy_again(cx: &mut TestAppContext) {
     show_morning_source(cx, &ports);
 
     assert!(is_shown(cx, &icon_button(messages::COPY_SOURCE)));
+}
+
+/// Mika's notice `id`, as `html` with `body` as its plain words.
+fn formatted(id: &str, html: &str, body: &str) -> SyncedEvent {
+    SyncedEvent::raw(json!({
+        "type": "m.room.message",
+        "event_id": id,
+        "sender": "@mika:example.org",
+        "origin_server_ts": SENT,
+        "content": {
+            "msgtype": "m.notice",
+            "body": body,
+            "format": "org.matrix.custom.html",
+            "formatted_body": html,
+        },
+    }))
+}
+
+/// How the formatted text of message `id` is named.
+fn rich_text(id: &str) -> String {
+    format!("rich-text {id}")
+}
+
+#[gpui::test]
+fn a_formatted_message_shows_its_formatted_text(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let embed = formatted(
+        "$1",
+        "<blockquote><p><strong>bread</strong> is up</p></blockquote>",
+        "| **bread** is up",
+    );
+    let (cx, _chat) = Chat::open(cx, &ports, &[room("general", &[embed])]);
+
+    pick(cx, "general");
+
+    wait_for(cx, &rich_text("$1"));
+    assert!(!is_shown(cx, &text("| **bread** is up")));
+}
+
+#[gpui::test]
+#[expect(clippy::arithmetic_side_effects, reason = "pixel positions are small")]
+fn a_click_on_a_formatted_messages_link_opens_it(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let link = formatted("$1", r#"<a href="https://loaf.moe/">loaf</a>"#, "loaf");
+    let (cx, _chat) = Chat::open(cx, &ports, &[room("general", &[link])]);
+    pick(cx, "general");
+    wait_for(cx, &rich_text("$1"));
+    let shown = bounds(cx, &rich_text("$1"));
+
+    cx.simulate_click(point(shown.origin.x + px(8.0), shown.center().y), Modifiers::none());
+
+    assert_eq!(cx.opened_url().as_deref(), Some("https://loaf.moe/"));
+}
+
+#[gpui::test]
+#[expect(clippy::arithmetic_side_effects, reason = "pixel positions are small")]
+fn a_click_on_a_link_in_plain_words_opens_it(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let link = wrote("$1", "mika", "https://loaf.moe/ is up");
+    let (cx, _chat) = Chat::open(cx, &ports, &[room("general", &[link])]);
+    pick(cx, "general");
+    wait_for(cx, &rich_text("$1"));
+    let shown = bounds(cx, &rich_text("$1"));
+
+    cx.simulate_click(point(shown.origin.x + px(8.0), shown.center().y), Modifiers::none());
+
+    assert_eq!(cx.opened_url().as_deref(), Some("https://loaf.moe/"));
+}
+
+#[gpui::test]
+fn a_formatted_link_only_message_still_shows_its_pages_gif(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    put_up_the_dog(&ports);
+    let link = SyncedEvent::raw(json!({
+        "type": "m.room.message",
+        "event_id": "$1",
+        "sender": "@mika:example.org",
+        "origin_server_ts": SENT,
+        "content": {
+            "msgtype": "m.text",
+            "body": DOG_PAGE,
+            "format": "org.matrix.custom.html",
+            "formatted_body": format!(r#"<a href="{DOG_PAGE}">{DOG_PAGE}</a>"#),
+        },
+    }));
+    let (cx, _chat) = Chat::open(cx, &ports, &[room("general", &[link])]);
+
+    pick(cx, "general");
+
+    wait_for(cx, &picture("shown"));
+}
+
+#[gpui::test]
+fn with_dev_mode_on_a_right_click_on_formatted_text_offers_its_source(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    ports
+        .block_on(ports.settings.write(&AppSettings {
+            dev_mode: Some(DevMode::On),
+            ..AppSettings::default()
+        }))
+        .unwrap();
+    let embed = formatted(
+        "$1",
+        "<blockquote><p><strong>bread</strong> is up</p></blockquote>",
+        "| **bread** is up",
+    );
+    let (cx, _chat) = Chat::open(cx, &ports, &[room("general", &[embed])]);
+    pick(cx, "general");
+    wait_for(cx, &rich_text("$1"));
+
+    right_click(cx, &rich_text("$1"));
+
+    wait_for(cx, &view_source());
 }

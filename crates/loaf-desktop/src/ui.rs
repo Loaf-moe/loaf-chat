@@ -34,6 +34,7 @@ pub mod people_grid;
 pub mod picture;
 pub mod popover;
 pub mod progress;
+pub mod rich_text;
 pub mod row_list;
 pub mod segmented;
 pub mod select;

@@ -9,6 +9,7 @@ use crate::links::LoneLink;
 use crate::rooms::Keyed;
 use crate::session::UserId;
 
+use super::formatted::Formatted;
 use super::sdk::ImageMedia;
 use super::send::{Delivery, SendError, Unsent};
 
@@ -174,6 +175,8 @@ impl Blurhash {
 pub struct Text {
     /// Its plain-text body, as the sender wrote it.
     pub body: String,
+    /// Its formatted text, when it has any that shows.
+    pub formatted: Option<Formatted>,
 }
 
 impl Text {
@@ -190,6 +193,8 @@ impl Text {
 pub struct Notice {
     /// Its plain-text body, as the sender wrote it.
     pub body: String,
+    /// Its formatted text, when it has any that shows.
+    pub formatted: Option<Formatted>,
 }
 
 /// An event with no type of its own here.
@@ -416,7 +421,10 @@ impl UnsentText {
             sender: self.sender,
             sent: self.sent,
             place,
-            content: MessageContent::Text(Text { body: self.body }),
+            content: MessageContent::Text(Text {
+                body: self.body,
+                formatted: None,
+            }),
         }
     }
 }
@@ -454,7 +462,10 @@ mod unit_tests {
         said(
             id,
             user,
-            Content::Message(MessageContent::Text(Text { body: id.to_owned() })),
+            Content::Message(MessageContent::Text(Text {
+                body: id.to_owned(),
+                formatted: None,
+            })),
         )
     }
 

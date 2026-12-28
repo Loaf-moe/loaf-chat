@@ -5593,6 +5593,7 @@ dependencies = [
  "matrix-sdk-base",
  "matrix-sdk-ui",
  "rand 0.10.4",
+ "ruma-html",
  "rusqlite",
  "serde",
  "serde_json",

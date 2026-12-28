@@ -1,6 +1,8 @@
 //! A room's messages, as rows ready to draw that stay current, and how far
 //! they have loaded.
 
+/// A message's formatted text, as the HTML Loaf allows.
+mod formatted;
 /// How far the messages have loaded, and why a load failed.
 mod load;
 /// Fetching an image a message shows.
@@ -14,6 +16,7 @@ mod send;
 /// An event's source.
 mod source;
 
+pub use formatted::Formatted;
 pub use load::{Load, LoadError, OlderLoad, TimelineState, TimelineStates};
 pub use media::{ImageWanted, MediaError};
 pub use rows::{

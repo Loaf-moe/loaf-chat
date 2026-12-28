@@ -17,9 +17,9 @@ use loaf_core::test_support::{
     mend_timelines, messages_answer, messages_requests, mount_messages, mount_sends, mount_sliding_sync, send_requests,
 };
 use loaf_core::timeline::{
-    Blurhash, Date, Delivery, EventId, Image, ImageWanted, Load, LoadError, MediaError, MessageContent, OlderLoad,
-    PixelSize, QueueError, RunPlace, SendError, SourceError, Timeline, TimelineRow, TimelineState, TimelineStates,
-    Timestamp, Unsent,
+    Blurhash, Date, Delivery, EventId, Image, ImageWanted, Load, LoadError, MediaError, MessageContent, Notice,
+    OlderLoad, PixelSize, QueueError, RunPlace, SendError, SourceError, Timeline, TimelineRow, TimelineState,
+    TimelineStates, Timestamp, Unsent,
 };
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
@@ -1800,4 +1800,50 @@ async fn a_sent_messages_source_waits_for_the_servers_copy() {
     let source = timeline.source(&sent_id(rows.rows(), 3)).await;
 
     assert_eq!(source, Err(SourceError::NotEchoed));
+}
+
+/// The first notice in `rows`.
+fn first_notice(rows: &[TimelineRow]) -> Notice {
+    rows.iter()
+        .find_map(|row| match row {
+            TimelineRow::Message(message) => match &message.content {
+                MessageContent::Notice(notice) => Some(notice.clone()),
+                MessageContent::Text(_) | MessageContent::Image(_) | MessageContent::Unknown(_) => None,
+            },
+            TimelineRow::Day(_) | TimelineRow::Emote(_) => None,
+        })
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_notice_in_html_carries_its_formatted_text() {
+    let embed = "<blockquote><p><strong>r/ClaudeAI</strong></p></blockquote>";
+    let content = json!({
+        "msgtype": "m.notice",
+        "body": "| ## r/ClaudeAI",
+        "format": "org.matrix.custom.html",
+        "formatted_body": embed,
+    });
+    let fixture = room_holding(&[event("$1", SENT, "m.room.message", &content, &json!({}))]).await;
+    let timeline = fixture.timeline();
+    let mut rows = timeline.rows();
+    wait_for_lines(
+        &mut rows,
+        &[day(SENT), "lead $1 Mika notice: | ## r/ClaudeAI".to_owned()],
+    )
+    .await;
+
+    let formatted = first_notice(rows.rows()).formatted.unwrap();
+
+    assert_eq!(formatted.html(), embed);
+}
+
+#[tokio::test]
+async fn a_notice_with_only_a_body_has_no_formatted_text() {
+    let fixture = room_holding(&[said("$1", "mika", SENT, "m.notice", "plain")]).await;
+    let timeline = fixture.timeline();
+    let mut rows = timeline.rows();
+    wait_for_lines(&mut rows, &[day(SENT), "lead $1 Mika notice: plain".to_owned()]).await;
+
+    assert_eq!(first_notice(rows.rows()).formatted, None);
 }

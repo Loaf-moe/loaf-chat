@@ -18,8 +18,8 @@ use loaf_core::links::LoneLink;
 use loaf_core::rooms::RoomId;
 use loaf_core::settings::DevMode;
 use loaf_core::timeline::{
-    Date, Delivery, EventId, Image, ImageWanted, Load, MessageContent, OlderLoad, PixelSize, QueueError, RunPlace,
-    SendError, Sender, Timeline, TimelineRow, TimelineState, Unsent,
+    Date, Delivery, EventId, Formatted, Image, ImageWanted, Load, MessageContent, OlderLoad, PixelSize, QueueError,
+    RunPlace, SendError, Sender, Timeline, TimelineRow, TimelineState, Unsent,
 };
 use pictures::{Changed, LinkShown, Pictures, load, pixels_of, release};
 
@@ -651,12 +651,12 @@ enum ShownBody {
     /// An image, drawn as it arrives.
     Image(Arc<Image>),
     /// A message that is only a link: the image its page offers, else the
-    /// link's words.
+    /// link.
     Link {
         /// The link.
         link: LoneLink,
-        /// The message's words.
-        words: SharedString,
+        /// The message's words, the link in them.
+        words: Formatted,
     },
 }
 
@@ -709,6 +709,14 @@ enum ShownRow {
     },
 }
 
+/// A message's words: formatted when it has formatting, else `body`.
+fn words(body: &str, formatted: Option<&Formatted>) -> MessageBody {
+    formatted.map_or_else(
+        || MessageBody::Text(body.to_owned().into()),
+        |formatted| MessageBody::Formatted(formatted.clone()),
+    )
+}
+
 impl From<&TimelineRow> for ShownRow {
     /// `row` with its words as the list draws them.
     fn from(row: &TimelineRow) -> Self {
@@ -721,14 +729,11 @@ impl From<&TimelineRow> for ShownRow {
                 let id = message.id().to_owned().into();
                 let delivery = ShownDelivery::from(&message.delivery);
                 let body = match &message.content {
-                    MessageContent::Text(text) => text.lone_link().map_or_else(
-                        || ShownBody::Words(MessageBody::Text(text.body.clone().into())),
-                        |link| ShownBody::Link {
-                            link,
-                            words: text.body.clone().into(),
-                        },
-                    ),
-                    MessageContent::Notice(notice) => ShownBody::Words(MessageBody::Text(notice.body.clone().into())),
+                    MessageContent::Text(text) => match (text.lone_link(), text.formatted.clone()) {
+                        (Some(link), Some(words)) => ShownBody::Link { link, words },
+                        (Some(_) | None, _) => ShownBody::Words(words(&text.body, text.formatted.as_ref())),
+                    },
+                    MessageContent::Notice(notice) => ShownBody::Words(words(&notice.body, notice.formatted.as_ref())),
                     MessageContent::Image(image) => ShownBody::Image(Arc::new(image.clone())),
                     MessageContent::Unknown(unknown) => {
                         ShownBody::Words(MessageBody::RawJson(unknown.json.clone().into()))
@@ -762,17 +767,17 @@ impl ShownBody {
     fn draw_link(
         id: &SharedString,
         link: &LoneLink,
-        words: &SharedString,
+        words: &Formatted,
         conversation: &WeakEntity<Conversation>,
         pictures: &Entity<Pictures>,
         cx: &mut App,
     ) -> MessageBody {
         let (state, size) = match pictures.update(cx, |pictures, cx| pictures.link_state(id, link, cx)) {
             LinkShown::Picture { state, size } => (state, size),
-            LinkShown::Words(None) => return MessageBody::Text(words.clone()),
+            LinkShown::Words(None) => return MessageBody::Formatted(words.clone()),
             LinkShown::Words(Some(why)) => {
                 return MessageBody::Noted {
-                    text: words.clone(),
+                    text: link.url().as_str().to_owned().into(),
                     note: why,
                 };
             }

@@ -10,7 +10,9 @@ use futures_util::{Stream, StreamExt as _, future, stream};
 use matrix_sdk::event_cache::{EventCacheError, PaginationStatus};
 use matrix_sdk::media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings};
 use matrix_sdk::ruma::events::room::MediaSource;
-use matrix_sdk::ruma::events::room::message::{ImageMessageEventContent, MessageType, RoomMessageEventContent};
+use matrix_sdk::ruma::events::room::message::{
+    FormattedBody, ImageMessageEventContent, MessageFormat, MessageType, RoomMessageEventContent,
+};
 use matrix_sdk::ruma::{self, MilliSecondsSinceUnixEpoch, TransactionId};
 use matrix_sdk::send_queue::{RoomSendQueueError, RoomSendQueueStorageError, SendHandle};
 use matrix_sdk::{Client, Room};
@@ -22,6 +24,7 @@ use matrix_sdk_ui::timeline::{
 use serde::Deserialize;
 use url::Url;
 
+use super::formatted::Formatted;
 use super::load::{LoadError, OlderLoad};
 use super::media::{ImageWanted, MediaError};
 use super::rows::{
@@ -453,9 +456,11 @@ impl Content {
         Some(match item.content().as_message().map(timeline::Message::msgtype) {
             Some(MessageType::Text(text)) => Self::Message(MessageContent::Text(Text {
                 body: text.body.clone(),
+                formatted: formatted(&text.body, text.formatted.as_ref()),
             })),
             Some(MessageType::Notice(notice)) => Self::Message(MessageContent::Notice(Notice {
                 body: notice.body.clone(),
+                formatted: formatted(&notice.body, notice.formatted.as_ref()),
             })),
             Some(MessageType::Emote(emote)) => Self::Emote(emote.body.clone()),
             Some(MessageType::Image(image)) => Self::Message(MessageContent::Image(Image::from_sdk(image, item))),
@@ -768,6 +773,13 @@ impl From<MilliSecondsSinceUnixEpoch> for Timestamp {
     fn from(moment: MilliSecondsSinceUnixEpoch) -> Self {
         Self::from_millis(moment.get().into())
     }
+}
+
+/// The formatted text a message holds: its `html`, when that is HTML with
+/// something that shows, else its plain `body` when that has web links.
+fn formatted(body: &str, html: Option<&FormattedBody>) -> Option<Formatted> {
+    let html = html.filter(|html| html.format == MessageFormat::Html);
+    html.map_or_else(|| Formatted::from_plain(body), |html| Formatted::from_html(&html.body))
 }
 
 /// `json` laid out with indents; as it is if it doesn't parse, which JSON
