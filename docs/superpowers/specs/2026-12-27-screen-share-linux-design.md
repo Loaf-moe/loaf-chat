@@ -137,17 +137,30 @@ So a window share's sound can't follow its window. Picked by Chris,
 
 ### Encoding
 
-1. **`loaf-codecs`, pre-encoded, hardware first (Chris's rule, 2026-12-27:
-   hardware encode and decode by default, software where the machine
-   can't).** VA-API, then NVENC, then software H.264.
-2. **libwebrtc's encoders**, as the macOS share. On Linux the build has
-   only its software ones.
+The Linux share is encoded in hardware. Software encodes only where no
+hardware can.
 
-Content larger than the hardware encoder takes: source stays source and
-the software encoder takes it (picked by Chris, 2026-12-27, as on macOS).
-`Encoder::open` already does this: a backend that refuses the size is
-skipped. How fast `kodecs-h264` encodes a picture that large is not
-measured.
+1. **`loaf-codecs`, pre-encoded (Chris's rule, 2026-12-27: hardware encode
+   and decode by default, software where the machine can't).** The
+   encoder is VA-API on Intel and AMD and NVENC on NVIDIA.
+2. **libwebrtc's encoders**, as the macOS share. Rejected: the Linux build
+   of libwebrtc has no hardware encoder, so every share would be encoded
+   in software.
+
+The two cases where the software H.264 encoder runs:
+
+- **The machine has no hardware H.264 encoder** (no VA-API and no NVENC,
+  or neither opens). The share is still sent.
+- **The content is larger than the machine's hardware encoder takes**, and
+  the person chose "source". Source stays source and the software encoder
+  takes it (picked by Chris, 2026-12-27, as on macOS). A 3840 by 2160
+  screen fits the usual hardware limit; 5120 pixels across does not. The
+  real limit of Chris's card is read from VA-API in the spike, and how
+  fast `kodecs-h264` encodes a picture that large is measured there; both
+  numbers go to Chris before anything is built on them.
+
+`Encoder::open` already works this way: a backend that isn't there or
+refuses the size is skipped, and the log names the backend in use.
 
 ## How a frame moves
 
