@@ -239,6 +239,9 @@ every display refresh; it reads the time from the executor's clock, which
 tests advance. It plays only while its window is focused and visible, and a
 window shown again redraws, so a stopped image picks up. `playing(bool)`
 sets whether an image plays in place of the app's reduced-motion setting.
+Under `test-support`, `Window::painted_sprites` reports each monochrome and
+subpixel sprite the last frame painted (its glyphs and SVGs), where and in
+what color, so a test run with a real text system can check what text shows.
 
 In `gpui-base`, a `TextView` covers a spoiler: an HTML `span` carrying
 `data-mx-spoiler` is drawn as a block of `TextViewStyle::spoiler` over the

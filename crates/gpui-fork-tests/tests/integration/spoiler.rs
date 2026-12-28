@@ -1,14 +1,16 @@
 //! gpui-base's `TextView` covers a spoiler (`<span data-mx-spoiler>`) with a
-//! block of the style's spoiler color.
+//! block of the style's spoiler color, its words painting no ink over it.
 
 use alloc::sync::Arc;
 use std::sync::Mutex;
 
 use gpui::{
-    Background, Bounds, Context, Hsla, IntoElement, Modifiers, ParentElement as _, Pixels, Render, SharedString,
-    Styled as _, TestAppContext, VisualTestContext, Window, div, point, px, rgb,
+    Background, Bounds, Context, Hsla, IntoElement, Modifiers, PaintedSprite, ParentElement as _, Pixels, Render,
+    SharedString, Styled as _, TestAppContext, VisualTestContext, Window, div, point, px, rgb,
 };
 use gpui_base::{TextView, TextViewStyle};
+
+use crate::glyphs::real_text;
 
 /// The block over a spoiler, in a color nothing else in the view uses.
 fn cover() -> Hsla {
@@ -109,4 +111,39 @@ fn a_click_on_a_covered_link_reports_the_link(cx: &mut TestAppContext) {
     cx.simulate_click(cover.center(), Modifiers::none());
 
     assert_eq!(*clicked.lock().unwrap(), [SharedString::from("#spoiler-0")]);
+}
+
+/// Opens `html` with a real text system and checks that a cover was painted, that
+/// no glyph inside it has ink, and that the words around it do.
+fn assert_no_ink_over_the_cover(html: &str) {
+    let mut cx = real_text();
+    let (cx, _) = open(&mut cx, html);
+
+    let (blocks, sprites) = cx.update(|window, _| {
+        let blocks: Vec<_> = window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| quad.background == Background::from(cover()))
+            .map(|quad| quad.bounds)
+            .collect();
+        (blocks, window.painted_sprites())
+    });
+    let (covered, around): (Vec<PaintedSprite>, Vec<PaintedSprite>) = sprites
+        .into_iter()
+        .filter(|sprite| sprite.color.a > 0.0)
+        .partition(|sprite| blocks.iter().any(|block| block.contains(&sprite.bounds.center())));
+
+    assert!(!blocks.is_empty(), "the spoiler is covered");
+    assert_eq!(covered, []);
+    assert!(!around.is_empty(), "the words around the spoiler paint");
+}
+
+#[test]
+fn a_spoilers_words_paint_no_ink_over_its_cover() {
+    assert_no_ink_over_the_cover("<p>it was <span data-mx-spoiler>the butler</span> all along</p>");
+}
+
+#[test]
+fn a_link_spoilers_words_paint_no_ink_over_its_cover() {
+    assert_no_ink_over_the_cover(r##"<p>it was <a href="#spoiler-0"><span data-mx-spoiler>the butler</span></a></p>"##);
 }
