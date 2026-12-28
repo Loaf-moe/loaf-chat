@@ -256,6 +256,12 @@ the wgpu renderer compiles, ported from the PoC's `tests/patch.rs`, and, on
 macOS, colour-bar frames drawn by both renderers. The PoC's measurement
 scripts stay in the PoC.
 
+A build with the `frame-telemetry` feature links GPUI's profiler, which times
+every frame and task, so normal builds leave it out. With `loaf::frames` at
+debug in `RUST_LOG` (`mise run desktop:frames`), it logs one line per window
+every 5 s while the window draws: frames drawn and presented, draw and present
+times, invalidations, the refresh interval and skipped requests by reason.
+
 ## 4. iOS
 
 **`loaf-ffi`** is UniFFI over `loaf-core`, with no logic of its own.

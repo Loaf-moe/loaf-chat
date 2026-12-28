@@ -19,6 +19,9 @@ x11 = ["gpui_platform/x11"]
 wayland = ["gpui_platform/wayland"]
 portal = ["dep:ashpd"]
 pipewire = ["dep:pipewire", "dep:nnnoiseless"]
+# Logs each window's frames under `loaf::frames`. Links GPUI's profiler,
+# which times every frame and task, so normal builds leave it out.
+frame-telemetry = ["gpui/profiler"]
 
 # macOS and Linux for now; on Windows the crate builds as an empty binary.
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]

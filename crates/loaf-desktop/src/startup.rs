@@ -37,6 +37,7 @@ use crate::app::{Home, Root};
 use crate::bridge::{Bridge, BridgeError};
 use crate::features::settings::{OpenSettings, SETTINGS_KEYSTROKE, default_appearance};
 use crate::features::sign_in::LOAF_MOE;
+use crate::frames;
 use crate::identity::APP_NAME;
 use crate::messages;
 use crate::platform::system_settings::{Scheme, SystemAppearance};
@@ -143,6 +144,7 @@ pub fn run() {
     // The logo's cat, and gpui-component's icons: the kit's, and the window controls' on Linux.
     let application = application.with_assets(Assets);
     application.run(move |cx: &mut App| {
+        frames::record(cx);
         init(cx);
         launches.on_run(cx);
         quit::install(cx, |cx| cx.quit());

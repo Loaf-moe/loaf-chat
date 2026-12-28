@@ -80,6 +80,7 @@ run = [
   "scripts/cargo-units clippy clippy --workspace --all-targets --locked -- -D warnings",
   "[ \"$(uname)\" != Linux ] || scripts/cargo-units clippy-x11 clippy -p loaf-desktop --all-targets --locked --no-default-features --features x11 -- -D warnings",
   "[ \"$(uname)\" != Linux ] || scripts/cargo-units clippy-wayland clippy -p loaf-desktop --all-targets --locked --no-default-features --features wayland -- -D warnings",
+  "scripts/cargo-units clippy-frames clippy -p loaf-desktop --all-targets --locked --features frame-telemetry -- -D warnings",
   "shellcheck .hooks/* scripts/cargo-units scripts/prune-target scripts/test/*.bats",
   "shfmt --diff .hooks scripts",
 ]
@@ -133,4 +134,12 @@ if [ "$(uname)" = Darwin ]; then
 else
   mise run install-desktop-entry && target/debug/loaf-desktop
 fi
+"""
+
+[tasks."desktop:frames"]
+description = "Run the desktop app built with frame telemetry, logging each window's frames every 5 s (Linux)"
+run = """
+set -eu
+scripts/cargo-units desktop-frames build -p loaf-desktop --locked --features frame-telemetry
+RUST_LOG="${RUST_LOG:-info},loaf::frames=debug" target/debug/loaf-desktop
 """
