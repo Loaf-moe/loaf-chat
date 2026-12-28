@@ -828,6 +828,8 @@ pub struct TextMark {
     /// `None` means the text is not highlighted.
     pub highlight: Option<Hsla>,
     pub link: Option<LinkMark>,
+    /// A spoiler (`<span data-mx-spoiler>`): a block covers the text.
+    pub spoiler: bool,
 }
 
 impl TextMark {
@@ -867,12 +869,19 @@ impl TextMark {
         self
     }
 
+    /// Mark the text as a spoiler, covered by a block.
+    pub fn spoiler(mut self) -> Self {
+        self.spoiler = true;
+        self
+    }
+
     pub fn merge(&mut self, other: TextMark) {
         self.bold |= other.bold;
         self.italic |= other.italic;
         self.strikethrough |= other.strikethrough;
         self.underline |= other.underline;
         self.code |= other.code;
+        self.spoiler |= other.spoiler;
         if other.highlight.is_some() {
             self.highlight = other.highlight;
         }
@@ -1804,6 +1813,7 @@ impl Paragraph {
             let text_len = inline_node.text.len();
             text.push_str(&inline_node.text);
             let mut node_highlights = vec![];
+            let mut spoilers: Vec<Range<usize>> = vec![];
             for (range, style) in &inline_node.marks {
                 let inner_range = (offset + range.start)..(offset + range.end);
                 let mut highlight = mark_highlight(style, node_cx, cx);
@@ -1816,8 +1826,12 @@ impl Paragraph {
                     links.push((inner_range.clone(), link_mark));
                     replaced.push(link);
                 }
+                if style.spoiler {
+                    spoilers.push(inner_range.clone());
+                }
                 node_highlights.push((inner_range, highlight));
             }
+            let node_highlights = cover_spoilers(node_highlights, &spoilers, node_cx.style.spoiler());
             append_node_highlights(&mut highlights, node_highlights);
             offset += text_len;
         }
@@ -3014,6 +3028,34 @@ fn mark_highlight(mark: &TextMark, node_cx: &NodeContext, cx: &App) -> InlineHig
     }
 }
 
+/// Covers each spoiler range in `highlights` with a block of `cover`: its
+/// background, with the glyphs, decorations and any link or mark colors
+/// over it made invisible. Applied after the marks combine, which fold in an
+/// order that would let a link's color win.
+fn cover_spoilers(
+    highlights: Vec<(Range<usize>, InlineHighlight)>,
+    spoilers: &[Range<usize>],
+    cover: Hsla,
+) -> Vec<(Range<usize>, InlineHighlight)> {
+    if spoilers.is_empty() {
+        return highlights;
+    }
+    let mut highlights = combine_highlights(
+        highlights,
+        spoilers.iter().map(|range| (range.clone(), InlineHighlight::default())),
+    );
+    for (range, highlight) in &mut highlights {
+        if spoilers.iter().any(|spoiler| spoiler.contains(&range.start)) {
+            highlight.style.background_color = Some(cover);
+            // A highlight color blends over the text's, so only a fade hides it.
+            highlight.style.fade_out = Some(1.0);
+            highlight.style.underline = None;
+            highlight.style.strikethrough = None;
+        }
+    }
+    highlights
+}
+
 fn append_node_highlights(
     highlights: &mut Vec<(Range<usize>, InlineHighlight)>,
     node_highlights: Vec<(Range<usize>, InlineHighlight)>,
@@ -3169,6 +3211,7 @@ impl Paragraph {
                 offset = 0;
             } else {
                 let mut node_highlights = vec![];
+                let mut spoilers: Vec<Range<usize>> = vec![];
                 for (range, style) in &inline_node.marks {
                     let inner_range = (offset + range.start)..(offset + range.end);
                     let mut highlight = mark_highlight(style, node_cx, cx);
@@ -3180,10 +3223,15 @@ impl Paragraph {
                         highlight.style.underline = Some(link_underline(&node_cx.style));
                         links.push((inner_range.clone(), link));
                     }
+                    if style.spoiler {
+                        spoilers.push(inner_range.clone());
+                    }
 
                     node_highlights.push((inner_range, highlight));
                 }
 
+                let node_highlights =
+                    cover_spoilers(node_highlights, &spoilers, node_cx.style.spoiler());
                 append_node_highlights(&mut highlights, node_highlights);
                 offset += text_len;
             }
@@ -3440,6 +3488,7 @@ impl Paragraph {
             }
 
             let mut node_highlights = vec![];
+            let mut spoilers: Vec<Range<usize>> = vec![];
             for (range, style) in &inline_node.marks {
                 let inner_range = (offset + range.start)..(offset + range.end);
                 let mut highlight = mark_highlight(style, node_cx, cx);
@@ -3452,8 +3501,12 @@ impl Paragraph {
                     }
                     written.push((link_mark.clone(), link));
                 }
+                if style.spoiler {
+                    spoilers.push(inner_range.clone());
+                }
                 node_highlights.push((inner_range, highlight));
             }
+            let node_highlights = cover_spoilers(node_highlights, &spoilers, node_cx.style.spoiler());
             append_node_highlights(&mut highlights, node_highlights);
             offset += inline_node.text.len();
         }

@@ -16,6 +16,8 @@ pub struct TextViewStyle {
     muted_foreground: Hsla,
     link: Hsla,
     selection: Hsla,
+    /// The block painted over a spoiler's text.
+    spoiler: Hsla,
     code_background: Hsla,
     border: Hsla,
     paragraph_gap: Rems,
@@ -48,6 +50,7 @@ impl PartialEq for TextViewStyle {
             && self.muted_foreground == other.muted_foreground
             && self.link == other.link
             && self.selection == other.selection
+            && self.spoiler == other.spoiler
             && self.code_background == other.code_background
             && self.border == other.border
             && (Arc::ptr_eq(&self.heading, &other.heading)
@@ -92,6 +95,7 @@ impl TextViewStyle {
             muted_foreground: colors.muted_foreground,
             link: colors.primary,
             selection: colors.selection,
+            spoiler: colors.muted_foreground,
             code_background: colors.accent,
             border: colors.border,
             paragraph_gap: rems(0.75),
@@ -137,6 +141,12 @@ impl TextViewStyle {
     /// translucent wash rather than a solid fill.
     pub fn with_selection(mut self, color: Hsla) -> Self {
         self.selection = color;
+        self
+    }
+
+    /// Sets the block painted over a spoiler's text.
+    pub fn with_spoiler(mut self, color: Hsla) -> Self {
+        self.spoiler = color;
         self
     }
 
@@ -294,6 +304,11 @@ impl TextViewStyle {
         self.selection
     }
 
+    /// The block painted over a spoiler's text.
+    pub fn spoiler(&self) -> Hsla {
+        self.spoiler
+    }
+
     /// The background of fenced code blocks and table header rows.
     pub fn code_background(&self) -> Hsla {
         self.code_background
@@ -402,6 +417,7 @@ impl TextViewStyle {
             .with_muted_foreground(color.opacity(0.7))
             .with_link(color)
             .with_selection(color.opacity(0.25))
+            .with_spoiler(color.opacity(0.7))
             .with_code_background(code_background)
             .with_border(color.opacity(0.2))
             .with_inline_code(HighlightStyle {

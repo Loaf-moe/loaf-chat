@@ -130,6 +130,11 @@ fn cleanup_html(source: &str) -> Vec<u8> {
     }
 }
 
+/// Whether `attrs` holds an attribute named `name`, with any value.
+fn has_attr(attrs: &RefCell<Vec<html5ever::Attribute>>, name: &str) -> bool {
+    attrs.borrow().iter().any(|attr| &*attr.name.local == name)
+}
+
 fn attr_value(attrs: &RefCell<Vec<html5ever::Attribute>>, name: LocalName) -> Option<String> {
     attrs.borrow().iter().find_map(|attr| {
         if attr.name.local == name {
@@ -428,6 +433,9 @@ fn parse_paragraph(paragraph: &mut HtmlParagraph, node: &Rc<Node>) {
                     paragraph,
                     Some(TextMark::default().link(link_mark)),
                 );
+            }
+            local_name!("span") if has_attr(attrs, "data-mx-spoiler") => {
+                merge_children_with_mark(node, paragraph, Some(TextMark::default().spoiler()));
             }
             local_name!("br") => {
                 paragraph.push_break();

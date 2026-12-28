@@ -240,6 +240,15 @@ tests advance. It plays only while its window is focused and visible, and a
 window shown again redraws, so a stopped image picks up. `playing(bool)`
 sets whether an image plays in place of the app's reduced-motion setting.
 
+In `gpui-base`, a `TextView` covers a spoiler: an HTML `span` carrying
+`data-mx-spoiler` is drawn as a block of `TextViewStyle::spoiler` over the
+exact width of its text, with the glyphs, any link or mark color and any
+underline or strikethrough over it made invisible. The block is layered after
+the marks combine, so a link around or inside it doesn't show through, and a
+host's foreground colors leave it transparent; the link's hitbox and click
+still work, which is how an app reveals it. Only text is covered: an image
+inside the span still shows.
+
 It lives in `vendor/gpui-pre`, `vendor/gpui-pre-apple`, `vendor/gpui-pre-wgpu`
 and `vendor/gpui-base` (gpui-component's foundation crate), applied with
 `[patch.crates-io]`, and is reviewed in the same PRs as the code using it.
@@ -254,7 +263,7 @@ The vendored crates' own test targets cannot build outside Zed's monorepo
 (they read its assets and dev-dependencies), so the fork's tests live in a
 workspace crate of ours, `crates/gpui-fork-tests`: the text-system tests
 (emoji against each text system; on Linux weights, the system UI font and
-fontconfig's rendering), frame validation and naga validation of the shaders
+fontconfig's rendering), gpui-base's spoiler cover, frame validation and naga validation of the shaders
 the wgpu renderer compiles, ported from the PoC's `tests/patch.rs`, and, on
 macOS, colour-bar frames drawn by both renderers. The PoC's measurement
 scripts stay in the PoC.
