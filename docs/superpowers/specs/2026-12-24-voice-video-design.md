@@ -180,10 +180,10 @@ What each frame goes through, and why what stays, stays:
 
 | Path | Copies and conversions |
 |---|---|
-| Own camera to the encoder, macOS | none of ours. A hardware encoder reads the pixel buffer; a software encoder (VP8) converts it to I420 once, inside WebRTC |
+| Own camera to the encoder, macOS | none: VideoToolbox reads the pixel buffer. See `2026-12-27-hardware-video-codecs-design.md`, "Copies per frame", for every path since `loaf-codecs` |
 | Own camera to the screen, macOS | none: the same pixel buffer is drawn |
 | Own camera, Linux | one conversion from the camera's format (YUYV) into I420, which the encoder needs; that I420 buffer is the one sent and the one drawn, with one upload of its planes to the GPU per frame drawn |
-| Received video decoded in software (VP8), both platforms | one upload of the planes to the GPU per new frame. No conversion: the shader does it |
+| Received video decoded in software, both platforms | one upload of the planes to the GPU per new frame. No conversion: the shader does it |
 | Received video decoded in hardware, macOS | none: the pixel buffer is drawn, turned in the shader when the sender marked a rotation |
 | A window repainting faster than the video | nothing: a frame is uploaded once, by its generation |
 
@@ -191,10 +191,10 @@ The upload of software-decoded frames goes away only with hardware decode
 and buffer import, which is its own card:
 https://app.basecamp.com/6302925/buckets/49261264/card_tables/cards/10636754152
 
-Which codec is sent and received decides more CPU than any copy here: VP8
-is software both ways. Which codecs Element Call takes and sends is read
-in the real call before a codec other than the SDK's default is proposed
-to Chris.
+Which codec is sent and received decides more CPU than any copy here.
+The camera is sent as H.264 from a hardware encoder, and every codec is
+decoded in hardware where the machine can:
+`2026-12-27-hardware-video-codecs-design.md`.
 
 ## What the user sees
 
@@ -608,9 +608,10 @@ with `NotSeen::Backend` if that connection fails.
   only logged, so when the room is connected again the adapter reads
   whether the camera's track is still published and reports
   `CameraNotSent(CameraUnsent::NotSentAgain)` if it is not.
-- Published with the SDK's defaults: VP8, simulcast on, the layers it
-  computes (this doc's call: VP8 is what Element Call sends; checked in the
-  real call).
+- Published as H.264 that Loaf's own encoder produces, one layer, no
+  simulcast: `2026-12-27-hardware-video-codecs-design.md`. (This doc first
+  said VP8 with simulcast, the SDK's defaults; Chris, 2026-12-26: "I want
+  the camera on H.264 on macos.")
 - Others' camera and screen share tracks are subscribed as they are today
   (the SDK subscribes to everything). While nothing draws a picture its
   track is switched off with `set_enabled(false)`, so the backend stops
@@ -818,7 +819,8 @@ Marked so Chris can overrule them:
 - The others receive the picture unmirrored.
 - The camera is captured only while on, and leaving a call turns it off.
 - A camera that goes away mid-call is an error, with no fallback.
-- VP8 with simulcast, the SDK's defaults.
+- H.264 from a hardware encoder, one layer
+  (`2026-12-27-hardware-video-codecs-design.md`).
 - Pictures nobody draws are switched off at the backend.
 - The camera is asked for 1280 by 720 at 30 frames a second.
 - A person shows once; their picture is their first device's, and this

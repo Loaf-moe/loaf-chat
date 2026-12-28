@@ -252,9 +252,38 @@ so H.264 is the one codec with an encoder.
 - `cros-codecs` writes into frames Loaf hands it. Loaf allocates them as
   GPU buffers and keeps its own handle to each, so the renderer imports
   and draws them like `kodecs-vaapi`'s.
-- Not yet run: `cros-codecs` on the AMD machine, and VideoToolbox taking
-  AV1 and VP9 on the Mac. Each is proved by an early task of the plan
-  before anything is built on it; a failure goes back to Chris.
+- What has been run, and what has not, is under "Proved" below.
+
+### Proved
+
+On the Mac (M2 Max, macOS 27), 2026-12-27 and 2026-12-28:
+
+- VideoToolbox encodes and decodes H.264 in hardware; the encoder's
+  stream is Constrained Baseline (profile 66).
+- VideoToolbox decodes VP9 in hardware once the supplemental decoder is
+  registered. It refuses AV1 on this chip (status -12906), so AV1 there is
+  dav1d. AV1 through VideoToolbox has not run on any machine of ours.
+- In a real call on livekit.loaf.moe, signed in as the test account: the
+  camera went out as H.264 from VideoToolbox (the log's `video is encoded
+  backend=VideoToolbox`) and another client showed it; that client's VP8
+  camera was decoded by libvpx and drawn (`video is decoded codec=VP8
+  backend=software`). H.264 received and decoded by VideoToolbox in a
+  call has not been seen: it needs a second client that sends H.264.
+- That call found a defect in the fork: a pass-through connection is made
+  with pre-render smoothing off, LiveKit sets the connection's
+  configuration again without naming a smoothing, and libwebrtc refuses
+  the change, so every join failed. The fork's `set_configuration` now
+  keeps the connection's own smoothing when the new configuration names
+  none (Rust only; fork commit `b503e2da`).
+
+On the AMD machine (Radeon RX 9070, Mesa 26.3, libva 1.24): not yet run.
+The double import and `cros-codecs` on radeonsi are proved before
+anything is built on them; a failure goes back to Chris.
+
+- Found while building the proof: `cros-libva` 0.0.12, which
+  `cros-codecs` 0.0.6 pins exactly, does not compile against libva 1.23
+  or later (a VP9 encode struct gained two fields). Its repository has
+  the fix (pull request 37); no release on crates.io does.
 
 ### Errors
 
