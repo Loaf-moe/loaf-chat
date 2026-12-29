@@ -56,7 +56,7 @@ use channel_column::{
     ChannelColumn, home_channel, home_entries, home_person, home_room, show_voices, space_channel, space_channels,
     space_entries, space_person, space_room, space_rows_of,
 };
-use conversation::Conversation;
+use conversation::{Conversation, Typed};
 use person_volume::{VolumePlace, VolumeShown, VolumeTarget};
 use profile_card::ProfileCard;
 use room::{Room, RoomKind};
@@ -125,7 +125,7 @@ pub struct Shell {
     /// pane shows of it.
     open: Option<(SharedString, OpenRoom)>,
     /// What was written and not sent in each room opened since launch.
-    drafts: HashMap<RoomId, String>,
+    drafts: HashMap<RoomId, Typed>,
     /// The room both lists leave under their last row, so it scrolls clear
     /// of the foot: the foot's height as last drawn, its inset and air.
     /// `None` until the foot is first drawn, while each list keeps its own.
@@ -1223,10 +1223,11 @@ impl Shell {
         let entries = self.content.entries(cx);
         let room = Room::new(id.clone(), kind, row_keyed(&entries, key)?);
         let server: SharedString = self.account.user().server_name().to_owned().into();
+        let you = self.account.user().clone();
         let draft = self.drafts.remove(&id).unwrap_or_default();
-        Some(OpenRoom::Messages(
-            cx.new(|cx| Conversation::new(room, timeline, server, draft, window, cx)),
-        ))
+        Some(OpenRoom::Messages(cx.new(|cx| {
+            Conversation::new(room, timeline, server, you, draft, window, cx)
+        })))
     }
 
     /// The pane beside the column: the open room's messages, the people in

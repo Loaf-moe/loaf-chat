@@ -373,6 +373,17 @@ pub const DEV_MODE: &str = "dev mode";
 pub const DEV_MODE_HINT: &str = "Shows tools for looking inside Loaf, like a message's source.";
 /// The menu row that shows a message's event as the server sent it.
 pub const VIEW_SOURCE: &str = "View source";
+/// The action, and the message menu's row, that starts a reply to a
+/// message.
+pub const REPLY: &str = "Reply";
+/// What leads the name of the person a reply is to, over the box.
+pub const REPLYING_TO: &str = "Replying to ";
+/// The switch over the box while a reply mentions its author.
+pub const PING_ON: &str = "@ ON";
+/// The switch over the box while a reply leaves its author unmentioned.
+pub const PING_OFF: &str = "@ OFF";
+/// The button that stops writing a reply, keeping what was typed.
+pub const CANCEL_REPLY: &str = "Cancel reply";
 /// Over a message's event in its source.
 pub const EVENT_SOURCE: &str = "Source";
 /// Over the latest edit of a message in its source.

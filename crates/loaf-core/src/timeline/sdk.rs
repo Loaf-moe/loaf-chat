@@ -9,11 +9,13 @@ use eyeball_im::{Vector, VectorDiff};
 use futures_util::{Stream, StreamExt as _, future, stream};
 use matrix_sdk::event_cache::{EventCacheError, PaginationStatus};
 use matrix_sdk::media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings};
+use matrix_sdk::room::reply::{self, EnforceThread, ReplyError};
 use matrix_sdk::ruma::api::client::state::get_state_events;
 use matrix_sdk::ruma::events::Mentions;
 use matrix_sdk::ruma::events::room::MediaSource;
 use matrix_sdk::ruma::events::room::message::{
-    FormattedBody, ImageMessageEventContent, MessageFormat, MessageType, RoomMessageEventContent,
+    AddMentions, FormattedBody, ImageMessageEventContent, MessageFormat, MessageType,
+    RoomMessageEventContentWithoutRelation,
 };
 use matrix_sdk::ruma::{self, MilliSecondsSinceUnixEpoch, OwnedUserId, TransactionId};
 use matrix_sdk::send_queue::{RoomSendQueueError, RoomSendQueueStorageError, SendHandle};
@@ -28,7 +30,7 @@ use serde::Deserialize;
 use url::Url;
 
 use super::bridges::Bridges;
-use super::draft::Draft;
+use super::draft::{Draft, Ping};
 use super::formatted::Formatted;
 use super::load::{LoadError, OlderLoad};
 use super::media::{ImageWanted, MediaError};
@@ -256,17 +258,40 @@ impl LiveTimeline {
         self.fail_when_sends_are_broken().await?;
         let body = draft.body();
         let content = draft.html().map_or_else(
-            || RoomMessageEventContent::text_plain(&body),
-            |html| RoomMessageEventContent::text_html(&body, html),
+            || RoomMessageEventContentWithoutRelation::text_plain(&body),
+            |html| RoomMessageEventContentWithoutRelation::text_html(&body, html),
         );
         let mentioned = draft.mentioned().into_iter().filter_map(|user| {
             OwnedUserId::try_from(user.as_str())
                 .inspect_err(|error| tracing::warn!(%error, user = user.as_str(), "can't name a mention in m.mentions"))
                 .ok()
         });
-        self.0
-            .send(content.add_mentions(Mentions::with_user_ids(mentioned)).into())
-            .await?;
+        let content = content.add_mentions(Mentions::with_user_ids(mentioned));
+        let content = match draft.reply() {
+            None => content.with_relation(None),
+            Some(reply) => {
+                let event_id =
+                    ruma::OwnedEventId::try_from(reply.to.as_str()).map_err(|error| QueueError::Replied {
+                        message: error.to_string(),
+                    })?;
+                let add_mentions = match reply.ping {
+                    Ping::Author => AddMentions::Yes,
+                    Ping::Quiet => AddMentions::No,
+                };
+                self.0
+                    .room()
+                    .make_reply_event(
+                        content,
+                        reply::Reply {
+                            event_id,
+                            enforce_thread: EnforceThread::MaybeThreaded,
+                            add_mentions,
+                        },
+                    )
+                    .await?
+            }
+        };
+        self.0.send(content.into()).await?;
         Ok(())
     }
 
@@ -1014,6 +1039,15 @@ impl From<timeline::Error> for QueueError {
     /// Why the timeline didn't queue a message.
     fn from(error: timeline::Error) -> Self {
         Self::sdk(&error)
+    }
+}
+
+impl From<ReplyError> for QueueError {
+    /// Why the message a reply answers couldn't be read.
+    fn from(error: ReplyError) -> Self {
+        Self::Replied {
+            message: error.to_string(),
+        }
     }
 }
 

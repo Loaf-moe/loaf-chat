@@ -26,15 +26,14 @@ room's messages, so the desktop app can be read with.
 
 ## Non-goals
 
-- Sending, editing or deleting messages.
-- Reactions, replies and threads as features: no reaction pills, no quoted
-  reply, no thread view.
+- Editing or deleting messages.
+- Reactions and threads as features: no reaction pills, no thread view.
 - Images, files, audio, video, stickers, polls and locations as anything
   but raw JSON.
 - Rendering a message's HTML copy. Links are not clickable.
 - Avatar pictures. Avatars are initials, as in the channel list.
 - Read receipts, the read marker, unread counts, typing notices.
-- A jump-to-latest button, a right-click menu, search.
+- Search.
 - Time and date formats other than the ones in "What the user sees".
 - The iOS app.
 
@@ -191,6 +190,21 @@ All of this is drawn on the wires' Messages page, light and dark.
   and the server's cause. A click on a line that shows the message (not
   a drag) scrolls it to the top of the list and tints it `accent-soft`
   for 1.5s, loading older pages until it shows or the room's start.
+- **Replying**: while the pointer is on a message the server holds, a
+  bar on `surface` with a hairline `border`, `radius-md` and `shadow-sm`
+  sits over its top edge, `space-4` in from the right, holding a Sm
+  ghost "Reply" icon button; a right-click opens the message's menu,
+  "Reply" and, in Dev Mode, "View source". Starting a reply focuses the
+  box, over which a bar reads "Replying to" and the author's name
+  (semibold `ink`), with an "@ ON" / "@ OFF" switch (`accent` / `ink-muted`
+  Label) and a "Cancel reply" close button; Escape in the box cancels
+  too, once no mention suggestions show. "@ ON" mentions the author, so
+  they're notified; the switch keeps its last setting for every room
+  while Loaf runs, starting on, and a reply to the account's own message
+  has none. The reply goes with `m.in_reply_to`; one the server can't
+  give the replied-to message of isn't queued, and says so under the box.
+  A reply being written stays with its room's draft, and comes back with
+  its text when sending fails.
 - **Jump to latest**: once more than the list's height of rows is below
   what it shows, a Secondary Sm button, "Jump to latest" with a down
   arrow and `shadow-md`, floats `space-3` over the list's bottom edge and
@@ -664,8 +678,8 @@ Marked so Chris can overrule them:
 
 - Poll responses, poll ends, live-location updates and call declines
   have no row, since the SDK's timeline gives them none.
-- A reply shows as an ordinary message, and a message in a thread shows in
-  the channel in its place, since neither feature is drawn.
+- A message in a thread shows in the channel in its place, since threads
+  are not drawn.
 - An edited message shows no "edited" mark.
 - The day label does not change at midnight while a channel stays open; it
   is right the next time the pane draws.

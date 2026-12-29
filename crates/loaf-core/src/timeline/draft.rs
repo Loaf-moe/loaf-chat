@@ -1,14 +1,39 @@
-//! A message to send, and the people it mentions.
+//! A message to send, the people it mentions, and what it replies to.
 
 use core::mem;
 
 use crate::session::UserId;
 use crate::timeline::formatted::{MATRIX_TO, escaped, link_safe};
 use crate::timeline::people::Person;
+use crate::timeline::rows::EventId;
 
-/// A message to send: words, and the people it mentions among them.
+/// A message to send: words, the people it mentions among them, and
+/// the message it replies to, if any.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Draft(Vec<DraftPart>);
+pub struct Draft {
+    /// Its words and mentions, in order.
+    parts: Vec<DraftPart>,
+    /// The message it replies to.
+    reply: Option<ReplyTo>,
+}
+
+/// The message a draft replies to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplyTo {
+    /// The message replied to.
+    pub to: EventId,
+    /// Whether the reply mentions that message's author.
+    pub ping: Ping,
+}
+
+/// Whether a reply mentions the author of the message it answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ping {
+    /// It mentions them, so they are notified; never the account itself.
+    Author,
+    /// It doesn't.
+    Quiet,
+}
 
 /// A piece of a [`Draft`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,7 +54,7 @@ impl Draft {
     /// The message made of `parts`, in order.
     #[must_use]
     pub const fn new(parts: Vec<DraftPart>) -> Self {
-        Self(parts)
+        Self { parts, reply: None }
     }
 
     /// `text` as typed, each `@` that names one of `people` a mention of
@@ -66,12 +91,27 @@ impl Draft {
         if !words.is_empty() {
             parts.push(DraftPart::Text(words));
         }
-        Self(parts)
+        Self { parts, reply: None }
+    }
+
+    /// This message as a reply to `to`, mentioning its author when `ping`
+    /// says so.
+    #[must_use]
+    pub fn in_reply_to(self, to: EventId, ping: Ping) -> Self {
+        Self {
+            reply: Some(ReplyTo { to, ping }),
+            ..self
+        }
+    }
+
+    /// The message it replies to, if any.
+    pub(crate) const fn reply(&self) -> Option<&ReplyTo> {
+        self.reply.as_ref()
     }
 
     /// The plain text: the words, with each mention as its name.
     pub(crate) fn body(&self) -> String {
-        self.0
+        self.parts
             .iter()
             .map(|part| match part {
                 DraftPart::Text(text) => text.as_str(),
@@ -88,7 +128,7 @@ impl Draft {
             return None;
         }
         let mut html = String::new();
-        for part in &self.0 {
+        for part in &self.parts {
             match part {
                 DraftPart::Text(text) => html.push_str(&escaped(text, false).replace('\n', "<br>")),
                 DraftPart::Mention { user, name } => {
@@ -107,7 +147,7 @@ impl Draft {
     /// The people it mentions, each once, in the order first mentioned.
     pub(crate) fn mentioned(&self) -> Vec<UserId> {
         let mut users: Vec<UserId> = Vec::new();
-        for part in &self.0 {
+        for part in &self.parts {
             if let DraftPart::Mention { user, name: _ } = part
                 && !users.contains(user)
             {
@@ -121,7 +161,10 @@ impl Draft {
 impl From<&str> for Draft {
     /// `text` as a message with no mentions.
     fn from(text: &str) -> Self {
-        Self(vec![DraftPart::Text(text.to_owned())])
+        Self {
+            parts: vec![DraftPart::Text(text.to_owned())],
+            reply: None,
+        }
     }
 }
 

@@ -24,7 +24,7 @@ mod send;
 /// An event's source.
 mod source;
 
-pub use draft::{Draft, DraftPart};
+pub use draft::{Draft, DraftPart, Ping, ReplyTo};
 pub use formatted::{Formatted, person_linked};
 pub use load::{Load, LoadError, OlderLoad, TimelineState, TimelineStates};
 pub use media::{ImageWanted, MediaError};

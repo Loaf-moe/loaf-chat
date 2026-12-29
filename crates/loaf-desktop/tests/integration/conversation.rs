@@ -1371,12 +1371,13 @@ fn morning_source(cx: &mut VisualTestContext, ports: &Ports) -> String {
 }
 
 #[gpui::test]
-fn with_dev_mode_off_a_right_click_on_a_message_offers_nothing(cx: &mut TestAppContext) {
+fn with_dev_mode_off_a_messages_menu_offers_a_reply_and_no_source(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let cx = open_morning(cx, &ports, false);
 
     right_click(cx, &text("morning"));
 
+    wait_for(cx, &menu_reply());
     assert!(!is_shown(cx, &view_source()));
 }
 
@@ -2647,4 +2648,149 @@ fn the_jump_button_takes_a_room_back_to_its_newest_message(cx: &mut TestAppConte
         });
         is_shown(cx, &text("new 39")) && !is_shown(cx, &button(messages::JUMP_TO_LATEST))
     });
+}
+
+/// The menu row that starts a reply.
+fn menu_reply() -> String {
+    format!("menu-row {}", messages::REPLY)
+}
+
+/// The bar over the box while a reply to `name` is written.
+fn reply_bar(name: &str) -> String {
+    format!("reply bar {name}")
+}
+
+/// Puts the pointer on the element labelled `label`.
+fn hover(cx: &mut VisualTestContext, label: &str) {
+    let middle = bounds(cx, label).center();
+    cx.simulate_mouse_move(middle, None, Modifiers::none());
+    cx.run_until_parked();
+}
+
+/// Starts a reply to the message `id` with its reply button, once it
+/// shows.
+fn reply_to(cx: &mut VisualTestContext, id: &str) {
+    let actions = format!("message actions of {id}");
+    wait_for(cx, &actions);
+    hover(cx, &actions);
+    click(cx, &actions);
+    cx.run_until_parked();
+}
+
+/// Sends `words` from the box.
+fn send(cx: &mut VisualTestContext, words: &str) {
+    type_message(cx, words);
+    cx.simulate_keystrokes("enter");
+}
+
+#[gpui::test]
+fn a_messages_reply_button_starts_a_reply_to_it(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _sends, _chat) = open_general(cx, &ports);
+
+    reply_to(cx, "$1");
+
+    wait_for(cx, &reply_bar("Mika"));
+    assert!(is_shown(cx, "message box glow"));
+}
+
+#[gpui::test]
+fn a_messages_menu_starts_a_reply_to_it(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_morning(cx, &ports, false);
+    right_click(cx, &text("morning"));
+    wait_for(cx, &menu_reply());
+
+    click(cx, &menu_reply());
+
+    wait_for(cx, &reply_bar("Mika"));
+}
+
+#[gpui::test]
+fn a_reply_goes_as_a_reply_mentioning_its_author(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, sends, _chat) = open_general(cx, &ports);
+    reply_to(cx, "$1");
+
+    send(cx, "same to you");
+
+    wait_until(cx, |_| sends.bodies() == ["same to you"]);
+    let sent = &sends.contents()[0];
+    assert_eq!(sent["m.relates_to"]["m.in_reply_to"]["event_id"], "$1");
+    assert_eq!(sent["m.mentions"], json!({ "user_ids": ["@mika:example.org"] }));
+    assert!(!is_shown(cx, &reply_bar("Mika")));
+}
+
+#[gpui::test]
+fn a_cancelled_reply_goes_as_a_plain_message(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, sends, _chat) = open_general(cx, &ports);
+    reply_to(cx, "$1");
+    wait_for(cx, &reply_bar("Mika"));
+
+    click(cx, &icon_button(messages::CANCEL_REPLY));
+    send(cx, "hello");
+
+    wait_until(cx, |_| sends.bodies() == ["hello"]);
+    assert_eq!(sends.contents()[0].get("m.relates_to"), None);
+    assert!(!is_shown(cx, &reply_bar("Mika")));
+}
+
+#[gpui::test]
+fn a_reply_switched_to_not_mention_stays_so_for_the_next(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, sends, _chat) = open_general(cx, &ports);
+    reply_to(cx, "$1");
+    wait_for(cx, &format!("reply ping {}", messages::PING_ON));
+
+    click(cx, &format!("reply ping {}", messages::PING_ON));
+    send(cx, "quiet");
+    wait_until(cx, |_| sends.bodies() == ["quiet"]);
+    reply_to(cx, "$1");
+
+    wait_for(cx, &format!("reply ping {}", messages::PING_OFF));
+    assert_eq!(sends.contents()[0]["m.mentions"], json!({}));
+}
+
+#[gpui::test]
+fn a_reply_to_the_accounts_own_message_offers_no_mention(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _chat) = Chat::open(cx, &ports, &[room("general", &[wrote("$1", "alice", "mine")])]);
+    pick(cx, "general");
+    wait_for(cx, &text("mine"));
+
+    reply_to(cx, "$1");
+
+    wait_for(cx, &reply_bar("alice"));
+    assert!(!is_shown(cx, &format!("reply ping {}", messages::PING_ON)));
+    assert!(!is_shown(cx, &format!("reply ping {}", messages::PING_OFF)));
+}
+
+#[gpui::test]
+fn a_reply_being_written_is_kept_with_its_rooms_draft(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _sends, _chat) = open_general(cx, &ports);
+    reply_to(cx, "$1");
+    wait_for(cx, &reply_bar("Mika"));
+
+    pick(cx, "kitchen");
+    wait_for(cx, &header("kitchen"));
+    assert!(!is_shown(cx, &reply_bar("Mika")));
+    pick(cx, "general");
+
+    wait_for(cx, &reply_bar("Mika"));
+}
+
+#[gpui::test]
+fn a_reply_the_queue_cant_store_stays_a_reply(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _sends, chat) = open_general(cx, &ports);
+    ports.block_on(break_sends(&chat.account)).unwrap();
+    reply_to(cx, "$1");
+
+    send(cx, "hello");
+
+    wait_for(cx, &error(&messages::couldnt_queue(STORE_REFUSED)));
+    assert!(is_shown(cx, &box_holding("hello")));
+    assert!(is_shown(cx, &reply_bar("Mika")));
 }

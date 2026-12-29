@@ -53,6 +53,7 @@ icon_names! {
     MonitorUp => "monitor-up",
     PhoneOff => "phone-off",
     Plus => "plus",
+    Reply => "reply",
     Send => "send",
     Settings => "settings",
     SlidersHorizontal => "sliders-horizontal",

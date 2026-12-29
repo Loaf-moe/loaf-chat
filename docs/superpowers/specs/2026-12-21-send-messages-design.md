@@ -56,8 +56,8 @@ open room, send it, and see it in the list.
 - **Failed:** the row gets the `danger-soft` fill across its full
   width, one sentence naming what failed, a "try again" button and a
   "delete" button.
-- **Drafts:** each room keeps what was typed in its box for as long as
-  the app runs.
+- **Drafts:** each room keeps what was typed in its box, and a reply
+  being written, for as long as the app runs.
 - **Component:** the design system's own session adds the message box.
 
 ## Calls made while writing this
@@ -194,9 +194,9 @@ In `timeline`, with every SDK type kept inside `timeline/sdk.rs`.
   it (id, `RoomKind`, name, lead) and gives the box's placeholder. The
   pane knows a channel from a conversation by the list its row came
   from.
-- **Drafts**: the shell keeps each room's unsent text while it runs, and
-  hands it to the room's box when the room opens, with the cursor after
-  it.
+- **Drafts**: the shell keeps each room's unsent text and reply while it
+  runs, and hands them to the room's box when the room opens, with the
+  cursor after the text.
 - **`messages.rs`**: the placeholders (`channel_placeholder(name)` with
   the hash, `conversation_placeholder(name)` as the row shows it),
   `couldnt_send(server, &SendError)`, `couldnt_queue(cause)`,

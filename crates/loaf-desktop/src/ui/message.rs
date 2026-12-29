@@ -2,24 +2,28 @@
 //! rows that sit among messages: an emote, a day label, and the notice
 //! that messages are loading or didn't load. Every message sits on the
 //! left with no bubble; names, text, emotes and raw JSON can be selected.
+//! A message the server holds shows its actions over its top right edge
+//! while the pointer is on it, and opens a menu on a right-click.
 
 use alloc::rc::Rc;
 use alloc::sync::Arc;
 
 use gpui::{
-    App, ClickEvent, Div, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, RenderOnce, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement as _, Pixels, Point, RenderOnce, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{Colorize as _, Icon};
 use loaf_core::session::UserId;
 use loaf_core::timeline::{Formatted, Network};
 
-use crate::messages::{DELETE, FROM_DISCORD, TRY_AGAIN};
+use crate::messages::{DELETE, FROM_DISCORD, REPLY, TRY_AGAIN};
 use crate::ui::alert_line::alert_line;
 use crate::ui::avatar::{Avatar, AvatarSize};
 use crate::ui::button::{Button, Size, Variant};
 use crate::ui::fonts;
 use crate::ui::icon::IconName;
+use crate::ui::icon_button::IconButton;
 use crate::ui::link_card::LinkCard;
 use crate::ui::loading_loaf::LoadingLoaf;
 use crate::ui::motion::part_key;
@@ -27,7 +31,7 @@ use crate::ui::picture::Picture;
 use crate::ui::rich_text::{OnPerson, RichText, Spoilers};
 use crate::ui::selectable_text::SelectableText;
 use crate::ui::text::{Text, TextStyle, Tone};
-use crate::ui::theme::{ICON_SM, LINE_HAIRLINE, RADIUS_LG, SPACE_1, SPACE_2, SPACE_3, SPACE_4, Scheme};
+use crate::ui::theme::{ICON_SM, LINE_HAIRLINE, RADIUS_LG, RADIUS_MD, SPACE_1, SPACE_2, SPACE_3, SPACE_4, Scheme};
 use crate::ui::tooltip::build_tooltip;
 
 /// The padding above and below every row's words: two continued messages
@@ -871,6 +875,100 @@ impl RenderOnce for LoadNotice {
                     .child(SelectableText::new(self.id, style, sentence).tone(Tone::Body)),
             ),
         }
+    }
+}
+
+/// The space around the buttons of a message's actions.
+const BAR_PAD: Pixels = px(2.0);
+
+/// What a click on a message's action runs.
+type OnAction = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// What a right-click on a message runs, given where in the window it was.
+type OnMenu = Rc<dyn Fn(Point<Pixels>, &mut Window, &mut App)>;
+
+/// A message the server holds, with its actions: a bar over its top
+/// right edge while the pointer is on the row, and a menu on a
+/// right-click.
+#[derive(IntoElement)]
+pub struct MessageActions {
+    /// What names the row.
+    id: SharedString,
+    /// The row as drawn.
+    row: AnyElement,
+    /// What the reply button runs.
+    on_reply: Option<OnAction>,
+    /// What a right-click runs.
+    on_menu: Option<OnMenu>,
+}
+
+impl MessageActions {
+    /// The actions of `row`, which `id` names.
+    #[must_use]
+    pub fn new(id: SharedString, row: AnyElement) -> Self {
+        Self {
+            id,
+            row,
+            on_reply: None,
+            on_menu: None,
+        }
+    }
+
+    /// Offers a reply, which `handler` starts.
+    #[must_use]
+    pub fn on_reply(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_reply = Some(Rc::new(handler));
+        self
+    }
+
+    /// Runs `handler` with where in the window a right-click on the row
+    /// was.
+    #[must_use]
+    pub fn on_menu(mut self, handler: impl Fn(Point<Pixels>, &mut Window, &mut App) + 'static) -> Self {
+        self.on_menu = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for MessageActions {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let scheme = *cx.global::<Scheme>();
+        let group: SharedString = format!("message actions {}", self.id).into();
+        let named = self.id.clone();
+        let bar = self.on_reply.map(|on_reply| {
+            div()
+                .debug_selector(move || format!("message actions of {named}"))
+                .absolute()
+                .top(-SPACE_3)
+                .right(SPACE_4)
+                .invisible()
+                .group_hover(group.clone(), Styled::visible)
+                .p(BAR_PAD)
+                .rounded(RADIUS_MD)
+                .bg(scheme.surface)
+                .border(LINE_HAIRLINE)
+                .border_color(scheme.border)
+                .shadow(vec![scheme.shadow_sm.into()])
+                .child(
+                    IconButton::new(
+                        ElementId::Name(format!("reply {}", self.id).into()),
+                        IconName::Reply,
+                        REPLY,
+                    )
+                    .size(Size::Sm)
+                    .on_click(move |_, window, cx| on_reply(window, cx)),
+                )
+        });
+        div()
+            .group(group)
+            .relative()
+            .when_some(self.on_menu, |row, on_menu| {
+                row.on_mouse_down(MouseButton::Right, move |down: &MouseDownEvent, window, cx| {
+                    on_menu(down.position, window, cx);
+                })
+            })
+            .child(self.row)
+            .children(bar)
     }
 }
 

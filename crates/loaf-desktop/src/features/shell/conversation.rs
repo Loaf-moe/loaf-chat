@@ -1,6 +1,6 @@
 //! The open room: its header, its messages under it, newest at the
 //! bottom, and the box a message is written in. Older messages load as
-//! the list nears its top.
+//! the list nears its top. A message can be answered with a reply.
 
 mod pictures;
 
@@ -9,10 +9,9 @@ use alloc::sync::Arc;
 use core::time::Duration;
 
 use gpui::{
-    AnchoredPositionMode, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Global,
-    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render,
-    SharedString, Styled as _, Subscription, Task, WeakEntity, Window, anchored, deferred, div,
-    prelude::FluentBuilder as _, px,
+    AnchoredPositionMode, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Global, IntoElement,
+    ParentElement, Pixels, Point, Render, SharedString, Styled as _, Subscription, Task, WeakEntity, Window, anchored,
+    deferred, div, prelude::FluentBuilder as _, px,
 };
 
 use super::room::Room;
@@ -23,8 +22,8 @@ use loaf_core::session::UserId;
 use loaf_core::settings::DevMode;
 use loaf_core::timeline::{
     Date, Delivery, Draft, EventId, Excerpt, Formatted, Image, ImageWanted, Load, MessageContent, Network, OlderLoad,
-    Person, PixelSize, QueueError, Quoted, Reply, RunPlace, SendError, Sender, Timeline, TimelineRow, TimelineState,
-    Unsent,
+    Person, Ping, PixelSize, QueueError, Quoted, Reply, RunPlace, SendError, Sender, Timeline, TimelineRow,
+    TimelineState, Unsent,
 };
 use pictures::{Changed, LinkShown, Pictures, load, pixels_of, release};
 
@@ -35,9 +34,9 @@ use crate::ui::link_card::LinkCard;
 use crate::ui::list_row::Lead;
 use crate::ui::menu::Menu;
 use crate::ui::message::{
-    DayLabel, EmoteRow, LinkPreview, LoadNotice, MessageBody, MessageRow, Quote, Remedy, ReplyLine,
+    DayLabel, EmoteRow, LinkPreview, LoadNotice, MessageActions, MessageBody, MessageRow, Quote, Remedy, ReplyLine,
 };
-use crate::ui::message_box::{MessageBox, Suggestion};
+use crate::ui::message_box::{MessageBox, ReplyBar, Suggestion};
 use crate::ui::message_list::{ListChange, MessageList, MessageListState};
 use crate::ui::pane_header::PaneHeader;
 use crate::ui::picture::{LARGEST, Picture, PictureState, fit};
@@ -64,6 +63,10 @@ pub struct Conversation {
     list: Entity<MessageListState>,
     /// The message being written.
     message_box: Entity<TextareaState>,
+    /// The message the one being written replies to, when it is a reply.
+    replying: Option<Answered>,
+    /// The account, which a reply to its own message can't mention.
+    you: UserId,
     /// Where the people to mention suggested over the box stand.
     suggesting: Suggesting,
     /// The room's name in what the empty box reads.
@@ -155,14 +158,74 @@ struct Viewing {
     loading: Option<Task<()>>,
 }
 
+/// What a room's box holds that wasn't sent: its words, and the message
+/// they reply to, if any.
+#[derive(Clone, Default)]
+pub struct Typed {
+    /// The words.
+    pub text: String,
+    /// The message they reply to.
+    pub replying: Option<Answered>,
+}
+
+impl Typed {
+    /// Whether nothing was typed and no reply begun.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty() && self.replying.is_none()
+    }
+}
+
+/// A message the server holds, as a reply to it needs it.
+#[derive(Clone)]
+pub struct Answered {
+    /// Its event.
+    to: EventId,
+    /// Who sent it.
+    author: UserId,
+    /// The name they show by.
+    name: SharedString,
+}
+
+/// Whether replies mention the author of the message they answer: one
+/// switch for every room, kept while Loaf runs.
+struct ReplyPing(bool);
+
+impl Default for ReplyPing {
+    fn default() -> Self {
+        Self(true)
+    }
+}
+
+impl Global for ReplyPing {}
+
 /// The menu of a message, open where it was right-clicked.
 struct MessageMenu {
-    /// The message's event.
-    event: EventId,
+    /// The message.
+    message: Answered,
     /// What names its row.
     id: SharedString,
     /// Where in the window the pointer was.
     at: Point<Pixels>,
+}
+
+/// What a message's menu offers.
+#[derive(Clone, Copy)]
+enum MenuAction {
+    /// Start a reply to it.
+    Reply,
+    /// Show its source; in dev mode.
+    ViewSource,
+}
+
+impl MenuAction {
+    /// The row's words.
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Reply => messages::REPLY,
+            Self::ViewSource => messages::VIEW_SOURCE,
+        }
+    }
 }
 
 /// A message's source, shown over the window.
@@ -179,8 +242,8 @@ struct ShowingSource {
 
 /// What the room's queue is asked to do with a message.
 enum Ask {
-    /// Take the message with this text.
-    Send(SharedString),
+    /// Take the message with this text, replying to this message.
+    Send(SharedString, Option<Answered>),
     /// Try a failed message again.
     SendAgain,
     /// Drop a failed message.
@@ -188,13 +251,14 @@ enum Ask {
 }
 
 impl Conversation {
-    /// The messages `timeline` holds of `room`, on `server`. Its box holds
-    /// `draft` and has the focus.
+    /// The messages `timeline` holds of `room`, on `server`, as `you`
+    /// reads them. Its box holds `draft` and has the focus.
     pub fn new(
         room: Room,
         timeline: Timeline,
         server: SharedString,
-        draft: String,
+        you: UserId,
+        draft: Typed,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -202,7 +266,7 @@ impl Conversation {
         let message_box = cx.new(|cx| {
             let mut state = MessageBox::state(room.placeholder(), window, cx);
             // Typing goes on after the draft.
-            state.insert(draft, window, cx);
+            state.insert(draft.text, window, cx);
             state.focus(window, cx);
             state
         });
@@ -257,6 +321,8 @@ impl Conversation {
             timeline,
             list,
             message_box,
+            replying: draft.replying,
+            you,
             suggesting: Suggesting::default(),
             queue_error: None,
             pictures,
@@ -268,9 +334,6 @@ impl Conversation {
             flash: None,
             _dev_mode: cx.observe(&settings, |this, settings, cx| {
                 this.dev_mode = settings.read(cx).settings().dev_mode();
-                if this.dev_mode == DevMode::Off {
-                    this.menu = None;
-                }
                 cx.notify();
             }),
             _settings: settings,
@@ -295,8 +358,11 @@ impl Conversation {
     }
 
     /// What is written in the box and not sent.
-    pub fn draft(&self, cx: &App) -> String {
-        self.message_box.read(cx).value().into()
+    pub fn draft(&self, cx: &App) -> Typed {
+        Typed {
+            text: self.message_box.read(cx).value().into(),
+            replying: self.replying.clone(),
+        }
     }
 
     /// Sends what the box holds, empties the box and shows the newest
@@ -306,9 +372,20 @@ impl Conversation {
         self.message_box.update(cx, |state, cx| state.set_value("", window, cx));
         self.list.update(cx, MessageListState::scroll_to_end);
         self.show_queue_error(None, cx);
+        let replying = self.replying.take();
+        let ping = cx.default_global::<ReplyPing>().0;
         let timeline = self.timeline.read(cx);
-        let sending = timeline.send(&Draft::typed(&text, &timeline.people()), cx);
-        Self::show_queue_failure(Ask::Send(text), sending, window, cx);
+        let mut draft = Draft::typed(&text, &timeline.people());
+        if let Some(answered) = &replying {
+            let ping = if ping && answered.author != self.you {
+                Ping::Author
+            } else {
+                Ping::Quiet
+            };
+            draft = draft.in_reply_to(answered.to.clone(), ping);
+        }
+        let sending = timeline.send(&draft, cx);
+        Self::show_queue_failure(Ask::Send(text, replying), sending, window, cx);
     }
 
     /// The people to mention that what is typed before the box's cursor
@@ -389,6 +466,29 @@ impl Conversation {
         });
     }
 
+    /// Starts a reply to `answered`, and focuses the box.
+    fn reply_to(&mut self, answered: Answered, window: &mut Window, cx: &mut Context<Self>) {
+        self.replying = Some(answered);
+        self.menu = None;
+        self.message_box.update(cx, |state, cx| state.focus(window, cx));
+        cx.notify();
+    }
+
+    /// Stops writing a reply; what was typed stays, and the box has the
+    /// focus.
+    fn cancel_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.replying = None;
+        self.message_box.update(cx, |state, cx| state.focus(window, cx));
+        cx.notify();
+    }
+
+    /// Flips whether replies mention their author, in every room.
+    fn flip_ping(cx: &mut App) {
+        let ping = cx.default_global::<ReplyPing>();
+        ping.0 = !ping.0;
+        cx.refresh_windows();
+    }
+
     /// Tries the failed message `unsent` again.
     fn send_again(&mut self, unsent: &Unsent, window: &mut Window, cx: &mut Context<Self>) {
         self.show_queue_error(None, cx);
@@ -412,11 +512,15 @@ impl Conversation {
             let message = match outcome.await {
                 Ok(()) | Err(QueueError::Ended | QueueError::Gone) => return,
                 Err(QueueError::Sdk { message }) => message,
+                Err(error @ QueueError::Replied { message: _ }) => error.to_string(),
             };
             drop(this.update_in(cx, |this, window, cx| {
                 let sentence = match ask {
-                    Ask::Send(text) => {
+                    Ask::Send(text, replying) => {
                         this.put_back(&text, window, cx);
+                        if this.replying.is_none() {
+                            this.replying = replying;
+                        }
                         messages::couldnt_queue(&message)
                     }
                     Ask::SendAgain => messages::couldnt_queue(&message),
@@ -551,9 +655,9 @@ impl Conversation {
         ))
     }
 
-    /// Opens the menu of message `id`, event `event`, at `at`.
-    fn open_menu(&mut self, event: EventId, id: SharedString, at: Point<Pixels>, cx: &mut Context<Self>) {
-        self.menu = Some(MessageMenu { event, id, at });
+    /// Opens the menu of `message`, whose row `id` names, at `at`.
+    fn open_menu(&mut self, message: Answered, id: SharedString, at: Point<Pixels>, cx: &mut Context<Self>) {
+        self.menu = Some(MessageMenu { message, id, at });
         cx.notify();
     }
 
@@ -569,7 +673,7 @@ impl Conversation {
         let Some(menu) = self.menu.take() else {
             return;
         };
-        let fetching = self.timeline.read(cx).source(&menu.event, cx);
+        let fetching = self.timeline.read(cx).source(&menu.message.to, cx);
         let named = menu.id.clone();
         let loading = cx.spawn(async move |this, cx| {
             let state = match fetching.await {
@@ -605,12 +709,36 @@ impl Conversation {
         cx.notify();
     }
 
+    /// The bar over the box while a reply is written.
+    fn reply_bar(&self, cx: &mut Context<Self>) -> Option<ReplyBar> {
+        let answered = self.replying.as_ref()?;
+        let cancel = cx.weak_entity();
+        let bar = ReplyBar::new(answered.name.clone(), move |window, cx| {
+            drop(cancel.update(cx, |conversation, cx| conversation.cancel_reply(window, cx)));
+        });
+        Some(if answered.author == self.you {
+            bar
+        } else {
+            bar.ping(cx.default_global::<ReplyPing>().0, |_, cx| Self::flip_ping(cx))
+        })
+    }
+
     /// The open message menu, floating where it was opened.
     fn draw_menu(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let menu = self.menu.as_ref()?;
         let (close, pick) = (cx.weak_entity(), cx.weak_entity());
-        let rows = Menu::new("message", vec![messages::VIEW_SOURCE.into()], None).on_pick(move |_, window, cx| {
-            drop(pick.update(cx, |conversation, cx| conversation.view_source(window, cx)));
+        let mut actions = vec![MenuAction::Reply];
+        if self.dev_mode == DevMode::On {
+            actions.push(MenuAction::ViewSource);
+        }
+        let rows = actions.iter().map(|action| action.label().into()).collect();
+        let answered = menu.message.clone();
+        let rows = Menu::new("message", rows, None).on_pick(move |place, window, cx| {
+            drop(pick.update(cx, |conversation, cx| match actions.get(place) {
+                Some(MenuAction::Reply) => conversation.reply_to(answered.clone(), window, cx),
+                Some(MenuAction::ViewSource) => conversation.view_source(window, cx),
+                None => {}
+            }));
         });
         let popover = Popover::menu(format!("message {}", menu.id), div(), px(MENU_WIDTH))
             .open(true)
@@ -727,7 +855,6 @@ impl Conversation {
             today: Date::today(),
             flashed: self.flash.as_ref().map(|flash| flash.event.clone()),
         };
-        let dev_mode = self.dev_mode == DevMode::On;
         MessageList::new(
             "messages",
             &self.list,
@@ -736,11 +863,7 @@ impl Conversation {
                     || div().into_any_element(),
                     |row| {
                         let drawn = row.draw(&now, &server, &conversation, &pictures, window, cx);
-                        if dev_mode {
-                            row.offering_menu(drawn, &conversation)
-                        } else {
-                            drawn
-                        }
+                        row.offering_actions(drawn, &conversation)
                     },
                 )
             },
@@ -1021,6 +1144,10 @@ enum ShownRow {
         /// The event's id, or the queue's name for an unsent message,
         /// which names the row.
         id: SharedString,
+        /// The sender.
+        person: UserId,
+        /// The name the sender shows by.
+        name: SharedString,
         /// What it says.
         body: ShownBody,
         /// How it stands with the server.
@@ -1091,6 +1218,8 @@ impl From<&TimelineRow> for ShownRow {
                     },
                     RunPlace::Continued => Self::Continued {
                         id,
+                        person: message.sender.id.clone(),
+                        name: shown_name(&message.sender).to_owned().into(),
                         body,
                         delivery,
                         mentions_you: message.mentions_you,
@@ -1217,6 +1346,8 @@ impl ShownRow {
             }
             | Self::Continued {
                 id,
+                person: _,
+                name: _,
                 body: _,
                 delivery: _,
                 mentions_you: _,
@@ -1250,6 +1381,8 @@ impl ShownRow {
             }
             | Self::Continued {
                 id: _,
+                person: _,
+                name: _,
                 body: _,
                 delivery,
                 mentions_you: _,
@@ -1312,6 +1445,8 @@ impl ShownRow {
             }
             Self::Continued {
                 id,
+                person: _,
+                name: _,
                 body,
                 delivery,
                 mentions_you,
@@ -1344,24 +1479,62 @@ impl ShownRow {
         }
     }
 
-    /// `row`, as drawn, opening its menu on a right-click when the server
+    /// `row`, as drawn, offering a reply and its menu when the server
     /// holds its message.
-    fn offering_menu(&self, row: AnyElement, conversation: &WeakEntity<Conversation>) -> AnyElement {
-        match (self.event(), self.id()) {
-            (Some(event), Some(id)) => {
-                let (event, id, conversation) = (event.clone(), id.clone(), conversation.clone());
-                div()
-                    .on_mouse_down(MouseButton::Right, move |down: &MouseDownEvent, _, cx| {
-                        let (event, id) = (event.clone(), id.clone());
-                        drop(conversation.update(cx, |conversation, cx| {
-                            conversation.open_menu(event, id, down.position, cx);
-                        }));
-                    })
-                    .child(row)
-                    .into_any_element()
+    fn offering_actions(&self, row: AnyElement, conversation: &WeakEntity<Conversation>) -> AnyElement {
+        let (Some(answered), Some(id)) = (self.answered(), self.id()) else {
+            return row;
+        };
+        let (replying, menu) = (conversation.clone(), conversation.clone());
+        let (named, reply) = (id.clone(), answered.clone());
+        MessageActions::new(id.clone(), row)
+            .on_reply(move |window, cx| {
+                drop(replying.update(cx, |conversation, cx| conversation.reply_to(reply.clone(), window, cx)));
+            })
+            .on_menu(move |at, _, cx| {
+                drop(menu.update(cx, |conversation, cx| {
+                    conversation.open_menu(answered.clone(), named.clone(), at, cx);
+                }));
+            })
+            .into_any_element()
+    }
+
+    /// The row's message as a reply to it needs it, once the server holds
+    /// it.
+    fn answered(&self) -> Option<Answered> {
+        let to = self.event()?.clone();
+        let (author, name) = match self {
+            Self::Day { day: _, written: _ } => return None,
+            Self::Lead {
+                id: _,
+                person,
+                name,
+                time: _,
+                network: _,
+                body: _,
+                delivery: _,
+                mentions_you: _,
+                reply: _,
             }
-            (None, _) | (Some(_), None) => row,
-        }
+            | Self::Continued {
+                id: _,
+                person,
+                name,
+                body: _,
+                delivery: _,
+                mentions_you: _,
+            }
+            | Self::Emote {
+                id: _,
+                person,
+                name,
+                action: _,
+                network: _,
+                event: _,
+                mentions_you: _,
+            } => (person.clone(), name.clone()),
+        };
+        Some(Answered { to, author, name })
     }
 }
 
@@ -1395,7 +1568,9 @@ impl Render for Conversation {
             .map(|person| SharedString::from(person.shown().to_owned()))
             .collect();
         let suggests = conversation.clone();
+        let bar = self.reply_bar(cx);
         let message_box = MessageBox::new(&self.message_box)
+            .replying(bar)
             .error(self.queue_error.clone())
             .suggestions(rows, self.suggesting.highlighted, move |asked, window, cx| {
                 drop(suggests.update(cx, |conversation, cx| conversation.suggestion(asked, window, cx)));

@@ -22,8 +22,8 @@ use loaf_core::test_support::{
 };
 use loaf_core::timeline::{
     Blurhash, Date, Delivery, Draft, DraftPart, EventId, Excerpt, Image, ImageWanted, Load, LoadError, MediaError,
-    Message, MessageContent, Network, Notice, OlderLoad, Person, PixelSize, QueueError, Quoted, RunPlace, SendError,
-    SourceError, Timeline, TimelineRow, TimelineState, TimelineStates, Timestamp, Unsent,
+    Message, MessageContent, Network, Notice, OlderLoad, Person, Ping, PixelSize, QueueError, Quoted, RunPlace,
+    SendError, SourceError, Timeline, TimelineRow, TimelineState, TimelineStates, Timestamp, Unsent,
 };
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
@@ -2670,4 +2670,123 @@ async fn an_emotes_excerpt_is_its_action() {
 async fn an_images_excerpt_says_image() {
     let excerpt = Box::pin(excerpt_of(image_event("$1", SENT, "pic", &json!({})))).await;
     assert_eq!(excerpt, Excerpt::Image);
+}
+
+/// The room holding `events`, sends answered.
+async fn showing(events: &[SyncedEvent]) -> (Fixture, SendAnswer) {
+    let fixture = room_holding(events).await;
+    let sends = mount_sends(&fixture.homeserver.mock, ROOM, "$sent").await;
+    (fixture, sends)
+}
+
+/// The rows of `timeline` once the message `id` shows.
+async fn rows_showing(timeline: &Timeline, id: &str) -> Vec<TimelineRow> {
+    let mut rows = timeline.rows();
+    wait_until(async || {
+        rows.rows()
+            .iter()
+            .any(|row| matches!(row, TimelineRow::Message(message) if message.id() == id))
+            || rows.next().await.is_none()
+    })
+    .await;
+    rows.rows().to_vec()
+}
+
+/// The event id of the message `id` of `timeline`, once it shows.
+async fn held(timeline: &Timeline, id: &str) -> EventId {
+    let rows = rows_showing(timeline, id).await;
+    let index = rows
+        .iter()
+        .position(|row| matches!(row, TimelineRow::Message(message) if message.id() == id))
+        .unwrap();
+    sent_id(&rows, index)
+}
+
+#[tokio::test]
+async fn a_reply_names_the_message_it_answers() {
+    let (fixture, sends) = showing(&[text("$1", "mika", SENT, "morning")]).await;
+    let timeline = fixture.timeline();
+    let to = held(&timeline, "$1").await;
+
+    timeline
+        .send(&Draft::from("hi").in_reply_to(to, Ping::Author))
+        .await
+        .unwrap();
+
+    wait_until(async || !sends.contents().is_empty()).await;
+    assert_eq!(sends.contents()[0]["m.relates_to"]["m.in_reply_to"]["event_id"], "$1");
+}
+
+#[tokio::test]
+async fn a_reply_that_pings_mentions_its_author_beside_the_drafts_own() {
+    let (fixture, sends) = showing(&[text("$1", "juno", SENT, "morning")]).await;
+    let timeline = fixture.timeline();
+    let to = held(&timeline, "$1").await;
+
+    timeline.send(&to_mika().in_reply_to(to, Ping::Author)).await.unwrap();
+
+    wait_until(async || !sends.contents().is_empty()).await;
+    let mut mentioned: Vec<String> =
+        serde_json::from_value(sends.contents()[0]["m.mentions"]["user_ids"].clone()).unwrap();
+    mentioned.sort();
+    assert_eq!(mentioned, ["@juno:example.org", "@mika:example.org"]);
+}
+
+#[tokio::test]
+async fn a_quiet_reply_leaves_its_author_unmentioned() {
+    let (fixture, sends) = showing(&[text("$1", "juno", SENT, "morning")]).await;
+    let timeline = fixture.timeline();
+    let to = held(&timeline, "$1").await;
+
+    timeline.send(&to_mika().in_reply_to(to, Ping::Quiet)).await.unwrap();
+
+    wait_until(async || !sends.contents().is_empty()).await;
+    assert_eq!(
+        sends.contents()[0]["m.mentions"],
+        json!({ "user_ids": ["@mika:example.org"] })
+    );
+}
+
+#[tokio::test]
+async fn a_reply_to_the_accounts_own_message_mentions_nobody() {
+    let (fixture, sends) = showing(&[own_text("$1", SENT, "morning")]).await;
+    let timeline = fixture.timeline();
+    let to = held(&timeline, "$1").await;
+
+    timeline
+        .send(&Draft::from("hi").in_reply_to(to, Ping::Author))
+        .await
+        .unwrap();
+
+    wait_until(async || !sends.contents().is_empty()).await;
+    assert_eq!(sends.contents()[0]["m.mentions"], json!({}));
+}
+
+#[tokio::test]
+async fn a_reply_to_a_message_the_server_wont_give_isnt_queued() {
+    let (fixture, sends) = showing(&[reply("$2", SENT, "$gone", "what?")]).await;
+    mount_event(
+        &fixture.homeserver.mock,
+        ROOM,
+        "$gone",
+        ResponseTemplate::new(404).set_body_json(json!({
+            "errcode": "M_NOT_FOUND",
+            "error": "Event not found.",
+        })),
+    )
+    .await;
+    let timeline = fixture.timeline();
+    let to = rows_showing(&timeline, "$2")
+        .await
+        .iter()
+        .find_map(|row| match row {
+            TimelineRow::Message(message) => message.reply.as_ref().map(|reply| reply.to.clone()),
+            TimelineRow::Day(_) | TimelineRow::Emote(_) => None,
+        })
+        .unwrap();
+
+    let sent = timeline.send(&Draft::from("hi").in_reply_to(to, Ping::Author)).await;
+
+    assert!(matches!(sent, Err(QueueError::Replied { message: _ })), "{sent:?}");
+    assert_eq!(sends.contents(), Vec::<Value>::new());
 }

@@ -6,7 +6,7 @@ use gpui::{AssetSource, Result, SharedString};
 
 /// Loaf's own files, by the path they're served at: the logo, the Lucide
 /// icons gpui-component's default set leaves out, and Simple Icons' Discord.
-const LOAF: [(&str, &[u8]); 14] = [
+const LOAF: [(&str, &[u8]); 15] = [
     ("logo/cat.svg", include_bytes!("../../assets/logo/cat.svg")),
     ("icons/discord.svg", include_bytes!("../../assets/icons/discord.svg")),
     ("icons/hash.svg", include_bytes!("../../assets/icons/hash.svg")),
@@ -22,6 +22,7 @@ const LOAF: [(&str, &[u8]); 14] = [
         "icons/phone-off.svg",
         include_bytes!("../../assets/icons/phone-off.svg"),
     ),
+    ("icons/reply.svg", include_bytes!("../../assets/icons/reply.svg")),
     ("icons/send.svg", include_bytes!("../../assets/icons/send.svg")),
     (
         "icons/sliders-horizontal.svg",

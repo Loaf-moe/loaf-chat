@@ -64,4 +64,11 @@ pub enum QueueError {
         /// The SDK's own text.
         message: String,
     },
+    /// The message a reply answers couldn't be read, so the reply wasn't
+    /// queued; `message` is the SDK's own text.
+    #[error("the message this replies to couldn't be read: {message}")]
+    Replied {
+        /// The SDK's own text.
+        message: String,
+    },
 }
