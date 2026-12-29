@@ -1,5 +1,6 @@
 //! gpui-base's `TextView` draws a mention (`<span data-mention>`) as a pill:
-//! a rounded box of the style's mention background behind text in its colour.
+//! a rounded box of the style's mention background behind text in its colour,
+//! and a mention of you (`data-mention="you"`) in its own style.
 
 use alloc::sync::Arc;
 use std::sync::Mutex;
@@ -22,25 +23,40 @@ fn pill_ink() -> Hsla {
     rgb(0xff_00_00).into()
 }
 
+/// A pill of you's background.
+fn own_pill() -> Hsla {
+    rgb(0xff_00_ff).into()
+}
+
+/// A pill of you's words.
+fn own_ink() -> Hsla {
+    rgb(0x00_ff_ff).into()
+}
+
 /// The words around it.
 fn ink() -> Hsla {
     rgb(0x00_00_ff).into()
 }
 
-/// A view of `html`, its links reported to `clicked`.
+/// A view of the HTML `source`, its links reported to `clicked`, with a
+/// style of its own for a mention of you when `own` says.
 struct Html {
-    html: SharedString,
+    source: SharedString,
     clicked: Arc<Mutex<Vec<SharedString>>>,
+    own: bool,
 }
 
 impl Render for Html {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let clicked = Arc::clone(&self.clicked);
-        let style = TextViewStyle::default()
+        let mut style = TextViewStyle::default()
             .with_foreground(ink())
             .with_mention_style(StyleRefinement::default().bg(pill()).text_color(pill_ink()));
+        if self.own {
+            style = style.with_own_mention_style(StyleRefinement::default().bg(own_pill()).text_color(own_ink()));
+        }
         div().w(px(400.0)).child(
-            TextView::html("doc", self.html.clone())
+            TextView::html("doc", self.source.clone())
                 .style(style)
                 .on_link_click(move |url, _, _, _| clicked.lock().unwrap().push(url.clone())),
         )
@@ -49,11 +65,22 @@ impl Render for Html {
 
 /// A drawn view of `html`, and the links it reports.
 fn open<'cx>(cx: &'cx mut TestAppContext, html: &str) -> (&'cx mut VisualTestContext, Arc<Mutex<Vec<SharedString>>>) {
+    open_styled(cx, html, true)
+}
+
+/// A drawn view of `html`, with a style for a mention of you when `own`
+/// says, and the links it reports.
+fn open_styled<'cx>(
+    cx: &'cx mut TestAppContext,
+    html: &str,
+    own: bool,
+) -> (&'cx mut VisualTestContext, Arc<Mutex<Vec<SharedString>>>) {
     cx.update(gpui_base::init);
     let clicked = Arc::default();
     let view = Html {
-        html: html.to_owned().into(),
+        source: html.to_owned().into(),
         clicked: Arc::clone(&clicked),
+        own,
     };
     let (_, cx) = cx.add_window_view(move |_, _| view);
     cx.run_until_parked();
@@ -64,10 +91,16 @@ fn open<'cx>(cx: &'cx mut TestAppContext, html: &str) -> (&'cx mut VisualTestCon
 /// pill background with its largest corner radius. GPUI splits a rounded
 /// quad into pieces that share its bounds, so each box counts once.
 fn pills(cx: &mut VisualTestContext) -> Vec<(Bounds<ScaledPixels>, ScaledPixels)> {
+    pills_of(cx, pill())
+}
+
+/// The pills the window last painted in `background`, as [`pills`] counts
+/// them.
+fn pills_of(cx: &mut VisualTestContext, background: Hsla) -> Vec<(Bounds<ScaledPixels>, ScaledPixels)> {
     cx.update(|window, _| {
         let mut pills: Vec<(Bounds<ScaledPixels>, ScaledPixels)> = Vec::new();
         for quad in window.painted_quads() {
-            if quad.background != Background::from(pill()) {
+            if quad.background != Background::from(background) {
                 continue;
             }
             let radii = quad.corner_radii;
@@ -170,4 +203,47 @@ fn a_mention_inside_a_spoiler_stays_covered() {
 
     assert_eq!(pills(cx), []);
     assert_eq!(inked, "hi".len());
+}
+
+/// How many glyphs the window last painted in `color`.
+fn inked(cx: &mut VisualTestContext, color: Hsla) -> usize {
+    cx.update(|window, _| window.painted_sprites())
+        .into_iter()
+        .filter(|sprite| sprite.color == color)
+        .count()
+}
+
+#[test]
+fn a_mention_of_you_paints_its_own_pill_beside_another_mention() {
+    let mut cx = real_text();
+    let (cx, _) = open(
+        &mut cx,
+        r#"<p><span data-mention="you">@Me</span> and <span data-mention>@Mika</span></p>"#,
+    );
+
+    assert_eq!(pills_of(cx, own_pill()).len(), 1);
+    assert_eq!(pills(cx).len(), 1);
+    assert_eq!(inked(cx, own_ink()), "@Me".len());
+    assert_eq!(inked(cx, pill_ink()), "@Mika".len());
+}
+
+#[test]
+fn without_a_style_of_its_own_a_mention_of_you_paints_as_any_pill() {
+    let mut cx = real_text();
+    let (cx, _) = open_styled(&mut cx, r#"<p><span data-mention="you">@Me</span></p>"#, false);
+
+    assert_eq!(pills(cx).len(), 1);
+    assert_eq!(inked(cx, pill_ink()), "@Me".len());
+}
+
+#[test]
+fn a_mention_of_you_inside_a_spoiler_stays_covered() {
+    let mut cx = real_text();
+    let (cx, _) = open(
+        &mut cx,
+        r#"<p>hi <span data-mx-spoiler>it was <span data-mention="you">@Me</span></span></p>"#,
+    );
+
+    assert_eq!(pills_of(cx, own_pill()), []);
+    assert_eq!(inked(cx, own_ink()), 0);
 }

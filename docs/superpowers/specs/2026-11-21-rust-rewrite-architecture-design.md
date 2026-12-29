@@ -254,7 +254,8 @@ inside the span still shows. A `span` carrying `data-mention` is drawn as a
 pill: its text laid out as its own box, as inline code is but in body type,
 with `TextViewStyle::mention_style`'s background, radius and text color; a
 link around it keeps its hitbox but neither its color nor its underline,
-and one inside a spoiler is covered text, not a pill.
+and one inside a spoiler is covered text, not a pill. A `data-mention` of
+`you` draws in `mention_style` refined by `own_mention_style`.
 
 It lives in `vendor/gpui-pre`, `vendor/gpui-pre-apple`, `vendor/gpui-pre-wgpu`
 and `vendor/gpui-base` (gpui-component's foundation crate), applied with
