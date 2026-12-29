@@ -18,6 +18,8 @@ pub struct TextViewStyle {
     selection: Hsla,
     /// The block painted over a spoiler's text.
     spoiler: Hsla,
+    /// A mention's box and typography, as for inline code.
+    mention_style: StyleRefinement,
     code_background: Hsla,
     border: Hsla,
     paragraph_gap: Rems,
@@ -51,6 +53,7 @@ impl PartialEq for TextViewStyle {
             && self.link == other.link
             && self.selection == other.selection
             && self.spoiler == other.spoiler
+            && self.mention_style == other.mention_style
             && self.code_background == other.code_background
             && self.border == other.border
             && (Arc::ptr_eq(&self.heading, &other.heading)
@@ -96,6 +99,7 @@ impl TextViewStyle {
             link: colors.primary,
             selection: colors.selection,
             spoiler: colors.muted_foreground,
+            mention_style: StyleRefinement::default(),
             code_background: colors.accent,
             border: colors.border,
             paragraph_gap: rems(0.75),
@@ -147,6 +151,14 @@ impl TextViewStyle {
     /// Sets the block painted over a spoiler's text.
     pub fn with_spoiler(mut self, color: Hsla) -> Self {
         self.spoiler = color;
+        self
+    }
+
+    /// Refines a mention (`<span data-mention>`): its box, drawn in body type
+    /// as inline code is, and its text color. Without a background it draws
+    /// as padded text.
+    pub fn with_mention_style(mut self, style: StyleRefinement) -> Self {
+        self.mention_style = normalize_inline_code_style(style);
         self
     }
 
@@ -307,6 +319,11 @@ impl TextViewStyle {
     /// The block painted over a spoiler's text.
     pub fn spoiler(&self) -> Hsla {
         self.spoiler
+    }
+
+    /// A mention's box and typography refinements.
+    pub fn mention_style(&self) -> &StyleRefinement {
+        &self.mention_style
     }
 
     /// The background of fenced code blocks and table header rows.

@@ -1,7 +1,7 @@
 //! The tests of Loaf's GPUI fork (`vendor/`): each patched text system,
 //! given the fonts the desktop app embeds, its video frames, its
 //! animated images, the glyphs a test window paints and gpui-base's
-//! spoilers, through the public API.
+//! spoilers and mentions, through the public API.
 
 extern crate alloc;
 
@@ -14,6 +14,8 @@ mod cosmic;
 mod glyphs;
 #[cfg(test)]
 mod img;
+#[cfg(test)]
+mod mention;
 #[cfg(test)]
 mod spoiler;
 #[cfg(test)]

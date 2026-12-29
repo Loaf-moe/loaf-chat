@@ -437,6 +437,9 @@ fn parse_paragraph(paragraph: &mut HtmlParagraph, node: &Rc<Node>) {
             local_name!("span") if has_attr(attrs, "data-mx-spoiler") => {
                 merge_children_with_mark(node, paragraph, Some(TextMark::default().spoiler()));
             }
+            local_name!("span") if has_attr(attrs, "data-mention") => {
+                merge_children_with_mark(node, paragraph, Some(TextMark::default().mention()));
+            }
             local_name!("br") => {
                 paragraph.push_break();
             }
