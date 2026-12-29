@@ -20,7 +20,7 @@ use loaf_core::links::LoneLink;
 use loaf_core::rooms::RoomId;
 use loaf_core::settings::DevMode;
 use loaf_core::timeline::{
-    Date, Delivery, EventId, Formatted, Image, ImageWanted, Load, MessageContent, Network, OlderLoad, PixelSize,
+    Date, Delivery, Draft, EventId, Formatted, Image, ImageWanted, Load, MessageContent, Network, OlderLoad, PixelSize,
     QueueError, RunPlace, SendError, Sender, Timeline, TimelineRow, TimelineState, Unsent,
 };
 use pictures::{Changed, LinkShown, Pictures, load, pixels_of, release};
@@ -248,7 +248,7 @@ impl Conversation {
         self.message_box.update(cx, |state, cx| state.set_value("", window, cx));
         self.list.update(cx, MessageListState::scroll_to_end);
         self.show_queue_error(None, cx);
-        let sending = self.timeline.read(cx).send(&text, cx);
+        let sending = self.timeline.read(cx).send(&Draft::from(text.as_str()), cx);
         Self::show_queue_failure(Ask::Send(text), sending, window, cx);
     }
 

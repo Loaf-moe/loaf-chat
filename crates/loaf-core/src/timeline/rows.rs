@@ -361,6 +361,8 @@ pub(crate) struct UnsentText {
     pub sent: Timestamp,
     /// What it says.
     pub body: String,
+    /// What it says, with its formatting, when it has any that shows.
+    pub formatted: Option<Formatted>,
     /// What became of the last try at sending it.
     pub attempt: Attempt,
 }
@@ -463,7 +465,7 @@ impl UnsentText {
             place,
             content: MessageContent::Text(Text {
                 body: self.body,
-                formatted: None,
+                formatted: self.formatted,
             }),
             mentions_you: false,
         }

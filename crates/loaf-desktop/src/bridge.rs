@@ -19,8 +19,8 @@ use loaf_core::rooms::{LiveList, RoomId, Rooms, SyncState, VectorDiff};
 use loaf_core::session::{Account, Ended, Profile, SessionState, UserId};
 use loaf_core::settings::{AppSettings, Settings};
 use loaf_core::timeline::{
-    EventId, EventSource, ImageMedia, ImageWanted, MediaError, QueueError, ServerPreviews, SourceError, Timeline,
-    TimelineRow, TimelineState, Unsent,
+    Draft, EventId, EventSource, ImageMedia, ImageWanted, MediaError, QueueError, ServerPreviews, SourceError,
+    Timeline, TimelineRow, TimelineState, Unsent,
 };
 
 use crate::platform::PortsError;
@@ -625,9 +625,9 @@ impl<R> ObservedTimeline<R> {
         self.timeline.load_older();
     }
 
-    /// Queues `text` to be sent into the room; see [`Timeline::send`].
-    pub fn send(&self, text: &str, cx: &App) -> Task<Result<(), QueueError>> {
-        cx.background_spawn(self.timeline.send(text))
+    /// Queues `draft` to be sent into the room; see [`Timeline::send`].
+    pub fn send(&self, draft: &Draft, cx: &App) -> Task<Result<(), QueueError>> {
+        cx.background_spawn(self.timeline.send(draft))
     }
 
     /// Tries `unsent` again; see [`Timeline::send_again`].

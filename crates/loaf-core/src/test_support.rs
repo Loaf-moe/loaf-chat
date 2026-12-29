@@ -1126,8 +1126,8 @@ pub async fn mount_messages(
 pub struct SendAnswer {
     /// The answer every request gets now.
     answer: Arc<Mutex<ResponseTemplate>>,
-    /// The body of each message the server was sent, oldest first.
-    bodies: Arc<Mutex<Vec<String>>>,
+    /// The content of each message the server was sent, oldest first.
+    contents: Arc<Mutex<Vec<Value>>>,
 }
 
 impl SendAnswer {
@@ -1151,7 +1151,23 @@ impl SendAnswer {
     /// message sent again included each time.
     #[must_use]
     pub fn bodies(&self) -> Vec<String> {
-        self.bodies.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        self.contents()
+            .iter()
+            .map(|content| {
+                content
+                    .get("body")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned()
+            })
+            .collect()
+    }
+
+    /// The content of each message the server was sent, oldest first, a
+    /// message sent again included each time.
+    #[must_use]
+    pub fn contents(&self) -> Vec<Value> {
+        self.contents.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// Answers every later message with `answer`.
@@ -1162,12 +1178,11 @@ impl SendAnswer {
 
 impl Respond for SendAnswer {
     fn respond(&self, request: &Request) -> ResponseTemplate {
-        let body = request
-            .body_json::<Value>()
-            .ok()
-            .and_then(|content| content.get("body").and_then(Value::as_str).map(str::to_owned))
-            .unwrap_or_default();
-        self.bodies.lock().unwrap_or_else(PoisonError::into_inner).push(body);
+        let content = request.body_json::<Value>().unwrap_or_default();
+        self.contents
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(content);
         self.answer.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 }
@@ -1186,7 +1201,7 @@ pub fn send_requests(room: &str) -> MockBuilder {
 pub async fn mount_sends(server: &MatrixMockServer, room: &str, event_id: &str) -> SendAnswer {
     let answer = SendAnswer {
         answer: Arc::new(Mutex::new(ResponseTemplate::new(200))),
-        bodies: Arc::default(),
+        contents: Arc::default(),
     };
     answer.accept(event_id);
     send_requests(room)

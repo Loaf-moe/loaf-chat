@@ -155,6 +155,10 @@ All of this is drawn on the wires' Messages page, light and dark.
   knows no name, or their id when the link has none. A mention inside a
   spoiler is only its words. A mention of you is solid `accent` with
   `on-accent` text.
+- **Sent mentions**: a message Loaf sends links each person it mentions
+  (`https://matrix.to/#/@user`, reading their name) and names them in
+  `m.mentions`. Every sent message carries `m.mentions`, empty when it
+  mentions nobody, so a name in plain words pings no one.
 - **Messages that mention you** (a message or emote your notification
   rules highlight: `m.mentions` naming you, your name in an older
   client's message, `@room`, your keywords) sit on `accent-soft` with a

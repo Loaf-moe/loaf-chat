@@ -14,7 +14,7 @@ const VOID: [&str; 2] = ["br", "hr"];
 /// The schemes a link may go to.
 const LINKED: [&str; 3] = ["http", "https", "mailto"];
 /// Where a matrix.to link to a person starts.
-const MATRIX_TO: &str = "https://matrix.to/#/";
+pub(super) const MATRIX_TO: &str = "https://matrix.to/#/";
 /// Where a `matrix:` URI to a person starts.
 const MATRIX_USER: &str = "matrix:u/";
 
@@ -457,7 +457,7 @@ impl<'word> WebLink<'word> {
 
 /// `text` with what would read as markup escaped, and quotes too when it
 /// goes `in_attribute`.
-fn escaped(text: &str, in_attribute: bool) -> String {
+pub(super) fn escaped(text: &str, in_attribute: bool) -> String {
     let mut out = String::with_capacity(text.len());
     for character in text.chars() {
         match character {

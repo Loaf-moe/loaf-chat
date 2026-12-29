@@ -12,6 +12,7 @@ use loaf_core::core::Core;
 use loaf_core::links::{LinkPreview, LinkPreviewError, LoneLink, PageImage};
 use loaf_core::ports::web_pages::WebPageError;
 use loaf_core::rooms::{LiveList, RoomId, SyncState};
+use loaf_core::session::UserId;
 use loaf_core::session::{Ended, Refusal, Unreachable};
 use loaf_core::settings::LinkPreviews;
 use loaf_core::test_support::{
@@ -20,9 +21,9 @@ use loaf_core::test_support::{
     mount_sliding_sync, send_requests,
 };
 use loaf_core::timeline::{
-    Blurhash, Date, Delivery, EventId, Image, ImageWanted, Load, LoadError, MediaError, Message, MessageContent,
-    Network, Notice, OlderLoad, PixelSize, QueueError, RunPlace, SendError, SourceError, Timeline, TimelineRow,
-    TimelineState, TimelineStates, Timestamp, Unsent,
+    Blurhash, Date, Delivery, Draft, DraftPart, EventId, Image, ImageWanted, Load, LoadError, MediaError, Message,
+    MessageContent, Network, Notice, OlderLoad, PixelSize, QueueError, RunPlace, SendError, SourceError, Timeline,
+    TimelineRow, TimelineState, TimelineStates, Timestamp, Unsent,
 };
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
@@ -1049,7 +1050,7 @@ async fn a_sent_message_is_sending_then_sent() {
     let mut rows = timeline.rows();
     wait_for_deliveries(&mut rows, &["sent $1: morning"]).await;
 
-    timeline.send("hello").await.unwrap();
+    timeline.send(&Draft::from("hello")).await.unwrap();
 
     wait_for_deliveries(&mut rows, &["sent $1: morning", "sending: hello"]).await;
     held.wait_for_request().await;
@@ -1070,7 +1071,7 @@ async fn a_refused_send_is_failed_with_the_servers_answer() {
     let mut rows = timeline.rows();
     wait_for_deliveries(&mut rows, &["sent $1: morning"]).await;
 
-    timeline.send("hello").await.unwrap();
+    timeline.send(&Draft::from("hello")).await.unwrap();
 
     wait_for_deliveries(
         &mut rows,
@@ -1092,7 +1093,7 @@ async fn a_sent_message_continues_the_accounts_run() {
     let mut rows = timeline.rows();
     wait_for_deliveries(&mut rows, &["sent $1: morning"]).await;
 
-    timeline.send("hello").await.unwrap();
+    timeline.send(&Draft::from("hello")).await.unwrap();
 
     wait_for_deliveries(&mut rows, &["sent $1: morning", "sent $sent: hello"]).await;
     let places: Vec<RunPlace> = rows
@@ -1113,7 +1114,7 @@ async fn a_message_of_spaces_is_sent_as_typed() {
     let timeline = fixture.timeline();
     let mut rows = timeline.rows();
 
-    timeline.send("  \n ").await.unwrap();
+    timeline.send(&Draft::from("  \n ")).await.unwrap();
 
     wait_for_deliveries(&mut rows, &["sent $1: morning", "sent $sent:   \n "]).await;
     assert_eq!(sends.bodies(), ["  \n "]);
@@ -1132,9 +1133,12 @@ async fn a_message_sent_before_the_timeline_opens_is_queued() {
         sleep(Duration::from_millis(100)).await;
         mend_timelines(&account(&fixture.core).unwrap()).await.unwrap();
     };
-    let (sent, ()) = timeout(Duration::from_secs(5), future::join(timeline.send("hello"), mend))
-        .await
-        .unwrap();
+    let (sent, ()) = timeout(
+        Duration::from_secs(5),
+        future::join(timeline.send(&Draft::from("hello")), mend),
+    )
+    .await
+    .unwrap();
 
     sent.unwrap();
     wait_for_deliveries(&mut timeline.rows(), &["sent $1: morning", "sent $sent: hello"]).await;
@@ -1150,7 +1154,7 @@ async fn a_message_is_queued_in_a_room_whose_messages_didnt_load() {
     let states = timeline.states();
     wait_until(async || matches!(states.get().newest, Load::Failed(_))).await;
 
-    timeline.send("hello").await.unwrap();
+    timeline.send(&Draft::from("hello")).await.unwrap();
 
     wait_for_deliveries(&mut timeline.rows(), &["sent $sent: hello"]).await;
     assert_eq!(sends.bodies(), ["hello"]);
@@ -1167,7 +1171,7 @@ async fn sending_after_signing_out_says_the_timeline_ended() {
     account(&fixture.core).unwrap().sign_out().await;
     wait_for_end(&mut rows).await;
 
-    assert_eq!(timeline.send("hello").await, Err(QueueError::Ended));
+    assert_eq!(timeline.send(&Draft::from("hello")).await, Err(QueueError::Ended));
 }
 
 /// The unsent message among `rows` that says `body`.
@@ -1201,7 +1205,7 @@ async fn a_message_that_went_unanswered_is_sent_when_its_room_is_opened_again() 
     let (fixture, sends) = room_behind_a_stopped_server().await;
     let timeline = fixture.timeline();
     let mut rows = timeline.rows();
-    timeline.send("hello").await.unwrap();
+    timeline.send(&Draft::from("hello")).await.unwrap();
     wait_for_deliveries(&mut rows, &["sent $1: morning", "failed unreachable: hello"]).await;
     drop((timeline, rows));
 
@@ -1216,7 +1220,7 @@ async fn a_message_unsent_at_quit_is_sent_at_the_next_launch() {
     let (fixture, sends) = room_behind_a_stopped_server().await;
     let timeline = fixture.timeline();
     let mut rows = timeline.rows();
-    timeline.send("hello").await.unwrap();
+    timeline.send(&Draft::from("hello")).await.unwrap();
     wait_for_deliveries(&mut rows, &["sent $1: morning", "failed unreachable: hello"]).await;
     drop((timeline, rows));
     let Fixture {
@@ -1242,7 +1246,7 @@ async fn a_send_the_server_doesnt_answer_is_failed() {
     let timeline = fixture.timeline();
     let mut rows = timeline.rows();
 
-    timeline.send("hello").await.unwrap();
+    timeline.send(&Draft::from("hello")).await.unwrap();
 
     wait_for_deliveries(&mut rows, &["sent $1: morning", "failed unreachable: hello"]).await;
 }
@@ -1254,7 +1258,7 @@ async fn sending_again_sends_a_refused_message() {
     sends.refuse("M_FORBIDDEN", "You can't post here");
     let timeline = fixture.timeline();
     let mut rows = timeline.rows();
-    timeline.send("hello").await.unwrap();
+    timeline.send(&Draft::from("hello")).await.unwrap();
     wait_for_deliveries(
         &mut rows,
         &[
@@ -1276,7 +1280,7 @@ async fn sending_again_sends_a_message_the_server_didnt_answer() {
     let (fixture, sends) = room_behind_a_stopped_server().await;
     let timeline = fixture.timeline();
     let mut rows = timeline.rows();
-    timeline.send("hello").await.unwrap();
+    timeline.send(&Draft::from("hello")).await.unwrap();
     wait_for_deliveries(&mut rows, &["sent $1: morning", "failed unreachable: hello"]).await;
 
     sends.accept("$sent");
@@ -1292,12 +1296,12 @@ async fn a_message_waits_behind_a_failed_one_and_goes_when_it_is_deleted() {
     sends.refuse("M_FORBIDDEN", "You can't post here");
     let timeline = fixture.timeline();
     let mut rows = timeline.rows();
-    timeline.send("one").await.unwrap();
+    timeline.send(&Draft::from("one")).await.unwrap();
     let refused = "failed refused M_FORBIDDEN You can't post here: one";
     wait_for_deliveries(&mut rows, &["sent $1: morning", refused]).await;
 
     sends.accept("$sent");
-    timeline.send("two").await.unwrap();
+    timeline.send(&Draft::from("two")).await.unwrap();
     wait_for_deliveries(&mut rows, &["sent $1: morning", refused, "sending: two"]).await;
     sleep(Duration::from_millis(300)).await;
     assert_eq!(sends.bodies(), ["one"]);
@@ -1313,13 +1317,13 @@ async fn a_message_waits_behind_an_unanswered_one_and_both_go_when_it_is_sent_ag
     let (fixture, sends) = room_behind_a_stopped_server().await;
     let timeline = fixture.timeline();
     let mut rows = timeline.rows();
-    timeline.send("one").await.unwrap();
+    timeline.send(&Draft::from("one")).await.unwrap();
     let unanswered = "failed unreachable: one";
     wait_for_deliveries(&mut rows, &["sent $1: morning", unanswered]).await;
     let asked = sends.bodies().len();
 
     sends.accept("$sent");
-    timeline.send("two").await.unwrap();
+    timeline.send(&Draft::from("two")).await.unwrap();
     wait_for_deliveries(&mut rows, &["sent $1: morning", unanswered, "sending: two"]).await;
     sleep(Duration::from_millis(300)).await;
     assert_eq!(sends.bodies().len(), asked, "{:?}", sends.bodies());
@@ -1340,7 +1344,7 @@ async fn sending_again_or_deleting_a_sent_message_says_it_is_gone() {
         .await;
     let timeline = fixture.timeline();
     let mut rows = timeline.rows();
-    timeline.send("hello").await.unwrap();
+    timeline.send(&Draft::from("hello")).await.unwrap();
     wait_for_deliveries(&mut rows, &["sent $1: morning", "sending: hello"]).await;
     let hello = unsent(rows.rows(), "hello");
     held.wait_for_request().await;
@@ -1362,7 +1366,7 @@ async fn a_failed_message_is_there_after_a_restart() {
     sends.refuse("M_FORBIDDEN", "You can't post here");
     let timeline = fixture.timeline();
     let mut rows = timeline.rows();
-    timeline.send("hello").await.unwrap();
+    timeline.send(&Draft::from("hello")).await.unwrap();
     wait_for_deliveries(
         &mut rows,
         &[
@@ -1806,7 +1810,7 @@ async fn a_sent_messages_source_waits_for_the_servers_copy() {
     let timeline = fixture.timeline();
     let mut rows = timeline.rows();
     wait_for_deliveries(&mut rows, &["sent $1: morning"]).await;
-    timeline.send("hello").await.unwrap();
+    timeline.send(&Draft::from("hello")).await.unwrap();
     wait_for_deliveries(&mut rows, &["sent $1: morning", "sent $sent: hello"]).await;
 
     let source = timeline.source(&sent_id(rows.rows(), 3)).await;
@@ -2367,4 +2371,74 @@ async fn an_emote_naming_the_account_mentions_you() {
         TimelineRow::Day(_) | TimelineRow::Message(_) => None,
     });
     assert!(emote.unwrap().mentions_you);
+}
+
+/// A message to Mika: "hi Mika".
+fn to_mika() -> Draft {
+    Draft::new(vec![
+        DraftPart::Text("hi ".to_owned()),
+        DraftPart::Mention {
+            user: UserId::try_from("@mika:example.org").unwrap(),
+            name: "Mika".to_owned(),
+        },
+    ])
+}
+
+#[tokio::test]
+async fn a_message_that_mentions_someone_links_and_names_them() {
+    let fixture = room_holding(&[]).await;
+    let sends = mount_sends(&fixture.homeserver.mock, ROOM, "$sent").await;
+    let timeline = fixture.timeline();
+
+    timeline.send(&to_mika()).await.unwrap();
+
+    wait_for_deliveries(&mut timeline.rows(), &["sent $sent: hi Mika"]).await;
+    let sent = sends.contents();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["format"], "org.matrix.custom.html");
+    assert_eq!(
+        sent[0]["formatted_body"],
+        r#"hi <a href="https://matrix.to/#/@mika:example.org">Mika</a>"#
+    );
+    assert_eq!(sent[0]["m.mentions"], json!({ "user_ids": ["@mika:example.org"] }));
+}
+
+#[tokio::test]
+async fn a_message_that_mentions_nobody_goes_as_plain_text_naming_nobody() {
+    let fixture = room_holding(&[]).await;
+    let sends = mount_sends(&fixture.homeserver.mock, ROOM, "$sent").await;
+    let timeline = fixture.timeline();
+
+    timeline.send(&Draft::from("hi mika")).await.unwrap();
+
+    wait_for_deliveries(&mut timeline.rows(), &["sent $sent: hi mika"]).await;
+    let sent = sends.contents();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].get("formatted_body"), None);
+    assert_eq!(sent[0]["m.mentions"], json!({}));
+}
+
+#[tokio::test]
+async fn a_message_still_sending_shows_its_mentions() {
+    let fixture = room_holding(&[]).await;
+    let (_held, responder) =
+        HeldResponse::new(ResponseTemplate::new(200).set_body_json(json!({ "event_id": "$sent" })));
+    send_requests(ROOM)
+        .respond_with(responder)
+        .mount(fixture.homeserver.mock.server())
+        .await;
+    let timeline = fixture.timeline();
+    let mut rows = timeline.rows();
+
+    timeline.send(&to_mika()).await.unwrap();
+
+    wait_for_deliveries(&mut rows, &["sending: hi Mika"]).await;
+    let formatted = rows.rows().iter().find_map(|row| match row {
+        TimelineRow::Message(message) => match &message.content {
+            MessageContent::Text(text) => text.formatted.clone(),
+            MessageContent::Notice(_) | MessageContent::Image(_) | MessageContent::Unknown(_) => None,
+        },
+        TimelineRow::Day(_) | TimelineRow::Emote(_) => None,
+    });
+    assert_eq!(formatted.unwrap().html(|_| false), "hi <span data-mention>@Mika</span>");
 }

@@ -10,11 +10,12 @@ use futures_util::{Stream, StreamExt as _, future, stream};
 use matrix_sdk::event_cache::{EventCacheError, PaginationStatus};
 use matrix_sdk::media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings};
 use matrix_sdk::ruma::api::client::state::get_state_events;
+use matrix_sdk::ruma::events::Mentions;
 use matrix_sdk::ruma::events::room::MediaSource;
 use matrix_sdk::ruma::events::room::message::{
     FormattedBody, ImageMessageEventContent, MessageFormat, MessageType, RoomMessageEventContent,
 };
-use matrix_sdk::ruma::{self, MilliSecondsSinceUnixEpoch, TransactionId};
+use matrix_sdk::ruma::{self, MilliSecondsSinceUnixEpoch, OwnedUserId, TransactionId};
 use matrix_sdk::send_queue::{RoomSendQueueError, RoomSendQueueStorageError, SendHandle};
 use matrix_sdk::{Client, Room};
 use matrix_sdk_ui::room_list_service::RoomListService;
@@ -26,6 +27,7 @@ use serde::Deserialize;
 use url::Url;
 
 use super::bridges::Bridges;
+use super::draft::Draft;
 use super::formatted::Formatted;
 use super::load::{LoadError, OlderLoad};
 use super::media::{ImageWanted, MediaError};
@@ -234,16 +236,27 @@ impl LiveTimeline {
         statuses.filter_map(|status| future::ready(is_short_of_start(status).then_some(())))
     }
 
-    /// Queues `text` to be sent into the room as a plain-text message.
+    /// Queues `draft` to be sent into the room.
     ///
     /// # Errors
     ///
     /// The message couldn't be stored in the queue.
-    pub(crate) async fn send(&self, text: &str) -> Result<(), QueueError> {
+    pub(crate) async fn send(&self, draft: &Draft) -> Result<(), QueueError> {
         #[cfg(any(test, feature = "test-support"))]
         self.fail_when_sends_are_broken().await?;
-        let content = RoomMessageEventContent::text_plain(text);
-        self.0.send(content.into()).await?;
+        let body = draft.body();
+        let content = draft.html().map_or_else(
+            || RoomMessageEventContent::text_plain(&body),
+            |html| RoomMessageEventContent::text_html(&body, html),
+        );
+        let mentioned = draft.mentioned().into_iter().filter_map(|user| {
+            OwnedUserId::try_from(user.as_str())
+                .inspect_err(|error| tracing::warn!(%error, user = user.as_str(), "can't name a mention in m.mentions"))
+                .ok()
+        });
+        self.0
+            .send(content.add_mentions(Mentions::with_user_ids(mentioned)).into())
+            .await?;
         Ok(())
     }
 
@@ -510,7 +523,7 @@ impl Item {
             return None;
         }
         match (item.event_id(), item.transaction_id()) {
-            (None, Some(transaction)) => UnsentText::from_sdk(item, transaction, &state.bridges).map(Self::Unsent),
+            (None, Some(transaction)) => UnsentText::from_sdk(item, transaction, state).map(Self::Unsent),
             (Some(id), _) => Event::from_sdk(item, id, state).map(Self::Event),
             (None, None) => {
                 tracing::warn!(item = ?item.identifier(), "skipping a timeline item with no id");
@@ -524,7 +537,7 @@ impl UnsentText {
     /// The core's unsent text for the SDK's local item queued as
     /// `transaction`; `None` for anything but a text, which is all the
     /// core queues.
-    fn from_sdk(item: &EventTimelineItem, transaction: &TransactionId, bridges: &Bridges) -> Option<Self> {
+    fn from_sdk(item: &EventTimelineItem, transaction: &TransactionId, state: &RoomState) -> Option<Self> {
         let Some(MessageType::Text(text)) = item.content().as_message().map(timeline::Message::msgtype) else {
             tracing::warn!(item = ?item.identifier(), "skipping a queued event that is no text");
             return None;
@@ -540,9 +553,10 @@ impl UnsentText {
         };
         Some(Self {
             unsent: Unsent::new(transaction.as_str()),
-            sender: Sender::from_sdk(item, bridges),
+            sender: Sender::from_sdk(item, &state.bridges),
             sent: Timestamp::from(item.timestamp()),
             body: text.body.clone(),
+            formatted: formatted(&text.body, text.formatted.as_ref(), state),
             attempt,
         })
     }

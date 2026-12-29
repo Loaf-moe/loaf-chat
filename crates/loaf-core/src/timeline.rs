@@ -3,6 +3,8 @@
 
 /// The bridges in a room, and whom they bring in.
 mod bridges;
+/// A message to send, and the people it mentions.
+mod draft;
 /// A message's formatted text, as the HTML Loaf allows.
 mod formatted;
 /// How far the messages have loaded, and why a load failed.
@@ -20,6 +22,7 @@ mod send;
 /// An event's source.
 mod source;
 
+pub use draft::{Draft, DraftPart};
 pub use formatted::Formatted;
 pub use load::{Load, LoadError, OlderLoad, TimelineState, TimelineStates};
 pub use media::{ImageWanted, MediaError};
@@ -105,8 +108,8 @@ enum Ask {
 
 /// What a timeline does with a message of the account's.
 enum Action {
-    /// Queue this text to be sent.
-    Send(String),
+    /// Queue this message to be sent.
+    Send(Draft),
     /// Try this message again.
     SendAgain(Unsent),
     /// Take this message out of the queue.
@@ -203,19 +206,21 @@ impl Timeline {
         }
     }
 
-    /// Queues `text` to be sent into the room as a plain-text message,
-    /// once the room's timeline has opened. The message then has a row,
-    /// which says what becomes of it. The message is handed over when
-    /// this is called, in the order of the calls: the future gives the
-    /// outcome, and dropping it leaves the message queued.
+    /// Queues `draft` to be sent into the room, once the room's timeline
+    /// has opened: as HTML with a link for each person it mentions, who
+    /// are named in its `m.mentions`; as plain text when it mentions
+    /// nobody. The message then has a row, which says what becomes of it.
+    /// The message is handed over when this is called, in the order of
+    /// the calls: the future gives the outcome, and dropping it leaves the
+    /// message queued.
     ///
     /// # Errors
     ///
     /// [`QueueError::Ended`] when the timeline was dropped or the account
     /// signed out; [`QueueError::Sdk`] when the message couldn't be
     /// stored.
-    pub fn send(&self, text: &str) -> impl Future<Output = Result<(), QueueError>> + Send + use<> {
-        self.ask(Action::Send(text.to_owned()))
+    pub fn send(&self, draft: &Draft) -> impl Future<Output = Result<(), QueueError>> + Send + use<> {
+        self.ask(Action::Send(draft.clone()))
     }
 
     /// Tries `unsent` again: a message that failed, which shows as
@@ -342,7 +347,7 @@ impl Shared {
                 match ask {
                     Ask::Queue { action, answer } => {
                         let outcome = match action {
-                            Action::Send(text) => timeline.send(&text).await,
+                            Action::Send(draft) => timeline.send(&draft).await,
                             Action::SendAgain(unsent) => timeline.send_again(&unsent).await,
                             Action::Delete(unsent) => timeline.delete(&unsent).await,
                         };
