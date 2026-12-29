@@ -158,7 +158,17 @@ All of this is drawn on the wires' Messages page, light and dark.
 - **Sent mentions**: a message Loaf sends links each person it mentions
   (`https://matrix.to/#/@user`, reading their name) and names them in
   `m.mentions`. Every sent message carries `m.mentions`, empty when it
-  mentions nobody, so a name in plain words pings no one.
+  mentions nobody, so a name in plain words pings no one. An `@` that
+  starts the text or follows what is no letter or digit, followed by
+  someone's id, name or username (case ignored, longest wins, ending at
+  the end or what is no letter or digit), is a mention of them, whether
+  picked from the suggestions or typed.
+- **Suggestions**: typing `@` in the message box shows a Menu of up to 8
+  people `space-1` over the box: those who spoke in the loaded messages,
+  latest first, then the room's other members by name, never you, each
+  matched on the start of a word of their name or their username. Up and
+  down move the highlight, Enter or Tab or a click puts `@Name ` in the
+  box, Escape puts them away until another `@`.
 - **Messages that mention you** (a message or emote your notification
   rules highlight: `m.mentions` naming you, your name in an older
   client's message, `@room`, your keywords) sit on `accent-soft` with a

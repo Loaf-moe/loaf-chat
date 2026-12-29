@@ -20,8 +20,8 @@ use loaf_core::links::LoneLink;
 use loaf_core::rooms::RoomId;
 use loaf_core::settings::DevMode;
 use loaf_core::timeline::{
-    Date, Delivery, Draft, EventId, Formatted, Image, ImageWanted, Load, MessageContent, Network, OlderLoad, PixelSize,
-    QueueError, RunPlace, SendError, Sender, Timeline, TimelineRow, TimelineState, Unsent,
+    Date, Delivery, Draft, EventId, Formatted, Image, ImageWanted, Load, MessageContent, Network, OlderLoad, Person,
+    PixelSize, QueueError, RunPlace, SendError, Sender, Timeline, TimelineRow, TimelineState, Unsent,
 };
 use pictures::{Changed, LinkShown, Pictures, load, pixels_of, release};
 
@@ -32,7 +32,7 @@ use crate::ui::link_card::LinkCard;
 use crate::ui::list_row::Lead;
 use crate::ui::menu::Menu;
 use crate::ui::message::{DayLabel, EmoteRow, LinkPreview, LoadNotice, MessageBody, MessageRow, Remedy};
-use crate::ui::message_box::MessageBox;
+use crate::ui::message_box::{MessageBox, Suggestion};
 use crate::ui::message_list::{ListChange, MessageList, MessageListState};
 use crate::ui::pane_header::PaneHeader;
 use crate::ui::picture::{LARGEST, Picture, PictureState, fit};
@@ -57,6 +57,8 @@ pub struct Conversation {
     list: Entity<MessageListState>,
     /// The message being written.
     message_box: Entity<TextareaState>,
+    /// Where the people to mention suggested over the box stand.
+    suggesting: Suggesting,
     /// The room's name in what the empty box reads.
     name_in_placeholder: SharedString,
     /// Why the room's queue didn't take the last thing asked of it.
@@ -76,11 +78,49 @@ pub struct Conversation {
     /// Follows dev mode as the settings change.
     _dev_mode: Subscription,
     /// Applies the rows' changes to the list, loads older messages as the
-    /// rows, the load state and the scroll change, and measures a row
-    /// again when its image arrives.
-    _following: [Subscription; 4],
+    /// rows, the load state and the scroll change, measures a row again
+    /// when its image arrives, and redraws as the box's text and cursor
+    /// move.
+    _following: [Subscription; 5],
     /// Frees the whole file shown full size once the room closes.
     _release: Subscription,
+}
+
+/// Where the people suggested over the box stand, across frames.
+#[derive(Default)]
+struct Suggesting {
+    /// Where the `@` being completed is in the box's text.
+    at: Option<usize>,
+    /// The suggested row the up and down keys are at.
+    highlighted: usize,
+    /// The `@` whose suggestions Escape put away, until it is no longer
+    /// the one being completed.
+    closed: Option<usize>,
+}
+
+/// The people to mention that what is typed before the cursor asks for.
+struct Suggested {
+    /// Where its `@` is in the box's text.
+    at: usize,
+    /// Where the cursor is.
+    cursor: usize,
+    /// Whom it suggests, best first.
+    people: Vec<Person>,
+}
+
+/// How many people a suggestion lists.
+const SUGGESTED: usize = 8;
+
+/// Where the `@` being typed before `cursor` in `text` is, and what
+/// follows it: an `@` that starts the text or follows what is no letter
+/// or digit, with no space between it and the cursor.
+fn asking(text: &str, cursor: usize) -> Option<(usize, &str)> {
+    let before = text.get(..cursor)?;
+    let at = before.rfind('@')?;
+    let (head, typed) = before.split_at_checked(at)?;
+    let typed = typed.get(1..)?;
+    let starts = head.chars().last().is_none_or(|last| !last.is_alphanumeric());
+    (starts && !typed.contains(char::is_whitespace)).then_some((at, typed))
 }
 
 /// An image shown full size.
@@ -181,6 +221,7 @@ impl Conversation {
                 cx.notify();
             }),
             cx.observe(&list, |this, _, cx| this.load_older_when_due(cx)),
+            cx.observe(&message_box, |_, _, cx| cx.notify()),
             cx.subscribe(&pictures, |this, _, Changed(id), cx| {
                 let index = this
                     .timeline
@@ -202,6 +243,7 @@ impl Conversation {
             timeline,
             list,
             message_box,
+            suggesting: Suggesting::default(),
             queue_error: None,
             pictures,
             viewing: None,
@@ -248,8 +290,62 @@ impl Conversation {
         self.message_box.update(cx, |state, cx| state.set_value("", window, cx));
         self.list.update(cx, MessageListState::scroll_to_end);
         self.show_queue_error(None, cx);
-        let sending = self.timeline.read(cx).send(&Draft::from(text.as_str()), cx);
+        let timeline = self.timeline.read(cx);
+        let sending = timeline.send(&Draft::typed(&text, &timeline.people()), cx);
         Self::show_queue_failure(Ask::Send(text), sending, window, cx);
+    }
+
+    /// The people to mention that what is typed before the box's cursor
+    /// asks for, Escape or not.
+    fn asked_for(&self, cx: &App) -> Option<Suggested> {
+        let state = self.message_box.read(cx);
+        let (text, cursor) = (state.value(), state.cursor());
+        let (at, typed) = asking(&text, cursor)?;
+        let people: Vec<Person> = self
+            .timeline
+            .read(cx)
+            .people()
+            .into_iter()
+            .filter(|person| person.matches(typed))
+            .take(SUGGESTED)
+            .collect();
+        (!people.is_empty()).then_some(Suggested { at, cursor, people })
+    }
+
+    /// The people suggested over the box: those asked for, unless Escape
+    /// put them away.
+    fn suggested(&self, cx: &App) -> Option<Suggested> {
+        self.asked_for(cx)
+            .filter(|suggested| self.suggesting.closed != Some(suggested.at))
+    }
+
+    /// Does what `asked` asks of the suggestions over the box.
+    fn suggestion(&mut self, asked: Suggestion, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(suggested) = self.suggested(cx) else {
+            return;
+        };
+        let last = suggested.people.len().saturating_sub(1);
+        match asked {
+            Suggestion::Up => self.suggesting.highlighted = self.suggesting.highlighted.checked_sub(1).unwrap_or(last),
+            Suggestion::Down => {
+                self.suggesting.highlighted = if self.suggesting.highlighted >= last {
+                    0
+                } else {
+                    self.suggesting.highlighted.saturating_add(1)
+                };
+            }
+            Suggestion::Close => self.suggesting.closed = Some(suggested.at),
+            Suggestion::Pick(place) => {
+                if let Some(person) = suggested.people.get(place) {
+                    let mention = format!("@{} ", person.shown());
+                    self.message_box.update(cx, |state, cx| {
+                        state.set_selected_range(suggested.at..suggested.cursor, cx);
+                        state.replace(mention, window, cx);
+                    });
+                }
+            }
+        }
+        cx.notify();
     }
 
     /// Tries the failed message `unsent` again.
@@ -1116,8 +1212,26 @@ impl Render for Conversation {
             self.list(cx).into_any_element()
         };
         let conversation = cx.weak_entity();
+        let at = self.asked_for(cx).map(|suggested| suggested.at);
+        if self.suggesting.at != at {
+            self.suggesting = Suggesting {
+                at,
+                highlighted: 0,
+                closed: None,
+            };
+        }
+        let suggested = self.suggested(cx);
+        let rows: Vec<SharedString> = suggested
+            .iter()
+            .flat_map(|suggested| &suggested.people)
+            .map(|person| SharedString::from(person.shown().to_owned()))
+            .collect();
+        let suggests = conversation.clone();
         let message_box = MessageBox::new(&self.message_box)
             .error(self.queue_error.clone())
+            .suggestions(rows, self.suggesting.highlighted, move |asked, window, cx| {
+                drop(suggests.update(cx, |conversation, cx| conversation.suggestion(asked, window, cx)));
+            })
             .on_send(move |window, cx| {
                 drop(conversation.update(cx, |conversation, cx| conversation.send(window, cx)));
             });

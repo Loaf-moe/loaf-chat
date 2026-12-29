@@ -19,7 +19,7 @@ use loaf_core::rooms::{LiveList, RoomId, Rooms, SyncState, VectorDiff};
 use loaf_core::session::{Account, Ended, Profile, SessionState, UserId};
 use loaf_core::settings::{AppSettings, Settings};
 use loaf_core::timeline::{
-    Draft, EventId, EventSource, ImageMedia, ImageWanted, MediaError, QueueError, ServerPreviews, SourceError,
+    Draft, EventId, EventSource, ImageMedia, ImageWanted, MediaError, Person, QueueError, ServerPreviews, SourceError,
     Timeline, TimelineRow, TimelineState, Unsent,
 };
 
@@ -623,6 +623,11 @@ impl<R> ObservedTimeline<R> {
     /// [`Timeline::load_older`] for when it does nothing.
     pub fn load_older(&self) {
         self.timeline.load_older();
+    }
+
+    /// The people a message can mention; see [`Timeline::people`].
+    pub fn people(&self) -> Vec<Person> {
+        self.timeline.people()
     }
 
     /// Queues `draft` to be sent into the room; see [`Timeline::send`].

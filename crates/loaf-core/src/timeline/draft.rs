@@ -1,7 +1,10 @@
 //! A message to send, and the people it mentions.
 
+use core::mem;
+
 use crate::session::UserId;
 use crate::timeline::formatted::{MATRIX_TO, escaped};
+use crate::timeline::people::Person;
 
 /// A message to send: words, and the people it mentions among them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,6 +29,43 @@ impl Draft {
     /// The message made of `parts`, in order.
     #[must_use]
     pub const fn new(parts: Vec<DraftPart>) -> Self {
+        Self(parts)
+    }
+
+    /// `text` as typed, each `@` that names one of `people` a mention of
+    /// them reading the words as typed. An `@` names someone when it
+    /// starts the text or follows what is no letter or digit, and goes on
+    /// with their id, name or username, case ignored, up to the end or to
+    /// what is no letter or digit; the longest such wins.
+    #[must_use]
+    pub fn typed(text: &str, people: &[Person]) -> Self {
+        let mut parts = Vec::new();
+        let mut words = String::new();
+        let mut before: Option<char> = None;
+        let mut rest = text;
+        while let Some(next) = rest.chars().next() {
+            let starts_word = before.is_none_or(|before| !before.is_alphanumeric());
+            if let Some((user, length)) = starts_word.then(|| named(rest, people)).flatten()
+                && let Some((name, after)) = rest.split_at_checked(length)
+            {
+                if !words.is_empty() {
+                    parts.push(DraftPart::Text(mem::take(&mut words)));
+                }
+                parts.push(DraftPart::Mention {
+                    user: user.clone(),
+                    name: name.to_owned(),
+                });
+                before = name.chars().last();
+                rest = after;
+                continue;
+            }
+            words.push(next);
+            before = Some(next);
+            rest = rest.get(next.len_utf8()..).unwrap_or_default();
+        }
+        if !words.is_empty() {
+            parts.push(DraftPart::Text(words));
+        }
         Self(parts)
     }
 
@@ -83,6 +123,36 @@ impl From<&str> for Draft {
     fn from(text: &str) -> Self {
         Self(vec![DraftPart::Text(text.to_owned())])
     }
+}
+
+/// Whom of `people` the `@` that starts `text` names, and how long the
+/// naming is: the longest of their ids, `@` and names, and `@` and
+/// usernames that `text` starts with, case ignored, before its end or what
+/// is no letter or digit.
+fn named<'people>(text: &str, people: &'people [Person]) -> Option<(&'people UserId, usize)> {
+    people
+        .iter()
+        .flat_map(|person| {
+            let names = [
+                Some(person.user.as_str().to_owned()),
+                person.name.as_ref().map(|name| format!("@{name}")),
+                Some(format!("@{}", person.user.local_part())),
+            ];
+            names
+                .into_iter()
+                .flatten()
+                .filter(|naming| starts_naming(text, naming))
+                .map(move |naming| (&person.user, naming.len()))
+        })
+        .max_by_key(|&(_, length)| length)
+}
+
+/// Whether `text` starts with `naming`, case ignored, before its end or
+/// what is no letter or digit.
+fn starts_naming(text: &str, naming: &str) -> bool {
+    text.split_at_checked(naming.len()).is_some_and(|(start, after)| {
+        start.to_lowercase() == naming.to_lowercase() && after.chars().next().is_none_or(|next| !next.is_alphanumeric())
+    })
 }
 
 /// What a mention of `user` reads: `name`, or their id when it is blank.
@@ -166,6 +236,65 @@ mod unit_tests {
             draft.html().unwrap(),
             r#"<a href="https://matrix.to/#/@mika:x.org">@mika:x.org</a>"#
         );
+    }
+
+    fn person(id: &str, name: Option<&str>) -> Person {
+        Person {
+            user: UserId::try_from(id).unwrap(),
+            name: name.map(str::to_owned),
+        }
+    }
+
+    fn room() -> Vec<Person> {
+        vec![
+            person("@mika:x.org", Some("Mika")),
+            person("@juno:x.org", Some("Juno")),
+            person("@jpark:x.org", Some("Juno Park")),
+        ]
+    }
+
+    #[test]
+    fn an_at_and_a_name_mention_them_as_typed() {
+        assert_eq!(
+            Draft::typed("hi @mika!", &room()),
+            Draft::new(vec![text("hi "), mention("@mika:x.org", "@mika"), text("!")])
+        );
+    }
+
+    #[test]
+    fn the_longest_name_wins() {
+        assert_eq!(
+            Draft::typed("@Juno Park and @Juno", &room()),
+            Draft::new(vec![
+                mention("@jpark:x.org", "@Juno Park"),
+                text(" and "),
+                mention("@juno:x.org", "@Juno"),
+            ])
+        );
+    }
+
+    #[test]
+    fn an_id_or_a_username_mentions_them() {
+        assert_eq!(
+            Draft::typed("@juno:x.org @jpark", &room()),
+            Draft::new(vec![
+                mention("@juno:x.org", "@juno:x.org"),
+                text(" "),
+                mention("@jpark:x.org", "@jpark"),
+            ])
+        );
+    }
+
+    #[test]
+    fn an_at_inside_or_before_a_longer_word_mentions_nobody() {
+        for typed in ["mail@Mika", "@Mikael", "@"] {
+            assert_eq!(Draft::typed(typed, &room()), Draft::from(typed), "{typed}");
+        }
+    }
+
+    #[test]
+    fn with_nobody_in_the_room_it_is_the_words() {
+        assert_eq!(Draft::typed("hi @Mika", &[]), Draft::from("hi @Mika"));
     }
 
     #[test]

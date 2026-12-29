@@ -13,6 +13,8 @@ mod load;
 mod media;
 /// The names a room's people go by, for mentions.
 mod names;
+/// The people a message can mention.
+mod people;
 /// The rows, and how days and runs are worked out.
 mod rows;
 /// The only place in `timeline` that touches matrix-sdk's types.
@@ -26,6 +28,7 @@ pub use draft::{Draft, DraftPart};
 pub use formatted::Formatted;
 pub use load::{Load, LoadError, OlderLoad, TimelineState, TimelineStates};
 pub use media::{ImageWanted, MediaError};
+pub use people::Person;
 pub use rows::{
     Blurhash, Date, Emote, EventId, Image, Message, MessageContent, Network, Notice, PixelSize, RowKey, RunPlace,
     Sender, Text, TimelineRow, Timestamp, Unknown,
@@ -51,7 +54,7 @@ use crate::core::CoreRuntime;
 use crate::retry::next_retry;
 use crate::rooms::{AbortOnDrop, LiveList, reconcile};
 use rows::{Item, rows_of};
-use sdk::{Images, LiveTimeline};
+use sdk::{Images, LiveTimeline, Shown};
 
 /// How long a page that loaded waits for its rows before its state is
 /// published: a page whose events draw no row brings none.
@@ -77,6 +80,8 @@ pub struct Timeline {
 struct Shared {
     /// The room's rows, oldest first.
     rows: Mutex<ObservableVector<TimelineRow>>,
+    /// The people a message can mention.
+    people: Mutex<Vec<Person>>,
     /// How far the messages have loaded.
     state: SharedObservable<TimelineState>,
     /// Wakes the task to load a page of older messages.
@@ -127,6 +132,7 @@ impl Timeline {
         let (asked, asks) = mpsc::unbounded_channel();
         let shared = Arc::new(Shared {
             rows: Mutex::default(),
+            people: Mutex::default(),
             state: SharedObservable::new(TimelineState::opening()),
             older_wanted: Notify::new(),
             oldest_shown: watch::Sender::new(None),
@@ -150,6 +156,16 @@ impl Timeline {
         self.shared
             .upgrade()
             .map_or_else(LiveList::ended, |shared| LiveList::from(&*lock(&shared.rows)))
+    }
+
+    /// The people a message can mention now: those who spoke in the
+    /// messages held, the latest first, then the room's other members by
+    /// name; never the account. Empty once the timeline has ended.
+    #[must_use]
+    pub fn people(&self) -> Vec<Person> {
+        self.shared
+            .upgrade()
+            .map_or_else(Vec::new, |shared| lock(&shared.people).clone())
     }
 
     /// The bytes of `wanted` of an image a message of the room shows, by
@@ -310,14 +326,14 @@ impl Shared {
         // A failure leaves the room's queue stopped, and it outlives the
         // timeline that was open then.
         timeline.resume_sending();
-        let (items, changes) = timeline.items().await;
-        let holds_an_event = items.iter().any(|item| matches!(item, Item::Event(_)));
-        self.show(items);
+        let (shown, changes) = timeline.items().await;
+        let holds_an_event = shown.items.iter().any(|item| matches!(item, Item::Event(_)));
+        self.show(shown);
         self.set_newest(if holds_an_event { Load::Loaded } else { Load::Loading });
         let show_changes = async {
             pin_mut!(changes);
-            while let Some(items) = changes.next().await {
-                self.show(items);
+            while let Some(shown) = changes.next().await {
+                self.show(shown);
             }
         };
         let load_pages = async {
@@ -360,8 +376,9 @@ impl Shared {
         Box::pin(future::join4(show_changes, load_pages, reopen_older, answer_asks)).await;
     }
 
-    /// Shows `items` as the room's rows.
-    fn show(&self, items: Vec<Item>) {
+    /// Shows the items as the room's rows, and keeps the people.
+    fn show(&self, Shown { items, people }: Shown) {
+        *lock(&self.people) = people;
         let oldest = items.iter().find_map(|item| match item {
             Item::Event(event) => Some(event.id.clone()),
             Item::Day(_) | Item::Unsent(_) => None,

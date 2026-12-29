@@ -1,23 +1,25 @@
 //! The design system's Message box: where a person types a message, under
 //! the messages of the open room. One line tall at rest, it grows with
 //! its lines to eight and then scrolls inside itself. Text editing is
-//! gpui-component's.
+//! gpui-component's. Over it, a Menu of suggestions can show, which the
+//! up and down keys move through while the cursor stays in the box.
 
 use alloc::rc::Rc;
 
 use gpui::{
-    App, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce,
-    SharedString, Styled as _, Window, div, px,
+    App, Context, Div, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    RenderOnce, SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
-use gpui_component::input::{Enter, Textarea, TextareaState};
+use gpui_component::input::{Enter, Escape, IndentInline, MoveDown, MoveUp, Textarea, TextareaState};
 use gpui_component::{Colorize as _, Sizable as _, Size as EditorSize};
 
 use crate::messages::SEND;
 use crate::ui::icon::IconName;
 use crate::ui::icon_button::{IconButton, IconVariant, Size};
 use crate::ui::input::{EDITOR_PAD, EDITOR_SIZE, FieldFocus, Validity, field_error};
+use crate::ui::menu::Menu;
 use crate::ui::text::TextStyle;
-use crate::ui::theme::{CONTROL_MD, LINE_CONTROL, SPACE_2, Scheme};
+use crate::ui::theme::{CONTROL_MD, LINE_CONTROL, LINE_HAIRLINE, RADIUS_LG, SPACE_1, SPACE_2, Scheme};
 
 /// How many lines the box grows to before its text scrolls.
 const MAX_LINES: usize = 8;
@@ -35,8 +37,37 @@ const LINE: Pixels = TextStyle::Body.face().line_height;
 /// editor adds itself, makes one line as tall as the send button.
 const TEXT_PAD: Pixels = px(3.0);
 
+/// How wide the suggestions are.
+const SUGGESTIONS_WIDTH: Pixels = px(288.0);
+
 /// What pressing send runs.
 type OnSend = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// What a key or click in the suggestions runs.
+type OnSuggestion = Rc<dyn Fn(Suggestion, &mut Window, &mut App)>;
+
+/// What was asked of the suggestions over the box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Suggestion {
+    /// The up key: highlight the row above.
+    Up,
+    /// The down key: highlight the row below.
+    Down,
+    /// Enter, Tab or a click: take the row at this place.
+    Pick(usize),
+    /// Escape: put the suggestions away.
+    Close,
+}
+
+/// The rows suggested over the box, one highlighted.
+struct Suggestions {
+    /// Each row's words.
+    rows: Vec<SharedString>,
+    /// The row the up and down keys are at.
+    highlighted: usize,
+    /// What the keys and clicks run.
+    on_suggestion: OnSuggestion,
+}
 
 /// The box a message is typed in, over a text state the view owns.
 #[derive(IntoElement)]
@@ -47,6 +78,8 @@ pub struct MessageBox {
     error: Option<SharedString>,
     /// What the send button runs.
     on_send: Option<OnSend>,
+    /// The rows suggested over it, when any are.
+    suggestions: Option<Suggestions>,
 }
 
 impl MessageBox {
@@ -71,7 +104,27 @@ impl MessageBox {
             state: state.clone(),
             error: None,
             on_send: None,
+            suggestions: None,
         }
+    }
+
+    /// Shows `rows` over the box, the one at `highlighted` highlighted.
+    /// While they show, up and down, Enter and Tab, and Escape go to
+    /// `on_suggestion` rather than to the text, as does a click on a row.
+    /// No rows show nothing.
+    #[must_use]
+    pub fn suggestions(
+        mut self,
+        rows: Vec<SharedString>,
+        highlighted: usize,
+        on_suggestion: impl Fn(Suggestion, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.suggestions = (!rows.is_empty()).then(|| Suggestions {
+            rows,
+            highlighted,
+            on_suggestion: Rc::new(on_suggestion),
+        });
+        self
     }
 
     /// Shows `error` under the box and edges the box in `danger`.
@@ -115,16 +168,24 @@ impl RenderOnce for MessageBox {
         let below = self
             .error
             .map(|error| field_error(self.state.entity_id(), error, &scheme));
+        let keys = self
+            .suggestions
+            .as_ref()
+            .map(|shown| (Rc::clone(&shown.on_suggestion), shown.highlighted));
+        let over = self.suggestions.map(|shown| draw_suggestions(shown, &scheme));
 
         div()
             .w_full()
+            .relative()
             .flex()
             .flex_col()
             .gap(SPACE_2)
+            .children(over)
             .child(
                 TextStyle::Body
                     .apply(div())
                     .debug_selector(|| "message box".into())
+                    .when_some(keys, |field, (on, highlighted)| capture_keys(field, &on, highlighted))
                     // The editor hands on an Enter that adds no line.
                     .on_action(move |_: &Enter, window, cx| {
                         if let Some(on_enter) = &on_enter
@@ -172,6 +233,56 @@ impl RenderOnce for MessageBox {
             )
             .children(below)
     }
+}
+
+/// `field` with up and down, Enter and Tab, and Escape going to `on` as
+/// asks of suggestions whose row at `highlighted` is highlighted, never
+/// reaching the text.
+fn capture_keys(field: Div, on: &OnSuggestion, highlighted: usize) -> Div {
+    let key = |asked: Suggestion| {
+        let on = Rc::clone(on);
+        move |window: &mut Window, cx: &mut App| {
+            on(asked, window, cx);
+            cx.stop_propagation();
+        }
+    };
+    let (up, down, enter, tab, escape) = (
+        key(Suggestion::Up),
+        key(Suggestion::Down),
+        key(Suggestion::Pick(highlighted)),
+        key(Suggestion::Pick(highlighted)),
+        key(Suggestion::Close),
+    );
+    field
+        .capture_action(move |_: &MoveUp, window, cx| up(window, cx))
+        .capture_action(move |_: &MoveDown, window, cx| down(window, cx))
+        .capture_action(move |_: &Enter, window, cx| enter(window, cx))
+        .capture_action(move |_: &IndentInline, window, cx| tab(window, cx))
+        .capture_action(move |_: &Escape, window, cx| escape(window, cx))
+}
+
+/// The suggestions as a Menu on a menu's ground, `space-1` over the box's
+/// left edge.
+fn draw_suggestions(shown: Suggestions, scheme: &Scheme) -> impl IntoElement {
+    let on = shown.on_suggestion;
+    div()
+        .debug_selector(|| "message box suggestions".into())
+        .absolute()
+        .bottom_full()
+        .left_0()
+        .mb(SPACE_1)
+        .w(SUGGESTIONS_WIDTH)
+        .bg(scheme.surface)
+        .border(LINE_HAIRLINE)
+        .border_color(scheme.border)
+        .shadow(vec![scheme.shadow_md.into()])
+        .rounded(RADIUS_LG)
+        .p(SPACE_1)
+        .child(
+            Menu::new("suggestions", shown.rows, None)
+                .highlighted(Some(shown.highlighted))
+                .on_pick(move |place, window, cx| on(Suggestion::Pick(place), window, cx)),
+        )
 }
 
 #[cfg(test)]

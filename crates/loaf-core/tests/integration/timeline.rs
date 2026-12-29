@@ -22,8 +22,8 @@ use loaf_core::test_support::{
 };
 use loaf_core::timeline::{
     Blurhash, Date, Delivery, Draft, DraftPart, EventId, Image, ImageWanted, Load, LoadError, MediaError, Message,
-    MessageContent, Network, Notice, OlderLoad, PixelSize, QueueError, RunPlace, SendError, SourceError, Timeline,
-    TimelineRow, TimelineState, TimelineStates, Timestamp, Unsent,
+    MessageContent, Network, Notice, OlderLoad, Person, PixelSize, QueueError, RunPlace, SendError, SourceError,
+    Timeline, TimelineRow, TimelineState, TimelineStates, Timestamp, Unsent,
 };
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
@@ -2441,4 +2441,36 @@ async fn a_message_still_sending_shows_its_mentions() {
         TimelineRow::Day(_) | TimelineRow::Emote(_) => None,
     });
     assert_eq!(formatted.unwrap().html(|_| false), "hi <span data-mention>@Mika</span>");
+}
+
+/// Who `timeline` offers to mention, as `user name` lines.
+fn people(timeline: &Timeline) -> Vec<String> {
+    timeline
+        .people()
+        .iter()
+        .map(|person: &Person| format!("{} {}", person.user.as_str(), person.shown()))
+        .collect()
+}
+
+#[tokio::test]
+async fn the_people_to_mention_are_the_members_and_the_latest_speaker_first() {
+    let fixture = room_holding(&[]).await;
+    mount_room_state(
+        &fixture.homeserver.mock,
+        ROOM,
+        &[
+            joined_as("$a", SENT, "@mika:example.org", "Mika", None),
+            joined_as("$b", SENT, "@juno:example.org", "Juno", None),
+            joined_as("$c", SENT, "@alice:example.org", "Alice", None),
+        ],
+    )
+    .await;
+    let timeline = fixture.timeline();
+    let wanted = ["@juno:example.org Juno", "@mika:example.org Mika"];
+    wait_until(async || people(&timeline) == wanted).await;
+
+    fixture.sync(&[text("$1", "mika", SENT, "morning")]);
+
+    let wanted = ["@mika:example.org Mika", "@juno:example.org Juno"];
+    wait_until(async || people(&timeline) == wanted).await;
 }

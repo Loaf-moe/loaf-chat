@@ -2191,3 +2191,91 @@ fn a_mention_of_you_paints_an_accent_pill() {
     assert_eq!(inked.len(), "@them".len());
     assert!(inked.iter().all(|glyph| pills[0].contains(&glyph.center())));
 }
+
+/// The debug label of the suggested row reading `words`.
+fn suggested(words: &str) -> String {
+    format!("menu-row {words}")
+}
+
+#[gpui::test]
+fn typing_an_at_suggests_the_people_it_leads_to(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _sends, _chat) = open_general(cx, &ports);
+
+    type_message(cx, "hi @mi");
+
+    wait_for(cx, &suggested("Mika"));
+    assert!(!is_shown(cx, &suggested("@nameless:example.org")));
+}
+
+#[gpui::test]
+fn enter_takes_the_highlighted_person_without_sending(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, sends, _chat) = open_general(cx, &ports);
+    type_message(cx, "hi @mi");
+    wait_for(cx, &suggested("Mika"));
+
+    cx.simulate_keystrokes("down enter");
+
+    wait_for(cx, &box_holding("hi @Mika "));
+    assert!(!is_shown(cx, &suggested("Mika")));
+    cx.run_until_parked();
+    assert_eq!(sends.bodies(), Vec::<String>::new());
+}
+
+#[gpui::test]
+fn a_click_takes_a_suggested_person(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _sends, _chat) = open_general(cx, &ports);
+    type_message(cx, "@");
+    wait_for(cx, &suggested("Mika"));
+
+    click(cx, &suggested("Mika"));
+
+    wait_for(cx, &box_holding("@Mika "));
+}
+
+#[gpui::test]
+fn escape_puts_the_suggestions_away(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _sends, _chat) = open_general(cx, &ports);
+    type_message(cx, "@mi");
+    wait_for(cx, &suggested("Mika"));
+
+    cx.simulate_keystrokes("escape");
+
+    wait_until(cx, |cx| !is_shown(cx, &suggested("Mika")));
+    assert!(is_shown(cx, &box_holding("@mi")));
+}
+
+#[gpui::test]
+fn a_typed_name_after_an_at_goes_as_a_mention(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, sends, _chat) = open_general(cx, &ports);
+
+    type_message(cx, "hi @Mika");
+    cx.simulate_keystrokes("escape enter");
+
+    wait_until(cx, |_| sends.contents().len() == 1);
+    let sent = &sends.contents()[0];
+    assert_eq!(
+        sent["formatted_body"],
+        r#"hi <a href="https://matrix.to/#/@mika:example.org">@Mika</a>"#
+    );
+    assert_eq!(sent["m.mentions"], json!({ "user_ids": ["@mika:example.org"] }));
+}
+
+#[gpui::test]
+fn suggestions_put_away_come_back_with_another_at(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _sends, _chat) = open_general(cx, &ports);
+    type_message(cx, "@mi");
+    wait_for(cx, &suggested("Mika"));
+    cx.simulate_keystrokes("escape");
+    wait_until(cx, |cx| !is_shown(cx, &suggested("Mika")));
+
+    cx.simulate_keystrokes("backspace backspace backspace");
+    cx.simulate_input("@m");
+
+    wait_for(cx, &suggested("Mika"));
+}

@@ -32,6 +32,7 @@ use super::formatted::Formatted;
 use super::load::{LoadError, OlderLoad};
 use super::media::{ImageWanted, MediaError};
 use super::names::Names;
+use super::people::{Person, people_of};
 use super::rows::{
     Attempt, Blurhash, Content, Date, Event, EventId, Image, Item, MessageContent, Notice, PixelSize, Sender, Text,
     Timestamp, Unknown, UnsentText,
@@ -139,7 +140,7 @@ impl LiveTimeline {
     /// batch of changes, until the timeline is gone. Senders carry their
     /// bridge's network, and mentions the names people go by, once the
     /// room's state, asked of the server now, arrives.
-    pub(crate) async fn items(&self) -> (Vec<Item>, impl Stream<Item = Vec<Item>> + Send + use<>) {
+    pub(crate) async fn items(&self) -> (Shown, impl Stream<Item = Shown> + Send + use<>) {
         let (mut items, changes) = self.0.subscribe().await;
         let room = self.0.room().clone();
         let mut state = RoomState::of(&room);
@@ -346,12 +347,23 @@ fn is_short_of_start(status: PaginationStatus) -> bool {
 
 /// The core's items for the SDK's, oldest first, with the names people
 /// go by after the changes `items` holds.
-fn core_items(items: &Vector<Arc<TimelineItem>>, state: &RoomState) -> Vec<Item> {
+fn core_items(items: &Vector<Arc<TimelineItem>>, state: &RoomState) -> Shown {
     let mut state = state.clone();
     for item in items {
         state.names.follow(item);
     }
-    items.iter().filter_map(|item| Item::from_sdk(item, &state)).collect()
+    let items: Vec<Item> = items.iter().filter_map(|item| Item::from_sdk(item, &state)).collect();
+    let people = people_of(&items, &state.names, state.you.as_ref());
+    Shown { items, people }
+}
+
+/// A timeline's items as the core reads them, and the people they and the
+/// room's state hold.
+pub(crate) struct Shown {
+    /// The items, oldest first.
+    pub items: Vec<Item>,
+    /// The people a message can mention, as [`people_of`] orders them.
+    pub people: Vec<Person>,
 }
 
 /// What changed in a live timeline.
@@ -433,7 +445,7 @@ impl Names {
                     | MembershipChange::KickedAndBanned
                     | MembershipChange::InvitationRejected
                     | MembershipChange::InvitationRevoked,
-                ) => self.rename(UserId::from(change.user_id()), None),
+                ) => self.leave(&UserId::from(change.user_id())),
                 Some(_) | None => {}
             }
         }

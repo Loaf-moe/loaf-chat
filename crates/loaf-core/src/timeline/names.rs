@@ -1,4 +1,5 @@
-//! The names a room's people go by in it, for the mentions of them.
+//! A room's members and the names they go by in it, for the mentions of
+//! them.
 
 use std::collections::HashMap;
 
@@ -27,13 +28,14 @@ struct MemberContent {
     displayname: Option<String>,
 }
 
-/// The names the people in a room go by there.
+/// The people joined or invited to a room, and the names they go by
+/// there.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(crate) struct Names(HashMap<UserId, String>);
+pub(crate) struct Names(HashMap<UserId, Option<String>>);
 
 impl Names {
-    /// The names a room's state `events` give, each given as its JSON:
-    /// those of the people joined or invited who set one.
+    /// The members a room's state `events` give, each given as its JSON:
+    /// the people joined or invited, with the names they set.
     pub(crate) fn from_events<'event>(events: impl IntoIterator<Item = &'event str>) -> Self {
         Self(
             events
@@ -41,22 +43,29 @@ impl Names {
                 .filter_map(|event| serde_json::from_str::<MemberEvent>(event).ok())
                 .filter(|event| event.kind == "m.room.member")
                 .filter(|event| ["join", "invite"].contains(&event.content.membership.as_str()))
-                .filter_map(|event| Some((event.state_key, shown(event.content.displayname)?)))
+                .map(|event| (event.state_key, shown(event.content.displayname)))
                 .collect(),
         )
     }
 
-    /// `user` renamed to `name`, or to no name.
+    /// `user`, a member, renamed to `name`, or to no name.
     pub(crate) fn rename(&mut self, user: UserId, name: Option<String>) {
-        match shown(name) {
-            Some(name) => self.0.insert(user, name),
-            None => self.0.remove(&user),
-        };
+        self.0.insert(user, shown(name));
+    }
+
+    /// `user` gone from the room.
+    pub(crate) fn leave(&mut self, user: &UserId) {
+        self.0.remove(user);
     }
 
     /// The name `user` goes by, when Loaf knows one.
     pub(crate) fn get(&self, user: &UserId) -> Option<&str> {
-        self.0.get(user).map(String::as_str)
+        self.0.get(user).and_then(Option::as_deref)
+    }
+
+    /// The members, each with the name they go by, in no order.
+    pub(crate) fn members(&self) -> impl Iterator<Item = (&UserId, Option<&str>)> {
+        self.0.iter().map(|(user, name)| (user, name.as_deref()))
     }
 }
 
@@ -96,17 +105,25 @@ mod unit_tests {
     }
 
     #[test]
-    fn people_gone_or_without_a_name_have_none() {
+    fn people_gone_are_no_members() {
         let events = [
             member("@left:x.org", "leave", Some("Left")),
             member("@banned:x.org", "ban", Some("Banned")),
+        ];
+        let names = Names::from_events(events.iter().map(String::as_str));
+        assert_eq!(names.members().count(), 0);
+    }
+
+    #[test]
+    fn members_without_a_name_are_kept_nameless() {
+        let events = [
             member("@blank:x.org", "join", Some("  ")),
             member("@none:x.org", "join", None),
         ];
         let names = Names::from_events(events.iter().map(String::as_str));
-        for gone in ["@left:x.org", "@banned:x.org", "@blank:x.org", "@none:x.org"] {
-            assert_eq!(names.get(&user(gone)), None, "{gone}");
-        }
+        let mut members: Vec<_> = names.members().map(|(user, name)| (user.as_str(), name)).collect();
+        members.sort_unstable();
+        assert_eq!(members, [("@blank:x.org", None), ("@none:x.org", None)]);
     }
 
     #[test]
@@ -125,10 +142,19 @@ mod unit_tests {
     }
 
     #[test]
-    fn dropping_a_name_forgets_it() {
+    fn dropping_a_name_keeps_the_member_nameless() {
         let events = [member("@mika:x.org", "join", Some("Mika"))];
         let mut names = Names::from_events(events.iter().map(String::as_str));
         names.rename(user("@mika:x.org"), None);
+        assert_eq!(names.members().collect::<Vec<_>>(), [(&user("@mika:x.org"), None)]);
+    }
+
+    #[test]
+    fn leaving_takes_a_member_out() {
+        let events = [member("@mika:x.org", "join", Some("Mika"))];
+        let mut names = Names::from_events(events.iter().map(String::as_str));
+        names.leave(&user("@mika:x.org"));
+        assert_eq!(names.members().count(), 0);
         assert_eq!(names.get(&user("@mika:x.org")), None);
     }
 }
