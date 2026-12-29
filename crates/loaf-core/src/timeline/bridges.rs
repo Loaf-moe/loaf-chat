@@ -36,7 +36,7 @@ struct Protocol {
 }
 
 /// The bridges a room's state names.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct Bridges(Vec<(UserId, Network)>);
 
 impl Bridges {

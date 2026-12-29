@@ -146,8 +146,14 @@ All of this is drawn on the wires' Messages page, light and dark.
   block the width of their words, after their reason in italics when the
   sender gave one. A click on the block shows that spoiler alone, for as
   long as Loaf runs, the room left and opened again included; an edit
-  covers it again. A link inside a covered spoiler is only its words
-  until it shows.
+  covers it again; someone it mentions being renamed doesn't. A link
+  inside a covered spoiler is only its words until it shows.
+- **Mentions** (a matrix.to link or `matrix:` URI to a person) draw as a
+  pill: `accent-strong` on `accent-soft`, rounded, reading "@" and the
+  name the person goes by in the room now, from the room's state and the
+  renames, joins and leaves since, or the link's own words when Loaf
+  knows no name, or their id when the link has none. A mention inside a
+  spoiler is only its words.
 - **Emotes** (`m.emote`) stand on their own line: the sender's name then
   the action, "Mika waves", in Lora italic and `ink-muted`, with no avatar,
   name header or time, lined up with the message text. An action in Matrix

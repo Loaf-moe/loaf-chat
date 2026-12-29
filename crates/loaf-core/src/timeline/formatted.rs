@@ -3,28 +3,49 @@
 
 use core::mem;
 
-use ruma_html::{Html, NodeData, NodeRef, SanitizerConfig};
+use ruma_html::{ElementAttributesSchemes, Html, ListBehavior, NodeData, NodeRef, PropertiesNames, SanitizerConfig};
 use url::Url;
+
+use super::names::Names;
+use crate::session::UserId;
 
 /// Elements that have no closing tag.
 const VOID: [&str; 2] = ["br", "hr"];
 /// The schemes a link may go to.
 const LINKED: [&str; 3] = ["http", "https", "mailto"];
+/// Where a matrix.to link to a person starts.
+const MATRIX_TO: &str = "https://matrix.to/#/";
+/// Where a `matrix:` URI to a person starts.
+const MATRIX_USER: &str = "matrix:u/";
 
 /// A message's formatted text as HTML that holds only what Loaf allows:
 /// the spec's tags and attributes, links to the web and mail, no reply
 /// fallback and no images, with its spoilers kept apart so each can be
-/// shown covered or revealed.
+/// shown covered or revealed, and its mentions of people so each can be
+/// named.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Formatted(Vec<Part>);
 
-/// A run of formatted text: HTML as it is, or a spoiler.
+/// A run of formatted text: HTML as it is, a spoiler, or a mention.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Part {
     /// HTML shown as it is.
     Html(String),
     /// A spoiler (`<span data-mx-spoiler>`).
     Spoiler(Spoiler),
+    /// A link to a person.
+    Mention(Mention),
+}
+
+/// A link to a person, and the name they go by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Mention {
+    /// Who.
+    user: UserId,
+    /// The link's words, without their markup.
+    written: String,
+    /// The name they go by in the room, when Loaf knows it.
+    name: Option<String>,
 }
 
 /// A spoiler's words, and why they are hidden.
@@ -47,7 +68,17 @@ impl Formatted {
         // A disallowed tag's words stay; a script's or a style's are code.
         let config = SanitizerConfig::strict()
             .remove_reply_fallback()
-            .remove_elements(["script", "style"]);
+            .remove_elements(["script", "style"])
+            .allow_schemes(
+                [ElementAttributesSchemes {
+                    element: "a",
+                    attr_schemes: &[PropertiesNames {
+                        parent: "href",
+                        properties: &["matrix"],
+                    }],
+                }],
+                ListBehavior::Add,
+            );
         parsed.sanitize_with(&config);
         let mut written = Written::new(Links::Kept, Spoilers::Apart);
         for node in parsed.children() {
@@ -97,11 +128,35 @@ impl Formatted {
         Self(parts)
     }
 
+    /// This text with each person it mentions named as `names` has them.
+    #[must_use]
+    pub(crate) fn named(mut self, names: &Names) -> Self {
+        for part in &mut self.0 {
+            if let Part::Mention(mention) = part {
+                mention.name = names.get(&mention.user).map(str::to_owned);
+            }
+        }
+        self
+    }
+
+    /// Whether `other` reads the same as this, whatever the people
+    /// mentioned are named now.
+    #[must_use]
+    pub fn reads_as(&self, other: &Self) -> bool {
+        self.0.len() == other.0.len()
+            && self.0.iter().zip(&other.0).all(|pair| match pair {
+                (Part::Mention(one), Part::Mention(other)) => one.user == other.user && one.written == other.written,
+                (one, other) => one == other,
+            })
+    }
+
     /// The HTML, with the spoilers `revealed` names shown and the rest
-    /// covered. Spoilers are numbered from 0 in reading order. A covered
-    /// spoiler is its reason, when it has one, in `<em>`, then a link to
-    /// `#spoiler-N` around a `<span data-mx-spoiler>` that holds its words,
-    /// N being its number.
+    /// covered. A mention is `<span data-mention>` around `@` and the name
+    /// its person goes by, or its own words when Loaf knows no name, or
+    /// their id when it has none. Spoilers are numbered from 0 in reading
+    /// order. A covered spoiler is its reason, when it has one, in `<em>`,
+    /// then a link to `#spoiler-N` around a `<span data-mx-spoiler>` that
+    /// holds its words, N being its number.
     #[must_use]
     pub fn html(&self, revealed: impl Fn(usize) -> bool) -> String {
         let mut html = String::new();
@@ -109,6 +164,17 @@ impl Formatted {
         for part in &self.0 {
             match part {
                 Part::Html(shown) => html.push_str(shown),
+                Part::Mention(mention) => {
+                    let written = mention.written.trim().trim_start_matches('@');
+                    let name = mention.name.as_deref().unwrap_or(if written.is_empty() {
+                        mention.user.as_str().trim_start_matches('@')
+                    } else {
+                        written
+                    });
+                    html.push_str("<span data-mention>@");
+                    html.push_str(&escaped(name, false));
+                    html.push_str("</span>");
+                }
                 Part::Spoiler(spoiler) => {
                     if revealed(number) {
                         html.push_str(&spoiler.revealed);
@@ -223,8 +289,24 @@ impl Written {
                         revealed,
                         covered,
                     }));
+                } else if let Some(user) = (name == "a" && self.spoilers == Spoilers::Apart)
+                    .then(|| attr("href").as_deref().and_then(mentioned))
+                    .flatten()
+                {
+                    let written = words(node);
+                    self.shows = true;
+                    if !self.html.is_empty() {
+                        self.parts.push(Part::Html(mem::take(&mut self.html)));
+                    }
+                    self.parts.push(Part::Mention(Mention {
+                        user,
+                        written,
+                        name: None,
+                    }));
                 } else if spoiler.is_some()
-                    || (name == "a" && (self.links == Links::Words || !attr("href").is_some_and(|href| linked(&href))))
+                    || (name == "a"
+                        && (self.links == Links::Words
+                            || !attr("href").is_some_and(|href| linked(&href) && mentioned(&href).is_none())))
                 {
                     self.children(node);
                 } else {
@@ -261,6 +343,58 @@ impl Written {
     fn text(&mut self, text: &str) {
         self.shows |= !text.trim().is_empty();
         self.html.push_str(&escaped(text, false));
+    }
+}
+
+/// The person a link to `href` mentions: a matrix.to link or a `matrix:`
+/// URI to a user.
+fn mentioned(href: &str) -> Option<UserId> {
+    let id = after(href, MATRIX_TO)
+        .map(decoded)
+        .or_else(|| after(href, MATRIX_USER).map(|rest| format!("@{}", decoded(rest))))?;
+    let id = id.split(['?', '/']).next()?;
+    id.starts_with('@').then(|| UserId::try_from(id).ok()).flatten()
+}
+
+/// What follows `start` in `text`, its case aside.
+fn after<'text>(text: &'text str, start: &str) -> Option<&'text str> {
+    text.get(..start.len())?
+        .eq_ignore_ascii_case(start)
+        .then(|| text.get(start.len()..))
+        .flatten()
+}
+
+/// `text` with each `%XX` it holds decoded; as it is where that isn't
+/// UTF-8.
+fn decoded(text: &str) -> String {
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut rest = text.as_bytes();
+    while let Some((&first, after)) = rest.split_first() {
+        if let Some((byte, left)) = (first == b'%').then(|| hex_byte(after)).flatten() {
+            bytes.push(byte);
+            rest = left;
+        } else {
+            bytes.push(first);
+            rest = after;
+        }
+    }
+    String::from_utf8(bytes).unwrap_or_else(|_| text.to_owned())
+}
+
+/// The byte the two hex digits `text` starts with spell, and what follows.
+fn hex_byte(text: &[u8]) -> Option<(u8, &[u8])> {
+    let (digits, rest) = text.split_at_checked(2)?;
+    let byte = u8::from_str_radix(str::from_utf8(digits).ok()?, 16).ok()?;
+    Some((byte, rest))
+}
+
+/// The words `node` holds, without their markup.
+fn words(node: &NodeRef) -> String {
+    match node.data() {
+        NodeData::Text(text) => text.borrow().to_string(),
+        NodeData::Element(_) | NodeData::Document | NodeData::Other => {
+            node.children().map(|child| words(&child)).collect()
+        }
     }
 }
 
@@ -330,6 +464,7 @@ fn escaped(text: &str, in_attribute: bool) -> String {
 #[cfg(test)]
 mod unit_tests {
     use super::*;
+    use crate::timeline::names::Names;
 
     /// What `html` becomes, every spoiler covered.
     fn allowed(html: &str) -> Option<String> {
@@ -445,6 +580,127 @@ mod unit_tests {
             Some(r##"<a href="#spoiler-0"><span data-mx-spoiler>see here</span></a>"##)
         );
         assert_eq!(revealing(html, |_| true), r#"see <a href="https://loaf.moe/">here</a>"#);
+    }
+
+    /// `html` with its mentions named from `members`, each a user id and
+    /// the name they go by.
+    fn named(html: &str, members: &[(&str, &str)]) -> String {
+        let events: Vec<String> = members
+            .iter()
+            .map(|(user, name)| {
+                serde_json::json!({
+                    "type": "m.room.member",
+                    "state_key": user,
+                    "content": { "membership": "join", "displayname": name },
+                })
+                .to_string()
+            })
+            .collect();
+        let names = Names::from_events(events.iter().map(String::as_str));
+        Formatted::from_html(html).unwrap().named(&names).html(|_| false)
+    }
+
+    #[test]
+    fn a_link_to_a_person_is_a_mention_of_them_by_name() {
+        assert_eq!(
+            named(
+                r#"hi <a href="https://matrix.to/#/@mika:x.org">mika</a>!"#,
+                &[("@mika:x.org", "Mika")]
+            ),
+            "hi <span data-mention>@Mika</span>!"
+        );
+    }
+
+    #[test]
+    fn a_mention_of_someone_unnamed_reads_its_words() {
+        assert_eq!(
+            named(r#"<a href="https://matrix.to/#/@mika:x.org">@mika</a>"#, &[]),
+            "<span data-mention>@mika</span>"
+        );
+    }
+
+    #[test]
+    fn a_matrix_uri_to_a_person_is_a_mention() {
+        assert_eq!(
+            named(
+                r#"<a href="matrix:u/mika:x.org?action=chat">mika</a>"#,
+                &[("@mika:x.org", "Mika")]
+            ),
+            "<span data-mention>@Mika</span>"
+        );
+    }
+
+    #[test]
+    fn an_encoded_link_to_a_person_is_a_mention() {
+        assert_eq!(
+            named(
+                r#"<a href="https://matrix.to/#/%40mika%3Ax.org?via=x.org">mika</a>"#,
+                &[("@mika:x.org", "Mika")]
+            ),
+            "<span data-mention>@Mika</span>"
+        );
+    }
+
+    #[test]
+    fn a_link_to_a_room_or_event_stays_a_link() {
+        let room = r#"<a href="https://matrix.to/#/#loaf:x.org">#loaf</a>"#;
+        let event = r#"<a href="https://matrix.to/#/!r:x.org/$e">there</a>"#;
+        assert_eq!(named(room, &[]), room);
+        assert_eq!(named(event, &[]), event);
+    }
+
+    #[test]
+    fn a_wordless_mention_of_someone_unnamed_reads_their_id() {
+        assert_eq!(
+            named(r#"hi <a href="https://matrix.to/#/@mika:x.org"> </a>"#, &[]),
+            "hi <span data-mention>@mika:x.org</span>"
+        );
+    }
+
+    #[test]
+    fn a_mentions_own_words_read_as_text() {
+        assert_eq!(
+            named(
+                r#"<a href="https://matrix.to/#/@mika:x.org"><strong>mi&lt;ka</strong></a>"#,
+                &[]
+            ),
+            "<span data-mention>@mi&lt;ka</span>"
+        );
+    }
+
+    #[test]
+    fn a_mentioned_name_reads_as_text() {
+        assert_eq!(
+            named(
+                r#"<a href="https://matrix.to/#/@mika:x.org">mika</a>"#,
+                &[("@mika:x.org", "<b>Mika</b>")]
+            ),
+            "<span data-mention>@&lt;b&gt;Mika&lt;/b&gt;</span>"
+        );
+    }
+
+    #[test]
+    fn a_mention_inside_a_spoiler_is_its_words() {
+        let html = r#"<span data-mx-spoiler>ask <a href="https://matrix.to/#/@mika:x.org">mika</a></span>"#;
+        assert_eq!(revealing(html, |_| true), "ask mika");
+    }
+
+    #[test]
+    fn text_reads_as_itself_whatever_its_mentions_are_named() {
+        let html = r#"hi <a href="https://matrix.to/#/@mika:x.org">mika</a>"#;
+        let names = |name: &str| {
+            let event = serde_json::json!({
+                "type": "m.room.member",
+                "state_key": "@mika:x.org",
+                "content": { "membership": "join", "displayname": name },
+            })
+            .to_string();
+            Names::from_events([event.as_str()])
+        };
+        let before = Formatted::from_html(html).unwrap().named(&names("Mika"));
+        let after = Formatted::from_html(html).unwrap().named(&names("Miko"));
+        assert!(before.reads_as(&after));
+        assert!(!before.reads_as(&Formatted::from_html("hi mika").unwrap()));
     }
 
     #[test]

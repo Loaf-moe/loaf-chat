@@ -19,8 +19,8 @@ use matrix_sdk::send_queue::{RoomSendQueueError, RoomSendQueueStorageError, Send
 use matrix_sdk::{Client, Room};
 use matrix_sdk_ui::room_list_service::RoomListService;
 use matrix_sdk_ui::timeline::{
-    self, EventSendState, EventTimelineItem, PaginationError, TimelineBuilder, TimelineDetails, TimelineFocus,
-    TimelineItem, TimelineItemKind, VirtualTimelineItem,
+    self, EventSendState, EventTimelineItem, MembershipChange, PaginationError, TimelineBuilder, TimelineDetails,
+    TimelineFocus, TimelineItem, TimelineItemContent, TimelineItemKind, VirtualTimelineItem,
 };
 use serde::Deserialize;
 use url::Url;
@@ -29,6 +29,7 @@ use super::bridges::Bridges;
 use super::formatted::Formatted;
 use super::load::{LoadError, OlderLoad};
 use super::media::{ImageWanted, MediaError};
+use super::names::Names;
 use super::rows::{
     Attempt, Blurhash, Content, Date, Event, EventId, Image, Item, MessageContent, Notice, PixelSize, Sender, Text,
     Timestamp, Unknown, UnsentText,
@@ -134,14 +135,14 @@ impl LiveTimeline {
 
     /// The timeline's items now, oldest first, and the items after each
     /// batch of changes, until the timeline is gone. Senders carry their
-    /// bridge's network once the room's state, asked of the server now,
-    /// arrives.
+    /// bridge's network, and mentions the names people go by, once the
+    /// room's state, asked of the server now, arrives.
     pub(crate) async fn items(&self) -> (Vec<Item>, impl Stream<Item = Vec<Item>> + Send + use<>) {
         let (mut items, changes) = self.0.subscribe().await;
-        let mut bridges = Bridges::default();
-        let now = core_items(&items, &bridges);
+        let mut state = RoomState::default();
+        let now = core_items(&items, &state);
         let room = self.0.room().clone();
-        let found = stream::once(async move { room_bridges(&room).await }).map(Change::Bridges);
+        let found = stream::once(async move { room_state(&room).await }).map(Change::State);
         let later = stream::select(changes.map(Change::Items), found).filter_map(move |change| {
             let shows_more = match change {
                 Change::Items(batch) => {
@@ -150,13 +151,13 @@ impl LiveTimeline {
                     }
                     true
                 }
-                Change::Bridges(found) => {
-                    let new = found != bridges;
-                    bridges = found;
+                Change::State(found) => {
+                    let new = found != state;
+                    state = found;
                     new
                 }
             };
-            future::ready(shows_more.then(|| core_items(&items, &bridges)))
+            future::ready(shows_more.then(|| core_items(&items, &state)))
         });
         (now, later)
     }
@@ -191,7 +192,7 @@ impl LiveTimeline {
             .items()
             .await
             .iter()
-            .find_map(|item| match Item::from_sdk(item, &Bridges::default()) {
+            .find_map(|item| match Item::from_sdk(item, &RoomState::default()) {
                 Some(Item::Event(event)) => Some(event.id),
                 Some(Item::Day(_) | Item::Unsent(_)) | None => None,
             })
@@ -330,31 +331,84 @@ fn is_short_of_start(status: PaginationStatus) -> bool {
         }
 }
 
-/// The core's items for the SDK's, oldest first.
-fn core_items(items: &Vector<Arc<TimelineItem>>, bridges: &Bridges) -> Vec<Item> {
-    items.iter().filter_map(|item| Item::from_sdk(item, bridges)).collect()
+/// The core's items for the SDK's, oldest first, with the names people
+/// go by after the changes `items` holds.
+fn core_items(items: &Vector<Arc<TimelineItem>>, state: &RoomState) -> Vec<Item> {
+    let mut state = state.clone();
+    for item in items {
+        state.names.follow(item);
+    }
+    items.iter().filter_map(|item| Item::from_sdk(item, &state)).collect()
 }
 
 /// What changed in a live timeline.
 enum Change {
     /// A batch of the SDK's changes to its items.
     Items(Vec<VectorDiff<Arc<TimelineItem>>>),
-    /// The room's bridges, as the server named them.
-    Bridges(Bridges),
+    /// The room's state, as the server gave it.
+    State(RoomState),
 }
 
-/// The bridges `room`'s state declares, asked of the server: sync doesn't
-/// carry bridge state. None when the server can't say.
-async fn room_bridges(room: &Room) -> Bridges {
+/// What a room's state says, as far as its timeline reads it.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct RoomState {
+    /// The bridges in the room.
+    bridges: Bridges,
+    /// The names its people go by.
+    names: Names,
+}
+
+/// `room`'s state, asked of the server: sync carries neither bridge state
+/// nor every member. Empty when the server can't say.
+async fn room_state(room: &Room) -> RoomState {
     match room
         .client()
         .send(get_state_events::v3::Request::new(room.room_id().to_owned()))
         .await
     {
-        Ok(state) => Bridges::from_events(state.room_state.iter().map(|event| event.json().get())),
+        Ok(state) => RoomState {
+            bridges: Bridges::from_events(state.room_state.iter().map(|event| event.json().get())),
+            names: Names::from_events(state.room_state.iter().map(|event| event.json().get())),
+        },
         Err(error) => {
-            tracing::warn!(room = %room.room_id(), %error, "couldn't ask for the room's bridges");
-            Bridges::default()
+            tracing::warn!(room = %room.room_id(), %error, "couldn't ask for the room's state");
+            RoomState::default()
+        }
+    }
+}
+
+impl Names {
+    /// These names after `item`, when it renames someone, or brings them
+    /// in or out of the room.
+    fn follow(&mut self, item: &TimelineItem) {
+        let Some(event) = item.as_event() else {
+            return;
+        };
+        if let TimelineItemContent::ProfileChange(change) = event.content()
+            && let Some(name) = change.displayname_change()
+        {
+            self.rename(UserId::from(change.user_id()), name.new.clone());
+        }
+        if let TimelineItemContent::MembershipChange(change) = event.content() {
+            match change.change() {
+                Some(
+                    MembershipChange::Joined
+                    | MembershipChange::Invited
+                    | MembershipChange::InvitationAccepted
+                    | MembershipChange::KnockAccepted,
+                ) => {
+                    self.rename(UserId::from(change.user_id()), change.display_name());
+                }
+                Some(
+                    MembershipChange::Left
+                    | MembershipChange::Banned
+                    | MembershipChange::Kicked
+                    | MembershipChange::KickedAndBanned
+                    | MembershipChange::InvitationRejected
+                    | MembershipChange::InvitationRevoked,
+                ) => self.rename(UserId::from(change.user_id()), None),
+                Some(_) | None => {}
+            }
         }
     }
 }
@@ -424,26 +478,26 @@ impl Item {
     /// The core's item for the SDK's: a day for a date divider, an event
     /// or an unsent text for an event that still has its content. The
     /// read marker, the start of the room and a deleted event have none.
-    fn from_sdk(item: &TimelineItem, bridges: &Bridges) -> Option<Self> {
+    fn from_sdk(item: &TimelineItem, state: &RoomState) -> Option<Self> {
         match item.kind() {
             TimelineItemKind::Virtual(VirtualTimelineItem::DateDivider(start)) => {
                 Some(Self::Day(Date::local(Timestamp::from(*start))))
             }
             TimelineItemKind::Virtual(VirtualTimelineItem::ReadMarker | VirtualTimelineItem::TimelineStart) => None,
-            TimelineItemKind::Event(event) => Self::from_sdk_event(event, bridges),
+            TimelineItemKind::Event(event) => Self::from_sdk_event(event, state),
         }
     }
 
     /// The core's item for the SDK's event item: an unsent text while the
     /// server doesn't hold it, an event once it does. `None` for a deleted
     /// event.
-    fn from_sdk_event(item: &EventTimelineItem, bridges: &Bridges) -> Option<Self> {
+    fn from_sdk_event(item: &EventTimelineItem, state: &RoomState) -> Option<Self> {
         if item.content().is_redacted() {
             return None;
         }
         match (item.event_id(), item.transaction_id()) {
-            (None, Some(transaction)) => UnsentText::from_sdk(item, transaction, bridges).map(Self::Unsent),
-            (Some(id), _) => Event::from_sdk(item, id, bridges).map(Self::Event),
+            (None, Some(transaction)) => UnsentText::from_sdk(item, transaction, &state.bridges).map(Self::Unsent),
+            (Some(id), _) => Event::from_sdk(item, id, state).map(Self::Event),
             (None, None) => {
                 tracing::warn!(item = ?item.identifier(), "skipping a timeline item with no id");
                 None
@@ -484,14 +538,14 @@ impl Event {
     /// The core's event for the SDK's item the server holds as `id`.
     /// `None` for an item with no content to show, which a synced event
     /// always has.
-    fn from_sdk(item: &EventTimelineItem, id: &ruma::EventId, bridges: &Bridges) -> Option<Self> {
-        let Some(content) = Content::from_sdk(item) else {
+    fn from_sdk(item: &EventTimelineItem, id: &ruma::EventId, state: &RoomState) -> Option<Self> {
+        let Some(content) = Content::from_sdk(item, &state.names) else {
             tracing::warn!(item = ?item.identifier(), "skipping a timeline item with no JSON");
             return None;
         };
         Some(Self {
             id: EventId::new(id.as_str()),
-            sender: Sender::from_sdk(item, bridges),
+            sender: Sender::from_sdk(item, &state.bridges),
             sent: Timestamp::from(item.timestamp()),
             content,
         })
@@ -500,21 +554,22 @@ impl Event {
 
 impl Content {
     /// What the SDK's item holds: a text, a notice or an emote by its
-    /// body, and any other event by its JSON. `None` for an event shown
-    /// by its JSON that has none.
-    fn from_sdk(item: &EventTimelineItem) -> Option<Self> {
+    /// body, with its mentions named as `names` has them, and any other
+    /// event by its JSON. `None` for an event shown by its JSON that has
+    /// none.
+    fn from_sdk(item: &EventTimelineItem, names: &Names) -> Option<Self> {
         Some(match item.content().as_message().map(timeline::Message::msgtype) {
             Some(MessageType::Text(text)) => Self::Message(MessageContent::Text(Text {
                 body: text.body.clone(),
-                formatted: formatted(&text.body, text.formatted.as_ref()),
+                formatted: formatted(&text.body, text.formatted.as_ref(), names),
             })),
             Some(MessageType::Notice(notice)) => Self::Message(MessageContent::Notice(Notice {
                 body: notice.body.clone(),
-                formatted: formatted(&notice.body, notice.formatted.as_ref()),
+                formatted: formatted(&notice.body, notice.formatted.as_ref(), names),
             })),
             Some(MessageType::Emote(emote)) => Self::Emote {
                 action: emote.body.clone(),
-                formatted: formatted(&emote.body, emote.formatted.as_ref()),
+                formatted: formatted(&emote.body, emote.formatted.as_ref(), names),
             },
             Some(MessageType::Image(image)) => Self::Message(MessageContent::Image(Image::from_sdk(image, item))),
             Some(other) if other.msgtype() == LOAF_GIF => match Image::from_loaf_gif(other) {
@@ -873,11 +928,13 @@ impl From<MilliSecondsSinceUnixEpoch> for Timestamp {
     }
 }
 
-/// The formatted text a message holds: its `html`, when that is HTML with
-/// something that shows, else its plain `body` when that has web links.
-fn formatted(body: &str, html: Option<&FormattedBody>) -> Option<Formatted> {
+/// The formatted text a message holds, with its mentions named as `names`
+/// has them: its `html`, when that is HTML with something that shows, else
+/// its plain `body` when that has web links.
+fn formatted(body: &str, html: Option<&FormattedBody>, names: &Names) -> Option<Formatted> {
     let html = html.filter(|html| html.format == MessageFormat::Html);
     html.map_or_else(|| Formatted::from_plain(body), |html| Formatted::from_html(&html.body))
+        .map(|formatted| formatted.named(names))
 }
 
 /// `json` laid out with indents; as it is if it doesn't parse, which JSON

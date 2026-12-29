@@ -1974,3 +1974,104 @@ fn an_action_from_discord_carries_the_discord_mark(cx: &mut TestAppContext) {
 
     wait_for(cx, &discord_mark("$1"));
 }
+
+/// `user` joined to `general` as `name`, renamed from `before` when given.
+fn member(id: &str, user: &str, name: &str, before: Option<&str>) -> SyncedEvent {
+    let mut event = json!({
+        "type": "m.room.member",
+        "event_id": id,
+        "sender": user,
+        "state_key": user,
+        "origin_server_ts": SENT,
+        "content": { "membership": "join", "displayname": name },
+    });
+    if let Some(before) = before {
+        event["unsigned"] = json!({ "prev_content": { "membership": "join", "displayname": before } });
+    }
+    SyncedEvent::raw(event)
+}
+
+/// A notice asking `user`, mentioned by a link.
+fn asking(id: &str, user: &str, more: &str) -> SyncedEvent {
+    formatted(
+        id,
+        &format!(r#"{more}ask <a href="https://matrix.to/#/{user}">them</a>"#),
+        &format!("{more}ask them"),
+    )
+}
+
+#[test]
+fn a_mention_paints_an_accent_pill_with_the_name_its_person_goes_by() {
+    let mut cx = real_text();
+    let ports = Ports::new();
+    let events = [asking("$1", "@juno:example.org", "")];
+    let (cx, _chat) = Chat::open_before(&mut cx, &ports, &[room("general", &events)], async |server| {
+        mount_room_state(
+            &server.mock,
+            GENERAL,
+            &[member("$0", "@juno:example.org", "Juno Park", None)],
+        )
+        .await;
+    });
+    pick(cx, "general");
+    wait_for(cx, &rich_text("$1"));
+    let shown = bounds(cx, &rich_text("$1"));
+
+    let (pills, inked) = cx.update(|window, cx| {
+        let scheme = *cx.global::<Scheme>();
+        let scale = window.scale_factor();
+        let inside = |drawn: Bounds<gpui::ScaledPixels>| {
+            let drawn = Bounds::new(
+                point(px(drawn.origin.x.0 / scale), px(drawn.origin.y.0 / scale)),
+                gpui::size(px(drawn.size.width.0 / scale), px(drawn.size.height.0 / scale)),
+            );
+            shown.contains(&drawn.center()).then_some(drawn)
+        };
+        let mut pills: Vec<Bounds<Pixels>> = window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| quad.background == Background::from(scheme.accent_soft))
+            .filter_map(|quad| inside(quad.bounds))
+            .collect();
+        pills.dedup();
+        let inked: Vec<Bounds<Pixels>> = window
+            .painted_sprites()
+            .into_iter()
+            .filter(|sprite| sprite.color == scheme.accent_strong)
+            .filter_map(|sprite| inside(sprite.bounds))
+            .collect();
+        (pills, inked)
+    });
+
+    assert_eq!(pills.len(), 1, "{pills:?}");
+    assert_eq!(inked.len(), "@JunoPark".len());
+    assert!(inked.iter().all(|glyph| pills[0].contains(&glyph.center())));
+}
+
+#[gpui::test]
+fn a_revealed_spoiler_stays_revealed_when_someone_its_message_mentions_is_renamed(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let events = [
+        asking("$1", "@mika:example.org", "<span data-mx-spoiler>twist</span> "),
+        said("$2", "mika", "m.emote", "naps"),
+    ];
+    let (cx, chat) = Chat::open(cx, &ports, &[room("general", &events)]);
+    pick(cx, "general");
+    wait_for(cx, &rich_text("$1"));
+    let cover = covers(cx, "$1")[0];
+    cx.simulate_click(cover.center(), Modifiers::none());
+    cx.run_until_parked();
+
+    let renamed = SyncedRoom::room(GENERAL, "general")
+        .with_members(&[("@mika:example.org", "Miko")])
+        .with_events(&[
+            events[0].clone(),
+            events[1].clone(),
+            member("$3", "@mika:example.org", "Miko", Some("Mika")),
+        ]);
+    chat.synced
+        .set(&[renamed, SyncedRoom::space("!loaf:example.org", "Loaf")], 2);
+    wait_for(cx, &text(&messages::emote("Miko", "naps")));
+
+    assert_eq!(covers(cx, "$1"), []);
+}

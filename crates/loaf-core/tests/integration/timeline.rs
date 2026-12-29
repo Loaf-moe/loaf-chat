@@ -2207,3 +2207,99 @@ async fn a_lone_link_from_discord_isnt_previewed_and_one_from_matrix_is() {
     assert_eq!(message(rows.rows(), "$1").unwrap().previewed_link(), None);
     assert_eq!(message(rows.rows(), "$2").unwrap().previewed_link(), Some(lone(BREAD)));
 }
+
+/// `user`'s membership in [`ROOM`]'s state, joined as `name`, with
+/// `before` as the name it replaced.
+fn joined_as(id: &str, sent: u64, user: &str, name: &str, before: Option<&str>) -> SyncedEvent {
+    let mut more = json!({ "state_key": user });
+    if let Some(before) = before {
+        more["unsigned"] = json!({ "prev_content": { "membership": "join", "displayname": before } });
+    }
+    event(
+        id,
+        sent,
+        "m.room.member",
+        &json!({ "membership": "join", "displayname": name }),
+        &more,
+    )
+}
+
+/// The HTML of the first notice in `rows`, when it has formatted text,
+/// its spoilers covered.
+fn notice_html(rows: &[TimelineRow]) -> Option<String> {
+    rows.iter().find_map(|row| match row {
+        TimelineRow::Message(message) => match &message.content {
+            MessageContent::Notice(notice) => notice.formatted.as_ref().map(|formatted| formatted.html(|_| false)),
+            MessageContent::Text(_) | MessageContent::Image(_) | MessageContent::Unknown(_) => None,
+        },
+        TimelineRow::Day(_) | TimelineRow::Emote(_) => None,
+    })
+}
+
+/// Waits until the first notice in `rows` reads `html`.
+async fn wait_for_notice(rows: &mut LiveList<TimelineRow>, html: &str) {
+    timeout(Duration::from_secs(5), async {
+        while notice_html(rows.rows()).as_deref() != Some(html) {
+            assert!(
+                rows.next().await.is_some(),
+                "the notice ended as {:?}",
+                notice_html(rows.rows())
+            );
+        }
+    })
+    .await
+    .unwrap();
+}
+
+/// A notice mentioning Mika.
+fn mentioning_mika(id: &str, sent: u64) -> SyncedEvent {
+    let content = json!({
+        "msgtype": "m.notice",
+        "body": "ask mika",
+        "format": "org.matrix.custom.html",
+        "formatted_body": r#"ask <a href="https://matrix.to/#/@mika:example.org">mika</a>"#,
+    });
+    event(id, sent, "m.room.message", &content, &json!({}))
+}
+
+#[tokio::test]
+async fn a_mention_reads_the_name_the_room_state_gives() {
+    let fixture = room_holding(&[mentioning_mika("$1", SENT)]).await;
+    mount_room_state(
+        &fixture.homeserver.mock,
+        ROOM,
+        &[joined_as("$0", SENT, "@mika:example.org", "Mika Ito", None)],
+    )
+    .await;
+    let timeline = fixture.timeline();
+    let mut rows = timeline.rows();
+
+    wait_for_notice(&mut rows, "ask <span data-mention>@Mika Ito</span>").await;
+}
+
+#[tokio::test]
+async fn a_mention_reads_the_name_its_person_took_since() {
+    let fixture = room_holding(&[mentioning_mika("$1", SENT)]).await;
+    mount_room_state(
+        &fixture.homeserver.mock,
+        ROOM,
+        &[joined_as("$0", SENT, "@mika:example.org", "Mika Ito", None)],
+    )
+    .await;
+    let timeline = fixture.timeline();
+    let mut rows = timeline.rows();
+    wait_for_notice(&mut rows, "ask <span data-mention>@Mika Ito</span>").await;
+
+    fixture.sync(&[
+        mentioning_mika("$1", SENT),
+        joined_as(
+            "$2",
+            SENT.saturating_add(1),
+            "@mika:example.org",
+            "Miko",
+            Some("Mika Ito"),
+        ),
+    ]);
+
+    wait_for_notice(&mut rows, "ask <span data-mention>@Miko</span>").await;
+}

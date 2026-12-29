@@ -11,7 +11,7 @@ use gpui_base::{TextView, TextViewStyle};
 use loaf_core::timeline::Formatted;
 
 use crate::ui::text::{TextStyle, Tone};
-use crate::ui::theme::Scheme;
+use crate::ui::theme::{RADIUS_SM, Scheme};
 
 /// What a click on a covered spoiler does, given its number.
 pub type OnReveal = Arc<dyn Fn(usize, &mut App) + Send + Sync>;
@@ -106,6 +106,12 @@ impl RenderOnce for RichText {
             .with_code_background(scheme.surface_sunken)
             .with_border(scheme.border)
             .with_spoiler(scheme.ink_muted)
+            .with_mention_style(
+                StyleRefinement::default()
+                    .bg(scheme.accent_soft)
+                    .text_color(scheme.accent_strong)
+                    .rounded(RADIUS_SM),
+            )
             .with_paragraph_gap(rems(0.5))
             .with_blockquote_style(quote);
         self.text_style

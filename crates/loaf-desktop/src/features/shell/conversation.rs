@@ -299,7 +299,7 @@ impl Conversation {
             formatted: formatted.clone(),
             spoilers: BTreeSet::new(),
         });
-        if shown.formatted != *formatted {
+        if !shown.formatted.reads_as(formatted) {
             *shown = Revealed {
                 formatted: formatted.clone(),
                 spoilers: BTreeSet::new(),
@@ -682,7 +682,7 @@ struct RevealedSpoilers(BTreeMap<SharedString, Revealed>);
 impl Global for RevealedSpoilers {}
 
 /// A message's spoilers shown: their numbers, while it reads `formatted`;
-/// an edit covers them again.
+/// an edit covers them again, a rename of someone it mentions doesn't.
 struct Revealed {
     /// What the message read when they were shown.
     formatted: Formatted,
@@ -701,7 +701,7 @@ fn spoilers_of(
     let revealed = cx
         .try_global::<RevealedSpoilers>()
         .and_then(|revealed| revealed.0.get(id))
-        .filter(|shown| shown.formatted == *formatted)
+        .filter(|shown| shown.formatted.reads_as(formatted))
         .map_or_else(BTreeSet::new, |shown| shown.spoilers.clone());
     let (named, reading, conversation) = (id.clone(), formatted.clone(), conversation.clone());
     let on_reveal = Arc::new(move |spoiler, cx: &mut App| {

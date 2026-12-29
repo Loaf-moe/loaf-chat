@@ -9,6 +9,8 @@ mod formatted;
 mod load;
 /// Fetching an image a message shows.
 mod media;
+/// The names a room's people go by, for mentions.
+mod names;
 /// The rows, and how days and runs are worked out.
 mod rows;
 /// The only place in `timeline` that touches matrix-sdk's types.
