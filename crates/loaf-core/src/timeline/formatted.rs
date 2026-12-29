@@ -9,6 +9,27 @@ use url::Url;
 use super::names::Names;
 use crate::session::UserId;
 
+/// Elements whose words stand apart from what's around them.
+const BLOCKS: [&str; 18] = [
+    "blockquote",
+    "br",
+    "caption",
+    "details",
+    "div",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "hr",
+    "li",
+    "p",
+    "pre",
+    "summary",
+    "td",
+    "th",
+];
 /// Elements that have no closing tag.
 const VOID: [&str; 2] = ["br", "hr"];
 /// The schemes a link may go to.
@@ -181,12 +202,7 @@ impl Formatted {
             match part {
                 Part::Html(shown) => html.push_str(shown),
                 Part::Mention(mention) => {
-                    let written = mention.written.trim().trim_start_matches('@');
-                    let name = mention.name.as_deref().unwrap_or(if written.is_empty() {
-                        mention.user.as_str().trim_start_matches('@')
-                    } else {
-                        written
-                    });
+                    let name = mention.shown();
                     html.push_str(if mention.you {
                         "<span data-mention=\"you\">"
                     } else {
@@ -219,6 +235,75 @@ impl Formatted {
             }
         }
         html
+    }
+}
+
+impl Formatted {
+    /// The text as plain words on one line, for a glimpse of it: every
+    /// run of whitespace, line breaks and block edges included, is one
+    /// space. A mention reads `@` and the name [`Self::html`] gives it.
+    /// A spoiler reads as its reason in brackets, or `[spoiler]`, never
+    /// as its words.
+    #[must_use]
+    pub fn words(&self) -> String {
+        let mut written = String::new();
+        for part in &self.0 {
+            match part {
+                Part::Html(html) => {
+                    for node in Html::parse(html).children() {
+                        spaced_words(&node, &mut written);
+                    }
+                }
+                Part::Mention(mention) => {
+                    written.push('@');
+                    written.push_str(mention.shown());
+                }
+                Part::Spoiler(spoiler) => {
+                    written.push('[');
+                    written.push_str(spoiler.reason.as_deref().unwrap_or("spoiler"));
+                    written.push(']');
+                }
+            }
+        }
+        written.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+}
+
+impl Mention {
+    /// The name the mention shows: the one its person goes by, else its
+    /// own words, else their id, without a leading `@`.
+    fn shown(&self) -> &str {
+        let written = self.written.trim().trim_start_matches('@');
+        self.name.as_deref().unwrap_or(if written.is_empty() {
+            self.user.as_str().trim_start_matches('@')
+        } else {
+            written
+        })
+    }
+}
+
+/// Writes `node`'s words to `written`, with a space at each line break
+/// and around each block, so blocks don't run together.
+fn spaced_words(node: &NodeRef, written: &mut String) {
+    match node.data() {
+        NodeData::Text(text) => written.push_str(&text.borrow()),
+        NodeData::Element(element) => {
+            let block = BLOCKS.contains(&&*element.name.local);
+            if block {
+                written.push(' ');
+            }
+            for child in node.children() {
+                spaced_words(&child, written);
+            }
+            if block {
+                written.push(' ');
+            }
+        }
+        NodeData::Document | NodeData::Other => {
+            for child in node.children() {
+                spaced_words(&child, written);
+            }
+        }
     }
 }
 
@@ -516,6 +601,47 @@ mod unit_tests {
     /// What `html` becomes with the spoilers `revealed` says shown.
     fn revealing(html: &str, revealed: impl Fn(usize) -> bool) -> String {
         Formatted::from_html(html).unwrap().html(revealed)
+    }
+
+    /// The words of `html`.
+    fn words_of(html: &str) -> String {
+        Formatted::from_html(html).unwrap().words()
+    }
+
+    #[test]
+    fn words_are_one_line_with_blocks_and_breaks_as_spaces() {
+        assert_eq!(
+            words_of("<p>Hey <strong>can</strong> we</p><blockquote>fork<br>OOYE</blockquote>"),
+            "Hey can we fork OOYE"
+        );
+    }
+
+    #[test]
+    fn words_read_entities_as_their_characters() {
+        assert_eq!(words_of("a &amp; b &lt;c&gt;"), "a & b <c>");
+    }
+
+    #[test]
+    fn words_cover_a_spoiler_with_its_reason() {
+        assert_eq!(
+            words_of(r#"the end: <span data-mx-spoiler="book 2">she lives</span>!"#),
+            "the end: [book 2]!"
+        );
+    }
+
+    #[test]
+    fn words_cover_a_spoiler_without_a_reason() {
+        assert_eq!(words_of("<span data-mx-spoiler>she lives</span>"), "[spoiler]");
+    }
+
+    #[test]
+    fn words_name_a_mention_as_the_html_does() {
+        let mut names = Names::default();
+        names.rename(UserId::try_from("@mika:x.org").unwrap(), Some("Mika Park".to_owned()));
+        let formatted = Formatted::from_html(r#"hi <a href="https://matrix.to/#/@mika:x.org">mika</a>"#)
+            .unwrap()
+            .named(&names, None);
+        assert_eq!(formatted.words(), "hi @Mika Park");
     }
 
     #[test]

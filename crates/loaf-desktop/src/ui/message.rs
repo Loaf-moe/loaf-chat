@@ -16,7 +16,7 @@ use loaf_core::timeline::{Formatted, Network};
 
 use crate::messages::{DELETE, FROM_DISCORD, TRY_AGAIN};
 use crate::ui::alert_line::alert_line;
-use crate::ui::avatar::Avatar;
+use crate::ui::avatar::{Avatar, AvatarSize};
 use crate::ui::button::{Button, Size, Variant};
 use crate::ui::fonts;
 use crate::ui::icon::IconName;
@@ -40,6 +40,16 @@ const AVATAR_DROP: Pixels = px(1.0);
 /// Where a row's words start when no avatar leads it, under a lead's
 /// text: `space-4`, the avatar's 40 and `space-3`.
 const INDENT: Pixels = px(68.0);
+/// How far the connector of a reply's line sits in: the middle of the
+/// avatar under it.
+const CONNECTOR_IN: Pixels = px(19.0);
+/// How wide the connector reaches: to the reply line's avatar.
+const CONNECTOR_WIDE: Pixels = px(33.0);
+/// How tall the connector stands: from the line's middle down to the
+/// avatar under it.
+const CONNECTOR_TALL: Pixels = px(10.0);
+/// The connector's corner.
+const CONNECTOR_CORNER: Pixels = px(6.0);
 /// The bar at the left edge of a message that mentions you.
 const MENTION_BAR: Pixels = px(2.0);
 /// The space between a failed message's alert icon and its sentence.
@@ -137,6 +147,117 @@ pub struct MessageRow {
     /// What a click on its sender's name or avatar, or a mention in it,
     /// does.
     on_person: Option<OnPerson>,
+    /// The line above it naming the message it replies to.
+    reply: Option<ReplyLine>,
+    /// Whether it is tinted for a moment, having been jumped to.
+    flashed: bool,
+}
+
+/// What the line above a reply shows of the message it answers.
+pub enum Quote {
+    /// The message, by its sender and a glimpse of its words.
+    Message {
+        /// Who sent it: their id picks the avatar's colours.
+        person: UserId,
+        /// The name they go by.
+        name: SharedString,
+        /// A glimpse of what it says.
+        excerpt: SharedString,
+    },
+    /// Words in its place: it is loading, deleted, or failed to load.
+    Note(SharedString),
+}
+
+/// What a click on a reply's line does.
+type OnJump = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// The line above a reply: what it answers, and what a click on it does.
+pub struct ReplyLine {
+    /// What it shows.
+    quote: Quote,
+    /// What a click does; nothing without one.
+    on_jump: Option<OnJump>,
+}
+
+impl ReplyLine {
+    /// A line showing `quote`.
+    #[must_use]
+    pub fn new(quote: Quote) -> Self {
+        Self { quote, on_jump: None }
+    }
+
+    /// Has a click on the line, not a drag, run `on_jump`.
+    #[must_use]
+    pub fn on_jump(mut self, on_jump: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_jump = Some(Rc::new(on_jump));
+        self
+    }
+
+    /// The line over row `id`: a connector from the avatar under it, then
+    /// the quote on one line.
+    fn draw(self, id: &SharedString, scheme: &Scheme) -> Stateful<Div> {
+        let named = id.clone();
+        let quoted = match self.quote {
+            Quote::Message { person, name, excerpt } => div()
+                .flex()
+                .items_center()
+                .gap(SPACE_1)
+                .min_w_0()
+                .child(
+                    div()
+                        .flex_none()
+                        .child(Avatar::person(person.as_str().to_owned(), name.clone()).size(AvatarSize::Xxs)),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .child(Text::new(TextStyle::Label, name).tone(Tone::Accent)),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(Text::new(TextStyle::BodySm, excerpt).tone(Tone::Muted)),
+                ),
+            Quote::Note(note) => div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(Text::new(TextStyle::BodySm, note).tone(Tone::Muted)),
+        };
+        let line = div()
+            .id(part_key(&ElementId::Name(id.clone()), "reply"))
+            .debug_selector(move || format!("reply {named}"))
+            .flex()
+            .items_center()
+            .w_full()
+            .min_w_0()
+            .child(
+                div()
+                    .flex_none()
+                    .self_end()
+                    .ml(CONNECTOR_IN)
+                    .mr(SPACE_1)
+                    .w(CONNECTOR_WIDE)
+                    .h(CONNECTOR_TALL)
+                    .border_t(LINE_HAIRLINE)
+                    .border_l(LINE_HAIRLINE)
+                    .border_color(scheme.border_strong)
+                    .rounded_tl(CONNECTOR_CORNER),
+            )
+            .child(quoted);
+        match self.on_jump {
+            Some(on_jump) => line.cursor_pointer().on_click(move |event, window, cx| {
+                if is_click(event) {
+                    on_jump(window, cx);
+                }
+            }),
+            None => line,
+        }
+    }
 }
 
 impl MessageRow {
@@ -161,6 +282,8 @@ impl MessageRow {
             delivery: Delivery::Sent,
             mentions_you: false,
             on_person: None,
+            reply: None,
+            flashed: false,
         }
     }
 
@@ -173,7 +296,25 @@ impl MessageRow {
             delivery: Delivery::Sent,
             mentions_you: false,
             on_person: None,
+            reply: None,
+            flashed: false,
         }
+    }
+
+    /// Puts `reply` above the message, naming what it answers. Only a
+    /// run's first message shows one.
+    #[must_use]
+    pub fn reply(mut self, reply: ReplyLine) -> Self {
+        self.reply = Some(reply);
+        self
+    }
+
+    /// Tints the message for a moment, as the one a reply's line jumped
+    /// to.
+    #[must_use]
+    pub const fn flashed(mut self, flashed: bool) -> Self {
+        self.flashed = flashed;
+        self
     }
 
     /// Hands a click on the sender's name or avatar, or on a mention in
@@ -277,6 +418,8 @@ enum RowFill {
     /// `accent-soft` with an `accent` bar at its left edge, under the
     /// pointer too: a message that mentions you.
     Mention,
+    /// `accent-soft`, under the pointer too: a message just jumped to.
+    Flash,
 }
 
 /// A row as wide as the list, `space-4` at each side, with its words
@@ -295,6 +438,7 @@ fn draw_row(id: &SharedString, left: Pixels, fill: RowFill, scheme: &Scheme) -> 
             row.py(ROW_PAD).hover(move |row| row.bg(hover))
         }
         RowFill::Danger => row.pt(SPACE_2).pb(SPACE_3).bg(scheme.danger_soft),
+        RowFill::Flash => row.py(ROW_PAD).bg(scheme.accent_soft),
         RowFill::Mention => row.relative().py(ROW_PAD).bg(scheme.accent_soft).child(
             div()
                 .absolute()
@@ -417,7 +561,9 @@ impl RenderOnce for MessageRow {
         let (body, fill) = match self.delivery {
             Delivery::Sent => (
                 draw_body(&self.id, self.body, Tone::Body, self.on_person.as_ref(), &scheme),
-                if self.mentions_you {
+                if self.flashed {
+                    RowFill::Flash
+                } else if self.mentions_you {
                     RowFill::Mention
                 } else {
                     RowFill::Hover
@@ -465,29 +611,34 @@ impl RenderOnce for MessageRow {
             .min_w_0()
             .child(SelectableText::new(name_key, TextStyle::TitleSm, head.name));
         let on_person = self.on_person.as_ref();
+        let reply = self.reply.map(|reply| reply.draw(&mark_id, &scheme));
         div().w_full().pt(SPACE_4).child(
-            hovering
-                .gap(SPACE_3)
-                .child(naming(avatar, &head.person, on_person))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .flex()
-                                .items_baseline()
-                                .gap(SPACE_2)
-                                .child(naming(name, &head.person, on_person))
-                                .children(head.network.map(|network| draw_network(&mark_id, network, &scheme)))
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .child(Text::new(TextStyle::Caption, head.time).tone(Tone::Muted)),
-                                ),
-                        )
-                        .child(body),
-                ),
+            hovering.flex_col().children(reply).child(
+                div()
+                    .flex()
+                    .w_full()
+                    .gap(SPACE_3)
+                    .child(naming(avatar, &head.person, on_person))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_baseline()
+                                    .gap(SPACE_2)
+                                    .child(naming(name, &head.person, on_person))
+                                    .children(head.network.map(|network| draw_network(&mark_id, network, &scheme)))
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .child(Text::new(TextStyle::Caption, head.time).tone(Tone::Muted)),
+                                    ),
+                            )
+                            .child(body),
+                    ),
+            ),
         )
     }
 }
@@ -508,6 +659,8 @@ pub struct EmoteRow {
     mentions_you: bool,
     /// What a click on the sender's name or a mention does.
     on_person: Option<OnPerson>,
+    /// Whether it is tinted for a moment, having been jumped to.
+    flashed: bool,
 }
 
 impl EmoteRow {
@@ -521,7 +674,15 @@ impl EmoteRow {
             network: None,
             mentions_you: false,
             on_person: None,
+            flashed: false,
         }
+    }
+
+    /// Tints the emote for a moment, as the one a reply's line jumped to.
+    #[must_use]
+    pub const fn flashed(mut self, flashed: bool) -> Self {
+        self.flashed = flashed;
+        self
     }
 
     /// Hands a click on the sender's name, or on a mention in the line, to
@@ -552,7 +713,9 @@ impl RenderOnce for EmoteRow {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = *cx.global::<Scheme>();
         let named = self.id.clone();
-        let fill = if self.mentions_you {
+        let fill = if self.flashed {
+            RowFill::Flash
+        } else if self.mentions_you {
             RowFill::Mention
         } else {
             RowFill::Hover

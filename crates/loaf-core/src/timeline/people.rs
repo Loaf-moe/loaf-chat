@@ -115,6 +115,7 @@ mod unit_tests {
             sent: Timestamp::from_millis(0),
             content: Content::Message(content),
             mentions_you: false,
+            reply: None,
         })
     }
 

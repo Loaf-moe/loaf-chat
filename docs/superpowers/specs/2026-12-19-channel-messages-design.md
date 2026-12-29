@@ -177,6 +177,20 @@ All of this is drawn on the wires' Messages page, light and dark.
   selects instead. A pill links to `https://matrix.to/#/` and its
   person's id, and an emote's name is a `<span data-name>` link the same
   way, so both draw as before.
+- **Replies** (`m.in_reply_to`) lead a run of their own, under a line
+  naming what they answer: a hairline connector curving from the avatar
+  below, the replied-to sender's 16px avatar, their name in `accent`
+  Label, and one line of what they said in `ink-muted` Body Sm, cut with
+  "…". The line reads a text's or notice's words with every whitespace
+  run one space, a spoiler as its reason in brackets or `[spoiler]`
+  (never its words), a mention as `@Name`; an emote as "* Name waves",
+  an image as "image", anything else as "a message". A replied-to
+  message the timeline doesn't hold is fetched once; meanwhile the line
+  reads "Loading the message this replies to…", then "Replying to a
+  deleted message", or "Couldn't load the message this replies to:"
+  and the server's cause. A click on a line that shows the message (not
+  a drag) scrolls it to the top of the list and tints it `accent-soft`
+  for 1.5s, loading older pages until it shows or the room's start.
 - **Messages that mention you** (a message or emote your notification
   rules highlight: `m.mentions` naming you, your name in an older
   client's message, `@room`, your keywords) sit on `accent-soft` with a

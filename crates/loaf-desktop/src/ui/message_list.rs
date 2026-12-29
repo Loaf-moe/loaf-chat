@@ -192,6 +192,14 @@ impl MessageListState {
         }
     }
 
+    /// Scrolls so the row at `index` is at the top of the view.
+    pub fn scroll_to_row(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.scroller.update(cx, |scroller, cx| {
+            // An index past the rows scrolls nowhere.
+            scroller.scroll_to_item(index.saturating_add(SLOT), cx);
+        });
+    }
+
     /// Scrolls to the newest row, where the list then stays as rows
     /// arrive.
     pub fn scroll_to_end(&mut self, cx: &mut Context<Self>) {

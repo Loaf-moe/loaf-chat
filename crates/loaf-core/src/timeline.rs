@@ -30,8 +30,8 @@ pub use load::{Load, LoadError, OlderLoad, TimelineState, TimelineStates};
 pub use media::{ImageWanted, MediaError};
 pub use people::Person;
 pub use rows::{
-    Blurhash, Date, Emote, EventId, Image, Message, MessageContent, Network, Notice, PixelSize, RowKey, RunPlace,
-    Sender, Text, TimelineRow, Timestamp, Unknown,
+    Blurhash, Date, Emote, EventId, Excerpt, Image, Message, MessageContent, Network, Notice, PixelSize, Quoted, Reply,
+    RowKey, RunPlace, Sender, Text, TimelineRow, Timestamp, Unknown,
 };
 pub(crate) use sdk::JoinedRoom;
 pub use sdk::{GifLink, ImageMedia, MatrixImage, ServerPreviews};
@@ -47,6 +47,7 @@ use eyeball::SharedObservable;
 use eyeball_im::ObservableVector;
 use futures_util::future::{self, BoxFuture, Either};
 use futures_util::{StreamExt as _, pin_mut};
+use matrix_sdk::ruma;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::time::{sleep, timeout};
 
@@ -91,6 +92,8 @@ struct Shared {
     /// What the timeline was asked to do with the account's messages,
     /// for the task to do once the room's timeline is built.
     asked: mpsc::UnboundedSender<Ask>,
+    /// Replies whose replied-to message is to be fetched.
+    replies_wanted: mpsc::UnboundedSender<ruma::OwnedEventId>,
 }
 
 /// Something asked of the timeline's task, and where the outcome goes.
@@ -130,6 +133,7 @@ impl Timeline {
         spawn: impl FnOnce(BoxFuture<'static, ()>) -> AbortOnDrop,
     ) -> Self {
         let (asked, asks) = mpsc::unbounded_channel();
+        let (replies_wanted, replies) = mpsc::unbounded_channel();
         let shared = Arc::new(Shared {
             rows: Mutex::default(),
             people: Mutex::default(),
@@ -137,6 +141,7 @@ impl Timeline {
             older_wanted: Notify::new(),
             oldest_shown: watch::Sender::new(None),
             asked,
+            replies_wanted,
         });
         let held = Arc::downgrade(&shared);
         Self {
@@ -144,7 +149,7 @@ impl Timeline {
             images: room.images(),
             previews: room.previews(),
             runtime,
-            _task: spawn(Box::pin(async move { shared.follow(&room, asks).await })),
+            _task: spawn(Box::pin(async move { shared.follow(&room, asks, replies).await })),
         }
     }
 
@@ -316,7 +321,12 @@ impl Shared {
     /// with the account's messages, for as long as it is polled. Dropping
     /// this future drops them, which ends every list and every state
     /// handed out.
-    async fn follow(&self, room: &JoinedRoom, mut asks: mpsc::UnboundedReceiver<Ask>) {
+    async fn follow(
+        &self,
+        room: &JoinedRoom,
+        mut asks: mpsc::UnboundedReceiver<Ask>,
+        mut replies: mpsc::UnboundedReceiver<ruma::OwnedEventId>,
+    ) {
         room.subscribe().await;
         let timeline = retried(
             || LiveTimeline::build(room),
@@ -373,12 +383,37 @@ impl Shared {
                 }
             }
         };
-        Box::pin(future::join4(show_changes, load_pages, reopen_older, answer_asks)).await;
+        // The SDK skips a reply whose message is fetched or being fetched,
+        // and only replies it hasn't tried are asked for, so each is tried
+        // once: a failure shows on its row.
+        let fetch_replies = async {
+            while let Some(reply) = replies.recv().await {
+                timeline.fetch_reply(&reply).await;
+            }
+        };
+        Box::pin(future::join5(
+            show_changes,
+            load_pages,
+            reopen_older,
+            answer_asks,
+            fetch_replies,
+        ))
+        .await;
     }
 
     /// Shows the items as the room's rows, and keeps the people.
-    fn show(&self, Shown { items, people }: Shown) {
+    fn show(
+        &self,
+        Shown {
+            items,
+            people,
+            unfetched,
+        }: Shown,
+    ) {
         *lock(&self.people) = people;
+        for reply in unfetched {
+            drop(self.replies_wanted.send(reply));
+        }
         let oldest = items.iter().find_map(|item| match item {
             Item::Event(event) => Some(event.id.clone()),
             Item::Day(_) | Item::Unsent(_) => None,

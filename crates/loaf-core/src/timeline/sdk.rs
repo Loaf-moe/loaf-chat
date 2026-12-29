@@ -20,8 +20,9 @@ use matrix_sdk::send_queue::{RoomSendQueueError, RoomSendQueueStorageError, Send
 use matrix_sdk::{Client, Room};
 use matrix_sdk_ui::room_list_service::RoomListService;
 use matrix_sdk_ui::timeline::{
-    self, EventSendState, EventTimelineItem, MembershipChange, PaginationError, TimelineBuilder, TimelineDetails,
-    TimelineFocus, TimelineItem, TimelineItemContent, TimelineItemKind, VirtualTimelineItem,
+    self, EmbeddedEvent, EventSendState, EventTimelineItem, InReplyToDetails, MembershipChange, PaginationError,
+    Profile, TimelineBuilder, TimelineDetails, TimelineFocus, TimelineItem, TimelineItemContent, TimelineItemKind,
+    VirtualTimelineItem,
 };
 use serde::Deserialize;
 use url::Url;
@@ -34,8 +35,8 @@ use super::media::{ImageWanted, MediaError};
 use super::names::Names;
 use super::people::{Person, people_of};
 use super::rows::{
-    Attempt, Blurhash, Content, Date, Event, EventId, Image, Item, MessageContent, Notice, PixelSize, Sender, Text,
-    Timestamp, Unknown, UnsentText,
+    Attempt, Blurhash, Content, Date, Event, EventId, Excerpt, Image, Item, MessageContent, Notice, PixelSize, Quoted,
+    Reply, Sender, Text, Timestamp, Unknown, UnsentText,
 };
 use super::send::{QueueError, SendError, Unsent};
 use super::source::{EventSource, SourceError};
@@ -185,6 +186,14 @@ impl LiveTimeline {
             original: pretty(original.json().get()),
             latest_edit: item.latest_edit_json().map(|edit| pretty(edit.json().get())),
         })
+    }
+
+    /// Fetches the message the reply `id` answers, which then shows on its
+    /// row. A failure shows there too, as the reply's own state.
+    pub(crate) async fn fetch_reply(&self, id: &ruma::EventId) {
+        if let Err(error) = self.0.fetch_details_for_event(id).await {
+            tracing::warn!(%error, %id, "couldn't fetch the message a reply answers");
+        }
     }
 
     /// The oldest event the timeline holds, whether or not it shows it
@@ -352,9 +361,14 @@ fn core_items(items: &Vector<Arc<TimelineItem>>, state: &RoomState) -> Shown {
     for item in items {
         state.names.follow(item);
     }
+    let unfetched = unfetched_replies(items);
     let items: Vec<Item> = items.iter().filter_map(|item| Item::from_sdk(item, &state)).collect();
     let people = people_of(&items, &state.names);
-    Shown { items, people }
+    Shown {
+        items,
+        people,
+        unfetched,
+    }
 }
 
 /// A timeline's items as the core reads them, and the people they and the
@@ -364,6 +378,25 @@ pub(crate) struct Shown {
     pub items: Vec<Item>,
     /// The people a message can mention, as [`people_of`] orders them.
     pub people: Vec<Person>,
+    /// The replies whose replied-to message the timeline doesn't hold
+    /// and hasn't been asked to fetch.
+    pub unfetched: Vec<ruma::OwnedEventId>,
+}
+
+/// The server's replies in `items` whose replied-to message the timeline
+/// hasn't fetched or been asked to.
+fn unfetched_replies(items: &Vector<Arc<TimelineItem>>) -> Vec<ruma::OwnedEventId> {
+    items
+        .iter()
+        .filter_map(|item| item.as_event())
+        .filter(|event| {
+            event
+                .content()
+                .in_reply_to()
+                .is_some_and(|replied| matches!(replied.event, TimelineDetails::Unavailable))
+        })
+        .filter_map(|event| event.event_id().map(ToOwned::to_owned))
+        .collect()
 }
 
 /// What changed in a live timeline.
@@ -589,7 +622,52 @@ impl Event {
             sent: Timestamp::from(item.timestamp()),
             content,
             mentions_you: item.is_highlighted(),
+            reply: item
+                .content()
+                .in_reply_to()
+                .map(|replied| Box::new(Reply::from_sdk(&replied, state))),
         })
+    }
+}
+
+impl Reply {
+    /// The reply `replied` describes, with what the timeline knows of the
+    /// message it answers.
+    fn from_sdk(replied: &InReplyToDetails, state: &RoomState) -> Self {
+        let quoted = match &replied.event {
+            TimelineDetails::Unavailable | TimelineDetails::Pending => Quoted::Loading,
+            TimelineDetails::Ready(event) if event.content.is_redacted() => Quoted::Deleted,
+            TimelineDetails::Ready(event) => Quoted::Message {
+                sender: Sender::from_embedded(event, &state.bridges),
+                excerpt: Excerpt::from_sdk(&event.content, state),
+            },
+            TimelineDetails::Error(error) => Quoted::Failed(LoadError::from(&**error)),
+        };
+        Self {
+            to: EventId::new(replied.event_id.as_str()),
+            quoted,
+        }
+    }
+}
+
+impl Excerpt {
+    /// A glimpse of `content`: a text's or a notice's words, from its
+    /// formatted text when it has some so its spoilers stay covered, an
+    /// emote's action, or what kind of message it is.
+    fn from_sdk(content: &TimelineItemContent, state: &RoomState) -> Self {
+        let words = |body: &str, html: Option<&FormattedBody>| {
+            formatted(body, html, state).map_or_else(
+                || body.split_whitespace().collect::<Vec<_>>().join(" "),
+                |formatted| formatted.words(),
+            )
+        };
+        match content.as_message().map(timeline::Message::msgtype) {
+            Some(MessageType::Text(text)) => Self::Words(words(&text.body, text.formatted.as_ref())),
+            Some(MessageType::Notice(notice)) => Self::Words(words(&notice.body, notice.formatted.as_ref())),
+            Some(MessageType::Emote(emote)) => Self::Emote(words(&emote.body, emote.formatted.as_ref())),
+            Some(MessageType::Image(_)) => Self::Image,
+            Some(_) | None => Self::Other,
+        }
     }
 }
 
@@ -908,11 +986,22 @@ impl Sender {
     /// Who sent `item`, with their display name once the SDK has it, and
     /// the network one of `bridges` brought them from.
     fn from_sdk(item: &EventTimelineItem, bridges: &Bridges) -> Self {
-        let name = match item.sender_profile() {
+        Self::of(item.sender(), item.sender_profile(), bridges)
+    }
+
+    /// Who sent the replied-to `event`, as [`Self::from_sdk`] names them.
+    fn from_embedded(event: &EmbeddedEvent, bridges: &Bridges) -> Self {
+        Self::of(&event.sender, &event.sender_profile, bridges)
+    }
+
+    /// The person `sender`, by the display name in `profile` once the SDK
+    /// has it, and the network one of `bridges` brought them from.
+    fn of(sender: &ruma::UserId, profile: &TimelineDetails<Profile>, bridges: &Bridges) -> Self {
+        let name = match profile {
             TimelineDetails::Ready(profile) => profile.display_name.clone(),
             TimelineDetails::Unavailable | TimelineDetails::Pending | TimelineDetails::Error(_) => None,
         };
-        let id = UserId::from(item.sender());
+        let id = UserId::from(sender);
         Self {
             network: bridges.network_of(&id),
             id,

@@ -985,6 +985,31 @@ pub fn couldnt_load_older_messages(server: &str, error: &LoadError) -> String {
     format!("Couldn't load older messages: {}.", request_cause(server, error))
 }
 
+/// What the line above a reply says while the message it answers loads.
+pub const REPLY_LOADING: &str = "Loading the message this replies to…";
+/// What the line above a reply says when the message it answers was
+/// deleted.
+pub const REPLY_DELETED: &str = "Replying to a deleted message";
+/// What a reply's line shows for an image it answers.
+pub const REPLY_IMAGE: &str = "image";
+/// What a reply's line shows for a message it can't glimpse.
+pub const REPLY_OTHER: &str = "a message";
+
+/// Why `server` didn't hand over the message a reply answers.
+#[must_use]
+pub fn couldnt_load_replied_to(server: &str, error: &LoadError) -> String {
+    format!(
+        "Couldn't load the message this replies to: {}.",
+        request_cause(server, error)
+    )
+}
+
+/// What a reply's line shows for an emote it answers: `name`'s `action`.
+#[must_use]
+pub fn replied_emote(name: &str, action: &str) -> String {
+    format!("* {name} {action}")
+}
+
 /// The send button's label.
 pub const SEND: &str = "Send";
 /// The button that takes a failed message out of the queue.

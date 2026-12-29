@@ -28,7 +28,7 @@ use crate::session::{Account, Ended, Seam};
 use serde_json::{Map, Value, json};
 use tokio::sync::Notify;
 use wiremock::matchers::{body_partial_json, method, path, path_regex};
-use wiremock::{Mock, MockBuilder, MockServer, Request, Respond, ResponseTemplate};
+use wiremock::{Match as _, Mock, MockBuilder, MockServer, Request, Respond, ResponseTemplate};
 
 /// Where clients send Simplified Sliding Sync (MSC4186) requests.
 pub const SLIDING_SYNC_PATH: &str = "/_matrix/client/unstable/org.matrix.simplified_msc3575/sync";
@@ -1018,6 +1018,35 @@ pub async fn mount_room_state(server: &MatrixMockServer, room: &str, events: &[S
         .respond_with(ResponseTemplate::new(200).set_body_json(state))
         .mount(server.server())
         .await;
+}
+
+/// Mounts `answer` to every request for the event `id` of `room`.
+pub async fn mount_event(server: &MatrixMockServer, room: &str, id: &str, answer: ResponseTemplate) {
+    Mock::given(method("GET"))
+        .and(path_regex(event_path(room, id)))
+        .respond_with(answer)
+        .mount(server.server())
+        .await;
+}
+
+/// How many requests for the event `id` of `room` the mock homeserver
+/// has had.
+pub async fn event_requests(server: &MatrixMockServer, room: &str, id: &str) -> usize {
+    let (get, wanted) = (method("GET"), path_regex(event_path(room, id)));
+    server
+        .server()
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .filter(|request| get.matches(request) && wanted.matches(request))
+        .count()
+}
+
+/// The path of a request for the event `id` of `room`.
+fn event_path(room: &str, id: &str) -> String {
+    let id = id.replace('$', "(?:\\$|%24)");
+    format!("^/_matrix/client/v3/rooms/{}/event/{id}$", room_id_pattern(room))
 }
 
 /// What the mock homeserver answers a room's `/messages` with, which a

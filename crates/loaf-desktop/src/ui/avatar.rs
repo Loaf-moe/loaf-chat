@@ -37,6 +37,8 @@ enum Shape {
 /// An avatar's side.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AvatarSize {
+    /// 16.
+    Xxs,
     /// 24.
     Xs,
     /// 32.
@@ -70,6 +72,7 @@ impl AvatarSize {
     /// The measurements for this size.
     const fn measure(self) -> Measure {
         let (side, initials, room_radius, dot) = match self {
+            Self::Xxs => (16.0, 6.4, 4.48, 4.16),
             Self::Xs => (24.0, 9.6, 6.72, 6.24),
             Self::Sm => (32.0, 12.8, 8.96, 8.32),
             Self::Md => (40.0, 16.0, 11.2, 10.4),
@@ -77,7 +80,7 @@ impl AvatarSize {
             Self::Xl => (72.0, 28.8, 20.16, 18.72),
         };
         let (ring, halo) = match self {
-            Self::Xs => (2.0, 2.0),
+            Self::Xxs | Self::Xs => (2.0, 2.0),
             Self::Sm | Self::Md | Self::Lg | Self::Xl => (3.0, 6.0),
         };
         Measure {
@@ -345,11 +348,11 @@ impl Avatar {
     }
 
     /// The initials this avatar draws: a room's are lowercase, and a 24px
-    /// avatar draws only the first.
+    /// or 16px avatar draws only the first.
     fn shown_initials(&self) -> SharedString {
         let all = initials(&self.name, &self.id);
         let cut = match self.size {
-            AvatarSize::Xs => all.graphemes(true).next().unwrap_or_default().to_owned(),
+            AvatarSize::Xxs | AvatarSize::Xs => all.graphemes(true).next().unwrap_or_default().to_owned(),
             AvatarSize::Sm | AvatarSize::Md | AvatarSize::Lg | AvatarSize::Xl => all.to_string(),
         };
         match self.shape {

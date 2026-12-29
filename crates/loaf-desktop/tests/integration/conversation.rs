@@ -20,8 +20,8 @@ use loaf_core::session::{Account, Refusal, Unreachable};
 use loaf_core::settings::{AppSettings, DevMode, LinkPreviews};
 use loaf_core::test_support::{
     HeldResponse, MessagesAnswer, RoomListAnswer, SendAnswer, SyncedEvent, SyncedRoom, break_sends, break_timelines,
-    mend_sends, mend_timelines, messages_answer, messages_requests, mount_hierarchy, mount_messages, mount_room_state,
-    mount_sends,
+    mend_sends, mend_timelines, messages_answer, messages_requests, mount_event, mount_hierarchy, mount_messages,
+    mount_room_state, mount_sends,
 };
 use loaf_core::timeline::{Date, Delivery, LoadError, MediaError, SendError, TimelineRow, Timestamp};
 use loaf_desktop::ui::theme::Scheme;
@@ -2403,4 +2403,227 @@ fn a_click_on_a_mention_of_you_mentions_you() {
         sends.contents()[0]["m.mentions"],
         json!({ "user_ids": ["@alice:example.org"] })
     );
+}
+
+/// Mika's text `body`, replying to `to`.
+fn replying(id: &str, to: &str, body: &str) -> SyncedEvent {
+    SyncedEvent::raw(json!({
+        "type": "m.room.message",
+        "event_id": id,
+        "sender": "@mika:example.org",
+        "origin_server_ts": SENT + 1,
+        "content": {
+            "msgtype": "m.text",
+            "body": body,
+            "m.relates_to": { "m.in_reply_to": { "event_id": to } },
+        },
+    }))
+}
+
+/// The debug label of the line above the reply `id`.
+fn reply_line(id: &str) -> String {
+    format!("reply {id}")
+}
+
+/// Whether the row of message `id` is tinted as one jumped to.
+fn tinted(cx: &mut VisualTestContext, id: &str) -> bool {
+    let label = format!("message-row {id}");
+    if !is_shown(cx, &label) {
+        return false;
+    }
+    let scheme = cx.update(|_, cx| *cx.global::<Scheme>());
+    let row = bounds(cx, &label);
+    !fills(cx, scheme.accent_soft, row).is_empty()
+}
+
+/// Whether `label` is drawn inside the line above the reply `id`.
+fn in_reply_line(cx: &mut VisualTestContext, id: &str, label: &str) -> bool {
+    is_shown(cx, label) && bounds(cx, &reply_line(id)).contains(&bounds(cx, label).center())
+}
+
+/// Opens `general` holding `events`, and the server holding `held`, an
+/// event the room's rows don't; waits for its rows.
+fn open_replies<'app>(
+    cx: &'app mut TestAppContext,
+    ports: &Ports,
+    events: &[SyncedEvent],
+    held: Option<(&str, ResponseTemplate)>,
+) -> &'app mut VisualTestContext {
+    let (cx, _chat) = Chat::open_before(cx, ports, &[room("general", events)], async |server| {
+        if let Some((id, answer)) = held {
+            mount_event(&server.mock, GENERAL, id, answer).await;
+        }
+    });
+    pick(cx, "general");
+    cx
+}
+
+#[gpui::test]
+fn a_reply_shows_who_it_answers_and_what_they_said(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let events = [
+        wrote("$1", "nameless", "Hey can we fork OOYE"),
+        replying("$2", "$1", "Why lol?"),
+    ];
+    let cx = open_replies(cx, &ports, &events, None);
+    wait_for(cx, &reply_line("$2"));
+
+    assert!(in_reply_line(cx, "$2", &text("Hey can we fork OOYE")));
+    assert!(in_reply_line(cx, "$2", &text("nameless")));
+}
+
+#[gpui::test]
+fn a_replys_line_covers_a_spoiler(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let spoiled = SyncedEvent::raw(json!({
+        "type": "m.room.message",
+        "event_id": "$1",
+        "sender": "@nameless:example.org",
+        "origin_server_ts": SENT,
+        "content": {
+            "msgtype": "m.text",
+            "body": "she lives",
+            "format": "org.matrix.custom.html",
+            "formatted_body": "the end: <span data-mx-spoiler>she lives</span>",
+        },
+    }));
+    let cx = open_replies(cx, &ports, &[spoiled, replying("$2", "$1", "noo")], None);
+    wait_for(cx, &reply_line("$2"));
+
+    assert!(in_reply_line(cx, "$2", &text("the end: [spoiler]")));
+}
+
+#[gpui::test]
+fn a_reply_to_a_message_not_held_shows_it_once_fetched(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let earlier = SyncedEvent::message("$0", "@nameless:example.org", SENT - 1000, "m.text", "from long ago");
+    let answer = ResponseTemplate::new(200).set_body_json(earlier.to_json());
+    let cx = open_replies(cx, &ports, &[replying("$2", "$0", "what")], Some(("$0", answer)));
+
+    wait_until(cx, |cx| in_reply_line(cx, "$2", &text("from long ago")));
+}
+
+#[gpui::test]
+fn a_reply_says_so_while_what_it_answers_loads(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (held, responder) = HeldResponse::new(ResponseTemplate::new(200).set_body_json(json!({})));
+    let (cx, _chat) = Chat::open_before(
+        cx,
+        &ports,
+        &[room("general", &[replying("$2", "$0", "what")])],
+        async |server| {
+            Mock::given(method("GET"))
+                .and(path_regex("/event/"))
+                .respond_with(responder)
+                .mount(server.mock.server())
+                .await;
+        },
+    );
+    pick(cx, "general");
+
+    wait_until(cx, |cx| in_reply_line(cx, "$2", &text(messages::REPLY_LOADING)));
+    held.release();
+}
+
+#[gpui::test]
+fn a_reply_to_a_message_the_server_refuses_says_why(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let refused = matrix_error(403, "M_FORBIDDEN", json!({ "error": "You can't see this" }));
+    let cx = open_replies(cx, &ports, &[replying("$2", "$0", "what")], Some(("$0", refused)));
+
+    let why = messages::couldnt_load_replied_to(
+        SERVER,
+        &LoadError::Refused(Refusal {
+            code: "M_FORBIDDEN".to_owned(),
+            message: "You can't see this".to_owned(),
+        }),
+    );
+    wait_until(cx, |cx| in_reply_line(cx, "$2", &text(&why)));
+}
+
+#[gpui::test]
+fn a_reply_to_a_deleted_message_says_so(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let deletion = SyncedEvent::raw(json!({
+        "type": "m.room.redaction",
+        "event_id": "$r",
+        "sender": "@nameless:example.org",
+        "origin_server_ts": SENT,
+        "redacts": "$1",
+        "content": { "redacts": "$1" },
+    }));
+    let events = [
+        wrote("$1", "nameless", "oops"),
+        deletion,
+        replying("$2", "$1", "what was that"),
+    ];
+    let cx = open_replies(cx, &ports, &events, None);
+
+    wait_until(cx, |cx| in_reply_line(cx, "$2", &text(messages::REPLY_DELETED)));
+}
+
+#[gpui::test]
+fn a_click_on_a_replys_line_tints_what_it_answers(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let events = [
+        wrote("$1", "nameless", "Hey can we fork OOYE"),
+        replying("$2", "$1", "Why lol?"),
+    ];
+    let cx = open_replies(cx, &ports, &events, None);
+    wait_for(cx, &reply_line("$2"));
+
+    click(cx, &reply_line("$2"));
+
+    wait_until(cx, |cx| tinted(cx, "$1"));
+}
+
+#[gpui::test]
+#[expect(clippy::arithmetic_side_effects, reason = "window positions are small")]
+fn dragging_across_a_replys_line_jumps_nowhere(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let events = [
+        wrote("$1", "nameless", "Hey can we fork OOYE"),
+        replying("$2", "$1", "Why lol?"),
+    ];
+    let cx = open_replies(cx, &ports, &events, None);
+    wait_for(cx, &reply_line("$2"));
+    let line = bounds(cx, &reply_line("$2"));
+    let (from, to) = (
+        point(line.right() - px(40.0), line.center().y),
+        point(line.right() - px(4.0), line.center().y),
+    );
+
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+
+    assert!(!tinted(cx, "$1"));
+}
+
+#[gpui::test]
+fn a_click_on_a_reply_to_a_message_pages_back_loads_back_to_it(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let mut events = talk("new", SENT);
+    events.push(replying("$r", "$old5", "remember this?"));
+    let earlier = SyncedEvent::message("$old5", "@mika:example.org", SENT - 1995, "m.text", "old 5");
+    let mut later = None;
+    let (cx, chat) = Chat::open_before(cx, &ports, &[room("general", &events)], async |server| {
+        mount_event(
+            &server.mock,
+            GENERAL,
+            "$old5",
+            ResponseTemplate::new(200).set_body_json(earlier.to_json()),
+        )
+        .await;
+        later = Some(hold_older(server, &talk("mid", SENT - 1000), Some("before mid")).await);
+    });
+    later.unwrap().release();
+    chat.older.set(&talk("old", SENT - 2000), None);
+    pick(cx, "general");
+    wait_until(cx, |cx| in_reply_line(cx, "$r", &text("old 5")));
+
+    click(cx, &reply_line("$r"));
+
+    wait_until(cx, |cx| tinted(cx, "$old5"));
 }

@@ -17,13 +17,13 @@ use loaf_core::session::{Ended, Refusal, Unreachable};
 use loaf_core::settings::LinkPreviews;
 use loaf_core::test_support::{
     HeldResponse, RoomListAnswer, SLIDING_SYNC_PATH, SendAnswer, SyncedEvent, SyncedRoom, break_timelines,
-    mend_timelines, messages_answer, messages_requests, mount_messages, mount_room_state, mount_sends,
-    mount_sliding_sync, send_requests,
+    event_requests, mend_timelines, messages_answer, messages_requests, mount_event, mount_messages, mount_room_state,
+    mount_sends, mount_sliding_sync, send_requests,
 };
 use loaf_core::timeline::{
-    Blurhash, Date, Delivery, Draft, DraftPart, EventId, Image, ImageWanted, Load, LoadError, MediaError, Message,
-    MessageContent, Network, Notice, OlderLoad, Person, PixelSize, QueueError, RunPlace, SendError, SourceError,
-    Timeline, TimelineRow, TimelineState, TimelineStates, Timestamp, Unsent,
+    Blurhash, Date, Delivery, Draft, DraftPart, EventId, Excerpt, Image, ImageWanted, Load, LoadError, MediaError,
+    Message, MessageContent, Network, Notice, OlderLoad, Person, PixelSize, QueueError, Quoted, RunPlace, SendError,
+    SourceError, Timeline, TimelineRow, TimelineState, TimelineStates, Timestamp, Unsent,
 };
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
@@ -2496,4 +2496,178 @@ async fn the_people_to_mention_are_the_members_and_the_latest_speaker_first() {
         "@juno:example.org Juno",
     ];
     wait_until(async || people(&timeline) == wanted).await;
+}
+
+/// Juno's text `body`, replying to `to`.
+fn reply(id: &str, sent: u64, to: &str, body: &str) -> SyncedEvent {
+    SyncedEvent::raw(json!({
+        "type": "m.room.message",
+        "event_id": id,
+        "sender": "@juno:example.org",
+        "origin_server_ts": sent,
+        "content": {
+            "msgtype": "m.text",
+            "body": body,
+            "m.relates_to": { "m.in_reply_to": { "event_id": to } },
+        },
+    }))
+}
+
+/// What the row of the message `id` shows of the message it replies to.
+fn quoted(rows: &[TimelineRow], id: &str) -> Option<Quoted> {
+    rows.iter().find_map(|row| match row {
+        TimelineRow::Message(message) if message.id() == id => message.reply.as_ref().map(|reply| reply.quoted.clone()),
+        TimelineRow::Message(_) | TimelineRow::Day(_) | TimelineRow::Emote(_) => None,
+    })
+}
+
+/// Waits until the row of the reply `id` shows what `wanted` accepts.
+async fn wait_for_quote(timeline: &Timeline, id: &str, wanted: impl Fn(&Quoted) -> bool) {
+    Box::pin(quote_when(timeline, id, |quoted| wanted(quoted).then_some(()))).await;
+}
+
+/// Waits until `pick` takes something from what the row of the reply
+/// `id` shows, and gives it.
+async fn quote_when<T>(timeline: &Timeline, id: &str, pick: impl Fn(&Quoted) -> Option<T>) -> T {
+    let mut rows = timeline.rows();
+    let reached = timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(found) = quoted(rows.rows(), id).as_ref().and_then(&pick) {
+                return found;
+            }
+            assert!(rows.next().await.is_some(), "the rows ended");
+        }
+    })
+    .await;
+    reached.unwrap_or_else(|_| panic!("{id} never quoted as wanted; it quotes {:?}", quoted(rows.rows(), id)))
+}
+
+/// The excerpt a reply to `replied`, held in the room, shows.
+async fn excerpt_of(replied: SyncedEvent) -> Excerpt {
+    let fixture = room_holding(&[replied, reply("$2", SENT + 1000, "$1", "what")]).await;
+    let timeline = fixture.timeline();
+    quote_when(&timeline, "$2", |quoted| match quoted {
+        Quoted::Message { sender: _, excerpt } => Some(excerpt.clone()),
+        Quoted::Loading | Quoted::Deleted | Quoted::Failed(_) => None,
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_reply_to_a_held_message_quotes_its_sender_and_words() {
+    let fixture = room_holding(&[
+        text("$1", "mika", SENT, "Hey can we fork OOYE"),
+        reply("$2", SENT + 1000, "$1", "Why lol?"),
+    ])
+    .await;
+    let timeline = fixture.timeline();
+
+    wait_for_quote(&timeline, "$2", |quoted| {
+        matches!(quoted, Quoted::Message { sender, excerpt }
+            if sender.id.as_str() == "@mika:example.org"
+                && sender.name.as_deref() == Some("Mika")
+                && *excerpt == Excerpt::Words("Hey can we fork OOYE".to_owned()))
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_reply_to_a_message_not_held_quotes_it_once_fetched() {
+    let fixture = room_holding(&[reply("$2", SENT + 1000, "$0", "Why lol?")]).await;
+    let earlier = text("$0", "mika", SENT, "Hey can we fork OOYE");
+    mount_event(
+        &fixture.homeserver.mock,
+        ROOM,
+        "$0",
+        ResponseTemplate::new(200).set_body_json(earlier.to_json()),
+    )
+    .await;
+    let timeline = fixture.timeline();
+
+    wait_for_quote(&timeline, "$2", |quoted| {
+        matches!(quoted, Quoted::Message { sender: _, excerpt }
+            if *excerpt == Excerpt::Words("Hey can we fork OOYE".to_owned()))
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_replied_to_message_the_server_refuses_is_failed_and_asked_for_once() {
+    let fixture = room_holding(&[reply("$2", SENT + 1000, "$0", "Why lol?")]).await;
+    mount_event(
+        &fixture.homeserver.mock,
+        ROOM,
+        "$0",
+        ResponseTemplate::new(404).set_body_json(json!({ "errcode": "M_NOT_FOUND", "error": "Event not found." })),
+    )
+    .await;
+    let timeline = fixture.timeline();
+    wait_for_quote(&timeline, "$2", |quoted| {
+        matches!(quoted, Quoted::Failed(LoadError::Refused(_)))
+    })
+    .await;
+
+    fixture.sync(&[text("$3", "mika", SENT + 2000, "anyone?")]);
+    let mut rows = timeline.rows();
+    wait_for_lines(
+        &mut rows,
+        &[
+            day(SENT),
+            "lead $2 Juno text: Why lol?".to_owned(),
+            "lead $3 Mika text: anyone?".to_owned(),
+        ],
+    )
+    .await;
+    sleep(Duration::from_millis(200)).await;
+
+    assert_eq!(event_requests(&fixture.homeserver.mock, ROOM, "$0").await, 1);
+}
+
+#[tokio::test]
+async fn a_reply_to_a_deleted_message_says_so() {
+    let fixture = room_holding(&[
+        text("$1", "mika", SENT, "oops"),
+        event(
+            "$r",
+            SENT + 500,
+            "m.room.redaction",
+            &json!({ "redacts": "$1" }),
+            &json!({ "redacts": "$1" }),
+        ),
+        reply("$2", SENT + 1000, "$1", "what was that"),
+    ])
+    .await;
+    let timeline = fixture.timeline();
+
+    wait_for_quote(&timeline, "$2", |quoted| *quoted == Quoted::Deleted).await;
+}
+
+#[tokio::test]
+async fn an_excerpt_is_one_line() {
+    let excerpt = Box::pin(excerpt_of(text("$1", "mika", SENT, "Hey can we\n\nfork  OOYE"))).await;
+    assert_eq!(excerpt, Excerpt::Words("Hey can we fork OOYE".to_owned()));
+}
+
+#[tokio::test]
+async fn an_excerpt_covers_a_spoiler() {
+    let content = json!({
+        "msgtype": "m.text",
+        "body": "she lives",
+        "format": "org.matrix.custom.html",
+        "formatted_body": "the end: <span data-mx-spoiler>she lives</span>",
+    });
+    let excerpt = Box::pin(excerpt_of(event("$1", SENT, "m.room.message", &content, &json!({})))).await;
+    assert_eq!(excerpt, Excerpt::Words("the end: [spoiler]".to_owned()));
+}
+
+#[tokio::test]
+async fn an_emotes_excerpt_is_its_action() {
+    let excerpt = Box::pin(excerpt_of(said("$1", "mika", SENT, "m.emote", "waves"))).await;
+    assert_eq!(excerpt, Excerpt::Emote("waves".to_owned()));
+}
+
+#[tokio::test]
+async fn an_images_excerpt_says_image() {
+    let excerpt = Box::pin(excerpt_of(image_event("$1", SENT, "pic", &json!({})))).await;
+    assert_eq!(excerpt, Excerpt::Image);
 }

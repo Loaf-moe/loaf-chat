@@ -6,6 +6,7 @@ mod pictures;
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::sync::Arc;
+use core::time::Duration;
 
 use gpui::{
     AnchoredPositionMode, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Global,
@@ -21,8 +22,9 @@ use loaf_core::rooms::RoomId;
 use loaf_core::session::UserId;
 use loaf_core::settings::DevMode;
 use loaf_core::timeline::{
-    Date, Delivery, Draft, EventId, Formatted, Image, ImageWanted, Load, MessageContent, Network, OlderLoad, Person,
-    PixelSize, QueueError, RunPlace, SendError, Sender, Timeline, TimelineRow, TimelineState, Unsent,
+    Date, Delivery, Draft, EventId, Excerpt, Formatted, Image, ImageWanted, Load, MessageContent, Network, OlderLoad,
+    Person, PixelSize, QueueError, Quoted, Reply, RunPlace, SendError, Sender, Timeline, TimelineRow, TimelineState,
+    Unsent,
 };
 use pictures::{Changed, LinkShown, Pictures, load, pixels_of, release};
 
@@ -32,7 +34,9 @@ use crate::ui::lightbox::Lightbox;
 use crate::ui::link_card::LinkCard;
 use crate::ui::list_row::Lead;
 use crate::ui::menu::Menu;
-use crate::ui::message::{DayLabel, EmoteRow, LinkPreview, LoadNotice, MessageBody, MessageRow, Remedy};
+use crate::ui::message::{
+    DayLabel, EmoteRow, LinkPreview, LoadNotice, MessageBody, MessageRow, Quote, Remedy, ReplyLine,
+};
 use crate::ui::message_box::{MessageBox, Suggestion};
 use crate::ui::message_list::{ListChange, MessageList, MessageListState};
 use crate::ui::pane_header::PaneHeader;
@@ -45,6 +49,8 @@ use crate::ui::theme::SPACE_4;
 
 /// How wide a message's menu is.
 const MENU_WIDTH: f32 = 200.0;
+/// How long a message jumped to stays tinted.
+const FLASH: Duration = Duration::from_millis(1500);
 
 /// One room's messages, beside the column its row was picked in.
 pub struct Conversation {
@@ -74,6 +80,11 @@ pub struct Conversation {
     menu: Option<MessageMenu>,
     /// A message's source shown over the window.
     source: Option<ShowingSource>,
+    /// The message a reply's line was clicked to jump to, while older
+    /// pages load to find it.
+    jumping: Option<EventId>,
+    /// The message just jumped to, tinted for a moment.
+    flash: Option<Flash>,
     /// The app's settings, which say whether dev mode is on.
     _settings: Entity<ObservedSettings>,
     /// Follows dev mode as the settings change.
@@ -213,12 +224,14 @@ impl Conversation {
                     }
                 });
                 this.load_older_when_due(cx);
+                this.go_on_jumping(cx);
                 cx.notify();
             }),
             cx.observe(&timeline, |this, _, cx| {
                 // What is over the first row follows the load state.
                 this.list.update(cx, MessageListState::redraw_above);
                 this.load_older_when_due(cx);
+                this.go_on_jumping(cx);
                 cx.notify();
             }),
             cx.observe(&list, |this, _, cx| this.load_older_when_due(cx)),
@@ -251,6 +264,8 @@ impl Conversation {
             dev_mode,
             menu: None,
             source: None,
+            jumping: None,
+            flash: None,
             _dev_mode: cx.observe(&settings, |this, settings, cx| {
                 this.dev_mode = settings.read(cx).settings().dev_mode();
                 if this.dev_mode == DevMode::Off {
@@ -644,6 +659,50 @@ impl Conversation {
         cx.notify();
     }
 
+    /// Scrolls to the message `to` and tints it for a moment; loads older
+    /// pages until it is found when it isn't held yet.
+    fn jump_to(&mut self, to: EventId, cx: &mut Context<Self>) {
+        self.jumping = Some(to);
+        self.go_on_jumping(cx);
+    }
+
+    /// Takes the jump a step on: scrolls to the message once a row shows
+    /// it, else asks for an older page while there may be more. Reaching
+    /// the room's start ends it.
+    fn go_on_jumping(&mut self, cx: &mut Context<Self>) {
+        let Some(to) = self.jumping.clone() else {
+            return;
+        };
+        let timeline = self.timeline.read(cx);
+        if let Some(index) = timeline.rows().iter().position(|row| row.event() == Some(&to)) {
+            self.jumping = None;
+            self.list.update(cx, |list, cx| list.scroll_to_row(index, cx));
+            self.flash = Some(Flash {
+                event: to,
+                _ending: cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(FLASH).await;
+                    drop(this.update(cx, |this, cx| {
+                        this.flash = None;
+                        cx.notify();
+                    }));
+                }),
+            });
+            cx.notify();
+            return;
+        }
+        match timeline.state().older {
+            OlderLoad::Start => {
+                tracing::warn!(
+                    event = to.as_str(),
+                    "the room's start came before the message a reply answers"
+                );
+                self.jumping = None;
+            }
+            OlderLoad::More => timeline.load_older(),
+            OlderLoad::Loading | OlderLoad::Failed(_) => {}
+        }
+    }
+
     /// Asks for a page of older messages when the list is near its top,
     /// or shows no row at all: a room whose held events all fold into
     /// other messages. The timeline takes the ask only when there may be
@@ -664,7 +723,10 @@ impl Conversation {
         let pictures = self.pictures.clone();
         let server = self.server.clone();
         let above = self.server.clone();
-        let today = Date::today();
+        let now = ListNow {
+            today: Date::today(),
+            flashed: self.flash.as_ref().map(|flash| flash.event.clone()),
+        };
         let dev_mode = self.dev_mode == DevMode::On;
         MessageList::new(
             "messages",
@@ -673,7 +735,7 @@ impl Conversation {
                 rows.read(cx).rows().get(index).cloned().map_or_else(
                     || div().into_any_element(),
                     |row| {
-                        let drawn = row.draw(today, &server, &conversation, &pictures, window, cx);
+                        let drawn = row.draw(&now, &server, &conversation, &pictures, window, cx);
                         if dev_mode {
                             row.offering_menu(drawn, &conversation)
                         } else {
@@ -834,6 +896,64 @@ fn spoilers_of(
     Spoilers::new(revealed, on_reveal)
 }
 
+/// What the list's rows draw against this frame.
+struct ListNow {
+    /// The day it is, which a day's label reads against.
+    today: Date,
+    /// The message just jumped to, tinted for a moment.
+    flashed: Option<EventId>,
+}
+
+impl ListNow {
+    /// Whether `row` is the message tinted as jumped to.
+    fn tints(&self, row: &ShownRow) -> bool {
+        self.flashed.is_some() && row.event() == self.flashed.as_ref()
+    }
+}
+
+/// A message just jumped to, tinted until its moment is up.
+struct Flash {
+    /// The message.
+    event: EventId,
+    /// Takes the tint off once the moment is up.
+    _ending: Task<()>,
+}
+
+/// The line above a reply answering `reply`, a click on which has
+/// `conversation` jump to the message it answers once it is known. A
+/// failure names `server`.
+fn reply_line(reply: &Reply, server: &str, conversation: &WeakEntity<Conversation>) -> ReplyLine {
+    let quote = match &reply.quoted {
+        Quoted::Loading => Quote::Note(messages::REPLY_LOADING.into()),
+        Quoted::Deleted => Quote::Note(messages::REPLY_DELETED.into()),
+        Quoted::Failed(error) => Quote::Note(messages::couldnt_load_replied_to(server, error).into()),
+        Quoted::Message { sender, excerpt } => {
+            let name = shown_name(sender);
+            let excerpt = match excerpt {
+                Excerpt::Words(words) => words.clone(),
+                Excerpt::Emote(action) => messages::replied_emote(name, action),
+                Excerpt::Image => messages::REPLY_IMAGE.to_owned(),
+                Excerpt::Other => messages::REPLY_OTHER.to_owned(),
+            };
+            Quote::Message {
+                person: sender.id.clone(),
+                name: name.to_owned().into(),
+                excerpt: excerpt.into(),
+            }
+        }
+    };
+    let line = ReplyLine::new(quote);
+    match reply.quoted {
+        Quoted::Message { sender: _, excerpt: _ } => {
+            let (to, conversation) = (reply.to.clone(), conversation.clone());
+            line.on_jump(move |_, cx| {
+                drop(conversation.update(cx, |conversation, cx| conversation.jump_to(to.clone(), cx)));
+            })
+        }
+        Quoted::Loading | Quoted::Deleted | Quoted::Failed(_) => line,
+    }
+}
+
 /// What a click on a person's name, avatar or mention does: mention them
 /// in `conversation`'s message box.
 fn mentioning(conversation: &WeakEntity<Conversation>) -> OnPerson {
@@ -893,6 +1013,8 @@ enum ShownRow {
         delivery: ShownDelivery,
         /// Whether it mentions the account.
         mentions_you: bool,
+        /// The message it replies to, when it is a reply.
+        reply: Option<Box<Reply>>,
     },
     /// A message under another from the same sender.
     Continued {
@@ -965,6 +1087,7 @@ impl From<&TimelineRow> for ShownRow {
                         body,
                         delivery,
                         mentions_you: message.mentions_you,
+                        reply: message.reply.clone(),
                     },
                     RunPlace::Continued => Self::Continued {
                         id,
@@ -1090,6 +1213,7 @@ impl ShownRow {
                 body: _,
                 delivery: _,
                 mentions_you: _,
+                reply: _,
             }
             | Self::Continued {
                 id,
@@ -1122,6 +1246,7 @@ impl ShownRow {
                 body: _,
                 delivery,
                 mentions_you: _,
+                reply: _,
             }
             | Self::Continued {
                 id: _,
@@ -1144,12 +1269,13 @@ impl ShownRow {
         }
     }
 
-    /// The row as it draws; a day's label reads against `today`, a failed
-    /// message names `server`, its buttons act on `conversation`, and an
-    /// image is as `pictures` has it.
+    /// The row as it draws; a day's label reads against `now`'s day, the
+    /// message `now` tints is tinted, a failed message names `server`, its
+    /// buttons act on `conversation`, and an image is as `pictures` has
+    /// it.
     fn draw(
         &self,
-        today: Date,
+        now: &ListNow,
         server: &str,
         conversation: &WeakEntity<Conversation>,
         pictures: &Entity<Pictures>,
@@ -1159,7 +1285,7 @@ impl ShownRow {
         match self {
             Self::Day { day, written } => {
                 let label =
-                    messages::near_day_label(*day, today).map_or_else(|| written.clone(), SharedString::new_static);
+                    messages::near_day_label(*day, now.today).map_or_else(|| written.clone(), SharedString::new_static);
                 DayLabel::new(label).into_any_element()
             }
             Self::Lead {
@@ -1171,12 +1297,17 @@ impl ShownRow {
                 body,
                 delivery,
                 mentions_you,
+                reply,
             } => {
                 let body = body.draw(id, conversation, pictures, window, cx);
-                let row = MessageRow::lead(id.clone(), person.clone(), name.clone(), time.clone(), body)
+                let mut row = MessageRow::lead(id.clone(), person.clone(), name.clone(), time.clone(), body)
                     .network(*network)
                     .mentions_you(*mentions_you)
+                    .flashed(now.tints(self))
                     .on_person(mentioning(conversation));
+                if let Some(reply) = reply {
+                    row = row.reply(reply_line(reply, server, conversation));
+                }
                 delivery.show_on(row, server, conversation).into_any_element()
             }
             Self::Continued {
@@ -1188,6 +1319,7 @@ impl ShownRow {
                 let body = body.draw(id, conversation, pictures, window, cx);
                 let row = MessageRow::continued(id.clone(), body)
                     .mentions_you(*mentions_you)
+                    .flashed(now.tints(self))
                     .on_person(mentioning(conversation));
                 delivery.show_on(row, server, conversation).into_any_element()
             }
@@ -1206,6 +1338,7 @@ impl ShownRow {
             )
             .network(*network)
             .mentions_you(*mentions_you)
+            .flashed(now.tints(self))
             .on_person(mentioning(conversation))
             .into_any_element(),
         }
