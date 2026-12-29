@@ -835,6 +835,9 @@ pub struct TextMark {
     /// A mention of you (`<span data-mention="you">`): drawn as a pill in
     /// its own style.
     pub own_mention: bool,
+    /// A name (`<span data-name>`): a link inside draws in the style's
+    /// foreground.
+    pub name: bool,
 }
 
 impl TextMark {
@@ -886,6 +889,12 @@ impl TextMark {
         self
     }
 
+    /// Mark the text as a name, whose link draws in the style's foreground.
+    pub fn name(mut self) -> Self {
+        self.name = true;
+        self
+    }
+
     /// Mark the text as a mention of you, drawn as a pill in its own style.
     pub fn own_mention(mut self) -> Self {
         self.mention = true;
@@ -902,6 +911,7 @@ impl TextMark {
         self.spoiler |= other.spoiler;
         self.mention |= other.mention;
         self.own_mention |= other.own_mention;
+        self.name |= other.name;
         if other.highlight.is_some() {
             self.highlight = other.highlight;
         }
@@ -1851,8 +1861,8 @@ impl Paragraph {
                 if style.spoiler {
                     spoilers.push(inner_range.clone());
                 }
-                if style.mention {
-                    mentions.push((inner_range.clone(), mention_style(style, node_cx)));
+                if let Some(drawn) = plain_style(style, node_cx) {
+                    mentions.push((inner_range.clone(), drawn));
                 }
                 node_highlights.push((inner_range, highlight));
             }
@@ -3090,9 +3100,21 @@ fn mention_style(mark: &TextMark, node_cx: &NodeContext) -> StyleRefinement {
     }
 }
 
-/// Gives each mention range in `highlights` the color of its style, with
-/// no underline: applied after the marks combine, so a link around or
-/// inside a mention keeps its hitbox but not its color or underline.
+/// The style a link inside `mark` draws in instead of a link's: a
+/// mention's, or a name's, which is the style's foreground.
+fn plain_style(mark: &TextMark, node_cx: &NodeContext) -> Option<StyleRefinement> {
+    if mark.mention {
+        Some(mention_style(mark, node_cx))
+    } else if mark.name {
+        Some(StyleRefinement::default().text_color(node_cx.style.foreground()))
+    } else {
+        None
+    }
+}
+
+/// Gives each mention or name range in `highlights` the color of its
+/// style, with no underline: applied after the marks combine, so a link
+/// around or inside one keeps its hitbox but not its color or underline.
 fn style_mentions(
     highlights: Vec<(Range<usize>, InlineHighlight)>,
     mentions: &[(Range<usize>, StyleRefinement)],
@@ -3314,8 +3336,8 @@ impl Paragraph {
                     if style.spoiler {
                         spoilers.push(inner_range.clone());
                     }
-                    if style.mention {
-                        mentions.push((inner_range.clone(), mention_style(style, node_cx)));
+                    if let Some(drawn) = plain_style(style, node_cx) {
+                        mentions.push((inner_range.clone(), drawn));
                     }
 
                     node_highlights.push((inner_range, highlight));
@@ -3598,8 +3620,8 @@ impl Paragraph {
                 if style.spoiler {
                     spoilers.push(inner_range.clone());
                 }
-                if style.mention {
-                    mentions.push((inner_range.clone(), mention_style(style, node_cx)));
+                if let Some(drawn) = plain_style(style, node_cx) {
+                    mentions.push((inner_range.clone(), drawn));
                 }
                 node_highlights.push((inner_range, highlight));
             }

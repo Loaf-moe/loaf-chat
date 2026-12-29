@@ -437,6 +437,9 @@ fn parse_paragraph(paragraph: &mut HtmlParagraph, node: &Rc<Node>) {
             local_name!("span") if has_attr(attrs, "data-mx-spoiler") => {
                 merge_children_with_mark(node, paragraph, Some(TextMark::default().spoiler()));
             }
+            local_name!("span") if has_attr(attrs, "data-name") => {
+                merge_children_with_mark(node, paragraph, Some(TextMark::default().name()));
+            }
             local_name!("span") if has_attr(attrs, "data-mention") => {
                 let whom = attr_value(attrs, LocalName::from("data-mention"));
                 let mark = if whom.as_deref() == Some("you") {

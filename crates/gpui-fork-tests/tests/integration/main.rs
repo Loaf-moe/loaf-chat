@@ -17,6 +17,8 @@ mod img;
 #[cfg(test)]
 mod mention;
 #[cfg(test)]
+mod name;
+#[cfg(test)]
 mod spoiler;
 #[cfg(test)]
 mod support;
