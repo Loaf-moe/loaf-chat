@@ -34,6 +34,7 @@ macro_rules! icon_names {
 }
 
 icon_names! {
+    ArrowDown => "arrow-down",
     ArrowLeft => "arrow-left",
     Check => "check",
     ChevronsUpDown => "chevrons-up-down",

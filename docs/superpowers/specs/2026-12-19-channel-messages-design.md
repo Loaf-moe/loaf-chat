@@ -191,6 +191,14 @@ All of this is drawn on the wires' Messages page, light and dark.
   and the server's cause. A click on a line that shows the message (not
   a drag) scrolls it to the top of the list and tints it `accent-soft`
   for 1.5s, loading older pages until it shows or the room's start.
+- **Jump to latest**: once more than the list's height of rows is below
+  what it shows, a Secondary Sm button, "Jump to latest" with a down
+  arrow and `shadow-md`, floats `space-3` over the list's bottom edge and
+  `space-4` in from its right, rising 8px and fading in over
+  `duration-base`. A click puts the list a screen above its end and
+  glides it down the last screen over `duration-base` (`ease-out`), then
+  follows new rows again; the wheel stops a glide where it is. Under
+  reduced motion the click lands at the end at once.
 - **Messages that mention you** (a message or emote your notification
   rules highlight: `m.mentions` naming you, your name in an older
   client's message, `@room`, your keywords) sit on `accent-soft` with a

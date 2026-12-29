@@ -2627,3 +2627,24 @@ fn a_click_on_a_reply_to_a_message_pages_back_loads_back_to_it(cx: &mut TestAppC
 
     wait_until(cx, |cx| tinted(cx, "$old5"));
 }
+
+#[gpui::test]
+fn the_jump_button_takes_a_room_back_to_its_newest_message(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let general = room("general", &talk("new", SENT));
+    let (cx, _chat) = Chat::open(cx, &ports, &[general]);
+    pick(cx, "general");
+    wait_for(cx, &text("new 39"));
+    scroll_up_to(cx, &text("new 0"));
+    wait_for(cx, &button(messages::JUMP_TO_LATEST));
+
+    click(cx, &button(messages::JUMP_TO_LATEST));
+
+    wait_until(cx, |cx| {
+        cx.executor().advance_clock(Duration::from_millis(20));
+        cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+        });
+        is_shown(cx, &text("new 39")) && !is_shown(cx, &button(messages::JUMP_TO_LATEST))
+    });
+}

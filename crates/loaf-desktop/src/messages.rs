@@ -1010,6 +1010,8 @@ pub fn replied_emote(name: &str, action: &str) -> String {
     format!("* {name} {action}")
 }
 
+/// The button that takes a message list back to its newest message.
+pub const JUMP_TO_LATEST: &str = "Jump to latest";
 /// The send button's label.
 pub const SEND: &str = "Send";
 /// The button that takes a failed message out of the queue.
