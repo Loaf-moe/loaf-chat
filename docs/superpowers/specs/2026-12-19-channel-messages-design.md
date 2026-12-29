@@ -153,7 +153,12 @@ All of this is drawn on the wires' Messages page, light and dark.
   name the person goes by in the room now, from the room's state and the
   renames, joins and leaves since, or the link's own words when Loaf
   knows no name, or their id when the link has none. A mention inside a
-  spoiler is only its words.
+  spoiler is only its words. A mention of you is solid `accent` with
+  `on-accent` text.
+- **Messages that mention you** (a message or emote your notification
+  rules highlight: `m.mentions` naming you, your name in an older
+  client's message, `@room`, your keywords) sit on `accent-soft` with a
+  2px `accent` bar at the row's left edge, under the pointer too.
 - **Emotes** (`m.emote`) stand on their own line: the sender's name then
   the action, "Mika waves", in Lora italic and `ink-muted`, with no avatar,
   name header or time, lined up with the message text. An action in Matrix

@@ -65,6 +65,9 @@ pub struct Message {
     pub place: RunPlace,
     /// What it shows.
     pub content: MessageContent,
+    /// Whether it mentions the account, by the account's notification
+    /// rules.
+    pub mentions_you: bool,
 }
 
 impl Message {
@@ -230,6 +233,9 @@ pub struct Emote {
     pub action: String,
     /// The action with its formatting, when it has any that shows.
     pub formatted: Option<Formatted>,
+    /// Whether it mentions the account, by the account's notification
+    /// rules.
+    pub mentions_you: bool,
 }
 
 /// A chat network a bridge brings people in from.
@@ -379,6 +385,8 @@ pub(crate) struct Event {
     pub sent: Timestamp,
     /// What it holds.
     pub content: Content,
+    /// Whether it mentions the account.
+    pub mentions_you: bool,
 }
 
 /// What an event holds.
@@ -427,6 +435,7 @@ impl Event {
                 sent: self.sent,
                 action,
                 formatted,
+                mentions_you: self.mentions_you,
             }),
             Content::Message(content) => TimelineRow::Message(Message {
                 delivery: Delivery::Sent(self.id),
@@ -434,6 +443,7 @@ impl Event {
                 sent: self.sent,
                 place,
                 content,
+                mentions_you: self.mentions_you,
             }),
         }
     }
@@ -455,6 +465,7 @@ impl UnsentText {
                 body: self.body,
                 formatted: None,
             }),
+            mentions_you: false,
         }
     }
 }
@@ -486,6 +497,7 @@ mod unit_tests {
             sender: sender(user),
             sent: Timestamp::from_millis(0),
             content,
+            mentions_you: false,
         })
     }
 

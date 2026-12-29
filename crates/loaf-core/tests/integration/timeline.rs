@@ -64,9 +64,18 @@ fn room(members: &[(&str, &str)], events: &[SyncedEvent]) -> SyncedRoom {
 /// Signs in to an account whose [`ROOM`] holds `events`, and waits for the
 /// first sync to finish.
 async fn room_holding(events: &[SyncedEvent]) -> Fixture {
+    room_among(
+        vec![("@mika:example.org", "Mika"), ("@juno:example.org", "Juno")],
+        events,
+    )
+    .await
+}
+
+/// Signs in to an account whose [`ROOM`] has `members` and holds `events`,
+/// and waits for the first sync to finish.
+async fn room_among(members: Vec<(&'static str, &'static str)>, events: &[SyncedEvent]) -> Fixture {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
-    let members = vec![("@mika:example.org", "Mika"), ("@juno:example.org", "Juno")];
     let answer = mount_sliding_sync(&homeserver.mock, &[room(&members, events)], 1).await;
     let core = launch_signed_in(&homeserver, &device).await;
     let states = account(&core).unwrap().rooms().sync().unwrap();
@@ -2302,4 +2311,60 @@ async fn a_mention_reads_the_name_its_person_took_since() {
     ]);
 
     wait_for_notice(&mut rows, "ask <span data-mention>@Miko</span>").await;
+}
+
+/// [`room_holding`], with the account among its members, which the SDK
+/// needs to tell what mentions it.
+async fn room_with_you(events: &[SyncedEvent]) -> Fixture {
+    room_among(
+        vec![
+            ("@mika:example.org", "Mika"),
+            ("@juno:example.org", "Juno"),
+            ("@alice:example.org", "Alice"),
+        ],
+        events,
+    )
+    .await
+}
+
+/// A message of `msgtype` from Mika whose `m.mentions` names `user`.
+fn naming(id: &str, sent: u64, msgtype: &str, user: &str) -> SyncedEvent {
+    let content = json!({
+        "msgtype": msgtype,
+        "body": "hey",
+        "m.mentions": { "user_ids": [user] },
+    });
+    event(id, sent, "m.room.message", &content, &json!({}))
+}
+
+#[tokio::test]
+async fn a_message_naming_the_account_mentions_you() {
+    let fixture = room_with_you(&[
+        naming("$1", SENT, "m.text", "@alice:example.org"),
+        naming("$2", SENT.saturating_add(1), "m.text", "@juno:example.org"),
+    ])
+    .await;
+    let timeline = fixture.timeline();
+    let mut rows = timeline.rows();
+    wait_until(async || message(rows.rows(), "$2").is_some() || rows.next().await.is_none()).await;
+
+    assert!(message(rows.rows(), "$1").unwrap().mentions_you);
+    assert!(!message(rows.rows(), "$2").unwrap().mentions_you);
+}
+
+#[tokio::test]
+async fn an_emote_naming_the_account_mentions_you() {
+    let fixture = room_with_you(&[naming("$1", SENT, "m.emote", "@alice:example.org")]).await;
+    let timeline = fixture.timeline();
+    let mut rows = timeline.rows();
+    wait_until(async || {
+        rows.rows().iter().any(|row| matches!(row, TimelineRow::Emote(_))) || rows.next().await.is_none()
+    })
+    .await;
+
+    let emote = rows.rows().iter().find_map(|row| match row {
+        TimelineRow::Emote(emote) => Some(emote.clone()),
+        TimelineRow::Day(_) | TimelineRow::Message(_) => None,
+    });
+    assert!(emote.unwrap().mentions_you);
 }

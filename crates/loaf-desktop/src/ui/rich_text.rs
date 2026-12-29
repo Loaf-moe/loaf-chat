@@ -112,6 +112,11 @@ impl RenderOnce for RichText {
                     .text_color(scheme.accent_strong)
                     .rounded(RADIUS_SM),
             )
+            .with_own_mention_style(
+                StyleRefinement::default()
+                    .bg(scheme.accent)
+                    .text_color(scheme.on_accent),
+            )
             .with_paragraph_gap(rems(0.5))
             .with_blockquote_style(quote);
         self.text_style

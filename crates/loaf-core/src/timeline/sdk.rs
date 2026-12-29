@@ -139,9 +139,9 @@ impl LiveTimeline {
     /// room's state, asked of the server now, arrives.
     pub(crate) async fn items(&self) -> (Vec<Item>, impl Stream<Item = Vec<Item>> + Send + use<>) {
         let (mut items, changes) = self.0.subscribe().await;
-        let mut state = RoomState::default();
-        let now = core_items(&items, &state);
         let room = self.0.room().clone();
+        let mut state = RoomState::of(&room);
+        let now = core_items(&items, &state);
         let found = stream::once(async move { room_state(&room).await }).map(Change::State);
         let later = stream::select(changes.map(Change::Items), found).filter_map(move |change| {
             let shows_more = match change {
@@ -349,13 +349,26 @@ enum Change {
     State(RoomState),
 }
 
-/// What a room's state says, as far as its timeline reads it.
+/// What a room's state says, as far as its timeline reads it, and who
+/// the account is in it.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 struct RoomState {
     /// The bridges in the room.
     bridges: Bridges,
     /// The names its people go by.
     names: Names,
+    /// The account.
+    you: Option<UserId>,
+}
+
+impl RoomState {
+    /// Nothing known of `room`'s state yet, but who the account is.
+    fn of(room: &Room) -> Self {
+        Self {
+            you: Some(UserId::from(room.own_user_id())),
+            ..Self::default()
+        }
+    }
 }
 
 /// `room`'s state, asked of the server: sync carries neither bridge state
@@ -369,10 +382,11 @@ async fn room_state(room: &Room) -> RoomState {
         Ok(state) => RoomState {
             bridges: Bridges::from_events(state.room_state.iter().map(|event| event.json().get())),
             names: Names::from_events(state.room_state.iter().map(|event| event.json().get())),
+            ..RoomState::of(room)
         },
         Err(error) => {
             tracing::warn!(room = %room.room_id(), %error, "couldn't ask for the room's state");
-            RoomState::default()
+            RoomState::of(room)
         }
     }
 }
@@ -539,7 +553,7 @@ impl Event {
     /// `None` for an item with no content to show, which a synced event
     /// always has.
     fn from_sdk(item: &EventTimelineItem, id: &ruma::EventId, state: &RoomState) -> Option<Self> {
-        let Some(content) = Content::from_sdk(item, &state.names) else {
+        let Some(content) = Content::from_sdk(item, state) else {
             tracing::warn!(item = ?item.identifier(), "skipping a timeline item with no JSON");
             return None;
         };
@@ -548,28 +562,29 @@ impl Event {
             sender: Sender::from_sdk(item, &state.bridges),
             sent: Timestamp::from(item.timestamp()),
             content,
+            mentions_you: item.is_highlighted(),
         })
     }
 }
 
 impl Content {
     /// What the SDK's item holds: a text, a notice or an emote by its
-    /// body, with its mentions named as `names` has them, and any other
+    /// body, with its mentions named as `state` has them, and any other
     /// event by its JSON. `None` for an event shown by its JSON that has
     /// none.
-    fn from_sdk(item: &EventTimelineItem, names: &Names) -> Option<Self> {
+    fn from_sdk(item: &EventTimelineItem, state: &RoomState) -> Option<Self> {
         Some(match item.content().as_message().map(timeline::Message::msgtype) {
             Some(MessageType::Text(text)) => Self::Message(MessageContent::Text(Text {
                 body: text.body.clone(),
-                formatted: formatted(&text.body, text.formatted.as_ref(), names),
+                formatted: formatted(&text.body, text.formatted.as_ref(), state),
             })),
             Some(MessageType::Notice(notice)) => Self::Message(MessageContent::Notice(Notice {
                 body: notice.body.clone(),
-                formatted: formatted(&notice.body, notice.formatted.as_ref(), names),
+                formatted: formatted(&notice.body, notice.formatted.as_ref(), state),
             })),
             Some(MessageType::Emote(emote)) => Self::Emote {
                 action: emote.body.clone(),
-                formatted: formatted(&emote.body, emote.formatted.as_ref(), names),
+                formatted: formatted(&emote.body, emote.formatted.as_ref(), state),
             },
             Some(MessageType::Image(image)) => Self::Message(MessageContent::Image(Image::from_sdk(image, item))),
             Some(other) if other.msgtype() == LOAF_GIF => match Image::from_loaf_gif(other) {
@@ -928,13 +943,13 @@ impl From<MilliSecondsSinceUnixEpoch> for Timestamp {
     }
 }
 
-/// The formatted text a message holds, with its mentions named as `names`
+/// The formatted text a message holds, with its mentions named as `state`
 /// has them: its `html`, when that is HTML with something that shows, else
 /// its plain `body` when that has web links.
-fn formatted(body: &str, html: Option<&FormattedBody>, names: &Names) -> Option<Formatted> {
+fn formatted(body: &str, html: Option<&FormattedBody>, state: &RoomState) -> Option<Formatted> {
     let html = html.filter(|html| html.format == MessageFormat::Html);
     html.map_or_else(|| Formatted::from_plain(body), |html| Formatted::from_html(&html.body))
-        .map(|formatted| formatted.named(names))
+        .map(|formatted| formatted.named(&state.names, state.you.as_ref()))
 }
 
 /// `json` laid out with indents; as it is if it doesn't parse, which JSON

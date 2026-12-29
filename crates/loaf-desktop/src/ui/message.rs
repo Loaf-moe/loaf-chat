@@ -39,6 +39,8 @@ const AVATAR_DROP: Pixels = px(1.0);
 /// Where a row's words start when no avatar leads it, under a lead's
 /// text: `space-4`, the avatar's 40 and `space-3`.
 const INDENT: Pixels = px(68.0);
+/// The bar at the left edge of a message that mentions you.
+const MENTION_BAR: Pixels = px(2.0);
 /// The space between a failed message's alert icon and its sentence.
 const PROBLEM_GAP: Pixels = px(6.0);
 /// The emote's font size.
@@ -126,6 +128,8 @@ pub struct MessageRow {
     body: MessageBody,
     /// What became of it.
     delivery: Delivery,
+    /// Whether it mentions the account.
+    mentions_you: bool,
 }
 
 impl MessageRow {
@@ -148,6 +152,7 @@ impl MessageRow {
             }),
             body,
             delivery: Delivery::Sent,
+            mentions_you: false,
         }
     }
 
@@ -158,6 +163,7 @@ impl MessageRow {
             head: None,
             body,
             delivery: Delivery::Sent,
+            mentions_you: false,
         }
     }
 
@@ -168,6 +174,14 @@ impl MessageRow {
         if let Some(head) = &mut self.head {
             head.network = network;
         }
+        self
+    }
+
+    /// Shows the message as one that mentions the account when
+    /// `mentions_you` says: tinted, with a bar at its left edge.
+    #[must_use]
+    pub const fn mentions_you(mut self, mentions_you: bool) -> Self {
+        self.mentions_you = mentions_you;
         self
     }
 
@@ -242,6 +256,9 @@ enum RowFill {
     Hover,
     /// `danger-soft`, under the pointer too: a message that failed.
     Danger,
+    /// `accent-soft` with an `accent` bar at its left edge, under the
+    /// pointer too: a message that mentions you.
+    Mention,
 }
 
 /// A row as wide as the list, `space-4` at each side, with its words
@@ -260,6 +277,15 @@ fn draw_row(id: &SharedString, left: Pixels, fill: RowFill, scheme: &Scheme) -> 
             row.py(ROW_PAD).hover(move |row| row.bg(hover))
         }
         RowFill::Danger => row.pt(SPACE_2).pb(SPACE_3).bg(scheme.danger_soft),
+        RowFill::Mention => row.relative().py(ROW_PAD).bg(scheme.accent_soft).child(
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .bottom_0()
+                .w(MENTION_BAR)
+                .bg(scheme.accent),
+        ),
     }
 }
 
@@ -339,7 +365,14 @@ impl RenderOnce for MessageRow {
         let scheme = *cx.global::<Scheme>();
         let named = self.id.clone();
         let (body, fill) = match self.delivery {
-            Delivery::Sent => (draw_body(&self.id, self.body, Tone::Body, &scheme), RowFill::Hover),
+            Delivery::Sent => (
+                draw_body(&self.id, self.body, Tone::Body, &scheme),
+                if self.mentions_you {
+                    RowFill::Mention
+                } else {
+                    RowFill::Hover
+                },
+            ),
             Delivery::Sending => {
                 let sending = self.id.clone();
                 let tone = Tone::Muted;
@@ -417,6 +450,8 @@ pub struct EmoteRow {
     line: EmoteLine,
     /// The network a bridge brought the sender in from.
     network: Option<Network>,
+    /// Whether it mentions the account.
+    mentions_you: bool,
 }
 
 /// An emote's line: its words, or its words with their formatting.
@@ -434,6 +469,7 @@ impl EmoteRow {
             id: id.into(),
             line: EmoteLine::Plain(line.into()),
             network: None,
+            mentions_you: false,
         }
     }
 
@@ -444,6 +480,7 @@ impl EmoteRow {
             id: id.into(),
             line: EmoteLine::Formatted(line, spoilers),
             network: None,
+            mentions_you: false,
         }
     }
 
@@ -453,13 +490,27 @@ impl EmoteRow {
         self.network = network;
         self
     }
+
+    /// Shows the emote as one that mentions the account when
+    /// `mentions_you` says: tinted, with a bar at its left edge.
+    #[must_use]
+    pub const fn mentions_you(mut self, mentions_you: bool) -> Self {
+        self.mentions_you = mentions_you;
+        self
+    }
 }
 
 impl RenderOnce for EmoteRow {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = *cx.global::<Scheme>();
         let named = self.id.clone();
-        let hovering = draw_row(&self.id, INDENT, RowFill::Hover, &scheme);
+        let fill = if self.mentions_you {
+            RowFill::Mention
+        } else {
+            RowFill::Hover
+        };
+        let row = self.id.clone();
+        let hovering = draw_row(&self.id, INDENT, fill, &scheme).debug_selector(move || format!("emote-row {row}"));
         let mark = self.network.map(|network| draw_network(&self.id, network, &scheme));
         let key = part_key(&ElementId::Name(self.id.clone()), "text");
         let line = match self.line {

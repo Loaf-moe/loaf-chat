@@ -760,6 +760,8 @@ enum ShownRow {
         body: ShownBody,
         /// How it stands with the server.
         delivery: ShownDelivery,
+        /// Whether it mentions the account.
+        mentions_you: bool,
     },
     /// A message under another from the same sender.
     Continued {
@@ -770,6 +772,8 @@ enum ShownRow {
         body: ShownBody,
         /// How it stands with the server.
         delivery: ShownDelivery,
+        /// Whether it mentions the account.
+        mentions_you: bool,
     },
     /// An action someone sent.
     Emote {
@@ -785,6 +789,8 @@ enum ShownRow {
         network: Option<Network>,
         /// The event.
         event: EventId,
+        /// Whether it mentions the account.
+        mentions_you: bool,
     },
 }
 
@@ -827,8 +833,14 @@ impl From<&TimelineRow> for ShownRow {
                         network: message.sender.network,
                         body,
                         delivery,
+                        mentions_you: message.mentions_you,
                     },
-                    RunPlace::Continued => Self::Continued { id, body, delivery },
+                    RunPlace::Continued => Self::Continued {
+                        id,
+                        body,
+                        delivery,
+                        mentions_you: message.mentions_you,
+                    },
                 }
             }
             TimelineRow::Emote(emote) => Self::Emote {
@@ -838,6 +850,7 @@ impl From<&TimelineRow> for ShownRow {
                 formatted: emote.formatted.clone(),
                 network: emote.sender.network,
                 event: emote.id.clone(),
+                mentions_you: emote.mentions_you,
             },
         }
     }
@@ -942,11 +955,13 @@ impl ShownRow {
                 network: _,
                 body: _,
                 delivery: _,
+                mentions_you: _,
             }
             | Self::Continued {
                 id,
                 body: _,
                 delivery: _,
+                mentions_you: _,
             }
             | Self::Emote {
                 id,
@@ -955,6 +970,7 @@ impl ShownRow {
                 formatted: _,
                 network: _,
                 event: _,
+                mentions_you: _,
             } => Some(id),
         }
     }
@@ -971,11 +987,13 @@ impl ShownRow {
                 network: _,
                 body: _,
                 delivery,
+                mentions_you: _,
             }
             | Self::Continued {
                 id: _,
                 body: _,
                 delivery,
+                mentions_you: _,
             } => match delivery {
                 ShownDelivery::Sent(event) => Some(event),
                 ShownDelivery::Sending | ShownDelivery::Failed { unsent: _, error: _ } => None,
@@ -987,6 +1005,7 @@ impl ShownRow {
                 formatted: _,
                 network: _,
                 event,
+                mentions_you: _,
             } => Some(event),
         }
     }
@@ -1017,17 +1036,23 @@ impl ShownRow {
                 network,
                 body,
                 delivery,
+                mentions_you,
             } => {
                 let body = body.draw(id, conversation, pictures, window, cx);
-                let row =
-                    MessageRow::lead(id.clone(), person.clone(), name.clone(), time.clone(), body).network(*network);
+                let row = MessageRow::lead(id.clone(), person.clone(), name.clone(), time.clone(), body)
+                    .network(*network)
+                    .mentions_you(*mentions_you);
                 delivery.show_on(row, server, conversation).into_any_element()
             }
-            Self::Continued { id, body, delivery } => {
+            Self::Continued {
+                id,
+                body,
+                delivery,
+                mentions_you,
+            } => {
                 let body = body.draw(id, conversation, pictures, window, cx);
-                delivery
-                    .show_on(MessageRow::continued(id.clone(), body), server, conversation)
-                    .into_any_element()
+                let row = MessageRow::continued(id.clone(), body).mentions_you(*mentions_you);
+                delivery.show_on(row, server, conversation).into_any_element()
             }
             Self::Emote {
                 id,
@@ -1036,6 +1061,7 @@ impl ShownRow {
                 formatted,
                 network,
                 event: _,
+                mentions_you,
             } => formatted
                 .as_ref()
                 .map_or_else(
@@ -1049,6 +1075,7 @@ impl ShownRow {
                     },
                 )
                 .network(*network)
+                .mentions_you(*mentions_you)
                 .into_any_element(),
         }
     }

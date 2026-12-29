@@ -2075,3 +2075,119 @@ fn a_revealed_spoiler_stays_revealed_when_someone_its_message_mentions_is_rename
 
     assert_eq!(covers(cx, "$1"), []);
 }
+
+/// [`room`], with the account, Alice, among its members, which the SDK
+/// needs to tell what mentions her.
+fn room_with_you(name: &str, events: &[SyncedEvent]) -> SyncedRoom {
+    SyncedRoom::room(&format!("!{name}:example.org"), name)
+        .with_members(&[("@mika:example.org", "Mika"), ("@alice:example.org", "Alice")])
+        .with_events(events)
+}
+
+/// A message of `msgtype` from Mika whose `m.mentions` names `user`.
+fn naming(id: &str, msgtype: &str, user: &str) -> SyncedEvent {
+    SyncedEvent::raw(json!({
+        "type": "m.room.message",
+        "event_id": id,
+        "sender": "@mika:example.org",
+        "origin_server_ts": SENT,
+        "content": { "msgtype": msgtype, "body": format!("hey {id}"), "m.mentions": { "user_ids": [user] } },
+    }))
+}
+
+/// The boxes the window last painted in `color` whose centre lies in
+/// `within`, each once.
+#[expect(clippy::float_arithmetic, reason = "scaled pixels back to window pixels")]
+fn fills(cx: &mut VisualTestContext, color: gpui::Hsla, within: Bounds<Pixels>) -> Vec<Bounds<Pixels>> {
+    let mut fills: Vec<Bounds<Pixels>> = cx.update(|window, _| {
+        let scale = window.scale_factor();
+        window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| quad.background == Background::from(color))
+            .map(|quad| {
+                let drawn = quad.bounds;
+                Bounds::new(
+                    point(px(drawn.origin.x.0 / scale), px(drawn.origin.y.0 / scale)),
+                    gpui::size(px(drawn.size.width.0 / scale), px(drawn.size.height.0 / scale)),
+                )
+            })
+            .filter(|fill| within.contains(&fill.center()))
+            .collect()
+    });
+    fills.dedup();
+    fills
+}
+
+#[gpui::test]
+fn a_message_that_mentions_you_stands_out(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let events = [
+        naming("$1", "m.text", "@alice:example.org"),
+        naming("$2", "m.text", "@juno:example.org"),
+    ];
+    let (cx, _chat) = Chat::open(cx, &ports, &[room_with_you("general", &events)]);
+    pick(cx, "general");
+    wait_for(cx, &text("hey $2"));
+    let scheme = cx.update(|_, cx| *cx.global::<Scheme>());
+    let (mentioning, other) = (bounds(cx, "message-row $1"), bounds(cx, "message-row $2"));
+
+    let tint = fills(cx, scheme.accent_soft, mentioning);
+    let bar = fills(cx, scheme.accent, mentioning);
+    let (text_mentioning, text_other) = (bounds(cx, &text("hey $1")), bounds(cx, &text("hey $2")));
+
+    assert_eq!(tint, [mentioning]);
+    assert_eq!(bar.len(), 1, "{bar:?}");
+    assert_eq!(bar[0].origin.x, mentioning.origin.x);
+    assert_eq!(bar[0].size.height, mentioning.size.height);
+    assert_eq!(fills(cx, scheme.accent_soft, other), []);
+    assert_eq!(fills(cx, scheme.accent, other), []);
+    assert_eq!(text_mentioning.origin.x, text_other.origin.x, "the words stay in line");
+}
+
+#[gpui::test]
+fn an_emote_that_mentions_you_stands_out(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let events = [naming("$1", "m.emote", "@alice:example.org")];
+    let (cx, _chat) = Chat::open(cx, &ports, &[room_with_you("general", &events)]);
+    pick(cx, "general");
+    wait_for(cx, &text(&messages::emote("Mika", "hey $1")));
+    let scheme = cx.update(|_, cx| *cx.global::<Scheme>());
+    let row = bounds(cx, "emote-row $1");
+
+    assert_eq!(fills(cx, scheme.accent_soft, row), [row]);
+}
+
+#[test]
+fn a_mention_of_you_paints_an_accent_pill() {
+    let mut cx = real_text();
+    let ports = Ports::new();
+    let events = [asking("$1", "@alice:example.org", "")];
+    let (cx, _chat) = Chat::open(&mut cx, &ports, &[room_with_you("general", &events)]);
+    pick(cx, "general");
+    wait_for(cx, &rich_text("$1"));
+    let scheme = cx.update(|_, cx| *cx.global::<Scheme>());
+    let shown = bounds(cx, &rich_text("$1"));
+
+    let pills = fills(cx, scheme.accent, shown);
+    let inked: Vec<Bounds<Pixels>> = cx.update(|window, _| {
+        let scale = window.scale_factor();
+        window
+            .painted_sprites()
+            .into_iter()
+            .filter(|sprite| sprite.color == scheme.on_accent)
+            .map(|sprite| {
+                let drawn = sprite.bounds;
+                Bounds::new(
+                    point(px(drawn.origin.x.0 / scale), px(drawn.origin.y.0 / scale)),
+                    gpui::size(px(drawn.size.width.0 / scale), px(drawn.size.height.0 / scale)),
+                )
+            })
+            .filter(|glyph| shown.contains(&glyph.center()))
+            .collect()
+    });
+
+    assert_eq!(pills.len(), 1, "{pills:?}");
+    assert_eq!(inked.len(), "@them".len());
+    assert!(inked.iter().all(|glyph| pills[0].contains(&glyph.center())));
+}

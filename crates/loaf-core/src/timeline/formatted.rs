@@ -46,6 +46,8 @@ struct Mention {
     written: String,
     /// The name they go by in the room, when Loaf knows it.
     name: Option<String>,
+    /// Whether they are the account.
+    you: bool,
 }
 
 /// A spoiler's words, and why they are hidden.
@@ -128,12 +130,14 @@ impl Formatted {
         Self(parts)
     }
 
-    /// This text with each person it mentions named as `names` has them.
+    /// This text with each person it mentions named as `names` has them,
+    /// and a mention of `you`, the account, told apart.
     #[must_use]
-    pub(crate) fn named(mut self, names: &Names) -> Self {
+    pub(crate) fn named(mut self, names: &Names, you: Option<&UserId>) -> Self {
         for part in &mut self.0 {
             if let Part::Mention(mention) = part {
                 mention.name = names.get(&mention.user).map(str::to_owned);
+                mention.you = you == Some(&mention.user);
             }
         }
         self
@@ -151,7 +155,8 @@ impl Formatted {
     }
 
     /// The HTML, with the spoilers `revealed` names shown and the rest
-    /// covered. A mention is `<span data-mention>` around `@` and the name
+    /// covered. A mention is `<span data-mention>`, `data-mention="you"`
+    /// for the account, around `@` and the name
     /// its person goes by, or its own words when Loaf knows no name, or
     /// their id when it has none. Spoilers are numbered from 0 in reading
     /// order. A covered spoiler is its reason, when it has one, in `<em>`,
@@ -171,7 +176,11 @@ impl Formatted {
                     } else {
                         written
                     });
-                    html.push_str("<span data-mention>@");
+                    html.push_str(if mention.you {
+                        "<span data-mention=\"you\">@"
+                    } else {
+                        "<span data-mention>@"
+                    });
                     html.push_str(&escaped(name, false));
                     html.push_str("</span>");
                 }
@@ -302,6 +311,7 @@ impl Written {
                         user,
                         written,
                         name: None,
+                        you: false,
                     }));
                 } else if spoiler.is_some()
                     || (name == "a"
@@ -597,7 +607,21 @@ mod unit_tests {
             })
             .collect();
         let names = Names::from_events(events.iter().map(String::as_str));
-        Formatted::from_html(html).unwrap().named(&names).html(|_| false)
+        Formatted::from_html(html).unwrap().named(&names, None).html(|_| false)
+    }
+
+    #[test]
+    fn a_mention_of_the_account_is_a_mention_of_you() {
+        let you = UserId::try_from("@alice:x.org").unwrap();
+        let html = r#"<a href="https://matrix.to/#/@alice:x.org">alice</a> and <a href="https://matrix.to/#/@mika:x.org">mika</a>"#;
+        let named = Formatted::from_html(html)
+            .unwrap()
+            .named(&Names::default(), Some(&you))
+            .html(|_| false);
+        assert_eq!(
+            named,
+            r#"<span data-mention="you">@alice</span> and <span data-mention>@mika</span>"#
+        );
     }
 
     #[test]
@@ -697,8 +721,8 @@ mod unit_tests {
             .to_string();
             Names::from_events([event.as_str()])
         };
-        let before = Formatted::from_html(html).unwrap().named(&names("Mika"));
-        let after = Formatted::from_html(html).unwrap().named(&names("Miko"));
+        let before = Formatted::from_html(html).unwrap().named(&names("Mika"), None);
+        let after = Formatted::from_html(html).unwrap().named(&names("Miko"), None);
         assert!(before.reads_as(&after));
         assert!(!before.reads_as(&Formatted::from_html("hi mika").unwrap()));
     }
