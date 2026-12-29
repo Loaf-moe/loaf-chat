@@ -25,7 +25,7 @@ mod send;
 mod source;
 
 pub use draft::{Draft, DraftPart};
-pub use formatted::Formatted;
+pub use formatted::{Formatted, person_linked};
 pub use load::{Load, LoadError, OlderLoad, TimelineState, TimelineStates};
 pub use media::{ImageWanted, MediaError};
 pub use people::Person;
@@ -160,7 +160,7 @@ impl Timeline {
 
     /// The people a message can mention now: those who spoke in the
     /// messages held, the latest first, then the room's other members by
-    /// name; never the account. Empty once the timeline has ended.
+    /// name. Empty once the timeline has ended.
     #[must_use]
     pub fn people(&self) -> Vec<Person> {
         self.shared

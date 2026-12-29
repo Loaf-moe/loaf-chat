@@ -165,10 +165,18 @@ All of this is drawn on the wires' Messages page, light and dark.
   picked from the suggestions or typed.
 - **Suggestions**: typing `@` in the message box shows a Menu of up to 8
   people `space-1` over the box: those who spoke in the loaded messages,
-  latest first, then the room's other members by name, never you, each
+  latest first, then the room's other members by name, you included, each
   matched on the start of a word of their name or their username. Up and
   down move the highlight, Enter or Tab or a click puts `@Name ` in the
-  box, Escape puts them away until another `@`.
+  box, Escape puts them away until another `@`. A nameless person goes in
+  as their id.
+- **Click to mention**: a click on a sender's name or avatar, a mention
+  pill, or the name in an emote puts `@Name ` in the message box at its
+  cursor, with a space before it unless the cursor starts a word, and
+  focuses the box. A press that moves more than 4px before its release
+  selects instead. A pill links to `https://matrix.to/#/` and its
+  person's id, and an emote's name is a `<span data-name>` link the same
+  way, so both draw as before.
 - **Messages that mention you** (a message or emote your notification
   rules highlight: `m.mentions` naming you, your name in an older
   client's message, `@room`, your keywords) sit on `accent-soft` with a

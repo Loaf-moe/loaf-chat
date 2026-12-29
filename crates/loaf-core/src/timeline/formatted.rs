@@ -120,12 +120,23 @@ impl Formatted {
         if linked { Self::from_html(&html) } else { None }
     }
 
-    /// This text after `lead`, as plain words and a space: an emote's line
-    /// after its sender's name.
+    /// `text` as plain words, its line breaks kept.
     #[must_use]
-    pub fn led_by(&self, lead: &str) -> Self {
+    pub fn plain(text: &str) -> Self {
+        Self(vec![Part::Html(escaped(text, false).replace('\n', "<br>"))])
+    }
+
+    /// This text after `lead`, the name of `person`, and a space: an
+    /// emote's line after its sender's name. The name is a
+    /// `<span data-name>` around a link to them.
+    #[must_use]
+    pub fn led_by(&self, lead: &str, person: &UserId) -> Self {
         let mut parts = Vec::with_capacity(self.0.len().saturating_add(1));
-        parts.push(Part::Html(format!("{} ", escaped(lead, false))));
+        parts.push(Part::Html(format!(
+            r#"<span data-name><a href="{MATRIX_TO}{}">{}</a></span> "#,
+            link_safe(person.as_str()),
+            escaped(lead, false)
+        )));
         parts.extend(self.0.iter().cloned());
         Self(parts)
     }
@@ -156,8 +167,8 @@ impl Formatted {
 
     /// The HTML, with the spoilers `revealed` names shown and the rest
     /// covered. A mention is `<span data-mention>`, `data-mention="you"`
-    /// for the account, around `@` and the name
-    /// its person goes by, or its own words when Loaf knows no name, or
+    /// for the account, around a link to its person that reads `@` and
+    /// the name they go by, or its own words when Loaf knows no name, or
     /// their id when it has none. Spoilers are numbered from 0 in reading
     /// order. A covered spoiler is its reason, when it has one, in `<em>`,
     /// then a link to `#spoiler-N` around a `<span data-mx-spoiler>` that
@@ -177,12 +188,16 @@ impl Formatted {
                         written
                     });
                     html.push_str(if mention.you {
-                        "<span data-mention=\"you\">@"
+                        "<span data-mention=\"you\">"
                     } else {
-                        "<span data-mention>@"
+                        "<span data-mention>"
                     });
+                    html.push_str("<a href=\"");
+                    html.push_str(MATRIX_TO);
+                    html.push_str(&link_safe(mention.user.as_str()));
+                    html.push_str("\">@");
                     html.push_str(&escaped(name, false));
-                    html.push_str("</span>");
+                    html.push_str("</a></span>");
                 }
                 Part::Spoiler(spoiler) => {
                     if revealed(number) {
@@ -299,7 +314,7 @@ impl Written {
                         covered,
                     }));
                 } else if let Some(user) = (name == "a" && self.spoilers == Spoilers::Apart)
-                    .then(|| attr("href").as_deref().and_then(mentioned))
+                    .then(|| attr("href").as_deref().and_then(person_linked))
                     .flatten()
                 {
                     let written = words(node);
@@ -316,7 +331,7 @@ impl Written {
                 } else if spoiler.is_some()
                     || (name == "a"
                         && (self.links == Links::Words
-                            || !attr("href").is_some_and(|href| linked(&href) && mentioned(&href).is_none())))
+                            || !attr("href").is_some_and(|href| linked(&href) && person_linked(&href).is_none())))
                 {
                     self.children(node);
                 } else {
@@ -356,9 +371,26 @@ impl Written {
     }
 }
 
-/// The person a link to `href` mentions: a matrix.to link or a `matrix:`
-/// URI to a user.
-fn mentioned(href: &str) -> Option<UserId> {
+/// `id` with every byte a URL fragment can't hold as it is written `%XX`.
+pub(super) fn link_safe(id: &str) -> String {
+    let mut out = String::with_capacity(id.len());
+    for byte in id.bytes() {
+        if byte.is_ascii_alphanumeric() || b"@:._~-=/+".contains(&byte) {
+            out.push(char::from(byte));
+        } else {
+            out.push('%');
+            for nibble in [byte >> 4_u8, byte & 0xF_u8] {
+                out.extend(char::from_digit(u32::from(nibble), 16).map(|digit| digit.to_ascii_uppercase()));
+            }
+        }
+    }
+    out
+}
+
+/// The person a link to `href` names: a matrix.to link or a `matrix:` URI
+/// to a user; `None` for any other link.
+#[must_use]
+pub fn person_linked(href: &str) -> Option<UserId> {
     let id = after(href, MATRIX_TO)
         .map(decoded)
         .or_else(|| after(href, MATRIX_USER).map(|rest| format!("@{}", decoded(rest))))?;
@@ -610,6 +642,52 @@ mod unit_tests {
         Formatted::from_html(html).unwrap().named(&names, None).html(|_| false)
     }
 
+    /// A pill linking to `user`, reading `words`.
+    fn pill(user: &str, words: &str) -> String {
+        format!(r#"<span data-mention><a href="https://matrix.to/#/{user}">{words}</a></span>"#)
+    }
+
+    /// A pill of the account, linking to `user`, reading `words`.
+    fn own_pill(user: &str, words: &str) -> String {
+        format!(r#"<span data-mention="you"><a href="https://matrix.to/#/{user}">{words}</a></span>"#)
+    }
+
+    #[test]
+    fn a_mention_links_to_its_person_with_their_id_escaped() {
+        assert_eq!(
+            named(r#"<a href="https://matrix.to/#/%40mi%22ka%3Ax.org">mika</a>"#, &[]),
+            pill("@mi%22ka:x.org", "@mika")
+        );
+    }
+
+    #[test]
+    fn a_link_to_a_person_names_them() {
+        for (url, id) in [
+            ("https://matrix.to/#/@mika:x.org", "@mika:x.org"),
+            ("https://matrix.to/#/%40mika%3Ax.org?via=x.org", "@mika:x.org"),
+            ("matrix:u/mika:x.org?action=chat", "@mika:x.org"),
+        ] {
+            assert_eq!(person_linked(url).as_ref().map(UserId::as_str), Some(id), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_link_to_anything_else_names_nobody() {
+        for url in [
+            "https://matrix.to/#/#loaf:x.org",
+            "https://matrix.to/#/!r:x.org/$e",
+            "https://example.org/@mika:x.org",
+            "#spoiler-0",
+        ] {
+            assert_eq!(person_linked(url), None, "{url}");
+        }
+    }
+
+    #[test]
+    fn plain_words_are_escaped_with_their_line_breaks() {
+        assert_eq!(Formatted::plain("1 < 2\nyes").html(|_| false), "1 &lt; 2<br>yes");
+    }
+
     #[test]
     fn a_mention_of_the_account_is_a_mention_of_you() {
         let you = UserId::try_from("@alice:x.org").unwrap();
@@ -620,7 +698,11 @@ mod unit_tests {
             .html(|_| false);
         assert_eq!(
             named,
-            r#"<span data-mention="you">@alice</span> and <span data-mention>@mika</span>"#
+            format!(
+                "{} and {}",
+                own_pill("@alice:x.org", "@alice"),
+                pill("@mika:x.org", "@mika")
+            )
         );
     }
 
@@ -631,7 +713,7 @@ mod unit_tests {
                 r#"hi <a href="https://matrix.to/#/@mika:x.org">mika</a>!"#,
                 &[("@mika:x.org", "Mika")]
             ),
-            "hi <span data-mention>@Mika</span>!"
+            format!("hi {}!", pill("@mika:x.org", "@Mika"))
         );
     }
 
@@ -639,7 +721,7 @@ mod unit_tests {
     fn a_mention_of_someone_unnamed_reads_its_words() {
         assert_eq!(
             named(r#"<a href="https://matrix.to/#/@mika:x.org">@mika</a>"#, &[]),
-            "<span data-mention>@mika</span>"
+            pill("@mika:x.org", "@mika")
         );
     }
 
@@ -650,7 +732,7 @@ mod unit_tests {
                 r#"<a href="matrix:u/mika:x.org?action=chat">mika</a>"#,
                 &[("@mika:x.org", "Mika")]
             ),
-            "<span data-mention>@Mika</span>"
+            pill("@mika:x.org", "@Mika")
         );
     }
 
@@ -661,7 +743,7 @@ mod unit_tests {
                 r#"<a href="https://matrix.to/#/%40mika%3Ax.org?via=x.org">mika</a>"#,
                 &[("@mika:x.org", "Mika")]
             ),
-            "<span data-mention>@Mika</span>"
+            pill("@mika:x.org", "@Mika")
         );
     }
 
@@ -677,7 +759,7 @@ mod unit_tests {
     fn a_wordless_mention_of_someone_unnamed_reads_their_id() {
         assert_eq!(
             named(r#"hi <a href="https://matrix.to/#/@mika:x.org"> </a>"#, &[]),
-            "hi <span data-mention>@mika:x.org</span>"
+            format!("hi {}", pill("@mika:x.org", "@mika:x.org"))
         );
     }
 
@@ -688,7 +770,7 @@ mod unit_tests {
                 r#"<a href="https://matrix.to/#/@mika:x.org"><strong>mi&lt;ka</strong></a>"#,
                 &[]
             ),
-            "<span data-mention>@mi&lt;ka</span>"
+            pill("@mika:x.org", "@mi&lt;ka")
         );
     }
 
@@ -699,7 +781,7 @@ mod unit_tests {
                 r#"<a href="https://matrix.to/#/@mika:x.org">mika</a>"#,
                 &[("@mika:x.org", "<b>Mika</b>")]
             ),
-            "<span data-mention>@&lt;b&gt;Mika&lt;/b&gt;</span>"
+            pill("@mika:x.org", "@&lt;b&gt;Mika&lt;/b&gt;")
         );
     }
 
@@ -731,18 +813,21 @@ mod unit_tests {
     fn a_lead_goes_first_as_text() {
         let led = Formatted::from_html("waves <strong>hard</strong>")
             .unwrap()
-            .led_by("Mika <3");
-        assert_eq!(led.html(|_| false), "Mika &lt;3 waves <strong>hard</strong>");
+            .led_by("Mika <3", &UserId::try_from("@mika:x.org").unwrap());
+        assert_eq!(
+            led.html(|_| false),
+            r#"<span data-name><a href="https://matrix.to/#/@mika:x.org">Mika &lt;3</a></span> waves <strong>hard</strong>"#
+        );
     }
 
     #[test]
     fn a_lead_leaves_the_spoilers_numbers() {
         let led = Formatted::from_html("waves <span data-mx-spoiler>hard</span>")
             .unwrap()
-            .led_by("Mika");
+            .led_by("Mika", &UserId::try_from("@mika:x.org").unwrap());
         assert_eq!(
             led.html(|_| false),
-            r##"Mika waves <a href="#spoiler-0"><span data-mx-spoiler>hard</span></a>"##
+            r##"<span data-name><a href="https://matrix.to/#/@mika:x.org">Mika</a></span> waves <a href="#spoiler-0"><span data-mx-spoiler>hard</span></a>"##
         );
     }
 

@@ -353,7 +353,7 @@ fn core_items(items: &Vector<Arc<TimelineItem>>, state: &RoomState) -> Shown {
         state.names.follow(item);
     }
     let items: Vec<Item> = items.iter().filter_map(|item| Item::from_sdk(item, &state)).collect();
-    let people = people_of(&items, &state.names, state.you.as_ref());
+    let people = people_of(&items, &state.names);
     Shown { items, people }
 }
 

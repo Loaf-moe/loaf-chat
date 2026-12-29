@@ -4,13 +4,14 @@
 //! left with no bubble; names, text, emotes and raw JSON can be selected.
 
 use alloc::rc::Rc;
+use alloc::sync::Arc;
 
 use gpui::{
-    App, Div, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    RenderOnce, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    App, ClickEvent, Div, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    Pixels, RenderOnce, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
-use gpui_base::SelectableText as Selectable;
 use gpui_component::{Colorize as _, Icon};
+use loaf_core::session::UserId;
 use loaf_core::timeline::{Formatted, Network};
 
 use crate::messages::{DELETE, FROM_DISCORD, TRY_AGAIN};
@@ -23,7 +24,7 @@ use crate::ui::link_card::LinkCard;
 use crate::ui::loading_loaf::LoadingLoaf;
 use crate::ui::motion::part_key;
 use crate::ui::picture::Picture;
-use crate::ui::rich_text::{RichText, Spoilers};
+use crate::ui::rich_text::{OnPerson, RichText, Spoilers};
 use crate::ui::selectable_text::SelectableText;
 use crate::ui::text::{Text, TextStyle, Tone};
 use crate::ui::theme::{ICON_SM, LINE_HAIRLINE, RADIUS_LG, SPACE_1, SPACE_2, SPACE_3, SPACE_4, Scheme};
@@ -47,6 +48,9 @@ const PROBLEM_GAP: Pixels = px(6.0);
 const EMOTE_SIZE: Pixels = px(15.0);
 /// The emote's line height.
 const EMOTE_LINE: Pixels = px(22.0);
+/// How far the pointer may move between press and release for a press
+/// on a name to count as a click, not a drag selecting it.
+const CLICK_SLOP: Pixels = px(4.0);
 
 /// What a message holds where its text goes.
 #[derive(Clone)]
@@ -106,8 +110,8 @@ enum Delivery {
 
 /// Who leads a run of messages, and when.
 struct Head {
-    /// The person's user id: picks the avatar's colours.
-    person: SharedString,
+    /// The person: their id picks the avatar's colours.
+    person: UserId,
     /// Their name, as they wrote it.
     name: SharedString,
     /// When the message was sent, as the row shows it.
@@ -130,14 +134,17 @@ pub struct MessageRow {
     delivery: Delivery,
     /// Whether it mentions the account.
     mentions_you: bool,
+    /// What a click on its sender's name or avatar, or a mention in it,
+    /// does.
+    on_person: Option<OnPerson>,
 }
 
 impl MessageRow {
-    /// The first message of a run, from `person` (their user id) named
-    /// `name`, sent at `time`.
+    /// The first message of a run, from `person` named `name`, sent at
+    /// `time`.
     pub fn lead(
         id: impl Into<SharedString>,
-        person: impl Into<SharedString>,
+        person: UserId,
         name: impl Into<SharedString>,
         time: impl Into<SharedString>,
         body: MessageBody,
@@ -145,7 +152,7 @@ impl MessageRow {
         Self {
             id: id.into(),
             head: Some(Head {
-                person: person.into(),
+                person,
                 name: name.into(),
                 time: time.into(),
                 network: None,
@@ -153,6 +160,7 @@ impl MessageRow {
             body,
             delivery: Delivery::Sent,
             mentions_you: false,
+            on_person: None,
         }
     }
 
@@ -164,7 +172,17 @@ impl MessageRow {
             body,
             delivery: Delivery::Sent,
             mentions_you: false,
+            on_person: None,
         }
+    }
+
+    /// Hands a click on the sender's name or avatar, or on a mention in
+    /// the message, to `on_person`. A press that moves more than
+    /// `CLICK_SLOP` before its release selects, not clicks.
+    #[must_use]
+    pub fn on_person(mut self, on_person: OnPerson) -> Self {
+        self.on_person = Some(on_person);
+        self
     }
 
     /// Marks the sender as brought in from `network` by a bridge; a
@@ -310,8 +328,36 @@ fn draw_network(id: &SharedString, network: Network, scheme: &Scheme) -> Statefu
         .child(Icon::new(icon).size(ICON_SM).text_color(scheme.ink_muted))
 }
 
-/// `body` as it draws under a name: text, or raw JSON on its block.
-fn draw_body(id: &SharedString, body: MessageBody, tone: Tone, scheme: &Scheme) -> Div {
+/// Whether `event` is a click rather than the end of a drag.
+#[expect(clippy::arithmetic_side_effects, reason = "window positions are small")]
+fn is_click(event: &ClickEvent) -> bool {
+    match event {
+        ClickEvent::Mouse(mouse) => {
+            let moved = mouse.up.position - mouse.down.position;
+            moved.x.abs() <= CLICK_SLOP && moved.y.abs() <= CLICK_SLOP
+        }
+        ClickEvent::Keyboard(_) | ClickEvent::Touch(_) => true,
+    }
+}
+
+/// `element`, a click on which hands `person` to `on_person`.
+fn naming(element: Stateful<Div>, person: &UserId, on_person: Option<&OnPerson>) -> Stateful<Div> {
+    match on_person {
+        Some(on_person) => {
+            let (person, on_person) = (person.clone(), Arc::clone(on_person));
+            element.cursor_pointer().on_click(move |event, window, cx| {
+                if is_click(event) {
+                    on_person(person.clone(), window, cx);
+                }
+            })
+        }
+        None => element,
+    }
+}
+
+/// `body` as it draws under a name: text, or raw JSON on its block; a
+/// click on a mention in it goes to `on_person`.
+fn draw_body(id: &SharedString, body: MessageBody, tone: Tone, on_person: Option<&OnPerson>, scheme: &Scheme) -> Div {
     let key = part_key(&ElementId::Name(id.clone()), "text");
     let named = id.clone();
     let name = move || format!("message-text {named}");
@@ -322,18 +368,22 @@ fn draw_body(id: &SharedString, body: MessageBody, tone: Tone, scheme: &Scheme) 
             .min_w_0()
             .child(SelectableText::new(key, TextStyle::Body, text).tone(tone)),
         MessageBody::Picture(picture) => div().debug_selector(name).py(SPACE_1).child(picture),
-        MessageBody::Formatted(formatted, spoilers) => div()
-            .debug_selector(name)
-            .w_full()
-            .min_w_0()
-            .child(RichText::new(key, id.clone(), &formatted, &spoilers).tone(tone)),
+        MessageBody::Formatted(formatted, spoilers) => div().debug_selector(name).w_full().min_w_0().child(
+            RichText::new(key, id.clone(), &formatted, &spoilers)
+                .tone(tone)
+                .on_person(on_person.cloned()),
+        ),
         MessageBody::Previewed(formatted, spoilers, preview) => div()
             .debug_selector(name)
             .w_full()
             .min_w_0()
             .flex()
             .flex_col()
-            .child(RichText::new(key, id.clone(), &formatted, &spoilers).tone(tone))
+            .child(
+                RichText::new(key, id.clone(), &formatted, &spoilers)
+                    .tone(tone)
+                    .on_person(on_person.cloned()),
+            )
             .child(match preview {
                 LinkPreview::Picture(picture) => div().py(SPACE_1).child(picture),
                 LinkPreview::Card(card) => div().child(card),
@@ -366,7 +416,7 @@ impl RenderOnce for MessageRow {
         let named = self.id.clone();
         let (body, fill) = match self.delivery {
             Delivery::Sent => (
-                draw_body(&self.id, self.body, Tone::Body, &scheme),
+                draw_body(&self.id, self.body, Tone::Body, self.on_person.as_ref(), &scheme),
                 if self.mentions_you {
                     RowFill::Mention
                 } else {
@@ -376,7 +426,7 @@ impl RenderOnce for MessageRow {
             Delivery::Sending => {
                 let sending = self.id.clone();
                 let tone = Tone::Muted;
-                let muted = draw_body(&self.id, self.body, tone, &scheme);
+                let muted = draw_body(&self.id, self.body, tone, self.on_person.as_ref(), &scheme);
                 (
                     div()
                         .debug_selector(move || {
@@ -389,7 +439,7 @@ impl RenderOnce for MessageRow {
                 )
             }
             Delivery::Failed(notice) => {
-                let text = draw_body(&self.id, self.body, Tone::Body, &scheme);
+                let text = draw_body(&self.id, self.body, Tone::Body, self.on_person.as_ref(), &scheme);
                 let notice = draw_failure_notice(&self.id, notice, &scheme);
                 (div().w_full().min_w_0().child(text).child(notice), RowFill::Danger)
             }
@@ -401,18 +451,24 @@ impl RenderOnce for MessageRow {
         };
         let named = self.id.clone();
         let mark_id = self.id.clone();
-        let name_key = part_key(&ElementId::Name(self.id), "name");
+        let row_key = ElementId::Name(self.id);
+        let name_key = part_key(&row_key, "name");
+        let avatar = div()
+            .id(part_key(&row_key, "avatar"))
+            .flex_none()
+            .self_start()
+            .mt(AVATAR_DROP)
+            .debug_selector(move || format!("message-avatar {named}"))
+            .child(Avatar::person(head.person.as_str().to_owned(), head.name.clone()));
+        let name = div()
+            .id(part_key(&row_key, "name-box"))
+            .min_w_0()
+            .child(SelectableText::new(name_key, TextStyle::TitleSm, head.name));
+        let on_person = self.on_person.as_ref();
         div().w_full().pt(SPACE_4).child(
             hovering
                 .gap(SPACE_3)
-                .child(
-                    div()
-                        .flex_none()
-                        .self_start()
-                        .mt(AVATAR_DROP)
-                        .debug_selector(move || format!("message-avatar {named}"))
-                        .child(Avatar::person(head.person, head.name.clone())),
-                )
+                .child(naming(avatar, &head.person, on_person))
                 .child(
                     div()
                         .flex_1()
@@ -422,11 +478,7 @@ impl RenderOnce for MessageRow {
                                 .flex()
                                 .items_baseline()
                                 .gap(SPACE_2)
-                                .child(div().min_w_0().child(SelectableText::new(
-                                    name_key,
-                                    TextStyle::TitleSm,
-                                    head.name,
-                                )))
+                                .child(naming(name, &head.person, on_person))
                                 .children(head.network.map(|network| draw_network(&mark_id, network, &scheme)))
                                 .child(
                                     div()
@@ -446,42 +498,38 @@ impl RenderOnce for MessageRow {
 pub struct EmoteRow {
     /// Names the row and its selectable line.
     id: SharedString,
-    /// The line: "Mika waves".
-    line: EmoteLine,
+    /// The line: "Mika waves", its name a link to its sender.
+    line: Formatted,
+    /// Which of the line's spoilers show.
+    spoilers: Spoilers,
     /// The network a bridge brought the sender in from.
     network: Option<Network>,
     /// Whether it mentions the account.
     mentions_you: bool,
-}
-
-/// An emote's line: its words, or its words with their formatting.
-enum EmoteLine {
-    /// Plain words.
-    Plain(SharedString),
-    /// Formatted words, and which of their spoilers show.
-    Formatted(Formatted, Spoilers),
+    /// What a click on the sender's name or a mention does.
+    on_person: Option<OnPerson>,
 }
 
 impl EmoteRow {
-    /// The emote reading `line`.
-    pub fn new(id: impl Into<SharedString>, line: impl Into<SharedString>) -> Self {
+    /// The emote reading `line`, its sender's name and their action, with
+    /// its spoilers as `spoilers` has them.
+    pub fn new(id: impl Into<SharedString>, line: Formatted, spoilers: Spoilers) -> Self {
         Self {
             id: id.into(),
-            line: EmoteLine::Plain(line.into()),
+            line,
+            spoilers,
             network: None,
             mentions_you: false,
+            on_person: None,
         }
     }
 
-    /// The emote reading `line`, formatted, its spoilers as `spoilers`
-    /// has them.
-    pub fn formatted(id: impl Into<SharedString>, line: Formatted, spoilers: Spoilers) -> Self {
-        Self {
-            id: id.into(),
-            line: EmoteLine::Formatted(line, spoilers),
-            network: None,
-            mentions_you: false,
-        }
+    /// Hands a click on the sender's name, or on a mention in the line, to
+    /// `on_person`.
+    #[must_use]
+    pub fn on_person(mut self, on_person: OnPerson) -> Self {
+        self.on_person = Some(on_person);
+        self
     }
 
     /// Marks the sender as brought in from `network` by a bridge.
@@ -513,21 +561,12 @@ impl RenderOnce for EmoteRow {
         let hovering = draw_row(&self.id, INDENT, fill, &scheme).debug_selector(move || format!("emote-row {row}"));
         let mark = self.network.map(|network| draw_network(&self.id, network, &scheme));
         let key = part_key(&ElementId::Name(self.id.clone()), "text");
-        let line = match self.line {
-            EmoteLine::Plain(words) => {
-                let shown = words.clone();
-                div()
-                    .debug_selector(move || format!("text {shown}"))
-                    .flex_1()
-                    .min_w_0()
-                    .child(Selectable::new(key, words).selection_color(scheme.selection))
-            }
-            EmoteLine::Formatted(formatted, spoilers) => div().flex_1().min_w_0().child(
-                RichText::new(key, self.id, &formatted, &spoilers)
-                    .tone(Tone::Muted)
-                    .inherit_type(),
-            ),
-        };
+        let line = div().flex_1().min_w_0().child(
+            RichText::new(key, self.id, &self.line, &self.spoilers)
+                .tone(Tone::Muted)
+                .inherit_type()
+                .on_person(self.on_person),
+        );
         div().w_full().pt(SPACE_4).child(
             hovering.child(
                 div()
@@ -677,9 +716,11 @@ mod unit_tests {
     use alloc::rc::Rc;
     use core::cell::Cell;
 
+    use alloc::collections::BTreeSet;
     use gpui::{
         Context, IntoElement, Modifiers, MouseButton, Render, TestAppContext, Window, WindowAppearance, div, point, px,
     };
+
     use gpui_base::{TextSelection, TextSelectionLayer};
 
     use super::*;
@@ -689,6 +730,17 @@ mod unit_tests {
     /// A word no line can hold.
     fn long_word() -> SharedString {
         "a".repeat(400).into()
+    }
+
+    /// The person with `id`.
+    fn person(id: &str) -> UserId {
+        UserId::try_from(id).unwrap()
+    }
+
+    /// Mika's emote `id` reading `action`, no spoilers revealed.
+    fn emote(id: &str, action: &str) -> EmoteRow {
+        let line = Formatted::plain(action).led_by("Mika", &person("@mika:loaf.moe"));
+        EmoteRow::new(id, line, Spoilers::new(BTreeSet::new(), Arc::new(|_, _| {})))
     }
 
     /// A column 480 wide holding one of each row.
@@ -702,23 +754,23 @@ mod unit_tests {
                     .w(px(480.0))
                     .child(MessageRow::lead(
                         "lead",
-                        "@mika:loaf.moe",
+                        person("@mika:loaf.moe"),
                         "Mika",
                         "9:12 AM",
                         MessageBody::Text("morning".into()),
                     ))
                     .child(MessageRow::continued("next", MessageBody::Text("anyone up?".into())))
-                    .child(EmoteRow::new("emote", "Mika waves"))
+                    .child(emote("emote", "waves"))
                     .child(MessageRow::lead(
                         "long lead",
-                        "@mika:loaf.moe",
+                        person("@mika:loaf.moe"),
                         "Mika",
                         "9:13 AM",
                         MessageBody::Text(long_word()),
                     ))
                     .child(MessageRow::continued("long", MessageBody::Text(long_word())))
                     .child(MessageRow::continued("raw", MessageBody::RawJson(long_word())))
-                    .child(EmoteRow::new("long emote", long_word()).network(Some(Network::Discord))),
+                    .child(emote("long emote", &long_word()).network(Some(Network::Discord))),
             )
         }
     }
@@ -738,7 +790,7 @@ mod unit_tests {
                 .child(
                     MessageRow::lead(
                         "sending",
-                        "@sol:loaf.moe",
+                        person("@sol:loaf.moe"),
                         "Sol",
                         "9:40 AM",
                         MessageBody::Text("I'll carry the table".into()),
@@ -849,13 +901,13 @@ mod unit_tests {
                 .w(px(480.0))
                 .child(MessageRow::lead(
                     "lead",
-                    "@mika:loaf.moe",
+                    person("@mika:loaf.moe"),
                     "Mika",
                     "9:12 AM",
                     MessageBody::Text("morning".into()),
                 ))
                 .child(MessageRow::continued("next", MessageBody::Text("anyone up?".into())))
-                .child(EmoteRow::new("emote", "Mika waves"))
+                .child(emote("emote", "waves"))
         }
     }
 

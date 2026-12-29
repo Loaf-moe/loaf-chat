@@ -9,7 +9,8 @@ use core::time::Duration;
 use std::io::Cursor;
 
 use gpui::{
-    Background, Bounds, Modifiers, Pixels, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px,
+    Background, Bounds, Modifiers, MouseButton, Pixels, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
+    point, px,
 };
 use image::codecs::gif::GifEncoder;
 use loaf_core::ports::settings_store::SettingsStore as _;
@@ -447,7 +448,7 @@ fn an_emote_reads_name_then_action(cx: &mut TestAppContext) {
     );
 
     pick(cx, "general");
-    wait_for(cx, &text(&messages::emote("Mika", "waves")));
+    wait_for(cx, &emote_line("$1", "Mika", "waves"));
 }
 
 #[gpui::test]
@@ -1528,6 +1529,14 @@ fn rich_text(id: &str) -> String {
     format!("rich-text {id}")
 }
 
+/// The debug label of Mika's emote `id`, her name shown as `name`,
+/// reading `action`.
+fn emote_line(id: &str, name: &str, action: &str) -> String {
+    format!(
+        r#"rich-text {id}: <span data-name><a href="https://matrix.to/#/@mika:example.org">{name}</a></span> {action}"#
+    )
+}
+
 #[gpui::test]
 fn a_formatted_message_shows_its_formatted_text(cx: &mut TestAppContext) {
     let ports = Ports::new();
@@ -1799,7 +1808,7 @@ fn a_revealed_spoiler_in_an_emote_stays_revealed_when_the_sender_is_renamed(cx: 
         .with_events(&events);
     chat.synced
         .set(&[renamed, SyncedRoom::space("!loaf:example.org", "Loaf")], 2);
-    wait_for(cx, &text(&messages::emote("Miko", "naps")));
+    wait_for(cx, &emote_line("$2", "Miko", "naps"));
 
     assert_eq!(covers(cx, "$1"), []);
 }
@@ -1828,7 +1837,7 @@ fn a_formatted_emote_paints_in_a_plain_emotes_type() {
     let (cx, _chat) = Chat::open(&mut cx, &ports, &[room("general", &[plain, formatted])]);
     pick(cx, "general");
     wait_for(cx, &rich_text("$2"));
-    let plain = bounds(cx, &text(&messages::emote("Mika", "waves")));
+    let plain = bounds(cx, &rich_text("$1"));
     let formatted = bounds(cx, &rich_text("$2"));
 
     let sizes = |lines: Vec<Vec<Bounds<Pixels>>>| -> Vec<_> {
@@ -2071,7 +2080,7 @@ fn a_revealed_spoiler_stays_revealed_when_someone_its_message_mentions_is_rename
         ]);
     chat.synced
         .set(&[renamed, SyncedRoom::space("!loaf:example.org", "Loaf")], 2);
-    wait_for(cx, &text(&messages::emote("Miko", "naps")));
+    wait_for(cx, &emote_line("$2", "Miko", "naps"));
 
     assert_eq!(covers(cx, "$1"), []);
 }
@@ -2151,7 +2160,7 @@ fn an_emote_that_mentions_you_stands_out(cx: &mut TestAppContext) {
     let events = [naming("$1", "m.emote", "@alice:example.org")];
     let (cx, _chat) = Chat::open(cx, &ports, &[room_with_you("general", &events)]);
     pick(cx, "general");
-    wait_for(cx, &text(&messages::emote("Mika", "hey $1")));
+    wait_for(cx, &emote_line("$1", "Mika", "hey $1"));
     let scheme = cx.update(|_, cx| *cx.global::<Scheme>());
     let row = bounds(cx, "emote-row $1");
 
@@ -2278,4 +2287,120 @@ fn suggestions_put_away_come_back_with_another_at(cx: &mut TestAppContext) {
     cx.simulate_input("@m");
 
     wait_for(cx, &suggested("Mika"));
+}
+
+#[gpui::test]
+fn a_click_on_a_senders_name_mentions_them(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _sends, _chat) = open_general(cx, &ports);
+
+    click(cx, &text("Mika"));
+
+    wait_for(cx, &box_holding("@Mika "));
+}
+
+#[gpui::test]
+fn a_click_on_a_senders_avatar_mentions_them(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _sends, _chat) = open_general(cx, &ports);
+
+    click(cx, "message-avatar $1");
+
+    wait_for(cx, &box_holding("@Mika "));
+}
+
+#[gpui::test]
+fn a_mention_goes_after_what_is_typed_with_a_space(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _sends, _chat) = open_general(cx, &ports);
+    type_message(cx, "hi");
+
+    click(cx, &text("Mika"));
+
+    wait_for(cx, &box_holding("hi @Mika "));
+}
+
+#[gpui::test]
+#[expect(clippy::arithmetic_side_effects, reason = "window positions are small")]
+fn dragging_across_a_senders_name_mentions_nobody(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _sends, _chat) = open_general(cx, &ports);
+    let name = bounds(cx, &text("Mika"));
+    let (from, to) = (
+        point(name.left() + px(1.0), name.center().y),
+        point(name.right() - px(1.0), name.center().y),
+    );
+
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+
+    assert!(is_shown(cx, &box_holding("")));
+}
+
+#[test]
+fn a_click_on_a_mention_mentions_its_person() {
+    let mut cx = real_text();
+    let ports = Ports::new();
+    let events = [asking("$1", "@mika:example.org", "")];
+    let (cx, _chat) = Chat::open(&mut cx, &ports, &[room("general", &events)]);
+    pick(cx, "general");
+    wait_for(cx, &rich_text("$1"));
+    let scheme = cx.update(|_, cx| *cx.global::<Scheme>());
+    let shown = bounds(cx, &rich_text("$1"));
+    let pill = fills(cx, scheme.accent_soft, shown)[0];
+
+    cx.simulate_click(pill.center(), Modifiers::none());
+
+    wait_for(cx, &box_holding("@Mika "));
+}
+
+#[test]
+fn a_click_on_the_name_in_an_emote_mentions_its_sender() {
+    let mut cx = real_text();
+    let ports = Ports::new();
+    let events = [said("$1", "mika", "m.emote", "waves")];
+    let (cx, _chat) = Chat::open(&mut cx, &ports, &[room("general", &events)]);
+    pick(cx, "general");
+    wait_for(cx, &rich_text("$1"));
+    let shown = bounds(cx, &rich_text("$1"));
+    let first = glyph_lines(cx, shown)[0][0];
+
+    cx.simulate_click(first.center(), Modifiers::none());
+
+    wait_for(cx, &box_holding("@Mika "));
+}
+
+#[test]
+fn a_click_on_a_mention_of_you_mentions_you() {
+    let mut cx = real_text();
+    let ports = Ports::new();
+    let sends = RefCell::new(None);
+    let general = room_with_you("general", &[asking("$1", "@alice:example.org", "")]);
+    let (cx, _chat) = Chat::open_before(&mut cx, &ports, &[general], async |server| {
+        *sends.borrow_mut() = Some(mount_sends(&server.mock, GENERAL, "$sent").await);
+        mount_room_state(
+            &server.mock,
+            GENERAL,
+            &[member("$0", "@alice:example.org", "Alice", None)],
+        )
+        .await;
+    });
+    let sends = sends.into_inner().unwrap();
+    pick(cx, "general");
+    wait_for(cx, &rich_text("$1"));
+    let scheme = cx.update(|_, cx| *cx.global::<Scheme>());
+    let shown = bounds(cx, &rich_text("$1"));
+    let pill = fills(cx, scheme.accent, shown)[0];
+
+    cx.simulate_click(pill.center(), Modifiers::none());
+    wait_for(cx, &box_holding("@Alice "));
+    cx.simulate_keystrokes("enter");
+
+    wait_until(cx, |_| sends.contents().len() == 1);
+    assert_eq!(
+        sends.contents()[0]["m.mentions"],
+        json!({ "user_ids": ["@alice:example.org"] })
+    );
 }

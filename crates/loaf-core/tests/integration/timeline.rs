@@ -2287,7 +2287,11 @@ async fn a_mention_reads_the_name_the_room_state_gives() {
     let timeline = fixture.timeline();
     let mut rows = timeline.rows();
 
-    wait_for_notice(&mut rows, "ask <span data-mention>@Mika Ito</span>").await;
+    wait_for_notice(
+        &mut rows,
+        r#"ask <span data-mention><a href="https://matrix.to/#/@mika:example.org">@Mika Ito</a></span>"#,
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -2301,7 +2305,11 @@ async fn a_mention_reads_the_name_its_person_took_since() {
     .await;
     let timeline = fixture.timeline();
     let mut rows = timeline.rows();
-    wait_for_notice(&mut rows, "ask <span data-mention>@Mika Ito</span>").await;
+    wait_for_notice(
+        &mut rows,
+        r#"ask <span data-mention><a href="https://matrix.to/#/@mika:example.org">@Mika Ito</a></span>"#,
+    )
+    .await;
 
     fixture.sync(&[
         mentioning_mika("$1", SENT),
@@ -2314,7 +2322,11 @@ async fn a_mention_reads_the_name_its_person_took_since() {
         ),
     ]);
 
-    wait_for_notice(&mut rows, "ask <span data-mention>@Miko</span>").await;
+    wait_for_notice(
+        &mut rows,
+        r#"ask <span data-mention><a href="https://matrix.to/#/@mika:example.org">@Miko</a></span>"#,
+    )
+    .await;
 }
 
 /// [`room_holding`], with the account among its members, which the SDK
@@ -2440,7 +2452,10 @@ async fn a_message_still_sending_shows_its_mentions() {
         },
         TimelineRow::Day(_) | TimelineRow::Emote(_) => None,
     });
-    assert_eq!(formatted.unwrap().html(|_| false), "hi <span data-mention>@Mika</span>");
+    assert_eq!(
+        formatted.unwrap().html(|_| false),
+        r#"hi <span data-mention><a href="https://matrix.to/#/@mika:example.org">@Mika</a></span>"#
+    );
 }
 
 /// Who `timeline` offers to mention, as `user name` lines.
@@ -2466,11 +2481,19 @@ async fn the_people_to_mention_are_the_members_and_the_latest_speaker_first() {
     )
     .await;
     let timeline = fixture.timeline();
-    let wanted = ["@juno:example.org Juno", "@mika:example.org Mika"];
+    let wanted = [
+        "@alice:example.org Alice",
+        "@juno:example.org Juno",
+        "@mika:example.org Mika",
+    ];
     wait_until(async || people(&timeline) == wanted).await;
 
     fixture.sync(&[text("$1", "mika", SENT, "morning")]);
 
-    let wanted = ["@mika:example.org Mika", "@juno:example.org Juno"];
+    let wanted = [
+        "@mika:example.org Mika",
+        "@alice:example.org Alice",
+        "@juno:example.org Juno",
+    ];
     wait_until(async || people(&timeline) == wanted).await;
 }

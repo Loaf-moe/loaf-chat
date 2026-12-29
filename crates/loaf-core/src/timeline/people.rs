@@ -36,14 +36,23 @@ impl Person {
     pub fn shown(&self) -> &str {
         self.name.as_deref().unwrap_or_else(|| self.user.as_str())
     }
+
+    /// How a mention of them is typed: `@` and their name, or their id,
+    /// which starts with its own `@`.
+    #[must_use]
+    pub fn typed(&self) -> String {
+        self.name
+            .as_ref()
+            .map_or_else(|| self.user.as_str().to_owned(), |name| format!("@{name}"))
+    }
 }
 
-/// The people `items` and `names` hold, but `you`: those who spoke, the
-/// latest first, then the other members by name.
-pub(crate) fn people_of(items: &[Item], names: &Names, you: Option<&UserId>) -> Vec<Person> {
+/// The people `items` and `names` hold: those who spoke, the latest
+/// first, then the other members by name.
+pub(crate) fn people_of(items: &[Item], names: &Names) -> Vec<Person> {
     let mut people: Vec<Person> = Vec::new();
     let mut add = |user: &UserId, name: Option<&str>| {
-        if you != Some(user) && !people.iter().any(|person| &person.user == user) {
+        if !people.iter().any(|person| &person.user == user) {
             people.push(Person {
                 user: user.clone(),
                 name: name.map(str::to_owned),
@@ -154,6 +163,12 @@ mod unit_tests {
     }
 
     #[test]
+    fn a_mention_is_typed_as_at_and_the_name_or_as_the_id() {
+        assert_eq!(person("@mika:x.org", Some("Mika")).typed(), "@Mika");
+        assert_eq!(person("@mika:x.org", None).typed(), "@mika:x.org");
+    }
+
+    #[test]
     fn those_who_spoke_come_first_the_latest_first() {
         let items = [
             text("$1", "@juno:x.org", "Juno"),
@@ -162,7 +177,7 @@ mod unit_tests {
             text("$4", "@mika:x.org", "Mika"),
         ];
         let names = members(&[("@ana:x.org", Some("Ana"))]);
-        let people = people_of(&items, &names, None);
+        let people = people_of(&items, &names);
         assert_eq!(
             people,
             [
@@ -181,7 +196,7 @@ mod unit_tests {
             ("@ana:x.org", Some("Ana")),
             ("@bo:x.org", None),
         ]);
-        let people = people_of(&[], &names, None);
+        let people = people_of(&[], &names);
         assert_eq!(
             people,
             [
@@ -190,13 +205,6 @@ mod unit_tests {
                 person("@zed:x.org", Some("zed")),
             ]
         );
-    }
-
-    #[test]
-    fn the_account_is_left_out() {
-        let items = [text("$1", "@alice:x.org", "Alice")];
-        let names = members(&[("@alice:x.org", Some("Alice"))]);
-        assert_eq!(people_of(&items, &names, Some(&user("@alice:x.org"))), []);
     }
 
     #[test]
@@ -209,7 +217,7 @@ mod unit_tests {
         )];
         let names = members(&[("@ana:x.org", Some("Ana")), ("@mika:x.org", Some("Mika"))]);
         assert_eq!(
-            people_of(&items, &names, None),
+            people_of(&items, &names),
             [person("@ana:x.org", Some("Ana")), person("@mika:x.org", Some("Mika"))]
         );
     }

@@ -973,12 +973,6 @@ pub fn written_date(day: Date) -> String {
     NaiveDate::from(day).format("%b %-d, %Y").to_string()
 }
 
-/// An emote's line: the person's name, then what they did.
-#[must_use]
-pub fn emote(name: &str, action: &str) -> String {
-    format!("{name} {action}")
-}
-
 /// Why `server` didn't hand over a channel's newest messages.
 #[must_use]
 pub fn couldnt_load_messages(server: &str, error: &LoadError) -> String {

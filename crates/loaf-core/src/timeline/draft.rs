@@ -3,7 +3,7 @@
 use core::mem;
 
 use crate::session::UserId;
-use crate::timeline::formatted::{MATRIX_TO, escaped};
+use crate::timeline::formatted::{MATRIX_TO, escaped, link_safe};
 use crate::timeline::people::Person;
 
 /// A message to send: words, and the people it mentions among them.
@@ -158,22 +158,6 @@ fn starts_naming(text: &str, naming: &str) -> bool {
 /// What a mention of `user` reads: `name`, or their id when it is blank.
 fn reads<'draft>(user: &'draft UserId, name: &'draft str) -> &'draft str {
     if name.trim().is_empty() { user.as_str() } else { name }
-}
-
-/// `id` with every byte a URL fragment can't hold as it is written `%XX`.
-fn link_safe(id: &str) -> String {
-    let mut out = String::with_capacity(id.len());
-    for byte in id.bytes() {
-        if byte.is_ascii_alphanumeric() || b"@:._~-=/+".contains(&byte) {
-            out.push(char::from(byte));
-        } else {
-            out.push('%');
-            for nibble in [byte >> 4_u8, byte & 0xF_u8] {
-                out.extend(char::from_digit(u32::from(nibble), 16).map(|digit| digit.to_ascii_uppercase()));
-            }
-        }
-    }
-    out
 }
 
 #[cfg(test)]

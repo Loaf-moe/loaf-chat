@@ -18,6 +18,7 @@ use super::room::Room;
 use gpui_component::input::TextareaState;
 use loaf_core::links::LoneLink;
 use loaf_core::rooms::RoomId;
+use loaf_core::session::UserId;
 use loaf_core::settings::DevMode;
 use loaf_core::timeline::{
     Date, Delivery, Draft, EventId, Formatted, Image, ImageWanted, Load, MessageContent, Network, OlderLoad, Person,
@@ -37,7 +38,7 @@ use crate::ui::message_list::{ListChange, MessageList, MessageListState};
 use crate::ui::pane_header::PaneHeader;
 use crate::ui::picture::{LARGEST, Picture, PictureState, fit};
 use crate::ui::popover::Popover;
-use crate::ui::rich_text::Spoilers;
+use crate::ui::rich_text::{OnPerson, Spoilers};
 use crate::ui::source_view::{SourceState, SourceView};
 use crate::ui::text::{Text, TextStyle, Tone};
 use crate::ui::theme::SPACE_4;
@@ -337,7 +338,7 @@ impl Conversation {
             Suggestion::Close => self.suggesting.closed = Some(suggested.at),
             Suggestion::Pick(place) => {
                 if let Some(person) = suggested.people.get(place) {
-                    let mention = format!("@{} ", person.shown());
+                    let mention = format!("{} ", person.typed());
                     self.message_box.update(cx, |state, cx| {
                         state.set_selected_range(suggested.at..suggested.cursor, cx);
                         state.replace(mention, window, cx);
@@ -346,6 +347,31 @@ impl Conversation {
             }
         }
         cx.notify();
+    }
+
+    /// Puts a mention of `person` in the message box at its cursor, with a
+    /// space before it unless the cursor is at the start or after
+    /// whitespace, and focuses the box. The mention reads `@` and the
+    /// name `person` goes by among the room's people, else their id.
+    fn mention(&mut self, person: &UserId, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self
+            .timeline
+            .read(cx)
+            .people()
+            .into_iter()
+            .find(|known| known.user == *person)
+            .map_or_else(|| person.as_str().to_owned(), |known| known.typed());
+        self.message_box.update(cx, |state, cx| {
+            let text = state.value();
+            let before = text.get(..state.cursor()).and_then(|before| before.chars().last());
+            let lead = if before.is_none_or(char::is_whitespace) {
+                ""
+            } else {
+                " "
+            };
+            state.insert(format!("{lead}{typed} "), window, cx);
+            state.focus(window, cx);
+        });
     }
 
     /// Tries the failed message `unsent` again.
@@ -808,6 +834,15 @@ fn spoilers_of(
     Spoilers::new(revealed, on_reveal)
 }
 
+/// What a click on a person's name, avatar or mention does: mention them
+/// in `conversation`'s message box.
+fn mentioning(conversation: &WeakEntity<Conversation>) -> OnPerson {
+    let conversation = conversation.clone();
+    Arc::new(move |person, window, cx| {
+        drop(conversation.update(cx, |conversation, cx| conversation.mention(&person, window, cx)));
+    })
+}
+
 /// What a shown message holds.
 #[derive(Clone)]
 enum ShownBody {
@@ -844,8 +879,8 @@ enum ShownRow {
         /// The event's id, or the queue's name for an unsent message,
         /// which names the row.
         id: SharedString,
-        /// The sender's user id.
-        person: SharedString,
+        /// The sender.
+        person: UserId,
         /// The name the sender shows by.
         name: SharedString,
         /// When it was sent, on the clock.
@@ -875,12 +910,12 @@ enum ShownRow {
     Emote {
         /// The event's id, which names the row.
         id: SharedString,
-        /// The sender's name, then the action.
-        line: SharedString,
+        /// The sender.
+        person: UserId,
         /// The sender's name, as the line leads with it.
         name: SharedString,
-        /// The action with its formatting, when it has any.
-        formatted: Option<Formatted>,
+        /// The action, with its formatting when it has any.
+        action: Formatted,
         /// The network a bridge brought the sender in from.
         network: Option<Network>,
         /// The event.
@@ -923,7 +958,7 @@ impl From<&TimelineRow> for ShownRow {
                 match message.place {
                     RunPlace::Lead => Self::Lead {
                         id,
-                        person: message.sender.id.as_str().to_owned().into(),
+                        person: message.sender.id.clone(),
                         name: shown_name(&message.sender).to_owned().into(),
                         time: messages::clock_time(message.sent).into(),
                         network: message.sender.network,
@@ -941,9 +976,12 @@ impl From<&TimelineRow> for ShownRow {
             }
             TimelineRow::Emote(emote) => Self::Emote {
                 id: emote.id.as_str().to_owned().into(),
-                line: messages::emote(shown_name(&emote.sender), &emote.action).into(),
+                person: emote.sender.id.clone(),
                 name: shown_name(&emote.sender).to_owned().into(),
-                formatted: emote.formatted.clone(),
+                action: emote
+                    .formatted
+                    .clone()
+                    .unwrap_or_else(|| Formatted::plain(&emote.action)),
                 network: emote.sender.network,
                 event: emote.id.clone(),
                 mentions_you: emote.mentions_you,
@@ -1061,9 +1099,9 @@ impl ShownRow {
             }
             | Self::Emote {
                 id,
-                line: _,
+                person: _,
                 name: _,
-                formatted: _,
+                action: _,
                 network: _,
                 event: _,
                 mentions_you: _,
@@ -1096,9 +1134,9 @@ impl ShownRow {
             },
             Self::Emote {
                 id: _,
-                line: _,
+                person: _,
                 name: _,
-                formatted: _,
+                action: _,
                 network: _,
                 event,
                 mentions_you: _,
@@ -1137,7 +1175,8 @@ impl ShownRow {
                 let body = body.draw(id, conversation, pictures, window, cx);
                 let row = MessageRow::lead(id.clone(), person.clone(), name.clone(), time.clone(), body)
                     .network(*network)
-                    .mentions_you(*mentions_you);
+                    .mentions_you(*mentions_you)
+                    .on_person(mentioning(conversation));
                 delivery.show_on(row, server, conversation).into_any_element()
             }
             Self::Continued {
@@ -1147,32 +1186,28 @@ impl ShownRow {
                 mentions_you,
             } => {
                 let body = body.draw(id, conversation, pictures, window, cx);
-                let row = MessageRow::continued(id.clone(), body).mentions_you(*mentions_you);
+                let row = MessageRow::continued(id.clone(), body)
+                    .mentions_you(*mentions_you)
+                    .on_person(mentioning(conversation));
                 delivery.show_on(row, server, conversation).into_any_element()
             }
             Self::Emote {
                 id,
-                line,
+                person,
                 name,
-                formatted,
+                action,
                 network,
                 event: _,
                 mentions_you,
-            } => formatted
-                .as_ref()
-                .map_or_else(
-                    || EmoteRow::new(id.clone(), line.clone()),
-                    |formatted| {
-                        EmoteRow::formatted(
-                            id.clone(),
-                            formatted.led_by(name),
-                            spoilers_of(id, formatted, conversation, cx),
-                        )
-                    },
-                )
-                .network(*network)
-                .mentions_you(*mentions_you)
-                .into_any_element(),
+            } => EmoteRow::new(
+                id.clone(),
+                action.led_by(name, person),
+                spoilers_of(id, action, conversation, cx),
+            )
+            .network(*network)
+            .mentions_you(*mentions_you)
+            .on_person(mentioning(conversation))
+            .into_any_element(),
         }
     }
 
