@@ -74,7 +74,7 @@ that path into the app.
 - `gpui-pre` 0.3.14, gpui-component 0.11.0.
 - Camera capture is native per platform, picked by Chris 2026-12-24 (see
   Approaches). Crates are vetted at plan time: `objc2-av-foundation` and
-  `objc2-core-video` on macOS, `v4l` on Linux.
+  `objc2-core-video` on macOS, `kodecs-v4l` on Linux.
 - The filter that keeps tokens, TURN credentials and media keys out of the
   log stays as it is.
 - Only what the wires show is built.
@@ -128,10 +128,10 @@ proof of concept's patch against GPUI 0.3.14 with `git apply --check`.
 
 1. **Native capture per platform (picked by Chris, 2026-12-24).** macOS:
    AVFoundation through `objc2-av-foundation`; the camera's pixel buffer
-   goes to WebRTC and to the screen as it is. Linux: the `v4l` crate; the
-   camera's mapped buffer is converted straight into I420. The `unsafe`
-   AVFoundation and pixel-buffer calls are in the `Loaf-moe/rust-sdks`
-   fork behind safe methods. The most code of ours; no copy that isn't
+   goes to WebRTC and to the screen as it is. Linux: the `kodecs-v4l`
+   crate; the camera's mapped buffer is converted straight into I420. The
+   `unsafe` AVFoundation and pixel-buffer calls are in the
+   `Loaf-moe/rust-sdks` fork behind safe methods. The most code of ours; no copy that isn't
    needed.
 2. **`nokhwa`** (picked first, then dropped the same day): one crate over
    both, used by LiveKit's own example. It copies each frame out of the
@@ -139,9 +139,9 @@ proof of concept's patch against GPUI 0.3.14 with `git apply --check`.
    one pass more per frame than 1.
 3. **WebRTC's capturer in C++** through the `webrtc-sys` fork. More C++.
 
-On Linux `v4l` opens `/dev/video*`, which a Flatpak needs device access
-for; the camera portal with PipeWire is the sandboxed route and is not in
-this slice.
+On Linux `kodecs-v4l` opens `/dev/video*`, which a Flatpak needs device
+access for; the camera portal with PipeWire is the sandboxed route and is
+not in this slice.
 
 ### Drawing on macOS
 
@@ -667,7 +667,8 @@ started, stopped and chosen.
 
 - `platform/camera.rs`: one type over the platform's capture: the list of
   cameras, and a capture that hands each frame on. macOS: the fork's
-  AVFoundation capture. Linux: `v4l` 0.14.0. The cameras are the
+  AVFoundation capture. Linux: `kodecs-v4l` 0.4.1, kodecs' fork of `v4l`,
+  from the Loaf-moe/kodecs commit the encoders pin. The cameras are the
   Video4Linux nodes that capture video, each known by its name, the first
   the default. A camera is asked for YUYV, or UYVY when the formats it
   lists have no YUYV, at 1280 by 720 and 30 frames a second, and gives
@@ -708,9 +709,9 @@ started, stopped and chosen.
 - macOS: `Info.plist` gains `NSCameraUsageDescription` (the design
   system's sentence). Access goes through `macos-privacy`, as the
   microphone's does.
-- Linux: V4L2 through `v4l`; nothing asks for permission. A camera that
-  gives only MJPEG isn't captured (decoding it links libjpeg; Chris's
-  call when one turns up).
+- Linux: V4L2 through `kodecs-v4l`; nothing asks for permission. A
+  camera that gives only MJPEG isn't captured (decoding it links libjpeg;
+  Chris's call when one turns up).
 - The bridge carries the engine's `PictureFrames` beside the core
   (`Bridge::start(config, frames)`, `Bridge::picture_frames()`): the shell
   asks it for a picture's `VideoFeed` by `PictureId`, and tells it which

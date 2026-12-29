@@ -1,8 +1,10 @@
-//! The machine's cameras and their capture through `Video4Linux`, by the
-//! `v4l` crate. A camera is asked for YUYV, or UYVY when it gives no YUYV,
-//! which is converted once into the NV12 that is both encoded and drawn.
+//! The machine's cameras and their capture through `Video4Linux`, by
+//! kodecs' fork of the `v4l` crate. A camera is asked for YUYV, or UYVY
+//! when it gives no YUYV, which is converted once into the NV12 that is
+//! both encoded and drawn.
 
 use alloc::sync::Arc;
+use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, Ordering};
 use core::time::Duration;
 use std::io;
@@ -10,17 +12,14 @@ use std::path::{Path, PathBuf};
 use std::thread::{self, JoinHandle};
 
 use gpui::{SurfaceSource, VideoRotation, VideoStream, YuvMatrix, YuvRange};
+use kodecs_v4l::capability::Flags;
+use kodecs_v4l::context::{self, Node as DeviceNode};
+use kodecs_v4l::io::mmap::Stream;
+use kodecs_v4l::parameters::Parameters;
+use kodecs_v4l::{Device, Format, FourCC, Fraction};
 use livekit::webrtc::native::yuv_helper::{uyvy_to_nv12, yuy2_to_nv12};
 use loaf_codecs::{CapturedPicture, Nv12Picture, Size};
 use loaf_core::calls::{Camera, CameraChoice, CameraError, CameraId, CameraStep, Cameras};
-use v4l::buffer::{Flags as BufferFlags, Type};
-use v4l::capability::Flags;
-use v4l::context::{self, Node as DeviceNode};
-use v4l::io::mmap::Stream;
-use v4l::io::traits::CaptureStream as _;
-use v4l::video::Capture as _;
-use v4l::video::capture::Parameters;
-use v4l::{Device, Format, FourCC};
 
 use super::{CAPTURE_HEIGHT, CAPTURE_WIDTH, Captured};
 use crate::platform::pixels::Nv12Pixels;
@@ -34,7 +33,7 @@ const YUYV: [u8; 4] = *b"YUYV";
 /// V Y1 for each two pixels.
 const UYVY: [u8; 4] = *b"UYVY";
 /// How many of the driver's buffers the capture maps.
-const BUFFERS: u32 = 4;
+const BUFFERS: NonZeroU32 = NonZeroU32::MIN.saturating_add(3);
 /// How long the capture waits for a frame before it looks whether it was
 /// stopped: stopping a camera takes at most this long.
 const FRAME_WAIT: Duration = Duration::from_millis(50);
@@ -299,19 +298,20 @@ impl Capture {
         };
 
         let device = Device::with_path(&node.path).map_err(failed_to(CameraStep::Open))?;
-        let offered = device.enum_formats().map_err(failed_to(CameraStep::Configure))?;
-        let offered: Vec<FourCC> = offered.into_iter().map(|described| described.fourcc).collect();
+        let offered = device
+            .formats()
+            .map(|described| described.map(|described| described.fourcc))
+            .collect::<io::Result<Vec<FourCC>>>()
+            .map_err(failed_to(CameraStep::Configure))?;
         let format = device
             .set_format(&Format::new(CAPTURE_WIDTH, CAPTURE_HEIGHT, Packing::asked(&offered)))
             .map_err(failed_to(CameraStep::Configure))?;
         let layout = Layout::of(&format, &node.name)?;
         // A camera that can't change its rate keeps its own.
-        if let Err(error) = device.set_params(&Parameters::with_fps(FRAMES_A_SECOND)) {
+        if let Err(error) = device.set_params(&Parameters::new(Fraction::new(1, FRAMES_A_SECOND))) {
             tracing::debug!(%error, "the camera keeps its own frame rate");
         }
-        let mut frames =
-            Stream::with_buffers(&device, Type::VideoCapture, BUFFERS).map_err(failed_to(CameraStep::Configure))?;
-        frames.set_timeout(FRAME_WAIT);
+        let mut frames = Stream::new(&device, BUFFERS, Some(FRAME_WAIT)).map_err(failed_to(CameraStep::Configure))?;
 
         let stopped = Arc::new(AtomicBool::new(false));
         let (is_stopped, stream) = (Arc::clone(&stopped), Arc::new(VideoStream::new()));
@@ -322,9 +322,7 @@ impl Capture {
                 // Held so that the node stays open while its frames are read.
                 let _device = device;
                 while !is_stopped.load(Ordering::Relaxed) {
-                    let stop = match frames.next() {
-                        // A frame the driver marks as damaged is skipped.
-                        Ok((_, about)) if about.flags.contains(BufferFlags::ERROR) => None,
+                    let stop = match frames.next_frame() {
                         Ok((frame, _)) => match layout.convert(frame) {
                             Some(picture) => {
                                 on_event(Captured::Frame(CameraFrame {
