@@ -5302,7 +5302,7 @@ dependencies = [
 [[package]]
 name = "libwebrtc"
 version = "0.5.2"
-source = "git+https://github.com/Loaf-moe/rust-sdks?rev=b755d1b086e98f8c267d406b11ee9b3977e77e90#b755d1b086e98f8c267d406b11ee9b3977e77e90"
+source = "git+https://github.com/Loaf-moe/rust-sdks?rev=52841ee5b8d2c690e0ef6844f9a07258e79e4a93#52841ee5b8d2c690e0ef6844f9a07258e79e4a93"
 dependencies = [
  "block2 0.6.2",
  "cxx",
@@ -11505,7 +11505,7 @@ dependencies = [
 [[package]]
 name = "webrtc-sys"
 version = "0.4.2"
-source = "git+https://github.com/Loaf-moe/rust-sdks?rev=b755d1b086e98f8c267d406b11ee9b3977e77e90#b755d1b086e98f8c267d406b11ee9b3977e77e90"
+source = "git+https://github.com/Loaf-moe/rust-sdks?rev=52841ee5b8d2c690e0ef6844f9a07258e79e4a93#52841ee5b8d2c690e0ef6844f9a07258e79e4a93"
 dependencies = [
  "cc",
  "cxx",
@@ -11519,7 +11519,7 @@ dependencies = [
 [[package]]
 name = "webrtc-sys-build"
 version = "0.3.22"
-source = "git+https://github.com/Loaf-moe/rust-sdks?rev=b755d1b086e98f8c267d406b11ee9b3977e77e90#b755d1b086e98f8c267d406b11ee9b3977e77e90"
+source = "git+https://github.com/Loaf-moe/rust-sdks?rev=52841ee5b8d2c690e0ef6844f9a07258e79e4a93#52841ee5b8d2c690e0ef6844f9a07258e79e4a93"
 dependencies = [
  "anyhow",
  "fs2",
