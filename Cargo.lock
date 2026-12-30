@@ -5050,6 +5050,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "kodecs-pipewire"
+version = "0.3.1"
+source = "git+https://github.com/Loaf-moe/kodecs?rev=d4d250de367606152f8ce0b7ee942583eea0883d#d4d250de367606152f8ce0b7ee942583eea0883d"
+dependencies = [
+ "bitflags 2.13.2",
+ "libc",
+ "libloading 0.9.1",
+]
+
+[[package]]
 name = "kodecs-vaapi"
 version = "0.8.2"
 source = "git+https://github.com/Loaf-moe/kodecs?rev=d4d250de367606152f8ce0b7ee942583eea0883d#d4d250de367606152f8ce0b7ee942583eea0883d"
@@ -5524,6 +5534,7 @@ dependencies = [
  "gpui-pre-platform",
  "http",
  "keyring-core",
+ "kodecs-pipewire",
  "libc",
  "livekit",
  "livekit-signaling",
