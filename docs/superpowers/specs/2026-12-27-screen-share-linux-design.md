@@ -175,9 +175,14 @@ them on this machine, and for buffers in memory otherwise.
 | NVENC | BGRx in PipeWire's mapped buffer is converted to NV12 in memory, then uploaded to the encoder | the same NV12 picture, uploaded |
 | No hardware encoder | the same conversion, then software H.264 | the same NV12 picture, uploaded |
 
-- If a GPU buffer can't be imported or converted when the first frame
-  arrives, the stream is negotiated again for buffers in memory and the
-  share goes on; the reason is logged once.
+- The GPU's converter is opened on the stream's thread before the stream
+  connects, so a machine without one (NVIDIA, no GPU) is asked for
+  buffers in memory from the start. If a GPU buffer then can't be
+  imported or converted, the stream is negotiated again for buffers in
+  memory and the share goes on; the reason is logged once.
+- Content with an odd side loses its last column or row: an encoder takes
+  even sides, and leaving one line out keeps every other pixel where it
+  was. Nothing is scaled for it.
 - On the paths in memory, a resolution below the content's size is
   scaled after the conversion by libwebrtc's `NV12Buffer::scale` (libyuv),
   which the fork already has. Nothing new is bound.
@@ -221,8 +226,16 @@ The change in the fork, all on the pre-encoded path:
   Rust sets it (`on_keyframe_request`). The share's encoder thread waits
   on pictures and on that report.
 
-Built as fork commit `461a4b22` on `loaf/keyframe-report`; the fork's 21
-loopback tests pass with it, run one at a time.
+- What a share captures before anything takes its frames is lost: the
+  track is published once the first frame is captured, and libwebrtc
+  attaches to the source some time after. libwebrtc asks a zero-hertz
+  source for a frame until it has one (`RequestRefreshFrame`); the
+  source answers with the same report, and the newest picture is encoded
+  again. Without it a share of a still screen was never seen by the
+  others.
+
+Built as fork commits `461a4b22` and `cb05c1b3` on `loaf/keyframe-report`;
+the fork's 87 `libwebrtc` tests pass with them, run one at a time.
 
 About 60 lines of C++ and its bridge. In zero-hertz mode libwebrtc holds
 each frame for one frame's time at the highest frame rate the source
@@ -318,10 +331,11 @@ system with no capture at all, which Linux no longer is.
 
 - `platform/pipewire_video.rs` (Linux): the part the camera portal session
   reuses. `NodeVideo::start`, given a PipeWire connection's file
-  descriptor, a node id, the buffers wanted (GPU buffers with their
-  modifiers, or memory) and a frame rate, runs a PipeWire loop on its own
+  descriptor, a node id and a frame rate, runs a PipeWire loop on its own
   thread and hands each frame and then the node's end to a callback on
-  that thread. A frame is a GPU buffer (`loaf_codecs::GpuPicture`, its
+  that thread. The callback is made on that thread before the stream
+  connects, with the buffers to ask for (GPU buffers with their
+  modifiers, or memory). A frame is a GPU buffer (`loaf_codecs::GpuPicture`, its
   descriptor duplicated) or packed RGB lent from PipeWire's mapped buffer
   for the length of the call: a kept buffer carries its descriptors and
   not its mapped bytes, so a frame in memory is read where it arrives.
@@ -340,7 +354,8 @@ system with no capture at all, which Linux no longer is.
 - `platform/screen_capture/linux/picture.rs`: a frame made into the
   picture that is sent and shown, at the chosen resolution: converted and
   scaled on the GPU, or converted and scaled in memory. The GPU converter
-  is opened on the frame's thread with the first GPU frame.
+  is opened on the frame's thread before the stream connects, and says
+  which buffers the stream asks for.
 - `platform/screen_capture/linux/sound.rs`: a PipeWire connection to the
   session's own socket, a capture stream of ours that connects to nothing
   by itself (48 kHz, 2 channels, 16-bit), and a link from each playback
@@ -358,8 +373,13 @@ system with no capture at all, which Linux no longer is.
   `loaf_codecs::Encoder` on a thread of its own, by the adapter the
   camera uses (`picture_encoder.rs`, renamed from `camera_encoder.rs`).
   The encoder follows each picture's size by itself, so a new pick or
-  another resolution publishes nothing again. Another frame rate starts
-  a new encoder made for it, which begins with the newest picture.
+  another resolution publishes nothing again. Another frame rate opens
+  an encoder for it on the same thread, after the picture being encoded,
+  which begins with the newest picture as a keyframe and keeps the
+  bitrate LiveKit last asked for. The thread keeps one waiting picture,
+  the newest: a picture that arrives while the encoder is busy takes the
+  place of one that still waits, so a screen that goes still is sent as
+  it last was.
 - `messages.rs`: the sentences above.
 - `Cargo.toml`: `ashpd`'s `screencast` feature and `kodecs-pipewire` at
   the kodecs fork's pinned commit (Chris, 2026-12-27: "Take all four
@@ -461,8 +481,20 @@ what the hands-on pass below checks first:
 - The largest picture the card's VA-API encodes, and how fast the software
   encoder takes a larger one.
 - What the desktop reports when a shared window closes.
-- That `application.process.id` names Loaf on its own playback nodes.
+- That `application.process.id` names Loaf on its own playback nodes
+  (`pw-dump` with Loaf in a call), and whether loopback, filter-chain or
+  echo-cancel nodes (`node.link-group`) bring sound in twice.
+- That a buffer negotiated with `DRM_FORMAT_MOD_INVALID` imports to the
+  right picture, not only without error.
+- That the keyframe answering libwebrtc's first request reaches the
+  others when the share is the connection's first track.
 - The three GPU tests of `GpuConverter` (`#[ignore = "needs a GPU"]`).
+
+Known and not fixed here: pictures converted in memory are written as
+BT.601 (libyuv's `ARGBToNV12`) and drawn and labelled as BT.709, so
+saturated colours are slightly off on NVENC and software machines. Pictures converted on the GPU are BT.709 throughout.
+Carrying the matrix from capture through the encoders to the draw is a
+change across `loaf-codecs` of its own.
 
 What the build settled that this doc had left open:
 

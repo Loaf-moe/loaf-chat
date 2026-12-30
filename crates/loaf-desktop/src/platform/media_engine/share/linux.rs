@@ -3,8 +3,7 @@
 //! encoded frames as they are.
 
 use alloc::sync::{Arc, Weak};
-use core::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use futures_util::FutureExt as _;
 use livekit::options::{TrackPublishOptions, VideoCodec};
@@ -75,43 +74,40 @@ pub(super) struct Picture(Arc<Outgoing>);
 struct Outgoing {
     /// Where the encoded frames go to be sent.
     frames: NativeVideoSource,
-    /// Gets why the pictures are no longer encoded.
-    report: UnboundedSender<Report>,
-    /// What encodes the pictures, and the newest of them.
-    encoding: Mutex<Encoding>,
-}
-
-/// The encoder a share runs now.
-struct Encoding {
-    /// The frame rate it was started for.
-    frames_a_second: u8,
-    /// The encoder; `None` when its thread didn't start, which was
-    /// reported.
+    /// What encodes the pictures; `None` when its thread didn't start,
+    /// which was reported.
     encoder: Option<PictureEncoder>,
-    /// The newest picture, for an encoder started after it.
-    newest: Option<CapturedPicture>,
+    /// The frame rate the pictures are encoded for.
+    frames_a_second: AtomicU8,
 }
 
 impl Picture {
     /// A picture with no frame yet, encoded at `quality`. `report` gets
     /// why it is no longer encoded, when it isn't.
-    fn new(quality: ShareQuality, report: UnboundedSender<Report>) -> Self {
+    fn new(quality: ShareQuality, report: &UnboundedSender<Report>) -> Self {
+        let frames = NativeVideoSource::new_encoded_screen(FIRST_SIZE);
+        let stopped = report.clone();
+        let started = PictureEncoder::start(
+            ENCODER_THREAD,
+            share_config(quality),
+            frames.clone(),
+            // The share may be gone by now.
+            move |error| drop(stopped.send(Report::NotEncoded(error))),
+        );
+        let encoder = started
+            .map_err(|error| drop(report.send(Report::NotEncoded(error))))
+            .ok();
         let outgoing = Arc::new(Outgoing {
-            frames: NativeVideoSource::new_encoded_screen(FIRST_SIZE),
-            report,
-            encoding: Mutex::new(Encoding {
-                frames_a_second: quality.frame_rate.frames_a_second(),
-                encoder: None,
-                newest: None,
-            }),
+            frames,
+            encoder,
+            frames_a_second: AtomicU8::new(quality.frame_rate.frames_a_second()),
         });
-        outgoing.encoding().encoder = outgoing.start_encoder(quality);
         // A screen that isn't changing gives no picture to answer a
         // keyframe request with, so the newest is encoded again.
         let asked = Arc::downgrade(&outgoing);
         outgoing.frames.on_keyframe_request(move || {
             if let Some(outgoing) = Weak::upgrade(&asked)
-                && let Some(encoder) = &outgoing.encoding().encoder
+                && let Some(encoder) = &outgoing.encoder
             {
                 encoder.encode_newest_as_keyframe();
             }
@@ -119,28 +115,21 @@ impl Picture {
         Self(outgoing)
     }
 
-    /// Hands `picture` to the encoder, and keeps it as the newest.
+    /// Hands `picture` to the encoder.
     fn send(&self, picture: CapturedPicture) {
-        let mut encoding = self.0.encoding();
-        if let Some(encoder) = &encoding.encoder {
-            encoder.send(picture.clone());
+        if let Some(encoder) = &self.0.encoder {
+            encoder.send(picture);
         }
-        encoding.newest = Some(picture);
     }
 
     /// Encodes at `quality` from here on. Another frame rate takes an
-    /// encoder made for it, which starts with the newest picture.
+    /// encoder opened for it, which starts with the newest picture.
     pub(super) fn encode_at(&self, quality: ShareQuality) {
         let frames_a_second = quality.frame_rate.frames_a_second();
-        let mut encoding = self.0.encoding();
-        if encoding.frames_a_second == frames_a_second {
-            return;
-        }
-        encoding.frames_a_second = frames_a_second;
-        // The encoder it replaces ends with the picture it is encoding.
-        encoding.encoder = self.0.start_encoder(quality);
-        if let (Some(encoder), Some(newest)) = (&encoding.encoder, &encoding.newest) {
-            encoder.send(newest.clone());
+        if self.0.frames_a_second.swap(frames_a_second, Ordering::Relaxed) != frames_a_second
+            && let Some(encoder) = &self.0.encoder
+        {
+            encoder.encode_as(share_config(quality));
         }
     }
 
@@ -167,30 +156,6 @@ impl Picture {
             ..TrackPublishOptions::default()
         };
         (track, options)
-    }
-}
-
-impl Outgoing {
-    /// The encoder and the newest picture; a lock poisoned by a panic
-    /// still holds them.
-    fn encoding(&self) -> MutexGuard<'_, Encoding> {
-        self.encoding.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Starts an encoder for `quality`. One whose thread doesn't start is
-    /// reported, and there is none.
-    fn start_encoder(&self, quality: ShareQuality) -> Option<PictureEncoder> {
-        let report = self.report.clone();
-        let started = PictureEncoder::start(
-            ENCODER_THREAD,
-            share_config(quality),
-            self.frames.clone(),
-            // The share may be gone by now.
-            move |error| drop(report.send(Report::NotEncoded(error))),
-        );
-        started
-            .map_err(|error| drop(self.report.send(Report::NotEncoded(error))))
-            .ok()
     }
 }
 
@@ -227,7 +192,7 @@ pub(in crate::platform::media_engine) async fn start_share(
     switch: Arc<ShareSwitch>,
 ) -> Result<ShareStart, ShareUnsent> {
     let (report, mut reports) = unbounded_channel();
-    let picture = Picture::new(quality, report.clone());
+    let picture = Picture::new(quality, &report);
     let (sound_track, sound) = make_sound();
     let feed = VideoFeed::new();
     let is_silent = Arc::new(AtomicBool::new(false));
@@ -343,7 +308,7 @@ mod unit_tests {
             frame_rate: ShareFrameRate::Fps30,
         };
         let is_silent = Arc::new(AtomicBool::new(false));
-        let picture = Picture::new(quality, report.clone());
+        let picture = Picture::new(quality, &report);
         let events = route_events(
             picture,
             VideoFeed::new(),

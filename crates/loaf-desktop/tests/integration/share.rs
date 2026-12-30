@@ -227,39 +227,31 @@ fn a_share_macos_stops_says_it_stopped_and_why(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_share_a_linux_desktop_fails_says_which_part_failed_and_why(cx: &mut TestAppContext) {
     let ports = Ports::new();
-    ports.media.refuse_share(ShareError::Portal {
+    let not_started = ShareError::Portal {
         step: PortalStep::Start,
         text: "Failed to start the screencast.".to_owned(),
-    });
+    };
+    let stopped = ShareError::PipeWire {
+        step: PipeWireStep::Capture,
+        text: "stream error: no more input formats".to_owned(),
+    };
+    ports.media.refuse_share(not_started.clone());
     let (cx, _voice) = open_in_call(cx, &ports);
 
     click(cx, &icon_button(messages::SHARE_SCREEN));
     wait_for(
         cx,
-        &error_banner(
-            messages::SHARE_DIDNT_START,
-            "The desktop's portal couldn't start the screen capture: Failed to start the screencast.",
-        ),
+        &error_banner(messages::SHARE_DIDNT_START, &messages::share_error(&not_started)),
     );
 
     ports.media.allow_share();
     share_screen(cx);
-    ports.media.emit(
-        "sfu.",
-        MediaEvent::ShareNotSent(
-            ShareError::PipeWire {
-                step: PipeWireStep::Capture,
-                text: "stream error: no more input formats".to_owned(),
-            }
-            .into(),
-        ),
-    );
+    ports
+        .media
+        .emit("sfu.", MediaEvent::ShareNotSent(stopped.clone().into()));
     wait_for(
         cx,
-        &error_banner(
-            messages::SHARE_STOPPED,
-            "PipeWire stopped the screen capture: stream error: no more input formats.",
-        ),
+        &error_banner(messages::SHARE_STOPPED, &messages::share_error(&stopped)),
     );
 }
 

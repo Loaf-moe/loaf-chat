@@ -80,6 +80,20 @@ impl GpuPicture {
         self.size
     }
 
+    /// The picture's top left corner, `size` large at most: its buffer is
+    /// read no further.
+    #[must_use]
+    pub fn cropped_to(self, size: Size) -> Self {
+        let within = Size::new(
+            size.width().min(self.size.width()),
+            size.height().min(self.size.height()),
+        );
+        Self {
+            size: within.unwrap_or(self.size),
+            ..self
+        }
+    }
+
     /// The picture as VA-API imports it.
     pub(crate) fn into_dma_buf(self) -> DmaBuf {
         DmaBuf {

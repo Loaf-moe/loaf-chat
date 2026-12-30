@@ -19,11 +19,11 @@ use loaf_core::calls::{PipeWireStep, ScreenSharing, ShareError, ShareQuality};
 use tokio::select;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-use self::picture::{NotMade, PictureMaker, wanted_buffers};
+use self::picture::{NotMade, PictureMaker};
 use self::portal::{NotPicked, Picked, PortalSession};
 use self::sound::{NoSound, ShareSound};
 use super::{CaptureEnd, CaptureEvent};
-use crate::platform::pipewire_video::{AfterEvent, NodeEnd, NodeEvent, NodeFrame, NodeVideo, PipeWireError};
+use crate::platform::pipewire_video::{AfterEvent, Buffers, NodeEnd, NodeEvent, NodeFrame, NodeVideo, PipeWireError};
 use crate::platform::pixels::{GpuPixels, Nv12Pixels};
 use crate::ui::video::VideoFeed;
 
@@ -153,14 +153,14 @@ trait Source: Send + Sync + 'static {
     fn closed<'session>(&self, session: &'session mut Self::Session) -> BoxFuture<'session, ()>;
 
     /// Takes the frames of `node` over `remote`, at up to
-    /// `frames_a_second`, into what `make_on_event` makes on the thread
-    /// they arrive on.
+    /// `frames_a_second`. `make_on_event` runs on the thread they arrive
+    /// on: it gives the buffers to ask for and what takes the frames.
     fn start_video(
         &self,
         remote: OwnedFd,
         node: u32,
         frames_a_second: u32,
-        make_on_event: Box<dyn FnOnce() -> OnNodeEvent + Send>,
+        make_on_event: Box<dyn FnOnce() -> (Buffers, OnNodeEvent) + Send>,
     ) -> Result<Self::Video, PipeWireError>;
 
     /// Takes up to `frames_a_second` of `video` from here on.
@@ -191,9 +191,9 @@ impl Source for Desktop {
         remote: OwnedFd,
         node: u32,
         frames_a_second: u32,
-        make_on_event: Box<dyn FnOnce() -> OnNodeEvent + Send>,
+        make_on_event: Box<dyn FnOnce() -> (Buffers, OnNodeEvent) + Send>,
     ) -> Result<NodeVideo, PipeWireError> {
-        NodeVideo::start(remote, node, wanted_buffers(), frames_a_second, make_on_event)
+        NodeVideo::start(remote, node, frames_a_second, make_on_event)
     }
 
     fn set_frame_rate(&self, video: &NodeVideo, frames_a_second: u32) {
@@ -300,23 +300,26 @@ where
 {
     let (report_end, ends) = unbounded_channel();
     let (made_at, on_event, stream) = (quality.clone(), Arc::clone(on_event), Arc::clone(stream));
-    let make_on_event = move || -> OnNodeEvent {
+    let make_on_event = move || -> (Buffers, OnNodeEvent) {
+        let maker = PictureMaker::open();
+        let buffers = maker.wanted_buffers();
         let mut frames = Frames {
-            maker: PictureMaker::new(),
+            maker,
             quality: made_at,
             on_event,
             stream,
             size: None,
             is_making: true,
         };
-        Box::new(move |event| match event {
+        let on_node_event: OnNodeEvent = Box::new(move |event| match event {
             NodeEvent::Frame(frame) => frames.take(frame),
             NodeEvent::Ended(end) => {
                 // The capture may be over by now.
                 drop(report_end.send(end));
                 AfterEvent::GoOn
             }
-        })
+        });
+        (buffers, on_node_event)
     };
     let video = source.start_video(
         picked.remote,
@@ -396,8 +399,12 @@ where
                 }
             }
             Next::Asked(Some(Command::SetQuality(new))) => {
+                let frames_before = quality.frames_a_second();
                 quality.set(new);
-                if let Some(running) = &running {
+                // Another resolution alone changes nothing the desktop sends.
+                if let Some(running) = &running
+                    && quality.frames_a_second() != frames_before
+                {
                     source.set_frame_rate(&running.video, quality.frames_a_second());
                 }
             }
@@ -618,14 +625,14 @@ mod unit_tests {
             _remote: OwnedFd,
             node: u32,
             frames_a_second: u32,
-            make_on_event: Box<dyn FnOnce() -> OnNodeEvent + Send>,
+            make_on_event: Box<dyn FnOnce() -> (Buffers, OnNodeEvent) + Send>,
         ) -> Result<FakeVideo, PipeWireError> {
             if node == 0 {
                 return Err(PipeWireError::NotConnected("no such node".to_owned()));
             }
             let (tell, told) = channel();
             thread::spawn(move || {
-                let mut on_event = make_on_event();
+                let (_buffers, mut on_event) = make_on_event();
                 for told in told {
                     match told {
                         Told::Frame(width, height) => {

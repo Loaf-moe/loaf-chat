@@ -43,7 +43,8 @@ impl GpuConverter {
                 &surface,
                 (size.width(), size.height()),
                 None,
-                Some(Color::infer(size.height())),
+                // What the picture is drawn and sent as, whatever its rows.
+                Some(Color::BT709),
             )
             .map_err(BackendError::VaApiConvert)?;
         GpuNv12Picture::from_exported(converted)

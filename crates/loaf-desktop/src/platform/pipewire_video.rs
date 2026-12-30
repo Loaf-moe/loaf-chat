@@ -183,9 +183,10 @@ pub(crate) struct NodeVideo {
 
 impl NodeVideo {
     /// Connects to `node` over `remote`, a connection to `PipeWire`, and
-    /// asks it for `buffers` at up to `frames_a_second`. What
-    /// `make_on_event` makes, on the stream's thread, gets each frame and
-    /// then the node's end there.
+    /// asks it for frames at up to `frames_a_second`. `make_on_event`
+    /// runs on the stream's thread before it connects: it gives the
+    /// buffers to ask for, and what gets each frame and then the node's
+    /// end there.
     ///
     /// # Errors
     ///
@@ -195,9 +196,8 @@ impl NodeVideo {
     pub(crate) fn start<OnEvent>(
         remote: OwnedFd,
         node: u32,
-        buffers: Buffers,
         frames_a_second: u32,
-        make_on_event: impl FnOnce() -> OnEvent + Send + 'static,
+        make_on_event: impl FnOnce() -> (Buffers, OnEvent) + Send + 'static,
     ) -> Result<Self, PipeWireError>
     where
         OnEvent: FnMut(NodeEvent<'_>) -> AfterEvent + 'static,
@@ -208,11 +208,12 @@ impl NodeVideo {
         let thread = thread::Builder::new()
             .name(THREAD.to_owned())
             .spawn(move || {
+                let (buffers, on_event) = make_on_event();
                 let offer = Offer {
                     buffers,
                     frames_a_second,
                 };
-                let connected = Connected::new(remote, node, offer, make_on_event());
+                let connected = Connected::new(remote, node, offer, on_event);
                 let (connected, started) = match connected {
                     Ok(connected) => (Some(connected), Ok(())),
                     Err(error) => (None, Err(error)),
@@ -348,11 +349,6 @@ const fn modifier_value(modifier: u64) -> i64 {
     modifier.cast_signed()
 }
 
-/// The modifier `PipeWire` carried as `value`.
-const fn modifier_of(value: i64) -> u64 {
-    value.cast_unsigned()
-}
-
 /// Where a negotiated format's buffers are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Storage {
@@ -386,7 +382,7 @@ impl Format {
             size: Size::new(size.width, size.height)?,
             storage: if info.flags().contains(VideoFlags::MODIFIER) {
                 Storage::Gpu {
-                    modifier: modifier_of(modifier_value(info.modifier())),
+                    modifier: info.modifier(),
                 }
             } else {
                 Storage::Memory
@@ -576,6 +572,9 @@ struct Shared<OnEvent> {
     format: Cell<Option<Format>>,
     /// Whether the end was reported, or is no longer to be.
     has_ended: Cell<bool>,
+    /// Whether the last buffer could be read; one that can't is logged
+    /// once for a run of them.
+    is_readable: Cell<bool>,
 }
 
 impl<OnEvent> Shared<OnEvent>
@@ -631,12 +630,30 @@ where
             return AfterEvent::GoOn;
         };
         match frame_of(format, crop, plane) {
-            Ok(frame) => (self.on_event.borrow_mut())(NodeEvent::Frame(frame)),
+            Ok(frame) => {
+                self.is_readable.set(true);
+                (self.on_event.borrow_mut())(NodeEvent::Frame(frame))
+            }
             Err(NoFrame::Empty) => AfterEvent::GoOn,
-            Err(NoFrame::NotReadable) => match format.storage {
-                Storage::Gpu { modifier: _ } => AfterEvent::TakeMemoryBuffers,
-                Storage::Memory => AfterEvent::GoOn,
-            },
+            Err(NoFrame::NotReadable) => {
+                let was_readable = self.is_readable.replace(false);
+                match format.storage {
+                    Storage::Gpu { modifier: _ } => {
+                        if was_readable {
+                            tracing::info!(
+                                "a GPU buffer of the node's holds its picture away from its corner: buffers are taken in memory"
+                            );
+                        }
+                        AfterEvent::TakeMemoryBuffers
+                    }
+                    Storage::Memory => {
+                        if was_readable {
+                            tracing::warn!("a buffer of the node's ends before the picture it describes");
+                        }
+                        AfterEvent::GoOn
+                    }
+                }
+            }
         }
     }
 }
@@ -696,6 +713,7 @@ where
             offer: RefCell::new(offer),
             format: Cell::new(None),
             has_ended: Cell::new(false),
+            is_readable: Cell::new(true),
         });
         let connection = core
             .add_listener_local()

@@ -20,13 +20,12 @@ const ROWS_IN_ORDER: u64 = 0;
 /// The bytes of one packed RGB pixel.
 const PIXEL_BYTES: u32 = 4;
 
-/// The buffers a desktop is asked for first: GPU buffers in the layouts
-/// VA-API imports, which a machine with no VA-API gives up at the first
-/// frame.
-pub(super) fn wanted_buffers() -> Buffers {
-    Buffers::Gpu {
-        modifiers: vec![DRIVERS_OWN_LAYOUT, ROWS_IN_ORDER],
-    }
+/// `size` without its last column or row where that side is odd: an
+/// encoder takes even sides, and leaving one line out keeps every other
+/// pixel where it was. A side of one pixel stays.
+fn evened(size: Size) -> Size {
+    // An even side has no lowest bit.
+    Size::new(size.width() & !1, size.height() & !1).unwrap_or(size)
 }
 
 /// The size a picture of `content` is sent at under `resolution`: scaled
@@ -68,16 +67,6 @@ impl ConvertOnGpu for GpuConverter {
     }
 }
 
-/// What is known of this machine's conversion on the GPU.
-enum OnGpu<Converter> {
-    /// Nothing yet: no GPU buffer has come.
-    Untried,
-    /// It converts.
-    Open(Converter),
-    /// It didn't open, or didn't take a buffer.
-    Unusable,
-}
-
 /// Why a frame gave no picture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum NotMade {
@@ -91,19 +80,37 @@ pub(super) enum NotMade {
 /// Makes each captured frame into a picture. It belongs to the thread the
 /// frames arrive on.
 pub(super) struct PictureMaker<Converter = GpuConverter> {
-    /// The conversion on the GPU.
-    on_gpu: OnGpu<Converter>,
+    /// What converts on the GPU; `None` when nothing opened, and once it
+    /// didn't take a buffer.
+    on_gpu: Option<Converter>,
 }
 
 impl<Converter: ConvertOnGpu> PictureMaker<Converter> {
-    /// A maker that has seen no frame.
-    pub(super) const fn new() -> Self {
-        Self { on_gpu: OnGpu::Untried }
+    /// A maker for this thread, with the GPU's conversion opened where
+    /// the machine has one.
+    pub(super) fn open() -> Self {
+        let on_gpu = Converter::open()
+            .map_err(|error| {
+                tracing::info!(%error, "no GPU here converts the screen's buffers: they are taken in memory");
+            })
+            .ok();
+        Self { on_gpu }
     }
 
-    /// The picture of `frame`, at the size `resolution` gives its content.
-    /// A GPU buffer is converted and scaled on the GPU, and the first one
-    /// that isn't is logged.
+    /// The buffers to ask a desktop for: GPU buffers in the layouts VA-API
+    /// imports where the GPU converts them, and memory everywhere else.
+    pub(super) fn wanted_buffers(&self) -> Buffers {
+        match self.on_gpu {
+            Some(_) => Buffers::Gpu {
+                modifiers: vec![DRIVERS_OWN_LAYOUT, ROWS_IN_ORDER],
+            },
+            None => Buffers::Memory,
+        }
+    }
+
+    /// The picture of `frame`, at the size `resolution` gives its content
+    /// less an odd last column or row. A GPU buffer is converted and
+    /// scaled on the GPU, and the first one that isn't is logged.
     ///
     /// # Errors
     ///
@@ -117,37 +124,33 @@ impl<Converter: ConvertOnGpu> PictureMaker<Converter> {
     ) -> Result<CapturedPicture, NotMade> {
         match frame {
             NodeFrame::Gpu(picture) => {
-                let target = target_size(picture.size(), resolution);
-                self.convert_on_gpu(picture, target).map(CapturedPicture::GpuNv12)
+                let content = evened(picture.size());
+                let target = target_size(content, resolution);
+                self.convert_on_gpu(picture.cropped_to(content), target)
+                    .map(CapturedPicture::GpuNv12)
             }
             NodeFrame::Memory {
                 layout,
                 size,
                 stride,
                 pixels,
-            } => nv12_of(layout, size, stride, pixels, target_size(size, resolution))
-                .map(CapturedPicture::Nv12)
-                .ok_or(NotMade::NotAPicture),
+            } => {
+                let content = evened(size);
+                nv12_of(layout, content, stride, pixels, target_size(content, resolution))
+                    .map(CapturedPicture::Nv12)
+                    .ok_or(NotMade::NotAPicture)
+            }
         }
     }
 
     /// `picture` as NV12 at `target`, converted on the GPU.
     fn convert_on_gpu(&mut self, picture: GpuPicture, target: Size) -> Result<GpuNv12Picture, NotMade> {
-        if matches!(self.on_gpu, OnGpu::Untried) {
-            self.on_gpu = match Converter::open() {
-                Ok(converter) => OnGpu::Open(converter),
-                Err(error) => {
-                    tracing::info!(%error, "no GPU here converts the screen's buffers: they are taken in memory");
-                    OnGpu::Unusable
-                }
-            };
-        }
-        let OnGpu::Open(converter) = &self.on_gpu else {
+        let Some(converter) = &self.on_gpu else {
             return Err(NotMade::TakeMemoryBuffers);
         };
         converter.convert(picture, target).map_err(|error| {
             tracing::warn!(%error, "the GPU didn't convert the screen's buffer: buffers are taken in memory");
-            self.on_gpu = OnGpu::Unusable;
+            self.on_gpu = None;
             NotMade::TakeMemoryBuffers
         })
     }
@@ -397,6 +400,31 @@ mod unit_tests {
         }
     }
 
+    #[test]
+    fn an_odd_sided_frame_loses_its_last_row_and_column_and_is_not_scaled() {
+        // 9 by 9, its columns black and white in turn: scaling would blend
+        // them.
+        let pixels: Vec<u8> = (0..9_u8)
+            .flat_map(|_row| (0..9_u8).flat_map(|column| if column & 1 == 0 { [0; 4] } else { [255; 4] }))
+            .collect();
+        let frame = NodeFrame::Memory {
+            layout: RgbLayout::Bgrx,
+            size: size(9, 9),
+            stride: 36,
+            pixels: &pixels,
+        };
+
+        let made = PictureMaker::<Missing>::open().make(frame, ShareResolution::Source);
+
+        let Ok(CapturedPicture::Nv12(picture)) = made else {
+            panic!("expected a picture in memory, got {made:?}");
+        };
+        assert_eq!(picture.size(), size(8, 8));
+        for pair @ [black, white] in picture.luma().bytes().as_chunks::<2>().0 {
+            assert!(black.abs_diff(16) <= 2 && white.abs_diff(235) <= 2, "{pair:?}");
+        }
+    }
+
     /// A converter that takes no buffer, and counts the ones it was given.
     struct Refusing;
 
@@ -434,8 +462,8 @@ mod unit_tests {
 
     #[test]
     fn a_gpu_frame_that_is_not_converted_asks_for_memory_buffers() {
-        let mut refusing = PictureMaker::<Refusing>::new();
-        let mut missing = PictureMaker::<Missing>::new();
+        let mut refusing = PictureMaker::<Refusing>::open();
+        let mut missing = PictureMaker::<Missing>::open();
 
         for _frame in 0_u8..2 {
             assert_eq!(
@@ -448,12 +476,21 @@ mod unit_tests {
             );
         }
         // The converter that refused one buffer is given no other.
-        assert!(matches!(refusing.on_gpu, OnGpu::Unusable));
+        assert!(refusing.on_gpu.is_none());
+    }
+
+    #[test]
+    fn gpu_buffers_are_asked_for_only_where_the_gpu_converts_them() {
+        assert!(matches!(
+            PictureMaker::<Refusing>::open().wanted_buffers(),
+            Buffers::Gpu { modifiers: _ }
+        ));
+        assert_eq!(PictureMaker::<Missing>::open().wanted_buffers(), Buffers::Memory);
     }
 
     #[test]
     fn a_frame_in_memory_is_made_while_the_gpu_converts_nothing() {
-        let mut maker = PictureMaker::<Missing>::new();
+        let mut maker = PictureMaker::<Missing>::open();
         let pixels = vec![128; 16 * 16 * 4];
         let frame = NodeFrame::Memory {
             layout: RgbLayout::Bgrx,
