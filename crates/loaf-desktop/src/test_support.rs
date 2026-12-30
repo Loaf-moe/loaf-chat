@@ -1,12 +1,42 @@
 //! What the crate's unit tests share: a themed test window.
 #![cfg(test)]
 
-use gpui::{Bounds, Pixels, TestAppContext, VisualTestContext};
+use alloc::sync::Arc;
+
+use gpui::{
+    Bounds, I420Planes, Pixels, SurfaceSource, TestAppContext, VideoRotation, VideoStream, VisualTestContext,
+    YuvMatrix, YuvRange,
+};
 
 use crate::ui::fonts;
 use crate::ui::theme::Theme;
 #[cfg(target_os = "linux")]
 use crate::ui::window_chrome::Desktop;
+
+/// A grey picture of four pixels.
+struct Grey;
+
+impl I420Planes for Grey {
+    fn width(&self) -> u32 {
+        2
+    }
+
+    fn height(&self) -> u32 {
+        2
+    }
+
+    fn plane(&self, index: usize) -> (&[u8], u32) {
+        if index == 0 { (&[128; 4], 2) } else { (&[128; 1], 1) }
+    }
+}
+
+/// One frame of a grey picture.
+pub fn grey_frame() -> SurfaceSource {
+    VideoStream::new()
+        .frame(Arc::new(Grey), YuvMatrix::Bt709, YuvRange::Limited, VideoRotation::None)
+        .unwrap()
+        .into()
+}
 
 /// Opens a test window on the root `build` makes, with the theme for
 /// `appearance`, the fonts and gpui-component ready.

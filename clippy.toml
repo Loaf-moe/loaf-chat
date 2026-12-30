@@ -4,3 +4,9 @@ allow-panic-in-tests = true
 allow-indexing-slicing-in-tests = true
 # semicolon_inside_block and semicolon_outside_block contradict on blocks rustfmt splits over lines; inside wins there.
 semicolon-outside-block-ignore-multiline = true
+# gpui-component names every Lucide icon and ships the files of a few, so an
+# icon named from its lists can be one the app has no file for.
+disallowed-types = [
+  { path = "gpui_kit_assets::IconName", reason = "name the icon in ui/icon.rs, whose test checks its file ships" },
+  { path = "gpui_component::IconName", reason = "name the icon in ui/icon.rs, whose test checks its file ships" },
+]

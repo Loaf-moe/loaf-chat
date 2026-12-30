@@ -5,12 +5,12 @@
 
 use alloc::rc::Rc;
 
+use crate::ui::icon::IconName;
 use gpui::{
     AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::scroll::ScrollableElement as _;
-use gpui_kit_assets::IconName;
 
 use crate::messages;
 use crate::ui::avatar::{Avatar, AvatarSize};

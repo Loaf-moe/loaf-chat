@@ -12,10 +12,10 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard, Notify, watch};
 use url::Url;
 
-use crate::calls::{AudioDevices, AudioDevicesError, DeviceChoice, PlayedVolume, Volume};
+use crate::calls::{AudioDevices, AudioDevicesError, CameraChoice, Cameras, DeviceChoice, PlayedVolume, Volume};
 use crate::ports::auth_browser::{AuthBrowser, AuthBrowserError};
 use crate::ports::media_engine::{
-    DeviceNotUsed, MediaConnection, MediaEncryption, MediaEngine, MediaError, MediaEvent, MicrophoneError,
+    CameraUnsent, DeviceNotUsed, MediaConnection, MediaEncryption, MediaEngine, MediaError, MediaEvent, MicrophoneError,
 };
 use crate::ports::secret_store::{SecretStore, SecretStoreError};
 
@@ -227,6 +227,30 @@ pub struct FakeMediaEngine {
     connect_arrived: Notify,
     /// The machine's audio, as every connection sees it.
     audio: Arc<Mutex<FakeAudio>>,
+    /// The machine's cameras, as every connection sees them.
+    camera: Arc<Mutex<FakeCamera>>,
+}
+
+/// The machine's cameras as a test set them and as the core left them.
+#[derive(Default)]
+struct FakeCamera {
+    /// The cameras the machine has.
+    cameras: Cameras,
+    /// Why starting the camera fails; `None` while it works.
+    refusal: Option<CameraUnsent>,
+    /// Whether a start is left unanswered, for a test to answer.
+    holds_answers: bool,
+    /// The camera chosen last.
+    chosen: CameraChoice,
+}
+
+/// What the core told a connection to do with the camera.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CameraCall {
+    /// To start it.
+    Start,
+    /// To stop it.
+    Stop,
 }
 
 /// The machine's audio as a test set it and as the core left it.
@@ -264,8 +288,14 @@ struct MadeConnection {
     muted: Mutex<Option<bool>>,
     /// The volume set last for each identity.
     volumes: Mutex<Vec<(String, PlayedVolume)>>,
+    /// The volume set last for each identity's screen share.
+    share_volumes: Mutex<Vec<(String, PlayedVolume)>>,
+    /// What it was told to do with the camera, oldest first.
+    camera_calls: Mutex<Vec<CameraCall>>,
     /// The machine's audio.
     audio: Arc<Mutex<FakeAudio>>,
+    /// The machine's cameras.
+    camera: Arc<Mutex<FakeCamera>>,
     /// Whether it has been told to disconnect.
     disconnected: AtomicBool,
     /// Whether disconnecting it never finishes.
@@ -291,6 +321,10 @@ pub struct FakeConnection {
     pub muted: Option<bool>,
     /// The volume set last for each identity.
     pub volumes: Vec<(String, PlayedVolume)>,
+    /// The volume set last for each identity's screen share.
+    pub share_volumes: Vec<(String, PlayedVolume)>,
+    /// What it was told to do with the camera, oldest first.
+    pub camera_calls: Vec<CameraCall>,
     /// Whether it has been told to disconnect.
     pub disconnected: bool,
 }
@@ -305,7 +339,36 @@ impl FakeMediaEngine {
             held: watch::Sender::new(None),
             connect_arrived: Notify::new(),
             audio: Arc::default(),
+            camera: Arc::default(),
         })
+    }
+
+    /// The machine has `cameras` from here on.
+    pub fn set_cameras(&self, cameras: Cameras) {
+        lock(&self.camera).cameras = cameras;
+    }
+
+    /// Starting the camera fails with `error` from here on.
+    pub fn refuse_camera(&self, error: impl Into<CameraUnsent>) {
+        lock(&self.camera).refusal = Some(error.into());
+    }
+
+    /// Starting the camera works from here on.
+    pub fn allow_camera(&self) {
+        lock(&self.camera).refusal = None;
+    }
+
+    /// A camera that is started gets no answer from here on: a test gives
+    /// it with [`Self::emit`].
+    pub fn hold_camera_answers(&self) {
+        lock(&self.camera).holds_answers = true;
+    }
+
+    /// The camera the core chose last; the system default before it chose
+    /// one.
+    #[must_use]
+    pub fn chosen_camera(&self) -> CameraChoice {
+        lock(&self.camera).chosen.clone()
     }
 
     /// The machine has `devices` from here on.
@@ -354,11 +417,19 @@ impl FakeMediaEngine {
     }
 
     /// The latest connection to a URL containing `host` reports `event`
-    /// next. Nothing when there is none.
+    /// next.
+    ///
+    /// # Panics
+    ///
+    /// No connection to `host` was made yet: the event would be lost.
+    #[expect(clippy::panic, reason = "a test that emits too early fails where it does so")]
     pub fn emit(&self, host: &str, event: MediaEvent) {
-        if let Some(connection) = lock(&self.made).iter().rev().find(|made| made.url.contains(host)) {
-            drop(lock(&connection.events).as_ref().map(|events| events.send(event)));
-        }
+        let made = lock(&self.made);
+        let Some(connection) = made.iter().rev().find(|made| made.url.contains(host)) else {
+            panic!("no connection to {host} was made yet");
+        };
+        // Nothing is sent once a test has cut the events.
+        drop(lock(&connection.events).as_ref().map(|events| events.send(event)));
     }
 
     /// The events of every connection made so far to a URL containing
@@ -412,6 +483,8 @@ impl FakeMediaEngine {
                 published: lock(&made.published).clone(),
                 muted: *lock(&made.muted),
                 volumes: lock(&made.volumes).clone(),
+                share_volumes: lock(&made.share_volumes).clone(),
+                camera_calls: lock(&made.camera_calls).clone(),
                 disconnected: made.disconnected.load(Ordering::SeqCst),
             })
             .collect()
@@ -449,7 +522,10 @@ impl MediaEngine for FakeMediaEngine {
             published: Mutex::new(Vec::new()),
             muted: Mutex::new(None),
             volumes: Mutex::new(Vec::new()),
+            share_volumes: Mutex::new(Vec::new()),
+            camera_calls: Mutex::new(Vec::new()),
             audio: Arc::clone(&self.audio),
+            camera: Arc::clone(&self.camera),
             disconnected: AtomicBool::new(false),
             hangs: AtomicBool::new(false),
             events: Mutex::new(Some(events)),
@@ -486,6 +562,14 @@ impl MediaEngine for FakeMediaEngine {
 
     fn set_microphone_volume(&self, volume: Volume) {
         lock(&self.audio).microphone_volume = volume;
+    }
+
+    fn cameras(&self) -> Cameras {
+        lock(&self.camera).cameras.clone()
+    }
+
+    fn choose_camera(&self, choice: &CameraChoice) {
+        lock(&self.camera).chosen = choice.clone();
     }
 }
 
@@ -526,6 +610,29 @@ impl MediaConnection for FakeMediaConnection {
 
     fn set_volume(&self, identity: &str, volume: PlayedVolume) {
         let mut volumes = lock(&self.made.volumes);
+        volumes.retain(|(known, _)| known != identity);
+        volumes.push((identity.to_owned(), volume));
+    }
+
+    fn start_camera(&mut self) {
+        lock(&self.made.camera_calls).push(CameraCall::Start);
+        let (refusal, holds_answers) = {
+            let camera = lock(&self.made.camera);
+            (camera.refusal.clone(), camera.holds_answers)
+        };
+        if !holds_answers {
+            let outcome = refusal.map_or(MediaEvent::CameraSent, MediaEvent::CameraNotSent);
+            // Nothing is sent once a test has cut the events.
+            drop(lock(&self.made.events).as_ref().map(|events| events.send(outcome)));
+        }
+    }
+
+    fn stop_camera(&mut self) {
+        lock(&self.made.camera_calls).push(CameraCall::Stop);
+    }
+
+    fn set_share_volume(&self, identity: &str, volume: PlayedVolume) {
+        let mut volumes = lock(&self.made.share_volumes);
         volumes.retain(|(known, _)| known != identity);
         volumes.push((identity.to_owned(), volume));
     }

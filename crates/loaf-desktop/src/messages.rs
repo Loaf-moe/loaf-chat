@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use chrono::{NaiveDate, Timelike as _};
-use loaf_core::calls::{AudioDirection, CallError};
+use loaf_core::calls::{AudioDirection, CallError, CameraError, CameraStep, SessionPart};
 use loaf_core::ports::secret_store::SecretStoreError;
 use loaf_core::rooms::RequiredFeature;
 use loaf_core::session::{
@@ -400,8 +400,13 @@ pub const JOINING: &str = "joining";
 pub const MUTE: &str = "mute";
 /// The label and tooltip of the control that unmutes the microphone.
 pub const UNMUTE: &str = "unmute";
-/// The label and tooltip of the control that opens the audio panel.
-pub const AUDIO_SETTINGS: &str = "audio settings";
+/// The label and tooltip of the control that turns the camera on.
+pub const TURN_CAMERA_ON: &str = "turn camera on";
+/// The label and tooltip of the control that turns the camera off.
+pub const TURN_CAMERA_OFF: &str = "turn camera off";
+/// The label and tooltip of the control that opens the call settings
+/// panel.
+pub const CALL_SETTINGS: &str = "call settings";
 /// The label and tooltip of the control that leaves the call.
 pub const LEAVE_CALL: &str = "leave call";
 /// The banner's title while the call's connection is being made again.
@@ -444,6 +449,106 @@ pub const CANT_BE_HEARD: &str = "you can't be heard";
 pub const NOT_EVERYONE_HEARS: &str = "not everyone can hear you";
 /// The banner's title when the machine's audio devices can't be listed.
 pub const COULDNT_LIST_DEVICES: &str = "couldn't list audio devices";
+/// The banner's title when the operating system refused the camera.
+pub const CAMERA_BLOCKED: &str = "camera blocked";
+/// The line under [`CAMERA_BLOCKED`].
+pub const CAMERA_REFUSED: &str = "macOS denied loaf access to the camera.";
+/// The banner's title when the machine has no camera.
+pub const NO_CAMERA: &str = "no camera";
+/// The line under [`NO_CAMERA`].
+#[cfg(target_os = "macos")]
+pub const NO_CAMERA_HERE: &str = "This Mac has no camera.";
+/// The line under [`NO_CAMERA`].
+#[cfg(not(target_os = "macos"))]
+pub const NO_CAMERA_HERE: &str = "This computer has no camera.";
+/// The banner's title when the camera couldn't be opened or sent.
+pub const CAMERA_DIDNT_START: &str = "camera didn't start";
+
+/// The line under [`CAMERA_DIDNT_START`] when macOS asked the person for
+/// the camera and got no answer.
+pub const CAMERA_UNANSWERED: &str = "macOS asked for the camera and got no answer.";
+/// The line under [`CAMERA_DIDNT_START`] for a capture that ended without
+/// reporting why.
+pub const CAMERA_CAPTURE_LOST: &str = "The camera's capture ended without reporting an error.";
+
+/// Why a camera isn't captured, for `error`: the line under its banner's
+/// title.
+#[must_use]
+pub fn camera_error(error: &CameraError) -> String {
+    match error {
+        CameraError::AccessRefused => CAMERA_REFUSED.to_owned(),
+        CameraError::AccessNotAsked { text } => {
+            format!(
+                "macOS couldn't be asked for the camera: {}.",
+                text.trim_end_matches('.')
+            )
+        }
+        CameraError::AccessUnanswered => CAMERA_UNANSWERED.to_owned(),
+        CameraError::NoCamera => NO_CAMERA_HERE.to_owned(),
+        CameraError::NotPermitted { path } => format!("Linux denied loaf access to the camera at {path}."),
+        CameraError::InUse { camera } => format!("{camera} is in use by another app."),
+        CameraError::Disconnected { camera } => format!("{camera} was disconnected."),
+        CameraError::WrongFormat { camera, format } => {
+            format!("{camera} gives {format} pictures, which loaf doesn't capture.")
+        }
+        CameraError::UnusableFrameSize {
+            camera,
+            width,
+            height,
+            stride,
+        } => {
+            format!("{camera} gives frames of {width} by {height} with {stride}-byte rows, which no frame has.")
+        }
+        CameraError::SessionRefused { camera, part } => match part {
+            SessionPart::Input => format!("{camera} couldn't be set up: the capture session refused its input."),
+            SessionPart::Output => format!("{camera} couldn't be set up: the capture session refused its output."),
+        },
+        CameraError::Failed {
+            camera,
+            step,
+            code,
+            text,
+        } => {
+            let text = text.trim_end_matches('.');
+            match step {
+                CameraStep::Open => format!("{camera} couldn't be opened: {text} ({code})."),
+                CameraStep::Configure => format!("{camera} couldn't be set up: {text} ({code})."),
+                CameraStep::Capture => format!("{camera} stopped: {text} ({code})."),
+            }
+        }
+        CameraError::ShortFrame { camera, bytes, whole } => {
+            format!("{camera} stopped: it gave a frame of {bytes} bytes, not {whole}.")
+        }
+        CameraError::StoppedWithoutError { camera } => format!("{camera} stopped: the system gave no error."),
+        CameraError::ThreadNotStarted { camera, text } => {
+            format!(
+                "{camera} couldn't be opened: the thread that reads it didn't start ({}).",
+                text.trim_end_matches('.')
+            )
+        }
+        CameraError::CaptureLost => CAMERA_CAPTURE_LOST.to_owned(),
+    }
+}
+
+/// The line under [`CAMERA_DIDNT_START`] for a camera the call backend at
+/// `host` didn't take, in the media engine's own `text`.
+#[must_use]
+pub fn camera_not_sent(host: &str, text: &str) -> String {
+    format!("{host} didn't take the camera: {}.", text.trim_end_matches('.'))
+}
+
+/// The line under [`CAMERA_DIDNT_START`] for a camera the call backend at
+/// `host` no longer has after the connection to it came back.
+#[must_use]
+pub fn camera_not_sent_again(host: &str) -> String {
+    format!("{host} has no camera from this device after reconnecting.")
+}
+
+/// A call backend at `host` that gave no answer.
+#[must_use]
+pub fn backend_unreachable(host: &str) -> String {
+    format!("Can't reach {host}.")
+}
 
 /// The machine's input couldn't be opened, in the media engine's words
 /// `text`.
@@ -495,7 +600,7 @@ pub fn using_device(device: &str) -> String {
     format!("Using {device}.")
 }
 
-// The audio panel and a person's volume.
+// The call settings panel and a person's volume.
 
 /// The title over the input device and the microphone's volume.
 pub const MICROPHONE: &str = "microphone";
@@ -505,6 +610,10 @@ pub const SOUND: &str = "sound";
 pub const MICROPHONE_VOLUME: &str = "microphone volume";
 /// The label of the slider that sets how loud every call is heard.
 pub const SOUND_VOLUME: &str = "sound volume";
+/// The title over the camera a call captures from.
+pub const CAMERA: &str = "camera";
+/// The camera select on a machine with no camera.
+pub const NO_CAMERA_DEVICE: &str = "No camera";
 /// The input select on a machine with no input device.
 pub const NO_INPUT_DEVICE: &str = "No input device";
 /// The output select on a machine with no output device.
@@ -526,6 +635,26 @@ pub fn system_default(device: Option<&str>) -> String {
 pub fn volume_of(name: &str) -> String {
     format!("{name}'s volume")
 }
+
+/// What the screen share of the person named `name` is called.
+#[must_use]
+pub fn screen_of(name: &str) -> String {
+    format!("{name}'s screen")
+}
+
+/// The label of the slider that sets how loud the screen share of the
+/// person named `name` is heard.
+#[must_use]
+pub fn share_volume_of(name: &str) -> String {
+    format!("{name}'s screen volume")
+}
+
+/// What the choice of how a picture sits in its tile is called.
+pub const PICTURE_FIT: &str = "picture";
+/// The choice that crops a picture to cover its tile.
+pub const FILL: &str = "fill";
+/// The choice that shows a picture whole, with bars.
+pub const FIT: &str = "fit";
 
 /// The banner's title when the call of `channel` couldn't be joined.
 #[must_use]
@@ -560,7 +689,7 @@ pub fn call_error(channel: &str, error: &CallError) -> String {
         }
         CallError::HomeserverUnreachable { server: unreachable }
         | CallError::TokenServiceUnreachable { service: unreachable }
-        | CallError::BackendUnreachable { host: unreachable } => format!("Can't reach {unreachable}."),
+        | CallError::BackendUnreachable { host: unreachable } => backend_unreachable(unreachable),
         CallError::PersonWithoutBackend { user } => {
             format!("{}'s call membership names no call backend.", user.as_str())
         }
@@ -739,6 +868,30 @@ mod unit_tests {
     use loaf_core::session::UserId;
 
     use super::*;
+
+    #[test]
+    fn a_cameras_failure_says_what_it_was_doing_and_ends_with_one_full_stop() {
+        let failed_to = |step| {
+            camera_error(&CameraError::Failed {
+                camera: "FaceTime HD Camera".to_owned(),
+                step,
+                code: "os error 5".to_owned(),
+                text: "Input/output error.".to_owned(),
+            })
+        };
+        assert_eq!(
+            failed_to(CameraStep::Open),
+            "FaceTime HD Camera couldn't be opened: Input/output error (os error 5)."
+        );
+        assert_eq!(
+            failed_to(CameraStep::Configure),
+            "FaceTime HD Camera couldn't be set up: Input/output error (os error 5)."
+        );
+        assert_eq!(
+            failed_to(CameraStep::Capture),
+            "FaceTime HD Camera stopped: Input/output error (os error 5)."
+        );
+    }
 
     #[test]
     fn a_sentence_starts_with_a_capital_and_ends_with_a_full_stop() {

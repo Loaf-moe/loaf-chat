@@ -48,16 +48,16 @@ use crate::rooms::RoomId;
 use crate::session::Seam;
 use crate::session::{MatrixClient, Refusal, Unreachable, UserId, server_error};
 
-/// The key the account's store keeps the audio settings under.
-const CALL_AUDIO: &[u8] = b"moe.loaf.call_audio";
+/// The key the account's store keeps the call settings under.
+const CALL_SETTINGS: &[u8] = b"moe.loaf.call_audio";
 
-/// The audio settings as the account's store keeps them. Sign-out deletes
+/// The call settings as the account's store keeps them. Sign-out deletes
 /// the store, and them with it.
 #[derive(Clone)]
-pub(crate) struct StoredAudio(Client);
+pub(crate) struct StoredSettings(Client);
 
-impl StoredAudio {
-    /// What `client`'s store keeps of the audio settings.
+impl StoredSettings {
+    /// What `client`'s store keeps of the call settings.
     pub(crate) fn new(client: &MatrixClient) -> Self {
         Self(client.sdk().clone())
     }
@@ -67,14 +67,14 @@ impl StoredAudio {
     pub(crate) async fn read(&self) -> Option<Vec<u8>> {
         self.0
             .state_store()
-            .get_custom_value(CALL_AUDIO)
+            .get_custom_value(CALL_SETTINGS)
             .await
-            .inspect_err(|error| tracing::warn!(%error, "the store couldn't read the kept audio settings"))
+            .inspect_err(|error| tracing::warn!(%error, "the store couldn't read the kept call settings"))
             .ok()
             .flatten()
     }
 
-    /// Keeps `settings` as the audio settings.
+    /// Keeps `settings` as the call settings.
     ///
     /// # Errors
     ///
@@ -82,7 +82,7 @@ impl StoredAudio {
     pub(crate) async fn write(&self, settings: Vec<u8>) -> Result<(), StoreError> {
         self.0
             .state_store()
-            .set_custom_value_no_read(CALL_AUDIO, settings)
+            .set_custom_value_no_read(CALL_SETTINGS, settings)
             .await
     }
 }
@@ -850,15 +850,15 @@ impl From<request_openid_token::v3::Response> for OpenIdToken {
     }
 }
 
-/// Has `client`'s store hold `value` as its audio settings, whatever it
+/// Has `client`'s store hold `value` as its call settings, whatever it
 /// is, for tests of a value that can't be read.
 ///
 /// # Errors
 ///
 /// The store wouldn't take it.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) async fn keep_call_audio(client: &MatrixClient, value: Vec<u8>) -> Result<(), StoreError> {
-    StoredAudio::new(client).write(value).await
+pub(crate) async fn keep_call_settings(client: &MatrixClient, value: Vec<u8>) -> Result<(), StoreError> {
+    StoredSettings::new(client).write(value).await
 }
 
 #[cfg(test)]
