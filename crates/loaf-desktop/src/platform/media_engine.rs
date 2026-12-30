@@ -4,12 +4,12 @@
 
 /// This device's camera on a connection.
 mod camera;
-/// The thread that encodes the camera's pictures.
-mod camera_encoder;
 /// The machine's audio devices and which a call uses.
 mod devices;
 /// The thread that decodes one received picture's frames.
 mod picture_decoder;
+/// The thread that encodes a track's pictures.
+mod picture_encoder;
 /// The pictures a connection carries, and their frames.
 mod pictures;
 /// This device's screen share on a connection.
