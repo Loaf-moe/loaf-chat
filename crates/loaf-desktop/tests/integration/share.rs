@@ -71,6 +71,18 @@ fn window(title: &str, on_screen: bool, source_fits: bool) -> ShareShowing {
     }
 }
 
+/// What a share that follows the focus shows: the window `title`, on
+/// screen or not.
+fn focused(title: &str, on_screen: bool) -> ShareShowing {
+    ShareShowing {
+        content: SharedContent::FocusedWindow {
+            title: title.to_owned(),
+            on_screen,
+        },
+        source_fits: true,
+    }
+}
+
 /// Says the own share is the picture `id`, and waits for its tile.
 fn show_own_share(cx: &mut VisualTestContext, ports: &Ports, id: u64) {
     ports.media.emit(
@@ -347,6 +359,42 @@ fn a_shared_window_off_screen_is_noted_in_the_panel_and_on_the_own_tile(cx: &mut
         .emit("sfu.", MediaEvent::ShareShowing(window("notes", true, true)));
 
     wait_until_gone(cx, &note);
+    assert!(!is_shown(cx, &text(messages::WINDOW_OFF_SCREEN)));
+}
+
+#[gpui::test]
+fn a_share_following_the_focus_is_titled_with_the_focused_window_and_says_it_follows(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _voice) = open_in_call(cx, &ports);
+    share_screen(cx);
+    ports
+        .media
+        .emit("sfu.", MediaEvent::ShareShowing(focused("kitty: ~/dev/loaf", true)));
+
+    open_share_settings(cx);
+
+    wait_for(cx, &text("kitty: ~/dev/loaf"));
+    assert!(is_shown(cx, &text(messages::FOLLOWS_FOCUS)));
+    assert!(!is_shown(cx, &text(messages::FOCUSED_WINDOW_OFF_SCREEN)));
+}
+
+#[gpui::test]
+fn a_followed_window_off_screen_is_noted_in_the_panel_and_on_the_own_tile(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _voice) = open_in_call(cx, &ports);
+    share_screen(cx);
+    show_own_share(cx, &ports, 4);
+
+    ports
+        .media
+        .emit("sfu.", MediaEvent::ShareShowing(focused("kitty: ~/dev/loaf", false)));
+    open_share_settings(cx);
+
+    wait_for(cx, &text(messages::FOCUSED_WINDOW_OFF_SCREEN));
+    assert!(is_shown(
+        cx,
+        &format!("video tile 4 note {}", messages::WINDOW_NOT_ON_SCREEN)
+    ));
     assert!(!is_shown(cx, &text(messages::WINDOW_OFF_SCREEN)));
 }
 

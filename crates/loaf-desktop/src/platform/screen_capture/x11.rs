@@ -38,12 +38,14 @@ use x11rb::protocol::damage::ConnectionExt as _;
 use x11rb::protocol::randr::{self, ConnectionExt as _};
 use x11rb::protocol::xfixes::{self, ConnectionExt as _};
 use x11rb::protocol::xinput::{self, ConnectionExt as _};
-use x11rb::protocol::xproto::{ConnectionExt as _, Rectangle, Window};
+use x11rb::protocol::xproto::{
+    ChangeWindowAttributesAux, ConnectionExt as _, EventMask, PropertyNotifyEvent, Rectangle, Window,
+};
 
 use self::display::{Display, Named as _, NotOpened, XError};
-use self::grab::{CursorSpot, Grab};
+use self::grab::{CursorSpot, Grab, Source};
 use self::pacing::Next;
-use super::picks::{AskedPick, Monitor, Offer, SharePicker, ShareTarget, Thumbnails};
+use super::picks::{AskedPick, Monitor, Offer, SharePicker, ShareTarget, SharedWindow, Thumbnails};
 use super::{CaptureEnd, CaptureEvent, ShareOutput};
 use crate::platform::media_engine::video_encoder::{EncodedSource, Encoding};
 use crate::platform::pixels::{GpuPixels, Nv12Pixels};
@@ -333,11 +335,18 @@ struct Shared {
     encoded: Size,
     /// The fewest seconds between two frames.
     interval: Duration,
+    /// Whether the share moves to whichever window is focused.
+    follows_focus: bool,
+    /// Its frames as last sent.
+    sent: Sent,
+    /// What it was last reported to show.
+    shown: Option<ShareShowing>,
 }
 
 impl Shared {
-    /// What `grab` copies, encoded at `quality` on `display`'s GPU.
-    fn new(display: &Display, grab: Grab, quality: ShareQuality) -> Result<Self, CaptureEnd> {
+    /// What `grab` copies, encoded at `quality` on `display`'s GPU;
+    /// moving to whichever window is focused when `follows_focus`.
+    fn new(display: &Display, grab: Grab, quality: ShareQuality, follows_focus: bool) -> Result<Self, CaptureEnd> {
         let content = grab.picture().size();
         let config = sizing::encoder_config(content, quality).ok_or_else(|| {
             CaptureEnd::Failed(encoder_failure(
@@ -354,6 +363,9 @@ impl Shared {
             encoding: Encoding::new(Box::new(move |_| Encoder::open_on_gpu(config, &gpu))),
             encoded: config.size(),
             interval,
+            follows_focus,
+            sent: Sent { at: None, cursor: None },
+            shown: None,
         })
     }
 }
@@ -365,12 +377,22 @@ struct Changes {
     damaged: bool,
     /// The pointer moved, or the cursor's image changed.
     pointer_moved: bool,
-    /// The monitors changed.
-    monitors_changed: bool,
+    /// What changed on the screen besides what is shared.
+    screen: ScreenChanges,
     /// What happened to the shared window.
     window: WindowChange,
     /// When the shared window last changed size.
     resized_at: Option<Instant>,
+}
+
+/// What changed on the screen besides what is shared, since the last
+/// frame.
+#[derive(Default)]
+struct ScreenChanges {
+    /// The monitors changed.
+    monitors: bool,
+    /// Another window may have the focus.
+    focus: bool,
 }
 
 /// What happened to the shared window since the last frame.
@@ -417,22 +439,36 @@ async fn capture(
     };
     let starting = |error: XError| CaptureEnd::Failed(error.at(ShareStep::Start));
     watch_screen(&display).map_err(starting)?;
+    let socket = watch_socket(&display).map_err(|error| CaptureEnd::Failed(os_failure(&error)))?;
+    let Some((target, follows_focus)) = first_source(&display, &socket, target, &mut commands, &mut quality).await?
+    else {
+        return Ok(());
+    };
     let source = ShareSource {
         frames: output.frames,
         keyframe_owed: AtomicBool::new(false),
     };
     let mut preview = Preview::open(&display, output.feed)?;
-    let mut shared = Shared::new(&display, Grab::new(&display, target).map_err(starting)?, quality)?;
-    report(on_event, &shared);
-    let socket = watch_socket(&display).map_err(|error| CaptureEnd::Failed(os_failure(&error)))?;
+    let mut shared = Shared::new(
+        &display,
+        Grab::new(&display, target).map_err(starting)?,
+        quality,
+        follows_focus,
+    )?;
+    report(on_event, &mut shared);
     let mut changes = Changes::default();
-    let mut sent = Sent { at: None, cursor: None };
     let mut asking: Option<(Offer, AskedPick)> = None;
     loop {
         let settled;
-        (shared, settled) = follow(&display, shared, &mut changes, &mut sent, quality, on_event)?;
+        (shared, settled) = follow(&display, shared, &mut changes, quality, on_event)?;
         let moved = changes.damaged || changes.pointer_moved;
-        let wake = match pacing::next(Instant::now(), sent.at, shared.interval, moved, source.wants_keyframe()) {
+        let wake = match pacing::next(
+            Instant::now(),
+            shared.sent.at,
+            shared.interval,
+            moved,
+            source.wants_keyframe(),
+        ) {
             Next::Send { idle } => {
                 send_frame(
                     &display,
@@ -440,8 +476,8 @@ async fn capture(
                     &source,
                     &mut preview,
                     &mut changes,
-                    &mut sent,
                     idle,
+                    on_event,
                 )?;
                 // The frame's requests may have read events in.
                 continue;
@@ -464,9 +500,7 @@ async fn capture(
                 None => return Ok(()),
                 Some(Command::Quality(chosen)) => {
                     quality = chosen;
-                    let target = shared.grab.target();
-                    shared = replace(&display, shared, target, quality, on_event)?;
-                    sent.at = None;
+                    shared = requality(&display, shared, quality, on_event)?;
                 }
                 Some(Command::PickAgain) => {
                     let offer = offer(&display)?;
@@ -480,8 +514,7 @@ async fn capture(
                 // Nothing picked keeps what is shared.
                 if let Some(target) = answered {
                     changes.resized_at = None;
-                    shared = replace(&display, shared, target, quality, on_event)?;
-                    sent.at = None;
+                    shared = repick(&display, shared, target, quality, on_event)?;
                 }
             }
             () = sleep(THUMBNAIL_REFRESH), if is_asking => {
@@ -495,39 +528,60 @@ async fn capture(
 }
 
 /// Reads the server's events and follows what is shared: a window closed
-/// ends the share, one shown or hidden is looked at again, a monitor moved
-/// or resized and a window's settled new size are captured anew. Gives
-/// what is shared, and when a window's new size settles, if it is
-/// changing.
+/// ends the share, or is held when the share follows the focus, one shown
+/// or hidden is looked at again, a monitor moved or resized and a window's
+/// settled new size are captured anew, and the share moves to the window
+/// focused when it follows the focus. Gives what is shared, and when a
+/// window's new size settles, if it is changing.
 fn follow(
     display: &Display,
     mut shared: Shared,
     changes: &mut Changes,
-    sent: &mut Sent,
     quality: ShareQuality,
     on_event: &(dyn for<'sound> Fn(CaptureEvent<'sound>) + Send + Sync),
 ) -> Result<(Shared, Option<Instant>), CaptureEnd> {
-    let shared_window = shared.grab.window().map(|(window, _)| window);
-    let failed = |error: XError| capture_failed(display, shared_window, error);
-    drain_events(display, &mut shared, changes).map_err(failed)?;
+    if let Err(error) = drain_events(display, &mut shared, changes) {
+        hold(display, &mut shared, error, on_event)?;
+    }
     match mem::take(&mut changes.window) {
+        WindowChange::Closed if shared.follows_focus => {
+            shared.grab.let_window_go();
+            show(on_event, &mut shared);
+        }
         // Closing the shared window is the person ending the share.
         WindowChange::Closed => return Err(CaptureEnd::ByPerson),
         WindowChange::ShownOrHidden => {
-            shared.grab.check_viewable(display).map_err(failed)?;
-            on_event(CaptureEvent::Showing(showing(&shared.grab)));
+            match shared.grab.check_viewable(display) {
+                Ok(()) => show(on_event, &mut shared),
+                Err(error) => hold(display, &mut shared, error, on_event)?,
+            }
             changes.damaged = true;
         }
         WindowChange::Same => {}
     }
-    if mem::take(&mut changes.monitors_changed)
+    if mem::take(&mut changes.screen.focus)
+        && shared.follows_focus
+        && let Some(window) = windows::active(display).map_err(capturing)?
+        && Some(window.id) != shared.grab.window().map(|(shared_window, _)| shared_window)
+    {
+        changes.resized_at = None;
+        shared = move_to(display, shared, window, quality, on_event)?;
+    }
+    if mem::take(&mut changes.screen.monitors)
         && let Some(monitor) = shared.grab.monitor()
     {
-        match monitor_now(display, monitor).map_err(failed)? {
+        match monitor_now(display, monitor).map_err(capturing)? {
             MonitorNow::Same => {}
             MonitorNow::Changed(monitor) => {
-                shared = replace(display, shared, ShareTarget::Monitor(monitor), quality, on_event)?;
-                sent.at = None;
+                let follows_focus = shared.follows_focus;
+                shared = replace(
+                    display,
+                    shared,
+                    Source::Monitor(monitor),
+                    quality,
+                    follows_focus,
+                    on_event,
+                )?;
             }
             MonitorNow::Unplugged => return Err(unplugged(monitor)),
         }
@@ -535,12 +589,40 @@ fn follow(
     let settled = changes.resized_at.map(|at| at.checked_add(RESIZE_SETTLE).unwrap_or(at));
     if settled.is_some_and(|settled| settled <= Instant::now()) {
         changes.resized_at = None;
-        let target = shared.grab.target();
-        shared = replace(display, shared, target, quality, on_event)?;
-        sent.at = None;
+        let (target, follows_focus) = (shared.grab.source(), shared.follows_focus);
+        shared = replace(display, shared, target, quality, follows_focus, on_event)?;
         return Ok((shared, None));
     }
     Ok((shared, settled))
+}
+
+/// The capture's end when the server refused a request it made.
+fn capturing(error: XError) -> CaptureEnd {
+    CaptureEnd::Failed(error.at(ShareStep::Capture))
+}
+
+/// Holds the share when `error` came from the window it follows being
+/// gone: its last picture is sent until another window is focused.
+///
+/// # Errors
+///
+/// The share is over: by the person when the window it doesn't follow
+/// was closed, else failed.
+fn hold(
+    display: &Display,
+    shared: &mut Shared,
+    error: XError,
+    on_event: &(dyn for<'sound> Fn(CaptureEvent<'sound>) + Send + Sync),
+) -> Result<(), CaptureEnd> {
+    let window = shared.grab.window().map(|(window, _)| window);
+    match capture_failed(display, window, error) {
+        CaptureEnd::ByPerson if shared.follows_focus => {
+            shared.grab.let_window_go();
+            show(on_event, shared);
+            Ok(())
+        }
+        end @ (CaptureEnd::ByPerson | CaptureEnd::Failed(_)) => Err(end),
+    }
 }
 
 /// The capture's end when the X server couldn't be opened: `opening`.
@@ -561,28 +643,26 @@ fn send_frame(
     source: &ShareSource,
     preview: &mut Preview,
     changes: &mut Changes,
-    sent: &mut Sent,
     idle: bool,
+    on_event: &(dyn for<'sound> Fn(CaptureEvent<'sound>) + Send + Sync),
 ) -> Result<(), CaptureEnd> {
-    let shared_window = shared.grab.window().map(|(window, _)| window);
-    let failed = |error: XError| capture_failed(display, shared_window, error);
     let now = Instant::now();
-    let cursor = shared.grab.cursor_spot(display).map_err(failed)?;
+    let cursor = match shared.grab.cursor_spot(display) {
+        Ok(cursor) => cursor,
+        Err(error) => {
+            hold(display, shared, error, on_event)?;
+            None
+        }
+    };
     // A window off screen has no picture: its last one is sent again.
-    let copy = shared.grab.viewable() && (changes.damaged || cursor != sent.cursor || sent.at.is_none());
+    let copy = shared.grab.viewable() && (changes.damaged || cursor != shared.sent.cursor || shared.sent.at.is_none());
     changes.damaged = false;
     changes.pointer_moved = false;
     if !(copy || idle || source.wants_keyframe()) {
         return Ok(());
     }
-    if copy {
-        // Damage from here on is reported again.
-        display
-            .conn
-            .damage_subtract(shared.grab.damage(), NONE, NONE)
-            .named("DamageSubtract")
-            .map_err(failed)?;
-        shared.grab.take(display, cursor).map_err(failed)?;
+    if copy && let Err(error) = take(display, &mut shared.grab, cursor) {
+        hold(display, shared, error, on_event)?;
     }
     let picture = CapturedPicture::GpuRgb(shared.grab.picture().clone());
     shared
@@ -592,8 +672,18 @@ fn send_frame(
     if copy && let Some(size) = sizing::preview_size(shared.encoded) {
         preview.show(shared.grab.picture(), size, now);
     }
-    *sent = Sent { at: Some(now), cursor };
+    shared.sent = Sent { at: Some(now), cursor };
     Ok(())
+}
+
+/// Copies what `grab` shares, with the cursor drawn in at `cursor`, and
+/// has its damage reported again from here on.
+fn take(display: &Display, grab: &mut Grab, cursor: CursorSpot) -> Result<(), XError> {
+    display
+        .conn
+        .damage_subtract(grab.damage(), NONE, NONE)
+        .named("DamageSubtract")?;
+    grab.take(display, cursor)
 }
 
 /// The capture's end when the server refused a request while capturing,
@@ -634,23 +724,198 @@ fn encoder_failure(step: ShareStep, error: &impl ToString) -> ShareError {
     }
 }
 
-/// `shared` replaced by `target` captured at `quality`, reported.
+/// `shared` replaced by `target` captured at `quality`, moving to
+/// whichever window is focused when `follows_focus`, reported.
 fn replace(
     display: &Display,
     shared: Shared,
+    target: Source,
+    quality: ShareQuality,
+    follows_focus: bool,
+    on_event: &(dyn for<'sound> Fn(CaptureEvent<'sound>) + Send + Sync),
+) -> Result<Shared, CaptureEnd> {
+    let window = match &target {
+        Source::Monitor(_) => None,
+        Source::Window(window) => Some(window.id),
+    };
+    let failed = |error: XError| capture_failed(display, window, error);
+    shared.grab.free(display).map_err(failed)?;
+    let mut replaced = Shared::new(
+        display,
+        Grab::new(display, target).map_err(failed)?,
+        quality,
+        follows_focus,
+    )?;
+    report(on_event, &mut replaced);
+    Ok(replaced)
+}
+
+/// `shared` encoded at `quality` from here on, reported. What is shared
+/// stays as it is, a window held after it was closed too.
+fn requality(
+    display: &Display,
+    shared: Shared,
+    quality: ShareQuality,
+    on_event: &(dyn for<'sound> Fn(CaptureEvent<'sound>) + Send + Sync),
+) -> Result<Shared, CaptureEnd> {
+    let Shared {
+        grab,
+        encoding,
+        encoded: _,
+        interval: _,
+        follows_focus,
+        sent: _,
+        shown: _,
+    } = shared;
+    drop(encoding);
+    let mut requalified = Shared::new(display, grab, quality, follows_focus)?;
+    report(on_event, &mut requalified);
+    Ok(requalified)
+}
+
+/// `shared` replaced by what the person picked again: the focused window
+/// moves the share to the window focused now, or keeps it as it is until
+/// another is.
+fn repick(
+    display: &Display,
+    mut shared: Shared,
     target: ShareTarget,
     quality: ShareQuality,
     on_event: &(dyn for<'sound> Fn(CaptureEvent<'sound>) + Send + Sync),
 ) -> Result<Shared, CaptureEnd> {
-    let window = match &target {
-        ShareTarget::Monitor(_) => None,
-        ShareTarget::Window(window) => Some(window.id),
+    match target {
+        ShareTarget::Monitor(monitor) => replace(display, shared, Source::Monitor(monitor), quality, false, on_event),
+        ShareTarget::Window(window) => replace(display, shared, Source::Window(window), quality, false, on_event),
+        ShareTarget::FocusedWindow => {
+            shared.follows_focus = true;
+            let shared_window = shared.grab.window().map(|(window, _)| window);
+            match windows::active(display).map_err(capturing)? {
+                Some(window) if Some(window.id) != shared_window => move_to(display, shared, window, quality, on_event),
+                Some(_) | None => {
+                    show(on_event, &mut shared);
+                    Ok(shared)
+                }
+            }
+        }
+    }
+}
+
+/// `shared` moved to `window`, which has the focus now, reported; kept as
+/// it is when `window` can't be captured, such as one already gone.
+fn move_to(
+    display: &Display,
+    shared: Shared,
+    window: SharedWindow,
+    quality: ShareQuality,
+    on_event: &(dyn for<'sound> Fn(CaptureEvent<'sound>) + Send + Sync),
+) -> Result<Shared, CaptureEnd> {
+    let grab = match Grab::new(display, Source::Window(window)) {
+        Ok(grab) => grab,
+        Err(XError::Lost) => return Err(capturing(XError::Lost)),
+        Err(
+            error @ (XError::Refused {
+                request: _,
+                code: _,
+                text: _,
+            }
+            | XError::Unexpected { request: _, text: _ }),
+        ) => {
+            tracing::warn!(
+                ?error,
+                "the focused window couldn't be captured; the share stays as it is"
+            );
+            return Ok(shared);
+        }
     };
-    let failed = |error: XError| capture_failed(display, window, error);
-    shared.grab.free(display).map_err(failed)?;
-    let replaced = Shared::new(display, Grab::new(display, target).map_err(failed)?, quality)?;
-    report(on_event, &replaced);
-    Ok(replaced)
+    let Shared {
+        grab: old,
+        encoding,
+        encoded: _,
+        interval: _,
+        follows_focus: _,
+        sent: _,
+        shown: _,
+    } = shared;
+    drop(encoding);
+    old.free(display).map_err(capturing)?;
+    let mut moved = Shared::new(display, grab, quality, true)?;
+    report(on_event, &mut moved);
+    Ok(moved)
+}
+
+/// What the share starts at for `target`, and whether it follows the
+/// focus: for the focused window, the first window other than Loaf's to
+/// have the focus, waited for. `None` when the capture was dropped
+/// meanwhile.
+async fn first_source(
+    display: &Display,
+    socket: &AsyncFd<OwnedFd>,
+    target: ShareTarget,
+    commands: &mut UnboundedReceiver<Command>,
+    quality: &mut ShareQuality,
+) -> Result<Option<(Source, bool)>, CaptureEnd> {
+    match target {
+        ShareTarget::Monitor(monitor) => Ok(Some((Source::Monitor(monitor), false))),
+        ShareTarget::Window(window) => Ok(Some((Source::Window(window), false))),
+        ShareTarget::FocusedWindow => Ok(wait_for_focus(display, socket, commands, quality)
+            .await?
+            .map(|window| (Source::Window(window), true))),
+    }
+}
+
+/// Waits until a window other than Loaf's has the focus; `None` when the
+/// capture was dropped meanwhile. A quality chosen meanwhile is kept for
+/// the share.
+async fn wait_for_focus(
+    display: &Display,
+    socket: &AsyncFd<OwnedFd>,
+    commands: &mut UnboundedReceiver<Command>,
+    quality: &mut ShareQuality,
+) -> Result<Option<SharedWindow>, CaptureEnd> {
+    let starting = |error: XError| CaptureEnd::Failed(error.at(ShareStep::Start));
+    loop {
+        if let Some(window) = windows::active(display).map_err(starting)? {
+            return Ok(Some(window));
+        }
+        // Events read in while asking are looked at before waiting for more.
+        while !focus_moved(display).map_err(starting)? {
+            select! {
+                ready = socket.readable() => {
+                    let mut guard = ready.map_err(|_unwatched| CaptureEnd::Failed(ShareError::CaptureLost))?;
+                    guard.clear_ready();
+                }
+                command = commands.recv() => match command {
+                    None => return Ok(None),
+                    Some(Command::Quality(chosen)) => *quality = chosen,
+                    // Nothing is shared yet to pick again from.
+                    Some(Command::PickAgain) => {}
+                },
+            }
+        }
+    }
+}
+
+/// Reads every event the server sent while nothing is shared yet: whether
+/// another window may have the focus.
+fn focus_moved(display: &Display) -> Result<bool, XError> {
+    let mut moved = false;
+    while let Some(event) = display.conn.poll_for_event().named("PollForEvent")? {
+        #[expect(
+            clippy::wildcard_enum_match_arm,
+            reason = "nothing but the focus matters before anything is shared"
+        )]
+        match event {
+            Event::PropertyNotify(notify) if is_focus_change(display, &notify) => moved = true,
+            Event::Error(error) => return Err(XError::refused("a request", &error)),
+            _ => {}
+        }
+    }
+    Ok(moved)
+}
+
+/// Whether `notify` says another window may have the focus.
+fn is_focus_change(display: &Display, notify: &PropertyNotifyEvent) -> bool {
+    notify.window == display.root && notify.atom == display.atoms._NET_ACTIVE_WINDOW
 }
 
 /// The monitors and windows that can be shared.
@@ -712,22 +977,31 @@ fn refresh_thumbnails(display: &Display, offer: &Offer, asked: &AskedPick) {
 }
 
 /// Reports the size `shared` is encoded at, and what it shows.
-fn report(on_event: &(dyn for<'sound> Fn(CaptureEvent<'sound>) + Send + Sync), shared: &Shared) {
+fn report(on_event: &(dyn for<'sound> Fn(CaptureEvent<'sound>) + Send + Sync), shared: &mut Shared) {
     on_event(CaptureEvent::Sized {
         width: shared.encoded.width(),
         height: shared.encoded.height(),
     });
-    on_event(CaptureEvent::Showing(showing(&shared.grab)));
+    show(on_event, shared);
 }
 
-/// What `grab` shows.
-fn showing(grab: &Grab) -> ShareShowing {
-    let content = match grab.window() {
-        None => SharedContent::Screen,
-        Some(_) => SharedContent::Window {
-            title: grab.name().to_owned(),
-            on_screen: grab.viewable(),
-        },
+/// Reports what `shared` shows, when it isn't what was last reported.
+fn show(on_event: &(dyn for<'sound> Fn(CaptureEvent<'sound>) + Send + Sync), shared: &mut Shared) {
+    let showing = showing(shared);
+    if shared.shown.as_ref() != Some(&showing) {
+        on_event(CaptureEvent::Showing(showing.clone()));
+        shared.shown = Some(showing);
+    }
+}
+
+/// What `shared` shows.
+fn showing(shared: &Shared) -> ShareShowing {
+    let grab = &shared.grab;
+    let (title, on_screen) = (grab.name().to_owned(), grab.viewable());
+    let content = match (grab.window(), shared.follows_focus) {
+        (None, _) => SharedContent::Screen,
+        (Some(_), false) => SharedContent::Window { title, on_screen },
+        (Some(_), true) => SharedContent::FocusedWindow { title, on_screen },
     };
     ShareShowing {
         content,
@@ -736,9 +1010,15 @@ fn showing(grab: &Grab) -> ShareShowing {
 }
 
 /// Asks the server to report what the capture waits on besides what is
-/// shared: the pointer's moves, the cursor's image and the monitors.
+/// shared: the pointer's moves, the cursor's image, the monitors and the
+/// focus.
 fn watch_screen(display: &Display) -> Result<(), XError> {
     let conn = &display.conn;
+    conn.change_window_attributes(
+        display.root,
+        &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+    )
+    .named("ChangeWindowAttributes")?;
     conn.xfixes_select_cursor_input(display.root, xfixes::CursorNotifyMask::DISPLAY_CURSOR)
         .named("XFixesSelectCursorInput")?;
     conn.randr_select_input(display.root, randr::NotifyMask::SCREEN_CHANGE)
@@ -785,7 +1065,8 @@ fn drain_events(display: &Display, shared: &mut Shared, changes: &mut Changes) -
                 shared.grab.cursor_changed();
                 changes.pointer_moved = true;
             }
-            Event::RandrScreenChangeNotify(_) => changes.monitors_changed = true,
+            Event::RandrScreenChangeNotify(_) => changes.screen.monitors = true,
+            Event::PropertyNotify(notify) if is_focus_change(display, &notify) => changes.screen.focus = true,
             Event::Error(error) => return Err(XError::refused("a request", &error)),
             _ => {}
         }
@@ -849,10 +1130,11 @@ mod unit_tests {
 
     use super::*;
     use x11rb::protocol::xproto::{
-        AtomEnum, ChangeWindowAttributesAux, ColormapAlloc, ConfigureWindowAux, CreateWindowAux, Screen, VisualClass,
-        Visualid, WindowClass,
+        Atom, AtomEnum, ChangeWindowAttributesAux, ColormapAlloc, ConfigureWindowAux, CreateWindowAux, PropMode,
+        Screen, VisualClass, Visualid, WindowClass,
     };
     use x11rb::rust_connection::RustConnection;
+    use x11rb::wrapper::ConnectionExt as _;
 
     use crate::platform::screen_capture::picks::{SharedWindow, share_picks};
 
@@ -1352,5 +1634,178 @@ mod unit_tests {
         windows.conn.flush().unwrap();
 
         assert_eq!(rig.next(), Reported::Ended(CaptureEnd::ByPerson));
+    }
+
+    /// Answers a pick with whichever window is focused.
+    fn pick_focused(request: PickRequest) {
+        request.pick(ShareTarget::FocusedWindow);
+    }
+
+    /// What a share that follows the focus says it shows: `title`, on
+    /// screen or not.
+    fn focused(title: &str, on_screen: bool) -> ShareShowing {
+        ShareShowing {
+            content: SharedContent::FocusedWindow {
+                title: title.to_owned(),
+                on_screen,
+            },
+            source_fits: true,
+        }
+    }
+
+    /// The root's focus as the test sets it, put back as it was when the
+    /// test is done. Tests that set it run one at a time.
+    struct Focus<'windows> {
+        windows: &'windows Windows,
+        active: Atom,
+        was: Option<Vec<u32>>,
+    }
+
+    impl<'windows> Focus<'windows> {
+        fn take(windows: &'windows Windows) -> Self {
+            let active = windows.atom("_NET_ACTIVE_WINDOW");
+            let was = windows
+                .conn
+                .get_property(false, windows.root.root, active, AtomEnum::WINDOW, 0, 1)
+                .unwrap()
+                .reply()
+                .unwrap()
+                .value32()
+                .map(Iterator::collect);
+            Self { windows, active, was }
+        }
+
+        /// Says `window` has the focus, as a window manager does.
+        fn give(&self, window: Window) {
+            self.windows
+                .conn
+                .change_property32(
+                    PropMode::REPLACE,
+                    self.windows.root.root,
+                    self.active,
+                    AtomEnum::WINDOW,
+                    &[window],
+                )
+                .unwrap();
+            self.windows.conn.flush().unwrap();
+        }
+    }
+
+    impl Drop for Focus<'_> {
+        fn drop(&mut self) {
+            let (conn, root) = (&self.windows.conn, self.windows.root.root);
+            match &self.was {
+                Some(was) => drop(conn.change_property32(PropMode::REPLACE, root, self.active, AtomEnum::WINDOW, was)),
+                None => drop(conn.delete_property(root, self.active)),
+            }
+            drop(conn.flush());
+        }
+    }
+
+    impl Windows {
+        fn atom(&self, name: &str) -> Atom {
+            self.conn
+                .intern_atom(false, name.as_bytes())
+                .unwrap()
+                .reply()
+                .unwrap()
+                .atom
+        }
+
+        /// A window like [`Self::make`]'s, titled `title`.
+        fn titled(&self, title: &str, size: (u16, u16)) -> Window {
+            let window = self.make(self.root.root, size, self.root.white_pixel);
+            let (name, utf8) = (self.atom("_NET_WM_NAME"), self.atom("UTF8_STRING"));
+            self.conn
+                .change_property8(PropMode::REPLACE, window, name, utf8, title.as_bytes())
+                .unwrap();
+            self.conn.flush().unwrap();
+            window
+        }
+
+        /// A window of this process, as Loaf's own are.
+        fn own(&self) -> Window {
+            let window = self.titled("Loaf Chat", (64, 64));
+            let pid = self.atom("_NET_WM_PID");
+            self.conn
+                .change_property32(PropMode::REPLACE, window, pid, AtomEnum::CARDINAL, &[process::id()])
+                .unwrap();
+            self.conn.flush().unwrap();
+            window
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs an Xorg session and a VA-API GPU"]
+    async fn the_focused_window_share_starts_at_the_first_window_focused_that_isnt_loafs() {
+        let quality = at(ShareResolution::P720);
+        let windows = Windows::new();
+        let focus = Focus::take(&windows);
+        focus.give(windows.own());
+        let rig = Rig::start(quality, pick_focused);
+
+        sleep(IDLE_HELD).await;
+        assert!(rig.reported.try_recv().is_err(), "the share started at Loaf's window");
+        focus.give(windows.titled("first", (320, 240)));
+
+        assert_eq!(rig.next(), encoded_window(320, 240, quality));
+        assert_eq!(rig.next_showing(), focused("first", true));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs an Xorg session and a VA-API GPU"]
+    async fn the_focused_window_share_moves_to_the_window_focused_next() {
+        let quality = at(ShareResolution::P720);
+        let windows = Windows::new();
+        let focus = Focus::take(&windows);
+        focus.give(windows.titled("first", (200, 100)));
+        let rig = Rig::start(quality, pick_focused);
+        rig.next();
+        rig.next_showing();
+
+        focus.give(windows.titled("second", (300, 200)));
+
+        assert_eq!(rig.next(), encoded_window(300, 200, quality));
+        assert_eq!(rig.next_showing(), focused("second", true));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs an Xorg session and a VA-API GPU"]
+    async fn the_focused_window_share_keeps_its_window_while_loaf_has_the_focus() {
+        let windows = Windows::new();
+        let focus = Focus::take(&windows);
+        focus.give(windows.titled("first", (200, 100)));
+        let rig = Rig::start(at(ShareResolution::P720), pick_focused);
+        rig.next();
+        rig.next_showing();
+
+        focus.give(windows.own());
+
+        sleep(IDLE_HELD).await;
+        assert!(rig.reported.try_recv().is_err(), "the share moved to Loaf's window");
+        assert!(rig.showing.try_recv().is_err(), "the share moved to Loaf's window");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs an Xorg session and a VA-API GPU"]
+    async fn the_focused_window_share_holds_a_closed_window_until_another_is_focused() {
+        let quality = at(ShareResolution::P720);
+        let windows = Windows::new();
+        let focus = Focus::take(&windows);
+        let first = windows.titled("first", (200, 100));
+        focus.give(first);
+        let rig = Rig::start(quality, pick_focused);
+        rig.next();
+        rig.next_showing();
+
+        windows.conn.destroy_window(first).unwrap();
+        windows.conn.flush().unwrap();
+
+        assert_eq!(rig.next_showing(), focused("first", false));
+        sleep(IDLE_HELD).await;
+        assert!(rig.reported.try_recv().is_err(), "the share ended");
+        focus.give(windows.titled("second", (300, 200)));
+        assert_eq!(rig.next(), encoded_window(300, 200, quality));
+        assert_eq!(rig.next_showing(), focused("second", true));
     }
 }

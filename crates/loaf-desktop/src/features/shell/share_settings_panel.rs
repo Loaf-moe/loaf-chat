@@ -15,8 +15,8 @@ use crate::ui::banner::{Banner, BannerTone};
 use crate::ui::button::{Button, Size, Variant};
 use crate::ui::icon::IconName;
 use crate::ui::segmented::Segmented;
-use crate::ui::text::{Text, TextStyle};
-use crate::ui::theme::{SPACE_2, SPACE_4};
+use crate::ui::text::{Text, TextStyle, Tone};
+use crate::ui::theme::{SPACE_1, SPACE_2, SPACE_4};
 
 /// What closes the panel.
 type Close = Box<dyn Fn(&mut Window, &mut App)>;
@@ -52,9 +52,17 @@ impl RenderOnce for ShareSettingsPanel {
         if !showing.source_fits && quality.resolution == ShareResolution::Source {
             quality.resolution = ShareResolution::P1440;
         }
-        let (title, off_screen): (SharedString, bool) = match showing.content {
-            SharedContent::Screen => (messages::YOUR_SCREEN.into(), false),
-            SharedContent::Window { title, on_screen } => (title.into(), !on_screen),
+        let (title, follows_focus, off_screen_note): (SharedString, bool, Option<&'static str>) = match showing.content
+        {
+            SharedContent::Screen => (messages::YOUR_SCREEN.into(), false, None),
+            SharedContent::Window { title, on_screen } => {
+                (title.into(), false, (!on_screen).then_some(messages::WINDOW_OFF_SCREEN))
+            }
+            SharedContent::FocusedWindow { title, on_screen } => (
+                title.into(),
+                true,
+                (!on_screen).then_some(messages::FOCUSED_WINDOW_OFF_SCREEN),
+            ),
         };
         let close = self.close;
         let (sized, timed, picking, stopping) = (self.call.clone(), self.call.clone(), self.call.clone(), self.call);
@@ -73,10 +81,17 @@ impl RenderOnce for ShareSettingsPanel {
             .flex()
             .flex_col()
             .gap(SPACE_4)
-            .child(Text::new(TextStyle::TitleSm, title).lead(IconName::Monitor))
-            .when(off_screen, |panel| {
-                panel.child(Banner::new(BannerTone::Info, messages::WINDOW_OFF_SCREEN))
-            })
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(SPACE_1)
+                    .child(Text::new(TextStyle::TitleSm, title).lead(IconName::Monitor))
+                    .when(follows_focus, |heading| {
+                        heading.child(Text::new(TextStyle::BodySm, messages::FOLLOWS_FOCUS).tone(Tone::Muted))
+                    }),
+            )
+            .children(off_screen_note.map(|note| Banner::new(BannerTone::Info, note)))
             .child(draw_group(
                 messages::RESOLUTION,
                 Segmented::new(

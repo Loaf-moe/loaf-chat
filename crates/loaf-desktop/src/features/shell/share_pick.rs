@@ -48,11 +48,17 @@ impl SharePick {
         }
     }
 
-    /// Opens the picker for `request`, the first screen picked; one
-    /// already open is answered with nothing.
+    /// Opens the picker for `request`, the first screen picked, or the
+    /// focused window when no screen is offered; one already open is
+    /// answered with nothing.
     fn open(&mut self, request: PickRequest, window: &mut Window, cx: &mut Context<Self>) {
         let mut thumbnails = request.thumbnails();
         let shown = thumbnails.borrow_and_update().clone();
+        let picked = if request.offer().monitors.is_empty() {
+            Choice::Focused
+        } else {
+            Choice::Screen(0)
+        };
         let following = cx.spawn(async move |this, cx| {
             while thumbnails.changed().await.is_ok() {
                 let taken = thumbnails.borrow_and_update().clone();
@@ -69,7 +75,7 @@ impl SharePick {
         });
         self.open = Some(Open {
             request,
-            picked: Choice::Screen(0),
+            picked,
             thumbnails: shown,
             _following: following,
         });
@@ -93,6 +99,7 @@ impl SharePick {
         let offer = open.request.offer();
         let target = match choice {
             Choice::Screen(index) => offer.monitors.get(index).cloned().map(ShareTarget::Monitor),
+            Choice::Focused => Some(ShareTarget::FocusedWindow),
             Choice::Window(index) => offer.windows.get(index).cloned().map(ShareTarget::Window),
         };
         if let Some(target) = target {

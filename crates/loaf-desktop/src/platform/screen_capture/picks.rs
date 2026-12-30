@@ -54,6 +54,8 @@ pub enum ShareTarget {
     Monitor(Monitor),
     /// One window.
     Window(SharedWindow),
+    /// Whichever window is focused, Loaf's own left out.
+    FocusedWindow,
 }
 
 /// What a request offers.

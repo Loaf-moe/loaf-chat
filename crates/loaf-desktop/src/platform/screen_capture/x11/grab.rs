@@ -15,7 +15,7 @@ use x11rb::protocol::xproto::{
 };
 
 use super::display::{DEPTH, Display, Named as _, XError, unless_lost};
-use crate::platform::screen_capture::picks::{Monitor, ShareTarget, SharedWindow};
+use crate::platform::screen_capture::picks::{Monitor, SharedWindow};
 
 /// The cursor as it was last drawn in.
 struct Cursor {
@@ -47,6 +47,17 @@ struct WindowArea {
     frame: Window,
     /// Whether it is on screen, so it has a picture.
     viewable: bool,
+    /// Whether it was closed; its last picture stays in the pixmap.
+    gone: bool,
+}
+
+/// What a grab captures.
+#[derive(Clone, Debug)]
+pub(super) enum Source {
+    /// A monitor.
+    Monitor(Monitor),
+    /// A window.
+    Window(SharedWindow),
 }
 
 /// What a grab copies.
@@ -88,10 +99,10 @@ impl Grab {
     ///
     /// The server refused a request, such as for a window that is gone,
     /// or went away.
-    pub(super) fn new(display: &Display, target: ShareTarget) -> Result<Self, XError> {
+    pub(super) fn new(display: &Display, target: Source) -> Result<Self, XError> {
         let conn = &display.conn;
         let (area, size, drawable, format, sized_by) = match target {
-            ShareTarget::Monitor(monitor) => {
+            Source::Monitor(monitor) => {
                 let size = (monitor.width, monitor.height);
                 (
                     Area::Monitor(monitor),
@@ -101,7 +112,7 @@ impl Grab {
                     "RRGetMonitors",
                 )
             }
-            ShareTarget::Window(window) => {
+            Source::Window(window) => {
                 let (area, size, format) = open_window(display, window)?;
                 let id = area.window.id;
                 (Area::Window(area), size, id, format, "GetGeometry")
@@ -169,10 +180,19 @@ impl Grab {
     }
 
     /// What is shared.
-    pub(super) fn target(&self) -> ShareTarget {
+    pub(super) fn source(&self) -> Source {
         match &self.area {
-            Area::Monitor(monitor) => ShareTarget::Monitor(monitor.clone()),
-            Area::Window(area) => ShareTarget::Window(area.window.clone()),
+            Area::Monitor(monitor) => Source::Monitor(monitor.clone()),
+            Area::Window(area) => Source::Window(area.window.clone()),
+        }
+    }
+
+    /// Notes that the window shared was closed: nothing is copied from
+    /// here on, and its last picture stays.
+    pub(super) const fn let_window_go(&mut self) {
+        if let Area::Window(area) = &mut self.area {
+            area.viewable = false;
+            area.gone = true;
         }
     }
 
@@ -239,7 +259,9 @@ impl Grab {
     ///
     /// The server refused to say, such as for a window that is gone.
     pub(super) fn check_viewable(&mut self, display: &Display) -> Result<(), XError> {
-        if let Area::Window(area) = &mut self.area {
+        if let Area::Window(area) = &mut self.area
+            && !area.gone
+        {
             area.viewable = is_viewable(display, area.window.id)?;
         }
         Ok(())
@@ -264,6 +286,8 @@ impl Grab {
     pub(super) fn cursor_spot(&self, display: &Display) -> Result<CursorSpot, XError> {
         let (over, left, top) = match &self.area {
             Area::Monitor(monitor) => (display.root, monitor.x, monitor.y),
+            // A window that was closed has no pointer over it.
+            Area::Window(area) if area.gone => return Ok(None),
             Area::Window(area) => (area.window.id, 0, 0),
         };
         let pointer = display
@@ -518,6 +542,7 @@ fn open_window(display: &Display, window: SharedWindow) -> Result<(WindowArea, (
         window,
         frame,
         viewable: attributes.map_state == MapState::VIEWABLE,
+        gone: false,
     };
     Ok((area, (geometry.width, geometry.height), format))
 }

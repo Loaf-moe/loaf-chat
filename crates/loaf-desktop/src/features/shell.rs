@@ -1014,10 +1014,15 @@ impl Shell {
         let call = self.call.read(cx);
         let off_screen = matches!(
             call.share_showing().map(|showing| &showing.content),
-            Some(SharedContent::Window {
-                title: _,
-                on_screen: false
-            })
+            Some(
+                SharedContent::Window {
+                    title: _,
+                    on_screen: false
+                } | SharedContent::FocusedWindow {
+                    title: _,
+                    on_screen: false
+                }
+            )
         );
         call.pictures()
             .iter()

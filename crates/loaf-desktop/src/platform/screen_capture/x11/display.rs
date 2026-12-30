@@ -225,6 +225,7 @@ x11rb::atom_manager! {
     /// The atoms the capture reads windows' properties by.
     pub Atoms: AtomsCookie {
         _NET_CLIENT_LIST,
+        _NET_ACTIVE_WINDOW,
         _NET_WM_PID,
         _NET_WM_NAME,
         _NET_WM_ICON,

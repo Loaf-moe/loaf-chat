@@ -140,8 +140,15 @@ refuses because the window is gone.
 ### The focused window
 
 The share follows `_NET_ACTIVE_WINDOW`: on each change it moves to the
-newly focused window, unless that window is Loaf's own, in which case the
-last window stays shared.
+newly focused window, unless that window is Loaf's own, or no window has
+the focus, in which case the last window stays shared.
+
+Loaf has the focus when the person picks, and i3 keeps no focus history,
+so the share starts with the first window other than Loaf's to be
+focused; until then it is starting and nothing is sent. A shared window
+that is closed keeps its last picture, reported off screen, until
+another window is focused. The share settings panel's title is the
+shared window's title, with "follows the focused window" under it.
 
 ### When a frame is made
 
@@ -301,6 +308,10 @@ Marked so Chris can overrule them:
   unavailable; the setting stays "source", so a later share that fits is
   sent at its own size.
 - A monitor unplugged during a share is a failure with a banner.
+- A share of the focused window starts at the next window focused, as
+  Loaf has the focus while the person picks.
+- A quality chosen during a share reopens the encoder only; what is
+  shared stays, a window held after it was closed too.
 - On the receive side, VA-API's decoded picture is drawn with no fence;
   whether `kodecs` waits for the decode before exporting is checked, and
   fixed if not.

@@ -46,6 +46,7 @@ icon_names! {
     Hash => "hash",
     House => "house",
     Info => "info",
+    LocateFixed => "locate-fixed",
     Lock => "lock",
     Mic => "mic",
     MicOff => "mic-off",

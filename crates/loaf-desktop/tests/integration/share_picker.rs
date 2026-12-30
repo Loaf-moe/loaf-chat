@@ -57,6 +57,9 @@ fn window(title: &str) -> String {
     format!("share picker window {title}")
 }
 
+/// The debug label of the focused window's tile in the picker.
+const FOCUSED: &str = "share picker focused window";
+
 /// The debug label of the screen named `name` in the picker.
 fn screen(name: &str) -> String {
     format!("share picker screen {name}")
@@ -75,6 +78,17 @@ fn ask_with(
     ports: &Ports,
     windows: Vec<SharedWindow>,
 ) -> (&'static mut VisualTestContext, AskedPick) {
+    ask_offering(cx, ports, monitors(), windows)
+}
+
+/// Signs in, asks to pick one of `monitors` or `windows` and waits for
+/// the picker.
+fn ask_offering(
+    cx: &mut TestAppContext,
+    ports: &Ports,
+    monitors: Vec<Monitor>,
+    windows: Vec<SharedWindow>,
+) -> (&'static mut VisualTestContext, AskedPick) {
     let server = ports.block_on(async {
         let server = Homeserver::new().await;
         server
@@ -85,10 +99,7 @@ fn ask_with(
     let cx = open_app(cx, ports, server.address());
     sign_in(cx, ports, &server);
     wait_for(cx, "space-rail");
-    let offer = Offer {
-        monitors: monitors(),
-        windows,
-    };
+    let offer = Offer { monitors, windows };
     let thumbnails = Thumbnails::none_for(&offer);
     let asked = ports.picks.picker.ask(offer, thumbnails).unwrap();
     wait_for(cx, PICKER);
@@ -101,6 +112,7 @@ fn answered(asked: &mut AskedPick) -> Option<String> {
     match asked.answer.try_recv() {
         Ok(ShareTarget::Monitor(monitor)) => Some(monitor.output),
         Ok(ShareTarget::Window(window)) => Some(window.title),
+        Ok(ShareTarget::FocusedWindow) => Some(messages::THE_FOCUSED_WINDOW.to_owned()),
         Err(TryRecvError::Closed) => None,
         Err(TryRecvError::Empty) => panic!("the picker hasn't answered"),
     }
@@ -211,14 +223,48 @@ fn with_no_windows_the_picker_says_none_are_open(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn down_from_a_screen_picks_the_first_window_that_enter_shares(cx: &mut TestAppContext) {
+fn with_no_windows_the_focused_window_can_still_be_picked(cx: &mut TestAppContext) {
     let ports = Ports::new();
-    let (cx, mut asked) = ask(cx, &ports);
+    let (cx, mut asked) = ask_with(cx, &ports, Vec::new());
 
     cx.simulate_keystrokes("down enter");
 
     wait_until_gone(cx, PICKER);
+    assert_eq!(answered(&mut asked).as_deref(), Some(messages::THE_FOCUSED_WINDOW));
+}
+
+#[gpui::test]
+fn the_focused_window_is_offered_first_among_the_windows(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, mut asked) = ask(cx, &ports);
+
+    wait_for(cx, &format!("{FOCUSED} {}", messages::THE_FOCUSED_WINDOW));
+    cx.simulate_keystrokes("down enter");
+
+    wait_until_gone(cx, PICKER);
+    assert_eq!(answered(&mut asked).as_deref(), Some(messages::THE_FOCUSED_WINDOW));
+}
+
+#[gpui::test]
+fn right_from_the_focused_window_picks_the_first_window(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, mut asked) = ask(cx, &ports);
+
+    cx.simulate_keystrokes("down right enter");
+
+    wait_until_gone(cx, PICKER);
     assert_eq!(answered(&mut asked).as_deref(), Some("notes.md - editor"));
+}
+
+#[gpui::test]
+fn a_double_click_shares_the_focused_window_at_once(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, mut asked) = ask(cx, &ports);
+
+    double_click(cx, &format!("{FOCUSED} {}", messages::THE_FOCUSED_WINDOW));
+
+    wait_until_gone(cx, PICKER);
+    assert_eq!(answered(&mut asked).as_deref(), Some(messages::THE_FOCUSED_WINDOW));
 }
 
 #[gpui::test]
@@ -243,7 +289,7 @@ fn windows_with_the_same_title_are_each_their_own_pick(cx: &mut TestAppContext) 
     };
     let (cx, mut asked) = ask_with(cx, &ports, vec![terminal(0x40_0001), terminal(0x40_0002)]);
 
-    cx.simulate_keystrokes("down right enter");
+    cx.simulate_keystrokes("down right right enter");
 
     wait_until_gone(cx, PICKER);
     let Ok(ShareTarget::Window(shared)) = asked.answer.try_recv() else {
@@ -283,4 +329,15 @@ fn the_close_button_closes_the_picker_with_nothing_picked(cx: &mut TestAppContex
 
     wait_until_gone(cx, PICKER);
     assert_eq!(answered(&mut asked), None);
+}
+
+#[gpui::test]
+fn with_no_monitors_enter_shares_the_focused_window(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, mut asked) = ask_offering(cx, &ports, Vec::new(), windows());
+
+    cx.simulate_keystrokes("enter");
+
+    wait_until_gone(cx, PICKER);
+    assert_eq!(answered(&mut asked).as_deref(), Some(messages::THE_FOCUSED_WINDOW));
 }

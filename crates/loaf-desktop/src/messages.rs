@@ -567,6 +567,8 @@ pub const SHARE: &str = "share";
 pub const DOUBLE_CLICK_SHARES: &str = "double-click shares at once";
 /// The picker's group of windows.
 pub const WINDOWS: &str = "windows";
+/// The picker's tile that shares whichever window is focused.
+pub const THE_FOCUSED_WINDOW: &str = "the focused window";
 /// The picker's windows group when there is none to share.
 pub const NO_OTHER_WINDOWS: &str = "No other windows are open. Open one and it shows here.";
 /// The pill on a window that is hidden some other way than on another
@@ -926,6 +928,13 @@ pub const SOURCE_TOO_LARGE: &str =
     "This is larger than the hardware encoder takes (4096 pixels a side), so it is sent at 1440p.";
 /// The share settings panel's note while the shared window is off screen.
 pub const WINDOW_OFF_SCREEN: &str = "This window isn't on screen. Others see its last picture until you show it again.";
+/// The share settings panel's note while the window a share that follows
+/// the focus shows is off screen, or was closed.
+pub const FOCUSED_WINDOW_OFF_SCREEN: &str =
+    "This window isn't on screen. Others see its last picture until you focus another one.";
+/// The line under the share settings panel's title while the share
+/// follows the focus.
+pub const FOLLOWS_FOCUS: &str = "follows the focused window";
 /// The pill on the sharer's own tile while the shared window is off screen.
 pub const WINDOW_NOT_ON_SCREEN: &str = "window not on screen";
 /// The title over the most frames a second a share is sent at.

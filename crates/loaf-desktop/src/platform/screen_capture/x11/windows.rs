@@ -5,6 +5,7 @@ use std::process;
 
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
+use x11rb::NONE;
 use x11rb::protocol::xproto::{Atom, AtomEnum, ConnectionExt as _, MapState, Window};
 
 use super::display::{Display, Named as _, XError, unless_lost};
@@ -31,6 +32,25 @@ pub(super) fn list(display: &Display) -> Result<Vec<SharedWindow>, XError> {
         windows.extend(unless_lost(read(display, id, own, &names))?.flatten());
     }
     Ok(windows)
+}
+
+/// The window that has the focus; `None` when none has, or when it is
+/// Loaf's own or untitled. A window that goes away while it is read is
+/// none too.
+///
+/// # Errors
+///
+/// The server refused to say which window has the focus, or went away.
+pub(super) fn active(display: &Display) -> Result<Option<SharedWindow>, XError> {
+    let atoms = &display.atoms;
+    let active = cardinals(display, display.root, atoms._NET_ACTIVE_WINDOW, AtomEnum::WINDOW.into())?
+        .and_then(|active| active.first().copied())
+        .filter(|active| *active != NONE);
+    let Some(id) = active else {
+        return Ok(None);
+    };
+    let names = desktop_names(display)?;
+    Ok(unless_lost(read(display, id, process::id(), &names))?.flatten())
 }
 
 /// Whether `window` still exists; a server that went away has none.

@@ -56,6 +56,14 @@ pub enum SharedContent {
         /// Whether it is on screen; one that isn't sends its last picture.
         on_screen: bool,
     },
+    /// Whichever window is focused, followed as focus moves.
+    FocusedWindow {
+        /// The title of the window shared now.
+        title: String,
+        /// Whether it is on screen; one that isn't, or was closed, sends
+        /// its last picture until another is focused.
+        on_screen: bool,
+    },
 }
 
 /// The largest picture a share is sent at. Smaller content is sent at its

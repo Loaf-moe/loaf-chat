@@ -9,6 +9,7 @@ use gpui::{
     IntoElement, KeyDownEvent, ObjectFit, ParentElement as _, RenderImage, RenderOnce, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, anchored, deferred, div, img, point, px,
 };
+use gpui_component::Icon;
 
 use crate::messages;
 use crate::ui::badge::Badge;
@@ -31,6 +32,8 @@ const PICTURE_HEIGHT: f32 = 152.0;
 const WINDOW_PICTURE_HEIGHT: f32 = 96.0;
 /// The side of a window's icon.
 const ICON: f32 = 16.0;
+/// The side of the focused window's mark in its picture's place.
+const FOCUSED_ICON: f32 = 28.0;
 /// How many screens sit in a row.
 const COLUMNS: usize = 2;
 /// How many windows sit in a row.
@@ -110,26 +113,32 @@ impl SharePicker {
     }
 }
 
-/// What is picked: a screen or a window, by its index in its group.
+/// What is picked: a screen or a window, by its index in its group, or
+/// whichever window is focused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Choice {
     /// The screen at this index.
     Screen(usize),
+    /// Whichever window is focused, first among the windows.
+    Focused,
     /// The window at this index.
     Window(usize),
 }
 
 /// The choice `key` moves the pick to from `picked`, among `screens` in
-/// rows of [`COLUMNS`] and then `windows` in rows of [`WINDOW_COLUMNS`];
-/// `None` for a key that doesn't move it.
+/// rows of [`COLUMNS`] and then the focused window and `windows` in rows
+/// of [`WINDOW_COLUMNS`]; `None` for a key that doesn't move it.
 fn moved(key: &str, picked: Choice, screens: usize, windows: usize) -> Option<Choice> {
+    // The focused window's tile is the windows grid's first.
     let (index, count, columns) = match picked {
         Choice::Screen(index) => (index, screens, COLUMNS),
-        Choice::Window(index) => (index, windows, WINDOW_COLUMNS),
+        Choice::Focused => (0, windows.checked_add(1)?, WINDOW_COLUMNS),
+        Choice::Window(index) => (index.checked_add(1)?, windows.checked_add(1)?, WINDOW_COLUMNS),
     };
+    let in_windows = |to: usize| to.checked_sub(1).map_or(Choice::Focused, Choice::Window);
     let in_group = |to: usize| match picked {
         Choice::Screen(_) => Choice::Screen(to),
-        Choice::Window(_) => Choice::Window(to),
+        Choice::Focused | Choice::Window(_) => in_windows(to),
     };
     let last = count.checked_sub(1)?;
     let row = index.checked_div(columns)?;
@@ -139,12 +148,12 @@ fn moved(key: &str, picked: Choice, screens: usize, windows: usize) -> Option<Ch
         "right" => index.checked_add(1).filter(|to| *to <= last).map(in_group),
         "down" if row < last.checked_div(columns)? => Some(in_group(index.checked_add(columns)?.min(last))),
         "down" => match picked {
-            Choice::Screen(_) => Some(Choice::Window(column.min(windows.checked_sub(1)?))),
-            Choice::Window(_) => None,
+            Choice::Screen(_) => Some(in_windows(column.min(windows))),
+            Choice::Focused | Choice::Window(_) => None,
         },
         "up" if row > 0 => index.checked_sub(columns).map(in_group),
         "up" => match picked {
-            Choice::Window(_) => {
+            Choice::Focused | Choice::Window(_) => {
                 let last_screen = screens.checked_sub(1)?;
                 let row_start = last_screen.checked_div(COLUMNS)?.checked_mul(COLUMNS)?;
                 Some(Choice::Screen(row_start.checked_add(column)?.min(last_screen)))
@@ -230,6 +239,37 @@ fn screen_tile(
         )
 }
 
+/// The tile of whichever window is focused.
+fn focused_tile(is_picked: bool, on_pick: OnChoice, on_share: OnChoice, scheme: &Scheme) -> impl IntoElement {
+    let label = SharedString::from(format!("share picker focused window {}", messages::THE_FOCUSED_WINDOW));
+    tile_frame(
+        "share picker focused window".into(),
+        label,
+        Choice::Focused,
+        is_picked,
+        on_pick,
+        on_share,
+        scheme,
+    )
+    .gap(SPACE_1)
+    .p(px(6.0))
+    .child(
+        picture_well(None, WINDOW_PICTURE_HEIGHT, scheme).child(
+            Icon::new(IconName::LocateFixed)
+                .size(px(FOCUSED_ICON))
+                .text_color(scheme.ink_muted),
+        ),
+    )
+    .child(
+        div()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .child(Text::new(TextStyle::Label, messages::THE_FOCUSED_WINDOW)),
+    )
+}
+
 /// Window `index`'s tile.
 fn window_tile(
     index: usize,
@@ -293,7 +333,7 @@ fn header(on_close: OnCancel) -> impl IntoElement {
 }
 
 /// The hint, and the buttons that cancel and share `picked`.
-fn footer(picked: Choice, shareable: bool, on_cancel: OnCancel, on_share: OnChoice) -> impl IntoElement {
+fn footer(picked: Choice, on_cancel: OnCancel, on_share: OnChoice) -> impl IntoElement {
     div()
         .flex()
         .items_center()
@@ -313,16 +353,16 @@ fn footer(picked: Choice, shareable: bool, on_cancel: OnCancel, on_share: OnChoi
                 .child(
                     Button::new("share picker share", messages::SHARE)
                         .size(Size::Sm)
-                        .disabled(!shareable)
                         .on_click(move |_, window, cx| on_share(picked, window, cx)),
                 ),
         )
 }
 
-/// The windows group's grid, or what it says when there are none.
-fn windows_grid(tiles: Vec<AnyElement>, scheme: &Scheme) -> impl IntoElement {
-    if tiles.is_empty() {
-        return div()
+/// The windows group's grid, the focused window's tile first, and what
+/// it says when there are no other windows.
+fn windows_grid(focused: impl IntoElement, tiles: Vec<AnyElement>, scheme: &Scheme) -> impl IntoElement {
+    let none_open = tiles.is_empty().then(|| {
+        div()
             .debug_selector(|| "share picker no windows".to_owned())
             .p(SPACE_4)
             .rounded(RADIUS_LG)
@@ -332,14 +372,20 @@ fn windows_grid(tiles: Vec<AnyElement>, scheme: &Scheme) -> impl IntoElement {
             .flex()
             .justify_center()
             .child(Text::new(TextStyle::BodySm, messages::NO_OTHER_WINDOWS).tone(Tone::Muted))
-            .into_any_element();
-    }
+    });
     div()
-        .grid()
-        .grid_cols(u16::try_from(WINDOW_COLUMNS).unwrap_or(u16::MAX))
+        .flex()
+        .flex_col()
         .gap(SPACE_3)
-        .children(tiles)
-        .into_any_element()
+        .child(
+            div()
+                .grid()
+                .grid_cols(u16::try_from(WINDOW_COLUMNS).unwrap_or(u16::MAX))
+                .gap(SPACE_3)
+                .child(focused)
+                .children(tiles),
+        )
+        .children(none_open)
 }
 
 impl RenderOnce for SharePicker {
@@ -355,8 +401,13 @@ impl RenderOnce for SharePicker {
         );
         let on_backdrop = Rc::clone(&self.on_cancel);
         let header = header(Rc::clone(&self.on_cancel));
-        let shareable = screens > 0 || windows > 0;
-        let footer = footer(picked, shareable, Rc::clone(&self.on_cancel), Rc::clone(&self.on_share));
+        let footer = footer(picked, Rc::clone(&self.on_cancel), Rc::clone(&self.on_share));
+        let focused = focused_tile(
+            picked == Choice::Focused,
+            Rc::clone(&self.on_pick),
+            Rc::clone(&self.on_share),
+            &scheme,
+        );
         let screen_tiles = self.screens.into_iter().enumerate().map(|(index, screen)| {
             screen_tile(
                 index,
@@ -396,7 +447,7 @@ impl RenderOnce for SharePicker {
                             let key = event.keystroke.key.as_str();
                             match key {
                                 "escape" => on_key_cancel(window, cx),
-                                "enter" if shareable => on_key_share(picked, window, cx),
+                                "enter" => on_key_share(picked, window, cx),
                                 _ => {
                                     if let Some(to) = moved(key, picked, screens, windows) {
                                         on_key_pick(to, window, cx);
@@ -433,7 +484,7 @@ impl RenderOnce for SharePicker {
                                 .child(Text::new(TextStyle::Eyebrow, messages::SCREENS).tone(Tone::Muted))
                                 .child(div().grid().grid_cols(2).gap(SPACE_3).children(screen_tiles))
                                 .child(Text::new(TextStyle::Eyebrow, messages::WINDOWS).tone(Tone::Muted))
-                                .child(windows_grid(window_tiles, &scheme))
+                                .child(windows_grid(focused, window_tiles, &scheme))
                                 .child(footer),
                         ),
                 ),
@@ -446,7 +497,7 @@ impl RenderOnce for SharePicker {
 mod unit_tests {
     use super::*;
 
-    use Choice::{Screen, Window};
+    use Choice::{Focused, Screen, Window};
 
     #[test]
     fn the_arrows_move_the_pick_along_a_groups_rows_and_columns() {
@@ -454,32 +505,39 @@ mod unit_tests {
         assert_eq!(moved("left", Screen(1), 3, 0), Some(Screen(0)));
         assert_eq!(moved("down", Screen(0), 3, 0), Some(Screen(2)));
         assert_eq!(moved("up", Screen(2), 3, 0), Some(Screen(0)));
-        assert_eq!(moved("down", Window(1), 2, 5), Some(Window(4)));
+        assert_eq!(moved("down", Window(0), 2, 5), Some(Window(3)));
         assert_eq!(moved("right", Window(3), 2, 5), Some(Window(4)));
+    }
+
+    #[test]
+    fn the_focused_window_comes_before_the_first_window() {
+        assert_eq!(moved("right", Focused, 2, 5), Some(Window(0)));
+        assert_eq!(moved("left", Window(0), 2, 5), Some(Focused));
+        assert_eq!(moved("up", Window(2), 2, 5), Some(Focused));
     }
 
     #[test]
     fn down_onto_a_shorter_row_takes_its_last() {
         assert_eq!(moved("down", Screen(1), 3, 0), Some(Screen(2)));
-        assert_eq!(moved("down", Window(2), 1, 4), Some(Window(3)));
+        assert_eq!(moved("down", Window(1), 1, 3), Some(Window(2)));
     }
 
     #[test]
     fn down_from_the_last_screen_row_goes_to_the_windows() {
-        assert_eq!(moved("down", Screen(1), 2, 5), Some(Window(1)));
-        assert_eq!(moved("down", Screen(0), 1, 5), Some(Window(0)));
+        assert_eq!(moved("down", Screen(1), 2, 5), Some(Window(0)));
+        assert_eq!(moved("down", Screen(0), 1, 5), Some(Focused));
     }
 
     #[test]
     fn down_into_fewer_windows_takes_the_last() {
-        assert_eq!(moved("down", Screen(1), 2, 1), Some(Window(0)));
+        assert_eq!(moved("down", Screen(1), 2, 0), Some(Focused));
     }
 
     #[test]
     fn up_from_the_first_window_row_goes_to_the_last_screen_row() {
+        assert_eq!(moved("up", Focused, 3, 5), Some(Screen(2)));
+        assert_eq!(moved("up", Window(1), 2, 5), Some(Screen(1)));
         assert_eq!(moved("up", Window(0), 3, 5), Some(Screen(2)));
-        assert_eq!(moved("up", Window(2), 2, 5), Some(Screen(1)));
-        assert_eq!(moved("up", Window(1), 3, 5), Some(Screen(2)));
     }
 
     #[test]
@@ -488,14 +546,14 @@ mod unit_tests {
         assert_eq!(moved("right", Screen(2), 3, 2), None);
         assert_eq!(moved("right", Window(1), 3, 2), None);
         assert_eq!(moved("down", Window(0), 3, 2), None);
-        assert_eq!(moved("down", Screen(1), 2, 0), None);
+        assert_eq!(moved("down", Focused, 3, 0), None);
         assert_eq!(moved("up", Screen(1), 2, 3), None);
     }
 
     #[test]
     fn left_and_right_stay_in_their_group() {
         assert_eq!(moved("right", Screen(1), 2, 3), None);
-        assert_eq!(moved("left", Window(0), 2, 3), None);
+        assert_eq!(moved("left", Focused, 2, 3), None);
     }
 
     #[test]
