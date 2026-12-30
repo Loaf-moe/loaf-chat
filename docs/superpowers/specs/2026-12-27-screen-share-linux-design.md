@@ -1,7 +1,8 @@
 # Sharing your screen in a call, on Linux
 
 Date: 2026-12-27
-Status: approved by Chris 2026-12-27
+Status: approved by Chris 2026-12-27; built 2026-12-29, not yet run on a
+Linux desktop (see "Built, and what no machine has run yet")
 Plan: [screen share on Linux](../plans/2026-12-27-screen-share-linux.md)
 Stacked on: `claude/hardware-video-codecs` (PR 56)
 Wires and component specs: the ones the macOS share was built from
@@ -211,14 +212,17 @@ Run on the Mac, 2026-12-27, in the fork's own loopback tests:
 The change in the fork, all on the pre-encoded path:
 
 - A pre-encoded source can be made as a screen share
-  (`NativeVideoSource::new_encoded_screen`, working name), which reports
-  those frame rates. The camera's source stays as it is.
+  (`NativeVideoSource::new_encoded_screen`), which reports those frame
+  rates. The camera's source stays as it is.
 - The pass-through encoder sends nothing for a frame handed over again
   (the same stream and sequence number as the last), and keeps its chain;
   when a keyframe is asked for with it, the request is raised.
 - The source holds a callback the encoder calls when it raises a request;
-  Rust sets it (`on_keyframe_request`, working name). The share's encoder
-  thread waits on pictures and on that report.
+  Rust sets it (`on_keyframe_request`). The share's encoder thread waits
+  on pictures and on that report.
+
+Built as fork commit `461a4b22` on `loaf/keyframe-report`; the fork's 21
+loopback tests pass with it, run one at a time.
 
 About 60 lines of C++ and its bridge. In zero-hertz mode libwebrtc holds
 each frame for one frame's time at the highest frame rate the source
@@ -301,38 +305,61 @@ differently:
 | Variant | When |
 |---|---|
 | `NoPortal` | the session bus has no ScreenCast portal |
-| `Portal { step, text }` | the portal failed at `ShareStep::{Pick, Start}`, with its error whole |
-| `PipeWire { step, text }` | PipeWire failed at `ShareStep::{Start, Capture}`, with its error whole |
+| `Portal { step, text }` | the portal failed at `PortalStep::{Pick, Start}`, with its error whole |
+| `PipeWire { step, text }` | PipeWire failed at `PipeWireStep::{Connect, Capture}`, with its error whole |
 | `NotEncoded { text }` | no encoder took the picture, software included |
 
 `Failed { step, domain, code, text }` stays macOS's: a portal or PipeWire
-error has no domain and code to put in it. `Unavailable` stays for a
+error has no domain and code to put in it, and `ShareStep` names what
+macOS was doing, so the portal and PipeWire each have their own steps. `Unavailable` stays for a
 system with no capture at all, which Linux no longer is.
 
 ## Desktop
 
-- `platform/portal_stream.rs` (Linux; working name): the part the camera
-  portal session reuses. Given a PipeWire connection's file descriptor and
-  a node id, it runs a PipeWire loop on its own thread and delivers the
-  node's frames (a GPU buffer lease or a mapped buffer, with its format
-  and size), the stream's size changes, and its end. It knows nothing of
-  screens.
-- `platform/screen_capture/linux.rs`: the ScreenCast session (pick, pick
-  again, the session's `Closed`), the stream above, and the sound capture
-  below, behind the same `ScreenCapture` and `CaptureEvent` the macOS
-  module has. `set_quality` sets the stream's largest frame rate (a
-  PipeWire format update) and the size pictures are converted to.
-- `platform/screen_capture/linux/sound.rs` (working name): a PipeWire
-  connection to the session's own socket, a capture stream of ours that
-  connects to nothing by itself (48 kHz, 2 channels, 16-bit), and a link
-  from each playback stream's ports to it, made as playback streams appear
-  in the registry and for as long as the share runs. Loaf's own playback
-  streams are left out. Sound is handed on 10 ms at a time, as the macOS
-  capture hands it.
-- `media_engine/share.rs`: the sound's track, the switch and the start
-  and stop stay shared. The picture is sent by platform: macOS as today;
-  Linux pre-encoded through `loaf_codecs::Encoder` on a thread of its
-  own, by the adapter the camera uses, made to serve both.
+- `platform/pipewire_video.rs` (Linux): the part the camera portal session
+  reuses. `NodeVideo::start`, given a PipeWire connection's file
+  descriptor, a node id, the buffers wanted (GPU buffers with their
+  modifiers, or memory) and a frame rate, runs a PipeWire loop on its own
+  thread and hands each frame and then the node's end to a callback on
+  that thread. A frame is a GPU buffer (`loaf_codecs::GpuPicture`, its
+  descriptor duplicated) or packed RGB lent from PipeWire's mapped buffer
+  for the length of the call: a kept buffer carries its descriptors and
+  not its mapped bytes, so a frame in memory is read where it arrives.
+  The callback's answer can ask the stream to negotiate again for buffers
+  in memory. It knows nothing of screens.
+- `platform/screen_capture/linux.rs`: the capture, a task that runs the
+  picker, the stream above and the sound below behind the same
+  `ScreenCapture` and `CaptureEvent` the macOS module has. `set_quality`
+  sets the stream's largest frame rate (a PipeWire format update) and the
+  size pictures are converted to. The three parts sit behind one private
+  trait, so the task's behaviour is tested over a desktop the tests drive.
+- `platform/screen_capture/linux/portal.rs`: one ScreenCast session per
+  pick: screens and windows, one source, the cursor drawn in, nothing
+  remembered. It gives the node, the PipeWire connection and a session
+  that says when the desktop closed it and is closed when dropped.
+- `platform/screen_capture/linux/picture.rs`: a frame made into the
+  picture that is sent and shown, at the chosen resolution: converted and
+  scaled on the GPU, or converted and scaled in memory. The GPU converter
+  is opened on the frame's thread with the first GPU frame.
+- `platform/screen_capture/linux/sound.rs`: a PipeWire connection to the
+  session's own socket, a capture stream of ours that connects to nothing
+  by itself (48 kHz, 2 channels, 16-bit), and a link from each playback
+  stream's ports to it (left to left, right to right, a single channel to
+  both), made as playback streams appear in the registry and for as long
+  as the share runs. Loaf's own playback streams are left out: each
+  playback node is asked for its properties, and one whose
+  `application.process.id` is this process is not linked. Sound is handed
+  on 10 ms at a time, as the macOS capture hands it. A capture with no
+  sound says so (`CaptureEvent::NoSound`, Linux only) before it says it
+  is captured, and the share then publishes no sound track.
+- `media_engine/share.rs`: the sound's track, the switch, the started
+  share and its stop stay shared. The picture is sent by platform:
+  `share/macos.rs` as before; `share/linux.rs` pre-encoded through
+  `loaf_codecs::Encoder` on a thread of its own, by the adapter the
+  camera uses (`picture_encoder.rs`, renamed from `camera_encoder.rs`).
+  The encoder follows each picture's size by itself, so a new pick or
+  another resolution publishes nothing again. Another frame rate starts
+  a new encoder made for it, which begins with the newest picture.
 - `messages.rs`: the sentences above.
 - `Cargo.toml`: `ashpd`'s `screencast` feature and `kodecs-pipewire` at
   the kodecs fork's pinned commit (Chris, 2026-12-27: "Take all four
@@ -340,9 +367,12 @@ system with no capture at all, which Linux no longer is.
 
 ## `loaf-codecs`
 
-- `CapturedPicture` gains, on Linux, a picture in a GPU buffer: its
-  descriptors, format, modifier, planes and size.
-- A converter (working name `GpuConverter`): `open()` succeeds on a
+- `GpuPicture` is a GPU buffer as the desktop hands one over: its
+  descriptor, format, modifier, one to four planes and size.
+  `CapturedPicture` gains, on Linux, the NV12 GPU picture the converter
+  makes of one (`GpuNv12`), which the VA-API encoder takes as a GPU buffer
+  and falls back to reading into memory when the driver refuses it.
+- A converter (`GpuConverter`, in `linux/vaapi_converter.rs`): `open()` succeeds on a
   machine whose VA-API converts; `convert(gpu_buffer, size)` gives the
   NV12 GPU picture PR 56's decoder already gives (`GpuNv12Picture`), which
   the renderer draws and the VA-API encoder takes as a GPU buffer. NVENC
@@ -397,7 +427,8 @@ PR 56's spec lists:
   desktop's layout converted and scaled to NV12 and encoded, the result
   decoded and compared with its source.
 - **Desktop, `TestAppContext`, fake engine:** each new failure shows its
-  sentence; the control is enabled on Linux.
+  sentence under the banner core's state calls for. That the control is
+  enabled on Linux is one constant, which no test reads back.
 - No test checks a label or a sentence against its own literal.
 
 ### In Chris's hands, once, at the end (AMD machine, plain build)
@@ -415,16 +446,42 @@ PR 56's spec lists:
 NVENC ships without having run on our hardware; the log line naming the
 backend is what a field report carries.
 
+## Built, and what no machine has run yet
+
+Built 2026-12-29. The spike on the AMD machine did not happen: it could
+not be reached, and Chris said to build first and test after ("Get it
+built, we'll test once you're done."). The Linux code was compiled and
+its tests run in an Ubuntu 24.04 container on the Mac, which has no GPU,
+no PipeWire and no portal. So these are still as read in source, and are
+what the hands-on pass below checks first:
+
+- That the desktop's GPU buffers import into VA-API with the modifiers
+  offered. The stream offers `DRM_FORMAT_MOD_INVALID` and linear; a
+  desktop that takes neither gives buffers in memory.
+- The largest picture the card's VA-API encodes, and how fast the software
+  encoder takes a larger one.
+- What the desktop reports when a shared window closes.
+- That `application.process.id` names Loaf on its own playback nodes.
+- The three GPU tests of `GpuConverter` (`#[ignore = "needs a GPU"]`).
+
+What the build settled that this doc had left open:
+
+- A GPU buffer whose visible part doesn't start at its corner takes
+  buffers in memory, as one that can't be imported does.
+- The picker is shown with no parent window.
+- A resolution chosen while the screen is still shows with the next
+  frame: PipeWire sends none until the content changes, and the frame it
+  sent last is the desktop's again by then.
+- A share starts at 1.5, 3, 5 or 8 Mbps for pictures up to 720, 1080 and
+  1440 rows and above, times 0.6 at 15 frames a second and 1.5 at 60,
+  until LiveKit's first target.
+
 ## Order of the work
 
 One plan. The fork's keyframe report first, on the Mac, where its tests
-run. Then a spike on the AMD machine, with Chris at its screen for
-the picker: a share's GPU buffers from PipeWire imported into VA-API,
-converted, encoded and drawn, and `pw-dump` read for how Loaf's own
-playback streams are told from others. If any of it differs from this
-doc, the doc is corrected and Chris told before anything is built on it.
-Then `loaf-codecs`, the stream and the capture, the sound, the adapter,
-and last the sentences.
+run. A spike on the AMD machine was to follow; it was skipped (see
+above). Then the sentences and core's failures, `loaf-codecs`, the
+stream, the portal, the capture and the adapter, and the sound.
 
 ## Left to the builder
 

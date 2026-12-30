@@ -276,7 +276,9 @@ The component specs are the standard for every value.
 - **No message** when the person ended the share (stop sharing, leaving,
   macOS's menu-bar item, closing the shared window).
 - **Linux**: the share control is there, disabled. It has no tooltip (not
-  decided, so not drawn).
+  decided, so not drawn). Since
+  [sharing your screen on Linux](2026-12-27-screen-share-linux-design.md)
+  the control is enabled there.
 
 ### As the shell builds it
 
@@ -474,9 +476,9 @@ reported.
   A size that moves across 4096 pixels on a side publishes the picture
   again with the other encoder (see "Source" under Approaches); if the
   backend doesn't take it again the share ends with why.
-- `ShareError::Unavailable` is a system whose screen isn't captured
-  (Linux): the control is disabled there, and a start that reaches the
-  adapter anyway ends with it.
+- `ShareError::Unavailable` is a system whose screen isn't captured: the
+  control is disabled there, and a start that reaches the adapter anyway
+  ends with it. No system Loaf runs on is one since Linux shares.
 - Leaving the call stops the share, and so does the call ending by
   itself. An answer to a start that comes after the share was stopped is
   dropped, and a capture that started meanwhile is stopped.
@@ -544,8 +546,8 @@ again and stopped.
   switch. Frames go to the track's `NativeVideoSource` and to the share's
   `VideoFeed`; sound goes to a `NativeAudioSource` (48 kHz, 2 channels).
   The share is in `Pictures` as this device's screen while it is on.
-- On Linux `screen_sharing()` is `Unavailable` and `start_share` is never
-  reached.
+- On Linux `screen_sharing()` was `Unavailable` until
+  [Linux shared](2026-12-27-screen-share-linux-design.md).
 - `ui/call_section.rs`: the controls row and the share control.
   `ui/popover.rs` or its panel module: the share settings panel, from
   Segmented and Button. `ui/video_grid.rs`: the pill "your screen".
