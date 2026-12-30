@@ -8,6 +8,8 @@ use crate::backend::EncoderBackend as _;
 #[cfg(target_os = "linux")]
 use crate::encoder::{EncodedFrame, EncoderConfig, Keyframe};
 #[cfg(target_os = "linux")]
+use crate::linux::gpu_picture::{GpuPlane, GpuRgbPicture, RgbLayout};
+#[cfg(target_os = "linux")]
 use crate::picture::{Bitrate, FrameRate};
 use crate::picture::{CapturedPicture, I420Picture, Nv12Picture, Plane, Size};
 #[cfg(target_os = "linux")]
@@ -124,4 +126,67 @@ pub(crate) fn assert_close(got: &Nv12Picture, wanted: &Nv12Picture) {
             assert!(sample.abs_diff(source) <= 8, "luma {sample} for {source}");
         }
     }
+}
+
+/// A packed RGB picture on the GPU whose grey rises from black at the left
+/// edge to white at the right, in a BGRX surface VA-API makes for it.
+#[cfg(target_os = "linux")]
+#[expect(
+    clippy::arithmetic_side_effects,
+    clippy::integer_division,
+    clippy::integer_division_remainder_used,
+    reason = "small numbers that make a test picture"
+)]
+pub(crate) fn grey_ramp_on_the_gpu(size: Size) -> GpuRgbPicture {
+    let (width, height) = (size.width(), size.height());
+    let display = libva::Display::open().unwrap();
+    let surface = display
+        .create_surfaces(
+            libva::VA_RT_FORMAT_RGB32,
+            Some(libva::VA_FOURCC_BGRX),
+            width,
+            height,
+            Some(libva::UsageHint::USAGE_HINT_VPP_READ | libva::UsageHint::USAGE_HINT_EXPORT),
+            vec![()],
+        )
+        .unwrap()
+        .pop()
+        .unwrap();
+    let format = display
+        .query_image_formats()
+        .unwrap()
+        .into_iter()
+        .find(|format| format.fourcc == libva::VA_FOURCC_BGRX)
+        .unwrap();
+    {
+        let mut image = libva::Image::create_from(&surface, format, (width, height), (width, height)).unwrap();
+        let described = *image.image();
+        let (offset, pitch) = (
+            usize::try_from(described.offsets[0]).unwrap(),
+            usize::try_from(described.pitches[0]).unwrap(),
+        );
+        let bytes: &mut [u8] = image.as_mut();
+        for y in 0..usize::try_from(height).unwrap() {
+            for x in 0..width {
+                let shade = u8::try_from(x * 255 / width).unwrap();
+                let at = offset + y * pitch + usize::try_from(x).unwrap() * 4;
+                bytes[at..at + 4].copy_from_slice(&[shade, shade, shade, 0xff]);
+            }
+        }
+    }
+    surface.sync().unwrap();
+    let exported = surface.export_prime().unwrap();
+    let object = &exported.objects[0];
+    let layer = &exported.layers[0];
+    GpuRgbPicture::new(
+        object.fd.try_clone().unwrap(),
+        size,
+        RgbLayout::Xrgb8888,
+        object.drm_format_modifier,
+        GpuPlane {
+            offset: layer.offset[0],
+            pitch: layer.pitch[0],
+        },
+    )
+    .unwrap()
 }

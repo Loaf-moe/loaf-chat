@@ -8,7 +8,7 @@ use core::num::NonZeroU32;
 use crate::error::BackendError;
 
 #[cfg(target_os = "linux")]
-use crate::linux::gpu_picture::GpuNv12Picture;
+use crate::linux::gpu_picture::{GpuNv12Picture, GpuRgbPicture};
 #[cfg(target_os = "macos")]
 use crate::macos::bridge::PixelBuffer;
 
@@ -370,6 +370,10 @@ pub enum CapturedPicture {
     /// A pixel buffer, as a camera on macOS fills one.
     #[cfg(target_os = "macos")]
     PixelBuffer(PixelBuffer),
+    /// Packed RGB in a GPU buffer, as an X server exports a screen on
+    /// Linux.
+    #[cfg(target_os = "linux")]
+    GpuRgb(GpuRgbPicture),
 }
 
 impl CapturedPicture {
@@ -380,16 +384,30 @@ impl CapturedPicture {
             Self::Nv12(picture) => Some(picture.size()),
             #[cfg(target_os = "macos")]
             Self::PixelBuffer(buffer) => buffer.size(),
+            #[cfg(target_os = "linux")]
+            Self::GpuRgb(picture) => Some(picture.size()),
+        }
+    }
+
+    /// Whether the picture is in a GPU buffer, which only an encoder that
+    /// imports the buffer reads.
+    pub(crate) const fn is_on_the_gpu(&self) -> bool {
+        match self {
+            Self::Nv12(_) => false,
+            #[cfg(target_os = "macos")]
+            Self::PixelBuffer(_) => false,
+            #[cfg(target_os = "linux")]
+            Self::GpuRgb(_) => true,
         }
     }
 
     /// The picture in memory: itself, or a copy of the pixel buffer it is
-    /// in.
+    /// in. A picture on the GPU is not read back.
     #[cfg_attr(
-        not(target_os = "macos"),
+        not(any(target_os = "macos", target_os = "linux")),
         expect(
             clippy::unnecessary_wraps,
-            reason = "only a pixel buffer's copy can fail, and only macOS has one"
+            reason = "only macOS's pixel buffer and Linux's GPU picture fail"
         )
     )]
     pub(crate) fn in_memory(&self) -> Result<Cow<'_, Nv12Picture>, BackendError> {
@@ -397,6 +415,8 @@ impl CapturedPicture {
             Self::Nv12(picture) => Ok(Cow::Borrowed(picture)),
             #[cfg(target_os = "macos")]
             Self::PixelBuffer(buffer) => Ok(Cow::Owned(buffer.copied_to_memory()?)),
+            #[cfg(target_os = "linux")]
+            Self::GpuRgb(_) => Err(BackendError::NotInMemory),
         }
     }
 }

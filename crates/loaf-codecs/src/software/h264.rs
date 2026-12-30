@@ -230,6 +230,27 @@ mod unit_tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_rgb_picture_on_the_gpu_is_not_encoded_in_memory() {
+        use std::fs::File;
+        use std::os::fd::OwnedFd;
+
+        use crate::error::BackendError;
+        use crate::linux::gpu_picture::{GpuPlane, GpuRgbPicture, RgbLayout};
+        use crate::picture::CapturedPicture;
+
+        let size = Size::new(1280, 720).unwrap();
+        let fd = OwnedFd::from(File::open("/dev/null").unwrap());
+        let on_the_gpu =
+            GpuRgbPicture::new(fd, size, RgbLayout::Xrgb8888, 0, GpuPlane { offset: 0, pitch: 5120 }).unwrap();
+        let mut encoder = SoftwareEncoder::open(&config(size, 4_000_000)).unwrap();
+
+        let refused = encoder.encode(&CapturedPicture::GpuRgb(on_the_gpu), Keyframe::AsNeeded);
+
+        assert!(matches!(refused, Err(BackendError::NotInMemory)));
+    }
+
     #[test]
     fn a_picture_survives_encode_then_decode() {
         let size = Size::new(1280, 720).unwrap();

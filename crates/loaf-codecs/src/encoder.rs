@@ -126,7 +126,8 @@ impl Encoder {
     /// Encodes `picture` into one frame, a keyframe when `wanted` forces
     /// one; `None` when the encoder dropped the picture to hold its
     /// bitrate. When the backend fails, the next one is opened and gives
-    /// the frame, as a keyframe.
+    /// the frame, as a keyframe; a picture on the GPU, which only the
+    /// backend that failed it reads, fails with it.
     ///
     /// # Errors
     /// [`EncoderError::Failed`] when the backend fails and no other opens.
@@ -146,6 +147,9 @@ impl Encoder {
                 error,
             };
             tracing::warn!(%failure, "the video encoder failed");
+            if picture.is_on_the_gpu() {
+                return Err(EncoderError::Failed(failure));
+            }
             let mut skipped = Vec::new();
             let Some((name, next)) = open_next(&mut self.untried, &self.config, &mut skipped) else {
                 return Err(EncoderError::Failed(failure));
@@ -316,6 +320,45 @@ mod unit_tests {
                 (BackendName::Software, Keyframe::Forced)
             ]
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_picture_on_the_gpu_keeps_the_failure_of_the_encoder_that_failed_it() {
+        use std::fs::File;
+        use std::os::fd::OwnedFd;
+
+        use crate::linux::gpu_picture::{GpuPlane, GpuRgbPicture, RgbLayout};
+
+        let asked = Rc::default();
+        let mut encoder = Encoder::open_among(
+            config(),
+            vec![
+                opening(BackendName::VaApi, true, &asked),
+                opening(BackendName::Software, false, &asked),
+            ],
+        )
+        .unwrap();
+        let fd = OwnedFd::from(File::open("/dev/null").unwrap());
+        let on_the_gpu = GpuRgbPicture::new(
+            fd,
+            config().size(),
+            RgbLayout::Xrgb8888,
+            0,
+            GpuPlane { offset: 0, pitch: 5120 },
+        )
+        .unwrap();
+
+        let error = encoder
+            .encode(&CapturedPicture::GpuRgb(on_the_gpu), Keyframe::AsNeeded)
+            .err()
+            .unwrap();
+
+        assert!(
+            matches!(&error, EncoderError::Failed(failure) if failure.backend == BackendName::VaApi),
+            "{error:?}"
+        );
+        assert_eq!(asked.borrow().keyframes, [(BackendName::VaApi, Keyframe::AsNeeded)]);
     }
 
     #[test]

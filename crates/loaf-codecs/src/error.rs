@@ -105,6 +105,20 @@ pub enum BackendError {
         /// How many planes the picture has.
         planes: usize,
     },
+    /// An RGB picture's row is longer than the pitch its buffer gives a
+    /// row.
+    #[cfg(target_os = "linux")]
+    #[error("an RGB picture's row is {row} bytes, longer than its buffer's pitch of {pitch}")]
+    RgbRowTooLong {
+        /// The buffer's bytes from one row's start to the next's.
+        pitch: u32,
+        /// The bytes a row of the picture takes.
+        row: u32,
+    },
+    /// The picture is on the GPU, and the encoder reads pictures in memory.
+    #[cfg(target_os = "linux")]
+    #[error("the picture is on the GPU, and this encoder reads pictures in memory")]
+    NotInMemory,
     /// The stream's pictures are not 8-bit 4:2:0, the one layout drawn.
     #[error("the pictures are not 8-bit 4:2:0")]
     NotEightBit420,

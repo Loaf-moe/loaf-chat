@@ -1,5 +1,5 @@
-//! H.264 through VA-API: encode from pictures in memory, decode into
-//! pictures that stay on the GPU.
+//! H.264 through VA-API: encode from pictures in memory or RGB pictures on
+//! the GPU, decode into pictures that stay on the GPU.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -65,9 +65,14 @@ impl VaApiH264Encoder {
 
 impl EncoderBackend for VaApiH264Encoder {
     fn encode(&mut self, picture: &CapturedPicture, keyframe: Keyframe) -> Result<Option<EncodedFrame>, BackendError> {
-        let in_memory = picture.in_memory()?;
-        let rows = packed_of(&in_memory, &mut self.packed);
-        self.encoder.submit_nv12(rows, keyframe == Keyframe::Forced)?;
+        let forced = keyframe == Keyframe::Forced;
+        if let CapturedPicture::GpuRgb(on_the_gpu) = picture {
+            self.encoder.submit_dmabuf(on_the_gpu.dma_buf(), forced)?;
+        } else {
+            let in_memory = picture.in_memory()?;
+            let rows = packed_of(&in_memory, &mut self.packed);
+            self.encoder.submit_nv12(rows, forced)?;
+        }
         let mut data = Vec::new();
         let Some(encoded) = self.encoder.receive(&mut data)? else {
             return Ok(None);
@@ -152,7 +157,7 @@ mod unit_tests {
     use super::*;
     use crate::encoder::{EncodedFrame, FrameKind, Keyframe};
     use crate::picture::{DecodedPicture, Size, Timestamp};
-    use crate::samples::{assert_close, config, gradient, software_stream};
+    use crate::samples::{assert_close, config, gradient, grey_ramp_on_the_gpu, software_stream};
     use crate::software::h264::SoftwareDecoder;
 
     /// The picture the decoder gives for `frame`, which stays on the GPU.
@@ -203,6 +208,100 @@ mod unit_tests {
         encoder.encode(&gradient(size, 0), Keyframe::AsNeeded).unwrap().unwrap();
 
         let forced = encoder.encode(&gradient(size, 1), Keyframe::Forced).unwrap().unwrap();
+
+        assert_eq!(forced.kind, FrameKind::Key);
+    }
+
+    /// The limited-range luma of a grey of `shade`.
+    #[expect(
+        clippy::arithmetic_side_effects,
+        clippy::integer_division,
+        clippy::integer_division_remainder_used,
+        reason = "small numbers that make a test picture"
+    )]
+    fn luma_of_grey(shade: u8) -> u8 {
+        u8::try_from(16 + u32::from(shade) * 219 / 255).unwrap()
+    }
+
+    /// The software decoder's luma of `frame`, row by row.
+    fn decoded_luma(frame: &EncodedFrame) -> (Size, Vec<Vec<u8>>) {
+        let mut decoder = SoftwareDecoder::open();
+        let Some(DecodedPicture::I420(picture)) = decoder.decode(&frame.data, Timestamp::from_micros(0)).unwrap()
+        else {
+            panic!("the frame gave no picture");
+        };
+        let stride = usize::try_from(picture.luma().stride()).unwrap();
+        let width = usize::try_from(picture.size().width()).unwrap();
+        let rows = picture
+            .luma()
+            .bytes()
+            .chunks(stride)
+            .take(usize::try_from(picture.size().height()).unwrap())
+            .map(|row| row[..width].to_vec())
+            .collect();
+        (picture.size(), rows)
+    }
+
+    /// Asserts that `rows` are the grey ramp's luma across their width,
+    /// within what H.264 and scaling lose.
+    #[expect(
+        clippy::arithmetic_side_effects,
+        clippy::integer_division,
+        clippy::integer_division_remainder_used,
+        reason = "small numbers that make a test picture"
+    )]
+    fn assert_ramp(rows: &[Vec<u8>]) {
+        for (y, row) in rows.iter().enumerate() {
+            let width = row.len();
+            for (x, got) in row.iter().enumerate().skip(4).take(width - 8) {
+                let wanted = luma_of_grey(u8::try_from(x * 255 / width).unwrap());
+                assert!(got.abs_diff(wanted) <= 8, "({x}, {y}): luma {got} for {wanted}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn vaapi_encodes_an_rgb_picture_on_the_gpu() {
+        let size = Size::new(1280, 720).unwrap();
+        let mut encoder = VaApiH264Encoder::open(&config(size)).unwrap();
+
+        let frame = encoder
+            .encode(&CapturedPicture::GpuRgb(grey_ramp_on_the_gpu(size)), Keyframe::AsNeeded)
+            .unwrap()
+            .unwrap();
+
+        let (decoded, rows) = decoded_luma(&frame);
+        assert_eq!(decoded, size);
+        assert_ramp(&rows);
+    }
+
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn an_rgb_picture_is_scaled_to_the_encoders_size() {
+        let target = Size::new(1280, 720).unwrap();
+        let mut encoder = VaApiH264Encoder::open(&config(target)).unwrap();
+        let source = grey_ramp_on_the_gpu(Size::new(1920, 1080).unwrap());
+
+        let frame = encoder
+            .encode(&CapturedPicture::GpuRgb(source), Keyframe::AsNeeded)
+            .unwrap()
+            .unwrap();
+
+        let (decoded, rows) = decoded_luma(&frame);
+        assert_eq!(decoded, target);
+        assert_ramp(&rows);
+    }
+
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_forced_keyframe_of_an_rgb_picture_is_a_keyframe() {
+        let size = Size::new(1280, 720).unwrap();
+        let mut encoder = VaApiH264Encoder::open(&config(size)).unwrap();
+        let source = CapturedPicture::GpuRgb(grey_ramp_on_the_gpu(size));
+        encoder.encode(&source, Keyframe::AsNeeded).unwrap().unwrap();
+
+        let forced = encoder.encode(&source, Keyframe::Forced).unwrap().unwrap();
 
         assert_eq!(forced.kind, FrameKind::Key);
     }
