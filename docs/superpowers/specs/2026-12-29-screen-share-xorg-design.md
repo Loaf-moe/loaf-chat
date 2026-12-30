@@ -102,9 +102,10 @@ does.
 2. On start it makes a pixmap the size of the monitor and exports it once
    with DRI3 `BuffersFromPixmap`: one DMA-BUF, XRGB8888, with the
    modifier the server reports.
-3. For each frame it `CopyArea`s the monitor's rectangle of the root
-   window into that pixmap, with the GC's subwindow mode
-   `IncludeInferiors`. glamor does the copy on the GPU.
+3. For each frame it copies the monitor's rectangle of the root window
+   into that pixmap with RENDER `Composite` (`Src`, subwindow mode
+   `IncludeInferiors`), the same copy a window share makes. glamor does
+   the copy on the GPU.
 4. With "show cursor" on, it draws the cursor into the pixmap with RENDER
    `Composite`, from the XFixes cursor image (refetched on
    `CursorNotify`) at the pointer's position.
@@ -119,13 +120,22 @@ does.
 
 ### A window
 
-Composite `RedirectWindow` (automatic) and `NameWindowPixmap` give the
-window's own pixmap; it is exported the same way. A `ConfigureNotify` that
-changes the window's size names and exports a new pixmap, once the size
-has held for a moment, and the encoder reopens at the new size. A window
-unmapped (another i3 workspace, minimised) has no new picture: the others
-keep its last one and the sharer is told (see below). `DestroyNotify` ends
-the share quietly.
+Composite `RedirectWindow` (automatic) keeps the window's own picture
+whatever covers it. Each frame, RENDER `Composite` copies it on the GPU
+from a picture in the format of the window's visual (a 32-bit window is
+converted to 24 bits) into the capture's own pixmap, the cursor is drawn
+on top, and the SYNC fence is triggered, as for a monitor. The pixmap is
+exported once per size.
+
+The capture watches `StructureNotify` on the window and on its ancestor
+among the root's children, the window manager's frame, since i3 hides a
+window on another workspace by unmapping its frame. A `ConfigureNotify`
+that changes the window's size is taken once the size has held 300 ms:
+the pixmap is made again and the encoder reopens at the new size. A
+window off screen (another i3 workspace, minimised) is not copied: the
+others keep its last picture and the sharer is told (see below).
+`DestroyNotify` ends the share quietly, as does any request the server
+refuses because the window is gone.
 
 ### The focused window
 
@@ -145,9 +155,10 @@ at once.
 
 ### The picker's pictures
 
-Each monitor and window is drawn into a small pixmap by the server (RENDER
-with a scaling transform) and read back as the picker opens, then about
-once a second while it is open. These pictures are the only CPU read of the screen,
+Each monitor and each window on screen is drawn into a small pixmap by
+the server (RENDER with a scaling transform) and read back as the picker
+opens, then about once a second while it is open. A window off screen has
+no picture, so it gets none. These pictures are the only CPU read of the screen,
 and only while the picker is open.
 
 ## Encode and send
@@ -179,7 +190,7 @@ and only while the picker is open.
 | Path | Copies and conversions |
 |---|---|
 | The screen to the encoder | one GPU copy (root to pixmap) and the cursor drawn on the GPU; the video processor converts to NV12 and scales on the GPU |
-| A window to the encoder | none before the video processor: its own pixmap is read |
+| A window to the encoder | one GPU copy (its picture to the capture's pixmap, converted to 24 bits when it has alpha) and the cursor drawn on the GPU; the video processor converts to NV12 and scales on the GPU |
 | The share to the sharer's own screen | none: the video processor's output is drawn |
 | A screen that isn't changing | nothing, past one repeat a second |
 | The picker | a small picture per source, read back about once a second while it is open |
@@ -274,7 +285,12 @@ Each commit is planned on its own.
 Marked so Chris can overrule them:
 
 - The capture has its own X connection.
-- A window's new size is taken once it has held for a moment.
+- A window's new size is taken once it has held 300 ms.
+- A window is copied on the GPU into the capture's own pixmap, not read
+  from its own pixmap (`NameWindowPixmap`): the cursor can't be drawn into
+  an app's buffer, a 32-bit window needs converting, and the capture's
+  pixmap is exported once per size rather than each time the app's
+  pixmap changes. The copy takes about 0.1 ms.
 - The repeat while nothing changes is once a second.
 - The picker's pictures are refreshed about once a second.
 - A share on "source" whose window grows past 4096 pixels moves to 1440p.

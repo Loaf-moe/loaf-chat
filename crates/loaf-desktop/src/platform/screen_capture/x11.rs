@@ -6,6 +6,7 @@ mod grab;
 mod pacing;
 mod sizing;
 mod thumbnails;
+mod windows;
 
 use alloc::sync::Arc;
 use core::future::pending;
@@ -33,16 +34,16 @@ use tokio::time::{sleep, sleep_until};
 use x11rb::NONE;
 use x11rb::connection::Connection as _;
 use x11rb::protocol::Event;
-use x11rb::protocol::damage::{ConnectionExt as _, ReportLevel};
+use x11rb::protocol::damage::ConnectionExt as _;
 use x11rb::protocol::randr::{self, ConnectionExt as _};
 use x11rb::protocol::xfixes::{self, ConnectionExt as _};
 use x11rb::protocol::xinput::{self, ConnectionExt as _};
-use x11rb::protocol::xproto::{ConnectionExt as _, Rectangle};
+use x11rb::protocol::xproto::{ConnectionExt as _, Rectangle, Window};
 
 use self::display::{Display, Named as _, NotOpened, XError};
 use self::grab::{CursorSpot, Grab};
 use self::pacing::Next;
-use super::picks::{AskedPick, Monitor, SharePicker, Thumbnails};
+use super::picks::{AskedPick, Monitor, Offer, SharePicker, ShareTarget, Thumbnails};
 use super::{CaptureEnd, CaptureEvent, ShareOutput};
 use crate::platform::media_engine::video_encoder::{EncodedSource, Encoding};
 use crate::platform::pixels::{GpuPixels, Nv12Pixels};
@@ -52,6 +53,10 @@ use crate::ui::video::VideoFeed;
 pub const SOUND_RATE: u32 = 48_000;
 /// The channels a capture's sound would be reported in.
 pub const SOUND_CHANNELS: u32 = 2;
+
+/// How long a shared window's new size has to hold before it is captured
+/// at it, so a drag isn't a new encoder at every step.
+const RESIZE_SETTLE: Duration = Duration::from_millis(300);
 
 /// How often the picker's thumbnails are taken again while it is open.
 const THUMBNAIL_REFRESH: Duration = Duration::from_secs(1);
@@ -318,9 +323,9 @@ impl Preview {
 /// Opens the share's encoder for pictures of a size.
 type OpenEncoder = Box<dyn FnMut(Size) -> Result<Encoder, EncoderError> + Send>;
 
-/// A monitor captured into an encoder.
+/// A monitor or a window captured into an encoder.
 struct Shared {
-    /// The monitor's pixmap.
+    /// What is copied, and the pixmap it is copied into.
     grab: Grab,
     /// Encodes its pictures.
     encoding: Encoding<Encoder, OpenEncoder>,
@@ -331,13 +336,13 @@ struct Shared {
 }
 
 impl Shared {
-    /// `grab`'s monitor encoded at `quality` on `display`'s GPU.
+    /// What `grab` copies, encoded at `quality` on `display`'s GPU.
     fn new(display: &Display, grab: Grab, quality: ShareQuality) -> Result<Self, CaptureEnd> {
         let content = grab.picture().size();
         let config = sizing::encoder_config(content, quality).ok_or_else(|| {
             CaptureEnd::Failed(encoder_failure(
                 ShareStep::Start,
-                &format!("{} has no size the encoder takes", grab.monitor().output),
+                &format!("{} has no size the encoder takes", grab.name()),
             ))
         })?;
         let interval = Duration::from_secs(1)
@@ -362,9 +367,34 @@ struct Changes {
     pointer_moved: bool,
     /// The monitors changed.
     monitors_changed: bool,
+    /// What happened to the shared window.
+    window: WindowChange,
+    /// When the shared window last changed size.
+    resized_at: Option<Instant>,
 }
 
-/// The monitor and its frames as last sent.
+/// What happened to the shared window since the last frame.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum WindowChange {
+    /// Nothing that matters here.
+    #[default]
+    Same,
+    /// It, or its frame, was shown or hidden.
+    ShownOrHidden,
+    /// It was closed.
+    Closed,
+}
+
+impl WindowChange {
+    /// Notes the window shown or hidden, unless it was closed.
+    fn shown_or_hidden(&mut self) {
+        if *self != Self::Closed {
+            *self = Self::ShownOrHidden;
+        }
+    }
+}
+
+/// The frames as last sent.
 struct Sent {
     /// When the last frame was sent; `None` before the first.
     at: Option<Instant>,
@@ -382,7 +412,7 @@ async fn capture(
     on_event: &(dyn for<'sound> Fn(CaptureEvent<'sound>) + Send + Sync),
 ) -> Result<(), CaptureEnd> {
     let display = Display::open().map_err(unopened)?;
-    let Some(monitor) = ask(&display, picker, &mut commands).await? else {
+    let Some(target) = ask(&display, picker, &mut commands).await? else {
         return Ok(());
     };
     let starting = |error: XError| CaptureEnd::Failed(error.at(ShareStep::Start));
@@ -392,25 +422,15 @@ async fn capture(
         keyframe_owed: AtomicBool::new(false),
     };
     let mut preview = Preview::open(&display, output.feed)?;
-    let mut shared = Shared::new(&display, Grab::new(&display, monitor).map_err(starting)?, quality)?;
+    let mut shared = Shared::new(&display, Grab::new(&display, target).map_err(starting)?, quality)?;
     report_size(on_event, shared.encoded);
     let socket = watch_socket(&display).map_err(|error| CaptureEnd::Failed(os_failure(&error)))?;
-    let failed = |error: XError| CaptureEnd::Failed(error.at(ShareStep::Capture));
     let mut changes = Changes::default();
     let mut sent = Sent { at: None, cursor: None };
-    let mut asking: Option<(Vec<Monitor>, AskedPick)> = None;
+    let mut asking: Option<(Offer, AskedPick)> = None;
     loop {
-        drain_events(&display, &mut shared, &mut changes).map_err(failed)?;
-        if mem::take(&mut changes.monitors_changed) {
-            match monitor_now(&display, shared.grab.monitor()).map_err(failed)? {
-                MonitorNow::Same => {}
-                MonitorNow::Changed(monitor) => {
-                    shared = replace(&display, shared, monitor, quality, on_event)?;
-                    sent.at = None;
-                }
-                MonitorNow::Unplugged => return Err(unplugged(shared.grab.monitor())),
-            }
-        }
+        let settled;
+        (shared, settled) = follow(&display, shared, &mut changes, &mut sent, quality, on_event)?;
         let moved = changes.damaged || changes.pointer_moved;
         let wake = match pacing::next(Instant::now(), sent.at, shared.interval, moved, source.wants_keyframe()) {
             Next::Send { idle } => {
@@ -426,7 +446,7 @@ async fn capture(
                 // The frame's requests may have read events in.
                 continue;
             }
-            Next::Wait(until) => until,
+            Next::Wait(until) => settled.map_or(until, |settled| until.min(settled)),
         };
         let is_asking = asking.is_some();
         let answer = async {
@@ -444,33 +464,82 @@ async fn capture(
                 None => return Ok(()),
                 Some(Command::Quality(chosen)) => {
                     quality = chosen;
-                    let monitor = shared.grab.monitor().clone();
-                    shared = replace(&display, shared, monitor, quality, on_event)?;
+                    let target = shared.grab.target();
+                    shared = replace(&display, shared, target, quality, on_event)?;
                     sent.at = None;
                 }
                 Some(Command::PickAgain) => {
-                    let monitors = display.monitors().map_err(|error| CaptureEnd::Failed(error.at(ShareStep::Pick)))?;
-                    if let Some(asked) = picker.ask(monitors.clone(), thumbnails_of(&display, &monitors)) {
-                        asking = Some((monitors, asked));
+                    let offer = offer(&display)?;
+                    if let Some(asked) = picker.ask(offer.clone(), thumbnails_of(&display, &offer)) {
+                        asking = Some((offer, asked));
                     }
                 }
             },
             answered = answer => {
                 asking = None;
                 // Nothing picked keeps what is shared.
-                if let Some(monitor) = answered {
-                    shared = replace(&display, shared, monitor, quality, on_event)?;
+                if let Some(target) = answered {
+                    changes.resized_at = None;
+                    shared = replace(&display, shared, target, quality, on_event)?;
                     sent.at = None;
                 }
             }
             () = sleep(THUMBNAIL_REFRESH), if is_asking => {
-                if let Some((monitors, asked)) = &asking {
-                    refresh_thumbnails(&display, monitors, asked);
+                if let Some((offer, asked)) = &asking {
+                    refresh_thumbnails(&display, offer, asked);
                 }
             }
             () = sleep_until(wake.into()) => {}
         }
     }
+}
+
+/// Reads the server's events and follows what is shared: a window closed
+/// ends the share, one shown or hidden is looked at again, a monitor moved
+/// or resized and a window's settled new size are captured anew. Gives
+/// what is shared, and when a window's new size settles, if it is
+/// changing.
+fn follow(
+    display: &Display,
+    mut shared: Shared,
+    changes: &mut Changes,
+    sent: &mut Sent,
+    quality: ShareQuality,
+    on_event: &(dyn for<'sound> Fn(CaptureEvent<'sound>) + Send + Sync),
+) -> Result<(Shared, Option<Instant>), CaptureEnd> {
+    let shared_window = shared.grab.window().map(|(window, _)| window);
+    let failed = |error: XError| capture_failed(display, shared_window, error);
+    drain_events(display, &mut shared, changes).map_err(failed)?;
+    match mem::take(&mut changes.window) {
+        // Closing the shared window is the person ending the share.
+        WindowChange::Closed => return Err(CaptureEnd::ByPerson),
+        WindowChange::ShownOrHidden => {
+            shared.grab.check_viewable(display).map_err(failed)?;
+            changes.damaged = true;
+        }
+        WindowChange::Same => {}
+    }
+    if mem::take(&mut changes.monitors_changed)
+        && let Some(monitor) = shared.grab.monitor()
+    {
+        match monitor_now(display, monitor).map_err(failed)? {
+            MonitorNow::Same => {}
+            MonitorNow::Changed(monitor) => {
+                shared = replace(display, shared, ShareTarget::Monitor(monitor), quality, on_event)?;
+                sent.at = None;
+            }
+            MonitorNow::Unplugged => return Err(unplugged(monitor)),
+        }
+    }
+    let settled = changes.resized_at.map(|at| at.checked_add(RESIZE_SETTLE).unwrap_or(at));
+    if settled.is_some_and(|settled| settled <= Instant::now()) {
+        changes.resized_at = None;
+        let target = shared.grab.target();
+        shared = replace(display, shared, target, quality, on_event)?;
+        sent.at = None;
+        return Ok((shared, None));
+    }
+    Ok((shared, settled))
 }
 
 /// The capture's end when the X server couldn't be opened: `opening`.
@@ -481,9 +550,10 @@ fn unopened(opening: NotOpened) -> CaptureEnd {
     })
 }
 
-/// Sends a frame of what `shared` captures: copied again when the screen
-/// or the cursor changed, else the last copy again for a keyframe asked
-/// for or, once `idle` long, to show the share is still there.
+/// Sends a frame of what `shared` captures: copied again when it or the
+/// cursor changed while it is on screen, else the last copy again for a
+/// keyframe asked for or, once `idle` long, to show the share is still
+/// there.
 fn send_frame(
     display: &Display,
     shared: &mut Shared,
@@ -493,10 +563,12 @@ fn send_frame(
     sent: &mut Sent,
     idle: bool,
 ) -> Result<(), CaptureEnd> {
-    let failed = |error: XError| CaptureEnd::Failed(error.at(ShareStep::Capture));
+    let shared_window = shared.grab.window().map(|(window, _)| window);
+    let failed = |error: XError| capture_failed(display, shared_window, error);
     let now = Instant::now();
     let cursor = shared.grab.cursor_spot(display).map_err(failed)?;
-    let copy = changes.damaged || cursor != sent.cursor || sent.at.is_none();
+    // A window off screen has no picture: its last one is sent again.
+    let copy = shared.grab.viewable() && (changes.damaged || cursor != sent.cursor || sent.at.is_none());
     changes.damaged = false;
     changes.pointer_moved = false;
     if !(copy || idle || source.wants_keyframe()) {
@@ -506,7 +578,7 @@ fn send_frame(
         // Damage from here on is reported again.
         display
             .conn
-            .damage_subtract(display.damage, NONE, NONE)
+            .damage_subtract(shared.grab.damage(), NONE, NONE)
             .named("DamageSubtract")
             .map_err(failed)?;
         shared.grab.take(display, cursor).map_err(failed)?;
@@ -521,6 +593,24 @@ fn send_frame(
     }
     *sent = Sent { at: Some(now), cursor };
     Ok(())
+}
+
+/// The capture's end when the server refused a request while capturing,
+/// with `window` shared: closing the window is the person ending the
+/// share, whatever request found it gone.
+fn capture_failed(display: &Display, window: Option<Window>, error: XError) -> CaptureEnd {
+    let refused = matches!(
+        error,
+        XError::Refused {
+            request: _,
+            code: _,
+            text: _
+        }
+    );
+    if refused && window.is_some_and(|window| !windows::exists(display, window)) {
+        return CaptureEnd::ByPerson;
+    }
+    CaptureEnd::Failed(error.at(ShareStep::Capture))
 }
 
 /// The share is over: `monitor` was unplugged.
@@ -543,39 +633,54 @@ fn encoder_failure(step: ShareStep, error: &impl ToString) -> ShareError {
     }
 }
 
-/// `shared` replaced by `monitor` captured at `quality`, its size
+/// `shared` replaced by `target` captured at `quality`, its size
 /// reported.
 fn replace(
     display: &Display,
     shared: Shared,
-    monitor: Monitor,
+    target: ShareTarget,
     quality: ShareQuality,
     on_event: &(dyn for<'sound> Fn(CaptureEvent<'sound>) + Send + Sync),
 ) -> Result<Shared, CaptureEnd> {
-    let failed = |error: XError| CaptureEnd::Failed(error.at(ShareStep::Capture));
+    let window = match &target {
+        ShareTarget::Monitor(_) => None,
+        ShareTarget::Window(window) => Some(window.id),
+    };
+    let failed = |error: XError| capture_failed(display, window, error);
     shared.grab.free(display).map_err(failed)?;
-    let replaced = Shared::new(display, Grab::new(display, monitor).map_err(failed)?, quality)?;
+    let replaced = Shared::new(display, Grab::new(display, target).map_err(failed)?, quality)?;
     report_size(on_event, replaced.encoded);
     Ok(replaced)
 }
 
-/// Asks the person through `picker` which monitor to share, keeping the
-/// thumbnails current until they answer; `None` when the capture was
-/// dropped meanwhile.
+/// The monitors and windows that can be shared.
 ///
 /// # Errors
 ///
-/// [`CaptureEnd::ByPerson`] when nothing was picked; a failure when the
-/// monitors couldn't be listed.
+/// A failure when they couldn't be listed.
+fn offer(display: &Display) -> Result<Offer, CaptureEnd> {
+    let listing = |error: XError| CaptureEnd::Failed(error.at(ShareStep::Pick));
+    Ok(Offer {
+        monitors: display.monitors().map_err(listing)?,
+        windows: windows::list(display).map_err(listing)?,
+    })
+}
+
+/// Asks the person through `picker` what to share, keeping the thumbnails
+/// current until they answer; `None` when the capture was dropped
+/// meanwhile.
+///
+/// # Errors
+///
+/// [`CaptureEnd::ByPerson`] when nothing was picked; a failure when what
+/// can be shared couldn't be listed.
 async fn ask(
     display: &Display,
     picker: &SharePicker,
     commands: &mut UnboundedReceiver<Command>,
-) -> Result<Option<Monitor>, CaptureEnd> {
-    let monitors = display
-        .monitors()
-        .map_err(|error| CaptureEnd::Failed(error.at(ShareStep::Pick)))?;
-    let Some(mut asked) = picker.ask(monitors.clone(), thumbnails_of(display, &monitors)) else {
+) -> Result<Option<ShareTarget>, CaptureEnd> {
+    let offer = offer(display)?;
+    let Some(mut asked) = picker.ask(offer.clone(), thumbnails_of(display, &offer)) else {
         return Err(CaptureEnd::ByPerson);
     };
     loop {
@@ -586,24 +691,24 @@ async fn ask(
                     return Ok(None);
                 }
             }
-            () = sleep(THUMBNAIL_REFRESH) => refresh_thumbnails(display, &monitors, &asked),
+            () = sleep(THUMBNAIL_REFRESH) => refresh_thumbnails(display, &offer, &asked),
         }
     }
 }
 
-/// The thumbnails of `monitors`. Ones that can't be taken are logged: the
-/// picker shows the monitors without them.
-fn thumbnails_of(display: &Display, monitors: &[Monitor]) -> Thumbnails {
-    thumbnails::take(display, monitors).unwrap_or_else(|error| {
+/// The thumbnails of what `offer` holds. Ones that can't be taken are
+/// logged: the picker shows what can be shared without them.
+fn thumbnails_of(display: &Display, offer: &Offer) -> Thumbnails {
+    thumbnails::take(display, offer).unwrap_or_else(|error| {
         tracing::warn!(?error, "the picker's thumbnails weren't taken");
-        Thumbnails(vec![None; monitors.len()])
+        Thumbnails::none_for(offer)
     })
 }
 
-/// Takes the monitors' thumbnails again for an open request.
-fn refresh_thumbnails(display: &Display, monitors: &[Monitor], asked: &AskedPick) {
+/// Takes the thumbnails again for an open request.
+fn refresh_thumbnails(display: &Display, offer: &Offer, asked: &AskedPick) {
     // A request that was answered meanwhile takes none.
-    drop(asked.thumbnails.send(thumbnails_of(display, monitors)));
+    drop(asked.thumbnails.send(thumbnails_of(display, offer)));
 }
 
 /// Reports the size the share is encoded at.
@@ -614,12 +719,10 @@ fn report_size(on_event: &(dyn for<'sound> Fn(CaptureEvent<'sound>) + Send + Syn
     });
 }
 
-/// Asks the server to report what the capture waits on: the screen's
-/// changes, the pointer's moves, the cursor's image and the monitors.
+/// Asks the server to report what the capture waits on besides what is
+/// shared: the pointer's moves, the cursor's image and the monitors.
 fn watch_screen(display: &Display) -> Result<(), XError> {
     let conn = &display.conn;
-    conn.damage_create(display.damage, display.root, ReportLevel::NON_EMPTY)
-        .named("DamageCreate")?;
     conn.xfixes_select_cursor_input(display.root, xfixes::CursorNotifyMask::DISPLAY_CURSOR)
         .named("XFixesSelectCursorInput")?;
     conn.randr_select_input(display.root, randr::NotifyMask::SCREEN_CHANGE)
@@ -638,13 +741,10 @@ fn watch_screen(display: &Display) -> Result<(), XError> {
 
 /// Reads every event the server sent, noting what they change.
 fn drain_events(display: &Display, shared: &mut Shared, changes: &mut Changes) -> Result<(), XError> {
-    let monitor = shared.grab.monitor();
-    let area = Rectangle {
-        x: monitor.x,
-        y: monitor.y,
-        width: monitor.width,
-        height: monitor.height,
-    };
+    let area = shared.grab.area();
+    let damage = shared.grab.damage();
+    let (window, frame) = shared.grab.window().unzip();
+    let watched = |id| Some(id) == window || Some(id) == frame;
     let mut rearm = false;
     while let Some(event) = display.conn.poll_for_event().named("PollForEvent")? {
         #[expect(
@@ -652,9 +752,17 @@ fn drain_events(display: &Display, shared: &mut Shared, changes: &mut Changes) -
             reason = "the server sends only what was asked for, and more of it is ignored"
         )]
         match event {
-            Event::DamageNotify(notify) => {
+            Event::DamageNotify(notify) if notify.damage == damage => {
                 rearm = true;
                 changes.damaged |= overlaps(notify.area, area);
+            }
+            Event::DestroyNotify(notify) if Some(notify.window) == window => changes.window = WindowChange::Closed,
+            Event::MapNotify(notify) if watched(notify.window) => changes.window.shown_or_hidden(),
+            Event::UnmapNotify(notify) if watched(notify.window) => changes.window.shown_or_hidden(),
+            Event::ConfigureNotify(notify)
+                if Some(notify.window) == window && (notify.width, notify.height) != shared.grab.size() =>
+            {
+                changes.resized_at = Some(Instant::now());
             }
             Event::XinputRawMotion(_) => changes.pointer_moved = true,
             Event::XfixesCursorNotify(_) => {
@@ -671,7 +779,7 @@ fn drain_events(display: &Display, shared: &mut Shared, changes: &mut Changes) -
     if rearm && !changes.damaged {
         display
             .conn
-            .damage_subtract(display.damage, NONE, NONE)
+            .damage_subtract(damage, NONE, NONE)
             .named("DamageSubtract")?;
         display.conn.flush().named("Flush")?;
     }
@@ -716,6 +824,7 @@ fn monitor_now(display: &Display, monitor: &Monitor) -> Result<MonitorNow, XErro
 
 #[cfg(test)]
 mod unit_tests {
+    use std::process;
     use std::sync::mpsc::{Receiver, channel};
 
     use gpui::VideoPixels;
@@ -723,12 +832,19 @@ mod unit_tests {
     use loaf_core::calls::{ShareFrameRate, ShareResolution};
 
     use super::*;
-    use x11rb::protocol::xproto::{ChangeWindowAttributesAux, CreateWindowAux, WindowClass};
+    use x11rb::protocol::xproto::{
+        AtomEnum, ChangeWindowAttributesAux, ColormapAlloc, ConfigureWindowAux, CreateWindowAux, Screen, VisualClass,
+        Visualid, WindowClass,
+    };
+    use x11rb::rust_connection::RustConnection;
 
-    use crate::platform::screen_capture::picks::share_picks;
+    use crate::platform::screen_capture::picks::{SharedWindow, share_picks};
 
     /// How long a capture gets to do what a test waits for.
     const WAIT: Duration = Duration::from_secs(10);
+
+    /// Longer than a share holds still before it sends its picture again.
+    const IDLE_HELD: Duration = Duration::from_millis(1500);
 
     /// A quality of `resolution` at 30 frames a second.
     fn at(resolution: ShareResolution) -> ShareQuality {
@@ -806,8 +922,99 @@ mod unit_tests {
 
     /// Picks the first monitor offered.
     fn pick_first(request: PickRequest) {
-        let first = request.monitors().first().unwrap().clone();
-        request.pick(first);
+        let first = request.offer().monitors.first().unwrap().clone();
+        request.pick(ShareTarget::Monitor(first));
+    }
+
+    /// An answer that picks `window`, whether offered or not.
+    fn pick_window(window: Window) -> impl Fn(PickRequest) + Send + 'static {
+        move |request| {
+            request.pick(ShareTarget::Window(SharedWindow {
+                id: window,
+                title: "a test window".to_owned(),
+                icon: None,
+                away: None,
+            }));
+        }
+    }
+
+    /// A connection of the test's own, to make windows with.
+    struct Windows {
+        conn: RustConnection,
+        root: Screen,
+    }
+
+    impl Windows {
+        fn new() -> Self {
+            let (conn, screen) = x11rb::connect(None).unwrap();
+            let root = conn.setup().roots[screen].clone();
+            Self { conn, root }
+        }
+
+        /// A window `width` by `height` in `parent`, filled with `pixel`,
+        /// that no window manager takes, so it shows on no workspace.
+        fn make(&self, parent: Window, (width, height): (u16, u16), pixel: u32) -> Window {
+            self.make_on(
+                parent,
+                (width, height),
+                pixel,
+                (self.root.root_depth, self.root.root_visual, NONE),
+            )
+        }
+
+        /// Like [`Self::make`], with its own depth, visual and colormap.
+        fn make_on(
+            &self,
+            parent: Window,
+            (width, height): (u16, u16),
+            pixel: u32,
+            kind: (u8, Visualid, u32),
+        ) -> Window {
+            let (depth, visual, colormap) = kind;
+            let window = self.conn.generate_id().unwrap();
+            let mut aux = CreateWindowAux::new()
+                .override_redirect(1)
+                .background_pixel(pixel)
+                .border_pixel(0);
+            if colormap != NONE {
+                aux = aux.colormap(colormap);
+            }
+            self.conn
+                .create_window(
+                    depth,
+                    window,
+                    parent,
+                    0,
+                    0,
+                    width,
+                    height,
+                    0,
+                    WindowClass::INPUT_OUTPUT,
+                    visual,
+                    &aux,
+                )
+                .unwrap();
+            self.conn.map_window(window).unwrap();
+            self.conn.flush().unwrap();
+            window
+        }
+
+        /// Fills `window` with `pixel` again.
+        fn fill(&self, window: Window, pixel: u32) {
+            self.conn
+                .change_window_attributes(window, &ChangeWindowAttributesAux::new().background_pixel(pixel))
+                .unwrap();
+            self.conn.clear_area(false, window, 0, 0, 0, 0).unwrap();
+            self.conn.flush().unwrap();
+        }
+    }
+
+    /// The size a window `width` by `height` is encoded at for `quality`.
+    fn encoded_window(width: u32, height: u32, quality: ShareQuality) -> Reported {
+        let encoded = sizing::encoder_config(Size::new(width, height).unwrap(), quality)
+            .unwrap()
+            .size();
+        Reported::Sized(encoded.width(), encoded.height())
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -947,16 +1154,138 @@ mod unit_tests {
             let thumbnails = request
                 .thumbnails()
                 .borrow()
-                .0
+                .monitors
                 .iter()
                 .map(Option::is_some)
                 .collect::<Vec<_>>();
-            drop(offered.send((request.monitors().to_vec(), thumbnails)));
+            drop(offered.send((request.offer().monitors.clone(), thumbnails)));
         });
 
         let (monitors, thumbnails) = offers.recv_timeout(WAIT).unwrap();
 
         assert_eq!(monitors, Display::open().unwrap().monitors().unwrap());
         assert_eq!(thumbnails, vec![true; monitors.len()]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs an Xorg session"]
+    async fn the_windows_offered_have_titles_and_none_is_this_process() {
+        let (offered, offers) = channel();
+        let _rig = Rig::start(at(ShareResolution::P720), move |request| {
+            drop(offered.send(request.offer().windows.clone()));
+        });
+
+        let windows = offers.recv_timeout(WAIT).unwrap();
+
+        let display = Display::open().unwrap();
+        for window in windows {
+            assert_ne!(window.title.trim(), "");
+            let pid = display
+                .conn
+                .get_property(false, window.id, display.atoms._NET_WM_PID, AtomEnum::CARDINAL, 0, 1)
+                .unwrap()
+                .reply()
+                .unwrap()
+                .value32()
+                .and_then(|mut pid| pid.next());
+            assert_ne!(pid, Some(process::id()), "{}", window.title);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs an Xorg session and a VA-API GPU"]
+    async fn a_covered_window_is_shared_with_its_own_picture() {
+        let windows = Windows::new();
+        let shared = windows.make(windows.root.root, (256, 256), windows.root.white_pixel);
+        let _cover = windows.make(windows.root.root, (256, 256), windows.root.black_pixel);
+        let rig = Rig::start(at(ShareResolution::P720), pick_window(shared));
+
+        assert_eq!(rig.next(), encoded_window(256, 256, at(ShareResolution::P720)));
+        wait_for_corner(&rig.feed, |luma| luma > 200).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs an Xorg session and a VA-API GPU"]
+    async fn a_window_with_an_alpha_channel_is_shared() {
+        let windows = Windows::new();
+        let visual = windows
+            .root
+            .allowed_depths
+            .iter()
+            .filter(|depth| depth.depth == 32)
+            .flat_map(|depth| &depth.visuals)
+            .find(|visual| visual.class == VisualClass::TRUE_COLOR)
+            .expect("a 32-bit visual")
+            .visual_id;
+        let colormap = windows.conn.generate_id().unwrap();
+        windows
+            .conn
+            .create_colormap(ColormapAlloc::NONE, colormap, windows.root.root, visual)
+            .unwrap();
+        let shared = windows.make_on(windows.root.root, (256, 256), 0xffff_ffff, (32, visual, colormap));
+        let rig = Rig::start(at(ShareResolution::P720), pick_window(shared));
+
+        rig.next();
+        wait_for_corner(&rig.feed, |luma| luma > 200).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs an Xorg session and a VA-API GPU"]
+    async fn a_resized_window_is_captured_at_its_new_size_once_settled() {
+        let windows = Windows::new();
+        let shared = windows.make(windows.root.root, (640, 360), windows.root.white_pixel);
+        let quality = at(ShareResolution::P720);
+        let rig = Rig::start(quality, pick_window(shared));
+        assert_eq!(rig.next(), encoded_window(640, 360, quality));
+
+        for width in [700, 760, 800] {
+            windows
+                .conn
+                .configure_window(shared, &ConfigureWindowAux::new().width(width).height(450))
+                .unwrap();
+            windows.conn.flush().unwrap();
+            sleep(Duration::from_millis(50)).await;
+        }
+
+        assert_eq!(rig.next(), encoded_window(800, 450, quality));
+        assert!(
+            rig.reported.try_recv().is_err(),
+            "a size before it settled was captured"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs an Xorg session and a VA-API GPU"]
+    async fn a_window_whose_frame_is_hidden_keeps_its_last_picture_until_shown() {
+        let windows = Windows::new();
+        let frame = windows.make(windows.root.root, (256, 256), windows.root.black_pixel);
+        let shared = windows.make(frame, (256, 256), windows.root.white_pixel);
+        let rig = Rig::start(at(ShareResolution::P720), pick_window(shared));
+        rig.next();
+        wait_for_corner(&rig.feed, |luma| luma > 200).await;
+
+        windows.conn.unmap_window(frame).unwrap();
+        windows.conn.flush().unwrap();
+        sleep(IDLE_HELD).await;
+
+        assert!(corner_luma(&rig.feed, 32).is_some_and(|luma| luma > 200));
+        windows.conn.map_window(frame).unwrap();
+        windows.fill(shared, windows.root.black_pixel);
+        wait_for_corner(&rig.feed, |luma| luma < 50).await;
+        assert!(rig.reported.try_recv().is_err(), "the capture reported more");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs an Xorg session and a VA-API GPU"]
+    async fn a_closed_window_ends_the_share_by_the_person() {
+        let windows = Windows::new();
+        let shared = windows.make(windows.root.root, (256, 256), windows.root.white_pixel);
+        let rig = Rig::start(at(ShareResolution::P720), pick_window(shared));
+        rig.next();
+
+        windows.conn.destroy_window(shared).unwrap();
+        windows.conn.flush().unwrap();
+
+        assert_eq!(rig.next(), Reported::Ended(CaptureEnd::ByPerson));
     }
 }

@@ -1,17 +1,21 @@
-//! One monitor, copied on the GPU into a pixmap the encoder reads.
+//! A monitor or a window, copied on the GPU into a pixmap the encoder
+//! reads.
 
 use loaf_codecs::{GpuRgbPicture, Size};
 use x11rb::NONE;
 use x11rb::connection::Connection as _;
-use x11rb::protocol::render::{ConnectionExt as _, CreatePictureAux, PictOp, Picture};
+use x11rb::protocol::composite::{ConnectionExt as _, Redirect};
+use x11rb::protocol::damage::{ConnectionExt as _, Damage, ReportLevel};
+use x11rb::protocol::render::{Color, ConnectionExt as _, CreatePictureAux, PictOp, Pictformat, Picture};
 use x11rb::protocol::sync::{ConnectionExt as _, Fence};
 use x11rb::protocol::xfixes::ConnectionExt as _;
 use x11rb::protocol::xproto::{
-    ConnectionExt as _, CreateGCAux, Gcontext, ImageFormat, ImageOrder, Pixmap, SubwindowMode,
+    ChangeWindowAttributesAux, ConnectionExt as _, CreateGCAux, EventMask, ImageFormat, ImageOrder, MapState, Pixmap,
+    Rectangle, SubwindowMode, Window,
 };
 
-use super::display::{DEPTH, Display, Named as _, XError};
-use crate::platform::screen_capture::picks::Monitor;
+use super::display::{DEPTH, Display, Named as _, XError, unless_lost};
+use crate::platform::screen_capture::picks::{Monitor, ShareTarget, SharedWindow};
 
 /// The cursor as it was last drawn in.
 struct Cursor {
@@ -34,14 +38,37 @@ struct Cursor {
 /// Where the cursor is drawn in a picture, from its left and top edges.
 pub(super) type CursorSpot = Option<(i16, i16)>;
 
-/// A monitor being captured.
+/// A window being captured.
+struct WindowArea {
+    /// The window.
+    window: SharedWindow,
+    /// Its ancestor among the root's children, such as the window
+    /// manager's frame around it; the window itself when it has none.
+    frame: Window,
+    /// Whether it is on screen, so it has a picture.
+    viewable: bool,
+}
+
+/// What a grab copies.
+enum Area {
+    /// A monitor's part of the screen.
+    Monitor(Monitor),
+    /// A window's own picture, whatever covers it.
+    Window(WindowArea),
+}
+
+/// A monitor or a window being captured.
 pub(super) struct Grab {
-    /// The monitor.
-    monitor: Monitor,
+    /// What is copied.
+    area: Area,
+    /// The size copied.
+    size: (u16, u16),
+    /// What is copied, as RENDER reads it.
+    source: Picture,
+    /// Reports changes to what is copied.
+    damage: Damage,
     /// The pixmap it is copied into.
     pixmap: Pixmap,
-    /// Copies the screen with the windows on it.
-    gc: Gcontext,
     /// The pixmap, as RENDER draws on it.
     target: Picture,
     /// Triggered once the copy is done, so the encoder reads it whole.
@@ -55,37 +82,84 @@ pub(super) struct Grab {
 }
 
 impl Grab {
-    /// Starts capturing `monitor`.
+    /// Starts capturing `target`.
     ///
     /// # Errors
     ///
-    /// The server refused to make the pixmap or hand over its buffer.
-    pub(super) fn new(display: &Display, monitor: Monitor) -> Result<Self, XError> {
+    /// The server refused a request, such as for a window that is gone,
+    /// or went away.
+    pub(super) fn new(display: &Display, target: ShareTarget) -> Result<Self, XError> {
         let conn = &display.conn;
-        let size = Size::new(u32::from(monitor.width), u32::from(monitor.height)).ok_or(XError::Unexpected {
-            request: "RRGetMonitors",
-            text: format!("{} has an empty side", monitor.output),
+        let (area, size, drawable, format, sized_by) = match target {
+            ShareTarget::Monitor(monitor) => {
+                let size = (monitor.width, monitor.height);
+                (
+                    Area::Monitor(monitor),
+                    size,
+                    display.root,
+                    display.opaque_format,
+                    "RRGetMonitors",
+                )
+            }
+            ShareTarget::Window(window) => {
+                let (area, size, format) = open_window(display, window)?;
+                let id = area.window.id;
+                (Area::Window(area), size, id, format, "GetGeometry")
+            }
+        };
+        let picture_size = Size::new(u32::from(size.0), u32::from(size.1)).ok_or(XError::Unexpected {
+            request: sized_by,
+            text: "what is shared has an empty side".to_owned(),
         })?;
-        let pixmap = conn.generate_id().named("CreatePixmap")?;
-        conn.create_pixmap(DEPTH, pixmap, display.root, monitor.width, monitor.height)
-            .named("CreatePixmap")?;
-        let gc = conn.generate_id().named("CreateGC")?;
-        conn.create_gc(
-            gc,
-            pixmap,
-            &CreateGCAux::new().subwindow_mode(SubwindowMode::INCLUDE_INFERIORS),
+        let source = conn.generate_id().named("RenderCreatePicture")?;
+        conn.render_create_picture(
+            source,
+            drawable,
+            format,
+            &CreatePictureAux::new().subwindowmode(SubwindowMode::INCLUDE_INFERIORS),
         )
-        .named("CreateGC")?;
+        .named("RenderCreatePicture")?
+        .check()
+        .named("RenderCreatePicture")?;
+        let damage = conn.generate_id().named("DamageCreate")?;
+        conn.damage_create(damage, drawable, ReportLevel::NON_EMPTY)
+            .named("DamageCreate")?
+            .check()
+            .named("DamageCreate")?;
+        let pixmap = conn.generate_id().named("CreatePixmap")?;
+        conn.create_pixmap(DEPTH, pixmap, display.root, size.0, size.1)
+            .named("CreatePixmap")?;
         let target = conn.generate_id().named("RenderCreatePicture")?;
         conn.render_create_picture(target, pixmap, display.opaque_format, &CreatePictureAux::new())
             .named("RenderCreatePicture")?;
+        // A window shared while it is off screen shows black until it is
+        // back.
+        conn.render_fill_rectangles(
+            PictOp::SRC,
+            target,
+            Color {
+                red: 0,
+                green: 0,
+                blue: 0,
+                alpha: u16::MAX,
+            },
+            &[Rectangle {
+                x: 0,
+                y: 0,
+                width: size.0,
+                height: size.1,
+            }],
+        )
+        .named("RenderFillRectangles")?;
         let fence = conn.generate_id().named("SyncCreateFence")?;
         conn.sync_create_fence(pixmap, fence, false).named("SyncCreateFence")?;
-        let picture = display.export(pixmap, size)?;
+        let picture = display.export(pixmap, picture_size)?;
         Ok(Self {
-            monitor,
+            area,
+            size,
+            source,
+            damage,
             pixmap,
-            gc,
             target,
             fence,
             picture,
@@ -94,9 +168,81 @@ impl Grab {
         })
     }
 
-    /// The monitor.
-    pub(super) const fn monitor(&self) -> &Monitor {
-        &self.monitor
+    /// What is shared.
+    pub(super) fn target(&self) -> ShareTarget {
+        match &self.area {
+            Area::Monitor(monitor) => ShareTarget::Monitor(monitor.clone()),
+            Area::Window(area) => ShareTarget::Window(area.window.clone()),
+        }
+    }
+
+    /// The monitor shared; `None` for a window.
+    pub(super) const fn monitor(&self) -> Option<&Monitor> {
+        match &self.area {
+            Area::Monitor(monitor) => Some(monitor),
+            Area::Window(_) => None,
+        }
+    }
+
+    /// The window shared and its frame; `None` for a monitor.
+    pub(super) const fn window(&self) -> Option<(Window, Window)> {
+        match &self.area {
+            Area::Monitor(_) => None,
+            Area::Window(area) => Some((area.window.id, area.frame)),
+        }
+    }
+
+    /// What is shared, by its name: a monitor's output or a window's
+    /// title.
+    pub(super) fn name(&self) -> &str {
+        match &self.area {
+            Area::Monitor(monitor) => &monitor.output,
+            Area::Window(area) => &area.window.title,
+        }
+    }
+
+    /// Where damage to what is copied counts, in its drawable's pixels.
+    pub(super) const fn area(&self) -> Rectangle {
+        let (x, y) = match &self.area {
+            Area::Monitor(monitor) => (monitor.x, monitor.y),
+            Area::Window(_) => (0, 0),
+        };
+        Rectangle {
+            x,
+            y,
+            width: self.size.0,
+            height: self.size.1,
+        }
+    }
+
+    /// The size copied.
+    pub(super) const fn size(&self) -> (u16, u16) {
+        self.size
+    }
+
+    /// Reports changes to what is copied.
+    pub(super) const fn damage(&self) -> Damage {
+        self.damage
+    }
+
+    /// Whether what is shared is on screen, so it has a picture.
+    pub(super) const fn viewable(&self) -> bool {
+        match &self.area {
+            Area::Monitor(_) => true,
+            Area::Window(area) => area.viewable,
+        }
+    }
+
+    /// Asks the server whether the window shared is on screen now.
+    ///
+    /// # Errors
+    ///
+    /// The server refused to say, such as for a window that is gone.
+    pub(super) fn check_viewable(&mut self, display: &Display) -> Result<(), XError> {
+        if let Area::Window(area) = &mut self.area {
+            area.viewable = is_viewable(display, area.window.id)?;
+        }
+        Ok(())
     }
 
     /// The picture the encoder reads.
@@ -109,52 +255,60 @@ impl Grab {
         self.cursor_changed = true;
     }
 
-    /// Where the cursor is now drawn in the monitor's picture; `None` when
-    /// it isn't on the monitor.
+    /// Where the cursor is now drawn in the picture; `None` when it isn't
+    /// over what is shared.
     ///
     /// # Errors
     ///
     /// The server refused to say where the pointer is.
     pub(super) fn cursor_spot(&self, display: &Display) -> Result<CursorSpot, XError> {
+        let (over, left, top) = match &self.area {
+            Area::Monitor(monitor) => (display.root, monitor.x, monitor.y),
+            Area::Window(area) => (area.window.id, 0, 0),
+        };
         let pointer = display
             .conn
-            .query_pointer(display.root)
+            .query_pointer(over)
             .named("QueryPointer")?
             .reply()
             .named("QueryPointer")?;
-        let (Some(x), Some(y)) = (
-            pointer.root_x.checked_sub(self.monitor.x),
-            pointer.root_y.checked_sub(self.monitor.y),
-        ) else {
+        if !pointer.same_screen {
+            return Ok(None);
+        }
+        let (Some(x), Some(y)) = (pointer.win_x.checked_sub(left), pointer.win_y.checked_sub(top)) else {
             return Ok(None);
         };
-        let inside = u16::try_from(x).is_ok_and(|x| x < self.monitor.width)
-            && u16::try_from(y).is_ok_and(|y| y < self.monitor.height);
+        let inside = u16::try_from(x).is_ok_and(|x| x < self.size.0) && u16::try_from(y).is_ok_and(|y| y < self.size.1);
         Ok(inside.then_some((x, y)))
     }
 
-    /// Copies the monitor into the pixmap, with the cursor drawn in at
-    /// `cursor` when it is on the monitor, and waits until the copy is
-    /// done.
+    /// Copies what is shared into the pixmap, with the cursor drawn in at
+    /// `cursor` when it is over it, and waits until the copy is done.
     ///
     /// # Errors
     ///
     /// The server refused a request, or went away.
     pub(super) fn take(&mut self, display: &Display, cursor: CursorSpot) -> Result<(), XError> {
         let conn = &display.conn;
-        let monitor = &self.monitor;
-        conn.copy_area(
-            display.root,
-            self.pixmap,
-            self.gc,
-            monitor.x,
-            monitor.y,
+        let (left, top) = match &self.area {
+            Area::Monitor(monitor) => (monitor.x, monitor.y),
+            Area::Window(_) => (0, 0),
+        };
+        conn.render_composite(
+            PictOp::SRC,
+            self.source,
+            NONE,
+            self.target,
+            left,
+            top,
             0,
             0,
-            monitor.width,
-            monitor.height,
+            0,
+            0,
+            self.size.0,
+            self.size.1,
         )
-        .named("CopyArea")?;
+        .named("RenderComposite")?;
         if let Some((x, y)) = cursor {
             self.draw_cursor(display, x, y)?;
         }
@@ -277,7 +431,8 @@ impl Grab {
         Ok(())
     }
 
-    /// Frees what the grab holds on the server.
+    /// Frees what the grab holds on the server. What belongs to a shared
+    /// window that is gone went with it.
     ///
     /// # Errors
     ///
@@ -290,8 +445,109 @@ impl Grab {
         }
         conn.sync_destroy_fence(self.fence).named("SyncDestroyFence")?;
         conn.render_free_picture(self.target).named("RenderFreePicture")?;
-        conn.free_gc(self.gc).named("FreeGC")?;
         conn.free_pixmap(self.pixmap).named("FreePixmap")?;
+        let window_requests = [
+            conn.render_free_picture(self.source)
+                .named("RenderFreePicture")?
+                .check(),
+            conn.damage_destroy(self.damage).named("DamageDestroy")?.check(),
+        ];
+        let mut let_go = Vec::new();
+        if let Area::Window(area) = &self.area {
+            let_go.push(
+                conn.composite_unredirect_window(area.window.id, Redirect::AUTOMATIC)
+                    .named("CompositeUnredirectWindow")?
+                    .check(),
+            );
+            // Its changes, and its frame's, are no longer reported.
+            for watched in [area.window.id, area.frame] {
+                let_go.push(
+                    conn.change_window_attributes(
+                        watched,
+                        &ChangeWindowAttributesAux::new().event_mask(EventMask::NO_EVENT),
+                    )
+                    .named("ChangeWindowAttributes")?
+                    .check(),
+                );
+            }
+        }
+        for done in window_requests.into_iter().chain(let_go) {
+            unless_lost(done.named("FreeWindow"))?;
+        }
         Ok(())
     }
+}
+
+/// Starts watching `window` for its picture: redirected, so its picture is
+/// kept whatever covers it, and its and its frame's changes reported.
+fn open_window(display: &Display, window: SharedWindow) -> Result<(WindowArea, (u16, u16), Pictformat), XError> {
+    let conn = &display.conn;
+    let id = window.id;
+    let attributes = conn
+        .get_window_attributes(id)
+        .named("GetWindowAttributes")?
+        .reply()
+        .named("GetWindowAttributes")?;
+    let geometry = conn
+        .get_geometry(id)
+        .named("GetGeometry")?
+        .reply()
+        .named("GetGeometry")?;
+    let format = *display
+        .visual_formats
+        .get(&attributes.visual)
+        .ok_or_else(|| XError::Unexpected {
+            request: "RenderQueryPictFormats",
+            text: format!("no picture format for the window's visual {:#x}", attributes.visual),
+        })?;
+    let frame = frame_of(display, id)?;
+    conn.composite_redirect_window(id, Redirect::AUTOMATIC)
+        .named("CompositeRedirectWindow")?
+        .check()
+        .named("CompositeRedirectWindow")?;
+    for watched in [id, frame] {
+        conn.change_window_attributes(
+            watched,
+            &ChangeWindowAttributesAux::new().event_mask(EventMask::STRUCTURE_NOTIFY),
+        )
+        .named("ChangeWindowAttributes")?
+        .check()
+        .named("ChangeWindowAttributes")?;
+    }
+    let area = WindowArea {
+        window,
+        frame,
+        viewable: attributes.map_state == MapState::VIEWABLE,
+    };
+    Ok((area, (geometry.width, geometry.height), format))
+}
+
+/// `window`'s ancestor among the root's children; `window` itself when it
+/// is one.
+fn frame_of(display: &Display, window: Window) -> Result<Window, XError> {
+    let mut current = window;
+    loop {
+        let tree = display
+            .conn
+            .query_tree(current)
+            .named("QueryTree")?
+            .reply()
+            .named("QueryTree")?;
+        if tree.parent == display.root || tree.parent == NONE {
+            return Ok(current);
+        }
+        current = tree.parent;
+    }
+}
+
+/// Whether `window` is on screen.
+fn is_viewable(display: &Display, window: Window) -> Result<bool, XError> {
+    Ok(display
+        .conn
+        .get_window_attributes(window)
+        .named("GetWindowAttributes")?
+        .reply()
+        .named("GetWindowAttributes")?
+        .map_state
+        == MapState::VIEWABLE)
 }

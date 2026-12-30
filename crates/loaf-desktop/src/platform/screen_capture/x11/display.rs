@@ -1,6 +1,7 @@
 //! A connection to the X server, with what the capture needs of it.
 
 use core::fmt;
+use std::collections::HashMap;
 use std::fs;
 use std::os::fd::{AsRawFd as _, OwnedFd};
 use std::path::{Path, PathBuf};
@@ -9,14 +10,15 @@ use loaf_codecs::{GpuPlane, GpuRgbPicture, RgbLayout, Size};
 use loaf_core::calls::{ShareError, ShareStep};
 use x11rb::connection::{Connection as _, RequestConnection as _};
 use x11rb::errors::{ConnectError, ConnectionError, ReplyError, ReplyOrIdError};
+use x11rb::protocol::composite::ConnectionExt as _;
 use x11rb::protocol::damage::ConnectionExt as _;
 use x11rb::protocol::dri3::ConnectionExt as _;
 use x11rb::protocol::randr::ConnectionExt as _;
-use x11rb::protocol::render::{self, ConnectionExt as _, PictType, Pictformat};
+use x11rb::protocol::render::{self, ConnectionExt as _, PictType, Pictformat, QueryPictFormatsReply};
 use x11rb::protocol::sync::ConnectionExt as _;
 use x11rb::protocol::xfixes::ConnectionExt as _;
 use x11rb::protocol::xinput::ConnectionExt as _;
-use x11rb::protocol::xproto::{ConnectionExt as _, Pixmap, Window};
+use x11rb::protocol::xproto::{ConnectionExt as _, Pixmap, Visualid, Window};
 use x11rb::rust_connection::RustConnection;
 use x11rb::x11_utils::X11Error;
 use x11rb::{protocol, protocol::damage, protocol::sync, protocol::xfixes, protocol::xinput};
@@ -147,6 +149,38 @@ impl<T, E: Into<RequestError>> Named<T> for Result<T, E> {
     }
 }
 
+/// The picture format of each visual in `formats`, by the visual's id.
+fn visual_formats(formats: &QueryPictFormatsReply) -> HashMap<Visualid, Pictformat> {
+    formats
+        .screens
+        .iter()
+        .flat_map(|screen| &screen.depths)
+        .flat_map(|depth| &depth.visuals)
+        .map(|visual| (visual.visual, visual.format))
+        .collect()
+}
+
+/// `result`'s value; `None` when the server refused the request, such as
+/// for a window that is gone.
+///
+/// # Errors
+///
+/// The server went away.
+pub(super) fn unless_lost<T>(result: Result<T, XError>) -> Result<Option<T>, XError> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(XError::Lost) => Err(XError::Lost),
+        Err(
+            XError::Refused {
+                request: _,
+                code: _,
+                text: _,
+            }
+            | XError::Unexpected { request: _, text: _ },
+        ) => Ok(None),
+    }
+}
+
 impl fmt::Display for XError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -187,8 +221,22 @@ impl From<XError> for NotOpened {
     }
 }
 
+x11rb::atom_manager! {
+    /// The atoms the capture reads windows' properties by.
+    pub Atoms: AtomsCookie {
+        _NET_CLIENT_LIST,
+        _NET_WM_PID,
+        _NET_WM_NAME,
+        _NET_WM_ICON,
+        _NET_WM_DESKTOP,
+        _NET_DESKTOP_NAMES,
+        UTF8_STRING,
+    }
+}
+
 /// The extensions the capture uses, by their X names.
-const EXTENSIONS: [&str; 7] = [
+const EXTENSIONS: [&str; 8] = [
+    protocol::composite::X11_EXTENSION_NAME,
     protocol::dri3::X11_EXTENSION_NAME,
     sync::X11_EXTENSION_NAME,
     damage::X11_EXTENSION_NAME,
@@ -208,8 +256,10 @@ pub(super) struct Display {
     pub opaque_format: Pictformat,
     /// The picture format of a pixmap with alpha, as cursors are.
     pub alpha_format: Pictformat,
-    /// The id the screen's damage is watched under.
-    pub damage: damage::Damage,
+    /// The picture format of each visual, by the visual's id.
+    pub visual_formats: HashMap<Visualid, Pictformat>,
+    /// The atoms of the properties windows are read by.
+    pub atoms: Atoms,
     /// The render node of the GPU the server draws with, which holds the
     /// buffers it hands over.
     pub render_node: PathBuf,
@@ -252,6 +302,10 @@ impl Display {
             }
             .into());
         }
+        conn.composite_query_version(0, 4)
+            .named("CompositeQueryVersion")?
+            .reply()
+            .named("CompositeQueryVersion")?;
         conn.dri3_query_version(1, 0)
             .named("DRI3QueryVersion")?
             .reply()
@@ -307,11 +361,14 @@ impl Display {
             .map_err(|_refused| NotOpened::NoGpu)?
             .device_fd;
         let render_node = render_node_of(&device).ok_or(NotOpened::NoGpu)?;
+        let visual_formats = visual_formats(&formats);
+        let atoms = Atoms::new(&conn).named("InternAtom")?.reply().named("InternAtom")?;
         Ok(Self {
             opaque_format: format(DEPTH, 0)?,
             render_node,
             alpha_format: format(32, 0xff)?,
-            damage: conn.generate_id().named("DamageCreate")?,
+            visual_formats,
+            atoms,
             conn,
             root,
         })

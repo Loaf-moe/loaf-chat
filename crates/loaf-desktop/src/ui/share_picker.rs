@@ -5,18 +5,21 @@ use alloc::rc::Rc;
 use alloc::sync::Arc;
 
 use gpui::{
-    AnchoredPositionMode, App, ClickEvent, FocusHandle, ImageSource, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ObjectFit, ParentElement as _, RenderImage, RenderOnce, SharedString,
+    AnchoredPositionMode, AnyElement, App, ClickEvent, Div, FocusHandle, ImageSource, InteractiveElement as _,
+    IntoElement, KeyDownEvent, ObjectFit, ParentElement as _, RenderImage, RenderOnce, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, anchored, deferred, div, img, point, px,
 };
 
 use crate::messages;
+use crate::ui::badge::Badge;
 use crate::ui::button::{Button, Size, Variant};
 use crate::ui::heading::Heading;
 use crate::ui::icon::IconName;
 use crate::ui::icon_button::IconButton;
 use crate::ui::text::{Text, TextStyle, Tone};
-use crate::ui::theme::{RADIUS_LG, RADIUS_MD, RADIUS_XL, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_6, SPACE_8, Scheme};
+use crate::ui::theme::{
+    RADIUS_LG, RADIUS_MD, RADIUS_SM, RADIUS_XL, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_6, SPACE_8, Scheme,
+};
 
 /// How much of the backdrop's ink shows.
 const BACKDROP: f32 = 0.88;
@@ -24,11 +27,17 @@ const BACKDROP: f32 = 0.88;
 const WIDTH: f32 = 640.0;
 /// How tall a screen's picture is.
 const PICTURE_HEIGHT: f32 = 152.0;
+/// How tall a window's picture is.
+const WINDOW_PICTURE_HEIGHT: f32 = 96.0;
+/// The side of a window's icon.
+const ICON: f32 = 16.0;
 /// How many screens sit in a row.
 const COLUMNS: usize = 2;
+/// How many windows sit in a row.
+const WINDOW_COLUMNS: usize = 3;
 
-/// What runs with the index of a screen.
-type OnScreen = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+/// What runs with a choice.
+type OnChoice = Rc<dyn Fn(Choice, &mut Window, &mut App)>;
 /// What cancelling runs.
 type OnCancel = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -43,38 +52,55 @@ pub struct ScreenChoice {
     pub picture: Option<Arc<RenderImage>>,
 }
 
+/// A window that can be shared.
+#[derive(Clone)]
+pub struct WindowChoice {
+    /// Its title.
+    pub title: SharedString,
+    /// Its icon, when it has one.
+    pub icon: Option<Arc<RenderImage>>,
+    /// Where it is when it isn't on screen, such as "on workspace 4".
+    pub away: Option<SharedString>,
+    /// A picture of it, once taken.
+    pub picture: Option<Arc<RenderImage>>,
+}
+
 /// The picker, over the window.
 #[derive(IntoElement)]
 pub struct SharePicker {
     /// The screens.
     screens: Vec<ScreenChoice>,
-    /// The index of the screen picked.
-    picked: usize,
+    /// The windows.
+    windows: Vec<WindowChoice>,
+    /// What is picked.
+    picked: Choice,
     /// Takes the keys while it shows.
     focus: FocusHandle,
-    /// What a click or an arrow key runs with the screen it picks.
-    on_pick: OnScreen,
-    /// What Enter, the share button or a double click runs with the screen
+    /// What a click or an arrow key runs with what it picks.
+    on_pick: OnChoice,
+    /// What Enter, the share button or a double click runs with what is
     /// shared.
-    on_share: OnScreen,
+    on_share: OnChoice,
     /// What Escape, the close and cancel buttons and a click on the
     /// backdrop run.
     on_cancel: OnCancel,
 }
 
 impl SharePicker {
-    /// A picker of `screens`, the one at `picked` picked; `focus` takes its
-    /// keys.
+    /// A picker of `screens` and `windows`, `picked` picked; `focus` takes
+    /// its keys.
     pub fn new(
         screens: Vec<ScreenChoice>,
-        picked: usize,
+        windows: Vec<WindowChoice>,
+        picked: Choice,
         focus: FocusHandle,
-        on_pick: impl Fn(usize, &mut Window, &mut App) + 'static,
-        on_share: impl Fn(usize, &mut Window, &mut App) + 'static,
+        on_pick: impl Fn(Choice, &mut Window, &mut App) + 'static,
+        on_share: impl Fn(Choice, &mut Window, &mut App) + 'static,
         on_cancel: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
         Self {
             screens,
+            windows,
             picked,
             focus,
             on_pick: Rc::new(on_pick),
@@ -84,51 +110,68 @@ impl SharePicker {
     }
 }
 
-/// The screen `key` moves the pick to from `picked`, among `count` in rows
-/// of [`COLUMNS`]; `None` for a key that doesn't move it.
-fn moved(key: &str, picked: usize, count: usize) -> Option<usize> {
-    let last = count.checked_sub(1)?;
-    let to = match key {
-        "left" => picked.checked_sub(1)?,
-        "right" => picked.checked_add(1)?,
-        "up" => picked.checked_sub(COLUMNS)?,
-        "down" => picked.checked_add(COLUMNS)?,
-        _ => return None,
-    };
-    (to <= last).then_some(to)
+/// What is picked: a screen or a window, by its index in its group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choice {
+    /// The screen at this index.
+    Screen(usize),
+    /// The window at this index.
+    Window(usize),
 }
 
-/// Screen `index`'s tile.
-fn tile(
-    index: usize,
-    screen: ScreenChoice,
+/// The choice `key` moves the pick to from `picked`, among `screens` in
+/// rows of [`COLUMNS`] and then `windows` in rows of [`WINDOW_COLUMNS`];
+/// `None` for a key that doesn't move it.
+fn moved(key: &str, picked: Choice, screens: usize, windows: usize) -> Option<Choice> {
+    let (index, count, columns) = match picked {
+        Choice::Screen(index) => (index, screens, COLUMNS),
+        Choice::Window(index) => (index, windows, WINDOW_COLUMNS),
+    };
+    let in_group = |to: usize| match picked {
+        Choice::Screen(_) => Choice::Screen(to),
+        Choice::Window(_) => Choice::Window(to),
+    };
+    let last = count.checked_sub(1)?;
+    let row = index.checked_div(columns)?;
+    let column = index.checked_rem(columns)?;
+    match key {
+        "left" => index.checked_sub(1).map(in_group),
+        "right" => index.checked_add(1).filter(|to| *to <= last).map(in_group),
+        "down" if row < last.checked_div(columns)? => Some(in_group(index.checked_add(columns)?.min(last))),
+        "down" => match picked {
+            Choice::Screen(_) => Some(Choice::Window(column.min(windows.checked_sub(1)?))),
+            Choice::Window(_) => None,
+        },
+        "up" if row > 0 => index.checked_sub(columns).map(in_group),
+        "up" => match picked {
+            Choice::Window(_) => {
+                let last_screen = screens.checked_sub(1)?;
+                let row_start = last_screen.checked_div(COLUMNS)?.checked_mul(COLUMNS)?;
+                Some(Choice::Screen(row_start.checked_add(column)?.min(last_screen)))
+            }
+            Choice::Screen(_) => None,
+        },
+        _ => None,
+    }
+}
+
+/// A tile's frame: picked or not, picking on a click and sharing on a
+/// double click.
+fn tile_frame(
+    id: SharedString,
+    label: SharedString,
+    choice: Choice,
     is_picked: bool,
-    on_pick: OnScreen,
-    on_share: OnScreen,
+    on_pick: OnChoice,
+    on_share: OnChoice,
     scheme: &Scheme,
-) -> impl IntoElement {
-    let picture = div()
-        .h(px(PICTURE_HEIGHT))
-        .w_full()
-        .rounded(RADIUS_MD)
-        .bg(scheme.surface_ink)
-        .overflow_hidden()
-        .flex()
-        .items_center()
-        .justify_center()
-        .children(screen.picture.map(|picture| {
-            img(ImageSource::Render(picture))
-                .size_full()
-                .object_fit(ObjectFit::Contain)
-        }));
-    let name = screen.name.clone();
+) -> Stateful<Div> {
     div()
-        .id(SharedString::from(format!("share picker screen {index}")))
-        .debug_selector(move || format!("share picker screen {name}"))
+        .id(id)
+        .debug_selector(move || label.to_string())
         .flex()
         .flex_col()
-        .gap(SPACE_2)
-        .p(SPACE_2)
+        .min_w_0()
         .rounded(RADIUS_LG)
         .border_2()
         .border_color(if is_picked {
@@ -139,16 +182,100 @@ fn tile(
         .cursor_pointer()
         .on_click(move |event: &ClickEvent, window, cx| {
             if event.click_count() >= 2 {
-                on_share(index, window, cx);
+                on_share(choice, window, cx);
             } else {
-                on_pick(index, window, cx);
+                on_pick(choice, window, cx);
             }
         })
-        .child(picture)
+}
+
+/// A picture of something shared, `height` tall, or its empty well.
+fn picture_well(picture: Option<Arc<RenderImage>>, height: f32, scheme: &Scheme) -> Div {
+    div()
+        .relative()
+        .h(px(height))
+        .w_full()
+        .rounded(RADIUS_MD)
+        .bg(scheme.surface_ink)
+        .overflow_hidden()
+        .flex()
+        .items_center()
+        .justify_center()
+        .children(picture.map(|picture| {
+            img(ImageSource::Render(picture))
+                .size_full()
+                .object_fit(ObjectFit::Contain)
+        }))
+}
+
+/// Screen `index`'s tile.
+fn screen_tile(
+    index: usize,
+    screen: ScreenChoice,
+    is_picked: bool,
+    on_pick: OnChoice,
+    on_share: OnChoice,
+    scheme: &Scheme,
+) -> impl IntoElement {
+    let id = SharedString::from(format!("share picker screen {index}"));
+    let label = SharedString::from(format!("share picker screen {}", screen.name));
+    tile_frame(id, label, Choice::Screen(index), is_picked, on_pick, on_share, scheme)
+        .gap(SPACE_2)
+        .p(SPACE_2)
+        .child(picture_well(screen.picture, PICTURE_HEIGHT, scheme))
         .child(
             div()
                 .child(Text::new(TextStyle::TitleSm, screen.name))
                 .child(Text::new(TextStyle::BodySm, screen.detail).tone(Tone::Muted)),
+        )
+}
+
+/// Window `index`'s tile.
+fn window_tile(
+    index: usize,
+    window: WindowChoice,
+    is_picked: bool,
+    on_pick: OnChoice,
+    on_share: OnChoice,
+    scheme: &Scheme,
+) -> impl IntoElement {
+    // Titles repeat, as two terminals' do: the id is the place.
+    let id = SharedString::from(format!("share picker window {index}"));
+    let label = SharedString::from(format!("share picker window {}", window.title));
+    let away_label = format!("{label} away");
+    let icon = div()
+        .size(px(ICON))
+        .flex_none()
+        .rounded(RADIUS_SM)
+        .overflow_hidden()
+        .children(window.icon.map(|icon| {
+            img(ImageSource::Render(icon))
+                .size_full()
+                .object_fit(ObjectFit::Contain)
+        }));
+    tile_frame(id, label, Choice::Window(index), is_picked, on_pick, on_share, scheme)
+        .gap(SPACE_1)
+        .p(px(6.0))
+        .child(
+            picture_well(window.picture, WINDOW_PICTURE_HEIGHT, scheme).children(window.away.map(|away| {
+                let label = format!("{away_label} {away}");
+                div()
+                    .debug_selector(move || label)
+                    .absolute()
+                    .left(px(6.0))
+                    .bottom(px(6.0))
+                    .child(Badge::new(away).small(true))
+            })),
+        )
+        .child(
+            div().flex().items_center().gap(px(6.0)).min_w_0().child(icon).child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(Text::new(TextStyle::Label, window.title)),
+            ),
         )
 }
 
@@ -165,9 +292,8 @@ fn header(on_close: OnCancel) -> impl IntoElement {
         )
 }
 
-/// The hint, and the buttons that cancel and share screen `picked` of
-/// `count`.
-fn footer(picked: usize, count: usize, on_cancel: OnCancel, on_share: OnScreen) -> impl IntoElement {
+/// The hint, and the buttons that cancel and share `picked`.
+fn footer(picked: Choice, shareable: bool, on_cancel: OnCancel, on_share: OnChoice) -> impl IntoElement {
     div()
         .flex()
         .items_center()
@@ -187,10 +313,33 @@ fn footer(picked: usize, count: usize, on_cancel: OnCancel, on_share: OnScreen) 
                 .child(
                     Button::new("share picker share", messages::SHARE)
                         .size(Size::Sm)
-                        .disabled(count == 0)
+                        .disabled(!shareable)
                         .on_click(move |_, window, cx| on_share(picked, window, cx)),
                 ),
         )
+}
+
+/// The windows group's grid, or what it says when there are none.
+fn windows_grid(tiles: Vec<AnyElement>, scheme: &Scheme) -> impl IntoElement {
+    if tiles.is_empty() {
+        return div()
+            .debug_selector(|| "share picker no windows".to_owned())
+            .p(SPACE_4)
+            .rounded(RADIUS_LG)
+            .border_1()
+            .border_dashed()
+            .border_color(scheme.border)
+            .flex()
+            .justify_center()
+            .child(Text::new(TextStyle::BodySm, messages::NO_OTHER_WINDOWS).tone(Tone::Muted))
+            .into_any_element();
+    }
+    div()
+        .grid()
+        .grid_cols(u16::try_from(WINDOW_COLUMNS).unwrap_or(u16::MAX))
+        .gap(SPACE_3)
+        .children(tiles)
+        .into_any_element()
 }
 
 impl RenderOnce for SharePicker {
@@ -198,7 +347,7 @@ impl RenderOnce for SharePicker {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = *cx.global::<Scheme>();
         let viewport = window.viewport_size();
-        let (picked, count) = (self.picked, self.screens.len());
+        let (picked, screens, windows) = (self.picked, self.screens.len(), self.windows.len());
         let (on_key_pick, on_key_share, on_key_cancel) = (
             Rc::clone(&self.on_pick),
             Rc::clone(&self.on_share),
@@ -206,17 +355,34 @@ impl RenderOnce for SharePicker {
         );
         let on_backdrop = Rc::clone(&self.on_cancel);
         let header = header(Rc::clone(&self.on_cancel));
-        let footer = footer(picked, count, Rc::clone(&self.on_cancel), Rc::clone(&self.on_share));
-        let tiles = self.screens.into_iter().enumerate().map(|(index, screen)| {
-            tile(
+        let shareable = screens > 0 || windows > 0;
+        let footer = footer(picked, shareable, Rc::clone(&self.on_cancel), Rc::clone(&self.on_share));
+        let screen_tiles = self.screens.into_iter().enumerate().map(|(index, screen)| {
+            screen_tile(
                 index,
                 screen,
-                index == picked,
+                picked == Choice::Screen(index),
                 Rc::clone(&self.on_pick),
                 Rc::clone(&self.on_share),
                 &scheme,
             )
         });
+        let window_tiles = self
+            .windows
+            .into_iter()
+            .enumerate()
+            .map(|(index, shown)| {
+                window_tile(
+                    index,
+                    shown,
+                    picked == Choice::Window(index),
+                    Rc::clone(&self.on_pick),
+                    Rc::clone(&self.on_share),
+                    &scheme,
+                )
+                .into_any_element()
+            })
+            .collect();
         deferred(
             anchored()
                 .position_mode(AnchoredPositionMode::Window)
@@ -230,9 +396,9 @@ impl RenderOnce for SharePicker {
                             let key = event.keystroke.key.as_str();
                             match key {
                                 "escape" => on_key_cancel(window, cx),
-                                "enter" if count > 0 => on_key_share(picked, window, cx),
+                                "enter" if shareable => on_key_share(picked, window, cx),
                                 _ => {
-                                    if let Some(to) = moved(key, picked, count) {
+                                    if let Some(to) = moved(key, picked, screens, windows) {
                                         on_key_pick(to, window, cx);
                                     }
                                 }
@@ -265,7 +431,9 @@ impl RenderOnce for SharePicker {
                                 .shadow(vec![scheme.shadow_xl.into()])
                                 .child(header)
                                 .child(Text::new(TextStyle::Eyebrow, messages::SCREENS).tone(Tone::Muted))
-                                .child(div().grid().grid_cols(2).gap(SPACE_3).children(tiles))
+                                .child(div().grid().grid_cols(2).gap(SPACE_3).children(screen_tiles))
+                                .child(Text::new(TextStyle::Eyebrow, messages::WINDOWS).tone(Tone::Muted))
+                                .child(windows_grid(window_tiles, &scheme))
                                 .child(footer),
                         ),
                 ),
@@ -278,24 +446,60 @@ impl RenderOnce for SharePicker {
 mod unit_tests {
     use super::*;
 
+    use Choice::{Screen, Window};
+
     #[test]
-    fn the_arrows_move_the_pick_along_rows_and_columns() {
-        assert_eq!(moved("right", 0, 3), Some(1));
-        assert_eq!(moved("left", 1, 3), Some(0));
-        assert_eq!(moved("down", 0, 3), Some(2));
-        assert_eq!(moved("up", 2, 3), Some(0));
+    fn the_arrows_move_the_pick_along_a_groups_rows_and_columns() {
+        assert_eq!(moved("right", Screen(0), 3, 0), Some(Screen(1)));
+        assert_eq!(moved("left", Screen(1), 3, 0), Some(Screen(0)));
+        assert_eq!(moved("down", Screen(0), 3, 0), Some(Screen(2)));
+        assert_eq!(moved("up", Screen(2), 3, 0), Some(Screen(0)));
+        assert_eq!(moved("down", Window(1), 2, 5), Some(Window(4)));
+        assert_eq!(moved("right", Window(3), 2, 5), Some(Window(4)));
     }
 
     #[test]
-    fn the_pick_stays_on_the_screens() {
-        assert_eq!(moved("left", 0, 3), None);
-        assert_eq!(moved("right", 2, 3), None);
-        assert_eq!(moved("down", 1, 3), None);
-        assert_eq!(moved("up", 1, 3), None);
+    fn down_onto_a_shorter_row_takes_its_last() {
+        assert_eq!(moved("down", Screen(1), 3, 0), Some(Screen(2)));
+        assert_eq!(moved("down", Window(2), 1, 4), Some(Window(3)));
+    }
+
+    #[test]
+    fn down_from_the_last_screen_row_goes_to_the_windows() {
+        assert_eq!(moved("down", Screen(1), 2, 5), Some(Window(1)));
+        assert_eq!(moved("down", Screen(0), 1, 5), Some(Window(0)));
+    }
+
+    #[test]
+    fn down_into_fewer_windows_takes_the_last() {
+        assert_eq!(moved("down", Screen(1), 2, 1), Some(Window(0)));
+    }
+
+    #[test]
+    fn up_from_the_first_window_row_goes_to_the_last_screen_row() {
+        assert_eq!(moved("up", Window(0), 3, 5), Some(Screen(2)));
+        assert_eq!(moved("up", Window(2), 2, 5), Some(Screen(1)));
+        assert_eq!(moved("up", Window(1), 3, 5), Some(Screen(2)));
+    }
+
+    #[test]
+    fn the_pick_stays_inside_the_picker() {
+        assert_eq!(moved("left", Screen(0), 3, 2), None);
+        assert_eq!(moved("right", Screen(2), 3, 2), None);
+        assert_eq!(moved("right", Window(1), 3, 2), None);
+        assert_eq!(moved("down", Window(0), 3, 2), None);
+        assert_eq!(moved("down", Screen(1), 2, 0), None);
+        assert_eq!(moved("up", Screen(1), 2, 3), None);
+    }
+
+    #[test]
+    fn left_and_right_stay_in_their_group() {
+        assert_eq!(moved("right", Screen(1), 2, 3), None);
+        assert_eq!(moved("left", Window(0), 2, 3), None);
     }
 
     #[test]
     fn other_keys_leave_the_pick() {
-        assert_eq!(moved("a", 0, 3), None);
+        assert_eq!(moved("a", Screen(0), 3, 3), None);
     }
 }

@@ -5,16 +5,16 @@ use gpui::{App, Context, FocusHandle, IntoElement, Render, SharedString, Task, W
 
 use crate::messages;
 use crate::platform::SharePicks;
-use crate::platform::screen_capture::picks::{Monitor, PickRequest, Thumbnails};
-use crate::ui::share_picker::{ScreenChoice, SharePicker};
+use crate::platform::screen_capture::picks::{Away, Monitor, PickRequest, ShareTarget, SharedWindow, Thumbnails};
+use crate::ui::share_picker::{Choice, ScreenChoice, SharePicker, WindowChoice};
 
 /// A request being answered.
 struct Open {
     /// The request.
     request: PickRequest,
-    /// The index of the monitor picked.
-    picked: usize,
-    /// The monitors' pictures, as last taken.
+    /// What is picked.
+    picked: Choice,
+    /// The pictures, as last taken.
     thumbnails: Thumbnails,
     /// Follows the pictures while the picker is open.
     _following: Task<()>,
@@ -48,7 +48,7 @@ impl SharePick {
         }
     }
 
-    /// Opens the picker for `request`, the first monitor picked; one
+    /// Opens the picker for `request`, the first screen picked; one
     /// already open is answered with nothing.
     fn open(&mut self, request: PickRequest, window: &mut Window, cx: &mut Context<Self>) {
         let mut thumbnails = request.thumbnails();
@@ -69,7 +69,7 @@ impl SharePick {
         });
         self.open = Some(Open {
             request,
-            picked: 0,
+            picked: Choice::Screen(0),
             thumbnails: shown,
             _following: following,
         });
@@ -77,21 +77,26 @@ impl SharePick {
         cx.notify();
     }
 
-    /// Picks monitor `index`.
-    fn pick(&mut self, index: usize, cx: &mut Context<Self>) {
+    /// Picks `choice`.
+    fn pick(&mut self, choice: Choice, cx: &mut Context<Self>) {
         if let Some(open) = &mut self.open {
-            open.picked = index;
+            open.picked = choice;
             cx.notify();
         }
     }
 
-    /// Shares monitor `index` and closes the picker.
-    fn share(&mut self, index: usize, cx: &mut Context<Self>) {
+    /// Shares `choice` and closes the picker.
+    fn share(&mut self, choice: Choice, cx: &mut Context<Self>) {
         let Some(open) = self.open.take() else {
             return;
         };
-        if let Some(monitor) = open.request.monitors().get(index).cloned() {
-            open.request.pick(monitor);
+        let offer = open.request.offer();
+        let target = match choice {
+            Choice::Screen(index) => offer.monitors.get(index).cloned().map(ShareTarget::Monitor),
+            Choice::Window(index) => offer.windows.get(index).cloned().map(ShareTarget::Window),
+        };
+        if let Some(target) = target {
+            open.request.pick(target);
         }
         cx.notify();
     }
@@ -135,7 +140,25 @@ fn screens(monitors: &[Monitor], thumbnails: &Thumbnails) -> Vec<ScreenChoice> {
         .map(|(index, monitor)| ScreenChoice {
             name: SharedString::from(monitor.output.clone()),
             detail: messages::monitor_detail(monitor.width, monitor.height, place(monitors, index)).into(),
-            picture: thumbnails.0.get(index).cloned().flatten(),
+            picture: thumbnails.monitors.get(index).cloned().flatten(),
+        })
+        .collect()
+}
+
+/// The picker's windows: `windows`, where they are when off screen, and
+/// `thumbnails`.
+fn windows(windows: &[SharedWindow], thumbnails: &Thumbnails) -> Vec<WindowChoice> {
+    windows
+        .iter()
+        .enumerate()
+        .map(|(index, window)| WindowChoice {
+            title: SharedString::from(window.title.clone()),
+            icon: window.icon.clone(),
+            away: window.away.as_ref().map(|away| match away {
+                Away::Workspace(name) => messages::on_workspace(name).into(),
+                Away::Hidden => messages::NOT_ON_SCREEN.into(),
+            }),
+            picture: thumbnails.windows.get(index).cloned().flatten(),
         })
         .collect()
 }
@@ -147,12 +170,14 @@ impl Render for SharePick {
         };
         let entity = cx.entity();
         let (picking, sharing, cancelling) = (entity.clone(), entity.clone(), entity);
+        let offer = open.request.offer();
         SharePicker::new(
-            screens(open.request.monitors(), &open.thumbnails),
+            screens(&offer.monitors, &open.thumbnails),
+            windows(&offer.windows, &open.thumbnails),
             open.picked,
             self.focus.clone(),
-            move |index, _, cx: &mut App| picking.update(cx, |this, cx| this.pick(index, cx)),
-            move |index, _, cx: &mut App| sharing.update(cx, |this, cx| this.share(index, cx)),
+            move |choice, _, cx: &mut App| picking.update(cx, |this, cx| this.pick(choice, cx)),
+            move |choice, _, cx: &mut App| sharing.update(cx, |this, cx| this.share(choice, cx)),
             move |_, cx: &mut App| cancelling.update(cx, SharePick::cancel),
         )
         .into_any_element()

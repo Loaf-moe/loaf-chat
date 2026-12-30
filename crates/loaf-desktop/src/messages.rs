@@ -565,6 +565,19 @@ pub const SCREENS: &str = "screens";
 pub const SHARE: &str = "share";
 /// The picker's hint beside its buttons.
 pub const DOUBLE_CLICK_SHARES: &str = "double-click shares at once";
+/// The picker's group of windows.
+pub const WINDOWS: &str = "windows";
+/// The picker's windows group when there is none to share.
+pub const NO_OTHER_WINDOWS: &str = "No other windows are open. Open one and it shows here.";
+/// The pill on a window that is hidden some other way than on another
+/// workspace, such as minimised.
+pub const NOT_ON_SCREEN: &str = "not on screen";
+
+/// The pill on a window on another workspace, `name`.
+#[must_use]
+pub fn on_workspace(name: &str) -> String {
+    format!("on workspace {name}")
+}
 
 /// The line under a monitor's name in the picker: its size and, when
 /// there are others, where it sits among them and whether it stands
