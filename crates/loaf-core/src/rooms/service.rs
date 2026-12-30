@@ -446,7 +446,9 @@ impl RoomsService {
     /// when `room` isn't a room the account has joined.
     pub(crate) fn timeline(&self, room: &RoomId) -> Option<Timeline> {
         let room = self.sync.joined_room(room)?;
-        Some(Timeline::following(room, |work| AbortOnDrop(self.spawn(work))))
+        Some(Timeline::following(room, Arc::clone(&self.runtime), |work| {
+            AbortOnDrop(self.spawn(work))
+        }))
     }
 
     /// Starts the warm-up in a task when it is due: once per start of the

@@ -7,11 +7,13 @@ use core::fmt;
 
 use eyeball_im::Vector;
 use futures_util::{Stream, StreamExt as _, future, stream};
-use matrix_sdk::Room;
 use matrix_sdk::event_cache::{EventCacheError, PaginationStatus};
-use matrix_sdk::ruma::events::room::message::{MessageType, RoomMessageEventContent};
+use matrix_sdk::media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings};
+use matrix_sdk::ruma::events::room::MediaSource;
+use matrix_sdk::ruma::events::room::message::{ImageMessageEventContent, MessageType, RoomMessageEventContent};
 use matrix_sdk::ruma::{self, MilliSecondsSinceUnixEpoch, TransactionId};
 use matrix_sdk::send_queue::{RoomSendQueueError, RoomSendQueueStorageError, SendHandle};
+use matrix_sdk::{Client, Room};
 use matrix_sdk_ui::room_list_service::RoomListService;
 use matrix_sdk_ui::timeline::{
     self, EventSendState, EventTimelineItem, PaginationError, TimelineBuilder, TimelineDetails, TimelineFocus,
@@ -19,8 +21,10 @@ use matrix_sdk_ui::timeline::{
 };
 
 use super::load::{LoadError, OlderLoad};
+use super::media::{ImageWanted, MediaError};
 use super::rows::{
-    Attempt, Content, Date, Event, EventId, Item, MessageContent, Notice, Sender, Text, Timestamp, Unknown, UnsentText,
+    Attempt, Blurhash, Content, Date, Event, EventId, Image, Item, MessageContent, Notice, PixelSize, Sender, Text,
+    Timestamp, Unknown, UnsentText,
 };
 use super::send::{QueueError, SendError, Unsent};
 use crate::rooms::RecentRooms;
@@ -51,6 +55,11 @@ impl JoinedRoom {
             room_list,
             recent,
         }
+    }
+
+    /// What fetches the images this room's messages show.
+    pub(crate) fn images(&self) -> Images {
+        Images(self.room.client())
     }
 
     /// Asks sync for every event of this room and of the rooms opened
@@ -412,10 +421,129 @@ impl Content {
                 body: notice.body.clone(),
             })),
             Some(MessageType::Emote(emote)) => Self::Emote(emote.body.clone()),
+            Some(MessageType::Image(image)) => Self::Message(MessageContent::Image(Image::from_sdk(image, item))),
             Some(_) | None => Self::Message(MessageContent::Unknown(Unknown {
                 json: item.original_json()?.json().get().to_owned(),
             })),
         })
+    }
+}
+
+impl Image {
+    /// The image `image` of `item` shows. Its blurhash is read from the
+    /// event's JSON, under MSC2448's name or the one it had unstable.
+    fn from_sdk(image: &ImageMessageEventContent, item: &EventTimelineItem) -> Self {
+        let info = image.info.as_deref();
+        let size = info.and_then(|info| {
+            let side = |pixels: Option<ruma::UInt>| u32::try_from(u64::from(pixels?)).ok();
+            PixelSize::new(side(info.width)?, side(info.height)?)
+        });
+        let blurhash = item.original_json().and_then(|json| {
+            let event: serde_json::Value = json.deserialize_as().ok()?;
+            let info = event.get("content")?.get("info")?;
+            ["blurhash", "xyz.amorgan.blurhash"]
+                .iter()
+                .find_map(|key| info.get(key)?.as_str().and_then(Blurhash::new))
+        });
+        Self {
+            caption: image.body.clone(),
+            size,
+            blurhash,
+            media: ImageMedia {
+                file: image.source.clone(),
+                thumbnail: info.and_then(|info| info.thumbnail_source.clone()),
+            },
+        }
+    }
+}
+
+/// Where an image's file is, and its thumbnail when the sender gave one.
+#[derive(Debug, Clone)]
+pub struct ImageMedia {
+    /// The file.
+    file: MediaSource,
+    /// The sender's thumbnail of it.
+    thumbnail: Option<MediaSource>,
+}
+
+// `MediaSource` has no `PartialEq` of its own.
+#[expect(clippy::missing_trait_methods, reason = "`ne` is `eq` negated")]
+impl PartialEq for ImageMedia {
+    /// The same files at the same places.
+    fn eq(&self, other: &Self) -> bool {
+        place(&self.file) == place(&other.file)
+            && self.thumbnail.as_ref().map(place) == other.thumbnail.as_ref().map(place)
+    }
+}
+
+#[expect(
+    clippy::missing_trait_methods,
+    reason = "its one method is the derive's hidden check"
+)]
+impl Eq for ImageMedia {}
+
+/// Where `source`'s file is.
+const fn place(source: &MediaSource) -> &ruma::OwnedMxcUri {
+    match source {
+        MediaSource::Plain(uri) => uri,
+        MediaSource::Encrypted(file) => &file.url,
+    }
+}
+
+impl ImageMedia {
+    /// What to ask matrix-sdk for to get `wanted` of this image.
+    fn request(&self, wanted: ImageWanted) -> MediaRequestParameters {
+        let (source, format) = match (wanted, &self.file, &self.thumbnail) {
+            (ImageWanted::Preview(size), MediaSource::Plain(_), _) => (
+                self.file.clone(),
+                MediaFormat::Thumbnail(MediaThumbnailSettings::new(size.width().into(), size.height().into())),
+            ),
+            (ImageWanted::Preview(_), MediaSource::Encrypted(_), Some(thumbnail)) => {
+                (thumbnail.clone(), MediaFormat::File)
+            }
+            (ImageWanted::Preview(_), MediaSource::Encrypted(_), None) | (ImageWanted::Full, _, _) => {
+                (self.file.clone(), MediaFormat::File)
+            }
+        };
+        MediaRequestParameters { source, format }
+    }
+}
+
+/// Fetches the images an account's messages show: through the
+/// authenticated media endpoints when the server has them, decrypted, and
+/// kept in the account's store.
+#[derive(Clone)]
+pub(crate) struct Images(Client);
+
+impl Images {
+    /// The bytes of `wanted` of `media`.
+    ///
+    /// # Errors
+    ///
+    /// The server couldn't be reached or refused, the file couldn't be
+    /// decrypted, or matrix-sdk failed.
+    pub(crate) async fn fetch(&self, media: &ImageMedia, wanted: ImageWanted) -> Result<Vec<u8>, MediaError> {
+        self.0
+            .media()
+            .get_media_content(&media.request(wanted), true)
+            .await
+            .map_err(|error| MediaError::from(&error))
+    }
+}
+
+impl From<&matrix_sdk::Error> for MediaError {
+    /// Why an image couldn't be fetched.
+    fn from(error: &matrix_sdk::Error) -> Self {
+        if let matrix_sdk::Error::DecryptorError(decryptor) = error {
+            return Self::Undecryptable {
+                message: decryptor.to_string(),
+            };
+        }
+        match RequestError::from(error) {
+            RequestError::CouldntReach(unreachable) => Self::CouldntReach(unreachable),
+            RequestError::Refused(refusal) => Self::Refused(refusal),
+            RequestError::Sdk(message) => Self::Sdk { message },
+        }
     }
 }
 
@@ -478,5 +606,90 @@ impl From<MilliSecondsSinceUnixEpoch> for Timestamp {
     /// The core's moment for the SDK's.
     fn from(moment: MilliSecondsSinceUnixEpoch) -> Self {
         Self::from_millis(moment.get().into())
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use matrix_sdk::media::MediaFormat;
+    use matrix_sdk::ruma::events::room::MediaSource;
+    use serde_json::json;
+
+    use super::{ImageMedia, ImageWanted, PixelSize};
+
+    /// A source for an unencrypted file at `mxc://example.org/{media}`.
+    fn plain(media: &str) -> MediaSource {
+        MediaSource::Plain(format!("mxc://example.org/{media}").into())
+    }
+
+    /// A source for an encrypted file at `mxc://example.org/{media}`.
+    fn encrypted(media: &str) -> MediaSource {
+        serde_json::from_value(json!({ "file": {
+            "url": format!("mxc://example.org/{media}"),
+            "key": { "kty": "oct", "key_ops": ["encrypt", "decrypt"], "alg": "A256CTR", "k": "qcHVMSgYg-71CauWBezXI5qkaRb0LuIy-Wx5kIaHMIA", "ext": true },
+            "iv": "X85+XgHN+HEAAAAAAAAAAA",
+            "hashes": { "sha256": "5qG4fFnbbVdlAB1Q72JDKwCagV6Dbkx9uds4rSak37c" },
+            "v": "v2",
+        } }))
+        .unwrap()
+    }
+
+    /// Where `wanted` of `media` is fetched from, and whether as a
+    /// server thumbnail.
+    fn fetched(media: &ImageMedia, wanted: ImageWanted) -> (String, bool) {
+        let request = media.request(wanted);
+        let place = super::place(&request.source).to_string();
+        (place, matches!(request.format, MediaFormat::Thumbnail(_)))
+    }
+
+    /// A preview at the box an image shows in.
+    fn preview() -> ImageWanted {
+        ImageWanted::Preview(PixelSize::new(400, 320).unwrap())
+    }
+
+    #[test]
+    fn an_unencrypted_preview_is_the_servers_thumbnail_of_the_file() {
+        let media = ImageMedia {
+            file: plain("file"),
+            thumbnail: Some(plain("thumb")),
+        };
+
+        assert_eq!(fetched(&media, preview()), ("mxc://example.org/file".to_owned(), true));
+    }
+
+    #[test]
+    fn an_encrypted_preview_is_the_senders_thumbnail() {
+        let media = ImageMedia {
+            file: encrypted("file"),
+            thumbnail: Some(encrypted("thumb")),
+        };
+
+        assert_eq!(
+            fetched(&media, preview()),
+            ("mxc://example.org/thumb".to_owned(), false)
+        );
+    }
+
+    #[test]
+    fn an_encrypted_preview_without_a_thumbnail_is_the_file() {
+        let media = ImageMedia {
+            file: encrypted("file"),
+            thumbnail: None,
+        };
+
+        assert_eq!(fetched(&media, preview()), ("mxc://example.org/file".to_owned(), false));
+    }
+
+    #[test]
+    fn the_full_image_is_always_the_file() {
+        let media = ImageMedia {
+            file: encrypted("file"),
+            thumbnail: Some(encrypted("thumb")),
+        };
+
+        assert_eq!(
+            fetched(&media, ImageWanted::Full),
+            ("mxc://example.org/file".to_owned(), false)
+        );
     }
 }

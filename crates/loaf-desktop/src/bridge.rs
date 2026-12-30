@@ -17,7 +17,9 @@ use loaf_core::ports::secret_store::SecretStoreError;
 use loaf_core::rooms::{LiveList, RoomId, Rooms, SyncState, VectorDiff};
 use loaf_core::session::{Account, Ended, Profile, SessionState, UserId};
 use loaf_core::settings::{AppSettings, Settings};
-use loaf_core::timeline::{QueueError, Timeline, TimelineRow, TimelineState, Unsent};
+use loaf_core::timeline::{
+    ImageMedia, ImageWanted, MediaError, QueueError, Timeline, TimelineRow, TimelineState, Unsent,
+};
 
 use crate::platform::media_engine::PictureFrames;
 use crate::ui::message_list::ListChange;
@@ -621,6 +623,12 @@ impl<R> ObservedTimeline<R> {
     /// Takes `unsent` out of the queue; see [`Timeline::delete`].
     pub fn delete(&self, unsent: &Unsent, cx: &App) -> Task<Result<(), QueueError>> {
         cx.background_spawn(self.timeline.delete(unsent))
+    }
+
+    /// The bytes of `wanted` of an image the room's messages show; see
+    /// [`Timeline::image`].
+    pub fn image(&self, media: &ImageMedia, wanted: ImageWanted, cx: &App) -> Task<Result<Vec<u8>, MediaError>> {
+        cx.background_spawn(self.timeline.image(media, wanted))
     }
 }
 

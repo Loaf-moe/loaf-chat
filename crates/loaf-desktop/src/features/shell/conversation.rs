@@ -2,26 +2,33 @@
 //! bottom, and the box a message is written in. Older messages load as
 //! the list nears its top.
 
+mod pictures;
+
+use alloc::sync::Arc;
+
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Task, WeakEntity, Window, div,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, IntoElement, ParentElement, Render, SharedString,
+    Styled as _, Subscription, Task, WeakEntity, Window, div, prelude::FluentBuilder as _,
 };
 
 use super::room::Room;
 use gpui_component::input::TextareaState;
 use loaf_core::rooms::RoomId;
 use loaf_core::timeline::{
-    Date, Delivery, Load, MessageContent, OlderLoad, QueueError, RunPlace, SendError, Sender, Timeline, TimelineRow,
-    TimelineState, Unsent,
+    Date, Delivery, Image, ImageWanted, Load, MessageContent, OlderLoad, QueueError, RunPlace, SendError, Sender,
+    Timeline, TimelineRow, TimelineState, Unsent,
 };
+use pictures::{Changed, Pictures, load, pixels_of, release};
 
 use crate::bridge::{Bridge, ObservedTimeline, TimelineChange};
 use crate::messages;
+use crate::ui::lightbox::Lightbox;
 use crate::ui::list_row::Lead;
 use crate::ui::message::{DayLabel, EmoteRow, LoadNotice, MessageBody, MessageRow, Remedy};
 use crate::ui::message_box::MessageBox;
 use crate::ui::message_list::{ListChange, MessageList, MessageListState};
 use crate::ui::pane_header::PaneHeader;
+use crate::ui::picture::{LARGEST, Picture, PictureState, fit};
 use crate::ui::text::{Text, TextStyle, Tone};
 use crate::ui::theme::SPACE_4;
 
@@ -41,9 +48,31 @@ pub struct Conversation {
     name_in_placeholder: SharedString,
     /// Why the room's queue didn't take the last thing asked of it.
     queue_error: Option<SharedString>,
-    /// Applies the rows' changes to the list, and loads older messages as
-    /// the rows, the load state and the scroll change.
-    _following: [Subscription; 3],
+    /// The images its messages show.
+    pictures: Entity<Pictures>,
+    /// The image shown full size over the window.
+    viewing: Option<Viewing>,
+    /// Applies the rows' changes to the list, loads older messages as the
+    /// rows, the load state and the scroll change, and measures a row
+    /// again when its image arrives.
+    _following: [Subscription; 4],
+    /// Frees the whole file shown full size once the room closes.
+    _release: Subscription,
+}
+
+/// An image shown full size.
+struct Viewing {
+    /// Its message's id.
+    id: SharedString,
+    /// The image.
+    image: Arc<Image>,
+    /// What it shows: the preview, which the conversation's picture
+    /// shares, until the whole file is decoded.
+    state: PictureState,
+    /// Takes Escape while it shows.
+    focus: FocusHandle,
+    /// Fetches and decodes the whole file; dropped as it closes.
+    _loading: Task<()>,
 }
 
 /// What the room's queue is asked to do with a message.
@@ -75,6 +104,7 @@ impl Conversation {
             state.focus(window, cx);
             state
         });
+        let pictures = cx.new(|cx| Pictures::new(timeline.clone(), server.clone(), cx));
         let count = timeline.read(cx).rows().len();
         let list = cx.new(|cx| {
             let mut list = MessageListState::new(cx);
@@ -98,6 +128,19 @@ impl Conversation {
                 cx.notify();
             }),
             cx.observe(&list, |this, _, cx| this.load_older_when_due(cx)),
+            cx.subscribe(&pictures, |this, _, Changed(id), cx| {
+                let index = this
+                    .timeline
+                    .read(cx)
+                    .rows()
+                    .iter()
+                    .position(|row| row.id() == Some(id));
+                if let Some(index) = index {
+                    this.list
+                        .update(cx, |list, cx| list.apply(ListChange::Set { index }, cx));
+                }
+                cx.notify();
+            }),
         ];
         Self {
             name_in_placeholder: room.name().clone(),
@@ -107,7 +150,14 @@ impl Conversation {
             list,
             message_box,
             queue_error: None,
+            pictures,
+            viewing: None,
             _following: following,
+            _release: cx.on_release(|this, cx| {
+                if let Some(viewing) = this.viewing.take() {
+                    Self::release_view(viewing.state, cx);
+                }
+            }),
         }
     }
 
@@ -177,6 +227,76 @@ impl Conversation {
         .detach();
     }
 
+    /// Shows message `id`'s `image` full size, its preview until the
+    /// whole file is decoded.
+    fn view(&mut self, id: SharedString, image: Arc<Image>, window: &mut Window, cx: &mut Context<Self>) {
+        let preview = match self.pictures.read(cx).shown(&id) {
+            Some(PictureState::Shown(preview)) => Some(Arc::clone(preview)),
+            Some(PictureState::Loading(_) | PictureState::Failed(_)) | None => None,
+        };
+        let loading = load(self.timeline.read(cx), &image, ImageWanted::Full, &self.server, cx);
+        let named = id.clone();
+        let loading = cx.spawn(async move |this, cx| {
+            let state = loading.await;
+            // A room already closed shows no image.
+            drop(this.update(cx, |this, cx| {
+                if let Some(viewing) = this.viewing.as_mut().filter(|viewing| viewing.id == named) {
+                    viewing.state = state;
+                    cx.notify();
+                }
+            }));
+        });
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        self.viewing = Some(Viewing {
+            id,
+            image,
+            state: PictureState::Loading(preview),
+            focus,
+            _loading: loading,
+        });
+        cx.notify();
+    }
+
+    /// Closes the image shown full size, freeing its whole file, and hands
+    /// the focus back to the box.
+    fn close_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(viewing) = self.viewing.take() {
+            Self::release_view(viewing.state, cx);
+        }
+        self.message_box.update(cx, |state, cx| state.focus(window, cx));
+        cx.notify();
+    }
+
+    /// Frees the window's copy of the whole file `state` shows; the
+    /// preview stays, as the conversation's picture draws it.
+    fn release_view(state: PictureState, cx: &mut App) {
+        if matches!(state, PictureState::Shown(_)) {
+            release(state, cx);
+        }
+    }
+
+    /// The full-size image, when one shows.
+    fn draw_view(&self, cx: &Context<Self>) -> Option<Lightbox> {
+        let viewing = self.viewing.as_ref()?;
+        let pixels = viewing
+            .image
+            .size
+            .map(|size| (size.width(), size.height()))
+            .or_else(|| pixels_of(&viewing.state));
+        let conversation = cx.weak_entity();
+        Some(Lightbox::new(
+            viewing.id.clone(),
+            viewing.image.caption.clone(),
+            pixels,
+            viewing.state.clone(),
+            viewing.focus.clone(),
+            move |window, cx| {
+                drop(conversation.update(cx, |conversation, cx| conversation.close_view(window, cx)));
+            },
+        ))
+    }
+
     /// Puts `text` back in the box, on a line of its own under what the
     /// box holds, with the cursor after it.
     fn put_back(&self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -210,16 +330,17 @@ impl Conversation {
         let conversation = cx.weak_entity();
         let rows = self.timeline.clone();
         let slot = self.timeline.clone();
+        let pictures = self.pictures.clone();
         let server = self.server.clone();
         let above = self.server.clone();
         let today = Date::today();
         MessageList::new(
             "messages",
             &self.list,
-            move |index, _, cx| {
-                rows.read(cx).rows().get(index).map_or_else(
+            move |index, window, cx| {
+                rows.read(cx).rows().get(index).cloned().map_or_else(
                     || div().into_any_element(),
-                    |row| row.draw(today, &server, &conversation),
+                    |row| row.draw(today, &server, &conversation, &pictures, window, cx),
                 )
             },
             move |_, cx| draw_older_notice(&slot.read(cx).state().older, &above),
@@ -286,6 +407,7 @@ fn under(held: &str, text: &str) -> String {
 }
 
 /// How a shown message stands with the server.
+#[derive(Clone)]
 enum ShownDelivery {
     /// The server holds it.
     Sent,
@@ -336,8 +458,18 @@ impl ShownDelivery {
     }
 }
 
+/// What a shown message holds.
+#[derive(Clone)]
+enum ShownBody {
+    /// Words, or what stands in for an event Loaf can't draw.
+    Words(MessageBody),
+    /// An image, drawn as it arrives.
+    Image(Arc<Image>),
+}
+
 /// A row of the room with its words as the list draws them, worked out
 /// once, as the row arrives.
+#[derive(Clone)]
 enum ShownRow {
     /// A day that has messages.
     Day {
@@ -359,7 +491,7 @@ enum ShownRow {
         /// When it was sent, on the clock.
         time: SharedString,
         /// What it says.
-        body: MessageBody,
+        body: ShownBody,
         /// How it stands with the server.
         delivery: ShownDelivery,
     },
@@ -369,7 +501,7 @@ enum ShownRow {
         /// which names the row.
         id: SharedString,
         /// What it says.
-        body: MessageBody,
+        body: ShownBody,
         /// How it stands with the server.
         delivery: ShownDelivery,
     },
@@ -394,9 +526,12 @@ impl From<&TimelineRow> for ShownRow {
                 let id = message.id().to_owned().into();
                 let delivery = ShownDelivery::from(&message.delivery);
                 let body = match &message.content {
-                    MessageContent::Text(text) => MessageBody::Text(text.body.clone().into()),
-                    MessageContent::Notice(notice) => MessageBody::Text(notice.body.clone().into()),
-                    MessageContent::Unknown(unknown) => MessageBody::RawJson(unknown.json.clone().into()),
+                    MessageContent::Text(text) => ShownBody::Words(MessageBody::Text(text.body.clone().into())),
+                    MessageContent::Notice(notice) => ShownBody::Words(MessageBody::Text(notice.body.clone().into())),
+                    MessageContent::Image(image) => ShownBody::Image(Arc::new(image.clone())),
+                    MessageContent::Unknown(unknown) => {
+                        ShownBody::Words(MessageBody::RawJson(unknown.json.clone().into()))
+                    }
                 };
                 match message.place {
                     RunPlace::Lead => Self::Lead {
@@ -418,10 +553,72 @@ impl From<&TimelineRow> for ShownRow {
     }
 }
 
+impl ShownBody {
+    /// What message `id` holds as it draws, an image as `pictures` has it
+    /// now; a click on a shown image has `conversation` show it full size.
+    fn draw(
+        &self,
+        id: &SharedString,
+        conversation: &WeakEntity<Conversation>,
+        pictures: &Entity<Pictures>,
+        window: &Window,
+        cx: &mut App,
+    ) -> MessageBody {
+        let image = match self {
+            Self::Words(body) => return body.clone(),
+            Self::Image(image) => image,
+        };
+        let state = pictures.update(cx, |pictures, cx| pictures.state(id, image, window.scale_factor(), cx));
+        let frame = fit(
+            image
+                .size
+                .map(|size| (size.width(), size.height()))
+                .or_else(|| pixels_of(&state)),
+            LARGEST,
+        );
+        let (named, image, conversation) = (id.clone(), Arc::clone(image), conversation.clone());
+        MessageBody::Picture(Picture::new(id.clone(), frame, state).on_click(move |window, cx| {
+            drop(conversation.update(cx, |conversation, cx| {
+                conversation.view(named.clone(), Arc::clone(&image), window, cx);
+            }));
+        }))
+    }
+}
+
 impl ShownRow {
+    /// The message's id; `None` for a day.
+    fn id(&self) -> Option<&SharedString> {
+        match self {
+            Self::Day { day: _, written: _ } => None,
+            Self::Lead {
+                id,
+                person: _,
+                name: _,
+                time: _,
+                body: _,
+                delivery: _,
+            }
+            | Self::Continued {
+                id,
+                body: _,
+                delivery: _,
+            }
+            | Self::Emote { id, line: _ } => Some(id),
+        }
+    }
+
     /// The row as it draws; a day's label reads against `today`, a failed
-    /// message names `server`, and its buttons act on `conversation`.
-    fn draw(&self, today: Date, server: &str, conversation: &WeakEntity<Conversation>) -> AnyElement {
+    /// message names `server`, its buttons act on `conversation`, and an
+    /// image is as `pictures` has it.
+    fn draw(
+        &self,
+        today: Date,
+        server: &str,
+        conversation: &WeakEntity<Conversation>,
+        pictures: &Entity<Pictures>,
+        window: &Window,
+        cx: &mut App,
+    ) -> AnyElement {
         match self {
             Self::Day { day, written } => {
                 let label =
@@ -436,12 +633,16 @@ impl ShownRow {
                 body,
                 delivery,
             } => {
-                let row = MessageRow::lead(id.clone(), person.clone(), name.clone(), time.clone(), body.clone());
+                let body = body.draw(id, conversation, pictures, window, cx);
+                let row = MessageRow::lead(id.clone(), person.clone(), name.clone(), time.clone(), body);
                 delivery.show_on(row, server, conversation).into_any_element()
             }
-            Self::Continued { id, body, delivery } => delivery
-                .show_on(MessageRow::continued(id.clone(), body.clone()), server, conversation)
-                .into_any_element(),
+            Self::Continued { id, body, delivery } => {
+                let body = body.draw(id, conversation, pictures, window, cx);
+                delivery
+                    .show_on(MessageRow::continued(id.clone(), body), server, conversation)
+                    .into_any_element()
+            }
             Self::Emote { id, line } => EmoteRow::new(id.clone(), line.clone()).into_any_element(),
         }
     }
@@ -467,10 +668,12 @@ impl Render for Conversation {
             .on_send(move |window, cx| {
                 drop(conversation.update(cx, |conversation, cx| conversation.send(window, cx)));
             });
+        let view = self.draw_view(cx);
         div()
             .size_full()
             .flex()
             .flex_col()
+            .when_some(view, ParentElement::child)
             .child(PaneHeader::new(self.room.name().clone()).lead(self.room.lead().clone()))
             .child(div().flex_1().min_h_0().child(content))
             .child(div().flex_none().px(SPACE_4).pb(SPACE_4).child(message_box))

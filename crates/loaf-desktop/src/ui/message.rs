@@ -20,9 +20,10 @@ use crate::ui::fonts;
 use crate::ui::icon::IconName;
 use crate::ui::loading_loaf::LoadingLoaf;
 use crate::ui::motion::part_key;
+use crate::ui::picture::Picture;
 use crate::ui::selectable_text::SelectableText;
 use crate::ui::text::{Text, TextStyle, Tone};
-use crate::ui::theme::{ICON_SM, LINE_HAIRLINE, RADIUS_LG, SPACE_2, SPACE_3, SPACE_4, Scheme};
+use crate::ui::theme::{ICON_SM, LINE_HAIRLINE, RADIUS_LG, SPACE_1, SPACE_2, SPACE_3, SPACE_4, Scheme};
 
 /// The padding above and below every row's words: two continued messages
 /// sit `space-1` apart.
@@ -42,10 +43,12 @@ const EMOTE_SIZE: Pixels = px(15.0);
 const EMOTE_LINE: Pixels = px(22.0);
 
 /// What a message holds where its text goes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub enum MessageBody {
     /// What the person typed, shown whole with its line breaks.
     Text(SharedString),
+    /// An image.
+    Picture(Picture),
     /// An event Loaf can't draw: its JSON as the server sent it.
     RawJson(SharedString),
 }
@@ -244,6 +247,7 @@ fn draw_body(id: &SharedString, body: MessageBody, tone: Tone, scheme: &Scheme) 
             .w_full()
             .min_w_0()
             .child(SelectableText::new(key, TextStyle::Body, text).tone(tone)),
+        MessageBody::Picture(picture) => div().debug_selector(name).py(SPACE_1).child(picture),
         MessageBody::RawJson(json) => div()
             .debug_selector(name)
             .flex()

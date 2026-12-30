@@ -3,6 +3,8 @@
 
 /// How far the messages have loaded, and why a load failed.
 mod load;
+/// Fetching an image a message shows.
+mod media;
 /// The rows, and how days and runs are worked out.
 mod rows;
 /// The only place in `timeline` that touches matrix-sdk's types.
@@ -11,10 +13,12 @@ mod sdk;
 mod send;
 
 pub use load::{Load, LoadError, OlderLoad, TimelineState, TimelineStates};
+pub use media::{ImageWanted, MediaError};
 pub use rows::{
-    Date, Emote, EventId, Message, MessageContent, Notice, RowKey, RunPlace, Sender, Text, TimelineRow, Timestamp,
-    Unknown,
+    Blurhash, Date, Emote, EventId, Image, Message, MessageContent, Notice, PixelSize, RowKey, RunPlace, Sender, Text,
+    TimelineRow, Timestamp, Unknown,
 };
+pub use sdk::ImageMedia;
 pub(crate) use sdk::JoinedRoom;
 pub use send::{Delivery, QueueError, SendError, Unsent};
 
@@ -30,10 +34,11 @@ use futures_util::{StreamExt as _, pin_mut};
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::time::{sleep, timeout};
 
+use crate::core::CoreRuntime;
 use crate::retry::next_retry;
 use crate::rooms::{AbortOnDrop, LiveList, reconcile};
 use rows::{Item, rows_of};
-use sdk::LiveTimeline;
+use sdk::{Images, LiveTimeline};
 
 /// How long a page that loaded waits for its rows before its state is
 /// published: a page whose events draw no row brings none.
@@ -45,6 +50,10 @@ const ROWS_WAIT: Duration = Duration::from_secs(2);
 pub struct Timeline {
     /// What the task that follows the room keeps; gone once the task is.
     shared: Weak<Shared>,
+    /// Fetches the images the room's messages show.
+    images: Images,
+    /// Runs those fetches, which need the core's runtime.
+    runtime: Arc<CoreRuntime>,
     /// The task that follows the room, stopped when this is dropped.
     _task: AbortOnDrop,
 }
@@ -85,8 +94,12 @@ enum Action {
 
 impl Timeline {
     /// A timeline of `room`, kept current by work that `spawn` runs in a
-    /// task.
-    pub(crate) fn following(room: JoinedRoom, spawn: impl FnOnce(BoxFuture<'static, ()>) -> AbortOnDrop) -> Self {
+    /// task; its images are fetched on `runtime`.
+    pub(crate) fn following(
+        room: JoinedRoom,
+        runtime: Arc<CoreRuntime>,
+        spawn: impl FnOnce(BoxFuture<'static, ()>) -> AbortOnDrop,
+    ) -> Self {
         let (asked, asks) = mpsc::unbounded_channel();
         let shared = Arc::new(Shared {
             rows: Mutex::default(),
@@ -98,6 +111,8 @@ impl Timeline {
         let held = Arc::downgrade(&shared);
         Self {
             shared: held,
+            images: room.images(),
+            runtime,
             _task: spawn(Box::pin(async move { shared.follow(&room, asks).await })),
         }
     }
@@ -110,6 +125,23 @@ impl Timeline {
         self.shared
             .upgrade()
             .map_or_else(LiveList::ended, |shared| LiveList::from(&*lock(&shared.rows)))
+    }
+
+    /// The bytes of `wanted` of an image a message of the room shows, by
+    /// its `media`, awaited from any executor. Dropping the future stops
+    /// the fetch; dropping this timeline doesn't.
+    ///
+    /// # Errors
+    ///
+    /// The server couldn't be reached or refused, the file couldn't be
+    /// decrypted, or matrix-sdk failed.
+    pub fn image(
+        &self,
+        media: &ImageMedia,
+        wanted: ImageWanted,
+    ) -> impl Future<Output = Result<Vec<u8>, MediaError>> + Send + use<> {
+        let (images, media, runtime) = (self.images.clone(), media.clone(), Arc::clone(&self.runtime));
+        async move { runtime.run(async move { images.fetch(&media, wanted).await }).await }
     }
 
     /// How far the messages have loaded, now and as it changes; its first
