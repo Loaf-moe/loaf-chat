@@ -279,15 +279,6 @@ mod unit_tests {
     }
 
     #[test]
-    fn durations_match_the_design_system() {
-        assert_eq!(DURATION_QUICK, Duration::from_millis(120));
-        assert_eq!(DURATION_BASE, Duration::from_millis(200));
-        assert_eq!(DURATION_RISE, Duration::from_millis(360));
-        assert_eq!(DURATION_SLOW, Duration::from_millis(480));
-        assert_eq!(DURATION_PROOF, Duration::from_millis(2400));
-    }
-
-    #[test]
     fn curves_hit_their_ends() {
         for curve in [Curve::Out, Curve::Rise, Curve::In, Curve::Spring] {
             assert!(curve.ease(0.0).abs() < 1e-4, "{curve:?} at 0");

@@ -7,13 +7,13 @@ mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 
-use gpui::IntoElement;
+use gpui::{App, InteractiveElement as _, IntoElement, RenderOnce, Styled as _, Window, div, px};
 
 /// Tests set the desktop rather than read this machine's.
 #[cfg(all(test, target_os = "linux"))]
 pub use linux::Desktop;
 
-/// How tall the chrome is.
+/// How tall the chrome is, and the title bar row under it.
 const HEIGHT: f32 = 44.0;
 
 /// What tests find the chrome by.
@@ -26,3 +26,18 @@ pub const SELECTOR: &str = "window chrome";
 /// closes the window; drawn only where the compositor and desktop draw none.
 #[derive(IntoElement, Default)]
 pub struct WindowChrome;
+
+/// The row across the top of a layout that the chrome sits over: as tall as
+/// the chrome, and empty.
+#[derive(IntoElement, Default)]
+pub struct TitleBarRow;
+
+impl RenderOnce for TitleBarRow {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        div()
+            .debug_selector(|| "title-bar-row".to_owned())
+            .flex_none()
+            .w_full()
+            .h(px(HEIGHT))
+    }
+}

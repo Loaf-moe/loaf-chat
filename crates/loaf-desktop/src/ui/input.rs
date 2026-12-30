@@ -121,19 +121,19 @@ impl RenderOnce for Input {
 
         let label = self.label.clone();
         let value = self.state.read(cx).value();
-        let text_name = format!("field {} text", self.label);
-        let (field_name, value_name, edge_name) = (
-            format!("field {label}"),
-            format!("field {label}: {value}"),
-            format!("field {label} edge {}", edge.to_hex()),
+        let (field_name, value_name, edge_name, label_name, text_name) = (
+            label.clone(),
+            label.clone(),
+            label.clone(),
+            label.clone(),
+            label.clone(),
         );
-        let label_name = format!("field {label} label");
         let below = match (self.error, self.hint) {
             (Some(error), _) => {
-                let name = format!("error: {error}");
+                let name = error.clone();
                 Some(
                     div()
-                        .debug_selector(move || name)
+                        .debug_selector(move || format!("error: {name}"))
                         .flex()
                         .gap(SPACE_1)
                         .items_center()
@@ -145,10 +145,10 @@ impl RenderOnce for Input {
                 )
             }
             (None, Some(hint)) => {
-                let name = format!("field {label} hint: {hint}");
+                let name = hint.clone();
                 Some(
                     div()
-                        .debug_selector(move || name)
+                        .debug_selector(move || format!("field {label} hint: {name}"))
                         .child(Text::new(TextStyle::BodySm, hint).tone(Tone::Muted)),
                 )
             }
@@ -162,13 +162,13 @@ impl RenderOnce for Input {
             .gap(SPACE_2)
             .child(
                 div()
-                    .debug_selector(move || label_name)
+                    .debug_selector(move || format!("field {label_name} label"))
                     .child(Text::new(TextStyle::Label, self.label)),
             )
             .child(
                 TextStyle::Body
                     .apply(div())
-                    .debug_selector(move || field_name)
+                    .debug_selector(move || format!("field {field_name}"))
                     .relative()
                     .flex()
                     .items_center()
@@ -186,8 +186,8 @@ impl RenderOnce for Input {
                     .shadow(shadows)
                     .text_color(scheme.ink)
                     .when(self.disabled, |field| field.opacity(OPACITY_DISABLED))
-                    .child(div().debug_selector(move || value_name).absolute().inset_0())
-                    .child(div().debug_selector(move || edge_name).absolute().inset_0())
+                    .child(marker(move || format!("field {value_name}: {value}")))
+                    .child(marker(move || format!("field {edge_name} edge {}", edge.to_hex())))
                     .when_some(self.icon, |field, icon| {
                         field.child(Icon::new(icon).size(ICON_SM).text_color(scheme.ink_muted))
                     })
@@ -197,9 +197,15 @@ impl RenderOnce for Input {
     }
 }
 
+/// Covers the field it is in and carries `name`, for tests to find the
+/// field's value and edge by.
+fn marker(name: impl FnOnce() -> String + 'static) -> Div {
+    div().debug_selector(name).absolute().inset_0()
+}
+
 /// gpui-component's editor at `body` size, pulled out by its own padding;
-/// `text_name` marks where its text starts.
-fn editor(state: &Entity<InputState>, disabled: bool, text_name: String) -> Div {
+/// `field {label} text` marks where its text starts.
+fn editor(state: &Entity<InputState>, disabled: bool, label: SharedString) -> Div {
     div()
         .relative()
         .flex_1()
@@ -210,7 +216,12 @@ fn editor(state: &Entity<InputState>, disabled: bool, text_name: String) -> Div 
                 .with_size(EditorSize::Size(px(EDITOR_SIZE)))
                 .disabled(disabled),
         )
-        .child(div().debug_selector(move || text_name).absolute().left(EDITOR_PAD))
+        .child(
+            div()
+                .debug_selector(move || format!("field {label} text"))
+                .absolute()
+                .left(EDITOR_PAD),
+        )
 }
 
 #[cfg(test)]

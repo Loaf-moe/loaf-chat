@@ -256,7 +256,9 @@ fn person_rows(room: &PersonRoom, rooms_with: &RoomsByPerson<'_>) -> Vec<DirectR
         return vec![DirectRow::Conversation {
             room: room.id.clone(),
             name: person_name(person),
-            kind: ConversationKind::Person,
+            kind: ConversationKind::Person {
+                user: person.user.clone(),
+            },
         }];
     };
     let label = DirectRow::Person {
@@ -298,12 +300,13 @@ pub(crate) fn room_name(id: &RoomId, name: Option<&str>) -> String {
 
 /// The name `person` shows: their own, or their user id's local part.
 fn person_name(person: &Person) -> String {
-    person
-        .name
-        .as_deref()
-        .and_then(given_name)
-        .unwrap_or(person.user.local_part())
-        .to_owned()
+    name_or_local_part(person.name.as_deref(), &person.user).to_owned()
+}
+
+/// The name `user` shows: `name` when something in it shows, or their user
+/// id's local part.
+pub(crate) fn name_or_local_part<'name>(name: Option<&'name str>, user: &'name UserId) -> &'name str {
+    name.and_then(given_name).unwrap_or(user.local_part())
 }
 
 /// The name a group chat shows: its people's names joined, or its id when
@@ -535,7 +538,7 @@ mod unit_tests {
             [DirectRow::Conversation {
                 room: id("dm"),
                 name: "Myra".to_owned(),
-                kind: ConversationKind::Person,
+                kind: ConversationKind::Person { user: user("myra") },
             }]
         );
     }
@@ -567,7 +570,7 @@ mod unit_tests {
                 DirectRow::Conversation {
                     room: id("ada"),
                     name: "Adalind".to_owned(),
-                    kind: ConversationKind::Person,
+                    kind: ConversationKind::Person { user: user("ada") },
                 },
             ]
         );
@@ -616,12 +619,12 @@ mod unit_tests {
                 DirectRow::Conversation {
                     room: id("blank"),
                     name: "blank".to_owned(),
-                    kind: ConversationKind::Person,
+                    kind: ConversationKind::Person { user: user("blank") },
                 },
                 DirectRow::Conversation {
                     room: id("emoji"),
                     name: "🍞🐈".to_owned(),
-                    kind: ConversationKind::Person,
+                    kind: ConversationKind::Person { user: user("emoji") },
                 },
                 DirectRow::Conversation {
                     room: id("lonely"),
@@ -678,7 +681,7 @@ mod unit_tests {
                 DirectRow::Conversation {
                     room: id("hidden"),
                     name: "hidden".to_owned(),
-                    kind: ConversationKind::Person,
+                    kind: ConversationKind::Person { user: user("hidden") },
                 },
                 DirectRow::Conversation {
                     room: id("silent"),

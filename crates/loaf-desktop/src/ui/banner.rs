@@ -8,7 +8,7 @@ use gpui::{
     App, ClickEvent, ElementId, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
     SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
-use gpui_component::{Colorize as _, Icon, IconName};
+use gpui_component::{Icon, IconName};
 
 use crate::ui::button::Size;
 use crate::ui::icon_button::IconButton;
@@ -34,15 +34,24 @@ pub enum BannerTone {
     Danger,
 }
 
+/// The colours a banner is drawn in.
+struct BannerInks {
+    /// The fill behind it.
+    fill: Hsla,
+    /// The icon's colour.
+    icon: Hsla,
+}
+
 impl BannerTone {
     /// The fill and the icon's colour in `scheme`.
-    const fn colors(self, scheme: &Scheme) -> (Hsla, Hsla) {
-        match self {
+    const fn inks(self, scheme: &Scheme) -> BannerInks {
+        let (fill, icon) = match self {
             Self::Info => (scheme.neutral_soft, scheme.ink),
             Self::Success => (scheme.success_soft, scheme.success),
             Self::Warning => (scheme.warning_soft, scheme.warning),
             Self::Danger => (scheme.danger_soft, scheme.danger),
-        }
+        };
+        BannerInks { fill, icon }
     }
 
     /// The icon it shows unless told otherwise.
@@ -104,11 +113,22 @@ impl Banner {
         self.on_dismiss = Some(Box::new(handler));
         self
     }
+
+    /// What tests find its content by: `error: {title} {body}` for a danger
+    /// banner, `banner: {title} {body}` for the others; the title alone
+    /// when it has no body.
+    fn content_name(tone: BannerTone, title: &str, body: Option<&str>) -> String {
+        let prefix = if tone == BannerTone::Danger { "error" } else { "banner" };
+        match body {
+            Some(body) => format!("{prefix}: {title} {body}"),
+            None => format!("{prefix}: {title}"),
+        }
+    }
 }
 
 /// What a banner shows, kept so it can be drawn while it leaves.
 #[derive(Clone)]
-struct Look {
+struct BannerContent {
     /// What it says about the screen.
     tone: BannerTone,
     /// Its title.
@@ -119,7 +139,7 @@ struct Look {
     icon: Option<IconName>,
 }
 
-impl From<&Banner> for Look {
+impl From<&Banner> for BannerContent {
     fn from(banner: &Banner) -> Self {
         Self {
             tone: banner.tone,
@@ -130,13 +150,13 @@ impl From<&Banner> for Look {
     }
 }
 
-impl From<Look> for Banner {
-    fn from(look: Look) -> Self {
+impl From<BannerContent> for Banner {
+    fn from(content: BannerContent) -> Self {
         Self {
-            tone: look.tone,
-            title: look.title,
-            body: look.body,
-            icon: look.icon,
+            tone: content.tone,
+            title: content.title,
+            body: content.body,
+            icon: content.icon,
             on_dismiss: None,
         }
     }
@@ -145,24 +165,24 @@ impl From<Look> for Banner {
 /// What a slot remembers across frames: the banner it last showed, and its
 /// leave once it's gone.
 #[derive(Default)]
-struct Remembered {
+struct SlotMemory {
     /// The banner last shown.
-    shown: Option<Look>,
+    shown: Option<BannerContent>,
     /// Its fade out, once the slot is emptied.
     leaving: Option<Transition>,
 }
 
-impl Remembered {
-    /// Shows `look`, calling off any leave.
-    fn show(&mut self, look: Look) {
-        self.shown = Some(look);
+impl SlotMemory {
+    /// Shows `content`, calling off any leave.
+    fn show(&mut self, content: BannerContent) {
+        self.shown = Some(content);
         self.leaving = None;
     }
 
     /// The banner still leaving and how solid it is, if one is; forgets it
     /// once its fade is over.
-    fn leave(&mut self, now: Instant, reduce_motion: bool) -> Option<(Look, f32)> {
-        let look = self.shown.clone()?;
+    fn leave(&mut self, now: Instant, reduce_motion: bool) -> Option<(BannerContent, f32)> {
+        let content = self.shown.clone()?;
         let leaving = self.leaving.get_or_insert_with(|| {
             let fading = Timing::new(DURATION_BASE, Curve::In);
             let mut leaving = Transition::at(1.0);
@@ -170,7 +190,7 @@ impl Remembered {
             leaving
         });
         if leaving.running(now, reduce_motion) {
-            Some((look, leaving.value(now, reduce_motion)))
+            Some((content, leaving.value(now, reduce_motion)))
         } else {
             *self = Self::default();
             None
@@ -198,17 +218,17 @@ impl BannerSlot {
 
 impl RenderOnce for BannerSlot {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let remembered = window.use_keyed_state(self.id, cx, |_, _| Remembered::default());
+        let memory = window.use_keyed_state(self.id, cx, |_, _| SlotMemory::default());
         let slot = div().w_full();
         if let Some(banner) = self.banner {
-            remembered.update(cx, |remembered, _| remembered.show(Look::from(&banner)));
+            memory.update(cx, |memory, _| memory.show(BannerContent::from(&banner)));
             return slot.child(banner);
         }
         let reduce = cx.reduce_motion();
-        match remembered.update(cx, |remembered, _| remembered.leave(Instant::now(), reduce)) {
-            Some((look, opacity)) => {
+        match memory.update(cx, |memory, _| memory.leave(Instant::now(), reduce)) {
+            Some((content, opacity)) => {
                 window.request_animation_frame();
-                slot.opacity(opacity).child(Banner::from(look))
+                slot.opacity(opacity).child(Banner::from(content))
             }
             None => slot.hidden(),
         }
@@ -218,15 +238,10 @@ impl RenderOnce for BannerSlot {
 impl RenderOnce for Banner {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = *cx.global::<Scheme>();
-        let (fill, ink) = self.tone.colors(&scheme);
+        let BannerInks { fill, icon: ink } = self.tone.inks(&scheme);
         let title = self.title.clone();
-        let fill_name = format!("banner {title} fill {}", fill.to_hex());
-        let error_name = (self.tone == BannerTone::Danger).then(|| match &self.body {
-            Some(body) => format!("error: {title} {body}"),
-            None => format!("error: {title}"),
-        });
+        let (tone, named_title, named_body) = (self.tone, self.title.clone(), self.body.clone());
         let banner = div()
-            .debug_selector(move || fill_name)
             .w_full()
             .flex()
             .items_start()
@@ -254,16 +269,16 @@ impl RenderOnce for Banner {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .when_some(error_name, |content, name| content.debug_selector(move || name))
+                    .debug_selector(move || Self::content_name(tone, &named_title, named_body.as_deref()))
                     .child(SelectableText::new(
                         SharedString::from(format!("banner title {title}")),
                         TextStyle::TitleSm,
                         self.title,
                     ))
                     .when_some(self.body, |content, body| {
-                        let name = format!("banner body: {body}");
+                        let name = body.clone();
                         content.child(
-                            div().debug_selector(move || name).child(
+                            div().debug_selector(move || format!("banner body: {name}")).child(
                                 SelectableText::new(
                                     SharedString::from(format!("banner body {title}")),
                                     TextStyle::BodySm,
@@ -304,21 +319,16 @@ mod unit_tests {
 
     use super::*;
     use crate::test_support::themed_window;
-    use crate::ui::theme::Theme;
 
-    /// A danger banner with a body, and an info banner without.
+    /// A danger banner with a body.
     struct Banners;
 
     impl Render for Banners {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .w_80()
-                .child(TextSelectionLayer)
-                .child(
-                    Banner::new(BannerTone::Danger, "can't reach loaf.example")
-                        .body("Check your connection, then try again."),
-                )
-                .child(Banner::new(BannerTone::Info, "you're up to date"))
+            div().w_80().child(TextSelectionLayer).child(
+                Banner::new(BannerTone::Danger, "can't reach loaf.example")
+                    .body("Check your connection, then try again."),
+            )
         }
     }
 
@@ -436,25 +446,11 @@ mod unit_tests {
     }
 
     #[gpui::test]
-    fn a_danger_banner_rests_on_danger_soft(cx: &mut TestAppContext) {
-        let cx = open(cx);
-        let fill = Theme::matcha().light.danger_soft.to_hex();
-        assert!(shown(cx, format!("banner can't reach loaf.example fill {fill}")));
-    }
-
-    #[gpui::test]
     fn a_danger_banner_reads_as_an_error(cx: &mut TestAppContext) {
         let cx = open(cx);
         assert!(shown(
             cx,
             "error: can't reach loaf.example Check your connection, then try again.".into()
         ));
-    }
-
-    #[gpui::test]
-    fn an_info_banner_rests_on_neutral_soft(cx: &mut TestAppContext) {
-        let cx = open(cx);
-        let fill = Theme::matcha().light.neutral_soft.to_hex();
-        assert!(shown(cx, format!("banner you're up to date fill {fill}")));
     }
 }

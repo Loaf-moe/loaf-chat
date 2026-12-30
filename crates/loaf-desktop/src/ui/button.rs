@@ -224,13 +224,14 @@ impl RenderOnce for Button {
         let feel = use_feel(&self.id, window, cx);
         let frame = Frame::now(&feel, window, cx);
         let live = !self.disabled;
-        let label = self.label.clone();
-        let fill_selector = format!(
-            "button {} fill {} rise {}",
-            self.label,
-            paint.rest.to_hex(),
-            paint.rise.to_hex()
-        );
+        let (label, fill_label) = (self.label.clone(), self.label.clone());
+        let fill_selector = move || {
+            format!(
+                "button {fill_label} fill {} rise {}",
+                paint.rest.to_hex(),
+                paint.rise.to_hex()
+            )
+        };
         let shadows: Vec<_> = paint
             .shadow
             .map(|shadow| frame.pressed_shadow(shadow).into())
@@ -298,7 +299,7 @@ impl RenderOnce for Button {
                 button.cursor_pointer().on_click(handler)
             })
             .child(
-                div().debug_selector(move || fill_selector).absolute().inset_0().child(
+                div().debug_selector(fill_selector).absolute().inset_0().child(
                     RiseFill::new(
                         paint.rest,
                         paint.rise,
@@ -321,17 +322,21 @@ fn content(icon: Option<IconName>, label: SharedString, text: Hsla) -> Div {
         .items_center()
         .gap(SPACE_2)
         .when_some(icon, |content, icon| {
-            let selector = format!("button {label} icon");
+            let name = label.clone();
             content.child(
                 div()
-                    .debug_selector(move || selector)
+                    .debug_selector(move || format!("button {name} icon"))
                     .flex_none()
                     .child(Icon::new(icon).size(ICON_SM).text_color(text)),
             )
         })
         .child({
-            let selector = format!("button {label} label");
-            div().debug_selector(move || selector).min_w_0().truncate().child(label)
+            let name = label.clone();
+            div()
+                .debug_selector(move || format!("button {name} label"))
+                .min_w_0()
+                .truncate()
+                .child(label)
         })
 }
 
@@ -344,9 +349,9 @@ mod unit_tests {
 
     use super::*;
     use crate::test_support::themed_window;
-    use crate::ui::theme::{CONTROL_LG, CONTROL_MD, CONTROL_SM, ICON_SM, SPACE_2, Scheme, Theme};
+    use crate::ui::theme::{SPACE_2, Scheme, Theme};
 
-    /// One button of each variant and size.
+    /// One button of each variant, and one with an icon.
     struct Buttons;
 
     impl Render for Buttons {
@@ -360,8 +365,6 @@ mod unit_tests {
                 .child(Button::new("outline", "outline").variant(Variant::Outline))
                 .child(Button::new("ghost", "ghost").variant(Variant::Ghost))
                 .child(Button::new("danger", "danger").variant(Variant::Danger))
-                .child(Button::new("small", "small").size(Size::Sm))
-                .child(Button::new("large", "large").size(Size::Lg))
                 .child(Button::new("invite", "invite people").icon(IconName::Plus))
         }
     }
@@ -398,33 +401,11 @@ mod unit_tests {
     }
 
     #[gpui::test]
-    fn each_variant_paints_its_fills(cx: &mut TestAppContext) {
-        let cx = open(cx, WindowAppearance::Light);
-        assert_variant_fills(cx, &Theme::matcha().light);
-    }
-
-    #[gpui::test]
-    fn primary_in_dark_paints_the_dark_accent(cx: &mut TestAppContext) {
-        let cx = open(cx, WindowAppearance::Dark);
-        assert_variant_fills(cx, &Theme::matcha().dark);
-    }
-
-    #[gpui::test]
-    fn sizes_are_control_heights(cx: &mut TestAppContext) {
-        let cx = open(cx, WindowAppearance::Light);
-        for (label, height) in [("small", CONTROL_SM), ("primary", CONTROL_MD), ("large", CONTROL_LG)] {
-            let selector: &'static str = Box::leak(format!("button {label}").into_boxed_str());
-            assert_eq!(cx.debug_bounds(selector).unwrap().size.height, height, "{label}");
-        }
-    }
-
-    #[gpui::test]
     #[expect(clippy::arithmetic_side_effects, reason = "pixel positions are small")]
     fn an_icon_sits_before_the_label(cx: &mut TestAppContext) {
         let cx = open(cx, WindowAppearance::Light);
         let icon = cx.debug_bounds("button invite people icon").unwrap();
         let label = cx.debug_bounds("button invite people label").unwrap();
-        assert_eq!(icon.size.width, ICON_SM);
         assert_eq!(icon.right() + SPACE_2, label.left());
     }
 

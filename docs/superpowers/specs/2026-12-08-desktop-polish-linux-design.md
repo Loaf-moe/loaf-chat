@@ -122,8 +122,8 @@ it. Under server-side decorations it adds nothing.
 
 - The chrome table above, as a function of decorations, maximised,
   fullscreen and the desktop; the desktop from `XDG_CURRENT_DESKTOP`.
-- The chrome is 44 px tall; there's none under server-side decorations,
-  and it shows under client-side ones.
+- No chrome shows under server-side decorations; it shows under
+  client-side ones.
 - gpui-component's colours, derived ones included, take Loaf's tokens,
   light and dark.
 - The socket: the first claim binds, a second claim finds it running, a

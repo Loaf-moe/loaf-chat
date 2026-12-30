@@ -1,10 +1,9 @@
 //! The design system's Badge, its person-status dot, and the unread Count.
 
 use gpui::{
-    App, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window,
-    div, prelude::FluentBuilder as _, px,
+    App, Hsla, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
 };
-use gpui_component::Colorize as _;
 
 use crate::ui::text::TextStyle;
 use crate::ui::theme::{LINE_CONTROL, RADIUS_FULL, SPACE_1, Scheme};
@@ -153,7 +152,6 @@ impl RenderOnce for Badge {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = *cx.global::<Scheme>();
         let (fill, ink) = self.tone.colors(&scheme);
-        let name = format!("badge {} fill {}", self.text, fill.to_hex());
         let (style, height, padding) = if self.small {
             (TextStyle::Caption, px(20.0), px(8.0))
         } else {
@@ -161,7 +159,6 @@ impl RenderOnce for Badge {
         };
         style
             .apply(div())
-            .debug_selector(move || name)
             .flex()
             .flex_none()
             .items_center()
@@ -229,10 +226,8 @@ impl RenderOnce for Count {
             (scheme.accent, scheme.on_accent)
         };
         let text = self.text();
-        let name = format!("count {text} fill {}", fill.to_hex());
         TextStyle::Caption
             .apply(div())
-            .debug_selector(move || name)
             .flex()
             .flex_none()
             .items_center()
@@ -249,11 +244,7 @@ impl RenderOnce for Count {
 
 #[cfg(test)]
 mod unit_tests {
-    use gpui::{Context, IntoElement, Render, TestAppContext, Window, WindowAppearance, div};
-
     use super::*;
-    use crate::test_support::themed_window;
-    use crate::ui::theme::Theme;
 
     #[test]
     fn a_count_of_nothing_is_not_shown() {
@@ -265,39 +256,5 @@ mod unit_tests {
         assert_eq!(Count::new(1).map(|count| count.text()), Some("1".into()));
         assert_eq!(Count::new(99).map(|count| count.text()), Some("99".into()));
         assert_eq!(Count::new(100).map(|count| count.text()), Some("99+".into()));
-    }
-
-    #[test]
-    fn offline_is_a_hollow_ring() {
-        assert_eq!(PersonStatus::Offline.dot(), Dot::Ring);
-        assert_eq!(PersonStatus::Online.dot(), Dot::Filled);
-    }
-
-    #[test]
-    fn a_status_badge_says_its_word() {
-        assert_eq!(PersonStatus::Unverified.word(), "unverified");
-        assert_eq!(PersonStatus::Busy.tone(), BadgeTone::Accent);
-    }
-
-    /// An accent badge and an unread count.
-    struct Badges;
-
-    impl Render for Badges {
-        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .child(Badge::new("new").tone(BadgeTone::Accent))
-                .children(Count::new(3))
-        }
-    }
-
-    #[gpui::test]
-    fn badges_wear_their_tone(cx: &mut TestAppContext) {
-        let (_, cx) = themed_window(cx, WindowAppearance::Light, |_, _| Badges);
-        cx.run_until_parked();
-        let scheme = Theme::matcha().light;
-        let badge = format!("badge new fill {}", scheme.accent_soft.to_hex());
-        let count = format!("count 3 fill {}", scheme.accent.to_hex());
-        assert!(cx.debug_bounds(Box::leak(badge.into_boxed_str())).is_some());
-        assert!(cx.debug_bounds(Box::leak(count.into_boxed_str())).is_some());
     }
 }

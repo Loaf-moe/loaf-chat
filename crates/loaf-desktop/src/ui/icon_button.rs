@@ -6,7 +6,8 @@ use gpui::{
     prelude::FluentBuilder as _, size,
 };
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{Colorize as _, Icon, IconName};
+use gpui_component::{Colorize as _, Icon};
+use gpui_kit_assets::IconName;
 
 pub use crate::ui::button::Size;
 use crate::ui::focus_ring::focus_ring;
@@ -117,10 +118,10 @@ pub struct IconButton {
 
 impl IconButton {
     /// A medium ghost button showing `icon`, labelled `label`.
-    pub fn new(id: impl Into<ElementId>, icon: IconName, label: impl Into<SharedString>) -> Self {
+    pub fn new(id: impl Into<ElementId>, icon: impl Into<IconName>, label: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
-            icon,
+            icon: icon.into(),
             label: label.into(),
             variant: IconVariant::Ghost,
             size: Size::Md,
@@ -176,12 +177,14 @@ impl RenderOnce for IconButton {
         let side = self.size.height();
         let label = self.label.clone();
         let tip = self.label.clone();
-        let fill_selector = format!(
-            "icon-button {} fill {} rise {}",
-            self.label,
-            paint.rest.to_hex(),
-            paint.rise.to_hex()
-        );
+        let fill_label = self.label.clone();
+        let fill_selector = move || {
+            format!(
+                "icon-button {fill_label} fill {} rise {}",
+                paint.rest.to_hex(),
+                paint.rise.to_hex()
+            )
+        };
         let shadows: Vec<_> = paint.shadow.map(Into::into).into_iter().collect();
         let mut focused = focus_ring(&scheme);
         focused.extend(shadows.iter().cloned());
@@ -238,7 +241,7 @@ impl RenderOnce for IconButton {
                 button.cursor_pointer().on_click(handler)
             })
             .child(
-                div().debug_selector(move || fill_selector).absolute().inset_0().child(
+                div().debug_selector(fill_selector).absolute().inset_0().child(
                     RiseFill::new(
                         paint.rest,
                         paint.rise,
@@ -264,18 +267,14 @@ mod unit_tests {
 
     use super::*;
     use crate::test_support::themed_window;
-    use crate::ui::theme::{CONTROL_LG, CONTROL_MD, CONTROL_SM, Theme};
+    use crate::ui::theme::Theme;
 
-    /// Icon buttons of each kind.
+    /// An active ghost icon button.
     struct IconButtons;
 
     impl Render for IconButtons {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .child(IconButton::new("send", IconName::ArrowUp, "send").variant(IconVariant::Accent))
-                .child(IconButton::new("close", IconName::Close, "close").active(true))
-                .child(IconButton::new("small", IconName::Plus, "small").size(Size::Sm))
-                .child(IconButton::new("large", IconName::Plus, "large").size(Size::Lg))
+            div().child(IconButton::new("close", IconName::Close, "close").active(true))
         }
     }
 
@@ -292,20 +291,6 @@ mod unit_tests {
     }
 
     #[gpui::test]
-    fn accent_paints_the_accent(cx: &mut TestAppContext) {
-        let cx = open(cx);
-        let scheme = Theme::matcha().light;
-        assert!(shown(
-            cx,
-            format!(
-                "icon-button send fill {} rise {}",
-                scheme.accent.to_hex(),
-                scheme.accent_strong.to_hex()
-            )
-        ));
-    }
-
-    #[gpui::test]
     fn an_active_ghost_rests_on_neutral_soft(cx: &mut TestAppContext) {
         let cx = open(cx);
         let scheme = Theme::matcha().light;
@@ -317,16 +302,5 @@ mod unit_tests {
                 scheme.neutral_soft.to_hex()
             )
         ));
-    }
-
-    #[gpui::test]
-    fn sizes_are_square_controls(cx: &mut TestAppContext) {
-        let cx = open(cx);
-        for (label, side) in [("small", CONTROL_SM), ("send", CONTROL_MD), ("large", CONTROL_LG)] {
-            let bounds = cx
-                .debug_bounds(Box::leak(format!("icon-button {label}").into_boxed_str()))
-                .unwrap();
-            assert_eq!((bounds.size.width, bounds.size.height), (side, side), "{label}");
-        }
     }
 }

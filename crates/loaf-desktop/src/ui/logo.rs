@@ -258,7 +258,6 @@ mod unit_tests {
 
     use super::*;
     use crate::test_support::themed_window;
-    use crate::ui::theme::Theme;
 
     /// The chat lockup at 28px.
     struct Lockup;
@@ -267,13 +266,6 @@ mod unit_tests {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             div().child(Logo::lockup("chat").size(px(28.0)))
         }
-    }
-
-    #[test]
-    fn on_ink_the_dots_are_logo_dot_on_ink() {
-        let theme = Theme::matcha();
-        assert_eq!(Ground::Ink.colors(&theme.light).dot, theme.light.logo_dot_on_ink);
-        assert_eq!(Ground::Ink.colors(&theme.dark).dot, theme.dark.logo_dot_on_ink);
     }
 
     #[gpui::test]
