@@ -920,6 +920,14 @@ pub const P1080: &str = "1080p";
 pub const P1440: &str = "1440p";
 /// The resolution that is the shared content's own size.
 pub const SOURCE: &str = "source";
+/// Why "source" can't be chosen for content larger than the hardware
+/// encoder takes.
+pub const SOURCE_TOO_LARGE: &str =
+    "This is larger than the hardware encoder takes (4096 pixels a side), so it is sent at 1440p.";
+/// The share settings panel's note while the shared window is off screen.
+pub const WINDOW_OFF_SCREEN: &str = "This window isn't on screen. Others see its last picture until you show it again.";
+/// The pill on the sharer's own tile while the shared window is off screen.
+pub const WINDOW_NOT_ON_SCREEN: &str = "window not on screen";
 /// The title over the most frames a second a share is sent at.
 pub const FRAME_RATE: &str = "frame rate";
 /// 15 frames a second.

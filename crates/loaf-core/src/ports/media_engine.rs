@@ -4,7 +4,8 @@ use async_trait::async_trait;
 
 use crate::calls::{
     AudioDevices, AudioDevicesError, AudioDirection, CameraChoice, CameraError, Cameras, DeviceChoice, Level,
-    MicrophoneProcessing, PictureId, PictureKind, PlayedVolume, ScreenSharing, ShareError, ShareQuality, Volume,
+    MicrophoneProcessing, PictureId, PictureKind, PlayedVolume, ScreenSharing, ShareError, ShareQuality, ShareShowing,
+    Volume,
 };
 
 /// Carries a call's media: connects to a call backend and plays what the
@@ -187,6 +188,9 @@ pub enum MediaEvent {
     /// The person ended this device's screen share outside the app, or
     /// picked nothing to share.
     ShareEnded,
+    /// What this device's screen share shows, sent each time that changes,
+    /// before or after `ShareSent`.
+    ShareShowing(ShareShowing),
 }
 
 /// A picture one participant on a connection sends.

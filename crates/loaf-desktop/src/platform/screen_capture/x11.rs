@@ -25,7 +25,7 @@ use loaf_codecs::{
     Bitrate, CapturedPicture, EncodedFrame, Encoder, EncoderError, GpuNv12Picture, GpuRgbPicture, Previewer, Size,
     gpu_rgb_encoding,
 };
-use loaf_core::calls::{ScreenSharing, ShareError, ShareQuality, ShareStep, Unshareable};
+use loaf_core::calls::{ScreenSharing, ShareError, ShareQuality, ShareShowing, ShareStep, SharedContent, Unshareable};
 use tokio::io::unix::AsyncFd;
 use tokio::runtime::Builder;
 use tokio::select;
@@ -423,7 +423,7 @@ async fn capture(
     };
     let mut preview = Preview::open(&display, output.feed)?;
     let mut shared = Shared::new(&display, Grab::new(&display, target).map_err(starting)?, quality)?;
-    report_size(on_event, shared.encoded);
+    report(on_event, &shared);
     let socket = watch_socket(&display).map_err(|error| CaptureEnd::Failed(os_failure(&error)))?;
     let mut changes = Changes::default();
     let mut sent = Sent { at: None, cursor: None };
@@ -515,6 +515,7 @@ fn follow(
         WindowChange::Closed => return Err(CaptureEnd::ByPerson),
         WindowChange::ShownOrHidden => {
             shared.grab.check_viewable(display).map_err(failed)?;
+            on_event(CaptureEvent::Showing(showing(&shared.grab)));
             changes.damaged = true;
         }
         WindowChange::Same => {}
@@ -633,8 +634,7 @@ fn encoder_failure(step: ShareStep, error: &impl ToString) -> ShareError {
     }
 }
 
-/// `shared` replaced by `target` captured at `quality`, its size
-/// reported.
+/// `shared` replaced by `target` captured at `quality`, reported.
 fn replace(
     display: &Display,
     shared: Shared,
@@ -649,7 +649,7 @@ fn replace(
     let failed = |error: XError| capture_failed(display, window, error);
     shared.grab.free(display).map_err(failed)?;
     let replaced = Shared::new(display, Grab::new(display, target).map_err(failed)?, quality)?;
-    report_size(on_event, replaced.encoded);
+    report(on_event, &replaced);
     Ok(replaced)
 }
 
@@ -711,12 +711,28 @@ fn refresh_thumbnails(display: &Display, offer: &Offer, asked: &AskedPick) {
     drop(asked.thumbnails.send(thumbnails_of(display, offer)));
 }
 
-/// Reports the size the share is encoded at.
-fn report_size(on_event: &(dyn for<'sound> Fn(CaptureEvent<'sound>) + Send + Sync), size: Size) {
+/// Reports the size `shared` is encoded at, and what it shows.
+fn report(on_event: &(dyn for<'sound> Fn(CaptureEvent<'sound>) + Send + Sync), shared: &Shared) {
     on_event(CaptureEvent::Sized {
-        width: size.width(),
-        height: size.height(),
+        width: shared.encoded.width(),
+        height: shared.encoded.height(),
     });
+    on_event(CaptureEvent::Showing(showing(&shared.grab)));
+}
+
+/// What `grab` shows.
+fn showing(grab: &Grab) -> ShareShowing {
+    let content = match grab.window() {
+        None => SharedContent::Screen,
+        Some(_) => SharedContent::Window {
+            title: grab.name().to_owned(),
+            on_screen: grab.viewable(),
+        },
+    };
+    ShareShowing {
+        content,
+        source_fits: sizing::source_fits(grab.picture().size()),
+    }
 }
 
 /// Asks the server to report what the capture waits on besides what is
@@ -866,6 +882,7 @@ mod unit_tests {
     struct Rig {
         capture: ScreenCapture,
         reported: Receiver<Reported>,
+        showing: Receiver<ShareShowing>,
         feed: VideoFeed,
     }
 
@@ -878,6 +895,7 @@ mod unit_tests {
                 }
             });
             let (report, reported) = channel();
+            let (show, showing) = channel();
             let feed = VideoFeed::new();
             let output = ShareOutput {
                 frames: NativeVideoSource::new_encoded(VideoResolution {
@@ -890,6 +908,7 @@ mod unit_tests {
                 let reported = match event {
                     CaptureEvent::Sized { width, height } => Reported::Sized(width, height),
                     CaptureEvent::Ended(end) => Reported::Ended(end),
+                    CaptureEvent::Showing(shown) => return drop(show.send(shown)),
                     CaptureEvent::Frame(_) | CaptureEvent::Sound(_) => return,
                 };
                 drop(report.send(reported));
@@ -897,8 +916,14 @@ mod unit_tests {
             Self {
                 capture,
                 reported,
+                showing,
                 feed,
             }
+        }
+
+        /// What the capture next says it shows.
+        fn next_showing(&self) -> ShareShowing {
+            self.showing.recv_timeout(WAIT).unwrap()
         }
 
         fn next(&self) -> Reported {
@@ -1036,6 +1061,21 @@ mod unit_tests {
             sleep(Duration::from_millis(20)).await;
         }
         assert!(rig.reported.try_recv().is_err(), "the capture reported more");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs an Xorg session and a VA-API GPU"]
+    async fn a_picked_monitor_is_reported_as_a_screen() {
+        let rig = Rig::start(at(ShareResolution::P720), pick_first);
+        let monitor = first_monitor();
+
+        assert_eq!(
+            rig.next_showing(),
+            ShareShowing {
+                content: SharedContent::Screen,
+                source_fits: monitor.width.max(monitor.height) <= 4096,
+            }
+        );
     }
 
     /// The mean luma of the top-left `side` by `side` pixels of the
@@ -1273,6 +1313,31 @@ mod unit_tests {
         windows.fill(shared, windows.root.black_pixel);
         wait_for_corner(&rig.feed, |luma| luma < 50).await;
         assert!(rig.reported.try_recv().is_err(), "the capture reported more");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs an Xorg session and a VA-API GPU"]
+    async fn a_shared_window_is_reported_by_its_title_off_screen_while_its_frame_is_hidden() {
+        let windows = Windows::new();
+        let frame = windows.make(windows.root.root, (256, 256), windows.root.black_pixel);
+        let shared = windows.make(frame, (256, 256), windows.root.white_pixel);
+        let rig = Rig::start(at(ShareResolution::P720), pick_window(shared));
+        let window = |on_screen| ShareShowing {
+            content: SharedContent::Window {
+                title: "a test window".to_owned(),
+                on_screen,
+            },
+            source_fits: true,
+        };
+        assert_eq!(rig.next_showing(), window(true));
+
+        windows.conn.unmap_window(frame).unwrap();
+        windows.conn.flush().unwrap();
+        assert_eq!(rig.next_showing(), window(false));
+
+        windows.conn.map_window(frame).unwrap();
+        windows.conn.flush().unwrap();
+        assert_eq!(rig.next_showing(), window(true));
     }
 
     #[tokio::test(flavor = "multi_thread")]

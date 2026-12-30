@@ -29,8 +29,8 @@ use gpui::{
     Pixels, Point, Render, SharedString, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use loaf_core::calls::{
-    AudioDevices, AudioDevicesError, CallStatus, DeviceSwitch, NotSeen, Picture, PictureId, PictureKind, ShareFailure,
-    ShareState,
+    AudioDevices, AudioDevicesError, CallStatus, DeviceSwitch, NotSeen, Picture, PictureId, PictureKind, PictureSender,
+    ShareFailure, ShareState, SharedContent,
 };
 use loaf_core::rooms::{Channel, DirectRow, LiveList, Participant, RoomId, Rooms, Space, SpaceRow, SyncState};
 use loaf_core::session::{Account, Ended, UserId};
@@ -823,7 +823,7 @@ impl Shell {
     /// Whether this device's screen is shared in the account's call, as
     /// last shown.
     fn is_sharing(&self) -> bool {
-        matches!(&self.call_shown, CallStatus::Active(call) if call.share == ShareState::On)
+        matches!(&self.call_shown, CallStatus::Active(call) if matches!(call.share, ShareState::On { showing: _ }))
     }
 
     /// Says for five seconds why the call's screen share failed.
@@ -1011,12 +1011,24 @@ impl Shell {
     /// The pictures of the account's call as the pane draws them.
     fn pane_pictures(&self, cx: &App) -> Vec<PanePicture> {
         let frames = cx.global::<Bridge>().picture_frames();
-        let pictures = self.call.read(cx).pictures().iter();
-        pictures
-            .map(|picture| PanePicture {
-                picture: picture.clone(),
-                feed: frames.feed(picture.id),
-                fit: self.fit_of(picture),
+        let call = self.call.read(cx);
+        let off_screen = matches!(
+            call.share_showing().map(|showing| &showing.content),
+            Some(SharedContent::Window {
+                title: _,
+                on_screen: false
+            })
+        );
+        call.pictures()
+            .iter()
+            .map(|picture| {
+                let is_own_share = picture.kind == PictureKind::Screen && picture.sender == PictureSender::ThisDevice;
+                PanePicture {
+                    picture: picture.clone(),
+                    feed: frames.feed(picture.id),
+                    fit: self.fit_of(picture),
+                    note: (is_own_share && off_screen).then(|| messages::WINDOW_NOT_ON_SCREEN.into()),
+                }
             })
             .collect()
     }

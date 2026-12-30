@@ -49,6 +49,8 @@ pub struct PanePicture {
     pub feed: Option<VideoFeed>,
     /// How it sits in its tile.
     pub fit: Fit,
+    /// A warning beside its name.
+    pub note: Option<SharedString>,
 }
 
 impl PanePicture {
@@ -70,10 +72,13 @@ impl PanePicture {
         let id = self.picture.id;
         // People see their own camera as a mirror shows them.
         let mirrored = self.picture.sender == PictureSender::ThisDevice && self.picture.kind == PictureKind::Camera;
-        let tile = VideoTile::new(id.get().to_string(), person.id.clone(), name, feed)
+        let mut tile = VideoTile::new(id.get().to_string(), person.id.clone(), name, feed)
             .fit(self.fit)
             .mirrored(mirrored)
             .voice(voice);
+        if let Some(note) = self.note.clone() {
+            tile = tile.note(note);
+        }
         match on_secondary_click.cloned() {
             Some(handler) => tile.on_secondary_click(move |at, window, cx| handler(id, at, window, cx)),
             None => tile,

@@ -410,7 +410,8 @@ impl BackendConnection {
                 | MediaEvent::CameraNotSent(_)
                 | MediaEvent::ShareSent
                 | MediaEvent::ShareNotSent(_)
-                | MediaEvent::ShareEnded),
+                | MediaEvent::ShareEnded
+                | MediaEvent::ShareShowing(_)),
             ) => return Ok(Some(event)),
             None => return Err(CallError::from_media_end(MediaEnd::Unreachable, &self.host)),
         }

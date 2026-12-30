@@ -235,8 +235,11 @@ As the wires draw it:
   track. A remote share whose track is muted is shown paused.
 - Share options kept in call settings with resolution and frame rate:
   show cursor, share sound.
-- The shared content's size, so the panel knows whether "source" is
-  offered.
+- `ShareState::On { showing: ShareShowing }`: what a share shows, a
+  screen or a window (its title, whether it is on screen), and whether
+  "source" fits the encoder. The media engine reports it as
+  `MediaEvent::ShareShowing` whenever it changes; macOS reports none, so
+  its share is a screen that fits.
 - A monitor unplugged during a share is a capture failure that names the
   output.
 
@@ -294,6 +297,9 @@ Marked so Chris can overrule them:
 - The repeat while nothing changes is once a second.
 - The picker's pictures are refreshed about once a second.
 - A share on "source" whose window grows past 4096 pixels moves to 1440p.
+- With "source" too large, the panel shows 1440p chosen and "source"
+  unavailable; the setting stays "source", so a later share that fits is
+  sent at its own size.
 - A monitor unplugged during a share is a failure with a banner.
 - On the receive side, VA-API's decoded picture is drawn with no fence;
   whether `kodecs` waits for the decode before exporting is checked, and

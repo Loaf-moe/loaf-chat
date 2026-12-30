@@ -5,7 +5,8 @@ use core::time::Duration;
 
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use loaf_core::calls::{
-    PictureId, PictureKind, ShareError, ShareFrameRate, ShareQuality, ShareResolution, ShareStep, Unshareable,
+    PictureId, PictureKind, ShareError, ShareFrameRate, ShareQuality, ShareResolution, ShareShowing, ShareStep,
+    SharedContent, Unshareable,
 };
 use loaf_core::fakes::ShareCall;
 use loaf_core::ports::media_engine::{MediaEvent, MediaPicture, ShareUnsent};
@@ -57,6 +58,30 @@ fn open_share_settings(cx: &mut VisualTestContext) {
 /// reads `option`.
 fn chosen(label: &str, option: &str) -> String {
     format!("segmented {label} {option} chosen")
+}
+
+/// What a share of the window titled `title` shows.
+fn window(title: &str, on_screen: bool, source_fits: bool) -> ShareShowing {
+    ShareShowing {
+        content: SharedContent::Window {
+            title: title.to_owned(),
+            on_screen,
+        },
+        source_fits,
+    }
+}
+
+/// Says the own share is the picture `id`, and waits for its tile.
+fn show_own_share(cx: &mut VisualTestContext, ports: &Ports, id: u64) {
+    ports.media.emit(
+        "sfu.",
+        MediaEvent::Pictures(vec![MediaPicture {
+            identity: ALICE_IDENTITY.to_owned(),
+            kind: PictureKind::Screen,
+            id: PictureId::from(id),
+        }]),
+    );
+    wait_for(cx, &format!("video tile {id}"));
 }
 
 /// A capture macOS failed at `step`.
@@ -282,6 +307,71 @@ fn the_disabled_controls_tooltip_says_why_the_screen_cant_be_shared(cx: &mut Tes
     cx.executor().advance_clock(TOOLTIP_WAIT);
 
     wait_for(cx, &tooltip(messages::NO_GPU_EXPORT));
+}
+
+#[gpui::test]
+fn a_window_shares_panel_is_titled_with_the_window(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _voice) = open_in_call(cx, &ports);
+    share_screen(cx);
+    ports.media.emit(
+        "sfu.",
+        MediaEvent::ShareShowing(window("Firefox: release notes", true, true)),
+    );
+
+    open_share_settings(cx);
+
+    wait_for(cx, &text("Firefox: release notes"));
+    assert!(!is_shown(cx, &text(messages::YOUR_SCREEN)));
+    assert!(!is_shown(cx, &text(messages::WINDOW_OFF_SCREEN)));
+}
+
+#[gpui::test]
+fn a_shared_window_off_screen_is_noted_in_the_panel_and_on_the_own_tile(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _voice) = open_in_call(cx, &ports);
+    share_screen(cx);
+    show_own_share(cx, &ports, 4);
+
+    ports
+        .media
+        .emit("sfu.", MediaEvent::ShareShowing(window("notes", false, true)));
+    open_share_settings(cx);
+
+    wait_for(cx, &text(messages::WINDOW_OFF_SCREEN));
+    let note = format!("video tile 4 note {}", messages::WINDOW_NOT_ON_SCREEN);
+    assert!(is_shown(cx, &note));
+
+    ports
+        .media
+        .emit("sfu.", MediaEvent::ShareShowing(window("notes", true, true)));
+
+    wait_until_gone(cx, &note);
+    assert!(!is_shown(cx, &text(messages::WINDOW_OFF_SCREEN)));
+}
+
+#[gpui::test]
+fn a_share_too_large_for_source_is_sent_at_1440p_and_says_why(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _voice) = open_in_call(cx, &ports);
+    share_screen(cx);
+    open_share_settings(cx);
+    click(cx, &format!("segmented {} {}", messages::RESOLUTION, messages::SOURCE));
+    wait_for(cx, &chosen(messages::RESOLUTION, messages::SOURCE));
+
+    ports
+        .media
+        .emit("sfu.", MediaEvent::ShareShowing(window("notes", true, false)));
+
+    wait_for(cx, &chosen(messages::RESOLUTION, messages::P1440));
+    let source = format!("segmented {} {}", messages::RESOLUTION, messages::SOURCE);
+    assert!(is_shown(cx, &format!("{source} unavailable")));
+    let middle = bounds(cx, &source).center();
+    cx.simulate_mouse_move(middle, None, Modifiers::none());
+    cx.executor().advance_clock(TOOLTIP_WAIT);
+    wait_for(cx, &tooltip(messages::SOURCE_TOO_LARGE));
+    // A later share that fits is sent at its own size again.
+    assert_eq!(ports.media.share_quality().resolution, ShareResolution::Source);
 }
 
 #[gpui::test]

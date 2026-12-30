@@ -41,7 +41,7 @@ use livekit::{DisconnectReason, Room, RoomError, RoomEvent, RoomOptions};
 use livekit_signaling::SignalError;
 use loaf_core::calls::{
     AudioDevices, AudioDevicesError, AudioDirection, CameraChoice, CameraError, Cameras, DeviceChoice,
-    MicrophoneProcessing, PlayedVolume, ScreenSharing, ShareQuality, Volume,
+    MicrophoneProcessing, PlayedVolume, ScreenSharing, ShareQuality, ShareShowing, Volume,
 };
 use loaf_core::ports::media_engine::{
     CameraUnsent, DeviceNotUsed, MediaConnection, MediaEncryption, MediaEnd, MediaEngine, MediaError, MediaEvent,
@@ -337,6 +337,8 @@ enum Next {
     ShareStartEnded(Result<ShareStart, ShareUnsent>),
     /// The share is over.
     ShareOver(ShareOver),
+    /// The share shows something else.
+    ShareShowing(ShareShowing),
     /// The share is to be sent another way.
     ShareQualityChosen,
 }
@@ -458,6 +460,7 @@ impl MediaConnection for LiveKitConnection {
                         ShareOver::Unsent(unsent) => MediaEvent::ShareNotSent(unsent),
                     });
                 }
+                Next::ShareShowing(showing) => self.pending.push_back(MediaEvent::ShareShowing(showing)),
                 Next::ShareQualityChosen => {
                     let quality = *self.share_quality.borrow_and_update();
                     if let Share::On(shared) = &mut self.share {
@@ -542,8 +545,12 @@ impl LiveKitConnection {
                     }
                 }
                 Share::On(shared) => {
-                    if let Poll::Ready(over) = shared.get_mut().poll_over(cx) {
+                    let shared = shared.get_mut();
+                    if let Poll::Ready(over) = shared.poll_over(cx) {
                         return Poll::Ready(Next::ShareOver(over));
+                    }
+                    if let Poll::Ready(Some(showing)) = shared.poll_showing(cx) {
+                        return Poll::Ready(Next::ShareShowing(showing));
                     }
                 }
             }

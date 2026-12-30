@@ -12,7 +12,8 @@ use gpui::{
 
 use crate::ui::focus_ring::focus_ring;
 use crate::ui::text::TextStyle;
-use crate::ui::theme::{RADIUS_FULL, Scheme};
+use crate::ui::theme::{OPACITY_DISABLED, RADIUS_FULL, Scheme};
+use crate::ui::tooltip::build_tooltip;
 
 /// How tall an option is.
 const OPTION_HEIGHT: f32 = 28.0;
@@ -35,6 +36,8 @@ pub struct Segmented<Choice: Clone + PartialEq + 'static> {
     options: Vec<(Choice, SharedString)>,
     /// What the chosen one stands for.
     chosen: Choice,
+    /// The options that can't be chosen, each with why.
+    unavailable: Vec<(Choice, SharedString)>,
     /// What choosing an option runs.
     on_change: Option<OnChange<Choice>>,
 }
@@ -53,7 +56,38 @@ impl<Choice: Clone + PartialEq + 'static> Segmented<Choice> {
             label: label.into(),
             options: options.into_iter().collect(),
             chosen,
+            unavailable: Vec::new(),
             on_change: None,
+        }
+    }
+
+    /// Makes the option that stands for `choice` one that can't be chosen,
+    /// for the reason `why`, shown on hover.
+    #[must_use]
+    pub fn unavailable(mut self, choice: Choice, why: impl Into<SharedString>) -> Self {
+        self.unavailable.push((choice, why.into()));
+        self
+    }
+
+    /// Why the option that stands for `choice` can't be chosen; `None` when
+    /// it can.
+    fn why_unavailable(&self, choice: &Choice) -> Option<&SharedString> {
+        self.unavailable
+            .iter()
+            .find(|(unavailable, _)| unavailable == choice)
+            .map(|(_, why)| why)
+    }
+
+    /// What the nearest option that can be chosen stands for, `step` by
+    /// `step` from the one at `chosen`: where the arrows move the choice.
+    fn neighbour(&self, chosen: Option<usize>, step: fn(usize) -> Option<usize>) -> Option<Choice> {
+        let mut index = chosen?;
+        loop {
+            index = step(index)?;
+            let (choice, _) = self.options.get(index)?;
+            if self.why_unavailable(choice).is_none() {
+                return Some(choice.clone());
+            }
         }
     }
 
@@ -70,27 +104,27 @@ impl<Choice: Clone + PartialEq + 'static> RenderOnce for Segmented<Choice> {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = *cx.global::<Scheme>();
         let chosen = self.options.iter().position(|(choice, _)| *choice == self.chosen);
-        // The options the left and right arrows move the choice to.
-        let neighbour = |step: fn(usize) -> Option<usize>| {
-            chosen
-                .and_then(step)
-                .and_then(|index| self.options.get(index))
-                .map(|(choice, _)| choice.clone())
-        };
         let (before, after) = (
-            neighbour(|index| index.checked_sub(1)),
-            neighbour(|index| index.checked_add(1)),
+            self.neighbour(chosen, |index| index.checked_sub(1)),
+            self.neighbour(chosen, |index| index.checked_add(1)),
         );
+        let whys: Vec<Option<SharedString>> = self
+            .options
+            .iter()
+            .map(|(choice, _)| self.why_unavailable(choice).cloned())
+            .collect();
         let options: Vec<AnyElement> = self
             .options
             .into_iter()
+            .zip(whys)
             .enumerate()
-            .map(|(index, (choice, option))| {
+            .map(|(index, ((choice, option), why))| {
                 let is_chosen = Some(index) == chosen;
                 let key =
                     ElementId::NamedChild(Arc::new(self.id.clone()), SharedString::from(format!("option {index}")));
                 let name = format!("segmented {} {option}", self.label);
                 let chosen_name = format!("{name} chosen");
+                let unavailable_name = format!("{name} unavailable");
                 let focus_key =
                     ElementId::NamedChild(Arc::new(self.id.clone()), SharedString::from(format!("focus {index}")));
                 let focus = window
@@ -111,7 +145,9 @@ impl<Choice: Clone + PartialEq + 'static> RenderOnce for Segmented<Choice> {
                     .rounded(RADIUS_FULL)
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(if is_chosen { scheme.ink } else { scheme.ink_muted })
-                    .hover(move |style| style.text_color(hover_ink))
+                    .when(why.is_none(), |chip| {
+                        chip.hover(move |style| style.text_color(hover_ink))
+                    })
                     .when(is_chosen, |chip| {
                         chip.bg(scheme.surface).shadow(vec![scheme.shadow_sm.into()])
                     })
@@ -120,7 +156,12 @@ impl<Choice: Clone + PartialEq + 'static> RenderOnce for Segmented<Choice> {
                             .when(is_chosen, |words| words.debug_selector(move || chosen_name))
                             .child(option),
                     )
-                    .when_some(self.on_change.clone(), |chip, handler| {
+                    .when_some(why.clone(), |chip, why| {
+                        chip.opacity(OPACITY_DISABLED)
+                            .child(div().debug_selector(move || unavailable_name))
+                            .tooltip(move |window, cx| build_tooltip(why.clone(), window, cx))
+                    })
+                    .when_some(self.on_change.clone().filter(|_| why.is_none()), |chip, handler| {
                         chip.cursor_pointer()
                             .track_focus(&focus.tab_stop(true))
                             .focus_visible(move |style| style.shadow(focused))
@@ -188,6 +229,41 @@ mod unit_tests {
         }
     }
 
+    /// "fill / fit / stretch" in a 240px column, "fit" unavailable,
+    /// keeping the choice.
+    struct Unavailable {
+        chosen: Rc<Cell<usize>>,
+    }
+
+    impl Render for Unavailable {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let chosen = Rc::clone(&self.chosen);
+            let view = cx.entity();
+            div().w(px(240.0)).child(
+                Segmented::new(
+                    "picture",
+                    "picture",
+                    [(0_usize, "fill".into()), (1, "fit".into()), (2, "stretch".into())],
+                    self.chosen.get(),
+                )
+                .unavailable(1, "too big")
+                .on_change(move |index, _, cx| {
+                    chosen.set(index);
+                    view.update(cx, |_, cx| cx.notify());
+                }),
+            )
+        }
+    }
+
+    /// Opens the choice with "fit" unavailable and "fill" chosen.
+    fn open_unavailable(cx: &mut TestAppContext) -> (Rc<Cell<usize>>, &mut VisualTestContext) {
+        let held = Rc::new(Cell::new(0));
+        let shared = Rc::clone(&held);
+        let (_, cx) = themed_window(cx, WindowAppearance::Light, |_, _| Unavailable { chosen: shared });
+        cx.run_until_parked();
+        (held, cx)
+    }
+
     /// Opens the choice with the option at `chosen` chosen.
     fn open(cx: &mut TestAppContext, chosen: usize) -> (Rc<Cell<usize>>, &mut VisualTestContext) {
         let held = Rc::new(Cell::new(chosen));
@@ -228,6 +304,35 @@ mod unit_tests {
         assert_eq!(chosen.get(), 1);
         cx.simulate_keystrokes("left");
         assert_eq!(chosen.get(), 0);
+    }
+
+    #[gpui::test]
+    fn clicking_an_unavailable_option_chooses_nothing(cx: &mut TestAppContext) {
+        let (chosen, cx) = open_unavailable(cx);
+
+        let fit = bounds(cx, "segmented picture fit");
+        cx.simulate_click(fit.center(), Modifiers::none());
+
+        assert_eq!(chosen.get(), 0);
+    }
+
+    #[gpui::test]
+    fn the_arrows_pass_over_an_unavailable_option(cx: &mut TestAppContext) {
+        let (chosen, cx) = open_unavailable(cx);
+        cx.update(Window::focus_next);
+
+        cx.simulate_keystrokes("right");
+        assert_eq!(chosen.get(), 2);
+        cx.simulate_keystrokes("left");
+        assert_eq!(chosen.get(), 0);
+    }
+
+    #[gpui::test]
+    fn an_unavailable_option_is_marked(cx: &mut TestAppContext) {
+        let (_, cx) = open_unavailable(cx);
+
+        assert!(cx.debug_bounds("segmented picture fit unavailable").is_some());
+        assert!(cx.debug_bounds("segmented picture fill unavailable").is_none());
     }
 
     #[gpui::test]

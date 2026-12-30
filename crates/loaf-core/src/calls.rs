@@ -61,7 +61,7 @@ pub(crate) use sdk::{extend_call_membership, forget_encryption, keep_call_settin
 pub use settings::{CallSettings, CallSettingsChanges};
 pub use share::{
     NotShared, ScreenSharing, ShareError, ShareFailure, ShareFailures, ShareFrameRate, SharePhase, ShareQuality,
-    ShareResolution, ShareState, ShareStep, Unshareable,
+    ShareResolution, ShareShowing, ShareState, ShareStep, SharedContent, Unshareable,
 };
 pub use voices::Voices;
 

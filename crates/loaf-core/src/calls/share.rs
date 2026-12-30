@@ -17,7 +17,45 @@ pub enum ShareState {
     /// yet.
     Starting,
     /// Captured and sent.
-    On,
+    On {
+        /// What it shows.
+        showing: ShareShowing,
+    },
+}
+
+/// What a share that is sent shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShareShowing {
+    /// The screen or window shared.
+    pub content: SharedContent,
+    /// Whether it can be sent at its own size: `false` when it is larger
+    /// than the encoder takes, and is sent at 1440p.
+    pub source_fits: bool,
+}
+
+impl Default for ShareShowing {
+    /// A screen that can be sent at its own size: what a share that says
+    /// nothing more shows.
+    fn default() -> Self {
+        Self {
+            content: SharedContent::Screen,
+            source_fits: true,
+        }
+    }
+}
+
+/// The screen or window a share shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SharedContent {
+    /// A whole screen, or whatever the system's picker shared.
+    Screen,
+    /// One window.
+    Window {
+        /// Its title.
+        title: String,
+        /// Whether it is on screen; one that isn't sends its last picture.
+        on_screen: bool,
+    },
 }
 
 /// The largest picture a share is sent at. Smaller content is sent at its

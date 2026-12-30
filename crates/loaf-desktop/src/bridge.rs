@@ -10,7 +10,7 @@ use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
 use loaf_core::calls::{
     AudioDevices, AudioDevicesError, CallSettings, CallStatus, Calls, CameraChoice, Cameras, DeviceChoice,
     DeviceSwitch, MicrophoneProcessing, NotSeen, PersonVolume, Picture, ScreenSharing, ShareFailure, ShareFrameRate,
-    ShareResolution, Voice, Volume,
+    ShareResolution, ShareShowing, ShareState, Voice, Volume,
 };
 use loaf_core::core::{Core, CoreConfig, StartError};
 use loaf_core::links::http::WebClientError;
@@ -458,6 +458,18 @@ impl ObservedCall {
     /// Leaves the call; see [`Calls::leave`] for when the task ends.
     pub fn leave(&self, cx: &App) -> Task<()> {
         cx.background_spawn(self.calls.leave())
+    }
+
+    /// What this device's screen share shows; `None` while it isn't sent.
+    #[must_use]
+    pub const fn share_showing(&self) -> Option<&ShareShowing> {
+        let CallStatus::Active(call) = &self.status else {
+            return None;
+        };
+        match &call.share {
+            ShareState::On { showing } => Some(showing),
+            ShareState::Off { unshared: _ } | ShareState::Starting => None,
+        }
     }
 
     /// The account's call settings.

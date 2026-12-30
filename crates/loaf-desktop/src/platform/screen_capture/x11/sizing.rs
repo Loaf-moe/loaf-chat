@@ -13,13 +13,18 @@ const PREVIEW_BOX: (u32, u32) = (640, 360);
 /// How a monitor of `content` size is encoded at `quality`. "source" on
 /// a monitor longer than the encoder takes on a side is 1440p.
 pub(super) fn encoder_config(content: Size, mut quality: ShareQuality) -> Option<EncoderConfig> {
-    if quality.resolution == ShareResolution::Source && content.width().max(content.height()) > ENCODER_SIDE {
+    if quality.resolution == ShareResolution::Source && !source_fits(content) {
         quality.resolution = ShareResolution::P1440;
     }
     let rows = quality.resolution.rows().map_or(ENCODER_SIDE, u32::from);
     let size = fitted(content, (ENCODER_SIDE, rows.min(ENCODER_SIDE)))?;
     let rate = FrameRate::new(u32::from(quality.frame_rate.frames_a_second()))?;
     Some(EncoderConfig::new(size, rate, bitrate(quality)?))
+}
+
+/// Whether content of `content` size can be sent at its own size.
+pub(super) fn source_fits(content: Size) -> bool {
+    content.width().max(content.height()) <= ENCODER_SIDE
 }
 
 /// The size the sharer's own picture of a share encoded at `encoded` is
@@ -114,6 +119,18 @@ mod unit_tests {
         let config = encoder_config(Size::new(7680, 4320).unwrap(), at(ShareResolution::Source)).unwrap();
         assert_eq!((config.size().width(), config.size().height()), (2560, 1440));
         assert_eq!(config.bitrate().bits_a_second(), 5_000_000);
+    }
+
+    #[test]
+    fn source_fits_content_as_long_as_the_encoder_takes_on_a_side() {
+        assert!(source_fits(Size::new(4096, 2160).unwrap()));
+        assert!(source_fits(Size::new(2160, 4096).unwrap()));
+    }
+
+    #[test]
+    fn source_doesnt_fit_content_longer_than_the_encoder_takes_on_a_side() {
+        assert!(!source_fits(Size::new(4098, 2160).unwrap()));
+        assert!(!source_fits(Size::new(1440, 5120).unwrap()));
     }
 
     #[test]

@@ -45,7 +45,7 @@ pub struct ShareOutput {
 
 #[cfg(target_os = "linux")]
 use livekit::webrtc::video_source::native::NativeVideoSource;
-use loaf_core::calls::ShareError;
+use loaf_core::calls::{ShareError, ShareShowing};
 
 #[cfg(target_os = "linux")]
 use crate::ui::video::VideoFeed;
@@ -65,6 +65,13 @@ pub enum CaptureEvent<'sound> {
         /// The height.
         height: u32,
     },
+    /// What is captured, from here on: reported once the first pick is
+    /// captured, and again each time that changes.
+    #[cfg_attr(
+        target_os = "macos",
+        expect(dead_code, reason = "macOS's capture says nothing of what it shows")
+    )]
+    Showing(ShareShowing),
     /// The content changed and the system took a frame of it.
     Frame(ScreenFrame),
     /// 10 ms of the content's sound: interleaved 16-bit samples at

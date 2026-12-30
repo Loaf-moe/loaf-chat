@@ -2,12 +2,16 @@
 //! share is sent, picking something else to share, and stopping it. A
 //! change applies at once.
 
-use gpui::{App, Entity, IntoElement, ParentElement as _, RenderOnce, Styled as _, Window, div};
-use loaf_core::calls::{ShareFrameRate, ShareResolution};
+use gpui::{
+    App, Entity, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div,
+    prelude::FluentBuilder as _,
+};
+use loaf_core::calls::{ShareFrameRate, ShareResolution, SharedContent};
 
 use super::call_settings_panel::draw_group;
 use crate::bridge::ObservedCall;
 use crate::messages;
+use crate::ui::banner::{Banner, BannerTone};
 use crate::ui::button::{Button, Size, Variant};
 use crate::ui::icon::IconName;
 use crate::ui::segmented::Segmented;
@@ -17,7 +21,7 @@ use crate::ui::theme::{SPACE_2, SPACE_4};
 /// What closes the panel.
 type Close = Box<dyn Fn(&mut Window, &mut App)>;
 
-/// The share settings panel: "your screen", "resolution", "frame rate",
+/// The share settings panel: what is shared, "resolution", "frame rate",
 /// then "share something else" and "stop sharing".
 #[derive(IntoElement)]
 pub struct ShareSettingsPanel {
@@ -40,7 +44,18 @@ impl ShareSettingsPanel {
 
 impl RenderOnce for ShareSettingsPanel {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let quality = self.call.read(cx).settings().share;
+        let call = self.call.read(cx);
+        let mut quality = call.settings().share;
+        let showing = call.share_showing().cloned().unwrap_or_default();
+        // Content too large for "source" is sent at 1440p; the setting
+        // stays, for a later share that fits.
+        if !showing.source_fits && quality.resolution == ShareResolution::Source {
+            quality.resolution = ShareResolution::P1440;
+        }
+        let (title, off_screen): (SharedString, bool) = match showing.content {
+            SharedContent::Screen => (messages::YOUR_SCREEN.into(), false),
+            SharedContent::Window { title, on_screen } => (title.into(), !on_screen),
+        };
         let close = self.close;
         let (sized, timed, picking, stopping) = (self.call.clone(), self.call.clone(), self.call.clone(), self.call);
         let resolutions = [
@@ -58,7 +73,10 @@ impl RenderOnce for ShareSettingsPanel {
             .flex()
             .flex_col()
             .gap(SPACE_4)
-            .child(Text::new(TextStyle::TitleSm, messages::YOUR_SCREEN).lead(IconName::Monitor))
+            .child(Text::new(TextStyle::TitleSm, title).lead(IconName::Monitor))
+            .when(off_screen, |panel| {
+                panel.child(Banner::new(BannerTone::Info, messages::WINDOW_OFF_SCREEN))
+            })
             .child(draw_group(
                 messages::RESOLUTION,
                 Segmented::new(
@@ -67,6 +85,9 @@ impl RenderOnce for ShareSettingsPanel {
                     resolutions,
                     quality.resolution,
                 )
+                .when(!showing.source_fits, |choice| {
+                    choice.unavailable(ShareResolution::Source, messages::SOURCE_TOO_LARGE)
+                })
                 .on_change(move |resolution, _, cx| sized.read(cx).set_share_resolution(resolution)),
             ))
             .child(draw_group(

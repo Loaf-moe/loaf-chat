@@ -17,7 +17,7 @@ use livekit::webrtc::audio_source::{AudioSourceOptions, RtcAudioSource};
 use livekit::webrtc::rtp_sender::VideoEncoderBackend;
 use livekit::webrtc::video_source::native::NativeVideoSource;
 use livekit::webrtc::video_source::{RtcVideoSource, VideoResolution};
-use loaf_core::calls::{ShareError, ShareQuality};
+use loaf_core::calls::{ShareError, ShareQuality, ShareShowing};
 use loaf_core::ports::media_engine::ShareUnsent;
 use tokio::select;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -295,6 +295,8 @@ pub(super) struct StartedShare {
     sending: Option<BoxFuture<'static, ShareOver>>,
     /// Ends `sending` once the picture is no longer being published.
     stop: oneshot::Sender<()>,
+    /// What the capture says it shows, each time that changes.
+    showing: UnboundedReceiver<ShareShowing>,
     /// Unpublishes the share's tracks.
     participant: LocalParticipant,
 }
@@ -319,6 +321,11 @@ impl StartedShare {
     /// while it is published again with another encoder.
     pub(super) fn has_picture_published(&self) -> bool {
         self.picture.is_published()
+    }
+
+    /// What the capture next says it shows; `None` once it says no more.
+    pub(super) fn poll_showing(&mut self, cx: &mut Context<'_>) -> Poll<Option<ShareShowing>> {
+        self.showing.poll_recv(cx)
     }
 
     /// Resolves with why the share is over, once it is. Polling it is what
@@ -440,7 +447,16 @@ pub(super) async fn start_share(
     let (sound_track, sound) = make_sound();
     let feed = VideoFeed::new();
     let (report, mut reports) = unbounded_channel();
-    let events = route_events(picture.clone(), feed.clone(), sound, report);
+    let (show, showing) = unbounded_channel();
+    let events = route_events(
+        picture.clone(),
+        feed.clone(),
+        sound,
+        Reports {
+            capture: report,
+            showing: show,
+        },
+    );
     #[cfg(target_os = "macos")]
     let capture = ScreenCapture::pick(quality, events);
     #[cfg(target_os = "linux")]
@@ -489,17 +505,26 @@ pub(super) async fn start_share(
         picture,
         sending: Some(sending.boxed()),
         stop,
+        showing,
         participant,
     }))
 }
 
+/// Where a capture's reports go.
+struct Reports {
+    /// What encodes its size, and its end.
+    capture: UnboundedSender<CaptureReport>,
+    /// What it shows.
+    showing: UnboundedSender<ShareShowing>,
+}
+
 /// Routes a capture's events: frames go to `picture` and into `feed`,
-/// sound to `sound`, and what encodes its size and its end to `report`.
+/// sound to `sound`, and the rest to `reports`.
 fn route_events(
     picture: Picture,
     feed: VideoFeed,
     sound: ShareSound,
-    report: UnboundedSender<CaptureReport>,
+    reports: Reports,
 ) -> impl for<'sound> Fn(CaptureEvent<'sound>) + Send + Sync + 'static {
     move |event| match event {
         CaptureEvent::Frame(frame) => {
@@ -514,9 +539,11 @@ fn route_events(
             // Frames the published encoder doesn't take wait for the next.
             picture.encode_with(encoder);
             // The share may be gone by now.
-            drop(report.send(CaptureReport::Resized(encoder)));
+            drop(reports.capture.send(CaptureReport::Resized(encoder)));
         }
-        CaptureEvent::Ended(end) => drop(report.send(CaptureReport::Ended(end))),
+        // The share may be gone by now.
+        CaptureEvent::Showing(showing) => drop(reports.showing.send(showing)),
+        CaptureEvent::Ended(end) => drop(reports.capture.send(CaptureReport::Ended(end))),
     }
 }
 
@@ -614,7 +641,16 @@ mod unit_tests {
     #[tokio::test]
     async fn a_size_the_capture_reports_says_which_encoder_takes_it() {
         let (report, mut reports) = unbounded_channel();
-        let events = route_events(Picture::new(), VideoFeed::new(), make_sound().1, report);
+        let (showing, _) = unbounded_channel();
+        let events = route_events(
+            Picture::new(),
+            VideoFeed::new(),
+            make_sound().1,
+            Reports {
+                capture: report,
+                showing,
+            },
+        );
 
         events(CaptureEvent::Sized {
             width: 5120,
