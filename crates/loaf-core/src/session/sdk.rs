@@ -326,6 +326,8 @@ pub(crate) enum Seam {
     KeptValues,
     /// Opening a room's timeline.
     Timelines,
+    /// Sending a message, sending one again and deleting one.
+    Sends,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -336,6 +338,7 @@ impl Seam {
             Self::SyncSetup => b"loaf.test.fail_sync_setup",
             Self::KeptValues => b"loaf.test.refuse_kept_values",
             Self::Timelines => b"loaf.test.fail_timelines",
+            Self::Sends => b"loaf.test.fail_sends",
         }
     }
 }

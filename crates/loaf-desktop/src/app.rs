@@ -196,7 +196,7 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> Result<Page, Ended> {
         if sync.read(cx).is_ready() {
-            return Ok(Page::Shell(Shell::open(account, sync, cx)?));
+            return Ok(Page::Shell(Shell::open(account, sync, window, cx)?));
         }
         let following = cx.observe_in(&sync, window, |this, _, window, cx| {
             this.show_shell_once_synced(window, cx);

@@ -3,14 +3,19 @@
 //! that messages are loading or didn't load. Every message sits on the
 //! left with no bubble; names, text, emotes and raw JSON can be selected.
 
+use alloc::rc::Rc;
+
 use gpui::{
     App, Div, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
     RenderOnce, SharedString, Stateful, Styled as _, Window, div, px,
 };
 use gpui_base::SelectableText as Selectable;
-use gpui_component::{Icon, IconName};
+use gpui_component::{Colorize as _, Icon, IconName};
 
+use crate::messages::{DELETE, TRY_AGAIN};
+use crate::ui::alert_line::alert_line;
 use crate::ui::avatar::Avatar;
+use crate::ui::button::{Button, Size, Variant};
 use crate::ui::fonts;
 use crate::ui::loading_loaf::LoadingLoaf;
 use crate::ui::motion::part_key;
@@ -28,6 +33,8 @@ const AVATAR_DROP: Pixels = px(1.0);
 /// Where a row's words start when no avatar leads it, under a lead's
 /// text: `space-4`, the avatar's 40 and `space-3`.
 const INDENT: Pixels = px(68.0);
+/// The space between a failed message's alert icon and its sentence.
+const PROBLEM_GAP: Pixels = px(6.0);
 /// The emote's font size.
 const EMOTE_SIZE: Pixels = px(15.0);
 /// The emote's line height.
@@ -40,6 +47,36 @@ pub enum MessageBody {
     Text(SharedString),
     /// An event Loaf can't draw: its JSON as the server sent it.
     RawJson(SharedString),
+}
+
+/// What a failed message's buttons offer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Remedy {
+    /// "try again": send the message once more.
+    SendAgain,
+    /// "delete": take the message out of the queue.
+    Delete,
+}
+
+/// What a click on one of a failed message's buttons runs, told which.
+type OnRemedy = Rc<dyn Fn(Remedy, &mut Window, &mut App)>;
+
+/// What a failed message shows under its text.
+struct FailureNotice {
+    /// One sentence naming what failed.
+    sentence: SharedString,
+    /// What a click on either button runs, told which.
+    on_remedy: OnRemedy,
+}
+
+/// What became of a message, as its row shows it.
+enum Delivery {
+    /// The server holds it.
+    Sent,
+    /// The server hasn't accepted it yet: its text is `ink-muted`.
+    Sending,
+    /// It couldn't be sent: the row fills with `danger-soft` and says why.
+    Failed(FailureNotice),
 }
 
 /// Who leads a run of messages, and when.
@@ -62,6 +99,8 @@ pub struct MessageRow {
     head: Option<Head>,
     /// What it says.
     body: MessageBody,
+    /// What became of it.
+    delivery: Delivery,
 }
 
 impl MessageRow {
@@ -82,6 +121,7 @@ impl MessageRow {
                 time: time.into(),
             }),
             body,
+            delivery: Delivery::Sent,
         }
     }
 
@@ -91,24 +131,100 @@ impl MessageRow {
             id: id.into(),
             head: None,
             body,
+            delivery: Delivery::Sent,
         }
+    }
+
+    /// Shows the message as one the server hasn't accepted yet.
+    #[must_use]
+    pub fn sending(mut self) -> Self {
+        self.delivery = Delivery::Sending;
+        self
+    }
+
+    /// Shows the message as one that couldn't be sent: `sentence` names
+    /// what failed, over a "try again" and a "delete" button; a click on
+    /// either runs `on_remedy` with which.
+    #[must_use]
+    pub fn failed(
+        mut self,
+        sentence: impl Into<SharedString>,
+        on_remedy: impl Fn(Remedy, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.delivery = Delivery::Failed(FailureNotice {
+            sentence: sentence.into(),
+            on_remedy: Rc::new(on_remedy),
+        });
+        self
     }
 }
 
-/// A row as wide as the list, `space-4` at each side, with its words
-/// starting `left` in. Under the pointer it fills with `surface-hover`;
-/// `id` names it, which is what has it draw again as the pointer comes
-/// and goes.
-fn draw_row(id: &SharedString, left: Pixels, scheme: &Scheme) -> Stateful<Div> {
-    let fill = scheme.surface_hover;
+/// Under a failed message's text: why it failed, then its two buttons.
+fn draw_failure_notice(id: &SharedString, notice: FailureNotice, scheme: &Scheme) -> Div {
+    let key = part_key(&ElementId::Name(id.clone()), "problem");
+    let (named, sentence) = (id.clone(), notice.sentence.clone());
+    let (retried, deleted) = (id.clone(), id.clone());
+    let (on_send_again, on_delete) = (Rc::clone(&notice.on_remedy), notice.on_remedy);
     div()
+        .flex()
+        .flex_col()
+        .gap(SPACE_2)
+        .mt(SPACE_2)
+        .child(
+            alert_line(key, notice.sentence, PROBLEM_GAP, scheme)
+                .debug_selector(move || format!("message-problem {named}: {sentence}")),
+        )
+        .child(
+            div()
+                .flex()
+                .gap(SPACE_2)
+                .child(
+                    div()
+                        .debug_selector(move || format!("message-try-again {retried}"))
+                        .child(
+                            Button::new(part_key(&ElementId::Name(id.clone()), "try again"), TRY_AGAIN)
+                                .variant(Variant::Outline)
+                                .size(Size::Sm)
+                                .on_click(move |_, window, cx| on_send_again(Remedy::SendAgain, window, cx)),
+                        ),
+                )
+                .child(
+                    div().debug_selector(move || format!("message-delete {deleted}")).child(
+                        Button::new(part_key(&ElementId::Name(id.clone()), "delete"), DELETE)
+                            .variant(Variant::Danger)
+                            .size(Size::Sm)
+                            .on_click(move |_, window, cx| on_delete(Remedy::Delete, window, cx)),
+                    ),
+                ),
+        )
+}
+
+/// What a message's row is filled with.
+#[derive(Clone, Copy)]
+enum RowFill {
+    /// Nothing, and `surface-hover` under the pointer.
+    Hover,
+    /// `danger-soft`, under the pointer too: a message that failed.
+    Danger,
+}
+
+/// A row as wide as the list, `space-4` at each side, with its words
+/// starting `left` in and `fill` behind them; `id` names it, which is
+/// what has it draw again as the pointer comes and goes.
+fn draw_row(id: &SharedString, left: Pixels, fill: RowFill, scheme: &Scheme) -> Stateful<Div> {
+    let row = div()
         .id(part_key(&ElementId::Name(id.clone()), "row"))
         .flex()
         .w_full()
-        .py(ROW_PAD)
         .pl(left)
-        .pr(SPACE_4)
-        .hover(move |row| row.bg(fill))
+        .pr(SPACE_4);
+    match fill {
+        RowFill::Hover => {
+            let hover = scheme.surface_hover;
+            row.py(ROW_PAD).hover(move |row| row.bg(hover))
+        }
+        RowFill::Danger => row.pt(SPACE_2).pb(SPACE_3).bg(scheme.danger_soft),
+    }
 }
 
 /// The alert icon beside what failed, in `color`.
@@ -117,7 +233,7 @@ fn draw_alert(color: Hsla) -> Icon {
 }
 
 /// `body` as it draws under a name: text, or raw JSON on its block.
-fn draw_body(id: &SharedString, body: MessageBody, scheme: &Scheme) -> Div {
+fn draw_body(id: &SharedString, body: MessageBody, tone: Tone, scheme: &Scheme) -> Div {
     let key = part_key(&ElementId::Name(id.clone()), "text");
     let named = id.clone();
     let name = move || format!("message-text {named}");
@@ -126,7 +242,7 @@ fn draw_body(id: &SharedString, body: MessageBody, scheme: &Scheme) -> Div {
             .debug_selector(name)
             .w_full()
             .min_w_0()
-            .child(SelectableText::new(key, TextStyle::Body, text).tone(Tone::Body)),
+            .child(SelectableText::new(key, TextStyle::Body, text).tone(tone)),
         MessageBody::RawJson(json) => div()
             .debug_selector(name)
             .flex()
@@ -153,9 +269,31 @@ impl RenderOnce for MessageRow {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = *cx.global::<Scheme>();
         let named = self.id.clone();
-        let body = draw_body(&self.id, self.body, &scheme);
-        let hovering = draw_row(&self.id, if self.head.is_some() { SPACE_4 } else { INDENT }, &scheme)
-            .debug_selector(move || format!("message-row {named}"));
+        let (body, fill) = match self.delivery {
+            Delivery::Sent => (draw_body(&self.id, self.body, Tone::Body, &scheme), RowFill::Hover),
+            Delivery::Sending => {
+                let sending = self.id.clone();
+                let tone = Tone::Muted;
+                let muted = draw_body(&self.id, self.body, tone, &scheme);
+                (
+                    div()
+                        .debug_selector(move || {
+                            format!("message-sending {sending} in {}", tone.color(&scheme).to_hex())
+                        })
+                        .w_full()
+                        .min_w_0()
+                        .child(muted),
+                    RowFill::Hover,
+                )
+            }
+            Delivery::Failed(notice) => {
+                let text = draw_body(&self.id, self.body, Tone::Body, &scheme);
+                let notice = draw_failure_notice(&self.id, notice, &scheme);
+                (div().w_full().min_w_0().child(text).child(notice), RowFill::Danger)
+            }
+        };
+        let left = if self.head.is_some() { SPACE_4 } else { INDENT };
+        let hovering = draw_row(&self.id, left, fill, &scheme).debug_selector(move || format!("message-row {named}"));
         let Some(head) = self.head else {
             return div().w_full().child(hovering.child(body));
         };
@@ -223,7 +361,7 @@ impl RenderOnce for EmoteRow {
         let scheme = *cx.global::<Scheme>();
         let named = self.id.clone();
         let words = self.line.clone();
-        let hovering = draw_row(&self.id, INDENT, &scheme);
+        let hovering = draw_row(&self.id, INDENT, RowFill::Hover, &scheme);
         let key = part_key(&ElementId::Name(self.id), "text");
         div().w_full().pt(SPACE_4).child(
             hovering.child(
@@ -381,6 +519,7 @@ mod unit_tests {
 
     use super::*;
     use crate::test_support::themed_window;
+    use crate::ui::theme::Theme;
 
     /// A word no line can hold.
     fn long_word() -> SharedString {
@@ -416,6 +555,94 @@ mod unit_tests {
                     .child(MessageRow::continued("raw", MessageBody::RawJson(long_word()))),
             )
         }
+    }
+
+    /// A sending message, then a failed one that counts its presses.
+    struct Unsent {
+        again: Rc<Cell<u32>>,
+        deleted: Rc<Cell<u32>>,
+    }
+
+    impl Render for Unsent {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let (again, deleted) = (Rc::clone(&self.again), Rc::clone(&self.deleted));
+            div()
+                .debug_selector(|| "column".into())
+                .w(px(480.0))
+                .child(
+                    MessageRow::lead(
+                        "sending",
+                        "@sol:loaf.moe",
+                        "Sol",
+                        "9:40 AM",
+                        MessageBody::Text("I'll carry the table".into()),
+                    )
+                    .sending(),
+                )
+                .child(
+                    MessageRow::continued("failed", MessageBody::Text("who has the good dice?".into())).failed(
+                        "Couldn't send: can't reach loaf.example.",
+                        move |remedy, _, _| {
+                            let presses = match remedy {
+                                Remedy::SendAgain => &again,
+                                Remedy::Delete => &deleted,
+                            };
+                            presses.set(presses.get().saturating_add(1));
+                        },
+                    ),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn a_failed_message_says_why_under_its_text_and_each_button_runs(cx: &mut TestAppContext) {
+        let (again, deleted) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+        let unsent = Unsent {
+            again: Rc::clone(&again),
+            deleted: Rc::clone(&deleted),
+        };
+        let (_, cx) = themed_window(cx, WindowAppearance::Light, move |_, _| unsent);
+        cx.run_until_parked();
+        let text = cx.debug_bounds("message-text failed").unwrap();
+        let problem = cx
+            .debug_bounds("message-problem failed: Couldn't send: can't reach loaf.example.")
+            .unwrap();
+        let try_again = cx.debug_bounds("message-try-again failed").unwrap();
+        let delete = cx.debug_bounds("message-delete failed").unwrap();
+        assert!(problem.top() >= text.bottom(), "{text:?} {problem:?}");
+        assert!(try_again.top() >= problem.bottom(), "{problem:?} {try_again:?}");
+        assert!(delete.left() >= try_again.right(), "{try_again:?} {delete:?}");
+
+        cx.simulate_click(try_again.center(), Modifiers::none());
+        cx.simulate_click(delete.center(), Modifiers::none());
+        cx.simulate_click(delete.center(), Modifiers::none());
+        assert_eq!((again.get(), deleted.get()), (1, 2));
+    }
+
+    #[gpui::test]
+    fn a_failed_messages_fill_spans_the_columns_width(cx: &mut TestAppContext) {
+        let unsent = Unsent {
+            again: Rc::default(),
+            deleted: Rc::default(),
+        };
+        let (_, cx) = themed_window(cx, WindowAppearance::Light, move |_, _| unsent);
+        cx.run_until_parked();
+        let column = cx.debug_bounds("column").unwrap();
+        let row = cx.debug_bounds("message-row failed").unwrap();
+        assert_eq!((row.left(), row.right()), (column.left(), column.right()));
+    }
+
+    #[gpui::test]
+    fn a_sending_messages_text_is_muted(cx: &mut TestAppContext) {
+        let unsent = Unsent {
+            again: Rc::default(),
+            deleted: Rc::default(),
+        };
+        let (_, cx) = themed_window(cx, WindowAppearance::Light, move |_, _| unsent);
+        cx.run_until_parked();
+        let muted = Theme::matcha().light.ink_muted.to_hex();
+        let selector: &'static str = Box::leak(format!("message-sending sending in {muted}").into_boxed_str());
+        assert!(cx.debug_bounds(selector).is_some());
     }
 
     #[gpui::test]
