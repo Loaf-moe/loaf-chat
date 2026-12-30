@@ -1,47 +1,58 @@
 //! The app once a sync has finished: the spaces rail, the channel column
-//! and the content beside it, with the profile card and the problem banner
-//! floating at the bottom left.
+//! and the content beside it, with the profile card, which carries the
+//! account's call, and the toasts floating at the bottom left.
 
+mod call_section;
+mod call_toasts;
 mod channel_column;
 mod conversation;
 mod profile_card;
 mod room;
+mod toasts;
 mod voice_pane;
 
 use alloc::rc::Rc;
+use core::mem;
 use std::collections::HashMap;
 
 use gpui::{
     App, AppContext as _, Bounds, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
     Pixels, Render, SharedString, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
+use loaf_core::calls::CallStatus;
 use loaf_core::rooms::{Channel, DirectRow, LiveList, RoomId, Rooms, Space, SpaceRow, SyncState};
 use loaf_core::session::{Account, Ended};
 
-use crate::bridge::{Bridge, ObservedProfile, ObservedRows, ObservedSync};
+use crate::bridge::{Bridge, ObservedCall, ObservedProfile, ObservedRows, ObservedSync};
 use crate::messages;
 use crate::ui::banner::{Banner, BannerTone};
+use crate::ui::call_section::CallSection;
 use crate::ui::inset_panel::{Divider, InsetPanel};
-use crate::ui::row_list::{ListEntry, RowListState, RowSpec};
+use crate::ui::row_list::{ListEntry, RowListState, RowOpening, RowSpec};
 use crate::ui::space_rail::{self, RailItem, SpaceRail};
 use crate::ui::surface::Surface;
 use crate::ui::text::{Text, TextStyle, Tone};
 use crate::ui::theme::SPACE_2;
 use crate::ui::window_chrome::TitleBarRow;
-use channel_column::{ChannelColumn, home_channel, home_entries, home_room, space_channel, space_entries, space_room};
+use call_section::draw_call_section;
+use call_toasts::{CallFailure, lost_connection_banner};
+use channel_column::{
+    ChannelColumn, home_channel, home_entries, home_room, space_channel, space_channels, space_entries, space_room,
+};
 use conversation::Conversation;
 use profile_card::ProfileCard;
 use room::{Room, RoomKind};
+use toasts::{ToastCause, Toasts};
 use voice_pane::VoicePane;
 
-/// How far the foot (the profile card and the problem banner) sits in from
-/// the window's left and bottom edges.
+/// How far the foot (the profile card and the toasts) sits in from the
+/// window's left and bottom edges.
 const FOOT_INSET: Pixels = SPACE_2;
 /// The air between a list's last row, scrolled to the end, and the foot.
 const FOOT_AIR: Pixels = SPACE_2;
 
-/// How wide the profile card and the problem banner are: the rail and the
-/// column, less the foot's inset on each side.
+/// How wide the profile card and the toasts are: the rail and the column,
+/// less the foot's inset on each side.
 #[expect(clippy::arithmetic_side_effects, reason = "four small pixel lengths")]
 fn foot_width() -> Pixels {
     space_rail::WIDTH + px(channel_column::WIDTH) - FOOT_INSET - FOOT_INSET
@@ -53,10 +64,19 @@ pub struct Shell {
     account: Account,
     /// The account's spaces, channels and conversations.
     rooms: Rooms,
-    /// The sync state: the problem banner shows while it can't reach.
+    /// The sync state: a toast shows while it can't reach.
     sync: Entity<ObservedSync>,
     /// The account's profile, for the card.
     profile: Entity<ObservedProfile>,
+    /// The account's call: a voice channel's row joins its call here.
+    call: Entity<ObservedCall>,
+    /// The call's status as last shown, to tell what a new one changes.
+    call_shown: CallStatus,
+    /// The name of each voice channel whose call was joined from here, by
+    /// room, as last listed: it names the call whichever list is open.
+    call_channels: HashMap<RoomId, SharedString>,
+    /// What went wrong, above the profile card.
+    toasts: Entity<Toasts>,
     /// The rail's spaces.
     spaces: Entity<ObservedRows<Space>>,
     /// The rail's tiles, one per space in `spaces`, made again as they
@@ -75,10 +95,11 @@ pub struct Shell {
     /// of the foot: the foot's height as last drawn, its inset and air.
     /// `None` until the foot is first drawn, while each list keeps its own.
     room_below: Option<Pixels>,
-    /// Redraws the shell as the sync, the profile and the spaces change,
-    /// goes Home when the open space leaves the rail, and opens the room
-    /// whose row is selected.
-    _observing: [Subscription; 4],
+    /// Redraws the shell as the profile, the spaces and the call change,
+    /// shows what goes wrong with the sync and the call, goes Home when
+    /// the open space leaves the rail, opens the room whose row is
+    /// selected, and joins the call of a voice channel whose row is opened.
+    _observing: [Subscription; 6],
 }
 
 /// What the pane shows of the open room.
@@ -206,6 +227,25 @@ impl ColumnContent {
         }
     }
 
+    /// The channels and rooms the open lists hold now.
+    fn channels<'app>(&self, cx: &'app App) -> impl Iterator<Item = &'app Channel> {
+        let (home, space) = match self {
+            Self::Home {
+                direct: _,
+                rooms,
+                _observing: _,
+            } => (Some(rooms.read(cx).rows()), None),
+            Self::Space {
+                id: _,
+                rows,
+                _observing: _,
+            } => (None, Some(rows.read(cx).rows())),
+        };
+        home.into_iter()
+            .flatten()
+            .chain(space.into_iter().flat_map(space_channels))
+    }
+
     /// What the content beside the column says: pick a channel in a space,
     /// a conversation on Home.
     const fn prompt(&self) -> &'static str {
@@ -263,12 +303,14 @@ impl Shell {
     ) -> Result<Entity<Self>, Ended> {
         let rooms = account.rooms();
         let profile = Bridge::observe_profile(&account, cx)?;
+        let call = Bridge::observe_call(&rooms, cx)?;
         let spaces = Bridge::observe_rows(rooms.spaces()?, cx);
         let (direct, home_rooms) = Self::home_lists(&rooms)?;
         Ok(cx.new(|cx: &mut Context<Self>| {
             let column = cx.new(RowListState::new);
             let observing = [
-                cx.observe(&sync, |_, _, cx| cx.notify()),
+                cx.observe(&sync, |this, _, cx| this.show_reachability(cx)),
+                cx.observe(&call, |this, _, cx| this.show_call_change(cx)),
                 cx.observe(&profile, |_, _, cx| cx.notify()),
                 cx.observe(&spaces, |this, _, cx| {
                     this.rail_items = Self::rail_items(&this.spaces, cx);
@@ -278,12 +320,20 @@ impl Shell {
                 cx.observe_in(&column, window, |this, _, window, cx| {
                     this.open_selected_room(window, cx);
                 }),
+                cx.subscribe(&column, |this, _, opened: &RowOpening, cx| {
+                    this.join_call(&opened.key, cx);
+                }),
             ];
+            let call_shown = call.read(cx).status().clone();
             let mut shell = Self {
                 account,
                 rooms,
                 sync,
                 profile,
+                call,
+                call_shown,
+                call_channels: HashMap::new(),
+                toasts: cx.new(|_| Toasts::default()),
                 rail_items: Self::rail_items(&spaces, cx),
                 spaces,
                 content: ColumnContent::home(direct, home_rooms, cx),
@@ -294,6 +344,7 @@ impl Shell {
                 _observing: observing,
             };
             shell.show_rows(cx);
+            shell.show_reachability(cx);
             shell
         }))
     }
@@ -342,8 +393,9 @@ impl Shell {
     }
 
     /// Lists the open lists' rows in the column, and shows the open room
-    /// under the name and lead its row has now.
+    /// and the call's channel as their rows are named now.
     fn show_rows(&mut self, cx: &mut Context<Self>) {
+        self.update_call_channels(cx);
         let entries = self.content.entries(cx);
         if let Some((key, OpenRoom::Messages(conversation))) = &self.open
             && let Some(row) = row_keyed(&entries, key)
@@ -376,6 +428,96 @@ impl Shell {
             Some((key, room))
         });
         cx.notify();
+    }
+
+    /// Joins the call of the voice channel the row keyed `key` is for,
+    /// leaving any other call; a row for anything else changes no call.
+    fn join_call(&mut self, key: &str, cx: &App) {
+        if let Some(channel) = self.content.channel(key, cx)
+            && channel.in_call().is_some()
+        {
+            self.call_channels
+                .insert(channel.id.clone(), channel.name.clone().into());
+            self.call.read(cx).join(&channel.id);
+        }
+    }
+
+    /// Takes the names the open lists have now for the voice channels whose
+    /// calls were joined, redrawing when one changed.
+    fn update_call_channels(&mut self, cx: &mut Context<Self>) {
+        let mut renamed = false;
+        for channel in self.content.channels(cx) {
+            if let Some(name) = self.call_channels.get_mut(&channel.id)
+                && *name != channel.name
+            {
+                *name = channel.name.clone().into();
+                renamed = true;
+            }
+        }
+        if renamed {
+            cx.notify();
+        }
+    }
+
+    /// The name of the voice channel `room`, whose call was joined; its id
+    /// for a room no call was joined in from here.
+    fn call_channel(&self, room: &RoomId) -> SharedString {
+        self.call_channels
+            .get(room)
+            .cloned()
+            .unwrap_or_else(|| room.as_str().to_owned().into())
+    }
+
+    /// The call section of the call the account is in or is joining.
+    fn draw_call(&self, cx: &App) -> Option<CallSection> {
+        match self.call.read(cx).status() {
+            CallStatus::Active(call) => Some(draw_call_section(
+                call,
+                self.call_channel(&call.room),
+                self.call.clone(),
+            )),
+            CallStatus::None
+            | CallStatus::Ended {
+                room: _,
+                error: _,
+                during: _,
+            } => None,
+        }
+    }
+
+    /// Shows that the server can't be reached for as long as it can't.
+    fn show_reachability(&self, cx: &mut Context<Self>) {
+        let banner = self
+            .unreachable_server(cx)
+            .map(|server| Banner::new(BannerTone::Warning, messages::cant_reach(server)).body(messages::TRYING_AGAIN));
+        self.show_while(ToastCause::Sync, banner, cx);
+    }
+
+    /// Draws the call as it is now, says that its connection dropped for as
+    /// long as it is being made again, and shows each error that is new.
+    fn show_call_change(&mut self, cx: &mut Context<Self>) {
+        let now = self.call.read(cx).status().clone();
+        self.show_while(ToastCause::CallConnection, lost_connection_banner(&now), cx);
+        let before = mem::replace(&mut self.call_shown, now);
+        for failure in CallFailure::between(&before, &self.call_shown) {
+            self.show_call_failure(&failure, cx);
+        }
+        cx.notify();
+    }
+
+    /// Shows `failure` for five seconds, beside any shown before it.
+    fn show_call_failure(&mut self, failure: &CallFailure, cx: &mut Context<Self>) {
+        let banner = failure.banner(&self.call_channel(failure.room()));
+        self.toasts.update(cx, |toasts, cx| toasts.show_timed(banner, cx));
+    }
+
+    /// Shows the toast for `cause` with `banner`, or clears it when there is
+    /// none.
+    fn show_while(&self, cause: ToastCause, banner: Option<Banner>, cx: &mut Context<Self>) {
+        self.toasts.update(cx, |toasts, cx| match banner {
+            Some(banner) => toasts.show_until_cleared(cause, banner, cx),
+            None => toasts.clear(cause, cx),
+        });
     }
 
     /// What the pane shows of the room the row keyed `key` is for: the
@@ -445,7 +587,7 @@ impl Shell {
         spaces.read(cx).rows().iter().map(RailItem::from).collect()
     }
 
-    /// The server named by the problem banner while it can't be reached.
+    /// The server's name while it can't be reached.
     fn unreachable_server<'app>(&self, cx: &'app App) -> Option<&'app str> {
         match self.sync.read(cx).state() {
             SyncState::Ready { reachable } | SyncState::Gathering { progress: _, reachable } => {
@@ -472,7 +614,6 @@ impl Render for Shell {
         let shell = cx.entity().downgrade();
         let measured = shell.clone();
         let name = self.profile.read(cx).profile().shown_name(user).to_owned();
-        let cant_reach = self.unreachable_server(cx).map(messages::cant_reach);
         let rail = SpaceRail::new(Rc::clone(&self.rail_items))
             .current(self.content.space_id().cloned())
             .when_some(self.room_below, SpaceRail::room_below)
@@ -506,11 +647,12 @@ impl Render for Shell {
                         .w(foot_width())
                         .flex()
                         .flex_col()
-                        .gap(SPACE_2)
-                        .when_some(cant_reach, |foot, title| {
-                            foot.child(Banner::new(BannerTone::Warning, title).body(messages::TRYING_AGAIN))
-                        })
-                        .child(ProfileCard::new(user.as_str().to_owned(), name))
+                        // The lists scroll behind the foot: a click on it
+                        // reaches no row there, and the wheel still scrolls
+                        // them.
+                        .block_mouse_except_scroll()
+                        .child(self.toasts.clone())
+                        .child(ProfileCard::new(user.as_str().to_owned(), name).call(self.draw_call(cx)))
                         .on_children_prepainted(move |children, _, cx| {
                             // This runs mid-draw, where a redraw request is
                             // dropped: fitting the foot waits for the draw to

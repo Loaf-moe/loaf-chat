@@ -4,11 +4,13 @@
 use alloc::sync::Arc;
 use core::pin::pin;
 
+use futures_util::FutureExt as _;
 use futures_util::future::{Either, select};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
+use loaf_core::calls::{CallStatus, Calls};
 use loaf_core::core::{Core, CoreConfig, StartError};
 use loaf_core::ports::secret_store::SecretStoreError;
-use loaf_core::rooms::{LiveList, Rooms, SyncState, VectorDiff};
+use loaf_core::rooms::{LiveList, RoomId, Rooms, SyncState, VectorDiff};
 use loaf_core::session::{Account, Ended, Profile, SessionState};
 use loaf_core::timeline::{QueueError, Timeline, TimelineRow, TimelineState, Unsent};
 
@@ -149,6 +151,46 @@ impl Bridge {
         Ok(Latest::follow(profiles.get(), async move || profiles.next().await, cx))
     }
 
+    /// The call of the account whose rooms are `rooms` as an entity, updated
+    /// as the core publishes it. Stops following once the account is signed
+    /// out.
+    ///
+    /// # Errors
+    ///
+    /// [`Ended`] when the account has already been signed out.
+    pub fn observe_call(rooms: &Rooms, cx: &mut App) -> Result<Entity<ObservedCall>, Ended> {
+        let calls = rooms.calls()?;
+        let mut statuses = calls.status()?;
+        // The status now is ready at once; none is ready only once the
+        // account has been signed out, which leaves it in no call.
+        let status = statuses.next().now_or_never().flatten().unwrap_or(CallStatus::None);
+        Ok(cx.new(|cx| ObservedCall {
+            calls,
+            status,
+            _listen: keep_current(
+                cx,
+                async move || statuses.next().await,
+                |observed: &mut ObservedCall, status| observed.status = status,
+            ),
+        }))
+    }
+
+    /// Leaves the call the signed-in account is in or is joining; see
+    /// [`Calls::leave`] for when the future resolves. It resolves at once
+    /// when there is no call to leave.
+    pub fn leave_call(&self) -> impl Future<Output = ()> + Send + use<> {
+        let left = match self.core.session().state().get() {
+            // An account signed out meanwhile has left its call.
+            SessionState::SignedIn(account) => account.rooms().calls().ok().map(|calls| calls.leave()),
+            SessionState::SignedOut(_) => None,
+        };
+        async move {
+            if let Some(left) = left {
+                left.await;
+            }
+        }
+    }
+
     /// The core; views await its calls on GPUI's background executor.
     #[must_use]
     pub const fn core(&self) -> &Arc<Core> {
@@ -250,6 +292,35 @@ impl<T> ObservedRows<T> {
     #[must_use]
     pub fn rows(&self) -> &[T] {
         &self.rows
+    }
+}
+
+/// The account's call, for views to observe.
+pub struct ObservedCall {
+    /// Joins and leaves.
+    calls: Calls,
+    /// What the core last published.
+    status: CallStatus,
+    /// Applies the core's statuses to this entity.
+    _listen: Task<()>,
+}
+
+impl ObservedCall {
+    /// What the core last published.
+    #[must_use]
+    pub const fn status(&self) -> &CallStatus {
+        &self.status
+    }
+
+    /// Joins the call of the voice channel `room`, leaving any other; see
+    /// [`Calls::join`].
+    pub fn join(&self, room: &RoomId) {
+        self.calls.join(room);
+    }
+
+    /// Leaves the call; see [`Calls::leave`] for when the task ends.
+    pub fn leave(&self, cx: &App) -> Task<()> {
+        cx.background_spawn(self.calls.leave())
     }
 }
 

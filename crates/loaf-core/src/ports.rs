@@ -2,5 +2,7 @@
 
 /// The system browser that browser sign-ins happen in.
 pub mod auth_browser;
+/// What carries a call's media.
+pub mod media_engine;
 /// Where the platform keeps secrets.
 pub mod secret_store;
