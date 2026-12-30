@@ -60,8 +60,8 @@ pub use reports::Reports;
 pub(crate) use sdk::{extend_call_membership, forget_encryption, keep_call_settings, restart_delayed_leave};
 pub use settings::{CallSettings, CallSettingsChanges};
 pub use share::{
-    NotShared, ScreenSharing, ShareError, ShareFailure, ShareFailures, ShareFrameRate, SharePhase, ShareQuality,
-    ShareResolution, ShareShowing, ShareState, ShareStep, SharedContent, Unshareable,
+    NotShared, ScreenSharing, ShareCursor, ShareError, ShareFailure, ShareFailures, ShareFrameRate, SharePhase,
+    ShareQuality, ShareResolution, ShareShowing, ShareState, ShareStep, SharedContent, Unshareable,
 };
 pub use voices::Voices;
 
@@ -218,6 +218,11 @@ impl Calls {
     /// Shares at `frame_rate`, now and in later shares.
     pub fn set_share_frame_rate(&self, frame_rate: ShareFrameRate) {
         self.tell_calls(|calls| calls.set_share_frame_rate(frame_rate));
+    }
+
+    /// Shares with the cursor `cursor`, now and in later shares.
+    pub fn set_share_cursor(&self, cursor: ShareCursor) {
+        self.tell_calls(|calls| calls.set_share_cursor(cursor));
     }
 
     /// Whether this machine's screen can be shared; it can't once the

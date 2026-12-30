@@ -83,6 +83,7 @@ mod unit_tests {
         ShareQuality {
             resolution,
             frame_rate: ShareFrameRate::Fps30,
+            ..ShareQuality::default()
         }
     }
 
@@ -141,10 +142,17 @@ mod unit_tests {
     #[test]
     fn the_bitrate_follows_the_resolution_and_frame_rate() {
         let bitrate = |resolution, frame_rate| {
-            encoder_config(Size::new(3840, 2160).unwrap(), ShareQuality { resolution, frame_rate })
-                .unwrap()
-                .bitrate()
-                .bits_a_second()
+            encoder_config(
+                Size::new(3840, 2160).unwrap(),
+                ShareQuality {
+                    resolution,
+                    frame_rate,
+                    ..ShareQuality::default()
+                },
+            )
+            .unwrap()
+            .bitrate()
+            .bits_a_second()
         };
         assert_eq!(bitrate(ShareResolution::P720, ShareFrameRate::Fps30), 1_500_000);
         assert_eq!(bitrate(ShareResolution::P1080, ShareFrameRate::Fps15), 1_800_000);
@@ -158,6 +166,7 @@ mod unit_tests {
             ShareQuality {
                 resolution: ShareResolution::P1080,
                 frame_rate: ShareFrameRate::Fps60,
+                ..ShareQuality::default()
             },
         )
         .unwrap();

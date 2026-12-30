@@ -4,6 +4,7 @@
 mod display;
 mod grab;
 mod pacing;
+mod quality;
 mod sizing;
 mod thumbnails;
 mod windows;
@@ -25,7 +26,9 @@ use loaf_codecs::{
     Bitrate, CapturedPicture, EncodedFrame, Encoder, EncoderError, GpuNv12Picture, GpuRgbPicture, Previewer, Size,
     gpu_rgb_encoding,
 };
-use loaf_core::calls::{ScreenSharing, ShareError, ShareQuality, ShareShowing, ShareStep, SharedContent, Unshareable};
+use loaf_core::calls::{
+    ScreenSharing, ShareCursor, ShareError, ShareQuality, ShareShowing, ShareStep, SharedContent, Unshareable,
+};
 use tokio::io::unix::AsyncFd;
 use tokio::runtime::Builder;
 use tokio::select;
@@ -337,6 +340,8 @@ struct Shared {
     interval: Duration,
     /// Whether the share moves to whichever window is focused.
     follows_focus: bool,
+    /// Whether the cursor is drawn in its frames.
+    cursor: ShareCursor,
     /// Its frames as last sent.
     sent: Sent,
     /// What it was last reported to show.
@@ -364,6 +369,7 @@ impl Shared {
             encoded: config.size(),
             interval,
             follows_focus,
+            cursor: quality.cursor,
             sent: Sent { at: None, cursor: None },
             shown: None,
         })
@@ -439,6 +445,7 @@ async fn capture(
     };
     let starting = |error: XError| CaptureEnd::Failed(error.at(ShareStep::Start));
     watch_screen(&display).map_err(starting)?;
+    watch_pointer(&display, quality.cursor).map_err(starting)?;
     let socket = watch_socket(&display).map_err(|error| CaptureEnd::Failed(os_failure(&error)))?;
     let Some((target, follows_focus)) = first_source(&display, &socket, target, &mut commands, &mut quality).await?
     else {
@@ -499,8 +506,8 @@ async fn capture(
             command = commands.recv() => match command {
                 None => return Ok(()),
                 Some(Command::Quality(chosen)) => {
-                    quality = chosen;
-                    shared = requality(&display, shared, quality, on_event)?;
+                    let was = mem::replace(&mut quality, chosen);
+                    shared = rechoose(&display, shared, was, chosen, &mut changes, on_event)?;
                 }
                 Some(Command::PickAgain) => {
                     let offer = offer(&display)?;
@@ -647,7 +654,7 @@ fn send_frame(
     on_event: &(dyn for<'sound> Fn(CaptureEvent<'sound>) + Send + Sync),
 ) -> Result<(), CaptureEnd> {
     let now = Instant::now();
-    let cursor = match shared.grab.cursor_spot(display) {
+    let cursor = match quality::drawn_at(shared.cursor, || shared.grab.cursor_spot(display)) {
         Ok(cursor) => cursor,
         Err(error) => {
             hold(display, shared, error, on_event)?;
@@ -750,6 +757,32 @@ fn replace(
     Ok(replaced)
 }
 
+/// `shared` sent at `chosen` from here on, where it was sent at `was`: the
+/// encoder opened again for another size or frame rate, the cursor drawn
+/// or left out from the next frame on.
+fn rechoose(
+    display: &Display,
+    mut shared: Shared,
+    was: ShareQuality,
+    chosen: ShareQuality,
+    changes: &mut Changes,
+    on_event: &(dyn for<'sound> Fn(CaptureEvent<'sound>) + Send + Sync),
+) -> Result<Shared, CaptureEnd> {
+    let differs = quality::requalified(was, chosen);
+    if differs.reopens_encoder() {
+        shared = requality(display, shared, chosen, on_event)?;
+    }
+    if let Some(cursor) = differs.cursor() {
+        shared.cursor = cursor;
+        // Its image may have changed while it was left out.
+        shared.grab.cursor_changed();
+        watch_pointer(display, cursor).map_err(capturing)?;
+        // The frame with it drawn or left out is due now.
+        changes.pointer_moved = true;
+    }
+    Ok(shared)
+}
+
 /// `shared` encoded at `quality` from here on, reported. What is shared
 /// stays as it is, a window held after it was closed too.
 fn requality(
@@ -764,6 +797,7 @@ fn requality(
         encoded: _,
         interval: _,
         follows_focus,
+        cursor: _,
         sent: _,
         shown: _,
     } = shared;
@@ -833,6 +867,7 @@ fn move_to(
         encoded: _,
         interval: _,
         follows_focus: _,
+        cursor: _,
         sent: _,
         shown: _,
     } = shared;
@@ -1010,8 +1045,7 @@ fn showing(shared: &Shared) -> ShareShowing {
 }
 
 /// Asks the server to report what the capture waits on besides what is
-/// shared: the pointer's moves, the cursor's image, the monitors and the
-/// focus.
+/// shared and the pointer: the monitors and the focus.
 fn watch_screen(display: &Display) -> Result<(), XError> {
     let conn = &display.conn;
     conn.change_window_attributes(
@@ -1019,15 +1053,31 @@ fn watch_screen(display: &Display) -> Result<(), XError> {
         &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE),
     )
     .named("ChangeWindowAttributes")?;
-    conn.xfixes_select_cursor_input(display.root, xfixes::CursorNotifyMask::DISPLAY_CURSOR)
-        .named("XFixesSelectCursorInput")?;
     conn.randr_select_input(display.root, randr::NotifyMask::SCREEN_CHANGE)
         .named("RRSelectInput")?;
+    conn.flush().named("Flush")?;
+    Ok(())
+}
+
+/// Asks the server to report the pointer's moves and the cursor's image
+/// while the cursor is drawn, and to stop while it is left out.
+fn watch_pointer(display: &Display, cursor: ShareCursor) -> Result<(), XError> {
+    let conn = &display.conn;
+    let (shape, motion) = match cursor {
+        ShareCursor::Shown => (
+            xfixes::CursorNotifyMask::DISPLAY_CURSOR,
+            vec![xinput::XIEventMask::RAW_MOTION],
+        ),
+        // An empty mask takes the selection back.
+        ShareCursor::Hidden => (xfixes::CursorNotifyMask::from(0_u8), vec![]),
+    };
+    conn.xfixes_select_cursor_input(display.root, shape)
+        .named("XFixesSelectCursorInput")?;
     conn.xinput_xi_select_events(
         display.root,
         &[xinput::EventMask {
             deviceid: xinput::Device::ALL_MASTER.into(),
-            mask: vec![xinput::XIEventMask::RAW_MOTION],
+            mask: motion,
         }],
     )
     .named("XISelectEvents")?;
@@ -1126,7 +1176,7 @@ mod unit_tests {
 
     use gpui::VideoPixels;
     use livekit::webrtc::video_source::VideoResolution;
-    use loaf_core::calls::{ShareFrameRate, ShareResolution};
+    use loaf_core::calls::{ShareCursor, ShareFrameRate, ShareResolution};
 
     use super::*;
     use x11rb::protocol::xproto::{
@@ -1149,6 +1199,7 @@ mod unit_tests {
         ShareQuality {
             resolution,
             frame_rate: ShareFrameRate::Fps30,
+            ..ShareQuality::default()
         }
     }
 
@@ -1447,6 +1498,24 @@ mod unit_tests {
         rig.capture.set_quality(at(ShareResolution::P1080));
 
         assert_eq!(rig.next(), encoded(&first_monitor(), at(ShareResolution::P1080)));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs an Xorg session and a VA-API GPU"]
+    async fn hiding_and_showing_the_cursor_keeps_the_share_and_its_encoder() {
+        let quality = at(ShareResolution::P720);
+        let rig = Rig::start(quality, pick_first);
+        assert_eq!(rig.next(), encoded(&first_monitor(), quality));
+
+        for cursor in [ShareCursor::Hidden, ShareCursor::Shown, ShareCursor::Hidden] {
+            rig.capture.set_quality(ShareQuality { cursor, ..quality });
+        }
+        sleep(IDLE_HELD).await;
+
+        assert!(
+            rig.reported.try_recv().is_err(),
+            "the encoder was opened again, or the share ended"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

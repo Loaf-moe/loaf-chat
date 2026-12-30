@@ -6,6 +6,8 @@ use gpui::{
     App, Entity, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div,
     prelude::FluentBuilder as _,
 };
+#[cfg(target_os = "linux")]
+use loaf_core::calls::ShareCursor;
 use loaf_core::calls::{ShareFrameRate, ShareResolution, SharedContent};
 
 use super::call_settings_panel::draw_group;
@@ -15,6 +17,8 @@ use crate::ui::banner::{Banner, BannerTone};
 use crate::ui::button::{Button, Size, Variant};
 use crate::ui::icon::IconName;
 use crate::ui::segmented::Segmented;
+#[cfg(target_os = "linux")]
+use crate::ui::switch::Switch;
 use crate::ui::text::{Text, TextStyle, Tone};
 use crate::ui::theme::{SPACE_1, SPACE_2, SPACE_4};
 
@@ -22,7 +26,7 @@ use crate::ui::theme::{SPACE_1, SPACE_2, SPACE_4};
 type Close = Box<dyn Fn(&mut Window, &mut App)>;
 
 /// The share settings panel: what is shared, "resolution", "frame rate",
-/// then "share something else" and "stop sharing".
+/// "show cursor" on Xorg, then "share something else" and "stop sharing".
 #[derive(IntoElement)]
 pub struct ShareSettingsPanel {
     /// The account's call, which holds the settings and takes the changes.
@@ -65,6 +69,8 @@ impl RenderOnce for ShareSettingsPanel {
             ),
         };
         let close = self.close;
+        #[cfg(target_os = "linux")]
+        let cursor = cursor_switch(self.call.clone(), quality.cursor);
         let (sized, timed, picking, stopping) = (self.call.clone(), self.call.clone(), self.call.clone(), self.call);
         let resolutions = [
             (ShareResolution::P720, messages::P720.into()),
@@ -77,7 +83,7 @@ impl RenderOnce for ShareSettingsPanel {
             (ShareFrameRate::Fps30, messages::FPS_30.into()),
             (ShareFrameRate::Fps60, messages::FPS_60.into()),
         ];
-        div()
+        let panel = div()
             .flex()
             .flex_col()
             .gap(SPACE_4)
@@ -114,29 +120,41 @@ impl RenderOnce for ShareSettingsPanel {
                     quality.frame_rate,
                 )
                 .on_change(move |frame_rate, _, cx| timed.read(cx).set_share_frame_rate(frame_rate)),
-            ))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(SPACE_2)
-                    .child(
-                        Button::new("share something else", messages::SHARE_SOMETHING_ELSE)
-                            .variant(Variant::Secondary)
-                            .size(Size::Sm)
-                            .full_width()
-                            .on_click(move |_, window, cx| {
-                                picking.read(cx).share_something_else();
-                                close(window, cx);
-                            }),
-                    )
-                    .child(
-                        Button::new("stop sharing", messages::STOP_SHARING)
-                            .variant(Variant::Danger)
-                            .size(Size::Sm)
-                            .full_width()
-                            .on_click(move |_, _, cx| stopping.read(cx).stop_sharing()),
-                    ),
-            )
+            ));
+        #[cfg(target_os = "linux")]
+        let panel = panel.child(cursor);
+        panel.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(SPACE_2)
+                .child(
+                    Button::new("share something else", messages::SHARE_SOMETHING_ELSE)
+                        .variant(Variant::Secondary)
+                        .size(Size::Sm)
+                        .full_width()
+                        .on_click(move |_, window, cx| {
+                            picking.read(cx).share_something_else();
+                            close(window, cx);
+                        }),
+                )
+                .child(
+                    Button::new("stop sharing", messages::STOP_SHARING)
+                        .variant(Variant::Danger)
+                        .size(Size::Sm)
+                        .full_width()
+                        .on_click(move |_, _, cx| stopping.read(cx).stop_sharing()),
+                ),
+        )
     }
+}
+
+/// The switch that draws the cursor in the shared picture or leaves it
+/// out: only the Xorg capture can leave it out.
+#[cfg(target_os = "linux")]
+fn cursor_switch(call: Entity<ObservedCall>, cursor: ShareCursor) -> Switch {
+    Switch::new("share cursor", messages::SHOW_CURSOR, cursor == ShareCursor::Shown).on_toggle(move |on, _, cx| {
+        call.read(cx)
+            .set_share_cursor(if on { ShareCursor::Shown } else { ShareCursor::Hidden });
+    })
 }

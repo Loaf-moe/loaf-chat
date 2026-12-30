@@ -5,8 +5,8 @@ use core::time::Duration;
 
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use loaf_core::calls::{
-    PictureId, PictureKind, ShareError, ShareFrameRate, ShareQuality, ShareResolution, ShareShowing, ShareStep,
-    SharedContent, Unshareable,
+    PictureId, PictureKind, ShareCursor, ShareError, ShareFrameRate, ShareQuality, ShareResolution, ShareShowing,
+    ShareStep, SharedContent, Unshareable,
 };
 use loaf_core::fakes::ShareCall;
 use loaf_core::ports::media_engine::{MediaEvent, MediaPicture, ShareUnsent};
@@ -23,6 +23,10 @@ const TOOLTIP_WAIT: Duration = Duration::from_secs(1);
 
 /// The debug label of the share settings panel.
 const SHARE_SETTINGS_PANEL: &str = "popover share settings";
+
+/// The debug label of the share settings panel's "show cursor" switch.
+#[cfg(target_os = "linux")]
+const SHOW_CURSOR_SWITCH: &str = "switch share cursor track";
 
 /// Signs in to an account whose hangout has people in its call, joins it
 /// and waits for the people in the pane.
@@ -172,8 +176,26 @@ fn the_share_settings_panel_sets_the_resolution_and_frame_rate_at_once(cx: &mut 
         ShareQuality {
             resolution: ShareResolution::Source,
             frame_rate: ShareFrameRate::Fps60,
+            cursor: ShareCursor::Shown,
         }
     );
+    assert!(is_shown(cx, SHARE_SETTINGS_PANEL), "it stays open while it is used");
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn the_share_settings_panel_hides_and_shows_the_cursor_at_once(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _voice) = open_in_call(cx, &ports);
+    share_screen(cx);
+    open_share_settings(cx);
+    assert_eq!(ports.media.share_quality().cursor, ShareCursor::Shown);
+
+    click(cx, SHOW_CURSOR_SWITCH);
+
+    wait_until(cx, |_| ports.media.share_quality().cursor == ShareCursor::Hidden);
+    click(cx, SHOW_CURSOR_SWITCH);
+    wait_until(cx, |_| ports.media.share_quality().cursor == ShareCursor::Shown);
     assert!(is_shown(cx, SHARE_SETTINGS_PANEL), "it stays open while it is used");
 }
 

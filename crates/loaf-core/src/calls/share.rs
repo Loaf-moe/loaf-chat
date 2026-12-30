@@ -137,6 +137,16 @@ impl ShareFrameRate {
     }
 }
 
+/// Whether the cursor is drawn in a shared picture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShareCursor {
+    /// It is.
+    #[default]
+    Shown,
+    /// It isn't.
+    Hidden,
+}
+
 /// How a share is sent.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ShareQuality {
@@ -144,6 +154,8 @@ pub struct ShareQuality {
     pub resolution: ShareResolution,
     /// The most frames a second it is sent at.
     pub frame_rate: ShareFrameRate,
+    /// Whether the cursor is drawn in it.
+    pub cursor: ShareCursor,
 }
 
 /// Whether this machine's screen can be shared.

@@ -945,6 +945,8 @@ pub const FPS_15: &str = "15";
 pub const FPS_30: &str = "30";
 /// 60 frames a second.
 pub const FPS_60: &str = "60";
+/// The share settings switch that draws the cursor in the shared picture.
+pub const SHOW_CURSOR: &str = "show cursor";
 /// The button that asks again what to share.
 pub const SHARE_SOMETHING_ELSE: &str = "share something else";
 /// The button that stops the screen share.

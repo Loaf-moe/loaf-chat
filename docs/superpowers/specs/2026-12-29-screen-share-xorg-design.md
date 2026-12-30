@@ -154,7 +154,10 @@ shared window's title, with "follows the focused window" under it.
 
 XDamage (`ReportNonEmpty`) on the monitor's root or the window, and cursor
 moves when the cursor is shown (XInput raw motion, XFixes cursor changes),
-wake the capture. A frame is made at most
+wake the capture. With the cursor hidden those two aren't asked for, and
+the pointer isn't looked up, so a moving mouse wakes nothing. Showing or
+hiding it mid-share keeps the encoder and makes the next frame due at the
+frame rate. A frame is made at most
 at the chosen frame rate, and only after a change; with no change, the
 last frame is sent again once a second, so late joiners and the call
 server's keyframe requests get a picture. A keyframe request makes a frame
@@ -215,7 +218,8 @@ As the wires draw it:
   double-click shares at once, Escape or "cancel" leaves the share off
   with nothing said. Loaf's own windows aren't listed.
 - **Share settings** add "show cursor" (on by default), "share sound",
-  and "pause"/"resume" to macOS's panel. The panel's title is the window's
+  and "pause"/"resume" to macOS's panel. "show cursor" is Xorg only:
+  macOS's capture always draws the cursor. The panel's title is the window's
   title for a window share.
 - **The shared window off screen**: a note in the panel, and "window not
   on screen" on the sharer's own tile.
@@ -241,7 +245,7 @@ As the wires draw it:
   it is paused; the port's connection mutes and unmutes the share's
   track. A remote share whose track is muted is shown paused.
 - Share options kept in call settings with resolution and frame rate:
-  show cursor, share sound.
+  show cursor (`ShareQuality::cursor`, a `ShareCursor`), share sound.
 - `ShareState::On { showing: ShareShowing }`: what a share shows, a
   screen or a window (its title, whether it is on screen), and whether
   "source" fits the encoder. The media engine reports it as

@@ -9,8 +9,8 @@ use futures_util::future::{Either, select};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
 use loaf_core::calls::{
     AudioDevices, AudioDevicesError, CallSettings, CallStatus, Calls, CameraChoice, Cameras, DeviceChoice,
-    DeviceSwitch, MicrophoneProcessing, NotSeen, PersonVolume, Picture, ScreenSharing, ShareFailure, ShareFrameRate,
-    ShareResolution, ShareShowing, ShareState, Voice, Volume,
+    DeviceSwitch, MicrophoneProcessing, NotSeen, PersonVolume, Picture, ScreenSharing, ShareCursor, ShareFailure,
+    ShareFrameRate, ShareResolution, ShareShowing, ShareState, Voice, Volume,
 };
 use loaf_core::core::{Core, CoreConfig, StartError};
 use loaf_core::links::http::WebClientError;
@@ -542,6 +542,11 @@ impl ObservedCall {
     /// Shares at `frame_rate`.
     pub fn set_share_frame_rate(&self, frame_rate: ShareFrameRate) {
         self.calls.set_share_frame_rate(frame_rate);
+    }
+
+    /// Shares with the cursor `cursor`.
+    pub fn set_share_cursor(&self, cursor: ShareCursor) {
+        self.calls.set_share_cursor(cursor);
     }
 
     /// How loud `person`'s screen share is heard in the call the account is
