@@ -6,7 +6,9 @@
 use std::path::Path;
 
 use chrono::{NaiveDate, Timelike as _};
-use loaf_core::calls::{AudioDirection, CallError, CameraError, CameraStep, SessionPart, ShareError, ShareStep};
+use loaf_core::calls::{
+    AudioDirection, CallError, CameraError, CameraStep, PipeWireStep, PortalStep, SessionPart, ShareError, ShareStep,
+};
 use loaf_core::ports::secret_store::SecretStoreError;
 use loaf_core::rooms::RequiredFeature;
 use loaf_core::session::{
@@ -580,6 +582,29 @@ pub fn share_error(error: &ShareError) -> String {
                 }
                 ShareStep::Capture => format!("macOS stopped the screen capture: {text} ({domain} error {code})."),
             }
+        }
+        ShareError::NoPortal => {
+            "This desktop has no screen share portal (org.freedesktop.portal.ScreenCast).".to_owned()
+        }
+        ShareError::Portal { step, text } => {
+            let text = text.trim_end_matches('.');
+            match step {
+                PortalStep::Pick => format!("The desktop's portal couldn't show the screen picker: {text}."),
+                PortalStep::Start => format!("The desktop's portal couldn't start the screen capture: {text}."),
+            }
+        }
+        ShareError::PipeWire { step, text } => {
+            let text = text.trim_end_matches('.');
+            match step {
+                PipeWireStep::Connect => format!("PipeWire couldn't be reached for the screen capture: {text}."),
+                PipeWireStep::Capture => format!("PipeWire stopped the screen capture: {text}."),
+            }
+        }
+        ShareError::NotEncoded { text } => {
+            format!(
+                "The screen share's video can't be encoded: {}.",
+                text.trim_end_matches('.')
+            )
         }
         ShareError::Unavailable => "loaf doesn't capture the screen on this system.".to_owned(),
         ShareError::CaptureLost => "The screen capture stopped, and macOS gave no error.".to_owned(),

@@ -60,8 +60,8 @@ pub use reports::Reports;
 pub(crate) use sdk::{extend_call_membership, forget_encryption, keep_call_settings, restart_delayed_leave};
 pub use settings::{CallSettings, CallSettingsChanges};
 pub use share::{
-    NotShared, ScreenSharing, ShareError, ShareFailure, ShareFailures, ShareFrameRate, SharePhase, ShareQuality,
-    ShareResolution, ShareState, ShareStep,
+    NotShared, PipeWireStep, PortalStep, ScreenSharing, ShareError, ShareFailure, ShareFailures, ShareFrameRate,
+    SharePhase, ShareQuality, ShareResolution, ShareState, ShareStep,
 };
 pub use voices::Voices;
 
