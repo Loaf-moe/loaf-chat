@@ -375,4 +375,3 @@ Each feature gets its own spec, plan and PR.
 |---|---|
 | Android | Dropped |
 | Reading the Dart app's data | No migrations |
-| Hardware video decode and dmabuf import | A later optimisation; the CPU copy left is wgpu's upload staging |

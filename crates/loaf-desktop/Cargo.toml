@@ -16,6 +16,7 @@ gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features =
 gpui-component = "=0.11.0"
 gpui-base = "=0.11.0"
 gpui-kit-assets = "=0.11.0"
+loaf-codecs = { path = "../loaf-codecs" }
 loaf-core = { path = "../loaf-core" }
 # Carries a call's media. Its build downloads LiveKit's prebuilt libwebrtc
 # and compiles a C++ bridge to it.

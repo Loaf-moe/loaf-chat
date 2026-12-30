@@ -14,5 +14,8 @@ mod support;
 #[cfg(test)]
 mod video;
 #[cfg(test)]
+#[cfg(target_os = "linux")]
+mod video_gpu;
+#[cfg(test)]
 #[cfg(target_os = "macos")]
 mod video_render;

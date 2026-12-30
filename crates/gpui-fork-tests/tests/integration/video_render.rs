@@ -115,22 +115,35 @@ fn renderers() -> [(&'static str, Box<dyn PlatformHeadlessRenderer>); 2] {
     ]
 }
 
-/// The colours at `points` of a `width` by `height` image of `surfaces`.
-fn colours_at<const N: usize>(
+/// The pixels of a `width` by `height` image of `surfaces`, row after row.
+fn pixels_of(
     renderer: &mut dyn PlatformHeadlessRenderer,
     surfaces: impl IntoIterator<Item = PaintSurface>,
     (width, height): (i32, i32),
-    points: [(u32, u32); N],
-) -> [[u8; 4]; N] {
+) -> Vec<[u8; 4]> {
     let mut scene = Scene::default();
     for surface in surfaces {
         scene.insert_primitive(surface);
     }
     scene.finish();
-    let image = renderer
+    renderer
         .render_scene_to_image(&scene, size(DevicePixels(width), DevicePixels(height)))
-        .unwrap();
-    points.map(|(x, y)| image.get_pixel(x, y).0)
+        .unwrap()
+        .pixels()
+        .map(|pixel| pixel.0)
+        .collect()
+}
+
+/// The colours at `points` of a `width` by `height` image of `surfaces`.
+fn colours_at<const N: usize>(
+    renderer: &mut dyn PlatformHeadlessRenderer,
+    surfaces: impl IntoIterator<Item = PaintSurface>,
+    image_size: (i32, i32),
+    points: [(u32, u32); N],
+) -> [[u8; 4]; N] {
+    let width = u32::try_from(image_size.0).unwrap();
+    let pixels = pixels_of(renderer, surfaces, image_size);
+    points.map(|(x, y)| pixels[usize::try_from(y.strict_mul(width).strict_add(x)).unwrap()])
 }
 
 /// Whether `drawn` is `bar`'s colour, opaque.
@@ -185,6 +198,68 @@ fn a_frame_draws_its_colours_and_draws_them_again() {
 
         assert_bars(name, first, BARS);
         assert_bars(name, again, BARS);
+    }
+}
+
+/// The next upright frame of `stream`, holding [`BARS`] as NV12.
+fn nv12_bars(stream: &VideoStream, bars: [Bar; 4]) -> Arc<VideoFrame> {
+    stream
+        .nv12_frame(
+            Arc::new(bars_of(bars, 16, 32).interleaved()),
+            YuvMatrix::Bt709,
+            YuvRange::Limited,
+            VideoRotation::None,
+        )
+        .unwrap()
+}
+
+#[test]
+fn an_nv12_frame_draws_the_same_pixels_as_its_i420() {
+    for (name, mut renderer) in renderers() {
+        let whole = rect(0.0, 0.0, 64.0, 32.0);
+        let planar = pixels_of(&mut *renderer, [surface(bars(&VideoStream::new()), whole)], WIDE);
+
+        let biplanar = pixels_of(
+            &mut *renderer,
+            [surface(nv12_bars(&VideoStream::new(), BARS), whole)],
+            WIDE,
+        );
+
+        assert_bars(
+            name,
+            [biplanar[16 * 64 + 8], biplanar[16 * 64 + 56]],
+            [BARS[0], BARS[3]],
+        );
+        for (drawn, wanted) in biplanar.iter().zip(&planar) {
+            assert!(
+                drawn
+                    .iter()
+                    .zip(wanted)
+                    .all(|(channel, other)| channel.abs_diff(*other) <= 1),
+                "{name} drew {drawn:?} from NV12 and {wanted:?} from I420"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_stream_that_changes_layout_draws_the_new_frame() {
+    for (name, mut renderer) in renderers() {
+        let stream = VideoStream::new();
+        let whole = rect(0.0, 0.0, 64.0, 32.0);
+        let planar = colours_at(&mut *renderer, [surface(bars(&stream), whole)], WIDE, ACROSS);
+
+        let biplanar = colours_at(
+            &mut *renderer,
+            [surface(nv12_bars(&stream, reversed()), whole)],
+            WIDE,
+            ACROSS,
+        );
+        let planar_again = colours_at(&mut *renderer, [surface(bars(&stream), whole)], WIDE, ACROSS);
+
+        assert_bars(name, planar, BARS);
+        assert_bars(name, biplanar, reversed());
+        assert_bars(name, planar_again, BARS);
     }
 }
 

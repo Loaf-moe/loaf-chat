@@ -490,6 +490,8 @@ reported.
   frame rate" under Approaches.
 - The sharer's own share is drawn from the captured pixel buffer; it is
   never received back. Capture goes on while nothing draws it.
+- A share received from someone else is decoded by `loaf-codecs` like
+  any received video: `2026-12-27-hardware-video-codecs-design.md`.
 - Each share is a new picture: stopping ends its picture and clears its
   last frame.
 

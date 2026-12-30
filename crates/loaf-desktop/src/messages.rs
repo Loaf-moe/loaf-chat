@@ -532,6 +532,12 @@ pub fn camera_error(error: &CameraError) -> String {
             )
         }
         CameraError::CaptureLost => CAMERA_CAPTURE_LOST.to_owned(),
+        CameraError::NotEncoded { message } => {
+            format!(
+                "The camera's video can't be encoded: {}.",
+                message.trim_end_matches('.')
+            )
+        }
     }
 }
 

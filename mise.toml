@@ -18,13 +18,13 @@ description = "Fetch every crate in the workspace"
 run = "cargo fetch --locked"
 
 [tasks.linux-deps]
-description = "Install the system libraries GPUI and LiveKit link on Linux (Ubuntu, as CI runs)"
+description = "Install the system libraries GPUI, LiveKit and the video codecs link on Linux (Ubuntu, as CI runs)"
 # clang 21 comes from apt.llvm.org: LiveKit's prebuilt libwebrtc and its C++
 # bridge build with it. webrtc-sys calls `clang++` by that name, so the last
 # lines make `clang` and `clang++` mean version 21.
 run = """
 sudo apt-get update
-sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libfreetype-dev libglib2.0-dev libclang-dev libjpeg-turbo8-dev libasound2-dev libpulse-dev lsb-release wget gnupg
+sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libfreetype-dev libglib2.0-dev libclang-dev libjpeg-turbo8-dev libasound2-dev libpulse-dev libvpx-dev libdav1d-dev libva-dev libgbm-dev lsb-release wget gnupg
 llvm_sh="$(mktemp)"
 wget -qO "$llvm_sh" https://apt.llvm.org/llvm.sh
 sudo bash "$llvm_sh" 21
@@ -33,6 +33,10 @@ sudo update-alternatives --install /usr/bin/clang++ clang++ /usr/bin/clang++-21 
 sudo update-alternatives --set clang /usr/bin/clang-21
 sudo update-alternatives --set clang++ /usr/bin/clang++-21
 """
+
+[tasks.macos-deps]
+description = "Install the libraries the software video decoders link on macOS (VP8 and VP9 through libvpx, AV1 through dav1d)"
+run = "brew install libvpx dav1d pkg-config"
 
 [tasks.build]
 description = "Build every crate"
@@ -45,6 +49,14 @@ run = "cargo nextest run --workspace --locked"
 [tasks."test:unit"]
 description = "Run the unit tests: each module's own, inside the crate"
 run = "cargo nextest run --workspace --locked --lib --bins"
+
+[tasks."test:vaapi"]
+description = "Run the codec, renderer and drawing tests that need a GPU with VA-API (written against AMD's driver), which CI has none of"
+run = "cargo nextest run -p loaf-codecs -p gpui-fork-tests -p loaf-desktop --locked --run-ignored ignored-only -E 'test(linux::vaapi) | test(without_the_driver) | test(video_gpu) | test(a_picture_the_gpu_decoded)'"
+
+[tasks."test:nvidia"]
+description = "Run the codec tests that need an NVIDIA card, which CI has none of"
+run = "cargo nextest run -p loaf-codecs --locked --run-ignored ignored-only -E 'test(linux::nvidia) - test(without_the_driver)'"
 
 [tasks."test:integration"]
 description = "Run the integration tests: each crate's tests/integration, through its public API"

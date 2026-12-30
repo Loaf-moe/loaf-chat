@@ -1461,7 +1461,9 @@ fn fs_poly_sprite(input: PolySpriteVarying) -> @location(0) vec4<f32> {
 }
 
 // --- surfaces --- //
-// An I420 video frame: Y at full size, U and V at half, each an R8 texture.
+// A video frame: Y at full size in an R8 texture, and its chroma at half
+// size, either U and V each in an R8 texture (I420) or both in one RG8
+// texture bound as `t_u` and `t_v` alike (NV12; `chroma.x` is 1).
 // `yuv_to_rgb_*` are the rows of a 3x4 matrix that applies the frame's range
 // and colour matrix in one step (`VideoFrame::rgb_from_yuv`). `bounds` is the
 // part of the picture that shows, with rounded corners; the whole picture lies
@@ -1478,6 +1480,7 @@ struct SurfaceParams {
     yuv_to_rgb_r: vec4<f32>,
     yuv_to_rgb_g: vec4<f32>,
     yuv_to_rgb_b: vec4<f32>,
+    chroma: vec4<f32>,
 }
 
 @group(1) @binding(0) var<uniform> surface_locals: SurfaceParams;
@@ -1508,10 +1511,11 @@ fn vs_surface(@builtin(vertex_index) vertex_id: u32) -> SurfaceVarying {
 
 @fragment
 fn fs_surface(input: SurfaceVarying) -> @location(0) vec4<f32> {
+    let v = textureSampleLevel(t_v, s_surface, input.texture_position, 0.0);
     let yuv = vec4<f32>(
         textureSampleLevel(t_y, s_surface, input.texture_position, 0.0).r,
         textureSampleLevel(t_u, s_surface, input.texture_position, 0.0).r,
-        textureSampleLevel(t_v, s_surface, input.texture_position, 0.0).r,
+        mix(v.r, v.g, surface_locals.chroma.x),
         1.0);
 
     let rgb = vec3<f32>(

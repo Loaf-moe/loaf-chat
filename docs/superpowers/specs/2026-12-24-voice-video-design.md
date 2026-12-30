@@ -180,10 +180,10 @@ What each frame goes through, and why what stays, stays:
 
 | Path | Copies and conversions |
 |---|---|
-| Own camera to the encoder, macOS | none of ours. A hardware encoder reads the pixel buffer; a software encoder (VP8) converts it to I420 once, inside WebRTC |
+| Own camera to the encoder, macOS | none: VideoToolbox reads the pixel buffer. See `2026-12-27-hardware-video-codecs-design.md`, "Copies per frame", for every path since `loaf-codecs` |
 | Own camera to the screen, macOS | none: the same pixel buffer is drawn |
-| Own camera, Linux | one conversion from the camera's format (YUYV) into I420, which the encoder needs; that I420 buffer is the one sent and the one drawn, with one upload of its planes to the GPU per frame drawn |
-| Received video decoded in software (VP8), both platforms | one upload of the planes to the GPU per new frame. No conversion: the shader does it |
+| Own camera, Linux | one conversion from the camera's format (YUYV) into NV12, which the encoders take; that NV12 picture is the one encoded and the one drawn, with one upload of its planes to the GPU per frame drawn |
+| Received video decoded in software, both platforms | one upload of the planes to the GPU per new frame. No conversion: the shader does it |
 | Received video decoded in hardware, macOS | none: the pixel buffer is drawn, turned in the shader when the sender marked a rotation |
 | A window repainting faster than the video | nothing: a frame is uploaded once, by its generation |
 
@@ -191,10 +191,10 @@ The upload of software-decoded frames goes away only with hardware decode
 and buffer import, which is its own card:
 https://app.basecamp.com/6302925/buckets/49261264/card_tables/cards/10636754152
 
-Which codec is sent and received decides more CPU than any copy here: VP8
-is software both ways. Which codecs Element Call takes and sends is read
-in the real call before a codec other than the SDK's default is proposed
-to Chris.
+Which codec is sent and received decides more CPU than any copy here.
+The camera is sent as H.264 from a hardware encoder, and every codec is
+decoded in hardware where the machine can:
+`2026-12-27-hardware-video-codecs-design.md`.
 
 ## What the user sees
 
@@ -608,9 +608,10 @@ with `NotSeen::Backend` if that connection fails.
   only logged, so when the room is connected again the adapter reads
   whether the camera's track is still published and reports
   `CameraNotSent(CameraUnsent::NotSentAgain)` if it is not.
-- Published with the SDK's defaults: VP8, simulcast on, the layers it
-  computes (this doc's call: VP8 is what Element Call sends; checked in the
-  real call).
+- Published as H.264 that Loaf's own encoder produces, one layer, no
+  simulcast: `2026-12-27-hardware-video-codecs-design.md`. (This doc first
+  said VP8 with simulcast, the SDK's defaults; Chris, 2026-12-26: "I want
+  the camera on H.264 on macos.")
 - Others' camera and screen share tracks are subscribed as they are today
   (the SDK subscribes to everything). While nothing draws a picture its
   track is switched off with `set_enabled(false)`, so the backend stops
@@ -670,9 +671,9 @@ started, stopped and chosen.
   Video4Linux nodes that capture video, each known by its name, the first
   the default. A camera is asked for YUYV at 1280 by 720 and 30 frames a
   second and gives the nearest it has; a thread reads its mapped buffers
-  and converts each once into an I420 buffer with the fork's
-  `yuv_helper::yuy2_to_i420` (libyuv's `YUY2ToI420`; the C++ is Chris's
-  yes), and that buffer is both sent and drawn. The format the camera
+  and converts each once into an NV12 picture with libyuv's
+  `YUY2ToNV12`, which the fork binds, and that picture is both
+  encoded and drawn. The format the camera
   settles on is checked once, at the start: anything but YUYV is
   `WrongFormat` (an MJPEG-only camera), and YUYV of a size no frame has
   is `UnusableFrameSize`. Each failure is the
@@ -716,7 +717,9 @@ started, stopped and chosen.
   pictures the pane draws (the cameras and the share on the stage while
   the call's voice channel is the open room, none otherwise) so the
   backend stops sending the rest. A picture that starts while it isn't
-  drawn is switched off as it is subscribed. Which share is on the stage
+  drawn is switched off as it is subscribed. A picture that stops being
+  drawn shows nothing, and frames of it still on their way aren't
+  decoded, so it starts from a keyframe when it is drawn again. Which share is on the stage
   is decided in one place (`voice_pane::staged`), for the pane and for
   what is received.
 - `ui/video.rs`: `VideoFeed`, a handle a producer writes its newest frame
@@ -772,7 +775,7 @@ started, stopped and chosen.
   undrawn included; a capture that stops says why, and one whose thread
   ended has stopped; macOS's answers as `Access`; each AVFoundation
   failure as its `CameraError`. On Linux: a camera frame's format to
-  I420, each system error at each step as its `CameraError`, a format
+  NV12, odd sizes included, each system error at each step as its `CameraError`, a format
   that isn't YUYV, a wait that runs out against a read that fails, and
   nodes the account can't open.
 - **Desktop, pure:** the grid's column count and tile size for a pane and
@@ -818,7 +821,8 @@ Marked so Chris can overrule them:
 - The others receive the picture unmirrored.
 - The camera is captured only while on, and leaving a call turns it off.
 - A camera that goes away mid-call is an error, with no fallback.
-- VP8 with simulcast, the SDK's defaults.
+- H.264 from a hardware encoder, one layer
+  (`2026-12-27-hardware-video-codecs-design.md`).
 - Pictures nobody draws are switched off at the backend.
 - The camera is asked for 1280 by 720 at 30 frames a second.
 - A person shows once; their picture is their first device's, and this

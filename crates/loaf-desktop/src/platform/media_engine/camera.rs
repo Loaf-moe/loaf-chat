@@ -7,7 +7,7 @@ use core::task::{Context, Poll};
 use futures_util::FutureExt as _;
 use futures_util::future::BoxFuture;
 use livekit::RoomError;
-use livekit::options::TrackPublishOptions;
+use livekit::options::{TrackPublishOptions, VideoCodec, VideoEncoderBackend};
 use livekit::participant::LocalParticipant;
 use livekit::track::{LocalTrack, LocalVideoTrack, TrackSource};
 use livekit::webrtc::video_source::native::NativeVideoSource;
@@ -18,6 +18,7 @@ use sync_wrapper::SyncWrapper;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::task::spawn_blocking;
 
+use super::camera_encoder::CameraEncoder;
 use super::{Mutable, is_unanswered};
 use crate::platform::camera::{CAPTURE_HEIGHT, CAPTURE_WIDTH, Capture, Captured};
 use crate::platform::device_access::{Access, GuardedDevice};
@@ -42,9 +43,10 @@ pub(super) struct CameraTrack {
 }
 
 impl CameraTrack {
-    /// A track with no frames yet. Needs a Tokio runtime.
+    /// A track with no frames yet, whose source takes frames this app has
+    /// encoded. Needs a Tokio runtime.
     fn new() -> Self {
-        let source = NativeVideoSource::new(CAMERA_SIZE, false);
+        let source = NativeVideoSource::new_encoded(CAMERA_SIZE);
         let track = LocalVideoTrack::create_video_track(CAMERA_TRACK, RtcVideoSource::Native(source.clone()));
         Self { track, source }
     }
@@ -231,11 +233,14 @@ async fn start_camera(
     let source = track.source.clone();
     let (captured_choice, feed) = (choice.clone(), VideoFeed::new());
     let (shown, last_drawable) = (feed.clone(), AtomicBool::new(true));
+    let report_unencoded = report_stopped.clone();
     // Opening a camera takes about a second.
     let capture = spawn_blocking(move || {
+        // The connection may be gone by the time the encoder stops.
+        let encoder = CameraEncoder::start(source, move |error| drop(report_unencoded.send(error.into())))?;
         Capture::start(&captured_choice, move |event| match event {
             Captured::Frame(frame) => {
-                frame.send_to(&source);
+                encoder.send(frame.picture());
                 match frame.surface() {
                     Some(surface) => {
                         last_drawable.store(true, Ordering::Relaxed);
@@ -265,8 +270,12 @@ async fn start_camera(
         return Ok(CameraStart::TurnedOff);
     }
     if !is_published {
+        // The track's frames arrive encoded, as one H.264 stream.
         let options = TrackPublishOptions {
             source: TrackSource::Camera,
+            video_codec: VideoCodec::H264,
+            video_encoder: VideoEncoderBackend::PreEncoded,
+            simulcast: false,
             ..TrackPublishOptions::default()
         };
         participant

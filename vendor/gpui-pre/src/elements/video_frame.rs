@@ -1,13 +1,17 @@
 //! Decoded video frames for [`surface`](crate::surface). Loaf's addition to
 //! GPUI: the wgpu and Metal renderers draw them.
 //!
-//! A frame is planar 8-bit YUV 4:2:0 (I420), the layout software decoders and
-//! libwebrtc hand out. The renderer uploads the three planes as they are and
-//! converts to RGB in the fragment shader, so a frame that is I420 already
-//! reaches the screen with no CPU colour conversion or repacking.
+//! A frame is 8-bit YUV 4:2:0 in one of the layouts decoders and cameras hand
+//! out: three planes (I420), two planes with the chroma interleaved (NV12),
+//! or on Linux an NV12 picture in a GPU buffer. The renderer uploads planes
+//! in memory as they are, imports a GPU buffer without copying it, and
+//! converts to RGB in the fragment shader, so no frame is colour-converted or
+//! repacked on the CPU.
 
 use crate::{DevicePixels, Size, size};
 use std::fmt;
+#[cfg(target_os = "linux")]
+use std::os::fd::BorrowedFd;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -21,6 +25,67 @@ pub trait I420Planes: Send + Sync + 'static {
     /// Plane `0` (Y), `1` (U) or `2` (V): its bytes and the distance in bytes
     /// between the starts of consecutive rows.
     fn plane(&self, index: usize) -> (&[u8], u32);
+}
+
+/// Pixels of one NV12 frame. Implemented by whatever owns the buffer, so a
+/// camera's or decoder's own allocation can be shown without copying it first.
+pub trait Nv12Planes: Send + Sync + 'static {
+    /// Width of the luma plane in pixels.
+    fn width(&self) -> u32;
+    /// Height of the luma plane in pixels.
+    fn height(&self) -> u32;
+    /// Plane `0` (Y) or `1` (Cb and Cr, interleaved): its bytes and the
+    /// distance in bytes between the starts of consecutive rows.
+    fn plane(&self, index: usize) -> (&[u8], u32);
+}
+
+/// One NV12 picture in a GPU buffer (a DMA-BUF), as a hardware decoder
+/// exports it. Implemented by whatever keeps the buffer's contents: the
+/// renderer holds the picture until it has stopped drawing it, and nothing
+/// may write the buffer until then.
+#[cfg(target_os = "linux")]
+pub trait GpuNv12: Send + Sync + 'static {
+    /// Width of the luma plane in pixels.
+    fn width(&self) -> u32;
+    /// Height of the luma plane in pixels.
+    fn height(&self) -> u32;
+    /// The buffer holding both planes.
+    fn fd(&self) -> BorrowedFd<'_>;
+    /// How the buffer's memory is laid out, as DRM names it.
+    fn modifier(&self) -> u64;
+    /// Plane `0` (Y) or `1` (Cb and Cr, interleaved): how many bytes into
+    /// the buffer it starts, and the distance in bytes between the starts
+    /// of consecutive rows.
+    fn plane(&self, index: usize) -> (u32, u32);
+    /// Tells whoever made the picture that the renderer couldn't import
+    /// its buffer and draws nothing of it, so the pictures that follow can
+    /// come from memory. Called on the thread that renders.
+    fn mark_not_imported(&self);
+}
+
+/// Where a frame's pixels are, and how they are laid out.
+#[derive(Clone)]
+pub enum VideoPixels {
+    /// Three planes in memory: Y, U and V.
+    I420(Arc<dyn I420Planes>),
+    /// Two planes in memory: Y, then Cb and Cr interleaved.
+    Nv12(Arc<dyn Nv12Planes>),
+    /// Two planes in a GPU buffer, which only a renderer that imports GPU
+    /// buffers draws ([`GpuSpecs::imports_gpu_buffers`](crate::GpuSpecs)).
+    #[cfg(target_os = "linux")]
+    Gpu(Arc<dyn GpuNv12>),
+}
+
+impl VideoPixels {
+    /// Width and height of the luma plane in pixels.
+    fn size(&self) -> (u32, u32) {
+        match self {
+            Self::I420(planes) => (planes.width(), planes.height()),
+            Self::Nv12(planes) => (planes.width(), planes.height()),
+            #[cfg(target_os = "linux")]
+            Self::Gpu(picture) => (picture.width(), picture.height()),
+        }
+    }
 }
 
 /// Which YUV→RGB matrix a frame was encoded with.
@@ -103,7 +168,7 @@ pub enum VideoFrameError {
     /// A plane's stride is narrower than its row, or its data shorter than
     /// `stride * rows`.
     BadPlane {
-        /// `0` (Y), `1` (U) or `2` (V).
+        /// The plane, counted from `0` (Y).
         index: usize,
     },
 }
@@ -175,32 +240,97 @@ impl VideoStream {
         range: YuvRange,
         rotation: VideoRotation,
     ) -> Result<Arc<VideoFrame>, VideoFrameError> {
-        validate(planes.as_ref())?;
-        Ok(Arc::new(VideoFrame {
+        let chroma = (planes.width().div_ceil(2), planes.height().div_ceil(2));
+        validate(
+            (planes.width(), planes.height()),
+            [chroma, chroma].into_iter(),
+            |index| {
+                let (data, stride) = planes.plane(index);
+                (data.len() as u64, stride)
+            },
+        )?;
+        Ok(self.next(VideoPixels::I420(planes), matrix, range, rotation))
+    }
+
+    /// The next frame of this stream from NV12 planes, after checking they
+    /// are large enough that the renderer can read them without going out of
+    /// bounds.
+    pub fn nv12_frame(
+        &self,
+        planes: Arc<dyn Nv12Planes>,
+        matrix: YuvMatrix,
+        range: YuvRange,
+        rotation: VideoRotation,
+    ) -> Result<Arc<VideoFrame>, VideoFrameError> {
+        validate(
+            (planes.width(), planes.height()),
+            [nv12_chroma(planes.width(), planes.height())].into_iter(),
+            |index| {
+                let (data, stride) = planes.plane(index);
+                (data.len() as u64, stride)
+            },
+        )?;
+        Ok(self.next(VideoPixels::Nv12(planes), matrix, range, rotation))
+    }
+
+    /// The next frame of this stream from an NV12 picture in a GPU buffer,
+    /// after checking each plane's rows are as wide as the picture. The
+    /// buffer's length is the importing driver's to check.
+    #[cfg(target_os = "linux")]
+    pub fn gpu_nv12_frame(
+        &self,
+        picture: Arc<dyn GpuNv12>,
+        matrix: YuvMatrix,
+        range: YuvRange,
+        rotation: VideoRotation,
+    ) -> Result<Arc<VideoFrame>, VideoFrameError> {
+        validate(
+            (picture.width(), picture.height()),
+            [nv12_chroma(picture.width(), picture.height())].into_iter(),
+            |index| (u64::MAX, picture.plane(index).1),
+        )?;
+        Ok(self.next(VideoPixels::Gpu(picture), matrix, range, rotation))
+    }
+
+    fn next(
+        &self,
+        pixels: VideoPixels,
+        matrix: YuvMatrix,
+        range: YuvRange,
+        rotation: VideoRotation,
+    ) -> Arc<VideoFrame> {
+        Arc::new(VideoFrame {
             stream: self.id,
             generation: self.generation.fetch_add(1, Ordering::Relaxed) + 1,
             matrix,
             range,
             rotation,
-            planes,
-        }))
+            pixels,
+        })
     }
 }
 
-fn validate(planes: &dyn I420Planes) -> Result<(), VideoFrameError> {
-    let (width, height) = (planes.width(), planes.height());
+/// The bytes in a row of an NV12 picture's chroma plane, and its rows.
+fn nv12_chroma(width: u32, height: u32) -> (u32, u32) {
+    (width.div_ceil(2).saturating_mul(2), height.div_ceil(2))
+}
+
+/// Checks a frame of `luma` width and height whose planes after the first
+/// are `chroma` (each the bytes in a row, and the rows): `plane` gives a
+/// plane's length in bytes and its stride.
+fn validate(
+    luma: (u32, u32),
+    chroma: impl Iterator<Item = (u32, u32)>,
+    plane: impl Fn(usize) -> (u64, u32),
+) -> Result<(), VideoFrameError> {
+    let (width, height) = luma;
     if width == 0 || height == 0 {
         return Err(VideoFrameError::BadDimensions { width, height });
     }
-    for index in 0..3 {
-        let (row, rows) = if index == 0 {
-            (width, height)
-        } else {
-            (width.div_ceil(2), height.div_ceil(2))
-        };
-        let (data, stride) = planes.plane(index);
+    for (index, (row, rows)) in std::iter::once(luma).chain(chroma).enumerate() {
+        let (len, stride) = plane(index);
         let needed = u64::from(stride) * u64::from(rows);
-        if stride < row || (data.len() as u64) < needed {
+        if stride < row || len < needed {
             return Err(VideoFrameError::BadPlane { index });
         }
     }
@@ -214,7 +344,7 @@ pub struct VideoFrame {
     matrix: YuvMatrix,
     range: YuvRange,
     rotation: VideoRotation,
-    planes: Arc<dyn I420Planes>,
+    pixels: VideoPixels,
 }
 
 impl VideoFrame {
@@ -231,12 +361,12 @@ impl VideoFrame {
 
     /// Luma width in pixels.
     pub fn width(&self) -> u32 {
-        self.planes.width()
+        self.pixels.size().0
     }
 
     /// Luma height in pixels.
     pub fn height(&self) -> u32 {
-        self.planes.height()
+        self.pixels.size().1
     }
 
     /// The encoding matrix.
@@ -249,9 +379,9 @@ impl VideoFrame {
         self.range
     }
 
-    /// Plane `0`, `1` or `2`, already checked against the frame size.
-    pub fn plane(&self, index: usize) -> (&[u8], u32) {
-        self.planes.plane(index)
+    /// The frame's pixels, already checked against the frame size.
+    pub fn pixels(&self) -> &VideoPixels {
+        &self.pixels
     }
 
     /// The turn that shows this frame upright.
