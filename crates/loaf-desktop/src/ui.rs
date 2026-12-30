@@ -17,8 +17,12 @@ pub mod icon_button;
 pub mod input;
 pub mod inset_panel;
 pub mod list_row;
+pub mod loading_loaf;
 pub mod logo;
+pub mod message;
+pub mod message_list;
 pub mod motion;
+pub mod pane_header;
 pub mod progress;
 pub mod row_list;
 pub mod selectable_text;
@@ -51,6 +55,7 @@ mod unit_tests {
     use super::input::Input;
     use super::inset_panel::{Divider, InsetPanel};
     use super::list_row::{IconName, Lead, ListRow, ListSection, RowState};
+    use super::message::{DayLabel, EmoteRow, LoadNotice, MessageBody, MessageRow};
     use super::progress::Progress;
     use super::row_list::{ListEntry, RowList, RowListState, RowSpec};
     use super::space_rail::{RailItem, SpaceRail};
@@ -60,7 +65,7 @@ mod unit_tests {
     use crate::test_support::themed_window;
 
     /// What the gallery draws that tests find by name.
-    const DRAWN: [&str; 13] = [
+    const DRAWN: [&str; 18] = [
         "title-bar-row",
         "list-section Channels",
         "space-rail",
@@ -74,6 +79,11 @@ mod unit_tests {
         "list-row infra muted",
         "list-row Myra",
         "progress 41",
+        "text Today",
+        "message-row lead",
+        "message-text raw",
+        "message-text emote",
+        "loading-loaf",
     ];
 
     /// Every component, with a counter behind two buttons.
@@ -146,7 +156,7 @@ mod unit_tests {
                             )),
                     )
                     .child(
-                        div().size_full().flex().child(BrandPanel).child(
+                        div().size_full().flex().child(BrandPanel).child(messages()).child(
                             div()
                                 .flex()
                                 .flex_col()
@@ -170,6 +180,29 @@ mod unit_tests {
                     ),
             )
         }
+    }
+
+    /// One of each row a channel's messages draw.
+    fn messages() -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .w_96()
+            .child(DayLabel::new("Today"))
+            .child(MessageRow::lead(
+                "lead",
+                "@mika:x",
+                "Mika",
+                "9:12 AM",
+                MessageBody::Text("morning".into()),
+            ))
+            .child(MessageRow::continued("raw", MessageBody::RawJson("{}".into())))
+            .child(EmoteRow::new("emote", "Mika waves"))
+            .child(LoadNotice::loading_older("older", "loading older messages"))
+            .child(LoadNotice::failed_older(
+                "failed",
+                "Couldn't load older messages: can't reach x.",
+            ))
     }
 
     /// Asserts every name in [`DRAWN`] is drawn.

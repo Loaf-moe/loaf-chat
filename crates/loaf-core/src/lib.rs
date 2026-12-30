@@ -8,6 +8,7 @@ pub mod ports;
 mod retry;
 pub mod rooms;
 pub mod session;
+pub mod timeline;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod fakes;

@@ -6,8 +6,9 @@
 )]
 
 use gpui::{
-    App, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce,
-    SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px, svg,
+    App, Bounds, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce,
+    SharedString, Size, Styled as _, TransformationMatrix, Window, div, fill, point, prelude::FluentBuilder as _, px,
+    size, svg,
 };
 
 use crate::messages;
@@ -164,6 +165,29 @@ impl Logo {
     }
 }
 
+/// The cat's drawing.
+const CAT: &str = "logo/cat.svg";
+
+/// The mark's size when it is `width` wide.
+pub(crate) fn mark_size(width: Pixels) -> Size<Pixels> {
+    size(width, px(f32::from(width) * MARK_HEIGHT / MARK_WIDTH))
+}
+
+/// Paints the mark over `bounds`: the cat in `ink`, and `dot` at its
+/// bottom right. For a mark drawn in parts, such as the loading loaf's.
+pub(crate) fn paint_mark(bounds: Bounds<Pixels>, ink: Hsla, dot: Hsla, window: &mut Window, cx: &App) {
+    if let Err(error) = window.paint_svg(bounds, CAT.into(), None, TransformationMatrix::unit(), ink, cx) {
+        tracing::warn!(%error, "couldn't paint the loaf mark");
+    }
+    let side = f32::from(bounds.size.width) * DOT / MARK_WIDTH;
+    let corner = bounds.bottom_right();
+    let spot = Bounds::new(
+        point(px(f32::from(corner.x) - side), px(f32::from(corner.y) - side)),
+        size(px(side), px(side)),
+    );
+    window.paint_quad(fill(spot, dot).corner_radii(px(side / 2.0)));
+}
+
 /// The cat `width` wide with its dot at its bottom right.
 fn cat(width: f32, ink: Hsla, dot: Hsla) -> Div {
     let side = width * DOT / MARK_WIDTH;
@@ -172,7 +196,7 @@ fn cat(width: f32, ink: Hsla, dot: Hsla) -> Div {
         .flex_none()
         .w(px(width))
         .h(px(width * MARK_HEIGHT / MARK_WIDTH))
-        .child(svg().path("logo/cat.svg").absolute().size_full().text_color(ink))
+        .child(svg().path(CAT).absolute().size_full().text_color(ink))
         .child(
             div()
                 .debug_selector(|| "logo mark dot".into())

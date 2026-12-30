@@ -5,12 +5,14 @@
 
 use std::path::Path;
 
+use chrono::{NaiveDate, Timelike as _};
 use loaf_core::ports::secret_store::SecretStoreError;
 use loaf_core::rooms::RequiredFeature;
 use loaf_core::session::{
     AccountError, BrowserError, DiscoverError, EmptyFields, FinishError, NotStarted, PasswordError, Refusal,
     RestoreError, Unreachable,
 };
+use loaf_core::timeline::{Date, LoadError, Timestamp};
 
 // Everywhere.
 
@@ -377,6 +379,85 @@ pub fn join_unavailable(name: &str) -> String {
     format!("Join {name} (not available yet)")
 }
 
+// A channel's messages.
+
+/// A channel that holds no messages.
+pub const NO_MESSAGES_YET: &str = "No messages yet.";
+/// Beside the small loading loaf while an older page loads.
+pub const LOADING_OLDER_MESSAGES: &str = "loading older messages";
+/// The day label over today's messages.
+const TODAY: &str = "Today";
+/// The day label over yesterday's messages.
+const YESTERDAY: &str = "Yesterday";
+
+/// When a message was sent, in this device's time zone on a 12-hour clock:
+/// "9:12 AM". A moment the calendar can't hold reads as now.
+#[must_use]
+pub fn clock_time(sent: Timestamp) -> String {
+    let local = sent.local();
+    twelve_hour(local.hour(), local.minute())
+}
+
+/// `hour` (0 to 23) and `minute` on a 12-hour clock: "9:12 AM".
+fn twelve_hour(hour: u32, minute: u32) -> String {
+    let half = if hour < 12 { "AM" } else { "PM" };
+    let shown = match hour.checked_rem(12) {
+        Some(0) | None => 12,
+        Some(other) => other,
+    };
+    format!("{shown}:{minute:02} {half}")
+}
+
+/// The label over `day`'s messages when it is `today` or the day before:
+/// "Today", "Yesterday". Any other day shows as [`written_date`].
+#[must_use]
+pub fn near_day_label(day: Date, today: Date) -> Option<&'static str> {
+    if day == today {
+        Some(TODAY)
+    } else if today.previous() == Some(day) {
+        Some(YESTERDAY)
+    } else {
+        None
+    }
+}
+
+/// `day` written as the label over its messages: "Dec 10, 2026".
+#[must_use]
+pub fn written_date(day: Date) -> String {
+    NaiveDate::from(day).format("%b %-d, %Y").to_string()
+}
+
+/// An emote's line: the person's name, then what they did.
+#[must_use]
+pub fn emote(name: &str, action: &str) -> String {
+    format!("{name} {action}")
+}
+
+/// Why `server` didn't hand over a channel's newest messages.
+#[must_use]
+pub fn couldnt_load_messages(server: &str, error: &LoadError) -> String {
+    format!("Couldn't load messages: {}", load_cause(server, error))
+}
+
+/// Why `server` didn't hand over a page of older messages.
+#[must_use]
+pub fn couldnt_load_older_messages(server: &str, error: &LoadError) -> String {
+    format!("Couldn't load older messages: {}", load_cause(server, error))
+}
+
+/// Why messages from `server` didn't load, ending in a full stop.
+fn load_cause(server: &str, error: &LoadError) -> String {
+    match error {
+        LoadError::CouldntReach(_) => format!("{}.", cant_reach(server)),
+        LoadError::Refused(refusal) => format!(
+            "{server} answered {}: {}.",
+            refusal.code,
+            refusal.message.trim_end_matches('.')
+        ),
+        LoadError::Sdk { message } => format!("{}.", message.trim_end_matches('.')),
+    }
+}
+
 #[cfg(test)]
 mod unit_tests {
     use super::*;
@@ -387,5 +468,53 @@ mod unit_tests {
             sentence("couldn't set up sync: database is locked"),
             "Couldn't set up sync: database is locked."
         );
+    }
+
+    #[test]
+    fn twelve_hour_wraps_noon_and_midnight() {
+        assert_eq!(twelve_hour(0, 5), "12:05 AM");
+        assert_eq!(twelve_hour(12, 0), "12:00 PM");
+        assert_eq!(twelve_hour(9, 12), "9:12 AM");
+        assert_eq!(twelve_hour(21, 48), "9:48 PM");
+    }
+
+    #[test]
+    fn a_day_reads_today_yesterday_or_its_date() {
+        fn date(year: i32, month: u32, day: u32) -> Date {
+            NaiveDate::from_ymd_opt(year, month, day).unwrap().into()
+        }
+        let today = date(2026, 12, 19);
+        assert_eq!(near_day_label(date(2026, 12, 19), today), Some("Today"));
+        assert_eq!(near_day_label(date(2026, 12, 18), today), Some("Yesterday"));
+        assert_eq!(near_day_label(date(2026, 12, 10), today), None);
+        assert_eq!(near_day_label(date(2026, 12, 20), today), None);
+        assert_eq!(near_day_label(date(2026, 11, 30), date(2026, 12, 1)), Some("Yesterday"));
+        assert_eq!(near_day_label(date(2026, 12, 31), date(2027, 1, 1)), Some("Yesterday"));
+        assert_eq!(written_date(date(2026, 12, 10)), "Dec 10, 2026");
+    }
+
+    #[test]
+    fn a_load_error_names_its_cause() {
+        const NAME: &str = "loaf.moe";
+        let unreachable = couldnt_load_messages(NAME, &LoadError::CouldntReach(Unreachable::Timeout));
+        let refused = couldnt_load_messages(
+            NAME,
+            &LoadError::Refused(Refusal {
+                code: "M_FORBIDDEN".to_owned(),
+                message: "You are not in this room.".to_owned(),
+            }),
+        );
+        let sdk = couldnt_load_messages(
+            NAME,
+            &LoadError::Sdk {
+                message: "database is locked".to_owned(),
+            },
+        );
+        assert_eq!(unreachable, "Couldn't load messages: can't reach loaf.moe.");
+        assert_eq!(
+            refused,
+            "Couldn't load messages: loaf.moe answered M_FORBIDDEN: You are not in this room."
+        );
+        assert_eq!(sdk, "Couldn't load messages: database is locked.");
     }
 }
