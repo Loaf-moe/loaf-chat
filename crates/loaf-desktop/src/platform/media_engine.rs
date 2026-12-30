@@ -410,6 +410,14 @@ impl MediaConnection for LiveKitConnection {
         }
     }
 
+    fn set_share_paused(&mut self, paused: bool) {
+        if let Share::On(shared) = &mut self.share {
+            shared.get_mut().set_paused(paused);
+            self.pictures.pause_own_share(paused);
+            self.report_pictures();
+        }
+    }
+
     fn stop_share(&mut self) {
         match &self.share {
             Share::Off => {}

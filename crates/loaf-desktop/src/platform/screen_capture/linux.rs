@@ -60,5 +60,8 @@ impl ScreenCapture {
     pub const fn set_quality(&self, _quality: ShareQuality) {}
 
     /// Nothing: nothing is captured.
+    pub const fn set_paused(&self, _paused: bool) {}
+
+    /// Nothing: nothing is captured.
     pub const fn stop(self) {}
 }

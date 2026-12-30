@@ -210,6 +210,18 @@ impl Calls {
         self.tell_calls(CallsService::stop_sharing);
     }
 
+    /// Pauses this device's screen share: nothing is captured or sent
+    /// until it is resumed, and the others see its last picture. Does
+    /// nothing while no share is sent.
+    pub fn pause_share(&self) {
+        self.tell_calls(CallsService::pause_share);
+    }
+
+    /// Resumes this device's paused screen share.
+    pub fn resume_share(&self) {
+        self.tell_calls(CallsService::resume_share);
+    }
+
     /// Shares at `resolution`, now and in later shares.
     pub fn set_share_resolution(&self, resolution: ShareResolution) {
         self.tell_calls(|calls| calls.set_share_resolution(resolution));

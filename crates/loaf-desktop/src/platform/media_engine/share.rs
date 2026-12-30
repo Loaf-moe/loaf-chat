@@ -317,6 +317,23 @@ impl StartedShare {
         self.capture.set_quality(quality);
     }
 
+    /// Pauses or resumes the share: its tracks are muted while paused, so
+    /// the others see it paused. On Linux nothing is captured or encoded
+    /// meanwhile.
+    pub(super) fn set_paused(&self, paused: bool) {
+        #[cfg(target_os = "linux")]
+        self.capture.set_paused(paused);
+        for publication in self.participant.track_publications().into_values() {
+            if SHARE_SOURCES.contains(&publication.source()) {
+                if paused {
+                    publication.mute();
+                } else {
+                    publication.unmute();
+                }
+            }
+        }
+    }
+
     /// Whether the backend is meant to have the share's picture: `false`
     /// while it is published again with another encoder.
     pub(super) fn has_picture_published(&self) -> bool {

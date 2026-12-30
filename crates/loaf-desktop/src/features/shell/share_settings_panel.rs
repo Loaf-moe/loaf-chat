@@ -1,10 +1,10 @@
 //! The share settings panel: how large and how often this device's screen
-//! share is sent, picking something else to share, and stopping it. A
-//! change applies at once.
+//! share is sent, pausing it on Xorg, picking something else to share, and
+//! stopping it. A change applies at once.
 
 use gpui::{
-    App, Entity, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div,
-    prelude::FluentBuilder as _,
+    App, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _,
+    Window, div, prelude::FluentBuilder as _,
 };
 #[cfg(target_os = "linux")]
 use loaf_core::calls::ShareCursor;
@@ -13,6 +13,7 @@ use loaf_core::calls::{ShareFrameRate, ShareResolution, SharedContent};
 use super::call_settings_panel::draw_group;
 use crate::bridge::ObservedCall;
 use crate::messages;
+use crate::ui::badge::{Badge, BadgeTone};
 use crate::ui::banner::{Banner, BannerTone};
 use crate::ui::button::{Button, Size, Variant};
 use crate::ui::icon::IconName;
@@ -26,7 +27,8 @@ use crate::ui::theme::{SPACE_1, SPACE_2, SPACE_4};
 type Close = Box<dyn Fn(&mut Window, &mut App)>;
 
 /// The share settings panel: what is shared, "resolution", "frame rate",
-/// "show cursor" on Xorg, then "share something else" and "stop sharing".
+/// "show cursor" on Xorg, then "pause" or "resume" on Xorg, "share
+/// something else" and "stop sharing".
 #[derive(IntoElement)]
 pub struct ShareSettingsPanel {
     /// The account's call, which holds the settings and takes the changes.
@@ -69,8 +71,11 @@ impl RenderOnce for ShareSettingsPanel {
             ),
         };
         let close = self.close;
+        let paused = call.share_paused();
         #[cfg(target_os = "linux")]
         let cursor = cursor_switch(self.call.clone(), quality.cursor);
+        #[cfg(target_os = "linux")]
+        let pause = pause_button(self.call.clone(), paused);
         let (sized, timed, picking, stopping) = (self.call.clone(), self.call.clone(), self.call.clone(), self.call);
         let resolutions = [
             (ShareResolution::P720, messages::P720.into()),
@@ -92,12 +97,15 @@ impl RenderOnce for ShareSettingsPanel {
                     .flex()
                     .flex_col()
                     .gap(SPACE_1)
-                    .child(Text::new(TextStyle::TitleSm, title).lead(IconName::Monitor))
+                    .child(title_row(title, paused))
                     .when(follows_focus, |heading| {
                         heading.child(Text::new(TextStyle::BodySm, messages::FOLLOWS_FOCUS).tone(Tone::Muted))
                     }),
             )
             .children(off_screen_note.map(|note| Banner::new(BannerTone::Info, note)))
+            .when(paused, |panel| {
+                panel.child(Banner::new(BannerTone::Info, messages::SHARE_PAUSED))
+            })
             .child(draw_group(
                 messages::RESOLUTION,
                 Segmented::new(
@@ -123,30 +131,72 @@ impl RenderOnce for ShareSettingsPanel {
             ));
         #[cfg(target_os = "linux")]
         let panel = panel.child(cursor);
+        let buttons = div().flex().flex_col().gap(SPACE_2);
+        #[cfg(target_os = "linux")]
+        let buttons = buttons.child(pause);
         panel.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(SPACE_2)
-                .child(
-                    Button::new("share something else", messages::SHARE_SOMETHING_ELSE)
-                        .variant(Variant::Secondary)
-                        .size(Size::Sm)
-                        .full_width()
-                        .on_click(move |_, window, cx| {
-                            picking.read(cx).share_something_else();
-                            close(window, cx);
-                        }),
-                )
-                .child(
-                    Button::new("stop sharing", messages::STOP_SHARING)
-                        .variant(Variant::Danger)
-                        .size(Size::Sm)
-                        .full_width()
-                        .on_click(move |_, _, cx| stopping.read(cx).stop_sharing()),
-                ),
+            buttons.child(picking_button(picking, close)).child(
+                Button::new("stop sharing", messages::STOP_SHARING)
+                    .variant(Variant::Danger)
+                    .size(Size::Sm)
+                    .full_width()
+                    .on_click(move |_, _, cx| stopping.read(cx).stop_sharing()),
+            ),
         )
     }
+}
+
+/// The button that asks the person again what to share, and runs `close`
+/// as the picker opens.
+fn picking_button(call: Entity<ObservedCall>, close: Close) -> Button {
+    Button::new("share something else", messages::SHARE_SOMETHING_ELSE)
+        .variant(Variant::Secondary)
+        .size(Size::Sm)
+        .full_width()
+        .on_click(move |_, window, cx| {
+            call.read(cx).share_something_else();
+            close(window, cx);
+        })
+}
+
+/// The panel's title, `title`, with a "paused" badge while `paused`.
+fn title_row(title: SharedString, paused: bool) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(SPACE_2)
+        .child(Text::new(TextStyle::TitleSm, title).lead(IconName::Monitor))
+        .when(paused, |row| {
+            row.child(
+                div()
+                    .debug_selector(|| "share settings paused".into())
+                    .child(Badge::new(messages::PAUSED).tone(BadgeTone::Warning).small(true)),
+            )
+        })
+}
+
+/// The button that pauses the share, or resumes it while `paused`: only
+/// the Xorg capture pauses.
+#[cfg(target_os = "linux")]
+fn pause_button(call: Entity<ObservedCall>, paused: bool) -> Button {
+    let (id, label) = if paused {
+        ("resume share", messages::RESUME_SHARE)
+    } else {
+        ("pause share", messages::PAUSE_SHARE)
+    };
+    Button::new(id, label)
+        .variant(Variant::Secondary)
+        .size(Size::Sm)
+        .full_width()
+        .on_click(move |_, _, cx| {
+            let call = call.read(cx);
+            if paused {
+                call.resume_share();
+            } else {
+                call.pause_share();
+            }
+        })
 }
 
 /// The switch that draws the cursor in the shared picture or leaves it

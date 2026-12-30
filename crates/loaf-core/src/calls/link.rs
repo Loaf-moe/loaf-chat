@@ -357,6 +357,11 @@ impl BackendConnection {
         self.connection.stop_share();
     }
 
+    /// Pauses or resumes this device's screen share.
+    pub(crate) fn set_share_paused(&mut self, paused: bool) {
+        self.connection.set_share_paused(paused);
+    }
+
     /// Starts publishing this device's microphone, muted or live.
     pub(crate) fn publish_microphone(&mut self, muted: bool) {
         self.connection.publish_microphone(muted);

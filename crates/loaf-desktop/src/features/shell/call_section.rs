@@ -41,7 +41,7 @@ impl ShareControl {
             },
             (ScreenSharing::Available, ShareState::Off { unshared: _ }) => Self::Off,
             (ScreenSharing::Available, ShareState::Starting) => Self::Starting,
-            (ScreenSharing::Available, ShareState::On { showing: _ }) => Self::Sharing,
+            (ScreenSharing::Available, ShareState::On { showing: _, paused: _ }) => Self::Sharing,
         }
     }
 }

@@ -16,10 +16,13 @@ pub enum ShareState {
     /// Asked for: the person is picking what to share, or it isn't sent
     /// yet.
     Starting,
-    /// Captured and sent.
+    /// Captured and sent, or paused.
     On {
         /// What it shows.
         showing: ShareShowing,
+        /// Whether the person paused it: nothing is captured or sent, and
+        /// the others see its last picture, marked paused.
+        paused: bool,
     },
 }
 

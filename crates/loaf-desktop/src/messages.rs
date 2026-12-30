@@ -937,6 +937,15 @@ pub const FOCUSED_WINDOW_OFF_SCREEN: &str =
 pub const FOLLOWS_FOCUS: &str = "follows the focused window";
 /// The pill on the sharer's own tile while the shared window is off screen.
 pub const WINDOW_NOT_ON_SCREEN: &str = "window not on screen";
+/// The pill on a paused screen share's tile, and beside the share
+/// settings panel's title while the share is paused.
+pub const PAUSED: &str = "paused";
+/// The share settings panel's note while the share is paused.
+pub const SHARE_PAUSED: &str = "Nothing is captured or sent. Others see your last picture, marked paused.";
+/// The share settings panel's button that pauses the share.
+pub const PAUSE_SHARE: &str = "pause";
+/// The share settings panel's button that resumes a paused share.
+pub const RESUME_SHARE: &str = "resume";
 /// The title over the most frames a second a share is sent at.
 pub const FRAME_RATE: &str = "frame rate";
 /// 15 frames a second.

@@ -403,6 +403,10 @@ pub enum ShareCall {
     Start,
     /// To ask again what to share.
     PickAgain,
+    /// To pause it.
+    Pause,
+    /// To resume it.
+    Resume,
     /// To stop it.
     Stop,
 }
@@ -887,6 +891,10 @@ impl MediaConnection for FakeMediaConnection {
 
     fn stop_share(&mut self) {
         lock(&self.made.share_calls).push(ShareCall::Stop);
+    }
+
+    fn set_share_paused(&mut self, paused: bool) {
+        lock(&self.made.share_calls).push(if paused { ShareCall::Pause } else { ShareCall::Resume });
     }
 
     fn set_share_volume(&self, identity: &str, volume: PlayedVolume) {

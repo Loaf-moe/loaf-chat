@@ -5,7 +5,8 @@ Status: approved by Chris 2026-12-29
 Stacked on: `claude/webcam-uyvy` (PR 62)
 Wires: the Loaf Chat wires for screen share on Xorg
 (https://claude.ai/artifact/NcdXDWesqxiXfPYmUb3MrV), version
-1798588424-10ca, boards approved by Chris 2026-12-29: Picker: screens and
+1798655630-52ce: 1798588424-10ca less the dropped "Loaf is on the shared
+screen" panel; boards approved by Chris 2026-12-29: Picker: screens and
 windows; Picker: loading, no windows; Share settings on Linux; Controls,
 stage tiles, banners; Component spec: Picker, new settings rows; each
 light and dark
@@ -218,14 +219,15 @@ As the wires draw it:
   double-click shares at once, Escape or "cancel" leaves the share off
   with nothing said. Loaf's own windows aren't listed.
 - **Share settings** add "show cursor" (on by default), "share sound",
-  and "pause"/"resume" to macOS's panel. "show cursor" is Xorg only:
-  macOS's capture always draws the cursor. The panel's title is the window's
-  title for a window share.
+  and "pause"/"resume" to macOS's panel. "show cursor" and "pause" are
+  Xorg only: macOS's capture always draws the cursor and can't pause. The
+  panel's title is the window's title for a window share.
 - **The shared window off screen**: a note in the panel, and "window not
   on screen" on the sharer's own tile.
-- **Paused**: nothing is captured, encoded or sent; the video track is
-  muted. The sharer's and the others' tiles keep the last picture with a
-  "paused" badge. Resuming sends a keyframe.
+- **Paused**: nothing is captured, encoded or sent; the share's tracks
+  are muted. The sharer's and the others' tiles keep the last picture with
+  a "paused" badge; someone who subscribes meanwhile sees an empty tile
+  with it. Resuming sends a keyframe of what is shown then.
 - **Ending**: the control, closing the shared window, and leaving the call
   each end the share with no message.
 - **A share that fails** says what failed and why, in one sentence; the
@@ -242,13 +244,15 @@ As the wires draw it:
   that isn't 24 bits deep, in X's terms), `SignedOut`.
   The desktop says each as the tooltip.
 - Pause: `pause_share` and `resume_share`; `ShareState::On` says whether
-  it is paused; the port's connection mutes and unmutes the share's
-  track. A remote share whose track is muted is shown paused.
+  it is paused; the port's `set_share_paused` mutes and unmutes the
+  share's tracks. A share whose track is muted is
+  `PictureKind::Screen { paused: true }`; a muted camera is turned off,
+  and no picture.
 - Share options kept in call settings with resolution and frame rate:
   show cursor (`ShareQuality::cursor`, a `ShareCursor`), share sound.
-- `ShareState::On { showing: ShareShowing }`: what a share shows, a
-  screen or a window (its title, whether it is on screen), and whether
-  "source" fits the encoder. The media engine reports it as
+- `ShareState::On { showing: ShareShowing, paused }`: what a share
+  shows, a screen or a window (its title, whether it is on screen), and
+  whether "source" fits the encoder. The media engine reports it as
   `MediaEvent::ShareShowing` whenever it changes; macOS reports none, so
   its share is a screen that fits.
 - A monitor unplugged during a share is a capture failure that names the

@@ -141,6 +141,8 @@ enum Command {
     PickAgain,
     /// Capture at this quality from here on.
     Quality(ShareQuality),
+    /// Capture nothing while paused; resumed, send a keyframe.
+    Paused(bool),
 }
 
 /// A capture of a monitor the person picks. Dropping it stops it.
@@ -186,6 +188,12 @@ impl ScreenCapture {
     /// Captures at `quality` from here on.
     pub fn set_quality(&self, quality: ShareQuality) {
         drop(self.commands.send(Command::Quality(quality)));
+    }
+
+    /// Pauses or resumes the capture: while paused, nothing is captured or
+    /// encoded; resumed, the next frame is a keyframe of what is shown now.
+    pub fn set_paused(&self, paused: bool) {
+        drop(self.commands.send(Command::Paused(paused)));
     }
 
     /// Stops the capture.
@@ -465,6 +473,7 @@ async fn capture(
     report(on_event, &mut shared);
     let mut changes = Changes::default();
     let mut asking: Option<(Offer, AskedPick)> = None;
+    let mut paused = false;
     loop {
         let settled;
         (shared, settled) = follow(&display, shared, &mut changes, quality, on_event)?;
@@ -476,6 +485,8 @@ async fn capture(
             moved,
             source.wants_keyframe(),
         ) {
+            // Changes and keyframe requests wait for the resume.
+            _ if paused => settled,
             Next::Send { idle } => {
                 send_frame(
                     &display,
@@ -489,7 +500,7 @@ async fn capture(
                 // The frame's requests may have read events in.
                 continue;
             }
-            Next::Wait(until) => settled.map_or(until, |settled| until.min(settled)),
+            Next::Wait(until) => Some(settled.map_or(until, |settled| until.min(settled))),
         };
         let is_asking = asking.is_some();
         let answer = async {
@@ -509,6 +520,7 @@ async fn capture(
                     let was = mem::replace(&mut quality, chosen);
                     shared = rechoose(&display, shared, was, chosen, &mut changes, on_event)?;
                 }
+                Some(Command::Paused(now)) => pause(&mut paused, now, &mut changes, &source),
                 Some(Command::PickAgain) => {
                     let offer = offer(&display)?;
                     if let Some(asked) = picker.ask(offer.clone(), thumbnails_of(&display, &offer)) {
@@ -529,8 +541,25 @@ async fn capture(
                     refresh_thumbnails(&display, offer, asked);
                 }
             }
-            () = sleep_until(wake.into()) => {}
+            () = until(wake) => {}
         }
+    }
+}
+
+/// Pauses the capture, or resumes it when `paused` and `now` isn't: what
+/// is shown then goes out at once, decodable alone.
+fn pause(paused: &mut bool, now: bool, changes: &mut Changes, source: &ShareSource) {
+    if mem::replace(paused, now) && !now {
+        changes.damaged = true;
+        source.keyframe_owed.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Resolves at `wake`; never when there is none.
+async fn until(wake: Option<Instant>) {
+    match wake {
+        Some(wake) => sleep_until(wake.into()).await,
+        None => pending().await,
     }
 }
 
@@ -922,8 +951,8 @@ async fn wait_for_focus(
                 command = commands.recv() => match command {
                     None => return Ok(None),
                     Some(Command::Quality(chosen)) => *quality = chosen,
-                    // Nothing is shared yet to pick again from.
-                    Some(Command::PickAgain) => {}
+                    // Nothing is shared yet to pick again from, or to pause.
+                    Some(Command::PickAgain | Command::Paused(_)) => {}
                 },
             }
         }
@@ -1486,6 +1515,54 @@ mod unit_tests {
         conn.clear_area(false, window, 0, 0, 0, 0).unwrap();
         conn.flush().unwrap();
 
+        wait_for_corner(&rig.feed, |luma| luma < 50).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs an Xorg session and a VA-API GPU"]
+    async fn a_paused_share_sends_no_change_until_it_is_resumed() {
+        let monitor = first_monitor();
+        let (conn, screen) = x11rb::connect(None).unwrap();
+        let root = conn.setup().roots[screen].clone();
+        let window = conn.generate_id().unwrap();
+        conn.create_window(
+            0,
+            window,
+            root.root,
+            monitor.x,
+            monitor.y,
+            512,
+            512,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            0,
+            &CreateWindowAux::new()
+                .override_redirect(1)
+                .background_pixel(root.white_pixel),
+        )
+        .unwrap();
+        conn.map_window(window).unwrap();
+        conn.flush().unwrap();
+        let rig = Rig::start(at(ShareResolution::P720), pick_first);
+        wait_for_corner(&rig.feed, |luma| luma > 200).await;
+
+        rig.capture.set_paused(true);
+        // The capture takes commands between frames: one due goes out first.
+        sleep(Duration::from_millis(200)).await;
+        conn.change_window_attributes(
+            window,
+            &ChangeWindowAttributesAux::new().background_pixel(root.black_pixel),
+        )
+        .unwrap();
+        conn.clear_area(false, window, 0, 0, 0, 0).unwrap();
+        conn.flush().unwrap();
+        sleep(IDLE_HELD).await;
+        assert!(
+            corner_luma(&rig.feed, 32).is_some_and(|luma| luma > 200),
+            "a paused share sent a frame"
+        );
+
+        rig.capture.set_paused(false);
         wait_for_corner(&rig.feed, |luma| luma < 50).await;
     }
 

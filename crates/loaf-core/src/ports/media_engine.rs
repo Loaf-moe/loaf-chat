@@ -120,6 +120,9 @@ pub trait MediaConnection: Send + Sync {
     fn pick_share_again(&mut self);
     /// Stops capturing this device's share and sending it.
     fn stop_share(&mut self);
+    /// Pauses or resumes the share that is sent: while paused, nothing of
+    /// it is captured, encoded or sent. Does nothing while none is sent.
+    fn set_share_paused(&mut self, paused: bool);
     /// Plays the sound of the participant `identity`'s screen share at
     /// `volume` from here on, also when they aren't sharing yet.
     fn set_share_volume(&self, identity: &str, volume: PlayedVolume);

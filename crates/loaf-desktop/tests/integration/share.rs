@@ -24,6 +24,11 @@ const TOOLTIP_WAIT: Duration = Duration::from_secs(1);
 /// The debug label of the share settings panel.
 const SHARE_SETTINGS_PANEL: &str = "popover share settings";
 
+/// The debug label of the "paused" badge beside the share settings
+/// panel's title.
+#[cfg(target_os = "linux")]
+const SHARE_SETTINGS_PAUSED: &str = "share settings paused";
+
 /// The debug label of the share settings panel's "show cursor" switch.
 #[cfg(target_os = "linux")]
 const SHOW_CURSOR_SWITCH: &str = "switch share cursor track";
@@ -93,7 +98,7 @@ fn show_own_share(cx: &mut VisualTestContext, ports: &Ports, id: u64) {
         "sfu.",
         MediaEvent::Pictures(vec![MediaPicture {
             identity: ALICE_IDENTITY.to_owned(),
-            kind: PictureKind::Screen,
+            kind: PictureKind::Screen { paused: false },
             id: PictureId::from(id),
         }]),
     );
@@ -197,6 +202,66 @@ fn the_share_settings_panel_hides_and_shows_the_cursor_at_once(cx: &mut TestAppC
     click(cx, SHOW_CURSOR_SWITCH);
     wait_until(cx, |_| ports.media.share_quality().cursor == ShareCursor::Shown);
     assert!(is_shown(cx, SHARE_SETTINGS_PANEL), "it stays open while it is used");
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn pausing_from_the_share_settings_panel_pauses_the_share_and_says_so(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _voice) = open_in_call(cx, &ports);
+    share_screen(cx);
+    open_share_settings(cx);
+    assert!(!is_shown(cx, &text(messages::SHARE_PAUSED)));
+
+    click(cx, &button(messages::PAUSE_SHARE));
+
+    wait_for(cx, &button(messages::RESUME_SHARE));
+    assert_eq!(share_calls(&ports), [ShareCall::Start, ShareCall::Pause]);
+    assert!(is_shown(cx, &text(messages::SHARE_PAUSED)));
+    assert!(is_shown(cx, SHARE_SETTINGS_PAUSED));
+    assert!(is_shown(cx, SHARE_SETTINGS_PANEL), "it stays open while it is used");
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn resuming_from_the_share_settings_panel_sends_the_share_again(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _voice) = open_in_call(cx, &ports);
+    share_screen(cx);
+    open_share_settings(cx);
+    click(cx, &button(messages::PAUSE_SHARE));
+    wait_for(cx, &button(messages::RESUME_SHARE));
+
+    click(cx, &button(messages::RESUME_SHARE));
+
+    wait_for(cx, &button(messages::PAUSE_SHARE));
+    assert_eq!(
+        share_calls(&ports),
+        [ShareCall::Start, ShareCall::Pause, ShareCall::Resume]
+    );
+    assert!(!is_shown(cx, &text(messages::SHARE_PAUSED)));
+    assert!(!is_shown(cx, SHARE_SETTINGS_PAUSED));
+}
+
+#[gpui::test]
+fn a_paused_own_share_is_marked_paused_on_its_tile(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _voice) = open_in_call(cx, &ports);
+    share_screen(cx);
+    show_own_share(cx, &ports, 4);
+    let note = format!("video tile 4 note {}", messages::PAUSED);
+    assert!(!is_shown(cx, &note));
+
+    ports.media.emit(
+        "sfu.",
+        MediaEvent::Pictures(vec![MediaPicture {
+            identity: ALICE_IDENTITY.to_owned(),
+            kind: PictureKind::Screen { paused: true },
+            id: PictureId::from(4),
+        }]),
+    );
+
+    wait_for(cx, &note);
 }
 
 #[gpui::test]
@@ -453,7 +518,7 @@ fn the_own_shares_popover_is_called_your_screen_and_holds_how_the_picture_sits(c
         "sfu.",
         MediaEvent::Pictures(vec![MediaPicture {
             identity: ALICE_IDENTITY.to_owned(),
-            kind: PictureKind::Screen,
+            kind: PictureKind::Screen { paused: false },
             id: PictureId::from(4),
         }]),
     );

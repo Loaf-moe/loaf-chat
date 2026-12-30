@@ -143,13 +143,14 @@ impl PictureFrames {
     }
 }
 
-/// What a track of `kind` from `source` shows; `None` for one that is no
-/// picture. A video track that doesn't say is taken for a camera.
-pub(super) fn picture_kind(kind: TrackKind, source: TrackSource) -> Option<PictureKind> {
-    match (kind, source) {
-        (TrackKind::Video, TrackSource::Screenshare) => Some(PictureKind::Screen),
-        (TrackKind::Video, _) => Some(PictureKind::Camera),
-        (TrackKind::Audio, _) => None,
+/// What a track of `kind` from `source`, `muted` or not, shows; `None`
+/// for one that is no picture. A video track that doesn't say is taken for
+/// a camera. A muted camera is turned off; a muted screen share is paused.
+pub(super) fn picture_kind(kind: TrackKind, source: TrackSource, muted: bool) -> Option<PictureKind> {
+    match (kind, source, muted) {
+        (TrackKind::Video, TrackSource::Screenshare, paused) => Some(PictureKind::Screen { paused }),
+        (TrackKind::Video, _, false) => Some(PictureKind::Camera),
+        (TrackKind::Video, _, true) | (TrackKind::Audio, _, _) => None,
     }
 }
 
@@ -157,8 +158,8 @@ pub(super) fn picture_kind(kind: TrackKind, source: TrackSource) -> Option<Pictu
 pub(super) struct ConnectionPictures {
     /// Where the pictures' frames are handed out.
     frames: PictureFrames,
-    /// The pictures others send that are subscribed and not muted, by
-    /// their track.
+    /// The pictures others send that are subscribed, by their track:
+    /// cameras that aren't muted, and screen shares.
     remote: BTreeMap<String, RemotePicture>,
     /// This device's camera, while it is captured.
     own_camera: Option<OwnPicture>,
@@ -223,7 +224,14 @@ impl ConnectionPictures {
     /// time one starts.
     pub(super) fn show_own_share(&mut self, identity: &str, feed: VideoFeed) {
         self.hide_own_share();
-        self.own_share = Some(self.own_picture(identity, PictureKind::Screen, feed));
+        self.own_share = Some(self.own_picture(identity, PictureKind::Screen { paused: false }, feed));
+    }
+
+    /// Marks this device's screen share paused or not.
+    pub(super) fn pause_own_share(&mut self, paused: bool) {
+        if let Some(own) = &mut self.own_share {
+            own.picture.kind = PictureKind::Screen { paused };
+        }
     }
 
     /// Ends the picture of this device's screen share, which is no longer
@@ -256,19 +264,17 @@ impl ConnectionPictures {
     }
 
     /// Takes in the video tracks `room` has now: starts reading each newly
-    /// subscribed one and drops each that ended or was muted. All the
+    /// subscribed one, drops each that ended or is a muted camera, and
+    /// marks each screen share paused while it is muted. All the
     /// pictures, when they differ from the ones reported last. Needs a
     /// Tokio runtime.
     pub(super) fn follow(&mut self, room: &Room) -> Option<Vec<MediaPicture>> {
         let mut sent = BTreeMap::new();
         for participant in room.remote_participants().into_values() {
             for publication in participant.track_publications().into_values() {
-                let Some(kind) = picture_kind(publication.kind(), publication.source()) else {
+                let Some(kind) = picture_kind(publication.kind(), publication.source(), publication.is_muted()) else {
                     continue;
                 };
-                if publication.is_muted() {
-                    continue;
-                }
                 if let Some(RemoteTrack::Video(track)) = publication.track() {
                     sent.insert(
                         publication.sid().to_string(),
@@ -286,7 +292,9 @@ impl ConnectionPictures {
             stays
         });
         for (track_id, (identity, kind, track, publication)) in sent {
-            if self.remote.contains_key(&track_id) {
+            if let Some(remote) = self.remote.get_mut(&track_id) {
+                // A share paused or resumed keeps its decoder and last frame.
+                remote.picture.kind = kind;
                 continue;
             }
             let (id, feed, wanted) = self.frames.add_received(Arc::new(publication));
@@ -403,23 +411,40 @@ mod unit_tests {
     #[test]
     fn a_video_track_is_a_camera_unless_it_shares_a_screen() {
         assert_eq!(
-            picture_kind(TrackKind::Video, TrackSource::Camera),
+            picture_kind(TrackKind::Video, TrackSource::Camera, false),
             Some(PictureKind::Camera)
         );
         assert_eq!(
-            picture_kind(TrackKind::Video, TrackSource::Unknown),
+            picture_kind(TrackKind::Video, TrackSource::Unknown, false),
             Some(PictureKind::Camera)
         );
         assert_eq!(
-            picture_kind(TrackKind::Video, TrackSource::Screenshare),
-            Some(PictureKind::Screen)
+            picture_kind(TrackKind::Video, TrackSource::Screenshare, false),
+            Some(PictureKind::Screen { paused: false })
         );
     }
 
     #[test]
     fn an_audio_track_is_no_picture() {
-        assert_eq!(picture_kind(TrackKind::Audio, TrackSource::Microphone), None);
-        assert_eq!(picture_kind(TrackKind::Audio, TrackSource::ScreenshareAudio), None);
+        assert_eq!(picture_kind(TrackKind::Audio, TrackSource::Microphone, false), None);
+        assert_eq!(
+            picture_kind(TrackKind::Audio, TrackSource::ScreenshareAudio, false),
+            None
+        );
+    }
+
+    #[test]
+    fn a_muted_camera_is_no_picture() {
+        assert_eq!(picture_kind(TrackKind::Video, TrackSource::Camera, true), None);
+        assert_eq!(picture_kind(TrackKind::Video, TrackSource::Unknown, true), None);
+    }
+
+    #[test]
+    fn a_muted_screen_share_is_a_paused_picture() {
+        assert_eq!(
+            picture_kind(TrackKind::Video, TrackSource::Screenshare, true),
+            Some(PictureKind::Screen { paused: true })
+        );
     }
 
     /// A picture's subscription that keeps whether it was last told to

@@ -59,7 +59,7 @@ impl PanePicture {
     fn tile(&self, person: &GridPerson, on_secondary_click: Option<&OnTileSecondaryClick>) -> VideoTile {
         let (name, voice) = match self.picture.kind {
             PictureKind::Camera => (person.name.clone(), person.voice),
-            PictureKind::Screen => {
+            PictureKind::Screen { paused: _ } => {
                 let name = match self.picture.sender {
                     PictureSender::ThisDevice => messages::YOUR_SCREEN.into(),
                     PictureSender::AnotherDevice => messages::screen_of(&person.name).into(),
@@ -90,7 +90,7 @@ impl PanePicture {
 pub fn staged<'call>(pictures: impl IntoIterator<Item = &'call Picture>) -> Option<&'call Picture> {
     pictures
         .into_iter()
-        .filter(|picture| picture.kind == PictureKind::Screen)
+        .filter(|picture| matches!(picture.kind, PictureKind::Screen { paused: _ }))
         .max_by_key(|picture| picture.id)
 }
 

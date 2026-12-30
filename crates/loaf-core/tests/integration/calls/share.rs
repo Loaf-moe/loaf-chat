@@ -50,6 +50,15 @@ impl Fixture {
 fn sent() -> ShareState {
     ShareState::On {
         showing: ShareShowing::default(),
+        paused: false,
+    }
+}
+
+/// A share that is paused and says nothing of what it shows.
+fn paused() -> ShareState {
+    ShareState::On {
+        showing: ShareShowing::default(),
+        paused: true,
     }
 }
 
@@ -141,6 +150,76 @@ async fn sharing_something_else_asks_again_and_the_share_goes_on() {
 }
 
 #[tokio::test]
+async fn pausing_a_sent_share_pauses_it_on_the_own_backend() {
+    let fixture = account_in_lounge().await;
+    fixture.join_sharing().await;
+
+    fixture.calls().pause_share();
+
+    fixture.wait_for_share(&paused()).await;
+    fixture
+        .wait_for_share_calls(&[ShareCall::Start, ShareCall::Pause])
+        .await;
+}
+
+#[tokio::test]
+async fn resuming_a_paused_share_sends_it_again() {
+    let fixture = account_in_lounge().await;
+    fixture.join_sharing().await;
+    fixture.calls().pause_share();
+    fixture.wait_for_share(&paused()).await;
+
+    fixture.calls().resume_share();
+
+    fixture.wait_for_share(&sent()).await;
+    fixture
+        .wait_for_share_calls(&[ShareCall::Start, ShareCall::Pause, ShareCall::Resume])
+        .await;
+}
+
+#[tokio::test]
+async fn pausing_a_share_that_isnt_sent_does_nothing() {
+    let fixture = account_in_lounge().await;
+    fixture.device.media.hold_share_answers();
+    fixture.join_lounge().await;
+
+    fixture.calls().pause_share();
+    fixture.calls().share_screen();
+    fixture.calls().pause_share();
+
+    fixture.wait_for_share(&ShareState::Starting).await;
+    assert_eq!(fixture.own_connection().share_calls, [ShareCall::Start]);
+}
+
+#[tokio::test]
+async fn sharing_something_else_keeps_the_share_paused() {
+    let fixture = account_in_lounge().await;
+    fixture.join_sharing().await;
+    fixture.calls().pause_share();
+
+    fixture.calls().share_something_else();
+
+    fixture
+        .wait_for_share_calls(&[ShareCall::Start, ShareCall::Pause, ShareCall::PickAgain])
+        .await;
+    fixture.wait_for_share(&paused()).await;
+}
+
+#[tokio::test]
+async fn a_share_started_again_after_a_pause_is_not_paused() {
+    let fixture = account_in_lounge().await;
+    fixture.join_sharing().await;
+    fixture.calls().pause_share();
+    fixture.wait_for_share(&paused()).await;
+    fixture.calls().stop_sharing();
+    fixture.wait_for_share(&ShareState::Off { unshared: None }).await;
+
+    fixture.calls().share_screen();
+
+    fixture.wait_for_share(&sent()).await;
+}
+
+#[tokio::test]
 async fn a_sent_share_shows_what_the_engine_says_it_shows() {
     let fixture = account_in_lounge().await;
     fixture.join_sharing().await;
@@ -150,6 +229,7 @@ async fn a_sent_share_shows_what_the_engine_says_it_shows() {
     fixture
         .wait_for_share(&ShareState::On {
             showing: window("notes", true, true),
+            paused: false,
         })
         .await;
 }
@@ -168,6 +248,7 @@ async fn what_a_share_shows_before_it_is_sent_is_what_it_shows_once_sent() {
     fixture
         .wait_for_share(&ShareState::On {
             showing: window("notes", false, false),
+            paused: false,
         })
         .await;
 }
@@ -180,6 +261,7 @@ async fn a_share_started_again_shows_nothing_of_the_last_one() {
     fixture
         .wait_for_share(&ShareState::On {
             showing: window("notes", true, false),
+            paused: false,
         })
         .await;
     fixture.calls().stop_sharing();

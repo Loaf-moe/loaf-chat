@@ -265,6 +265,16 @@ impl CallsService {
         self.ask_call(CallCommand::StopSharing);
     }
 
+    /// Pauses this device's screen share.
+    pub(crate) fn pause_share(&self) {
+        self.ask_call(CallCommand::PauseShare);
+    }
+
+    /// Resumes this device's paused screen share.
+    pub(crate) fn resume_share(&self) {
+        self.ask_call(CallCommand::ResumeShare);
+    }
+
     /// Each screen share failure of a call, from here on.
     pub(crate) fn share_failures(&self) -> ShareFailures {
         ShareFailures::of(&self.share_failures)

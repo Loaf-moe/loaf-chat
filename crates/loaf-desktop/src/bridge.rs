@@ -467,9 +467,18 @@ impl ObservedCall {
             return None;
         };
         match &call.share {
-            ShareState::On { showing } => Some(showing),
+            ShareState::On { showing, paused: _ } => Some(showing),
             ShareState::Off { unshared: _ } | ShareState::Starting => None,
         }
+    }
+
+    /// Whether this device's screen share is sent and paused.
+    #[must_use]
+    pub const fn share_paused(&self) -> bool {
+        matches!(
+            &self.status,
+            CallStatus::Active(call) if matches!(call.share, ShareState::On { showing: _, paused: true })
+        )
     }
 
     /// The account's call settings.
@@ -532,6 +541,16 @@ impl ObservedCall {
     /// Stops sharing this device's screen.
     pub fn stop_sharing(&self) {
         self.calls.stop_sharing();
+    }
+
+    /// Pauses this device's screen share.
+    pub fn pause_share(&self) {
+        self.calls.pause_share();
+    }
+
+    /// Resumes this device's paused screen share.
+    pub fn resume_share(&self) {
+        self.calls.resume_share();
     }
 
     /// Shares at `resolution`.

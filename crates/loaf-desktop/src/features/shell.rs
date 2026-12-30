@@ -823,7 +823,7 @@ impl Shell {
     /// Whether this device's screen is shared in the account's call, as
     /// last shown.
     fn is_sharing(&self) -> bool {
-        matches!(&self.call_shown, CallStatus::Active(call) if matches!(call.share, ShareState::On { showing: _ }))
+        matches!(&self.call_shown, CallStatus::Active(call) if matches!(call.share, ShareState::On { showing: _, paused: _ }))
     }
 
     /// Says for five seconds why the call's screen share failed.
@@ -978,7 +978,7 @@ impl Shell {
         self.fits.get(&picture.id).copied().unwrap_or(match picture.kind {
             // A camera covers its tile; a screen share shows whole.
             PictureKind::Camera => Fit::Fill,
-            PictureKind::Screen => Fit::Fit,
+            PictureKind::Screen { paused: _ } => Fit::Fit,
         })
     }
 
@@ -1027,12 +1027,18 @@ impl Shell {
         call.pictures()
             .iter()
             .map(|picture| {
-                let is_own_share = picture.kind == PictureKind::Screen && picture.sender == PictureSender::ThisDevice;
+                let note = match (picture.kind, picture.sender) {
+                    (PictureKind::Screen { paused: true }, _) => Some(messages::PAUSED.into()),
+                    (PictureKind::Screen { paused: false }, PictureSender::ThisDevice) if off_screen => {
+                        Some(messages::WINDOW_NOT_ON_SCREEN.into())
+                    }
+                    _ => None,
+                };
                 PanePicture {
                     picture: picture.clone(),
                     feed: frames.feed(picture.id),
                     fit: self.fit_of(picture),
-                    note: (is_own_share && off_screen).then(|| messages::WINDOW_NOT_ON_SCREEN.into()),
+                    note,
                 }
             })
             .collect()

@@ -51,6 +51,8 @@ pub(crate) struct Connections {
     share: Outgoing<ShareFailure>,
     /// What the screen share last said it shows, since it was asked for.
     share_showing: ShareShowing,
+    /// Whether the person paused the share; read only while it is sent.
+    share_paused: bool,
     /// The people whose screen share isn't heard as sent, and how loud it
     /// is heard.
     share_volumes: PersonVolumes,
@@ -201,6 +203,10 @@ pub(crate) enum CallCommand {
     ShareSomethingElse,
     /// To stop sharing this device's screen.
     StopSharing,
+    /// To pause this device's screen share.
+    PauseShare,
+    /// To resume this device's screen share.
+    ResumeShare,
     /// To play `person`'s screen share at `volume`.
     SetShareVolume {
         /// Whose screen share.
@@ -293,8 +299,8 @@ impl From<&Outgoing<ShareFailure>> for SharePhase {
 
 impl ShareState {
     /// What a call shows of a share that is this far, showing `showing`
-    /// once it is sent.
-    fn of(share: &Outgoing<ShareFailure>, showing: &ShareShowing) -> Self {
+    /// once it is sent, `paused` or not.
+    fn of(share: &Outgoing<ShareFailure>, showing: &ShareShowing, paused: bool) -> Self {
         match share {
             Outgoing::Off { failure } => Self::Off {
                 unshared: failure.clone(),
@@ -302,6 +308,7 @@ impl ShareState {
             Outgoing::Waiting | Outgoing::Starting => Self::Starting,
             Outgoing::On => Self::On {
                 showing: showing.clone(),
+                paused,
             },
         }
     }
@@ -357,6 +364,7 @@ impl Connections {
             camera: Outgoing::off(),
             share: Outgoing::off(),
             share_showing: ShareShowing::default(),
+            share_paused: false,
             share_volumes: PersonVolumes::default(),
             commands,
             others: Vec::new(),
@@ -436,6 +444,8 @@ impl Connections {
             CallCommand::TurnCameraOff => self.turn_camera_off(),
             CallCommand::ShareScreen => self.share_screen(),
             CallCommand::ShareSomethingElse => self.share_something_else(),
+            CallCommand::PauseShare => self.pause_share(true),
+            CallCommand::ResumeShare => self.pause_share(false),
             CallCommand::StopSharing => self.stop_sharing(),
             CallCommand::SetShareVolume { person, volume } => {
                 self.share_volumes.set(&person, volume);
@@ -560,6 +570,7 @@ impl Connections {
         if let Some(connection) = self.own_connection_mut() {
             connection.start_share();
             self.share = Outgoing::Starting;
+            self.share_paused = false;
         }
     }
 
@@ -569,6 +580,17 @@ impl Connections {
             && let Some(connection) = self.own_connection_mut()
         {
             connection.pick_share_again();
+        }
+    }
+
+    /// Pauses or resumes a share that is sent.
+    fn pause_share(&mut self, paused: bool) {
+        if matches!(self.share, Outgoing::On)
+            && self.share_paused != paused
+            && let Some(connection) = self.own_connection_mut()
+        {
+            connection.set_share_paused(paused);
+            self.share_paused = paused;
         }
     }
 
@@ -1052,7 +1074,7 @@ impl CallMedia for Connections {
                 .collect(),
             unsent: self.unsent(),
             camera: CameraState::from(&self.camera),
-            share: ShareState::of(&self.share, &self.share_showing),
+            share: ShareState::of(&self.share, &self.share_showing, self.share_paused),
             share_volumes: self.share_volumes.clone(),
             playback: if self
                 .links
