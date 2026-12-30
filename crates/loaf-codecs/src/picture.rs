@@ -362,11 +362,15 @@ impl I420Picture {
     }
 }
 
-/// A picture a camera took, as an encoder takes it.
+/// A picture a camera or a screen capture took, as an encoder takes it.
 #[derive(Debug, Clone)]
 pub enum CapturedPicture {
     /// NV12 in memory.
     Nv12(Nv12Picture),
+    /// NV12 in a GPU buffer on Linux, as [`GpuConverter`](crate::GpuConverter)
+    /// makes one.
+    #[cfg(target_os = "linux")]
+    GpuNv12(GpuNv12Picture),
     /// A pixel buffer, as a camera on macOS fills one.
     #[cfg(target_os = "macos")]
     PixelBuffer(PixelBuffer),
@@ -378,23 +382,27 @@ impl CapturedPicture {
     pub fn size(&self) -> Option<Size> {
         match self {
             Self::Nv12(picture) => Some(picture.size()),
+            #[cfg(target_os = "linux")]
+            Self::GpuNv12(picture) => Some(picture.size()),
             #[cfg(target_os = "macos")]
             Self::PixelBuffer(buffer) => buffer.size(),
         }
     }
 
-    /// The picture in memory: itself, or a copy of the pixel buffer it is
-    /// in.
+    /// The picture in memory: itself, or a copy of the pixel buffer or GPU
+    /// buffer it is in.
     #[cfg_attr(
-        not(target_os = "macos"),
+        not(any(target_os = "macos", target_os = "linux")),
         expect(
             clippy::unnecessary_wraps,
-            reason = "only a pixel buffer's copy can fail, and only macOS has one"
+            reason = "only a copy out of a buffer can fail, and only macOS and Linux have one"
         )
     )]
     pub(crate) fn in_memory(&self) -> Result<Cow<'_, Nv12Picture>, BackendError> {
         match self {
             Self::Nv12(picture) => Ok(Cow::Borrowed(picture)),
+            #[cfg(target_os = "linux")]
+            Self::GpuNv12(picture) => Ok(Cow::Owned(picture.downloaded()?)),
             #[cfg(target_os = "macos")]
             Self::PixelBuffer(buffer) => Ok(Cow::Owned(buffer.copied_to_memory()?)),
         }

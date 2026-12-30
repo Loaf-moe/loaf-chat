@@ -25,7 +25,9 @@ pub use decoder::{Decoded, Decoder};
 pub use encoder::{EncodedFrame, Encoder, EncoderConfig, FrameKind, Keyframe};
 pub use error::{BackendError, BackendFailure, DecoderError, EncoderError};
 #[cfg(target_os = "linux")]
-pub use linux::gpu_picture::{GpuNv12Picture, GpuPlane};
+pub use linux::gpu_picture::{DrmFormat, GpuNv12Picture, GpuPicture, GpuPlane};
+#[cfg(target_os = "linux")]
+pub use linux::vaapi_converter::GpuConverter;
 #[cfg(target_os = "macos")]
 pub use macos::bridge::PixelBuffer;
 pub use picture::{

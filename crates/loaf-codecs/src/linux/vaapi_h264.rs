@@ -1,7 +1,8 @@
-//! H.264 through VA-API: encode from pictures in memory, decode into
+//! H.264 through VA-API: encode from pictures in memory or in a GPU buffer, decode into
 //! pictures that stay on the GPU.
 
 use alloc::boxed::Box;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::num::NonZeroU32;
 use std::path::PathBuf;
@@ -57,6 +58,14 @@ impl VaApiH264Encoder {
         })
     }
 
+    /// Hands the encoder `picture` from memory, copied there first when it
+    /// is in a GPU buffer.
+    fn submit_from_memory(&mut self, picture: &CapturedPicture, is_forced: bool) -> Result<(), BackendError> {
+        let in_memory = picture.in_memory()?;
+        let rows = packed_of(&in_memory, &mut self.packed);
+        Ok(self.encoder.submit_nv12(rows, is_forced)?)
+    }
+
     /// Opens an encoder as a backend.
     pub(crate) fn open_backend(config: &EncoderConfig) -> Result<Box<dyn EncoderBackend>, BackendError> {
         Ok(Box::new(Self::open(config)?))
@@ -65,9 +74,21 @@ impl VaApiH264Encoder {
 
 impl EncoderBackend for VaApiH264Encoder {
     fn encode(&mut self, picture: &CapturedPicture, keyframe: Keyframe) -> Result<Option<EncodedFrame>, BackendError> {
-        let in_memory = picture.in_memory()?;
-        let rows = packed_of(&in_memory, &mut self.packed);
-        self.encoder.submit_nv12(rows, keyframe == Keyframe::Forced)?;
+        let is_forced = keyframe == Keyframe::Forced;
+        match picture {
+            // The caller holds the picture until this returns, which is
+            // after the GPU has read its buffer.
+            CapturedPicture::GpuNv12(on_gpu) => {
+                match self.encoder.submit_dmabuf(Arc::new(on_gpu.to_dma_buf()?), is_forced) {
+                    Ok(()) => {}
+                    // The driver doesn't take the buffer as it is; nothing
+                    // was encoded, and the same picture goes from memory.
+                    Err(kodecs_vaapi::Error::Refused(_)) => self.submit_from_memory(picture, is_forced)?,
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            CapturedPicture::Nv12(_) => self.submit_from_memory(picture, is_forced)?,
+        }
         let mut data = Vec::new();
         let Some(encoded) = self.encoder.receive(&mut data)? else {
             return Ok(None);

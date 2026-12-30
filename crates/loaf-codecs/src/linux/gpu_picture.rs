@@ -7,6 +7,7 @@ use core::fmt;
 use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
 
 use kodecs_vaapi::decode::ExportedFrame;
+use kodecs_vaapi::dmabuf::{self, DmaBuf};
 use libva::DrmPrimeSurfaceDescriptor;
 
 use crate::backend::BackendName;
@@ -21,6 +22,76 @@ pub struct GpuPlane {
     pub offset: u32,
     /// How many bytes lie between one row's start and the next's.
     pub pitch: u32,
+}
+
+impl From<GpuPlane> for dmabuf::Plane {
+    fn from(plane: GpuPlane) -> Self {
+        Self {
+            offset: plane.offset,
+            pitch: plane.pitch,
+        }
+    }
+}
+
+/// A pixel format, as DRM's four-character code names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DrmFormat(pub u32);
+
+impl DrmFormat {
+    /// Two planes: luma, then chroma pairs at half size each way: the
+    /// letters "NV12", first letter in the lowest byte.
+    pub const NV12: Self = Self(0x3231_564E);
+}
+
+/// A captured picture in one GPU buffer, in whatever layout what captured
+/// it chose (a desktop's packed RGB, a camera's YUV).
+#[derive(Debug)]
+pub struct GpuPicture {
+    /// The buffer, as a DMA-BUF.
+    fd: OwnedFd,
+    /// The pixels' format.
+    format: DrmFormat,
+    /// How the buffer's memory is laid out, as DRM names it.
+    modifier: u64,
+    /// The picture's size.
+    size: Size,
+    /// The planes, in the format's order.
+    planes: Vec<GpuPlane>,
+}
+
+impl GpuPicture {
+    /// The picture of `size` in the buffer `fd`, whose pixels are `format`
+    /// laid out as `modifier` says, in `planes`; `None` unless there are
+    /// one to four planes.
+    #[must_use]
+    pub fn new(fd: OwnedFd, format: DrmFormat, modifier: u64, size: Size, planes: &[GpuPlane]) -> Option<Self> {
+        (1..=4).contains(&planes.len()).then(|| Self {
+            fd,
+            format,
+            modifier,
+            size,
+            planes: planes.to_vec(),
+        })
+    }
+
+    /// The picture's size.
+    #[must_use]
+    pub const fn size(&self) -> Size {
+        self.size
+    }
+
+    /// The picture as VA-API imports it.
+    pub(crate) fn into_dma_buf(self) -> DmaBuf {
+        DmaBuf {
+            drm_format: self.format.0,
+            modifier: self.modifier,
+            width: self.size.width(),
+            height: self.size.height(),
+            planes: self.planes.into_iter().map(Into::into).collect(),
+            fd: self.fd,
+            color: None,
+        }
+    }
 }
 
 /// An NV12 picture in one GPU buffer, which a renderer imports and draws
@@ -163,6 +234,22 @@ impl GpuNv12Picture {
         self.planes
     }
 
+    /// The picture as VA-API's encoder imports it, on a handle of its own.
+    /// The buffer stays the picture's: whoever holds this keeps a clone of
+    /// the picture until the GPU has finished reading.
+    pub(crate) fn to_dma_buf(&self) -> Result<DmaBuf, BackendError> {
+        Ok(DmaBuf {
+            drm_format: DrmFormat::NV12.0,
+            modifier: self.modifier,
+            width: self.size.width(),
+            height: self.size.height(),
+            planes: self.planes.into_iter().map(Into::into).collect(),
+            fd: self.fd.try_clone()?,
+            // The stream's own colours, as the converter wrote them.
+            color: None,
+        })
+    }
+
     /// Copies the picture into memory, for a renderer that cannot import
     /// the buffer.
     ///
@@ -179,7 +266,7 @@ impl GpuNv12Picture {
     }
 
     /// The picture, read back through VA-API.
-    fn downloaded(&self) -> Result<Nv12Picture, BackendError> {
+    pub(crate) fn downloaded(&self) -> Result<Nv12Picture, BackendError> {
         match &*self.buffer {
             Buffer::Exported(frame) => {
                 let frame = frame.download()?;
@@ -190,5 +277,27 @@ impl GpuNv12Picture {
                 Nv12Picture::from_packed(bytes, self.size).ok_or(BackendError::NotEightBit420)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use std::fs::File;
+
+    use super::*;
+
+    /// A captured picture of `planes` planes, in a handle that is no buffer.
+    fn captured_with(planes: usize) -> Option<GpuPicture> {
+        let plane = GpuPlane { offset: 0, pitch: 16 };
+        let (handle, size) = (File::open("/dev/null").ok()?, Size::new(4, 2)?);
+        GpuPicture::new(handle.into(), DrmFormat::NV12, 0, size, &vec![plane; planes])
+    }
+
+    #[test]
+    fn a_gpu_picture_takes_one_to_four_planes() {
+        assert!(captured_with(0).is_none());
+        assert!(captured_with(1).is_some());
+        assert!(captured_with(4).is_some());
+        assert!(captured_with(5).is_none());
     }
 }
