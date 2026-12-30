@@ -19,6 +19,7 @@ use crate::ui::avatar::Avatar;
 use crate::ui::button::{Button, Size, Variant};
 use crate::ui::fonts;
 use crate::ui::icon::IconName;
+use crate::ui::link_card::LinkCard;
 use crate::ui::loading_loaf::LoadingLoaf;
 use crate::ui::motion::part_key;
 use crate::ui::picture::Picture;
@@ -55,16 +56,20 @@ pub enum MessageBody {
     Formatted(Formatted, Spoilers),
     /// An image.
     Picture(Picture),
-    /// What the person typed, with a quiet line under it saying something
-    /// about it.
-    Noted {
-        /// What they typed.
-        text: SharedString,
-        /// The line under it.
-        note: SharedString,
-    },
+    /// What the person wrote, with its formatting and spoilers, and a
+    /// preview of its link under it.
+    Previewed(Formatted, Spoilers, LinkPreview),
     /// An event Loaf can't draw: its JSON as the server sent it.
     RawJson(SharedString),
+}
+
+/// What shows under a link.
+#[derive(Clone)]
+pub enum LinkPreview {
+    /// An image, alone.
+    Picture(Picture),
+    /// A card of the page.
+    Card(LinkCard),
 }
 
 /// What a failed message's buttons offer.
@@ -296,14 +301,17 @@ fn draw_body(id: &SharedString, body: MessageBody, tone: Tone, scheme: &Scheme) 
             .w_full()
             .min_w_0()
             .child(RichText::new(key, id.clone(), &formatted, &spoilers).tone(tone)),
-        MessageBody::Noted { text, note } => div()
+        MessageBody::Previewed(formatted, spoilers, preview) => div()
             .debug_selector(name)
             .w_full()
             .min_w_0()
             .flex()
             .flex_col()
-            .child(SelectableText::new(key, TextStyle::Body, text).tone(tone))
-            .child(Text::new(TextStyle::BodySm, note).tone(Tone::Muted)),
+            .child(RichText::new(key, id.clone(), &formatted, &spoilers).tone(tone))
+            .child(match preview {
+                LinkPreview::Picture(picture) => div().py(SPACE_1).child(picture),
+                LinkPreview::Card(card) => div().child(card),
+            }),
         MessageBody::RawJson(json) => div()
             .debug_selector(name)
             .flex()

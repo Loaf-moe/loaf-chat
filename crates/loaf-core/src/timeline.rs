@@ -26,7 +26,7 @@ pub use rows::{
     Sender, Text, TimelineRow, Timestamp, Unknown,
 };
 pub(crate) use sdk::JoinedRoom;
-pub use sdk::{GifLink, ImageMedia, MatrixImage};
+pub use sdk::{GifLink, ImageMedia, MatrixImage, ServerPreviews};
 pub use send::{Delivery, QueueError, SendError, Unsent};
 pub use source::{EventSource, SourceError};
 
@@ -60,6 +60,8 @@ pub struct Timeline {
     shared: Weak<Shared>,
     /// Fetches the images the room's messages show.
     images: Images,
+    /// Asks the server for previews of the room's links.
+    previews: ServerPreviews,
     /// Runs those fetches, which need the core's runtime.
     runtime: Arc<CoreRuntime>,
     /// The task that follows the room, stopped when this is dropped.
@@ -129,6 +131,7 @@ impl Timeline {
         Self {
             shared: held,
             images: room.images(),
+            previews: room.previews(),
             runtime,
             _task: spawn(Box::pin(async move { shared.follow(&room, asks).await })),
         }
@@ -159,6 +162,12 @@ impl Timeline {
     ) -> impl Future<Output = Result<Vec<u8>, MediaError>> + Send + use<> {
         let (images, media, runtime) = (self.images.clone(), media.clone(), Arc::clone(&self.runtime));
         async move { runtime.run(async move { images.fetch(&media, wanted).await }).await }
+    }
+
+    /// What asks the account's server for previews of the room's links.
+    #[must_use]
+    pub fn server_previews(&self) -> ServerPreviews {
+        self.previews.clone()
     }
 
     /// How far the messages have loaded, now and as it changes; its first

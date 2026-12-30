@@ -11,7 +11,7 @@ use std::io::Cursor;
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, RenderImage, SharedString, Subscription, Task};
 use image::codecs::gif::GifDecoder;
 use image::{AnimationDecoder as _, Delay, Frame, ImageError, ImageFormat, RgbaImage};
-use loaf_core::links::LoneLink;
+use loaf_core::links::{LinkCard, LinkPreview, LoneLink};
 use loaf_core::settings::LinkPreviews;
 use loaf_core::timeline::{Image, ImageWanted, PixelSize};
 
@@ -57,19 +57,57 @@ struct Kept {
     _loading: Task<()>,
 }
 
-/// What a link-only message shows.
+/// What a link-only message shows under its link.
 #[derive(Clone)]
 pub enum LinkShown {
-    /// The image its page offers, as it stands, with its size when the
-    /// page gives one.
-    Picture {
-        /// The image as it stands.
+    /// Nothing: its preview hasn't come yet, or it has none.
+    Bare,
+    /// A GIF site's GIF, as it stands, with its size when the page gives
+    /// one.
+    Gif {
+        /// The GIF as it stands.
         state: PictureState,
         /// Its size, as the page gives it.
         size: Option<PixelSize>,
     },
-    /// The link's words, with why it isn't previewed when that's a failure.
-    Words(Option<SharedString>),
+    /// The server's card of the page, with its image as it stands when
+    /// the card has one.
+    Card {
+        /// What the card says.
+        card: Arc<LinkCard>,
+        /// Its image as it stands.
+        image: Option<PictureState>,
+    },
+}
+
+impl LinkShown {
+    /// The image it shows, as it stands.
+    const fn picture(&self) -> Option<&PictureState> {
+        match self {
+            Self::Bare => None,
+            Self::Gif { state, size: _ } => Some(state),
+            Self::Card { card: _, image } => image.as_ref(),
+        }
+    }
+
+    /// It showing `image` once fetched: `None` when it didn't load, which
+    /// shows the link alone, or the card without its image.
+    fn with_picture(self, image: Option<PictureState>) -> Self {
+        match (self, image) {
+            (Self::Gif { state: _, size }, Some(state)) => Self::Gif { state, size },
+            (Self::Card { card, image: _ }, image) => Self::Card { card, image },
+            (Self::Bare | Self::Gif { state: _, size: _ }, None) | (Self::Bare, Some(_)) => Self::Bare,
+        }
+    }
+
+    /// It, its image taken out to be freed.
+    fn into_picture(self) -> Option<PictureState> {
+        match self {
+            Self::Bare => None,
+            Self::Gif { state, size: _ } => Some(state),
+            Self::Card { card: _, image } => image,
+        }
+    }
 }
 
 /// One link-only message's preview as it stands.
@@ -110,7 +148,7 @@ impl Pictures {
                     release(kept.state, cx);
                 }
                 for kept in mem::take(&mut this.links).into_values() {
-                    if let LinkShown::Picture { state, size: _ } = kept.shown {
+                    if let Some(state) = kept.shown.into_picture() {
                         release(state, cx);
                     }
                 }
@@ -154,55 +192,47 @@ impl Pictures {
     /// Drops every link's preview, so each is asked for again as drawn.
     fn forget_links(&mut self, cx: &mut Context<Self>) {
         for (id, kept) in mem::take(&mut self.links) {
-            if let LinkShown::Picture { state, size: _ } = kept.shown {
+            if let Some(state) = kept.shown.into_picture() {
                 release(state, cx);
             }
             cx.emit(Changed(id));
         }
     }
 
-    /// What link-only message `id`, linking to `link`, shows now. The
-    /// first ask starts the preview's fetch.
-    /// The link's words show while its page is fetched, then a box at the
-    /// page's image size, when it gives one, while the image is.
+    /// What link-only message `id`, linking to `link`, shows under it now.
+    /// The first ask starts the preview's fetch. Nothing shows while the
+    /// preview is found; then a GIF's box, at the size its page gives,
+    /// or the card, while its image is fetched.
     pub fn link_state(&mut self, id: &SharedString, link: &LoneLink, cx: &mut Context<Self>) -> LinkShown {
         if let Some(kept) = self.links.get(id) {
             return kept.shown.clone();
         }
-        let shown = LinkShown::Words(None);
-        let page = cx.global::<Bridge>().core().links().page(link);
-        let (named, host) = (id.clone(), link.host().to_owned());
+        let server = self.timeline.read(cx).server_previews();
+        let preview = cx.global::<Bridge>().core().links().preview(link, &server);
+        let named = id.clone();
         let loading = cx.spawn(async move |this, cx| {
-            let image = match cx.background_spawn(page).await {
-                Ok(image) => image,
-                Err(error) => {
-                    let why = messages::link_not_previewed(&host, &error).map(SharedString::from);
-                    drop(this.update(cx, |this, cx| this.show_link(named, LinkShown::Words(why), cx)));
-                    return;
-                }
+            // No preview shows only the link.
+            let Ok(preview) = cx.background_spawn(preview).await else {
+                return;
             };
-            let size = image.size;
             // A room already closed fetches no image.
-            let Ok(file) = this.update(cx, |this, cx| {
-                if size.is_some() {
-                    let loading = LinkShown::Picture {
-                        state: PictureState::Loading(None),
-                        size,
-                    };
-                    this.show_link(named.clone(), loading, cx);
-                }
-                cx.global::<Bridge>().core().links().image(&image)
+            let Ok((shown, Some(file))) = this.update(cx, |this, cx| {
+                let (shown, file) = this.fetch_preview(preview, cx);
+                this.show_link(named.clone(), shown.clone(), cx);
+                (shown, file)
             }) else {
                 return;
             };
             let shown = cx
                 .background_spawn(async move {
-                    match file.await {
-                        Ok(bytes) => drawn_link(&bytes, &host, size),
-                        Err(error) => {
-                            LinkShown::Words(messages::link_not_previewed(&host, &error).map(SharedString::from))
+                    let image = file.await.and_then(|bytes| match decoded(&bytes) {
+                        Ok(image) => Some(PictureState::Shown(image)),
+                        Err(undrawn) => {
+                            tracing::debug!(?undrawn, "a link's preview image doesn't draw");
+                            None
                         }
-                    }
+                    });
+                    shown.with_picture(image)
                 })
                 .await;
             drop(this.update(cx, |this, cx| this.show_link(named, shown, cx)));
@@ -210,17 +240,62 @@ impl Pictures {
         self.links.insert(
             id.clone(),
             KeptLink {
-                shown: shown.clone(),
+                shown: LinkShown::Bare,
                 _loading: loading,
             },
         );
-        shown
+        LinkShown::Bare
+    }
+
+    /// What shows of `preview` while its image is fetched, and what fetches
+    /// it, when it has one; a failed fetch is logged.
+    fn fetch_preview(
+        &self,
+        preview: LinkPreview,
+        cx: &mut Context<Self>,
+    ) -> (LinkShown, Option<Task<Option<Vec<u8>>>>) {
+        match preview {
+            LinkPreview::Gif(image) => {
+                let file = cx.global::<Bridge>().core().links().image(&image);
+                let file = cx.background_spawn(async move {
+                    file.await
+                        .inspect_err(|error| tracing::debug!(%error, "a GIF site's GIF wasn't fetched"))
+                        .ok()
+                        .map(|bytes| bytes.to_vec())
+                });
+                let shown = LinkShown::Gif {
+                    state: PictureState::Loading(None),
+                    size: image.size,
+                };
+                (shown, Some(file))
+            }
+            LinkPreview::Card(card) => {
+                let Some(image) = card.image.as_ref() else {
+                    let shown = LinkShown::Card {
+                        card: Arc::new(card),
+                        image: None,
+                    };
+                    return (shown, None);
+                };
+                let file = self.timeline.read(cx).image(&image.media, ImageWanted::Full, cx);
+                let file = cx.background_spawn(async move {
+                    file.await
+                        .inspect_err(|error| tracing::debug!(%error, "a link card's image wasn't fetched"))
+                        .ok()
+                });
+                let shown = LinkShown::Card {
+                    card: Arc::new(card),
+                    image: Some(PictureState::Loading(None)),
+                };
+                (shown, Some(file))
+            }
+        }
     }
 
     /// Has link-only message `id` show `shown`, freeing what it showed.
     fn show_link(&mut self, id: SharedString, shown: LinkShown, cx: &mut Context<Self>) {
         if let Some(kept) = self.links.get_mut(&id)
-            && let LinkShown::Picture { state, size: _ } = mem::replace(&mut kept.shown, shown)
+            && let Some(state) = mem::replace(&mut kept.shown, shown).into_picture()
         {
             release(state, cx);
         }
@@ -232,13 +307,7 @@ impl Pictures {
     pub fn whole(&self, id: &SharedString) -> Option<Arc<RenderImage>> {
         let state = match (self.kept.get(id), self.links.get(id)) {
             (Some(kept), _) if kept.whole => &kept.state,
-            (
-                _,
-                Some(KeptLink {
-                    shown: LinkShown::Picture { state, size: _ },
-                    _loading: _,
-                }),
-            ) => state,
+            (_, Some(kept)) => kept.shown.picture()?,
             _ => return None,
         };
         match state {
@@ -274,20 +343,6 @@ pub fn load(
             Err(error) => PictureState::Failed(messages::image_not_loaded(&caption, &server, &error).into()),
         }
     })
-}
-
-/// What a link from `host` shows once its image `bytes`, of `size` as the
-/// page gives it, are decoded.
-fn drawn_link(bytes: &[u8], host: &str, size: Option<PixelSize>) -> LinkShown {
-    let image = format!("{host}'s image");
-    match decoded(bytes) {
-        Ok(drawn) => LinkShown::Picture {
-            state: PictureState::Shown(drawn),
-            size,
-        },
-        Err(Undecoded::NotAnImage) => LinkShown::Words(Some(messages::image_undrawable(&image).into())),
-        Err(Undecoded::TooBig) => LinkShown::Words(Some(messages::image_too_big(&image).into())),
-    }
 }
 
 /// Frees the window's copy of what `state` draws. GPUI keeps an image it

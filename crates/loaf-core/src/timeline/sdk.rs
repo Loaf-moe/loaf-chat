@@ -82,6 +82,11 @@ impl JoinedRoom {
         }
     }
 
+    /// What asks the account's server for previews of web pages.
+    pub(crate) fn previews(&self) -> ServerPreviews {
+        ServerPreviews(self.room.client())
+    }
+
     /// Asks sync for every event of this room and of the rooms opened
     /// just before it.
     pub(crate) async fn subscribe(&self) {
@@ -655,6 +660,19 @@ const fn place(source: &MediaSource) -> &ruma::OwnedMxcUri {
 }
 
 impl ImageMedia {
+    /// The unencrypted Matrix file at `uri`, a GIF when `gif`; `None` when
+    /// `uri` is no valid `mxc://` URI.
+    pub(crate) fn from_mxc(uri: &str, gif: bool) -> Option<Self> {
+        let file = ruma::OwnedMxcUri::from(uri);
+        file.is_valid().then(|| {
+            Self::Matrix(MatrixImage {
+                file: MediaSource::Plain(file),
+                thumbnail: None,
+                gif,
+            })
+        })
+    }
+
     /// Whether a preview of it is its whole file: a GIF at a link, which
     /// nothing thumbnails, or see [`MatrixImage::preview_is_full`].
     #[must_use]
@@ -742,6 +760,35 @@ impl Images {
             host: host.to_owned(),
             server: server.to_owned(),
         })
+    }
+}
+
+/// Asks the account's server for previews of web pages, which it makes
+/// only for the sites it allows.
+#[derive(Clone)]
+pub struct ServerPreviews(Client);
+
+impl ServerPreviews {
+    /// The server's preview data for `url`, its `OpenGraph` fields by
+    /// name; `None` when it has none or won't make one, which is logged.
+    pub(crate) async fn data(&self, url: &url::Url) -> Option<serde_json::Value> {
+        match self.0.media().get_media_preview(url.as_str(), None).await {
+            Ok(data) => data.and_then(|raw| {
+                serde_json::from_str(raw.get())
+                    .inspect_err(|error| tracing::debug!(%error, %url, "the server's preview isn't JSON"))
+                    .ok()
+            }),
+            Err(error) => {
+                tracing::debug!(%error, %url, "the server has no preview of a link");
+                None
+            }
+        }
+    }
+}
+
+impl fmt::Debug for ServerPreviews {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ServerPreviews").finish_non_exhaustive()
     }
 }
 

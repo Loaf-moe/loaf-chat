@@ -28,9 +28,10 @@ use pictures::{Changed, LinkShown, Pictures, load, pixels_of, release};
 use crate::bridge::{Bridge, ObservedSettings, ObservedTimeline, TimelineChange};
 use crate::messages;
 use crate::ui::lightbox::Lightbox;
+use crate::ui::link_card::LinkCard;
 use crate::ui::list_row::Lead;
 use crate::ui::menu::Menu;
-use crate::ui::message::{DayLabel, EmoteRow, LoadNotice, MessageBody, MessageRow, Remedy};
+use crate::ui::message::{DayLabel, EmoteRow, LinkPreview, LoadNotice, MessageBody, MessageRow, Remedy};
 use crate::ui::message_box::MessageBox;
 use crate::ui::message_list::{ListChange, MessageList, MessageListState};
 use crate::ui::pane_header::PaneHeader;
@@ -807,7 +808,7 @@ impl From<&TimelineRow> for ShownRow {
                 let id = message.id().to_owned().into();
                 let delivery = ShownDelivery::from(&message.delivery);
                 let body = match &message.content {
-                    MessageContent::Text(text) => match (text.lone_link(), text.formatted.clone()) {
+                    MessageContent::Text(text) => match (message.previewed_link(), text.formatted.clone()) {
                         (Some(link), Some(words)) => ShownBody::Link { link, words },
                         (Some(_) | None, _) => words(&text.body, text.formatted.as_ref()),
                     },
@@ -843,9 +844,9 @@ impl From<&TimelineRow> for ShownRow {
 }
 
 impl ShownBody {
-    /// What link-only message `id` holds as it draws: the image `link`'s
-    /// page offers, as `pictures` has it now, else its `words`. A click on
-    /// a shown image has `conversation` show it full size.
+    /// What link-only message `id` holds as it draws: its `words`, the
+    /// link in them, and under them `link`'s preview as `pictures` has it
+    /// now. A click on a shown image has `conversation` show it full size.
     fn draw_link(
         id: &SharedString,
         link: &LoneLink,
@@ -854,33 +855,43 @@ impl ShownBody {
         pictures: &Entity<Pictures>,
         cx: &mut App,
     ) -> MessageBody {
-        let (state, size) = match pictures.update(cx, |pictures, cx| pictures.link_state(id, link, cx)) {
-            LinkShown::Picture { state, size } => (state, size),
-            LinkShown::Words(None) => {
-                return MessageBody::Formatted(words.clone(), spoilers_of(id, words, conversation, cx));
-            }
-            LinkShown::Words(Some(why)) => {
-                return MessageBody::Noted {
-                    text: link.url().as_str().to_owned().into(),
-                    note: why,
-                };
+        let spoilers = spoilers_of(id, words, conversation, cx);
+        let shown = pictures.update(cx, |pictures, cx| pictures.link_state(id, link, cx));
+        let host = SharedString::from(link.host().to_owned());
+        let picture = |state: PictureState, size: Option<PixelSize>| {
+            let frame = fit(
+                size.map(|size| (size.width(), size.height()))
+                    .or_else(|| pixels_of(&state)),
+                LARGEST,
+            );
+            let (named, host, conversation) = (id.clone(), host.clone(), conversation.clone());
+            Picture::new(id.clone(), frame, state).on_click(move |window, cx| {
+                drop(conversation.update(cx, |conversation, cx| {
+                    conversation.view_link(named.clone(), host.clone(), window, cx);
+                }));
+            })
+        };
+        let preview = match shown {
+            // A GIF of no known size gets no box until it comes.
+            LinkShown::Bare
+            | LinkShown::Gif {
+                state: PictureState::Loading(_),
+                size: None,
+            } => return MessageBody::Formatted(words.clone(), spoilers),
+            LinkShown::Gif { state, size } => LinkPreview::Picture(picture(state, size)),
+            LinkShown::Card { card, image } => {
+                let words = |text: &Option<String>| text.clone().map(SharedString::from);
+                let size = card.image.as_ref().and_then(|image| image.size);
+                LinkPreview::Card(LinkCard::new(
+                    id.clone(),
+                    words(&card.site),
+                    words(&card.title),
+                    words(&card.description),
+                    image.map(|state| picture(state, size)),
+                ))
             }
         };
-        let frame = fit(
-            size.map(|size| (size.width(), size.height()))
-                .or_else(|| pixels_of(&state)),
-            LARGEST,
-        );
-        let (named, host, conversation) = (
-            id.clone(),
-            SharedString::from(link.host().to_owned()),
-            conversation.clone(),
-        );
-        MessageBody::Picture(Picture::new(id.clone(), frame, state).on_click(move |window, cx| {
-            drop(conversation.update(cx, |conversation, cx| {
-                conversation.view_link(named.clone(), host.clone(), window, cx);
-            }));
-        }))
+        MessageBody::Previewed(words.clone(), spoilers, preview)
     }
 
     /// What message `id` holds as it draws, an image as `pictures` has it

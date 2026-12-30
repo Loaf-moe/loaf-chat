@@ -19,8 +19,8 @@ use loaf_core::rooms::{LiveList, RoomId, Rooms, SyncState, VectorDiff};
 use loaf_core::session::{Account, Ended, Profile, SessionState, UserId};
 use loaf_core::settings::{AppSettings, Settings};
 use loaf_core::timeline::{
-    EventId, EventSource, ImageMedia, ImageWanted, MediaError, QueueError, SourceError, Timeline, TimelineRow,
-    TimelineState, Unsent,
+    EventId, EventSource, ImageMedia, ImageWanted, MediaError, QueueError, ServerPreviews, SourceError, Timeline,
+    TimelineRow, TimelineState, Unsent,
 };
 
 use crate::platform::PortsError;
@@ -649,6 +649,12 @@ impl<R> ObservedTimeline<R> {
     /// [`Timeline::image`].
     pub fn image(&self, media: &ImageMedia, wanted: ImageWanted, cx: &App) -> Task<Result<Vec<u8>, MediaError>> {
         cx.background_spawn(self.timeline.image(media, wanted))
+    }
+
+    /// What asks the account's server for previews of the room's links.
+    #[must_use]
+    pub fn server_previews(&self) -> ServerPreviews {
+        self.timeline.server_previews()
     }
 }
 

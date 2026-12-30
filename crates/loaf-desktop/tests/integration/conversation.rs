@@ -12,7 +12,6 @@ use gpui::{
     Background, Bounds, Modifiers, Pixels, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px,
 };
 use image::codecs::gif::GifEncoder;
-use loaf_core::links::LinkPreviewError;
 use loaf_core::ports::settings_store::SettingsStore as _;
 use loaf_core::ports::web_pages::WebPageError;
 use loaf_core::rooms::RoomId;
@@ -1082,6 +1081,84 @@ fn a_link_only_message_shows_the_gif_its_page_offers(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_gif_sites_gif_shows_under_its_link(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    put_up_the_dog(&ports);
+
+    let cx = open_link(cx, &ports);
+
+    wait_for(cx, &picture("shown"));
+    assert!(is_shown(cx, &rich_text("$1")));
+}
+
+/// A link whose site the server previews.
+const BREAD: &str = "https://loaf.moe/bread";
+
+/// Opens `general`, holding a message that is only `link`, the server
+/// answering for its preview with `preview`.
+fn open_previewed<'app>(
+    cx: &'app mut TestAppContext,
+    ports: &Ports,
+    link: &str,
+    preview: ResponseTemplate,
+) -> &'app mut VisualTestContext {
+    let (cx, _chat) = Chat::open_before(
+        cx,
+        ports,
+        &[room("general", &[wrote("$1", "mika", link)])],
+        async move |server| {
+            Mock::given(method("GET"))
+                .and(path_regex("/preview_url$"))
+                .respond_with(preview)
+                .mount(server.mock.server())
+                .await;
+            Mock::given(method("GET"))
+                .and(path_regex("/(thumbnail|download)/example.org/bread$"))
+                .respond_with(ResponseTemplate::new(200).set_body_bytes(gif()))
+                .mount(server.mock.server())
+                .await;
+        },
+    );
+    pick(cx, "general");
+    cx
+}
+
+#[gpui::test]
+fn a_link_the_server_previews_shows_its_card_under_it(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let preview = ResponseTemplate::new(200).set_body_json(json!({
+        "og:site_name": "Loaf",
+        "og:title": "Bread",
+        "og:description": "All about bread.",
+        "og:image": "mxc://example.org/bread",
+        "og:image:width": 64_u32,
+        "og:image:height": 48_u32,
+    }));
+
+    let cx = open_previewed(cx, &ports, BREAD, preview);
+
+    wait_for(cx, &picture("shown"));
+    assert!(is_shown(cx, &rich_text("$1")));
+    for words in ["Loaf", "Bread", "All about bread."] {
+        assert!(is_shown(cx, &text(words)), "{words}");
+    }
+}
+
+#[gpui::test]
+fn a_link_with_no_preview_shows_only_its_link(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let refused = ResponseTemplate::new(403).set_body_json(json!({ "errcode": "M_UNKNOWN", "error": "blocked" }));
+
+    let cx = open_previewed(cx, &ports, "https://www.youtube.com/watch?v=BKKlHmMZJmQ", refused);
+
+    wait_for(cx, &rich_text("$1"));
+    cx.run_until_parked();
+    assert!(!is_shown(cx, "link-card $1"));
+    assert!(!is_shown(cx, &picture("shown")));
+    assert_eq!(ports.web_pages.fetches(), 0);
+}
+
+#[gpui::test]
 fn a_click_shows_a_links_gif_full_size(cx: &mut TestAppContext) {
     let ports = Ports::new();
     put_up_the_dog(&ports);
@@ -1095,19 +1172,20 @@ fn a_click_shows_a_links_gif_full_size(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_link_that_cant_be_previewed_shows_its_words_and_why(cx: &mut TestAppContext) {
+fn a_gif_sites_page_that_cant_be_fetched_shows_only_its_link(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let refused = WebPageError::Refused {
         host: "tenor.com".to_owned(),
         status: 404,
     };
-    ports.web_pages.fail(&Url::parse(DOG_PAGE).unwrap(), refused.clone());
+    ports.web_pages.fail(&Url::parse(DOG_PAGE).unwrap(), refused);
 
     let cx = open_link(cx, &ports);
 
-    let why = messages::link_not_previewed("tenor.com", &LinkPreviewError::Fetch(refused)).unwrap();
-    wait_for(cx, &text(&why));
-    assert!(is_shown(cx, &text(DOG_PAGE)));
+    wait_until(cx, |_| ports.web_pages.fetches() == 1);
+    cx.run_until_parked();
+    assert!(is_shown(cx, &rich_text("$1")));
+    assert!(!is_shown(cx, &picture("loading")));
 }
 
 #[gpui::test]
@@ -1189,15 +1267,17 @@ fn switching_link_previews_on_previews_an_open_rooms_links(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn a_link_whose_image_doesnt_draw_shows_its_words_and_why(cx: &mut TestAppContext) {
+fn a_gif_that_doesnt_draw_shows_only_its_link(cx: &mut TestAppContext) {
     let ports = Ports::new();
     put_up_the_dog(&ports);
     ports.web_pages.put_image(&Url::parse(DOG_GIF).unwrap(), b"not a gif");
 
     let cx = open_link(cx, &ports);
 
-    wait_for(cx, &text(&messages::image_undrawable("tenor.com's image")));
-    assert!(is_shown(cx, &text(DOG_PAGE)));
+    wait_until(cx, |_| ports.web_pages.fetches() == 2);
+    cx.run_until_parked();
+    assert!(is_shown(cx, &rich_text("$1")));
+    assert!(!is_shown(cx, &picture("loading")));
 }
 
 #[gpui::test]

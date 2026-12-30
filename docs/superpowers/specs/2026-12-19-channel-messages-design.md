@@ -176,20 +176,26 @@ All of this is drawn on the wires' Messages page, light and dark.
   fetched and the row says which hosts Loaf loads GIFs from. The
   link-previews setting doesn't apply: the GIF is the message. One whose
   content has no https link shows as any other unknown event.
-- **A message that is only one https link** shows the image its page
-  offers (`og:image`, else `twitter:image`), drawn like an image: a GIF
-  plays, and a click shows it full size. The link's words show while the
-  page is fetched, then a plain box at the image size the page gives
-  (`og:image:width`/`height`), or the words still when it gives none,
-  while the image is. Loaf fetches the page and image
-  itself, not through the homeserver (whose preview whitelist can't hold
-  every GIF site), over https from public addresses only, so a message
-  can't make the reader's Loaf reach a device on their network. A preview
-  once fetched is kept for the session. A link that can't be previewed shows its
-  words with a quiet line under them naming the host and why. A setting
-  turns previews off; they are on until it is picked, and with them off
-  the link shows as words and nothing is fetched. The page's `og:video` is
-  read for when Loaf plays video.
+- **A message that is only one https link** always shows its link, and
+  a preview under it when there is one. First Loaf asks the homeserver
+  (`/preview_url`), which previews only the sites it allows; its preview
+  is a card: the site's name, the page's title, two lines of its
+  description, and its image, which a click shows full size. Data with
+  neither a title nor an image is no preview. When the server has none,
+  a link to a GIF site (tenor.com, giphy.com, klipy.com, and their
+  subdomains) shows the GIF its page offers (`og:image`, else
+  `twitter:image`), under the link and drawn like an image: it plays, and
+  a click shows it full size. Its box comes at the size the page gives
+  (`og:image:width`/`height`), or with the GIF when the page gives none.
+  Loaf fetches a GIF site's page and image itself, over https from public
+  addresses only, so a message can't make the reader's Loaf reach a device
+  on their network. Any other link, and one whose preview fails, shows
+  the link alone; failures are logged. A message from Discord through a
+  bridge gets no preview from Loaf: Discord's own embed comes with it. A
+  preview once found is kept for the session. A setting turns previews
+  off; they are on until it is picked, and with them off the link shows
+  alone and nothing is asked or fetched. The page's `og:video` is read for
+  when Loaf plays video.
 - **Everything else** shows as its JSON exactly as the server sent it, in
   `code` on a `danger-soft` block led by an alert icon, under the sender's
   avatar and name like any message, and in a run like any message. This

@@ -1,7 +1,7 @@
 //! Previews of link-only messages, and the web client that fetches them.
 
 use loaf_core::links::http::HttpWebPages;
-use loaf_core::links::{LinkPreviewError, LoneLink, PageImage};
+use loaf_core::links::{LinkPreviewError, PageImage};
 use loaf_core::ports::web_pages::{WebPageError, WebPages as _};
 use loaf_core::settings::LinkPreviews;
 use loaf_core::timeline::PixelSize;
@@ -17,10 +17,6 @@ const GIF: &str = "https://media1.tenor.com/m/x/dog.gif";
 
 fn url(link: &str) -> Url {
     Url::parse(link).unwrap()
-}
-
-fn link() -> LoneLink {
-    LoneLink::of(PAGE).unwrap()
 }
 
 /// Tenor's page for the dog, and its GIF.
@@ -42,17 +38,6 @@ fn dog_image() -> PageImage {
 }
 
 #[tokio::test]
-async fn a_links_page_offers_its_image_at_its_size() {
-    let device = TestDevice::new();
-    put_up_the_dog(&device);
-    let core = device.launch().await;
-
-    let image = core.links().page(&link()).await;
-
-    assert_eq!(image, Ok(dog_image()));
-}
-
-#[tokio::test]
 async fn a_pages_image_is_fetched_whole() {
     let device = TestDevice::new();
     put_up_the_dog(&device);
@@ -61,37 +46,6 @@ async fn a_pages_image_is_fetched_whole() {
     let bytes = core.links().image(&dog_image()).await.unwrap();
 
     assert_eq!(&*bytes, b"GIF89a");
-}
-
-#[tokio::test]
-async fn a_page_with_no_image_has_nothing_to_show() {
-    let device = TestDevice::new();
-    device.web_pages.put_page(&url(PAGE), "<head><title>dog</title></head>");
-    let core = device.launch().await;
-
-    let image = core.links().page(&link()).await;
-
-    assert_eq!(
-        image,
-        Err(LinkPreviewError::NothingToShow {
-            host: "tenor.com".to_owned()
-        })
-    );
-}
-
-#[tokio::test]
-async fn a_page_that_cant_be_fetched_says_why() {
-    let device = TestDevice::new();
-    let refused = WebPageError::Refused {
-        host: "tenor.com".to_owned(),
-        status: 404,
-    };
-    device.web_pages.fail(&url(PAGE), refused.clone());
-    let core = device.launch().await;
-
-    let image = core.links().page(&link()).await;
-
-    assert_eq!(image, Err(LinkPreviewError::Fetch(refused)));
 }
 
 #[tokio::test]
@@ -109,33 +63,28 @@ async fn an_image_that_cant_be_fetched_says_why() {
 }
 
 #[tokio::test]
-async fn with_previews_off_nothing_is_fetched() {
+async fn with_previews_off_no_image_is_fetched() {
     let device = TestDevice::new();
     put_up_the_dog(&device);
     let core = device.launch().await;
     core.settings().set_link_previews(LinkPreviews::Off).await.unwrap();
 
-    let image = core.links().page(&link()).await;
     let bytes = core.links().image(&dog_image()).await;
 
-    assert_eq!(
-        (image, bytes, device.web_pages.fetches()),
-        (Err(LinkPreviewError::Off), Err(LinkPreviewError::Off), 0)
-    );
+    assert_eq!((bytes, device.web_pages.fetches()), (Err(LinkPreviewError::Off), 0));
 }
 
 #[tokio::test]
-async fn a_page_and_image_once_fetched_are_kept_for_the_session() {
+async fn an_image_once_fetched_is_kept_for_the_session() {
     let device = TestDevice::new();
     put_up_the_dog(&device);
     let core = device.launch().await;
 
     for _ in 0..2_u8 {
-        let image = core.links().page(&link()).await.unwrap();
-        core.links().image(&image).await.unwrap();
+        core.links().image(&dog_image()).await.unwrap();
     }
 
-    assert_eq!(device.web_pages.fetches(), 2);
+    assert_eq!(device.web_pages.fetches(), 1);
 }
 
 /// The web client, fetching from `server` without the public-only checks.

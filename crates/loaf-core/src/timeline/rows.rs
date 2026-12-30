@@ -68,6 +68,19 @@ pub struct Message {
 }
 
 impl Message {
+    /// The link it previews: a text that is one https link and nothing
+    /// else, unless it came from Discord, whose own embed previews it.
+    #[must_use]
+    pub fn previewed_link(&self) -> Option<LoneLink> {
+        if self.sender.network == Some(Network::Discord) {
+            return None;
+        }
+        match &self.content {
+            MessageContent::Text(text) => text.lone_link(),
+            MessageContent::Notice(_) | MessageContent::Image(_) | MessageContent::Unknown(_) => None,
+        }
+    }
+
     /// What names the message: its event id, or the transaction id it is
     /// queued under until the server holds it.
     #[must_use]

@@ -7,7 +7,6 @@ use std::path::Path;
 
 use chrono::{NaiveDate, Timelike as _};
 use loaf_core::calls::{AudioDirection, CallError, CameraError, CameraStep, SessionPart, ShareError, ShareStep};
-use loaf_core::links::LinkPreviewError;
 use loaf_core::ports::settings_store::SettingsStoreError;
 use loaf_core::ports::web_pages::WebPageError;
 use loaf_core::rooms::RequiredFeature;
@@ -1046,17 +1045,6 @@ pub fn image_not_loaded(caption: &str, server: &str, error: &MediaError) -> Stri
         MediaError::Web(error) => return format!("Couldn't load {caption}: {}.", web_page_cause(error)),
     };
     format!("Couldn't load {caption}: {}.", request_cause(server, cause))
-}
-
-/// Why `host`'s link couldn't be previewed; `None` when previews are off,
-/// which is no failure.
-#[must_use]
-pub fn link_not_previewed(host: &str, error: &LinkPreviewError) -> Option<String> {
-    match error {
-        LinkPreviewError::Off => None,
-        LinkPreviewError::NothingToShow { host } => Some(format!("{host}'s page has no image to show.")),
-        LinkPreviewError::Fetch(error) => Some(format!("Couldn't preview {host}: {}.", web_page_cause(error))),
-    }
 }
 
 /// What stopped a fetch of a page or its image.

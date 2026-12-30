@@ -21,6 +21,7 @@ pub mod input;
 pub mod inset_panel;
 pub mod json;
 pub mod lightbox;
+pub mod link_card;
 pub mod list_row;
 pub mod loading_loaf;
 pub mod logo;
