@@ -10,7 +10,6 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::scroll::ScrollableElement as _;
-use gpui_component::tooltip::Tooltip;
 use gpui_kit_assets::IconName;
 
 use crate::messages;
@@ -18,6 +17,7 @@ use crate::ui::avatar::{Avatar, AvatarSize};
 use crate::ui::focus_ring::focus_ring;
 use crate::ui::icon_button::IconButton;
 use crate::ui::theme::{LINE_HAIRLINE, RADIUS_FULL, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_6, Scheme};
+use crate::ui::tooltip::build_tooltip;
 
 /// How wide the rail is.
 pub const WIDTH: Pixels = px(64.0);
@@ -135,7 +135,7 @@ fn tile(space: &RailItem, on_pick: Option<OnPick>, scheme: &Scheme) -> AnyElemen
         .rounded(AvatarSize::Md.room_radius())
         .tab_stop(true)
         .focus_visible(move |style| style.shadow(ring))
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .tooltip(move |window, cx| build_tooltip(tip.clone(), window, cx))
         .when_some(on_pick, |tile, on_pick| {
             tile.cursor_pointer()
                 .on_click(move |_, window, cx| on_pick(Some(&id), window, cx))
