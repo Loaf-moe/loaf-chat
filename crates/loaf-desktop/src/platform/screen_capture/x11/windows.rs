@@ -65,8 +65,7 @@ pub(super) fn exists(display: &Display, window: Window) -> bool {
 /// process is `own`, and for one with no title.
 fn read(display: &Display, id: Window, own: u32, names: &[String]) -> Result<Option<SharedWindow>, XError> {
     let atoms = &display.atoms;
-    let pid = cardinals(display, id, atoms._NET_WM_PID, AtomEnum::CARDINAL.into())?;
-    if pid.as_ref().and_then(|pid| pid.first()) == Some(&own) {
+    if pid_of(display, id)? == Some(own) {
         return Ok(None);
     }
     let title = match text(display, id, atoms._NET_WM_NAME, atoms.UTF8_STRING)? {
@@ -96,6 +95,12 @@ fn read(display: &Display, id: Window, own: u32, names: &[String]) -> Result<Opt
         icon,
         away: away_from(viewable, desktop, names),
     }))
+}
+
+/// The process `window`'s app runs as, when the window says.
+pub(super) fn pid_of(display: &Display, window: Window) -> Result<Option<u32>, XError> {
+    let pid = cardinals(display, window, display.atoms._NET_WM_PID, AtomEnum::CARDINAL.into())?;
+    Ok(pid.and_then(|pid| pid.first().copied()))
 }
 
 /// The 32-bit words of `window`'s `property` of `kind`; `None` when it

@@ -29,7 +29,7 @@ use super::{
     AudioDevices, AudioDevicesError, AudioDirection, Call, CallError, CallSettings, CallStage, CallStatus,
     CallStatuses, CameraChoice, CameraFailures, Cameras, DeviceChoice, MicrophoneProcessing, NotSeen, PersonVolume,
     Picture, ScreenSharing, ShareCursor, ShareFailure, ShareFailures, ShareFrameRate, ShareQuality, ShareResolution,
-    Voice, Volume,
+    ShareSound, Voice, Volume,
 };
 use crate::core::CoreRuntime;
 use crate::ports::media_engine::{MediaEncryption, MediaEngine};
@@ -298,6 +298,11 @@ impl CallsService {
     /// Shares with the cursor `cursor`.
     pub(crate) fn set_share_cursor(&self, cursor: ShareCursor) {
         self.change_share_quality(|quality| quality.cursor = cursor);
+    }
+
+    /// Sends a share's sound or not.
+    pub(crate) fn set_share_sound(&self, sound: ShareSound) {
+        self.change_share_quality(|quality| quality.sound = sound);
     }
 
     /// Changes how a share is sent, and tells what carries the media.

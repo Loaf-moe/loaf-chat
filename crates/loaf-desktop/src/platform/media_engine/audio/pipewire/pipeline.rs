@@ -222,7 +222,7 @@ fn rate() -> i32 {
 
 /// `sample`, from -1 to 1, as a 16-bit one.
 #[expect(clippy::float_arithmetic, reason = "the stream's samples are floats")]
-fn to_sixteen_bits(sample: f32) -> i16 {
+pub(super) fn to_sixteen_bits(sample: f32) -> i16 {
     to_sample(sample * f32::from(i16::MAX))
 }
 

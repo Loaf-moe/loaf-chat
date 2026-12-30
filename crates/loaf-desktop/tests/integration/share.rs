@@ -6,7 +6,7 @@ use core::time::Duration;
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use loaf_core::calls::{
     PictureId, PictureKind, ShareCursor, ShareError, ShareFrameRate, ShareQuality, ShareResolution, ShareShowing,
-    ShareStep, SharedContent, Unshareable,
+    ShareSound, ShareStep, SharedContent, Unshareable,
 };
 use loaf_core::fakes::ShareCall;
 use loaf_core::ports::media_engine::{MediaEvent, MediaPicture, ShareUnsent};
@@ -32,6 +32,10 @@ const SHARE_SETTINGS_PAUSED: &str = "share settings paused";
 /// The debug label of the share settings panel's "show cursor" switch.
 #[cfg(target_os = "linux")]
 const SHOW_CURSOR_SWITCH: &str = "switch share cursor track";
+
+/// The debug label of the share settings panel's "share sound" switch.
+#[cfg(all(target_os = "linux", feature = "pipewire"))]
+const SHARE_SOUND_SWITCH: &str = "switch share sound track";
 
 /// Signs in to an account whose hangout has people in its call, joins it
 /// and waits for the people in the pane.
@@ -182,8 +186,26 @@ fn the_share_settings_panel_sets_the_resolution_and_frame_rate_at_once(cx: &mut 
             resolution: ShareResolution::Source,
             frame_rate: ShareFrameRate::Fps60,
             cursor: ShareCursor::Shown,
+            sound: ShareSound::Sent,
         }
     );
+    assert!(is_shown(cx, SHARE_SETTINGS_PANEL), "it stays open while it is used");
+}
+
+#[cfg(all(target_os = "linux", feature = "pipewire"))]
+#[gpui::test]
+fn the_share_settings_panel_turns_the_shares_sound_off_and_on_at_once(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _voice) = open_in_call(cx, &ports);
+    share_screen(cx);
+    open_share_settings(cx);
+    assert_eq!(ports.media.share_quality().sound, ShareSound::Sent);
+
+    click(cx, SHARE_SOUND_SWITCH);
+
+    wait_until(cx, |_| ports.media.share_quality().sound == ShareSound::Off);
+    click(cx, SHARE_SOUND_SWITCH);
+    wait_until(cx, |_| ports.media.share_quality().sound == ShareSound::Sent);
     assert!(is_shown(cx, SHARE_SETTINGS_PANEL), "it stays open while it is used");
 }
 

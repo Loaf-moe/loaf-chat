@@ -17,13 +17,17 @@ use livekit::webrtc::audio_source::{AudioSourceOptions, RtcAudioSource};
 use livekit::webrtc::rtp_sender::VideoEncoderBackend;
 use livekit::webrtc::video_source::native::NativeVideoSource;
 use livekit::webrtc::video_source::{RtcVideoSource, VideoResolution};
-use loaf_core::calls::{ShareError, ShareQuality, ShareShowing};
+use loaf_core::calls::{ShareError, ShareQuality, ShareShowing, ShareSound};
 use loaf_core::ports::media_engine::ShareUnsent;
 use tokio::select;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::{oneshot, watch};
 
+#[cfg(all(target_os = "linux", feature = "pipewire"))]
+use super::audio::ShareSoundCapture;
 use super::is_unanswered;
+#[cfg(all(target_os = "linux", feature = "pipewire"))]
+use crate::platform::screen_capture::SoundSource;
 use crate::platform::screen_capture::{
     CaptureEnd, CaptureEvent, SOUND_CHANNELS, SOUND_RATE, ScreenCapture, ScreenFrame,
 };
@@ -299,6 +303,8 @@ pub(super) struct StartedShare {
     showing: UnboundedReceiver<ShareShowing>,
     /// Unpublishes the share's tracks.
     participant: LocalParticipant,
+    /// The share's sound, and whether it goes out.
+    sound: Arc<Mutex<SoundOut>>,
 }
 
 impl StartedShare {
@@ -315,6 +321,10 @@ impl StartedShare {
     /// Captures at `quality` from here on.
     pub(super) fn set_quality(&self, quality: ShareQuality) {
         self.capture.set_quality(quality);
+        let mut sound = lock(&self.sound);
+        sound.sent = quality.sound == ShareSound::Sent;
+        sound.follow();
+        self.mute(TrackSource::ScreenshareAudio, !sound.goes_out());
     }
 
     /// Pauses or resumes the share: its tracks are muted while paused, so
@@ -323,9 +333,18 @@ impl StartedShare {
     pub(super) fn set_paused(&self, paused: bool) {
         #[cfg(target_os = "linux")]
         self.capture.set_paused(paused);
+        let mut sound = lock(&self.sound);
+        sound.paused = paused;
+        sound.follow();
+        self.mute(TrackSource::Screenshare, paused);
+        self.mute(TrackSource::ScreenshareAudio, !sound.goes_out());
+    }
+
+    /// Mutes the share's track from `source`, or unmutes it.
+    fn mute(&self, source: TrackSource, muted: bool) {
         for publication in self.participant.track_publications().into_values() {
-            if SHARE_SOURCES.contains(&publication.source()) {
-                if paused {
+            if publication.source() == source {
+                if muted {
                     publication.mute();
                 } else {
                     publication.unmute();
@@ -360,6 +379,7 @@ impl StartedShare {
     /// backend. Needs a Tokio runtime.
     pub(super) fn stop(self) {
         self.capture.stop();
+        lock(&self.sound).stop();
         // Gone when the share is already over.
         let _already_over = self.stop.send(());
         tokio::spawn(async move {
@@ -408,9 +428,10 @@ enum CaptureReport {
 }
 
 /// Where the share's sound goes to be sent.
-struct ShareSound(NativeAudioSource);
+#[derive(Clone)]
+struct SoundTrack(NativeAudioSource);
 
-impl ShareSound {
+impl SoundTrack {
     /// Sends `samples`, 10 ms of interleaved sound at [`SOUND_RATE`] in
     /// [`SOUND_CHANNELS`] channels. Sound the track doesn't take is logged.
     fn send(&self, samples: &[i16]) {
@@ -434,8 +455,96 @@ impl ShareSound {
     }
 }
 
+/// The share's sound on its way out: whether it goes, and on Linux what
+/// captures it.
+struct SoundOut {
+    /// Where it goes to be sent.
+    #[cfg_attr(
+        not(all(target_os = "linux", feature = "pipewire")),
+        expect(dead_code, reason = "only `PipeWire` captures sound here")
+    )]
+    track: SoundTrack,
+    /// Whether the person wants it sent.
+    sent: bool,
+    /// Whether the share is paused.
+    paused: bool,
+    /// Whose sound it is, once the capture said.
+    #[cfg(all(target_os = "linux", feature = "pipewire"))]
+    source: Option<SoundSource>,
+    /// Captures it while it goes out.
+    #[cfg(all(target_os = "linux", feature = "pipewire"))]
+    capture: Option<ShareSoundCapture>,
+}
+
+impl SoundOut {
+    /// Sound for `track`, sent as `quality` says, not paused.
+    fn new(track: SoundTrack, quality: ShareQuality) -> Self {
+        Self {
+            track,
+            sent: quality.sound == ShareSound::Sent,
+            paused: false,
+            #[cfg(all(target_os = "linux", feature = "pipewire"))]
+            source: None,
+            #[cfg(all(target_os = "linux", feature = "pipewire"))]
+            capture: None,
+        }
+    }
+
+    /// Whether it goes out: wanted, and the share not paused.
+    const fn goes_out(&self) -> bool {
+        self.sent && !self.paused
+    }
+
+    /// Takes `source`'s sound from here on; the same source again changes
+    /// nothing, so links cut by hand stay cut.
+    #[cfg(all(target_os = "linux", feature = "pipewire"))]
+    fn take_from(&mut self, source: SoundSource) {
+        if self.source == Some(source) {
+            return;
+        }
+        self.source = Some(source);
+        if let Some(capture) = &self.capture {
+            capture.take_from(source);
+        }
+        self.follow();
+    }
+
+    /// Captures while it goes out and its source is known, and stops
+    /// otherwise. A capture that won't start is logged: the picture goes
+    /// on without sound.
+    #[cfg_attr(
+        not(all(target_os = "linux", feature = "pipewire")),
+        expect(clippy::unused_self, reason = "only `PipeWire` captures the share's sound")
+    )]
+    fn follow(&mut self) {
+        #[cfg(all(target_os = "linux", feature = "pipewire"))]
+        match (self.goes_out(), self.source, self.capture.is_some()) {
+            (true, Some(source), false) => {
+                let track = self.track.clone();
+                match ShareSoundCapture::start(source, move |samples| track.send(samples)) {
+                    Ok(capture) => self.capture = Some(capture),
+                    Err(error) => tracing::warn!(%error, "the share's sound isn't captured"),
+                }
+            }
+            (false, _, true) => self.capture = None,
+            _ => {}
+        }
+    }
+
+    /// Stops capturing it.
+    fn stop(&mut self) {
+        self.sent = false;
+        self.follow();
+    }
+}
+
+/// `sound`; a lock poisoned by a panic still holds it.
+fn lock(sound: &Mutex<SoundOut>) -> MutexGuard<'_, SoundOut> {
+    sound.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// The share's sound: its track, and where the sound goes to be sent.
-fn make_sound() -> (LocalAudioTrack, ShareSound) {
+fn make_sound() -> (LocalAudioTrack, SoundTrack) {
     // The sound is sent as it is: it is no voice to clean up.
     let unprocessed = AudioSourceOptions {
         echo_cancellation: false,
@@ -444,7 +553,7 @@ fn make_sound() -> (LocalAudioTrack, ShareSound) {
     };
     let samples = NativeAudioSource::new(unprocessed, SOUND_RATE, SOUND_CHANNELS, SOUND_QUEUE_MS);
     let track = LocalAudioTrack::create_audio_track(SHARE_SOUND_TRACK, RtcAudioSource::Native(samples.clone()));
-    (track, ShareSound(samples))
+    (track, SoundTrack(samples))
 }
 
 /// Asks the person what to share, captures it at `quality` and sends its
@@ -461,14 +570,17 @@ pub(super) async fn start_share(
     #[cfg(target_os = "linux")] picker: SharePicker,
 ) -> Result<ShareStart, ShareUnsent> {
     let picture = Picture::new();
-    let (sound_track, sound) = make_sound();
+    let (sound_track, track) = make_sound();
+    let sound = Arc::new(Mutex::new(SoundOut::new(track.clone(), quality)));
     let feed = VideoFeed::new();
     let (report, mut reports) = unbounded_channel();
     let (show, showing) = unbounded_channel();
     let events = route_events(
         picture.clone(),
         feed.clone(),
-        sound,
+        track,
+        #[cfg(all(target_os = "linux", feature = "pipewire"))]
+        Arc::clone(&sound),
         Reports {
             capture: report,
             showing: show,
@@ -501,12 +613,16 @@ pub(super) async fn start_share(
         .publish_with(&participant, encoder)
         .await
         .map_err(|error| share_unsent(&error))?;
-    if let Err(error) = participant
+    match participant
         .publish_track(LocalTrack::Audio(sound_track), sound_options())
         .await
     {
-        unpublish(&participant, &SHARE_SOURCES).await;
-        return Err(share_unsent(&error));
+        Ok(publication) if !lock(&sound).goes_out() => publication.mute(),
+        Ok(_) => {}
+        Err(error) => {
+            unpublish(&participant, &SHARE_SOURCES).await;
+            return Err(share_unsent(&error));
+        }
     }
     if !switch.is_on() {
         // Stopped while its tracks were published: nothing stays sent.
@@ -524,6 +640,7 @@ pub(super) async fn start_share(
         stop,
         showing,
         participant,
+        sound,
     }))
 }
 
@@ -536,11 +653,13 @@ struct Reports {
 }
 
 /// Routes a capture's events: frames go to `picture` and into `feed`,
-/// sound to `sound`, and the rest to `reports`.
+/// sound to `track`, whose sound it is to `sound`, and the rest to
+/// `reports`.
 fn route_events(
     picture: Picture,
     feed: VideoFeed,
-    sound: ShareSound,
+    track: SoundTrack,
+    #[cfg(all(target_os = "linux", feature = "pipewire"))] sound: Arc<Mutex<SoundOut>>,
     reports: Reports,
 ) -> impl for<'sound> Fn(CaptureEvent<'sound>) + Send + Sync + 'static {
     move |event| match event {
@@ -550,7 +669,11 @@ fn route_events(
             }
             picture.send(frame);
         }
-        CaptureEvent::Sound(samples) => sound.send(samples),
+        CaptureEvent::Sound(samples) => track.send(samples),
+        #[cfg(all(target_os = "linux", feature = "pipewire"))]
+        CaptureEvent::SoundFrom(source) => lock(&sound).take_from(source),
+        #[cfg(all(target_os = "linux", not(feature = "pipewire")))]
+        CaptureEvent::SoundFrom(_) => {}
         CaptureEvent::Sized { width, height } => {
             let encoder = PictureEncoder::taking(width, height);
             // Frames the published encoder doesn't take wait for the next.

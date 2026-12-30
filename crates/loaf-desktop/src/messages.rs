@@ -956,6 +956,9 @@ pub const FPS_30: &str = "30";
 pub const FPS_60: &str = "60";
 /// The share settings switch that draws the cursor in the shared picture.
 pub const SHOW_CURSOR: &str = "show cursor";
+
+/// The share settings switch that sends the shared apps' sound.
+pub const SHARE_SOUND: &str = "share sound";
 /// The button that asks again what to share.
 pub const SHARE_SOMETHING_ELSE: &str = "share something else";
 /// The button that stops the screen share.

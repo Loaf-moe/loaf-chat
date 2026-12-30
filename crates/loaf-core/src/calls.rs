@@ -61,7 +61,7 @@ pub(crate) use sdk::{extend_call_membership, forget_encryption, keep_call_settin
 pub use settings::{CallSettings, CallSettingsChanges};
 pub use share::{
     NotShared, ScreenSharing, ShareCursor, ShareError, ShareFailure, ShareFailures, ShareFrameRate, SharePhase,
-    ShareQuality, ShareResolution, ShareShowing, ShareState, ShareStep, SharedContent, Unshareable,
+    ShareQuality, ShareResolution, ShareShowing, ShareSound, ShareState, ShareStep, SharedContent, Unshareable,
 };
 pub use voices::Voices;
 
@@ -235,6 +235,11 @@ impl Calls {
     /// Shares with the cursor `cursor`, now and in later shares.
     pub fn set_share_cursor(&self, cursor: ShareCursor) {
         self.tell_calls(|calls| calls.set_share_cursor(cursor));
+    }
+
+    /// Sends a share's sound or not, now and in later shares.
+    pub fn set_share_sound(&self, sound: ShareSound) {
+        self.tell_calls(|calls| calls.set_share_sound(sound));
     }
 
     /// Whether this machine's screen can be shared; it can't once the

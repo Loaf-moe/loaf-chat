@@ -8,6 +8,8 @@ use gpui::{
 };
 #[cfg(target_os = "linux")]
 use loaf_core::calls::ShareCursor;
+#[cfg(all(target_os = "linux", feature = "pipewire"))]
+use loaf_core::calls::ShareSound;
 use loaf_core::calls::{ShareFrameRate, ShareResolution, SharedContent};
 
 use super::call_settings_panel::draw_group;
@@ -27,8 +29,9 @@ use crate::ui::theme::{SPACE_1, SPACE_2, SPACE_4};
 type Close = Box<dyn Fn(&mut Window, &mut App)>;
 
 /// The share settings panel: what is shared, "resolution", "frame rate",
-/// "show cursor" on Xorg, then "pause" or "resume" on Xorg, "share
-/// something else" and "stop sharing".
+/// "show cursor" on Xorg, "share sound" on Xorg with `PipeWire`, then
+/// "pause" or "resume" on Xorg, "share something else" and "stop
+/// sharing".
 #[derive(IntoElement)]
 pub struct ShareSettingsPanel {
     /// The account's call, which holds the settings and takes the changes.
@@ -74,6 +77,8 @@ impl RenderOnce for ShareSettingsPanel {
         let paused = call.share_paused();
         #[cfg(target_os = "linux")]
         let cursor = cursor_switch(self.call.clone(), quality.cursor);
+        #[cfg(all(target_os = "linux", feature = "pipewire"))]
+        let sound = sound_switch(self.call.clone(), quality.sound);
         #[cfg(target_os = "linux")]
         let pause = pause_button(self.call.clone(), paused);
         let (sized, timed, picking, stopping) = (self.call.clone(), self.call.clone(), self.call.clone(), self.call);
@@ -131,6 +136,8 @@ impl RenderOnce for ShareSettingsPanel {
             ));
         #[cfg(target_os = "linux")]
         let panel = panel.child(cursor);
+        #[cfg(all(target_os = "linux", feature = "pipewire"))]
+        let panel = panel.child(sound);
         let buttons = div().flex().flex_col().gap(SPACE_2);
         #[cfg(target_os = "linux")]
         let buttons = buttons.child(pause);
@@ -197,6 +204,16 @@ fn pause_button(call: Entity<ObservedCall>, paused: bool) -> Button {
                 call.pause_share();
             }
         })
+}
+
+/// The switch that sends the shared apps' sound or leaves it out: only
+/// `PipeWire` captures it.
+#[cfg(all(target_os = "linux", feature = "pipewire"))]
+fn sound_switch(call: Entity<ObservedCall>, sound: ShareSound) -> Switch {
+    Switch::new("share sound", messages::SHARE_SOUND, sound == ShareSound::Sent).on_toggle(move |on, _, cx| {
+        call.read(cx)
+            .set_share_sound(if on { ShareSound::Sent } else { ShareSound::Off });
+    })
 }
 
 /// The switch that draws the cursor in the shared picture or leaves it

@@ -14,6 +14,7 @@ use x11rb::protocol::xproto::{
     Rectangle, SubwindowMode, Window,
 };
 
+use super::super::SoundSource;
 use super::display::{DEPTH, Display, Named as _, XError, unless_lost};
 use crate::platform::screen_capture::picks::{Monitor, SharedWindow};
 
@@ -49,6 +50,8 @@ struct WindowArea {
     viewable: bool,
     /// Whether it was closed; its last picture stays in the pixmap.
     gone: bool,
+    /// The process its app runs as, when it says.
+    pid: Option<u32>,
 }
 
 /// What a grab captures.
@@ -201,6 +204,15 @@ impl Grab {
         match &self.area {
             Area::Monitor(monitor) => Some(monitor),
             Area::Window(_) => None,
+        }
+    }
+
+    /// Whose sound goes with it: a window's app's, or every app's for a
+    /// monitor or a window that doesn't say its process.
+    pub(super) fn sound_source(&self) -> SoundSource {
+        match &self.area {
+            Area::Monitor(_) => SoundSource::Apps,
+            Area::Window(area) => area.pid.map_or(SoundSource::Apps, SoundSource::Process),
         }
     }
 
@@ -525,6 +537,7 @@ fn open_window(display: &Display, window: SharedWindow) -> Result<(WindowArea, (
             text: format!("no picture format for the window's visual {:#x}", attributes.visual),
         })?;
     let frame = frame_of(display, id)?;
+    let pid = super::windows::pid_of(display, id)?;
     conn.composite_redirect_window(id, Redirect::AUTOMATIC)
         .named("CompositeRedirectWindow")?
         .check()
@@ -543,6 +556,7 @@ fn open_window(display: &Display, window: SharedWindow) -> Result<(WindowArea, (
         frame,
         viewable: attributes.map_state == MapState::VIEWABLE,
         gone: false,
+        pid,
     };
     Ok((area, (geometry.width, geometry.height), format))
 }

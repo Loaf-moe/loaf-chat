@@ -53,7 +53,10 @@ use crate::ui::video::VideoFeed;
 /// What a capture reports, on threads of the capture's.
 #[cfg_attr(
     target_os = "linux",
-    expect(dead_code, reason = "a Linux capture sends its frames itself, and has no sound yet")
+    expect(
+        dead_code,
+        reason = "a Linux capture sends its frames itself, and its sound is taken through `PipeWire`"
+    )
 )]
 pub enum CaptureEvent<'sound> {
     /// The content is captured at this size, in pixels, from here on:
@@ -77,8 +80,26 @@ pub enum CaptureEvent<'sound> {
     /// 10 ms of the content's sound: interleaved 16-bit samples at
     /// [`SOUND_RATE`] in [`SOUND_CHANNELS`] channels.
     Sound(&'sound [i16]),
+    /// Whose sound goes with what is captured, from here on: reported once
+    /// the first pick is captured, and again each time that changes.
+    #[cfg(target_os = "linux")]
+    SoundFrom(SoundSource),
     /// The capture is over. Reported once.
     Ended(CaptureEnd),
+}
+
+/// Whose sound a Linux share sends with its picture.
+#[cfg(target_os = "linux")]
+#[cfg_attr(
+    not(feature = "x11"),
+    expect(dead_code, reason = "without Xorg nothing is captured, so no sound has a source")
+)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SoundSource {
+    /// Every app's, but Loaf's own.
+    Apps,
+    /// The app running as this process's.
+    Process(u32),
 }
 
 /// Why a capture is over.

@@ -10,7 +10,7 @@ use super::audio::{
 };
 use super::camera::{CameraChoice, CameraId};
 use super::sdk::StoredSettings;
-use super::share::{ShareCursor, ShareFrameRate, ShareQuality, ShareResolution};
+use super::share::{ShareCursor, ShareFrameRate, ShareQuality, ShareResolution, ShareSound};
 use crate::session::UserId;
 
 /// The account's call settings.
@@ -184,6 +184,10 @@ struct KeptShare {
     /// could be.
     #[serde(default)]
     cursor_hidden: bool,
+    /// Whether its sound is left out; `false` in what was kept before it
+    /// could be.
+    #[serde(default)]
+    sound_off: bool,
 }
 
 impl From<ShareQuality> for KeptShare {
@@ -193,6 +197,7 @@ impl From<ShareQuality> for KeptShare {
             rows: quality.resolution.rows(),
             frames_a_second: quality.frame_rate.frames_a_second(),
             cursor_hidden: quality.cursor == ShareCursor::Hidden,
+            sound_off: quality.sound == ShareSound::Off,
         }
     }
 }
@@ -208,6 +213,11 @@ impl From<KeptShare> for ShareQuality {
                 ShareCursor::Hidden
             } else {
                 ShareCursor::Shown
+            },
+            sound: if kept.sound_off {
+                ShareSound::Off
+            } else {
+                ShareSound::Sent
             },
         }
     }
@@ -353,6 +363,7 @@ mod unit_tests {
                 resolution: ShareResolution::P1080,
                 frame_rate: ShareFrameRate::Fps30,
                 cursor: ShareCursor::Shown,
+                sound: ShareSound::Sent,
             }
         );
     }
@@ -392,12 +403,47 @@ mod unit_tests {
     }
 
     #[test]
+    fn share_sound_turned_off_is_kept() {
+        let chosen = CallSettings {
+            share: ShareQuality {
+                sound: ShareSound::Off,
+                ..ShareQuality::default()
+            },
+            ..CallSettings::default()
+        };
+
+        let json = serde_json::to_vec(&KeptSettings::from(&chosen)).unwrap();
+        let kept: KeptSettings = serde_json::from_slice(&json).unwrap();
+
+        assert_eq!(CallSettings::try_from(kept).unwrap(), chosen);
+    }
+
+    #[test]
+    fn a_share_kept_before_its_sound_could_be_turned_off_sends_it() {
+        let kept_before_sound = r#"{
+            "microphone_volume": 100,
+            "playback_volume": 100,
+            "input": null,
+            "output": null,
+            "share": { "rows": 1440, "frames_a_second": 60, "cursor_hidden": true },
+            "volumes": []
+        }"#;
+
+        let kept: KeptSettings = serde_json::from_str(kept_before_sound).unwrap();
+        let settings = CallSettings::try_from(kept).unwrap();
+
+        assert_eq!(settings.share.sound, ShareSound::Sent);
+        assert_eq!(settings.share.cursor, ShareCursor::Hidden);
+    }
+
+    #[test]
     fn a_chosen_share_resolution_and_frame_rate_are_kept() {
         let chosen = CallSettings {
             share: ShareQuality {
                 resolution: ShareResolution::Source,
                 frame_rate: ShareFrameRate::Fps60,
                 cursor: ShareCursor::Shown,
+                sound: ShareSound::Sent,
             },
             ..CallSettings::default()
         };

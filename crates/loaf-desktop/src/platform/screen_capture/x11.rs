@@ -49,7 +49,7 @@ use self::display::{Display, Named as _, NotOpened, XError};
 use self::grab::{CursorSpot, Grab, Source};
 use self::pacing::Next;
 use super::picks::{AskedPick, Monitor, Offer, SharePicker, ShareTarget, SharedWindow, Thumbnails};
-use super::{CaptureEnd, CaptureEvent, ShareOutput};
+use super::{CaptureEnd, CaptureEvent, ShareOutput, SoundSource};
 use crate::platform::media_engine::video_encoder::{EncodedSource, Encoding};
 use crate::platform::pixels::{GpuPixels, Nv12Pixels};
 use crate::ui::video::VideoFeed;
@@ -354,6 +354,8 @@ struct Shared {
     sent: Sent,
     /// What it was last reported to show.
     shown: Option<ShareShowing>,
+    /// Whose sound it was last reported to go with.
+    sound_from: Option<SoundSource>,
 }
 
 impl Shared {
@@ -380,6 +382,7 @@ impl Shared {
             cursor: quality.cursor,
             sent: Sent { at: None, cursor: None },
             shown: None,
+            sound_from: None,
         })
     }
 }
@@ -782,6 +785,7 @@ fn replace(
         quality,
         follows_focus,
     )?;
+    replaced.sound_from = shared.sound_from;
     report(on_event, &mut replaced);
     Ok(replaced)
 }
@@ -829,9 +833,11 @@ fn requality(
         cursor: _,
         sent: _,
         shown: _,
+        sound_from,
     } = shared;
     drop(encoding);
     let mut requalified = Shared::new(display, grab, quality, follows_focus)?;
+    requalified.sound_from = sound_from;
     report(on_event, &mut requalified);
     Ok(requalified)
 }
@@ -899,10 +905,12 @@ fn move_to(
         cursor: _,
         sent: _,
         shown: _,
+        sound_from,
     } = shared;
     drop(encoding);
     old.free(display).map_err(capturing)?;
     let mut moved = Shared::new(display, grab, quality, true)?;
+    moved.sound_from = sound_from;
     report(on_event, &mut moved);
     Ok(moved)
 }
@@ -1049,12 +1057,18 @@ fn report(on_event: &(dyn for<'sound> Fn(CaptureEvent<'sound>) + Send + Sync), s
     show(on_event, shared);
 }
 
-/// Reports what `shared` shows, when it isn't what was last reported.
+/// Reports what `shared` shows, and whose sound goes with it, when it
+/// isn't what was last reported.
 fn show(on_event: &(dyn for<'sound> Fn(CaptureEvent<'sound>) + Send + Sync), shared: &mut Shared) {
     let showing = showing(shared);
     if shared.shown.as_ref() != Some(&showing) {
         on_event(CaptureEvent::Showing(showing.clone()));
         shared.shown = Some(showing);
+    }
+    let sound = shared.grab.sound_source();
+    if shared.sound_from != Some(sound) {
+        on_event(CaptureEvent::SoundFrom(sound));
+        shared.sound_from = Some(sound);
     }
 }
 
@@ -1271,7 +1285,7 @@ mod unit_tests {
                     CaptureEvent::Sized { width, height } => Reported::Sized(width, height),
                     CaptureEvent::Ended(end) => Reported::Ended(end),
                     CaptureEvent::Showing(shown) => return drop(show.send(shown)),
-                    CaptureEvent::Frame(_) | CaptureEvent::Sound(_) => return,
+                    CaptureEvent::Frame(_) | CaptureEvent::Sound(_) | CaptureEvent::SoundFrom(_) => return,
                 };
                 drop(report.send(reported));
             });

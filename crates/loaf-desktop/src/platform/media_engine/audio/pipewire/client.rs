@@ -74,9 +74,16 @@ struct Node {
 
 /// Why `PipeWire` couldn't be used.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct PipeWireError {
+pub(in crate::platform::media_engine) struct PipeWireError {
     /// `PipeWire`'s own words.
     cause: String,
+}
+
+impl PipeWireError {
+    /// `PipeWire` failed, in `cause`'s words.
+    pub(super) const fn new(cause: String) -> Self {
+        Self { cause }
+    }
 }
 
 impl Display for PipeWireError {
@@ -101,7 +108,7 @@ impl From<pipewire::Error> for PipeWireError {
 /// # Errors
 ///
 /// `libpipewire-0.3.so.0` couldn't be loaded.
-fn load() -> Result<(), PipeWireError> {
+pub(super) fn load() -> Result<(), PipeWireError> {
     if webrtc_pipewire::initialize() {
         Ok(())
     } else {
@@ -351,32 +358,38 @@ pub(super) fn capture(
     stopped: UnboundedSender<String>,
 ) -> Result<StreamThread, PipeWireError> {
     start(StreamKind::Capture, target, stopped, move |stream| {
-        let Some(mut buffer) = stream.dequeue_buffer() else {
-            return;
-        };
-        let Some(data) = buffer.datas_mut().first_mut() else {
-            return;
-        };
-        let chunk = data.chunk();
-        let (offset, size) = (usize::try_from(chunk.offset()), usize::try_from(chunk.size()));
-        let (Ok(offset), Ok(size)) = (offset, size) else {
-            return;
-        };
-        if let Some(bytes) = data
-            .data()
-            .and_then(|bytes| bytes.get(offset..offset.saturating_add(size)))
-        {
-            // The format asked for is little-endian floats.
-            #[expect(clippy::little_endian_bytes, reason = "PipeWire gives F32LE as asked")]
-            let floats: Vec<f32> = bytes
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|sample| f32::from_le_bytes(*sample))
-                .collect();
-            samples(&floats);
-        }
+        take_captured(stream, &mut samples);
     })
+}
+
+/// Hands the samples of `stream`'s next captured buffer to `samples`, as
+/// the 32-bit floats they were asked for in; nothing when it has none.
+pub(super) fn take_captured(stream: &Stream, samples: &mut impl FnMut(&[f32])) {
+    let Some(mut buffer) = stream.dequeue_buffer() else {
+        return;
+    };
+    let Some(data) = buffer.datas_mut().first_mut() else {
+        return;
+    };
+    let chunk = data.chunk();
+    let (offset, size) = (usize::try_from(chunk.offset()), usize::try_from(chunk.size()));
+    let (Ok(offset), Ok(size)) = (offset, size) else {
+        return;
+    };
+    if let Some(bytes) = data
+        .data()
+        .and_then(|bytes| bytes.get(offset..offset.saturating_add(size)))
+    {
+        // The format asked for is little-endian floats.
+        #[expect(clippy::little_endian_bytes, reason = "PipeWire gives F32LE as asked")]
+        let floats: Vec<f32> = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|sample| f32::from_le_bytes(*sample))
+            .collect();
+        samples(&floats);
+    }
 }
 
 /// Plays on `target`, or the system's default for `None`, at
@@ -476,7 +489,7 @@ fn start(
 /// # Errors
 ///
 /// The thread couldn't be made, or `run` failed before it started.
-fn on_thread(
+pub(super) fn on_thread(
     name: &str,
     run: impl FnOnce(Receiver<()>, Started) -> Result<(), PipeWireError> + Send + 'static,
 ) -> Result<StreamThread, PipeWireError> {
@@ -508,11 +521,11 @@ fn on_thread(
 }
 
 /// Tells [`on_thread`]'s caller that the thread's work started.
-struct Started(SyncSender<Result<(), PipeWireError>>);
+pub(super) struct Started(SyncSender<Result<(), PipeWireError>>);
 
 impl Started {
     /// Tells it.
-    fn tell(self) {
+    pub(super) fn tell(self) {
         // Only the waiting call is told; it is there until it hears.
         let _told = self.0.send(Ok(()));
     }

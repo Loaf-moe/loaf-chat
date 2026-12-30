@@ -2,7 +2,8 @@
 
 use loaf_core::calls::{
     CameraState, NotShared, ScreenSharing, ShareCursor, ShareError, ShareFailure, ShareFailures, ShareFrameRate,
-    SharePhase, ShareQuality, ShareResolution, ShareShowing, ShareState, ShareStep, SharedContent, Unshareable,
+    SharePhase, ShareQuality, ShareResolution, ShareShowing, ShareSound, ShareState, ShareStep, SharedContent,
+    Unshareable,
 };
 use loaf_core::fakes::ShareCall;
 use loaf_core::ports::media_engine::ShareUnsent;
@@ -584,6 +585,7 @@ async fn the_share_resolution_and_frame_rate_reach_the_engine_and_outlast_the_se
         resolution: ShareResolution::P1440,
         frame_rate: ShareFrameRate::Fps60,
         cursor: ShareCursor::Shown,
+        sound: ShareSound::Sent,
     };
 
     fixture.calls().set_share_resolution(ShareResolution::P1440);
@@ -617,6 +619,24 @@ async fn a_hidden_share_cursor_reaches_the_engine_and_outlasts_the_session() {
 
     assert_eq!(settings_of(&fixture.calls()).await.share.cursor, ShareCursor::Hidden);
     assert_eq!(fixture.device.media.share_quality().cursor, ShareCursor::Hidden);
+}
+
+#[tokio::test]
+async fn share_sound_turned_off_reaches_the_engine_and_outlasts_the_session() {
+    let mut fixture = account_in_lounge().await;
+
+    fixture.calls().set_share_sound(ShareSound::Off);
+
+    assert_eq!(fixture.device.media.share_quality().sound, ShareSound::Off);
+    let signed_in = account(&fixture.core).unwrap();
+    wait_until(async || are_call_settings_kept(&signed_in).await).await;
+    quit(fixture.core).await;
+    // The app starts again with an engine that was told nothing.
+    fixture.device.media = FakeMediaEngine::new();
+    fixture.core = fixture.device.launch().await;
+
+    assert_eq!(settings_of(&fixture.calls()).await.share.sound, ShareSound::Off);
+    assert_eq!(fixture.device.media.share_quality().sound, ShareSound::Off);
 }
 
 #[tokio::test]

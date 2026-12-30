@@ -48,7 +48,7 @@ where
 
 #[cfg(test)]
 mod unit_tests {
-    use loaf_core::calls::{ShareFrameRate, ShareResolution};
+    use loaf_core::calls::{ShareFrameRate, ShareResolution, ShareSound};
 
     use super::*;
 
@@ -57,7 +57,25 @@ mod unit_tests {
             resolution,
             frame_rate: ShareFrameRate::Fps30,
             cursor,
+            ..ShareQuality::default()
         }
+    }
+
+    #[test]
+    fn turning_the_sound_off_changes_nothing_in_the_picture() {
+        let was = quality(ShareResolution::P1080, ShareCursor::Shown);
+        let chosen = ShareQuality {
+            sound: ShareSound::Off,
+            ..was
+        };
+
+        assert_eq!(
+            requalified(was, chosen),
+            Requalified {
+                encoder: false,
+                cursor: None,
+            }
+        );
     }
 
     #[test]

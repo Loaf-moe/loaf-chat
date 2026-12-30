@@ -150,6 +150,16 @@ pub enum ShareCursor {
     Hidden,
 }
 
+/// Whether the shared content's sound is sent with it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShareSound {
+    /// It is.
+    #[default]
+    Sent,
+    /// It isn't.
+    Off,
+}
+
 /// How a share is sent.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ShareQuality {
@@ -159,6 +169,8 @@ pub struct ShareQuality {
     pub frame_rate: ShareFrameRate,
     /// Whether the cursor is drawn in it.
     pub cursor: ShareCursor,
+    /// Whether its sound is sent.
+    pub sound: ShareSound,
 }
 
 /// Whether this machine's screen can be shared.

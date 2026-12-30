@@ -219,8 +219,9 @@ As the wires draw it:
   double-click shares at once, Escape or "cancel" leaves the share off
   with nothing said. Loaf's own windows aren't listed.
 - **Share settings** add "show cursor" (on by default), "share sound",
-  and "pause"/"resume" to macOS's panel. "show cursor" and "pause" are
-  Xorg only: macOS's capture always draws the cursor and can't pause. The
+  and "pause"/"resume" to macOS's panel. All three are Xorg only, and
+  "share sound" also needs the `pipewire` feature: macOS's capture
+  always draws the cursor, sends its sound and can't pause. The
   panel's title is the window's title for a window share.
 - **The shared window off screen**: a note in the panel, and "window not
   on screen" on the sharer's own tile.
@@ -249,7 +250,8 @@ As the wires draw it:
   `PictureKind::Screen { paused: true }`; a muted camera is turned off,
   and no picture.
 - Share options kept in call settings with resolution and frame rate:
-  show cursor (`ShareQuality::cursor`, a `ShareCursor`), share sound.
+  show cursor (`ShareQuality::cursor`, a `ShareCursor`), share sound
+  (`ShareQuality::sound`, a `ShareSound`, sent by default).
 - `ShareState::On { showing: ShareShowing, paused }`: what a share
   shows, a screen or a window (its title, whether it is on screen), and
   whether "source" fits the encoder. The media engine reports it as
@@ -260,9 +262,30 @@ As the wires draw it:
 
 ## Sound
 
-A later commit in this slice: the desktop's output, less Loaf's own
-playback, captured with PipeWire, sent as on macOS. The "share sound"
-switch sends it or not.
+The share sends the playback of the apps it shows, never Loaf's own, so
+the call doesn't come back to everyone.
+
+- Loaf captures from its own PipeWire input node, `loaf-share-sound`,
+  linked to no device, in stereo at 48 kHz, sent as 10 ms frames on the
+  share's sound track.
+- Loaf links apps' playback streams (`Stream/Output/Audio`) to it,
+  channel by channel; a mono or centre channel feeds both sides. A
+  monitor share takes every app's; a window share takes only the
+  streams of the process its `_NET_WM_PID` names, or every app's when
+  the window names none. A stream's process is the
+  `application.process.id` of the PipeWire client that made it; a
+  stream waits until that client's info has come, so Loaf's own is
+  never linked, even for a moment.
+- The node can be repatched in a graph tool. Loaf leaves links it
+  didn't make alone, and doesn't make again a link of its own that was
+  cut, until the share takes another app's sound or starts again.
+- "share sound" off, or the share paused, stops the capture and mutes
+  the sound track; turned on or resumed, the capture starts over, and
+  links cut by hand are made again.
+- A capture PipeWire won't start, or loses, is logged, and the picture
+  goes on without sound.
+- An app whose sound comes from another process (a browser's audio
+  process, Wine) sends nothing in a window share.
 
 ## Tests
 
@@ -272,6 +295,9 @@ switch sends it or not.
 - **Capture, real X server, ignored by default:** a monitor's and a
   window's picture reach the encoder; damage makes frames and no damage
   makes none past the repeat; the cursor shows only when asked.
+- **Share sound, real PipeWire, ignored by default:** a tone played as
+  the shared process reaches the share; one played as Loaf doesn't.
+  Which links the node wants is unit tested on its own.
 - **Core, on `MatrixMockServer` with `FakeMediaEngine`:** pause and resume
   reach the engine and show in `ShareState`; a muted remote share is
   paused; each `Unshareable` reaches the API; options are kept.
@@ -280,7 +306,8 @@ switch sends it or not.
   tooltip and banner.
 - **By running the app:** a real call with a second client: a monitor, a
   window and the focused window shared; pause; a window moved to another
-  workspace; unplugging a monitor; CPU use while sharing.
+  workspace; unplugging a monitor; CPU use while sharing; the shared
+  apps' sound heard on the other side, without the call's echo.
 
 ## Order of the work
 
