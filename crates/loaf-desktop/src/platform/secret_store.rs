@@ -1,5 +1,5 @@
 //! The session's secrets in the OS keychain: the macOS Keychain, or the
-//! Secret Service (GNOME Keyring, `KWallet`) on Linux.
+//! Secret Service on Linux.
 
 use alloc::sync::Arc;
 use core::error::Error as StdError;
@@ -14,6 +14,8 @@ use secret_service::Error as Service;
 #[cfg(target_os = "macos")]
 use security_framework::base::Error as Status;
 use tokio::task::spawn_blocking;
+#[cfg(target_os = "linux")]
+use zbus::fdo;
 #[cfg(target_os = "linux")]
 use zbus_secret_service_keyring_store::Store;
 
@@ -98,8 +100,10 @@ impl SecretStore for Keychain {
     reason = "keyring's Error is non_exhaustive; every other case is Other"
 )]
 pub fn store_error(error: Error) -> SecretStoreError {
+    // The port's case drops the platform's words; the log keeps them.
+    tracing::warn!(%error, "the secret store failed");
     match error {
-        Error::NoStorageAccess(platform) => platform_error(&*platform).unwrap_or(SecretStoreError::Unavailable),
+        Error::NoStorageAccess(platform) => platform_error(&*platform).unwrap_or(SecretStoreError::Locked),
         Error::PlatformFailure(platform) => platform_error(&*platform).unwrap_or_else(|| SecretStoreError::Other {
             message: platform.to_string(),
         }),
@@ -119,11 +123,9 @@ pub fn status_error(code: i32, message: String) -> SecretStoreError {
         | objc2_security::errSecAuthFailed
         | objc2_security::errSecWrPerm
         | objc2_security::errSecInvalidOwnerEdit => SecretStoreError::Denied,
-        // The keychain is locked or missing; a later try may work.
-        objc2_security::errSecInteractionNotAllowed
-        | objc2_security::errSecNotAvailable
-        | objc2_security::errSecNoSuchKeychain
-        | objc2_security::errSecInvalidKeychain => SecretStoreError::Unavailable,
+        objc2_security::errSecInteractionNotAllowed => SecretStoreError::Locked,
+        objc2_security::errSecNotAvailable => SecretStoreError::NotRunning,
+        objc2_security::errSecNoSuchKeychain => SecretStoreError::NoDefault,
         _ => SecretStoreError::Other { message },
     }
 }
@@ -137,18 +139,23 @@ fn platform_error(error: &(dyn StdError + Send + Sync + 'static)) -> Option<Secr
 }
 
 /// The port's error for a Secret Service error, where it names a case the
-/// port has: no service running or a locked collection is `Unavailable`, a
-/// dismissed unlock prompt is `Denied`.
+/// port has. `NoResult` comes from the `default` alias naming no collection;
+/// the bus answers `ServiceUnknown` when nothing provides the Secret Service.
 #[cfg(target_os = "linux")]
 #[must_use]
 #[expect(
     clippy::wildcard_enum_match_arm,
     reason = "secret-service's Error is non_exhaustive; every other case keeps its words as Other"
 )]
-pub const fn service_error(error: &Service) -> Option<SecretStoreError> {
-    match *error {
+pub fn service_error(error: &Service) -> Option<SecretStoreError> {
+    match error {
+        Service::Zbus(bus) => matches!(fdo::Error::from(bus.clone()), fdo::Error::ServiceUnknown(_))
+            .then_some(SecretStoreError::NotRunning),
+        Service::ZbusFdo(fdo::Error::ServiceUnknown(_)) | Service::Unavailable => Some(SecretStoreError::NotRunning),
+        Service::NoResult => Some(SecretStoreError::NoDefault),
+        Service::Locked => Some(SecretStoreError::Locked),
         Service::Prompt => Some(SecretStoreError::Denied),
-        Service::Locked | Service::Unavailable | Service::PromptDisconnected => Some(SecretStoreError::Unavailable),
+        Service::PromptDisconnected => Some(SecretStoreError::PromptFailed),
         _ => None,
     }
 }
@@ -173,6 +180,11 @@ mod unit_tests {
         errSecMissingEntitlement, errSecNoSuchKeychain, errSecNotAvailable, errSecUserCanceled, errSecWrPerm,
     };
 
+    #[cfg(target_os = "linux")]
+    use zbus::Message;
+    #[cfg(target_os = "linux")]
+    use zbus_secret_service_keyring_store::errors::decode_error;
+
     #[cfg(target_os = "macos")]
     use super::status_error;
     use super::{Keychain, store_error};
@@ -193,37 +205,49 @@ mod unit_tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn locked_or_missing_keychains_are_unavailable() {
-        let codes = [
-            errSecInteractionNotAllowed,
-            errSecNotAvailable,
-            errSecNoSuchKeychain,
-            errSecInvalidKeychain,
-        ];
-        for code in codes {
-            assert_eq!(
-                status_error(code, "no".to_owned()),
-                SecretStoreError::Unavailable,
-                "{code}"
-            );
-        }
+    fn a_locked_keychain_is_locked() {
+        assert_eq!(
+            status_error(errSecInteractionNotAllowed, "no".to_owned()),
+            SecretStoreError::Locked
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn no_keychain_service_is_not_running() {
+        assert_eq!(
+            status_error(errSecNotAvailable, "no".to_owned()),
+            SecretStoreError::NotRunning
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_missing_keychain_is_no_default() {
+        assert_eq!(
+            status_error(errSecNoSuchKeychain, "no".to_owned()),
+            SecretStoreError::NoDefault
+        );
     }
 
     #[cfg(target_os = "macos")]
     #[test]
     fn other_statuses_keep_their_words() {
-        assert_eq!(
-            status_error(errSecMissingEntitlement, "missing entitlement".to_owned()),
-            SecretStoreError::Other {
-                message: "missing entitlement".to_owned()
-            }
-        );
+        for code in [errSecMissingEntitlement, errSecInvalidKeychain] {
+            assert_eq!(
+                status_error(code, "its words".to_owned()),
+                SecretStoreError::Other {
+                    message: "its words".to_owned()
+                },
+                "{code}"
+            );
+        }
     }
 
     #[test]
-    fn storage_access_without_a_status_is_unavailable() {
+    fn storage_access_without_a_platform_error_is_locked() {
         let error = Error::NoStorageAccess(Box::new(io::Error::other("locked")));
-        assert_eq!(store_error(error), SecretStoreError::Unavailable);
+        assert_eq!(store_error(error), SecretStoreError::Locked);
     }
 
     #[test]
@@ -234,28 +258,73 @@ mod unit_tests {
         ));
     }
 
+    /// The port's error for `error` wrapped as the store wraps it: no
+    /// access for a lock, a missing result or a prompt, else a failure.
     #[cfg(target_os = "linux")]
-    #[test]
-    fn dismissed_prompt_is_denied() {
-        let error = Error::NoStorageAccess(Box::new(secret_service::Error::Prompt));
-        assert_eq!(store_error(error), SecretStoreError::Denied);
+    fn from_service(error: secret_service::Error) -> SecretStoreError {
+        store_error(decode_error(error))
     }
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn no_service_or_locked_is_unavailable() {
-        for error in [
-            secret_service::Error::Unavailable,
-            secret_service::Error::Locked,
-            secret_service::Error::PromptDisconnected,
-        ] {
-            let text = error.to_string();
-            assert_eq!(
-                store_error(Error::PlatformFailure(Box::new(error))),
-                SecretStoreError::Unavailable,
-                "{text}"
-            );
-        }
+    fn no_service_provider_is_not_running() {
+        assert_eq!(
+            from_service(secret_service::Error::Unavailable),
+            SecretStoreError::NotRunning
+        );
+    }
+
+    /// What secret-service reports when the bus has no Secret Service to
+    /// start: the bus's own `ServiceUnknown` reply.
+    #[cfg(target_os = "linux")]
+    fn service_unknown() -> secret_service::Error {
+        let call = Message::method_call("/org/freedesktop/secrets", "OpenSession")
+            .unwrap()
+            .destination("org.freedesktop.secrets")
+            .unwrap()
+            .build(&())
+            .unwrap();
+        let reply = Message::error(&call.header(), "org.freedesktop.DBus.Error.ServiceUnknown")
+            .unwrap()
+            .build(&("The name org.freedesktop.secrets was not provided by any .service files",))
+            .unwrap();
+        secret_service::Error::Zbus(zbus::Error::from(reply))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_bus_with_no_secret_service_is_not_running() {
+        assert_eq!(from_service(service_unknown()), SecretStoreError::NotRunning);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn no_default_collection_is_no_default() {
+        assert_eq!(
+            from_service(secret_service::Error::NoResult),
+            SecretStoreError::NoDefault
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_collection_still_locked_is_locked() {
+        assert_eq!(from_service(secret_service::Error::Locked), SecretStoreError::Locked);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn dismissed_prompt_is_denied() {
+        assert_eq!(from_service(secret_service::Error::Prompt), SecretStoreError::Denied);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_prompt_cut_off_is_prompt_failed() {
+        assert_eq!(
+            from_service(secret_service::Error::PromptDisconnected),
+            SecretStoreError::PromptFailed
+        );
     }
 
     #[cfg(target_os = "linux")]

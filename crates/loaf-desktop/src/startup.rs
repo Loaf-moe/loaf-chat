@@ -9,10 +9,17 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 
+#[cfg(all(target_os = "linux", feature = "portal"))]
+use gpui::AsyncApp;
 #[cfg(target_os = "linux")]
 use gpui::WindowDecorations;
-use gpui::{App, AppContext as _, Bounds, TitlebarOptions, Window, WindowBounds, WindowOptions, px, size};
+use gpui::{
+    App, AppContext as _, Bounds, KeyBinding, TitlebarOptions, Window, WindowAppearance, WindowBounds, WindowOptions,
+    px, size,
+};
+use gpui_base::{ReduceMotionPreference, set_reduce_motion_preference};
 use loaf_core::core::{CoreConfig, StartError};
+use loaf_core::settings::{AppSettings, Appearance, Motion};
 #[cfg(target_os = "linux")]
 use tokio::sync::mpsc::UnboundedReceiver;
 use tracing::Level;
@@ -26,14 +33,24 @@ use tracing_subscriber::{EnvFilter, fmt};
 
 use crate::app::{Home, Root};
 use crate::bridge::{Bridge, BridgeError};
+use crate::features::settings::{OpenSettings, SETTINGS_KEYSTROKE, default_appearance};
 use crate::features::sign_in::LOAF_MOE;
 use crate::identity::{APP_NAME, BUNDLE_ID};
 use crate::messages;
+#[cfg(all(target_os = "linux", feature = "portal"))]
+use crate::platform::portal;
+#[cfg(target_os = "linux")]
+use crate::platform::system_settings::Unavailable;
+use crate::platform::system_settings::{Scheme, SystemAppearance};
+#[cfg(all(target_os = "linux", feature = "portal"))]
+use crate::platform::system_settings::{read_cache, remove_cache, write_cache};
 #[cfg(target_os = "linux")]
 use crate::single_instance::{self, Claim};
 use crate::ui::assets::Assets;
+use crate::ui::fonts;
+#[cfg(target_os = "macos")]
+use crate::ui::motion;
 use crate::ui::theme::Theme;
-use crate::ui::{fonts, motion};
 use crate::{platform, quit};
 
 /// The OS in the name the session's device gets on the homeserver.
@@ -89,9 +106,10 @@ fn socket_path(runtime_dir: Option<OsString>, data_dir: &Path) -> PathBuf {
 ///
 /// What stopped it, worded for the window.
 pub async fn start() -> Result<Bridge, Failure> {
-    let (platform, frames) = platform::ports().map_err(BridgeError::from)?;
+    let data_dir = data_dir();
+    let (platform, frames) = platform::ports(&data_dir).map_err(BridgeError::from)?;
     let config = CoreConfig {
-        data_dir: data_dir(),
+        data_dir,
         device_name: format!("{APP_NAME} on {OS_NAME}"),
         platform,
     };
@@ -110,14 +128,19 @@ pub struct Failure {
 impl From<BridgeError> for Failure {
     fn from(error: BridgeError) -> Self {
         tracing::error!(%error, "the app couldn't start");
-        let heading = match &error {
-            BridgeError::Core(StartError::DataDir(_)) => messages::couldnt_create_data_folder(&data_dir()),
-            BridgeError::Keychain(_) => messages::COULDNT_OPEN_KEYCHAIN.to_owned(),
-            BridgeError::Core(StartError::Runtime(_)) => messages::LOAF_COULDNT_START.to_owned(),
-        };
-        Self {
-            heading,
-            detail: error.to_string(),
+        match &error {
+            BridgeError::Core(StartError::DataDir(_)) => Self {
+                heading: messages::couldnt_create_data_folder(&data_dir()),
+                detail: error.to_string(),
+            },
+            BridgeError::SecretStore(store) => Self {
+                heading: messages::COULDNT_OPEN_SECRET_STORE.to_owned(),
+                detail: messages::secret_store_cause(store),
+            },
+            BridgeError::Core(StartError::Runtime(_)) => Self {
+                heading: messages::LOAF_COULDNT_START.to_owned(),
+                detail: error.to_string(),
+            },
         }
     }
 }
@@ -194,9 +217,14 @@ pub fn run() {
         }
         quit::install(cx, |cx| cx.quit());
         // Restore is offline and quick; the window opens on the right screen.
+        let system = system_appearance_at_launch();
         cx.spawn(async move |cx| {
             let started = start().await;
-            cx.update(|cx| open_window(started, LOAF_MOE.to_owned(), cx));
+            cx.update(|cx| {
+                open_window(started, system, LOAF_MOE.to_owned(), cx);
+                #[cfg(all(target_os = "linux", feature = "portal"))]
+                follow_portal(system_cache(), cx);
+            });
         })
         .detach();
     });
@@ -265,15 +293,103 @@ fn titlebar() -> TitlebarOptions {
 /// does this before its window opens.
 pub fn init(cx: &mut App) {
     gpui_component::init(cx);
+    cx.bind_keys([KeyBinding::new(SETTINGS_KEYSTROKE, OpenSettings, None)]);
     Theme::register(cx);
     if let Err(error) = fonts::register(cx) {
         tracing::error!(%error, "fonts");
     }
 }
 
-/// Opens the app's one window, on how startup went. Signing in starts by
-/// discovering `home`.
-pub fn open_window(started: Result<Bridge, Failure>, home: String, cx: &mut App) {
+/// The system's appearance as known when the window opens.
+#[cfg(target_os = "macos")]
+const fn system_appearance_at_launch() -> SystemAppearance {
+    SystemAppearance::Window
+}
+
+/// The system's appearance as known when the window opens: nothing, in a
+/// build without portal support.
+#[cfg(all(target_os = "linux", not(feature = "portal")))]
+const fn system_appearance_at_launch() -> SystemAppearance {
+    SystemAppearance::Unavailable(Unavailable::NotBuilt)
+}
+
+/// The system's appearance as known when the window opens: the scheme the
+/// desktop reported last launch, until it answers again.
+#[cfg(all(target_os = "linux", feature = "portal"))]
+fn system_appearance_at_launch() -> SystemAppearance {
+    match read_cache(&system_cache()) {
+        Ok(Some(scheme)) => SystemAppearance::Reported(scheme),
+        Ok(None) => SystemAppearance::Asking,
+        Err(error) => {
+            tracing::warn!(%error, "couldn't read the cached system appearance");
+            SystemAppearance::Asking
+        }
+    }
+}
+
+/// Where the desktop's last reported appearance is cached.
+#[cfg(all(target_os = "linux", feature = "portal"))]
+fn system_cache() -> PathBuf {
+    linux_cache_dir(var_os("XDG_CACHE_HOME"), home_dir()).join("system.json")
+}
+
+/// `$XDG_CACHE_HOME/moe.loaf.chat`, or `~/.cache/moe.loaf.chat` when it's
+/// unset or relative (the XDG spec says to ignore a relative one).
+#[cfg(all(target_os = "linux", feature = "portal"))]
+fn linux_cache_dir(xdg_cache_home: Option<OsString>, home: Option<PathBuf>) -> PathBuf {
+    xdg_cache_home
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .or_else(|| home.map(|home| home.join(".cache")))
+        .unwrap_or_default()
+        .join(BUNDLE_ID)
+}
+
+/// Asks the settings portal for the desktop's light or dark, then follows
+/// it, caching each answer at `cache`. Without an answer the system's
+/// appearance is unavailable, and the cache goes.
+#[cfg(all(target_os = "linux", feature = "portal"))]
+fn follow_portal(cache: PathBuf, cx: &mut App) {
+    use futures_util::StreamExt as _;
+
+    let report = |scheme: Scheme, cache: &Path, cx: &mut AsyncApp| {
+        cx.update(|cx| cx.set_global(SystemAppearance::Reported(scheme)));
+        if let Err(error) = write_cache(cache, scheme) {
+            tracing::warn!(%error, "couldn't cache the system appearance");
+        }
+    };
+    cx.spawn(async move |cx| {
+        let settings = match portal::connect().await {
+            Ok((settings, scheme)) => {
+                report(scheme, &cache, cx);
+                settings
+            }
+            Err(error) => {
+                tracing::info!(%error, "not following the desktop's settings");
+                cx.update(|cx| cx.set_global(SystemAppearance::Unavailable(Unavailable::Portal(error))));
+                if let Err(error) = remove_cache(&cache) {
+                    tracing::warn!(%error, "couldn't remove the cached system appearance");
+                }
+                return;
+            }
+        };
+        match settings.receive_color_scheme_changed().await {
+            Ok(changes) => {
+                let mut changes = Box::pin(changes);
+                while let Some(scheme) = changes.next().await {
+                    report(scheme.into(), &cache, cx);
+                }
+            }
+            Err(error) => tracing::warn!(%error, "couldn't follow the desktop's light or dark"),
+        }
+    })
+    .detach();
+}
+
+/// Opens the app's one window, on how startup went and what the system
+/// reports of its settings. Signing in starts by discovering `home`.
+pub fn open_window(started: Result<Bridge, Failure>, system: SystemAppearance, home: String, cx: &mut App) {
+    cx.set_global(system);
     cx.set_global(Home(home));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -293,12 +409,24 @@ pub fn open_window(started: Result<Bridge, Failure>, home: String, cx: &mut App)
         ..WindowOptions::default()
     };
     let opened = cx.open_window(options, |window, cx| {
-        apply_appearance(window, cx);
+        apply_settings(window, cx);
         // The window lives as long as the app, and the observer with it.
         window.observe_window_appearance(apply_appearance).detach();
         let view = cx.new(|cx| {
+            #[cfg(target_os = "macos")]
             motion::follow_reduced_motion(window, cx);
             Root::new(started, window, cx)
+        });
+        let root = view.downgrade();
+        let handle = window.window_handle();
+        // Runs inside the window's own dispatch, so it opens the page after.
+        cx.on_action(move |_: &OpenSettings, cx| {
+            let root = root.clone();
+            cx.defer(move |cx| {
+                drop(handle.update(cx, |_, window, cx| {
+                    drop(root.update(cx, |root, cx| root.open_settings(window, cx)));
+                }));
+            });
         });
         cx.new(|cx| gpui_component::Root::new(view, window, cx))
     });
@@ -308,9 +436,61 @@ pub fn open_window(started: Result<Bridge, Failure>, home: String, cx: &mut App)
 }
 
 /// Sets Loaf's tokens, and Loaf's theme registered with gpui-component, for
-/// the window's appearance, so both follow the system's light and dark.
-fn apply_appearance(window: &mut Window, cx: &mut App) {
-    Theme::apply(window.appearance(), cx);
+/// the appearance the settings pick, the window's for `System`.
+pub fn apply_appearance(window: &mut Window, cx: &mut App) {
+    let picked = picked_settings(cx).appearance;
+    let worn = worn_appearance(picked, cx.global::<SystemAppearance>(), window.appearance());
+    Theme::apply(worn, cx);
+}
+
+/// Wears the picked appearance and motion, or the platform's defaults.
+pub fn apply_settings(window: &mut Window, cx: &mut App) {
+    apply_appearance(window, cx);
+    let worn = worn_motion(picked_settings(cx).motion, cx.global::<SystemAppearance>());
+    set_reduce_motion_preference(worn, cx);
+}
+
+/// The settings picked; none before the core has started.
+fn picked_settings(cx: &App) -> AppSettings {
+    cx.try_global::<Bridge>()
+        .map_or_else(AppSettings::default, |bridge| bridge.core().settings().get())
+}
+
+/// Who decides whether transitions move, for `picked` and the system
+/// reporting `system`: the system's own reading where it reports one, the
+/// app everywhere else.
+#[must_use]
+pub const fn worn_motion(picked: Option<Motion>, system: &SystemAppearance) -> ReduceMotionPreference {
+    match picked {
+        Some(Motion::Reduced) => ReduceMotionPreference::Reduce,
+        Some(Motion::System) | None if system.reports() => ReduceMotionPreference::System,
+        Some(Motion::Full | Motion::System) | None => ReduceMotionPreference::Allow,
+    }
+}
+
+/// What the window wears for `picked`, the system reporting `system` and the
+/// window's own being `window`. The system's, unreported, is light.
+#[must_use]
+pub const fn worn_appearance(
+    picked: Option<Appearance>,
+    system: &SystemAppearance,
+    window: WindowAppearance,
+) -> WindowAppearance {
+    let picked = match picked {
+        Some(picked) => picked,
+        None => default_appearance(system),
+    };
+    match (picked, system) {
+        (Appearance::Light, _)
+        | (
+            Appearance::System,
+            SystemAppearance::Reported(Scheme::Light) | SystemAppearance::Asking | SystemAppearance::Unavailable(_),
+        ) => WindowAppearance::Light,
+        (Appearance::Dark, _) | (Appearance::System, SystemAppearance::Reported(Scheme::Dark)) => {
+            WindowAppearance::Dark
+        }
+        (Appearance::System, SystemAppearance::Window) => window,
+    }
 }
 
 #[cfg(test)]
@@ -319,10 +499,17 @@ mod unit_tests {
     #[cfg(target_os = "linux")]
     use std::path::{Path, PathBuf};
 
+    use loaf_core::ports::secret_store::SecretStoreError;
     use tempfile::TempDir;
     use tracing::Level;
 
-    use super::{is_withheld, log_writer};
+    use gpui::WindowAppearance;
+    use gpui_base::ReduceMotionPreference;
+    use loaf_core::settings::{Appearance, Motion};
+
+    use super::{BridgeError, Failure, is_withheld, log_writer, worn_appearance, worn_motion};
+    use crate::messages;
+    use crate::platform::system_settings::{Scheme, SystemAppearance, Unavailable};
 
     #[cfg(target_os = "linux")]
     #[test]
@@ -359,6 +546,138 @@ mod unit_tests {
             let path = super::socket_path(runtime_dir, Path::new("/data"));
             assert_eq!(path, PathBuf::from("/data/instance.sock"));
         }
+    }
+
+    /// Every state of the system's appearance.
+    fn systems() -> [SystemAppearance; 5] {
+        [
+            SystemAppearance::Window,
+            SystemAppearance::Reported(Scheme::Light),
+            SystemAppearance::Reported(Scheme::Dark),
+            SystemAppearance::Asking,
+            SystemAppearance::Unavailable(Unavailable::NotBuilt),
+        ]
+    }
+
+    #[test]
+    fn a_picked_full_or_reduced_motion_is_worn_whatever_the_system() {
+        for system in systems() {
+            assert_eq!(worn_motion(Some(Motion::Full), &system), ReduceMotionPreference::Allow);
+            assert_eq!(
+                worn_motion(Some(Motion::Reduced), &system),
+                ReduceMotionPreference::Reduce
+            );
+        }
+    }
+
+    #[test]
+    fn the_systems_motion_is_followed_where_it_reports() {
+        for system in [SystemAppearance::Window, SystemAppearance::Reported(Scheme::Light)] {
+            for picked in [Some(Motion::System), None] {
+                assert_eq!(
+                    worn_motion(picked, &system),
+                    ReduceMotionPreference::System,
+                    "{system:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn where_the_system_doesnt_report_the_app_takes_motion_over_as_full() {
+        for system in [
+            SystemAppearance::Asking,
+            SystemAppearance::Unavailable(Unavailable::NotBuilt),
+        ] {
+            for picked in [Some(Motion::System), None] {
+                assert_eq!(
+                    worn_motion(picked, &system),
+                    ReduceMotionPreference::Allow,
+                    "{system:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_picked_light_or_dark_is_worn_whatever_the_system() {
+        for system in systems() {
+            for window in [WindowAppearance::Light, WindowAppearance::Dark] {
+                let worn = |picked| worn_appearance(Some(picked), &system, window);
+                assert_eq!(worn(Appearance::Light), WindowAppearance::Light);
+                assert_eq!(worn(Appearance::Dark), WindowAppearance::Dark);
+            }
+        }
+    }
+
+    #[test]
+    fn the_system_picked_or_by_default_wears_what_it_reports() {
+        let cases = [
+            (SystemAppearance::Window, WindowAppearance::VibrantDark),
+            (SystemAppearance::Reported(Scheme::Dark), WindowAppearance::Dark),
+            (SystemAppearance::Reported(Scheme::Light), WindowAppearance::Light),
+        ];
+        for (system, worn) in cases {
+            for picked in [Some(Appearance::System), None] {
+                assert_eq!(
+                    worn_appearance(picked, &system, WindowAppearance::VibrantDark),
+                    worn,
+                    "{system:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_reported_scheme_is_worn_whatever_the_window_says() {
+        let worn = worn_appearance(
+            Some(Appearance::System),
+            &SystemAppearance::Reported(Scheme::Dark),
+            WindowAppearance::Light,
+        );
+        assert_eq!(worn, WindowAppearance::Dark);
+    }
+
+    #[test]
+    fn the_system_unknown_or_unavailable_is_light() {
+        for system in [
+            SystemAppearance::Asking,
+            SystemAppearance::Unavailable(Unavailable::NotBuilt),
+        ] {
+            for picked in [Some(Appearance::System), None] {
+                assert_eq!(
+                    worn_appearance(picked, &system, WindowAppearance::Dark),
+                    WindowAppearance::Light,
+                    "{system:?}"
+                );
+            }
+        }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "portal"))]
+    #[test]
+    fn xdg_cache_home_holds_the_cache() {
+        let dir = super::linux_cache_dir(Some("/cache".into()), Some("/home/me".into()));
+        assert_eq!(dir, PathBuf::from("/cache/moe.loaf.chat"));
+    }
+
+    #[cfg(all(target_os = "linux", feature = "portal"))]
+    #[test]
+    fn without_xdg_cache_home_the_cache_is_in_dot_cache() {
+        for xdg in [None, Some("relative/cache".into())] {
+            let dir = super::linux_cache_dir(xdg, Some("/home/me".into()));
+            assert_eq!(dir, PathBuf::from("/home/me/.cache/moe.loaf.chat"));
+        }
+    }
+
+    #[test]
+    fn a_store_that_wont_open_names_the_store_and_why() {
+        let error = SecretStoreError::NotRunning;
+
+        let failure = Failure::from(BridgeError::SecretStore(error.clone()));
+
+        assert_eq!(failure.heading, messages::COULDNT_OPEN_SECRET_STORE);
+        assert_eq!(failure.detail, messages::secret_store_cause(&error));
     }
 
     #[test]

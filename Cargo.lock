@@ -3972,6 +3972,7 @@ dependencies = [
  "unicode-segmentation",
  "web-sys",
  "wgpu",
+ "yeslogic-fontconfig-sys",
  "zed-font-kit",
 ]
 
@@ -5531,12 +5532,12 @@ dependencies = [
  "loaf-core",
  "macos-privacy",
  "matrix-sdk",
- "objc2-app-kit 0.3.2",
  "objc2-security",
  "rand 0.10.4",
  "rustls",
  "secret-service",
  "security-framework",
+ "serde",
  "serde_json",
  "sync_wrapper",
  "tempfile",
@@ -5549,6 +5550,7 @@ dependencies = [
  "url",
  "v4l",
  "wiremock",
+ "zbus 5.19.0",
  "zbus-secret-service-keyring-store",
 ]
 

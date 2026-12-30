@@ -6,6 +6,7 @@ use gpui::{
     prelude::FluentBuilder as _,
 };
 
+use crate::features::settings;
 use crate::ui::avatar::{Avatar, AvatarSize};
 use crate::ui::call_section::CallSection;
 use crate::ui::card::{Card, CardPadding};
@@ -65,6 +66,7 @@ impl ProfileCard {
                             .child(Text::new(TextStyle::Code, user).tone(Tone::Muted)),
                     ),
             )
+            .child(settings::gear())
     }
 }
 

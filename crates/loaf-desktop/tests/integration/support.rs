@@ -12,7 +12,7 @@ use std::time::Instant;
 
 use gpui::{Bounds, Modifiers, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px};
 use loaf_core::core::{AppState, CoreConfig, Platform};
-use loaf_core::fakes::{FakeMediaEngine, FakeSecretStore, ScriptedAuthBrowser};
+use loaf_core::fakes::{FakeMediaEngine, FakeSecretStore, FakeSettingsStore, ScriptedAuthBrowser};
 use loaf_core::ports::secret_store::SecretStore as _;
 use loaf_core::rooms::SyncState;
 use loaf_core::session::{Account, SessionState};
@@ -20,7 +20,9 @@ use loaf_core::test_support::{
     HeldResponse, RoomListAnswer, SLIDING_SYNC_PATH, SyncedRoom, break_sync_setup, mount_sliding_sync,
     room_list_answer, room_list_sync,
 };
-use loaf_desktop::{Bridge, PictureFrames, init, open_window};
+#[cfg(target_os = "linux")]
+use loaf_desktop::Unavailable;
+use loaf_desktop::{Bridge, PictureFrames, SystemAppearance, init, open_window};
 use matrix_sdk::test_utils::mocks::MatrixMockServer;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -345,6 +347,8 @@ pub fn matrix_error(status: u16, errcode: &str, extra: Value) -> ResponseTemplat
 pub struct Ports {
     /// The keychain.
     pub secrets: Arc<FakeSecretStore>,
+    /// Where the app keeps its own settings.
+    pub settings: Arc<FakeSettingsStore>,
     /// The system browser.
     pub browser: Arc<ScriptedAuthBrowser>,
     /// Carries no media; records what the core asks of it.
@@ -361,6 +365,7 @@ impl Ports {
     pub fn new() -> Self {
         Self {
             secrets: Arc::new(FakeSecretStore::new()),
+            settings: Arc::new(FakeSettingsStore::new()),
             browser: ScriptedAuthBrowser::new(Url::parse(REDIRECT).unwrap()),
             media: FakeMediaEngine::new(),
             frames: PictureFrames::default(),
@@ -383,6 +388,7 @@ impl Ports {
                 secrets: Arc::<FakeSecretStore>::clone(&self.secrets),
                 auth_browser: Arc::<ScriptedAuthBrowser>::clone(&self.browser),
                 media: Arc::<FakeMediaEngine>::clone(&self.media),
+                settings: Arc::<FakeSettingsStore>::clone(&self.settings),
             },
         };
         self.block_on(Bridge::start(config, self.frames.clone())).unwrap()
@@ -484,11 +490,34 @@ pub fn account(cx: &mut VisualTestContext) -> Account {
 /// Launches the app on `ports` as `run` does, signing in from `home`, and
 /// returns its window.
 pub fn open_app(cx: &mut TestAppContext, ports: &Ports, home: String) -> &'static mut VisualTestContext {
+    open_app_on(cx, ports, home, platform_system())
+}
+
+/// What the system reports on this platform.
+#[cfg(target_os = "macos")]
+pub const fn platform_system() -> SystemAppearance {
+    SystemAppearance::Window
+}
+
+/// What the system reports on this platform to a build without portal
+/// support.
+#[cfg(target_os = "linux")]
+pub const fn platform_system() -> SystemAppearance {
+    SystemAppearance::Unavailable(Unavailable::NotBuilt)
+}
+
+/// The app open on `ports`, the system reporting `system`.
+pub fn open_app_on(
+    cx: &mut TestAppContext,
+    ports: &Ports,
+    home: String,
+    system: SystemAppearance,
+) -> &'static mut VisualTestContext {
     cx.executor().allow_parking();
     let bridge = ports.bridge();
     cx.update(|cx| {
         init(cx);
-        open_window(Ok(bridge), home, cx);
+        open_window(Ok(bridge), system, home, cx);
     });
     let window = cx.update(|cx| cx.windows().first().copied()).unwrap();
     let window = VisualTestContext::from_window(window, cx).into_mut();

@@ -3,6 +3,9 @@ rust = { version = "1.100.0", components = "clippy,rustfmt" }
 cargo-nextest = "0.9.152"
 shellcheck = "0.11.0"
 shfmt = "3.14.1"
+jq = "1.8.1"
+bats = "1.14.0"
+rush = "0.11.1"
 
 # `mise install` fetches every crate once the toolchain is in, and catches up
 # after a pull.
@@ -18,13 +21,13 @@ description = "Fetch every crate in the workspace"
 run = "cargo fetch --locked"
 
 [tasks.linux-deps]
-description = "Install the system libraries GPUI, LiveKit and the video codecs link on Linux (Ubuntu, as CI runs)"
+description = "Install the system libraries GPUI, LiveKit and the video codecs link, and the fontconfig tools the tests run, on Linux (Ubuntu, as CI runs)"
 # clang 21 comes from apt.llvm.org: LiveKit's prebuilt libwebrtc and its C++
 # bridge build with it. webrtc-sys calls `clang++` by that name, so the last
 # lines make `clang` and `clang++` mean version 21.
 run = """
 sudo apt-get update
-sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libfreetype-dev libglib2.0-dev libclang-dev libjpeg-turbo8-dev libasound2-dev libpulse-dev libvpx-dev libdav1d-dev libva-dev libgbm-dev lsb-release wget gnupg
+sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev fontconfig libfontconfig-dev libfreetype-dev libglib2.0-dev libclang-dev libjpeg-turbo8-dev libasound2-dev libpulse-dev libvpx-dev libdav1d-dev libva-dev libgbm-dev lsb-release wget gnupg
 llvm_sh="$(mktemp)"
 wget -qO "$llvm_sh" https://apt.llvm.org/llvm.sh
 sudo bash "$llvm_sh" 21
@@ -40,11 +43,11 @@ run = "brew install libvpx dav1d pkg-config"
 
 [tasks.build]
 description = "Build every crate"
-run = "cargo build --workspace --all-targets --locked"
+run = "scripts/cargo-units build build --workspace --all-targets --locked"
 
 [tasks.test]
 description = "Run every test"
-run = "cargo nextest run --workspace --locked"
+run = "scripts/cargo-units test nextest run --workspace --locked"
 
 [tasks."test:unit"]
 description = "Run the unit tests: each module's own, inside the crate"
@@ -62,28 +65,39 @@ run = "cargo nextest run -p loaf-codecs --locked --run-ignored ignored-only -E '
 description = "Run the integration tests: each crate's tests/integration, through its public API"
 run = "cargo nextest run --workspace --locked --test integration"
 
+[tasks."test:scripts"]
+description = "Run the scripts' bats suites, in parallel so their order varies"
+run = "bats --jobs \"$(nproc 2>/dev/null || sysctl -n hw.ncpu)\" --parallel-binary-name rush scripts/test"
+
 [tasks.fmt]
-description = "Format the workspace and the hooks"
-run = ["cargo fmt --all", "shfmt -w .hooks"]
+description = "Format the workspace, the hooks and the scripts"
+run = ["cargo fmt --all", "shfmt -w .hooks scripts"]
 
 [tasks.lint]
-description = "Check formatting, run clippy with warnings as errors, lint the hooks"
+description = "Check formatting, run clippy with warnings as errors, lint the hooks and the scripts"
 run = [
   "cargo fmt --all --check",
-  "cargo clippy --workspace --all-targets --locked -- -D warnings",
-  "shellcheck .hooks/*",
-  "shfmt --diff .hooks",
+  "scripts/cargo-units clippy clippy --workspace --all-targets --locked -- -D warnings",
+  "[ \"$(uname)\" != Linux ] || scripts/cargo-units clippy-x11 clippy -p loaf-desktop --all-targets --locked --no-default-features --features x11 -- -D warnings",
+  "[ \"$(uname)\" != Linux ] || scripts/cargo-units clippy-wayland clippy -p loaf-desktop --all-targets --locked --no-default-features --features wayland -- -D warnings",
+  "shellcheck .hooks/* scripts/cargo-units scripts/prune-target scripts/test/*.bats",
+  "shfmt --diff .hooks scripts",
 ]
 
 [tasks.check]
-description = "The commit gate: formatting, lints, build and tests"
-depends = ["lint", "build", "test"]
+description = "The commit gate: formatting, lints, build and tests, then pruning the build units none of them used"
+depends = ["lint", "build", "test", "test:scripts"]
+run = "mise run prune"
+
+[tasks.prune]
+description = "Delete the debug build units no recorded build used, and incremental caches idle for a week"
+run = "scripts/prune-target"
 
 [tasks.bundle]
 description = "Build the desktop app as target/debug/Loaf Chat.app (macOS)"
 run = """
 set -eu
-cargo build -p loaf-desktop --locked
+scripts/cargo-units desktop build -p loaf-desktop --locked
 app="target/debug/Loaf Chat.app/Contents"
 mkdir -p "$app/MacOS" "$app/Resources"
 cp crates/loaf-desktop/macos/Info.plist "$app/Info.plist"
@@ -98,7 +112,7 @@ description = "Build the desktop app and install its desktop entry and icon into
 shell = "bash -c"
 run = """
 set -eu
-cargo build -p loaf-desktop --locked
+scripts/cargo-units desktop build -p loaf-desktop --locked
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
 # The compositor finds the icon through the entry named after the app id.
 install -Dm644 crates/loaf-desktop/linux/moe.loaf.chat.png "$data/icons/hicolor/512x512/apps/moe.loaf.chat.png"

@@ -12,6 +12,8 @@ use loaf_desktop::refocus;
 #[cfg(target_os = "macos")]
 use loaf_desktop::{Failure, init, open_window};
 
+#[cfg(target_os = "macos")]
+use crate::support::platform_system;
 use crate::support::{Homeserver, Ports, button, click, error_banner, is_shown, open_app, wait_for};
 
 /// A password server that takes alice and lets her sign out.
@@ -98,7 +100,7 @@ fn the_failure_face_has_the_window_chrome(cx: &mut TestAppContext) {
     };
     cx.update(|cx| {
         init(cx);
-        open_window(Err(failure), "loaf.moe".to_owned(), cx);
+        open_window(Err(failure), platform_system(), "loaf.moe".to_owned(), cx);
     });
     let window = cx.update(|cx| cx.windows().first().copied()).unwrap();
     let cx = gpui::VisualTestContext::from_window(window, cx).into_mut();

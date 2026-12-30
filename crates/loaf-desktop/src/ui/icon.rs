@@ -34,6 +34,7 @@ macro_rules! icon_names {
 }
 
 icon_names! {
+    ArrowLeft => "arrow-left",
     Check => "check",
     ChevronsUpDown => "chevrons-up-down",
     CircleAlert => "circle-alert",
@@ -50,6 +51,7 @@ icon_names! {
     PhoneOff => "phone-off",
     Plus => "plus",
     Send => "send",
+    Settings => "settings",
     SlidersHorizontal => "sliders-horizontal",
     TriangleAlert => "triangle-alert",
     Video => "video",

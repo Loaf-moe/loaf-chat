@@ -5,6 +5,7 @@
 
 pub mod arrive;
 pub mod feel;
+#[cfg(target_os = "macos")]
 mod reduced;
 pub mod rise;
 
@@ -15,6 +16,7 @@ use alloc::sync::Arc;
 
 use gpui::{App, ElementId, Hsla, Pixels, Rgba, SharedString, Window, px};
 
+#[cfg(target_os = "macos")]
 pub use reduced::follow_reduced_motion;
 
 /// `duration-quick`: presses, edge colour changes, cross-fades.

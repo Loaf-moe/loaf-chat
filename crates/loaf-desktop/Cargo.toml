@@ -9,6 +9,15 @@ publish.workspace = true
 [lints]
 workspace = true
 
+# The display servers the app runs on, on Linux, and whether it asks the
+# desktop portal for the system's light or dark. A plain build has all three; a
+# packager turns off what it doesn't ship.
+[features]
+default = ["x11", "wayland", "portal"]
+x11 = ["gpui_platform/x11"]
+wayland = ["gpui_platform/wayland"]
+portal = ["dep:ashpd"]
+
 # macOS and Linux for now; on Windows the crate builds as an empty binary.
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.14" }
@@ -18,6 +27,11 @@ gpui-base = "=0.11.0"
 gpui-kit-assets = "=0.11.0"
 loaf-codecs = { path = "../loaf-codecs" }
 loaf-core = { path = "../loaf-core" }
+# The app's settings file: its shape, and writing it whole by renaming a
+# finished temp file over it.
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+tempfile = "3.27.0"
 # Carries a call's media. Its build downloads LiveKit's prebuilt libwebrtc
 # and compiles a C++ bridge to it.
 livekit = { version = "=0.15.0", default-features = false, features = ["native", "rustls-tls-native-roots"] }
@@ -47,17 +61,17 @@ url = "2.5.8"
 apple-native-keyring-store = { version = "1.0.3", features = ["keychain"] }
 security-framework = "3.7"
 objc2-security = { version = "0.3.2", default-features = false, features = ["SecBase"] }
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSWorkspace"] }
 # Asks macOS for the microphone and reads its answer (AVFoundation's
 # authorisation calls are `unsafe` in `objc2-av-foundation`; this wraps them).
 # Pinned: version 0.1.0 was read in full.
 macos-privacy = "=0.1.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["wayland", "x11"] }
 rand = "0.10.4"
 secret-service = { version = "5.2", default-features = false }
-ashpd = { version = "0.13", default-features = false, features = ["async-io", "settings"] }
+# The D-Bus errors secret-service passes on, by their typed names.
+zbus = { version = "5.19", default-features = false }
+ashpd = { version = "0.13", default-features = false, features = ["async-io", "settings"], optional = true }
 zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-async-io-crypto-rust"] }
 # Camera capture through Video4Linux. Pinned: version 0.14.0 was read.
 v4l = "=0.14.0"

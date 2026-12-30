@@ -10,9 +10,9 @@ use url::Url;
 use super::sdk::UserIdFault;
 use super::{DeviceId, UserId};
 
-/// Keychain entry holding the serialised [`StoredSession`].
+/// Secret store entry holding the serialised [`StoredSession`].
 pub(crate) const SESSION_KEY: &str = "session";
-/// Keychain entry holding the passphrase of the store in `matrix`, for a
+/// Secret store entry holding the passphrase of the store in `matrix`, for a
 /// session that doesn't hold its own.
 pub(crate) const PASSPHRASE_KEY: &str = "store-passphrase";
 /// The store directory of a session that names none, and the start of every

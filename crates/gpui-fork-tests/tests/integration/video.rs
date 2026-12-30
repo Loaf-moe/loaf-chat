@@ -304,15 +304,17 @@ fn a_frame_a_renderer_would_read_past_is_refused() {
     );
 }
 
-/// The two sources the wgpu renderer compiles: the shared shaders followed
-/// by each way of passing instances.
-const WGPU_SHADERS: [(&str, &str); 2] = [
+/// The sources the wgpu renderer compiles: the shared shaders followed by
+/// each way of passing instances, and the subpixel text variant with the
+/// capability it needs.
+const WGPU_SHADERS: [(&str, &str, Capabilities); 3] = [
     (
         "storage buffers",
         concat!(
             include_str!("../../../../vendor/gpui-pre-wgpu/src/shaders.wgsl"),
             include_str!("../../../../vendor/gpui-pre-wgpu/src/shaders_storage.wgsl"),
         ),
+        Capabilities::empty(),
     ),
     (
         "WebGL",
@@ -320,14 +322,25 @@ const WGPU_SHADERS: [(&str, &str); 2] = [
             include_str!("../../../../vendor/gpui-pre-wgpu/src/shaders.wgsl"),
             include_str!("../../../../vendor/gpui-pre-wgpu/src/shaders_webgl.wgsl"),
         ),
+        Capabilities::empty(),
+    ),
+    (
+        "subpixel text",
+        concat!(
+            "enable dual_source_blending;\n",
+            include_str!("../../../../vendor/gpui-pre-wgpu/src/shaders.wgsl"),
+            include_str!("../../../../vendor/gpui-pre-wgpu/src/shaders_storage.wgsl"),
+            include_str!("../../../../vendor/gpui-pre-wgpu/src/shaders_subpixel.wgsl"),
+        ),
+        Capabilities::DUAL_SOURCE_BLENDING,
     ),
 ];
 
 #[test]
 fn the_wgpu_shaders_that_draw_a_frame_are_valid() {
-    for (name, source) in WGPU_SHADERS {
+    for (name, source, capabilities) in WGPU_SHADERS {
         let module = wgsl::parse_str(source).unwrap_or_else(|error| panic!("{name}: {}", error.emit_to_string(source)));
-        Validator::new(ValidationFlags::all(), Capabilities::empty())
+        Validator::new(ValidationFlags::all(), capabilities)
             .validate(&module)
             .unwrap_or_else(|error| panic!("{name}: {error:?}"));
 

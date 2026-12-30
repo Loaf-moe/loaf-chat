@@ -93,8 +93,8 @@ dark variant.**
   the default, `Theme::MATCHA`, its schemes from `tokens.json`'s `light` and
   `dark` values.
 - The chosen theme is a global; applying an appearance sets the current
-  `Scheme` to that theme's light or dark variant. Only Matcha exists, and
-  there is no picker until a settings screen is wired (my call).
+  `Scheme` to that theme's light or dark variant. Only Matcha exists, so
+  settings pick no theme, only light or dark.
 
 Tokens that are the same in every theme and variant (spacing, radii, sizes,
 opacity, durations, curves) are constants in the same module (`SPACE_4`,
@@ -109,9 +109,25 @@ colour, shadow, length, opacity and type style in it, outside the
 illustration ramps, has a Rust value equal to it. Updating the design system
 means dropping in the new file and fixing what the test names.
 
-The app follows the system's light or dark appearance, as it does today:
-`startup.rs` applies the chosen theme's variant for the window's appearance on
-open and again whenever the system switches.
+The settings page picks the appearance: light, dark, or the system's.
+`startup.rs` applies the chosen theme's variant for it on open, whenever the
+settings change, and, for the system's, whenever the system switches. Until
+one is picked the app wears the system's where the platform reports it, and
+light where it doesn't. macOS always reports it. Linux reports it only in a
+build with the `portal` feature, through xdg-desktop-portal's settings: the
+window opens without waiting, wearing the scheme the portal reported last
+launch (cached in `$XDG_CACHE_HOME/moe.loaf.chat/system.json`), and follows
+the portal live once it answers. The page offers the system's only where
+it's reported. Picked where it isn't, the app wears light, and the page says
+why: no portal support in the build, or no portal answering.
+
+The page also picks motion: full, reduced, or the system's, by the same
+rules. Full or reduced takes GPUI's reduced-motion flag over through
+gpui-component's `set_reduce_motion_preference`, so no system reading
+changes it. The system's hands the flag back to gpui-component's own
+reader, but only where the system reports; elsewhere the app takes the flag
+over as full, so a build without portal support never lets the portal
+decide.
 
 `Theme::register` keeps its job: the chosen theme's two schemes become
 gpui-component's light and dark `ThemeConfig`s, named for the theme ("Loaf
@@ -167,9 +183,10 @@ rise geometry are float maths.
   it; the fade is from the window background. On sign-in this is each change
   of step.
 - **Reduced motion.** GPUI's `App::set_reduce_motion` turns its animations
-  into their end state. The app reads the OS setting natively at start and
-  when it changes: macOS's accessibility "reduce motion", and Linux's desktop
-  animation setting. Under it the rise becomes a cross-fade in place over
+  into their end state. Unless the settings page picks otherwise,
+  gpui-component reads the OS setting at start and as it changes: macOS's
+  accessibility "reduce motion", read again each time the window becomes
+  active, and on Linux xdg-desktop-portal's `reduced-motion`. Under it the rise becomes a cross-fade in place over
   `duration-quick`, presses don't scale, the knob changes sides without
   sliding, and arrivals only fade.
 
@@ -278,6 +295,5 @@ strings updated to the new copy.
 
 - How `Text`, tones and component builders are spelled, within the layer rule
   that features never touch tokens.
-- The polygon resolution for the rise and how the Linux reduced-motion setting
-  is read, choosing an existing crate over our own unsafe code.
+- The polygon resolution for the rise.
 - Which tests run per component, within "assert on output".

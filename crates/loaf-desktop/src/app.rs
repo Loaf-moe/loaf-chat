@@ -9,11 +9,13 @@ use gpui::{
 use loaf_core::core::AppState;
 use loaf_core::session::{Account, Ended, SessionState};
 
-use crate::bridge::{Bridge, ObservedSession, ObservedSync};
+use crate::bridge::{Bridge, ObservedSession, ObservedSettings, ObservedSync};
 use crate::features::first_sync::FirstSync;
+use crate::features::settings::{Closed, SettingsScreen};
 use crate::features::shell::Shell;
 use crate::features::sign_in::SignInScreen;
 use crate::messages::TRY_AGAIN;
+use crate::platform::system_settings::SystemAppearance;
 use crate::startup::{self, Failure};
 use crate::ui::button::Button;
 use crate::ui::selectable_text::SelectableText;
@@ -37,6 +39,11 @@ pub enum Root {
         page: Page,
         /// Follows the session.
         _observing: Subscription,
+        /// The settings page, over the page, and what closes it.
+        settings: Option<(Entity<SettingsScreen>, Subscription)>,
+        /// The settings, and what wears the appearance they pick as they
+        /// and the system's appearance change.
+        _wearing: (Entity<ObservedSettings>, [Subscription; 2]),
     },
     /// The app couldn't start; its button retries.
     Failed(Failure),
@@ -83,26 +90,49 @@ impl Page {
 
 impl Render for Root {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Self::Started {
+            settings: Some((screen, _)),
+            session: _,
+            page: _,
+            _observing: _,
+            _wearing: _,
+        } = self
+        {
+            return div()
+                .relative()
+                .size_full()
+                .child(screen.clone())
+                .child(WindowChrome)
+                .into_any_element();
+        }
         let content: AnyElement = match self {
             Self::Started {
                 page: Page::SignIn(screen),
                 session: _,
                 _observing: _,
+                settings: _,
+                _wearing: _,
             } => screen.clone().into_any_element(),
             Self::Started {
                 page: Page::FirstSync { page, _following: _ },
                 session: _,
                 _observing: _,
+                settings: _,
+                _wearing: _,
             } => page.clone().into_any_element(),
             Self::Started {
                 page: Page::Shell(shell),
                 session: _,
                 _observing: _,
+                settings: _,
+                _wearing: _,
             } => shell.clone().into_any_element(),
             Self::Started {
                 page: Page::Ending,
                 session: _,
                 _observing: _,
+                settings: _,
+                _wearing: _,
             }
             | Self::Starting { _task: _ } => Surface::new(div()).into_any_element(),
             Self::Failed(failure) => {
@@ -135,7 +165,12 @@ impl Render for Root {
                 .into_any_element()
             }
         };
-        div().relative().size_full().child(content).child(WindowChrome)
+        div()
+            .relative()
+            .size_full()
+            .child(content)
+            .child(WindowChrome)
+            .into_any_element()
     }
 }
 
@@ -151,7 +186,15 @@ impl Root {
     /// Keeps the bridge for the app and follows its session.
     fn from_bridge(bridge: Bridge, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let session = bridge.observe_session(cx);
+        let settings = Bridge::observe_settings(bridge.core().settings(), cx);
         cx.set_global(bridge);
+        startup::apply_settings(window, cx);
+        let wearing = cx.observe_in(&settings, window, |_, _, window, cx| {
+            startup::apply_settings(window, cx);
+        });
+        let following_system = cx.observe_global_in::<SystemAppearance>(window, |_, window, cx| {
+            startup::apply_settings(window, cx);
+        });
         let page = Self::build_page(&session, window, cx);
         let observing = cx.observe_in(&session, window, |this, _, window, cx| {
             this.show_page_for_session(window, cx);
@@ -167,6 +210,8 @@ impl Root {
             session,
             page,
             _observing: observing,
+            settings: None,
+            _wearing: (settings, [wearing, following_system]),
         }
     }
 
@@ -223,11 +268,15 @@ impl Root {
                 page: Page::FirstSync { page, _following: _ },
                 session: _,
                 _observing: _,
+                settings: _,
+                _wearing: _,
             } => Some(page),
             Self::Started {
                 page: Page::SignIn(_) | Page::Shell(_) | Page::Ending,
                 session: _,
                 _observing: _,
+                settings: _,
+                _wearing: _,
             }
             | Self::Failed(_)
             | Self::Starting { _task: _ } => None,
@@ -241,6 +290,8 @@ impl Root {
             page: shown,
             session: _,
             _observing: _,
+            settings: _,
+            _wearing: _,
         } = self
         {
             *shown = page;
@@ -269,6 +320,8 @@ impl Root {
             session,
             page,
             _observing: _,
+            settings: _,
+            _wearing: _,
         } = self
         else {
             return;
@@ -279,6 +332,40 @@ impl Root {
         let session = session.clone();
         let page = Self::build_page(&session, window, cx);
         self.show(page, cx);
+    }
+
+    /// Shows the settings page over the page; does nothing while the core
+    /// isn't running or it's already shown.
+    pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Self::Started {
+            settings: shown @ None,
+            session: _,
+            page: _,
+            _observing: _,
+            _wearing: _,
+        } = self
+        else {
+            return;
+        };
+        let screen = cx.new(|cx| SettingsScreen::new(window, cx));
+        let closing = cx.subscribe(&screen, |this, _, _: &Closed, cx| this.close_settings(cx));
+        *shown = Some((screen, closing));
+        cx.notify();
+    }
+
+    /// Takes the settings page away, back to the page under it.
+    fn close_settings(&mut self, cx: &mut Context<Self>) {
+        if let Self::Started {
+            settings: shown,
+            session: _,
+            page: _,
+            _observing: _,
+            _wearing: _,
+        } = self
+        {
+            *shown = None;
+            cx.notify();
+        }
     }
 
     /// Starts the core again after a failed start.
