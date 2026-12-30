@@ -21,15 +21,19 @@ pub mod inset_panel;
 pub mod list_row;
 pub mod loading_loaf;
 pub mod logo;
+pub mod menu;
 pub mod message;
 pub mod message_box;
 pub mod message_list;
 pub mod motion;
 pub mod pane_header;
 pub mod people_grid;
+pub mod popover;
 pub mod progress;
 pub mod row_list;
+pub mod select;
 pub mod selectable_text;
+pub mod slider;
 pub mod space_rail;
 pub mod surface;
 pub mod switch;
@@ -55,7 +59,7 @@ mod unit_tests {
     use super::avatar::Avatar;
     use super::brand_panel::BrandPanel;
     use super::button::{Button, Variant};
-    use super::call_section::{CallSection, CallStage};
+    use super::call_section::{CallControls, CallSection, CallStage, MicrophoneControl};
     use super::heading::Heading;
     use super::input::Input;
     use super::inset_panel::{Divider, InsetPanel};
@@ -182,7 +186,14 @@ mod unit_tests {
                                         .on_click(move |_, _, _| dead.set(dead.get().saturating_add(1))),
                                 )
                                 .child(Button::new("back", "back").variant(Variant::Ghost))
-                                .child(CallSection::new("hangout", CallStage::Joined, |_, _| {}).encrypted(true)),
+                                .child(
+                                    CallSection::new(
+                                        "hangout",
+                                        CallStage::Joined,
+                                        CallControls::new(MicrophoneControl::Muted),
+                                    )
+                                    .encrypted(true),
+                                ),
                         ),
                     ),
             )

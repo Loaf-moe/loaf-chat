@@ -1,14 +1,17 @@
 //! The design system's People grid: the people in a voice channel's call,
 //! each an avatar over their name, side by side in the middle of the pane.
 
+use alloc::rc::Rc;
+
 use gpui::{
-    App, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString, Styled as _,
-    Window, div, px,
+    AnyElement, App, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, RenderOnce,
+    SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::scroll::ScrollableElement as _;
 
 use crate::messages;
-use crate::ui::avatar::{Avatar, AvatarSize};
+use crate::ui::avatar::{Avatar, AvatarSize, VoiceMark};
+use crate::ui::popover::Anchoring;
 use crate::ui::text::{Text, TextStyle, Tone};
 use crate::ui::theme::{SPACE_2, SPACE_8};
 
@@ -22,11 +25,16 @@ pub struct GridPerson {
     pub id: SharedString,
     /// Their name, as they wrote it.
     pub name: SharedString,
+    /// How they sound in the call.
+    pub voice: VoiceMark,
 }
 
 impl RenderOnce for GridPerson {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let label = format!("person {}", self.name);
+        let avatar = Avatar::person(self.id, self.name.clone())
+            .size(AvatarSize::Xl)
+            .voice(self.voice);
         div()
             .debug_selector(move || label)
             .flex()
@@ -35,7 +43,7 @@ impl RenderOnce for GridPerson {
             .items_center()
             .gap(SPACE_2)
             .w(PERSON_WIDTH)
-            .child(Avatar::person(self.id, self.name.clone()).size(AvatarSize::Xl))
+            .child(avatar)
             .child(
                 div()
                     .max_w_full()
@@ -45,23 +53,63 @@ impl RenderOnce for GridPerson {
     }
 }
 
+/// What a right-click on a person runs, with their id.
+type OnSecondaryClick = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
+
 /// The people in a call, or the line that says nobody is in it.
 #[derive(IntoElement)]
 pub struct PeopleGrid {
     /// The people, in the order they joined.
     people: Vec<GridPerson>,
+    /// What a right-click on a person runs.
+    on_secondary_click: Option<OnSecondaryClick>,
+    /// The person something floats by, and what anchors it to them.
+    anchored: Option<(SharedString, Anchoring)>,
 }
 
 impl PeopleGrid {
     /// `people` in order.
     #[must_use]
     pub const fn new(people: Vec<GridPerson>) -> Self {
-        Self { people }
+        Self {
+            people,
+            on_secondary_click: None,
+            anchored: None,
+        }
+    }
+
+    /// Runs `handler` with the id of a person who is right-clicked.
+    #[must_use]
+    pub fn on_secondary_click(mut self, handler: impl Fn(&SharedString, &mut Window, &mut App) + 'static) -> Self {
+        self.on_secondary_click = Some(Rc::new(handler));
+        self
+    }
+
+    /// Makes the person `id` the anchor of what `anchoring` floats by
+    /// them.
+    #[must_use]
+    pub fn anchor(mut self, id: SharedString, anchoring: Anchoring) -> Self {
+        self.anchored = Some((id, anchoring));
+        self
     }
 }
 
+/// `person` as the grid holds them: a right-click on them runs
+/// `on_secondary_click`.
+fn draw_person(person: GridPerson, on_secondary_click: Option<OnSecondaryClick>) -> impl IntoElement {
+    let id = person.id.clone();
+    div()
+        .flex_none()
+        .when_some(on_secondary_click, |tile, handler| {
+            tile.on_mouse_down(MouseButton::Right, move |_, window, cx| {
+                handler(&id, window, cx);
+            })
+        })
+        .child(person)
+}
+
 impl RenderOnce for PeopleGrid {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         // The lines sit in the middle of a wrapper at least as tall as the
         // pane, so a grid taller than the pane starts at its top and
         // scrolls.
@@ -78,7 +126,23 @@ impl RenderOnce for PeopleGrid {
         let grid = if self.people.is_empty() {
             grid.child(Text::new(TextStyle::Body, messages::NOBODY_IN_CALL).tone(Tone::Muted))
         } else {
-            grid.children(self.people)
+            let (on_secondary_click, anchored) = (self.on_secondary_click, self.anchored);
+            let people: Vec<AnyElement> = self
+                .people
+                .into_iter()
+                .map(|person| {
+                    let anchoring = anchored
+                        .as_ref()
+                        .filter(|(id, _)| *id == person.id)
+                        .map(|(_, anchoring)| Rc::clone(anchoring));
+                    let tile = draw_person(person, on_secondary_click.clone()).into_any_element();
+                    match anchoring {
+                        Some(anchoring) => anchoring(tile, window, cx),
+                        None => tile,
+                    }
+                })
+                .collect();
+            grid.children(people)
         };
         div().id("people-grid").size_full().overflow_y_scrollbar().child(grid)
     }
@@ -86,7 +150,9 @@ impl RenderOnce for PeopleGrid {
 
 #[cfg(test)]
 mod unit_tests {
-    use gpui::{Bounds, Context, Render, TestAppContext, VisualTestContext, WindowAppearance};
+    use core::cell::RefCell;
+
+    use gpui::{Bounds, Context, Modifiers, Render, TestAppContext, VisualTestContext, WindowAppearance};
 
     use super::*;
     use crate::test_support::{bounds, themed_window};
@@ -105,6 +171,7 @@ mod unit_tests {
                 .map(|number| GridPerson {
                     id: format!("@p{number}:x").into(),
                     name: format!("p{number}").into(),
+                    voice: VoiceMark::Quiet,
                 })
                 .collect();
             div()
@@ -181,6 +248,81 @@ mod unit_tests {
         assert_eq!(long.size.width, short.size.width);
     }
 
+    /// A grid of someone speaking, someone muted and someone quiet, which
+    /// keeps who was right-clicked and anchors a marker to the last.
+    struct Voices {
+        /// The ids right-clicked.
+        clicked: Rc<RefCell<Vec<SharedString>>>,
+    }
+
+    impl Render for Voices {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let person = |name: &'static str, voice| GridPerson {
+                id: format!("@{name}:x").into(),
+                name: name.into(),
+                voice,
+            };
+            let clicked = Rc::clone(&self.clicked);
+            let anchoring: Anchoring = Rc::new(|tile, _, _| {
+                div()
+                    .debug_selector(|| "anchor".to_owned())
+                    .child(tile)
+                    .into_any_element()
+            });
+            div().w(px(800.0)).h(px(400.0)).child(
+                PeopleGrid::new(vec![
+                    person("myra", VoiceMark::Speaking(50)),
+                    person("juno", VoiceMark::Muted),
+                    person("odo", VoiceMark::Quiet),
+                ])
+                .on_secondary_click(move |id, _, _| clicked.borrow_mut().push(id.clone()))
+                .anchor("@odo:x".into(), anchoring),
+            )
+        }
+    }
+
+    /// Opens the grid of voices, and returns who gets right-clicked.
+    fn open_voices(cx: &mut TestAppContext) -> (Rc<RefCell<Vec<SharedString>>>, &mut VisualTestContext) {
+        let clicked = Rc::<RefCell<Vec<SharedString>>>::default();
+        let voices = Voices {
+            clicked: Rc::clone(&clicked),
+        };
+        let (_, cx) = themed_window(cx, WindowAppearance::Light, |_, _| voices);
+        cx.run_until_parked();
+        (clicked, cx)
+    }
+
+    #[gpui::test]
+    fn a_speaking_person_is_ringed_and_a_muted_person_has_the_badge(cx: &mut TestAppContext) {
+        let (_, cx) = open_voices(cx);
+
+        assert!(cx.debug_bounds("avatar @myra:x ring").is_some());
+        assert!(cx.debug_bounds("avatar @myra:x muted").is_none());
+        assert!(cx.debug_bounds("avatar @juno:x muted").is_some());
+        assert!(cx.debug_bounds("avatar @juno:x ring").is_none());
+        assert!(cx.debug_bounds("avatar @odo:x ring").is_none());
+    }
+
+    #[gpui::test]
+    fn a_right_click_reports_the_person_and_a_left_click_reports_nothing(cx: &mut TestAppContext) {
+        let (clicked, cx) = open_voices(cx);
+        let juno = bounds(cx, "person juno").center();
+
+        cx.simulate_click(juno, Modifiers::none());
+        assert_eq!(*clicked.borrow(), Vec::<SharedString>::new());
+        cx.simulate_mouse_down(juno, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(juno, MouseButton::Right, Modifiers::none());
+        assert_eq!(*clicked.borrow(), ["@juno:x"]);
+    }
+
+    #[gpui::test]
+    fn the_anchored_person_is_wrapped_where_they_stand(cx: &mut TestAppContext) {
+        let (_, cx) = open_voices(cx);
+
+        assert_eq!(bounds(cx, "anchor"), bounds(cx, "person odo"));
+        assert!(bounds(cx, "person juno").right() < bounds(cx, "anchor").left());
+    }
+
     /// A grid of someone with a long name and someone with a short one.
     struct LongName;
 
@@ -190,10 +332,12 @@ mod unit_tests {
                 GridPerson {
                     id: "@a:x".into(),
                     name: "a".repeat(80).into(),
+                    voice: VoiceMark::Quiet,
                 },
                 GridPerson {
                     id: "@b:x".into(),
                     name: "b".into(),
+                    voice: VoiceMark::Quiet,
                 },
             ];
             div().w(px(800.0)).h(px(600.0)).child(PeopleGrid::new(people))

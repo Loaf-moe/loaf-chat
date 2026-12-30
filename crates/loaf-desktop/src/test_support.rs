@@ -40,3 +40,10 @@ pub fn bounds(cx: &mut VisualTestContext, selector: &str) -> Bounds<Pixels> {
     cx.debug_bounds(selector)
         .unwrap_or_else(|| panic!("{selector} isn't drawn"))
 }
+
+/// Draws the window's next frame: what asked for another frame, as a
+/// popover does to place itself by its anchor, is drawn.
+pub fn draw_frame(cx: &mut VisualTestContext) {
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.run_until_parked();
+}

@@ -1,0 +1,220 @@
+//! The audio panel: the device a call captures from and the one it plays
+//! on, and how loud each is. A change applies at once.
+
+use alloc::rc::Rc;
+
+use gpui::{App, Div, Entity, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div};
+use loaf_core::calls::{AudioDevices, AudioSettings, DeviceChoice, DeviceName, Volume};
+
+use crate::bridge::ObservedCall;
+use crate::messages;
+use crate::ui::list_row::IconName;
+use crate::ui::select::Select;
+use crate::ui::slider::Slider;
+use crate::ui::text::{Text, TextStyle};
+use crate::ui::theme::{SPACE_2, SPACE_4};
+
+/// What reading the machine's devices again runs.
+type OnList = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// The audio panel's two groups: "microphone" and "sound".
+#[derive(IntoElement)]
+pub struct AudioPanel {
+    /// The machine's inputs, as last read.
+    inputs: Choices,
+    /// The machine's outputs, as last read.
+    outputs: Choices,
+    /// How loud the microphone is sent.
+    microphone_volume: Volume,
+    /// How loud every call is played.
+    playback_volume: Volume,
+    /// The account's call, which takes the changes.
+    call: Entity<ObservedCall>,
+    /// Reads the machine's devices again, as a select's menu opens.
+    on_list: OnList,
+}
+
+impl AudioPanel {
+    /// The panel over `devices`, with `settings` as they stand, for the
+    /// call `call`; `on_list` reads the devices again.
+    pub fn new(
+        devices: &AudioDevices,
+        settings: &AudioSettings,
+        call: Entity<ObservedCall>,
+        on_list: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            inputs: Choices::new(
+                &devices.inputs,
+                devices.default_input.as_ref(),
+                &settings.input,
+                messages::NO_INPUT_DEVICE,
+            ),
+            outputs: Choices::new(
+                &devices.outputs,
+                devices.default_output.as_ref(),
+                &settings.output,
+                messages::NO_OUTPUT_DEVICE,
+            ),
+            microphone_volume: settings.microphone_volume,
+            playback_volume: settings.playback_volume,
+            call,
+            on_list: Rc::new(on_list),
+        }
+    }
+}
+
+/// One direction's devices as a select lists them.
+struct Choices {
+    /// The machine's devices: the select's rows after its first, which is
+    /// the system's default. None on a machine with no device.
+    devices: Vec<DeviceName>,
+    /// The rows' words. None on a machine with no device.
+    rows: Vec<SharedString>,
+    /// The row that is the current choice; `None` for a chosen device the
+    /// machine doesn't have now.
+    chosen: Option<usize>,
+    /// What the select reads.
+    label: SharedString,
+}
+
+impl Choices {
+    /// The rows for `devices`, of which the system uses `default`, with
+    /// `choice` the current one; `none` is what the select reads on a
+    /// machine with no device.
+    fn new(devices: &[DeviceName], default: Option<&DeviceName>, choice: &DeviceChoice, none: &'static str) -> Self {
+        if devices.is_empty() {
+            return Self {
+                devices: Vec::new(),
+                rows: Vec::new(),
+                chosen: None,
+                label: none.into(),
+            };
+        }
+        let system_default: SharedString = messages::system_default(default.map(DeviceName::as_str)).into();
+        let listed = devices.iter().map(|device| device.as_str().to_owned().into());
+        let rows = [system_default.clone()].into_iter().chain(listed).collect();
+        let (chosen, label) = match choice {
+            DeviceChoice::SystemDefault => (Some(0), system_default),
+            DeviceChoice::Device(name) => (
+                devices
+                    .iter()
+                    .position(|device| device == name)
+                    .map(|place| place.saturating_add(1)),
+                name.as_str().to_owned().into(),
+            ),
+        };
+        Self {
+            devices: devices.to_vec(),
+            rows,
+            chosen,
+            label,
+        }
+    }
+
+    /// The choice the row at `place` is: the system's default first, then
+    /// each device.
+    fn choice_at(devices: &[DeviceName], place: usize) -> DeviceChoice {
+        place
+            .checked_sub(1)
+            .and_then(|device| devices.get(device))
+            .cloned()
+            .into()
+    }
+}
+
+/// A group titled `title`: a select over a slider.
+fn draw_group(title: &'static str, select: Select, slider: Slider) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(SPACE_2)
+        .child(Text::new(TextStyle::TitleSm, title))
+        .child(select)
+        .child(slider)
+}
+
+impl RenderOnce for AudioPanel {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let (inputs, outputs) = (self.inputs, self.outputs);
+        let no_input = inputs.rows.is_empty();
+        let (list_inputs, list_outputs) = (Rc::clone(&self.on_list), self.on_list);
+        let (input, output, microphone, sound) = (self.call.clone(), self.call.clone(), self.call.clone(), self.call);
+        let (input_devices, output_devices) = (inputs.devices, outputs.devices);
+        div()
+            .flex()
+            .flex_col()
+            .gap(SPACE_4)
+            .child(draw_group(
+                messages::MICROPHONE,
+                Select::new("input", inputs.label, inputs.rows, inputs.chosen)
+                    .on_open(move |window, cx| list_inputs(window, cx))
+                    .on_choose(move |place, _, cx| {
+                        input.read(cx).choose_input(Choices::choice_at(&input_devices, place));
+                    }),
+                Slider::new(
+                    messages::MICROPHONE_VOLUME,
+                    self.microphone_volume.percent(),
+                    Volume::TOP,
+                )
+                .icon(IconName::Mic)
+                .disabled(no_input)
+                .on_change(move |percent, _, cx| {
+                    if let Ok(volume) = Volume::try_from(percent) {
+                        microphone.read(cx).set_microphone_volume(volume);
+                    }
+                }),
+            ))
+            .child(draw_group(
+                messages::SOUND,
+                Select::new("output", outputs.label, outputs.rows, outputs.chosen)
+                    .on_open(move |window, cx| list_outputs(window, cx))
+                    .on_choose(move |place, _, cx| {
+                        output
+                            .read(cx)
+                            .choose_output(Choices::choice_at(&output_devices, place));
+                    }),
+                Slider::new(messages::SOUND_VOLUME, self.playback_volume.percent(), Volume::TOP)
+                    .icon(IconName::Volume2)
+                    .on_change(move |percent, _, cx| {
+                        if let Ok(volume) = Volume::try_from(percent) {
+                            sound.read(cx).set_playback_volume(volume);
+                        }
+                    }),
+            ))
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn a_chosen_device_the_machine_lacks_is_read_and_not_ticked() {
+        let devices = [DeviceName::from("MacBook Pro Microphone")];
+        let default = DeviceName::from("MacBook Pro Microphone");
+        let gone = DeviceChoice::Device(DeviceName::from("Yeti Nano"));
+        let choices = Choices::new(&devices, Some(&default), &gone, "none");
+        assert_eq!((choices.chosen, choices.label.as_ref()), (None, "Yeti Nano"));
+        assert_eq!(choices.rows.len(), 2);
+
+        let here = DeviceChoice::Device(DeviceName::from("MacBook Pro Microphone"));
+        let choices = Choices::new(&devices, Some(&default), &here, "none");
+        assert_eq!(choices.chosen, Some(1));
+    }
+
+    #[test]
+    fn a_row_is_the_default_or_the_device_listed_there() {
+        let devices = [DeviceName::from("default"), DeviceName::from("Yeti Nano")];
+        assert_eq!(Choices::choice_at(&devices, 0), DeviceChoice::SystemDefault);
+        // A device may be named like the default.
+        assert_eq!(
+            Choices::choice_at(&devices, 1),
+            DeviceChoice::Device(DeviceName::from("default"))
+        );
+        assert_eq!(
+            Choices::choice_at(&devices, 2),
+            DeviceChoice::Device(DeviceName::from("Yeti Nano"))
+        );
+    }
+}

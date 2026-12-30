@@ -8,12 +8,14 @@ use core::future::pending;
 use futures_util::FutureExt as _;
 use futures_util::future::{BoxFuture, select_all};
 
-use super::CallError;
 use super::backends::{Backend, host_with_port};
 use super::identity::MediaIdentity;
 use super::keys::MediaKey;
 use super::sdk::CallRoom;
-use crate::ports::media_engine::{MediaConnection, MediaEncryption, MediaEnd, MediaEngine, MediaError, MediaEvent};
+use super::{CallError, PlayedVolume};
+use crate::ports::media_engine::{
+    MediaConnection, MediaEncryption, MediaEnd, MediaEngine, MediaError, MediaEvent, MediaVoice,
+};
 
 /// Connects this device to a call's backends.
 pub(crate) struct Connector {
@@ -33,6 +35,8 @@ pub(crate) struct Link {
     people: BTreeSet<MediaIdentity>,
     /// How far the connection is.
     state: LinkState,
+    /// Why the connection couldn't be made last, until it is up.
+    last_error: Option<CallError>,
 }
 
 /// How far the connection to a backend is.
@@ -76,6 +80,13 @@ impl LinkFailure {
 pub(crate) enum LinkChange {
     /// The connection was made, and has no keys yet.
     CameUp,
+    /// The connection reported something the call takes in.
+    Reported {
+        /// What it reported.
+        event: MediaEvent,
+        /// The host of the `LiveKit` server the connection is to.
+        host: String,
+    },
     /// Anything else, which leaves its keys as they are.
     Other,
 }
@@ -88,6 +99,8 @@ pub(crate) struct BackendConnection {
     host: String,
     /// How it is.
     health: ConnectionHealth,
+    /// How everyone on it sounds, as it reported last.
+    voices: Vec<MediaVoice>,
 }
 
 /// How a connection that was made is.
@@ -134,6 +147,7 @@ impl Link {
                 attempt,
                 last_failure: None,
             },
+            last_error: None,
         }
     }
 
@@ -156,6 +170,7 @@ impl Link {
             backend: self.backend,
             people,
             state,
+            last_error: self.last_error,
         }
     }
 
@@ -174,15 +189,23 @@ impl Link {
             } => match attempt.await {
                 Ok(connected) => {
                     self.state = LinkState::Up(connected);
+                    self.last_error = None;
                     Ok(LinkChange::CameUp)
                 }
                 Err(error) => {
                     tracing::warn!(%error, backend = self.backend.service_url(), "couldn't connect to a call backend");
+                    self.last_error = Some(error.clone());
                     self.state = LinkState::Failed(error);
                     Ok(LinkChange::Other)
                 }
             },
-            LinkState::Up(connected) => connected.advance().await.map(|()| LinkChange::Other),
+            LinkState::Up(connected) => Ok(match connected.advance().await? {
+                Some(event) => LinkChange::Reported {
+                    event,
+                    host: connected.host.clone(),
+                },
+                None => LinkChange::Other,
+            }),
             LinkState::Failed(_) => pending().await,
         }
     }
@@ -218,6 +241,24 @@ impl Link {
             }
             | LinkState::Failed(_) => None,
         }
+    }
+
+    /// The connection, when it is up, to ask something of.
+    pub(crate) const fn connection_mut(&mut self) -> Option<&mut BackendConnection> {
+        match &mut self.state {
+            LinkState::Up(connected) => Some(connected),
+            LinkState::Connecting {
+                attempt: _,
+                last_failure: _,
+            }
+            | LinkState::Failed(_) => None,
+        }
+    }
+
+    /// Why the connection couldn't be made last, until it is up: also
+    /// while it is tried again.
+    pub(crate) const fn last_error(&self) -> Option<&CallError> {
+        self.last_error.as_ref()
     }
 
     /// Why the backend can't be connected to; while it is tried again, why
@@ -259,7 +300,28 @@ impl BackendConnection {
             connection,
             host: host_with_port(url),
             health: ConnectionHealth::Up,
+            voices: Vec::new(),
         }
+    }
+
+    /// How everyone on it sounds, as it reported last.
+    pub(crate) fn voices(&self) -> &[MediaVoice] {
+        &self.voices
+    }
+
+    /// Plays `identity` at `volume`.
+    pub(crate) fn set_volume(&self, identity: &MediaIdentity, volume: PlayedVolume) {
+        self.connection.set_volume(identity.as_str(), volume);
+    }
+
+    /// Starts publishing this device's microphone, muted or live.
+    pub(crate) fn publish_microphone(&mut self, muted: bool) {
+        self.connection.publish_microphone(muted);
+    }
+
+    /// Stops or resumes sending the microphone.
+    pub(crate) fn set_muted(&self, muted: bool) {
+        self.connection.set_muted(muted);
     }
 
     /// Whether it dropped and is being made again.
@@ -267,19 +329,31 @@ impl BackendConnection {
         self.health == ConnectionHealth::Reconnecting
     }
 
-    /// Waits for the next event of the connection and takes it in.
+    /// Waits for the next event of the connection and takes it in; gives
+    /// back one that is the call's to take in.
     ///
     /// # Errors
     ///
     /// The connection ended.
-    async fn advance(&mut self) -> Result<(), CallError> {
+    async fn advance(&mut self) -> Result<Option<MediaEvent>, CallError> {
         match self.connection.next_event().await {
             Some(MediaEvent::Reconnecting) => self.health = ConnectionHealth::Reconnecting,
             Some(MediaEvent::Reconnected) => self.health = ConnectionHealth::Up,
+            Some(MediaEvent::Voices(voices)) => self.voices = voices,
             Some(MediaEvent::Ended(end)) => return Err(CallError::from_media_end(end, &self.host)),
+            Some(
+                event @ (MediaEvent::MicrophoneSent
+                | MediaEvent::MicrophoneNotSent(_)
+                | MediaEvent::DeviceFellBack {
+                    direction: _,
+                    gone: _,
+                    now: _,
+                }
+                | MediaEvent::InputsChanged),
+            ) => return Ok(Some(event)),
             None => return Err(CallError::from_media_end(MediaEnd::Unreachable, &self.host)),
         }
-        Ok(())
+        Ok(None)
     }
 
     /// Sets `key` on the connection.

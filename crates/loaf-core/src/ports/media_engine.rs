@@ -2,6 +2,8 @@
 
 use async_trait::async_trait;
 
+use crate::calls::{AudioDevices, AudioDevicesError, AudioDirection, DeviceChoice, Level, PlayedVolume, Volume};
+
 /// Carries a call's media: connects to a call backend and plays what the
 /// people on it send.
 #[async_trait]
@@ -24,6 +26,31 @@ pub trait MediaEngine: Send + Sync {
         token: &str,
         encryption: MediaEncryption,
     ) -> Result<Box<dyn MediaConnection>, MediaError>;
+
+    /// The machine's inputs and outputs as they are now, the system's
+    /// default of each first.
+    ///
+    /// # Errors
+    ///
+    /// The machine's audio can't be read.
+    fn audio_devices(&self) -> Result<AudioDevices, AudioDevicesError>;
+
+    /// Captures from `choice` from here on, in a call under way too.
+    ///
+    /// # Errors
+    ///
+    /// It can't be captured from.
+    fn choose_input(&self, choice: &DeviceChoice) -> Result<(), DeviceNotUsed>;
+
+    /// Plays on `choice` from here on, in a call under way too.
+    ///
+    /// # Errors
+    ///
+    /// It can't be played on.
+    fn choose_output(&self, choice: &DeviceChoice) -> Result<(), DeviceNotUsed>;
+
+    /// Sends the microphone at `volume` from here on.
+    fn set_microphone_volume(&self, volume: Volume);
 }
 
 /// How a call's media is encrypted between the people in it.
@@ -42,6 +69,17 @@ pub trait MediaConnection: Send + Sync {
     /// Sets the key the participant `identity` encrypts its frames with,
     /// at `index` of its key ring.
     fn set_key(&self, identity: &str, index: u8, key: Vec<u8>);
+    /// Starts publishing this device's microphone on the connection, muted
+    /// or live. Where the operating system has yet to be asked for the
+    /// microphone, it is asked first. How it went comes as
+    /// [`MediaEvent::MicrophoneSent`] or [`MediaEvent::MicrophoneNotSent`],
+    /// however long the answer takes.
+    fn publish_microphone(&mut self, muted: bool);
+    /// Stops or resumes sending the published microphone; capture goes on.
+    fn set_muted(&self, muted: bool);
+    /// Plays the participant `identity` at `volume` from here on, also
+    /// when they aren't on the connection yet.
+    fn set_volume(&self, identity: &str, volume: PlayedVolume);
     /// What happens to the connection next; `None` once it has ended. No
     /// event is lost when the future is dropped before it resolves.
     async fn next_event(&mut self) -> Option<MediaEvent>;
@@ -59,6 +97,35 @@ pub enum MediaEvent {
     Reconnected,
     /// The connection is over.
     Ended(MediaEnd),
+    /// This device's microphone is published.
+    MicrophoneSent,
+    /// This device's microphone couldn't be published.
+    MicrophoneNotSent(MicrophoneError),
+    /// Who on the connection is speaking and who is muted, this device
+    /// included: everyone it carries, whole, each time one changes.
+    Voices(Vec<MediaVoice>),
+    /// The device in use went away and another took over.
+    DeviceFellBack {
+        /// Whether it captured or played.
+        direction: AudioDirection,
+        /// The name of the device that went away.
+        gone: String,
+        /// The name of the device in use now.
+        now: String,
+    },
+    /// The machine's audio inputs changed.
+    InputsChanged,
+}
+
+/// How one participant on a connection sounds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaVoice {
+    /// The participant's identity on the backend.
+    pub identity: String,
+    /// How loud they are speaking; `None` while they aren't.
+    pub speaking: Option<Level>,
+    /// Whether their microphone is muted or not published.
+    pub muted: bool,
 }
 
 /// Why a connection ended by itself.
@@ -98,4 +165,30 @@ pub enum MediaError {
         /// The engine's own words.
         message: String,
     },
+}
+
+/// Why this device's microphone couldn't be published.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum MicrophoneError {
+    /// The operating system refused this app the microphone.
+    #[error("the operating system refused access to the microphone")]
+    Refused,
+    /// This machine has no audio input.
+    #[error("this machine has no audio input")]
+    NoInputDevice,
+    /// The audio input couldn't be opened, in the engine's own words.
+    #[error("the audio input couldn't be opened: {message}")]
+    InputNotOpened { message: String },
+    /// The backend didn't take the track, in the engine's own words.
+    #[error("the call backend didn't take the microphone: {message}")]
+    NotTaken { message: String },
+}
+
+/// A chosen audio device couldn't be captured from or played on, in the
+/// engine's own words.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("the audio device couldn't be used: {message}")]
+pub struct DeviceNotUsed {
+    /// The engine's own text.
+    pub message: String,
 }

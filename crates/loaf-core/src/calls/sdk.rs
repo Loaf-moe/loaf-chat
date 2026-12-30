@@ -9,6 +9,7 @@ use core::time::Duration;
 
 use matrix_sdk::config::RequestConfig;
 use matrix_sdk::deserialized_responses::{EncryptionInfo, RawSyncOrStrippedState, SyncOrStrippedState};
+use matrix_sdk::encryption::identities::Device;
 use matrix_sdk::event_handler::EventHandlerDropGuard;
 use matrix_sdk::reqwest::StatusCode;
 use matrix_sdk::ruma::api::client::account::request_openid_token;
@@ -28,7 +29,8 @@ use matrix_sdk::ruma::room::RoomType;
 use matrix_sdk::ruma::serde::Raw;
 use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedUserId};
 use matrix_sdk::sync::{JoinedRoomUpdate, RoomUpdate, State};
-use matrix_sdk::{EncryptionState, Error, HttpError, Room, RoomState};
+use matrix_sdk::{Client, EncryptionState, Error, HttpError, Room, RoomState, StoreError};
+use matrix_sdk_base::crypto::CollectStrategy;
 use serde_json::Value;
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
@@ -38,12 +40,52 @@ use super::backends::Backend;
 use super::identity::MediaIdentity;
 use super::keys::{MEDIA_KEY_EVENT, MediaKey};
 use super::membership::{DelayError, DelayedLeave, LEAVE_DELAY, MEMBERSHIP_LIFETIME, MembershipRequests};
+use super::own_key::{KeySend, KeySends, OwnKey, Recipient};
 use super::token::{CallToken, OpenIdToken, request_token_until_reached};
 use crate::ports::media_engine::MediaEncryption;
 use crate::rooms::RoomId;
 #[cfg(any(test, feature = "test-support"))]
 use crate::session::Seam;
 use crate::session::{MatrixClient, Refusal, Unreachable, UserId, server_error};
+
+/// The key the account's store keeps the audio settings under.
+const CALL_AUDIO: &[u8] = b"moe.loaf.call_audio";
+
+/// The audio settings as the account's store keeps them. Sign-out deletes
+/// the store, and them with it.
+#[derive(Clone)]
+pub(crate) struct StoredAudio(Client);
+
+impl StoredAudio {
+    /// What `client`'s store keeps of the audio settings.
+    pub(crate) fn new(client: &MatrixClient) -> Self {
+        Self(client.sdk().clone())
+    }
+
+    /// The kept settings as they were written; `None` when none are kept
+    /// or the store won't say.
+    pub(crate) async fn read(&self) -> Option<Vec<u8>> {
+        self.0
+            .state_store()
+            .get_custom_value(CALL_AUDIO)
+            .await
+            .inspect_err(|error| tracing::warn!(%error, "the store couldn't read the kept audio settings"))
+            .ok()
+            .flatten()
+    }
+
+    /// Keeps `settings` as the audio settings.
+    ///
+    /// # Errors
+    ///
+    /// The store wouldn't take them.
+    pub(crate) async fn write(&self, settings: Vec<u8>) -> Result<(), StoreError> {
+        self.0
+            .state_store()
+            .set_custom_value_no_read(CALL_AUDIO, settings)
+            .await
+    }
+}
 
 /// A voice channel the account has joined, as this device takes part in
 /// its call.
@@ -61,6 +103,10 @@ pub(crate) struct CallRoom {
 
 /// Another device in a call.
 pub(crate) struct OtherMember {
+    /// Whose device it is.
+    pub user: UserId,
+    /// The device's id.
+    pub device: String,
     /// Its identity on the backend.
     pub identity: MediaIdentity,
     /// The backend it is on, or why its membership names none.
@@ -73,10 +119,24 @@ impl OtherMember {
     /// The device whose `membership` is one of those in `event`.
     fn new(event: &OriginalSyncStateEvent<CallMemberEventContent>, membership: &MembershipData<'_>) -> Self {
         let user = UserId::from(&*event.sender);
+        let device = membership.device_id().to_string();
         Self {
-            identity: MediaIdentity::new(&user, membership.device_id().as_str()),
+            identity: MediaIdentity::new(&user, &device),
             since: membership.created_ts().unwrap_or(event.origin_server_ts),
-            backend: preferred_backend(membership, user),
+            backend: preferred_backend(membership, user.clone()),
+            user,
+            device,
+        }
+    }
+}
+
+impl From<&OtherMember> for Recipient {
+    /// The device `member` is, as keys are sent to it.
+    fn from(member: &OtherMember) -> Self {
+        Self {
+            user: member.user.clone(),
+            device: member.device.clone(),
+            joined_ms: member.since.get().into(),
         }
     }
 }
@@ -149,6 +209,13 @@ impl CallRoom {
     /// The channel's room id.
     pub(crate) const fn id(&self) -> &RoomId {
         &self.id
+    }
+
+    /// The account, and this device's identity on a backend.
+    pub(crate) fn own_identity(&self) -> (UserId, MediaIdentity) {
+        let user = UserId::from(&*self.user);
+        let identity = MediaIdentity::new(&user, self.device.as_str());
+        (user, identity)
     }
 
     /// Whether the account is in the room.
@@ -426,6 +493,106 @@ impl CallRoom {
     }
 }
 
+impl CallRoom {
+    /// The key `key` of this device, as it is sent and set.
+    pub(crate) fn own_media_key(&self, key: &OwnKey) -> MediaKey {
+        MediaKey::of_device(
+            &self.id,
+            &UserId::from(&*self.user),
+            self.device.as_str(),
+            key.index,
+            key.key.clone(),
+        )
+    }
+
+    /// The devices of `recipients` as the crypto store knows them, and the
+    /// recipients it knows no device for. The homeserver is asked once for
+    /// the devices of a user with one it doesn't know: someone who joined a
+    /// moment ago from a new device.
+    async fn devices_of(&self, recipients: &[Recipient]) -> (Vec<Device>, Vec<Recipient>) {
+        let encryption = self.room.client().encryption();
+        let mut asked: Vec<&UserId> = Vec::new();
+        let mut devices = Vec::new();
+        let mut unknown = Vec::new();
+        for recipient in recipients {
+            let mut device = self.device_of(recipient).await;
+            if device.is_none() && !asked.contains(&&recipient.user) {
+                asked.push(&recipient.user);
+                if let Ok(user) = OwnedUserId::try_from(recipient.user.as_str())
+                    && let Err(error) = encryption.request_user_identity(&user).await
+                {
+                    tracing::warn!(%error, user = recipient.user.as_str(), "couldn't ask for a user's devices");
+                }
+                device = self.device_of(recipient).await;
+            }
+            match device {
+                Some(device) => devices.push(device),
+                None => unknown.push(recipient.clone()),
+            }
+        }
+        (devices, unknown)
+    }
+
+    /// The device `recipient` is, when the crypto store knows it.
+    async fn device_of(&self, recipient: &Recipient) -> Option<Device> {
+        let user = OwnedUserId::try_from(recipient.user.as_str()).ok()?;
+        let device = OwnedDeviceId::from(recipient.device.as_str());
+        let found = self.room.client().encryption().get_device(&user, &device).await;
+        found
+            .inspect_err(|error| tracing::warn!(%error, "couldn't read a device from the crypto store"))
+            .ok()
+            .flatten()
+    }
+}
+
+impl KeySends for CallRoom {
+    async fn send_key(&self, key: &OwnKey, recipients: &[Recipient]) -> KeySend {
+        let (devices, mut not_sent) = self.devices_of(recipients).await;
+        if devices.is_empty() {
+            return KeySend { not_sent, error: None };
+        }
+        let content = self.own_media_key(key).content();
+        let Ok(content) = Raw::new(&content).map(Raw::cast_unchecked) else {
+            // A JSON value always serialises.
+            return KeySend {
+                not_sent: recipients.to_vec(),
+                error: None,
+            };
+        };
+        // Every device with a membership gets the key, verified or not, as
+        // Element Call sends it.
+        let sent = self
+            .room
+            .client()
+            .encryption()
+            .encrypt_and_send_raw_to_device(
+                devices.iter().collect(),
+                MEDIA_KEY_EVENT,
+                content,
+                CollectStrategy::AllDevices,
+            )
+            .await;
+        match sent {
+            Ok(missed) => {
+                let missed = recipients.iter().filter(|recipient| {
+                    missed.iter().any(|(user, device)| {
+                        (user.as_str(), device.as_str()) == (recipient.user.as_str(), recipient.device.as_str())
+                    })
+                });
+                not_sent.extend(missed.cloned());
+                KeySend { not_sent, error: None }
+            }
+            Err(error) => {
+                tracing::warn!(%error, "couldn't send the call's key");
+                KeySend {
+                    not_sent: recipients.to_vec(),
+                    error: Some(self.homeserver_error(&error)),
+                }
+            }
+        }
+    }
+}
+
 impl MembershipRequests for CallRoom {
     async fn send_membership(&self, backend: &Backend) -> Result<(), CallError> {
         self.send_as_member(&self.membership_on(backend, None, MEMBERSHIP_LIFETIME))
@@ -681,6 +848,17 @@ impl From<request_openid_token::v3::Response> for OpenIdToken {
             expires_in: answer.expires_in.as_secs(),
         }
     }
+}
+
+/// Has `client`'s store hold `value` as its audio settings, whatever it
+/// is, for tests of a value that can't be read.
+///
+/// # Errors
+///
+/// The store wouldn't take it.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) async fn keep_call_audio(client: &MatrixClient, value: Vec<u8>) -> Result<(), StoreError> {
+    StoredAudio::new(client).write(value).await
 }
 
 #[cfg(test)]

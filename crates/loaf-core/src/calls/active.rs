@@ -10,19 +10,27 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use futures_util::FutureExt as _;
 use futures_util::future::{BoxFuture, join, ready};
 use tokio::select;
-use tokio::sync::watch;
+use tokio::sync::{Notify, broadcast, watch};
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 use super::backends::Backend;
-use super::connections::{CallMedia, Connections, MediaHealth};
+use super::connections::{CallAudio, CallMedia, Connections, MediaHealth};
+use super::devices::{DeviceFallback, DeviceFallbacks, choose_device};
 use super::membership::Membership;
 use super::run::{CallEnd, CallRun};
-use super::sdk::CallRoom;
-use super::{Call, CallError, CallStage, CallStatus, CallStatuses};
+use super::sdk::{CallRoom, StoredAudio};
+#[cfg(any(test, feature = "test-support"))]
+use super::settings::KeptSettings;
+use super::settings::{AudioSettingsChanges, keep_settings, load_settings};
+use super::voices::Voices;
+use super::{
+    AudioDevices, AudioDevicesError, AudioDirection, AudioSettings, Call, CallError, CallStage, CallStatus,
+    CallStatuses, DeviceChoice, PersonVolume, Voice, Volume,
+};
 use crate::core::CoreRuntime;
 use crate::ports::media_engine::{MediaEncryption, MediaEngine};
 use crate::rooms::RoomId;
-use crate::session::MatrixClient;
+use crate::session::{MatrixClient, UserId};
 
 /// The signed-in account's call: the one it is in, and joining and
 /// leaving. Dropping it leaves the call.
@@ -35,6 +43,14 @@ pub(crate) struct CallsService {
     media: Arc<dyn MediaEngine>,
     /// The status the apps observe.
     status: watch::Sender<CallStatus>,
+    /// The audio settings the apps observe, which the store keeps.
+    audio: watch::Sender<AudioSettings>,
+    /// Notified each time the microphone may be publishable again.
+    microphone_retries: Arc<Notify>,
+    /// Who in the call is speaking and who is muted, as the apps observe it.
+    voices: watch::Sender<Vec<Voice>>,
+    /// Where the calls report a device that fell back.
+    fallbacks: broadcast::Sender<DeviceFallback>,
     /// The calls the homeserver may still hold something of.
     calls: Mutex<RunningCalls>,
 }
@@ -87,15 +103,110 @@ impl RunningCalls {
 
 impl CallsService {
     /// The calls of the account signed in on `client`, in none yet, with
-    /// their media carried by `media`.
-    pub(crate) fn new(client: &MatrixClient, media: Arc<dyn MediaEngine>, runtime: Arc<CoreRuntime>) -> Self {
+    /// their media carried by `media`. The audio settings are the ones the
+    /// account's store keeps, which `media` is told of, and each change of
+    /// them is kept from here on.
+    pub(crate) async fn new(client: &MatrixClient, media: Arc<dyn MediaEngine>, runtime: Arc<CoreRuntime>) -> Self {
+        let stored = StoredAudio::new(client);
+        let settings = load_settings(&stored).await;
+        media.set_microphone_volume(settings.microphone_volume);
+        choose_device(&*media, AudioDirection::Input, &settings.input);
+        choose_device(&*media, AudioDirection::Output, &settings.output);
+        let audio = watch::Sender::new(settings);
+        runtime.spawn(keep_settings(stored, audio.subscribe()));
         Self {
             runtime,
             client: client.clone(),
             media,
             status: watch::Sender::new(CallStatus::None),
+            audio,
+            microphone_retries: Arc::default(),
+            voices: watch::Sender::new(Vec::new()),
+            fallbacks: DeviceFallbacks::sender(),
             calls: Mutex::default(),
         }
+    }
+
+    /// Each device that falls back during a call, from here on.
+    pub(crate) fn device_fallbacks(&self) -> DeviceFallbacks {
+        DeviceFallbacks::of(&self.fallbacks)
+    }
+
+    /// Who in the account's call is speaking and who is muted, now and as
+    /// it changes.
+    pub(crate) fn voices(&self) -> Voices {
+        Voices::new(self.voices.subscribe())
+    }
+
+    /// The audio settings now and as they change.
+    pub(crate) fn audio(&self) -> AudioSettingsChanges {
+        AudioSettingsChanges::new(self.audio.subscribe())
+    }
+
+    /// The machine's audio devices as they are now.
+    ///
+    /// # Errors
+    ///
+    /// The machine's audio couldn't be read.
+    pub(crate) fn audio_devices(&self) -> Result<AudioDevices, AudioDevicesError> {
+        self.media.audio_devices()
+    }
+
+    /// Mutes or unmutes this device's microphone.
+    pub(crate) fn set_muted(&self, muted: bool) {
+        self.change_audio(|settings| settings.muted = muted);
+    }
+
+    /// Sets how loud the microphone is sent.
+    pub(crate) fn set_microphone_volume(&self, volume: Volume) {
+        self.change_audio(|settings| settings.microphone_volume = volume);
+        self.media.set_microphone_volume(volume);
+    }
+
+    /// Sets how loud every call is heard.
+    pub(crate) fn set_playback_volume(&self, volume: Volume) {
+        self.change_audio(|settings| settings.playback_volume = volume);
+    }
+
+    /// Sets how loud `person` is heard.
+    pub(crate) fn set_volume_of(&self, person: &UserId, volume: PersonVolume) {
+        self.change_audio(|settings| settings.set_volume_of(person, volume));
+    }
+
+    /// Captures from `choice`.
+    pub(crate) fn choose_input(&self, choice: DeviceChoice) {
+        choose_device(&*self.media, AudioDirection::Input, &choice);
+        self.change_audio(|settings| settings.input = choice);
+    }
+
+    /// Plays on `choice`.
+    pub(crate) fn choose_output(&self, choice: DeviceChoice) {
+        choose_device(&*self.media, AudioDirection::Output, &choice);
+        self.change_audio(|settings| settings.output = choice);
+    }
+
+    /// Whether the account's store holds the audio settings as they are
+    /// now, for tests that quit the app.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) async fn is_audio_kept(&self) -> bool {
+        let now = KeptSettings::from(&*self.audio.borrow());
+        KeptSettings::load(&StoredAudio::new(&self.client)).await == Some(now)
+    }
+
+    /// Has the call the account is in publish its microphone again, when
+    /// the operating system refused it or the machine had no input.
+    pub(crate) fn retry_microphone(&self) {
+        self.microphone_retries.notify_one();
+    }
+
+    /// Makes `change` to the audio settings, and tells whoever observes
+    /// them when it changed something.
+    fn change_audio(&self, change: impl FnOnce(&mut AudioSettings)) {
+        self.audio.send_if_modified(|settings| {
+            let before = settings.clone();
+            change(settings);
+            *settings != before
+        });
     }
 
     /// The call's status now and as it changes.
@@ -114,6 +225,7 @@ impl CallsService {
             return;
         }
         calls.leave();
+        self.forget_voices();
         let Some(room) = CallRoom::find(&self.client, id) else {
             self.status.send_replace(CallStatus::Ended {
                 room: id.clone(),
@@ -122,8 +234,19 @@ impl CallsService {
             });
             return;
         };
-        let media = Arc::clone(&self.media);
-        let (task, joined) = CallTask::new(room, media, self.status.clone(), calls.ends_in(id));
+        let engine = CallEngine {
+            engine: Arc::clone(&self.media),
+            audio: CallAudio {
+                settings: self.audio.subscribe(),
+                microphone_retries: Arc::clone(&self.microphone_retries),
+                fallbacks: self.fallbacks.clone(),
+            },
+        };
+        let observed = Observed {
+            status: self.status.clone(),
+            voices: self.voices.clone(),
+        };
+        let (task, joined) = CallTask::new(room, engine, observed, calls.ends_in(id));
         self.runtime.spawn(task.run());
         calls.joined = Some(joined);
     }
@@ -135,6 +258,7 @@ impl CallsService {
     pub(crate) fn leave(&self) -> impl Future<Output = ()> + Send + use<> {
         let mut calls = self.running();
         calls.leave();
+        self.forget_voices();
         self.status.send_if_modified(|status| {
             let is_active = matches!(status, CallStatus::Active(_));
             if is_active {
@@ -148,6 +272,17 @@ impl CallsService {
                 end.wait().await;
             }
         }
+    }
+
+    /// Reports nobody as speaking or muted: the account has left its call.
+    /// Called once the call's hold is let go of, so the call can't report
+    /// its voices after.
+    fn forget_voices(&self) {
+        self.voices.send_if_modified(|voices| {
+            let had_voices = !voices.is_empty();
+            voices.clear();
+            had_voices
+        });
     }
 
     /// The calls the homeserver may still hold something of. A poisoned
@@ -165,16 +300,24 @@ struct CallReport {
     call: Call,
     /// The status the apps observe.
     status: watch::Sender<CallStatus>,
+    /// Who is speaking and who is muted, as the apps observe it.
+    voices: watch::Sender<Vec<Voice>>,
     /// Cancelled once the account has left the call.
     left: CancellationToken,
 }
 
 impl CallReport {
-    /// Reports `call` to `status`, as the one the account is in, until
+    /// Reports `call` to `observed`, as the one the account is in, until
     /// `left` is cancelled.
-    fn new(call: Call, status: watch::Sender<CallStatus>, left: CancellationToken) -> Self {
+    fn new(call: Call, observed: Observed, left: CancellationToken) -> Self {
+        let Observed { status, voices } = observed;
         status.send_replace(CallStatus::Active(call.clone()));
-        Self { call, status, left }
+        Self {
+            call,
+            status,
+            voices,
+            left,
+        }
     }
 
     /// Reports how the call's media is encrypted.
@@ -183,15 +326,35 @@ impl CallReport {
         self.publish(CallStatus::Active(self.call.clone()));
     }
 
-    /// Reports how the joined call's media stands.
+    /// Reports how the joined call's media stands, when it isn't how it
+    /// stood.
     fn set_health(&mut self, health: MediaHealth) {
+        let call = &self.call;
+        if (call.connection, &call.unheard, &call.unsent) == (health.connection, &health.unheard, &health.unsent) {
+            return;
+        }
         self.call.connection = health.connection;
         self.call.unheard = health.unheard;
+        self.call.unsent = health.unsent;
         self.publish(CallStatus::Active(self.call.clone()));
+    }
+
+    /// Reports how everyone in the call sounds, when it is news and the
+    /// account holds the call. Whether it does is checked with the voices
+    /// locked, and the account lets go of the call before it forgets them.
+    fn set_voices(&self, voices: Vec<Voice>) {
+        self.voices.send_if_modified(|current| {
+            if self.left.is_cancelled() || *current == voices {
+                return false;
+            }
+            *current = voices;
+            true
+        });
     }
 
     /// Reports that the call ended by itself with `error`.
     fn end(self, error: CallError) {
+        self.set_voices(Vec::new());
         self.publish(CallStatus::Ended {
             room: self.call.room.clone(),
             error,
@@ -213,13 +376,21 @@ impl CallReport {
     }
 }
 
+/// What the apps observe of the account's call.
+struct Observed {
+    /// The call's status.
+    status: watch::Sender<CallStatus>,
+    /// Who is speaking and who is muted.
+    voices: watch::Sender<Vec<Voice>>,
+}
+
 /// One call, from its join until the homeserver has its leave and its media
 /// has closed.
 struct CallTask {
     /// The voice channel.
     room: CallRoom,
-    /// Carries the call's media.
-    media: Arc<dyn MediaEngine>,
+    /// Carries the call's media, on the account's audio.
+    media: CallEngine,
     /// Reports the call's status.
     report: CallReport,
     /// The ends of this account's earlier calls in the same room, whose
@@ -233,13 +404,8 @@ struct CallTask {
 impl CallTask {
     /// The task that joins the call of `room`, with media carried by `media`,
     /// once the calls of `earlier` are over; and the call as the account
-    /// holds it. Its join is reported to `status` from here on.
-    fn new(
-        room: CallRoom,
-        media: Arc<dyn MediaEngine>,
-        status: watch::Sender<CallStatus>,
-        earlier: Vec<CallEnd>,
-    ) -> (Self, JoinedCall) {
+    /// holds it. Its join is reported to `observed` from here on.
+    fn new(room: CallRoom, media: CallEngine, observed: Observed, earlier: Vec<CallEnd>) -> (Self, JoinedCall) {
         let left = CancellationToken::new();
         let (run, end) = CallRun::new();
         let joined = JoinedCall {
@@ -253,7 +419,7 @@ impl CallTask {
         let task = Self {
             room,
             media,
-            report: CallReport::new(call, status, left),
+            report: CallReport::new(call, observed, left),
             earlier,
             run,
         };
@@ -287,6 +453,14 @@ impl CallTask {
     }
 }
 
+/// What carries a call's media, and the audio it runs on.
+struct CallEngine {
+    /// Carries the media.
+    engine: Arc<dyn MediaEngine>,
+    /// The account's audio, as the call takes it.
+    audio: CallAudio,
+}
+
 /// How a call's task came out of the call.
 struct CallExit {
     /// What ended the call; `None` when the account left it.
@@ -311,7 +485,7 @@ impl CallExit {
 /// caller to withdraw.
 async fn take_part(
     room: CallRoom,
-    media: Arc<dyn MediaEngine>,
+    media: CallEngine,
     earlier: Vec<CallEnd>,
     membership: &mut Membership<CallRoom>,
     report: &mut CallReport,
@@ -349,13 +523,13 @@ async fn run_until<T>(left: &CancellationToken, work: impl Future<Output = T>) -
 /// The homeserver has no backend, couldn't be reached or refused.
 async fn open_connections(
     room: CallRoom,
-    media: Arc<dyn MediaEngine>,
+    media: CallEngine,
     report: &mut CallReport,
 ) -> Result<(Backend, Connections), CallError> {
     let own = room.own_backend().await?;
     let encryption = room.encryption().await?;
     report.set_encryption(encryption);
-    let connections = Connections::open(room, media, own.clone(), encryption).await?;
+    let connections = Connections::open(room, media.engine, own.clone(), encryption, media.audio).await?;
     Ok((own, connections))
 }
 
@@ -401,6 +575,7 @@ async fn stay_connected(
     let mut membership = pin!(membership);
     loop {
         report.set_health(media.health());
+        report.set_voices(media.voices());
         select! {
             refused = &mut membership => return Err(refused),
             stepped = media.step() => stepped?,
@@ -459,7 +634,12 @@ mod unit_tests {
             MediaHealth {
                 connection: CallConnection::Connected,
                 unheard: Vec::new(),
+                unsent: Vec::new(),
             }
+        }
+
+        fn voices(&self) -> Vec<Voice> {
+            Vec::new()
         }
     }
 
@@ -472,7 +652,11 @@ mod unit_tests {
         };
         let status = watch::Sender::new(CallStatus::None);
         let call = Call::joining(room("!a:x"), MediaEncryption::None);
-        let mut report = CallReport::new(call, status.clone(), CancellationToken::new());
+        let observed = Observed {
+            status: status.clone(),
+            voices: watch::Sender::new(Vec::new()),
+        };
+        let mut report = CallReport::new(call, observed, CancellationToken::new());
 
         let Err(error) = stay_connected(&mut SteadyMedia, ready(refused.clone()), &mut report).await;
         report.end(error);

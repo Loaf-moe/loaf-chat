@@ -12,8 +12,11 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard, Notify, watch};
 use url::Url;
 
+use crate::calls::{AudioDevices, AudioDevicesError, DeviceChoice, PlayedVolume, Volume};
 use crate::ports::auth_browser::{AuthBrowser, AuthBrowserError};
-use crate::ports::media_engine::{MediaConnection, MediaEncryption, MediaEngine, MediaError, MediaEvent};
+use crate::ports::media_engine::{
+    DeviceNotUsed, MediaConnection, MediaEncryption, MediaEngine, MediaError, MediaEvent, MicrophoneError,
+};
 use crate::ports::secret_store::{SecretStore, SecretStoreError};
 
 /// A `SecretStore` in memory that fails when a test says so.
@@ -222,6 +225,27 @@ pub struct FakeMediaEngine {
     held: watch::Sender<Option<String>>,
     /// Signalled each time a connect arrives, held or not.
     connect_arrived: Notify,
+    /// The machine's audio, as every connection sees it.
+    audio: Arc<Mutex<FakeAudio>>,
+}
+
+/// The machine's audio as a test set it and as the core left it.
+#[derive(Default)]
+struct FakeAudio {
+    /// The devices the machine has.
+    devices: AudioDevices,
+    /// Why the devices can't be read; `None` while they can.
+    devices_failure: Option<AudioDevicesError>,
+    /// Why no device can be moved to; `None` while each can.
+    choice_failure: Option<DeviceNotUsed>,
+    /// Why publishing the microphone fails; `None` while it works.
+    microphone_refusal: Option<MicrophoneError>,
+    /// The microphone volume set last.
+    microphone_volume: Volume,
+    /// The input chosen last.
+    input: DeviceChoice,
+    /// The output chosen last.
+    output: DeviceChoice,
 }
 
 /// A connection the fake engine made, as it stands.
@@ -234,6 +258,14 @@ struct MadeConnection {
     encryption: MediaEncryption,
     /// The keys set on it: identity, index, key.
     keys: Mutex<Vec<(String, u8, Vec<u8>)>>,
+    /// Whether the microphone was muted at each publish, oldest first.
+    published: Mutex<Vec<bool>>,
+    /// Whether the published microphone is muted; `None` before a publish.
+    muted: Mutex<Option<bool>>,
+    /// The volume set last for each identity.
+    volumes: Mutex<Vec<(String, PlayedVolume)>>,
+    /// The machine's audio.
+    audio: Arc<Mutex<FakeAudio>>,
     /// Whether it has been told to disconnect.
     disconnected: AtomicBool,
     /// Whether disconnecting it never finishes.
@@ -253,6 +285,12 @@ pub struct FakeConnection {
     pub encryption: MediaEncryption,
     /// The keys set on it: identity, index, key.
     pub keys: Vec<(String, u8, Vec<u8>)>,
+    /// Whether the microphone was muted at each publish, oldest first.
+    pub published: Vec<bool>,
+    /// Whether the published microphone is muted; `None` before a publish.
+    pub muted: Option<bool>,
+    /// The volume set last for each identity.
+    pub volumes: Vec<(String, PlayedVolume)>,
     /// Whether it has been told to disconnect.
     pub disconnected: bool,
 }
@@ -266,7 +304,47 @@ impl FakeMediaEngine {
             made: Mutex::new(Vec::new()),
             held: watch::Sender::new(None),
             connect_arrived: Notify::new(),
+            audio: Arc::default(),
         })
+    }
+
+    /// The machine has `devices` from here on.
+    pub fn set_devices(&self, devices: AudioDevices) {
+        lock(&self.audio).devices = devices;
+    }
+
+    /// Reading the machine's devices fails with `error` from here on.
+    pub fn fail_devices(&self, error: AudioDevicesError) {
+        lock(&self.audio).devices_failure = Some(error);
+    }
+
+    /// Moving to any device fails with `error` from here on.
+    pub fn fail_choices(&self, error: DeviceNotUsed) {
+        lock(&self.audio).choice_failure = Some(error);
+    }
+
+    /// Publishing the microphone fails with `error` from here on.
+    pub fn refuse_microphone(&self, error: MicrophoneError) {
+        lock(&self.audio).microphone_refusal = Some(error);
+    }
+
+    /// Publishing the microphone works from here on.
+    pub fn allow_microphone(&self) {
+        lock(&self.audio).microphone_refusal = None;
+    }
+
+    /// The microphone volume the core set last; full before it set one.
+    #[must_use]
+    pub fn microphone_volume(&self) -> Volume {
+        lock(&self.audio).microphone_volume
+    }
+
+    /// The input and the output the core chose last; the system default
+    /// before it chose one.
+    #[must_use]
+    pub fn chosen(&self) -> (DeviceChoice, DeviceChoice) {
+        let audio = lock(&self.audio);
+        (audio.input.clone(), audio.output.clone())
     }
 
     /// Every connect to a URL containing `host` fails with `error` from
@@ -331,6 +409,9 @@ impl FakeMediaEngine {
                 token: made.token.clone(),
                 encryption: made.encryption,
                 keys: lock(&made.keys).clone(),
+                published: lock(&made.published).clone(),
+                muted: *lock(&made.muted),
+                volumes: lock(&made.volumes).clone(),
                 disconnected: made.disconnected.load(Ordering::SeqCst),
             })
             .collect()
@@ -365,12 +446,46 @@ impl MediaEngine for FakeMediaEngine {
             token: token.to_owned(),
             encryption,
             keys: Mutex::new(Vec::new()),
+            published: Mutex::new(Vec::new()),
+            muted: Mutex::new(None),
+            volumes: Mutex::new(Vec::new()),
+            audio: Arc::clone(&self.audio),
             disconnected: AtomicBool::new(false),
             hangs: AtomicBool::new(false),
             events: Mutex::new(Some(events)),
         });
         lock(&self.made).push(Arc::clone(&made));
         Ok(Box::new(FakeMediaConnection { made, events: receiver }))
+    }
+
+    fn audio_devices(&self) -> Result<AudioDevices, AudioDevicesError> {
+        let audio = lock(&self.audio);
+        audio
+            .devices_failure
+            .clone()
+            .map_or_else(|| Ok(audio.devices.clone()), Err)
+    }
+
+    fn choose_input(&self, choice: &DeviceChoice) -> Result<(), DeviceNotUsed> {
+        let mut audio = lock(&self.audio);
+        if let Some(error) = audio.choice_failure.clone() {
+            return Err(error);
+        }
+        audio.input = choice.clone();
+        Ok(())
+    }
+
+    fn choose_output(&self, choice: &DeviceChoice) -> Result<(), DeviceNotUsed> {
+        let mut audio = lock(&self.audio);
+        if let Some(error) = audio.choice_failure.clone() {
+            return Err(error);
+        }
+        audio.output = choice.clone();
+        Ok(())
+    }
+
+    fn set_microphone_volume(&self, volume: Volume) {
+        lock(&self.audio).microphone_volume = volume;
     }
 }
 
@@ -386,6 +501,33 @@ struct FakeMediaConnection {
 impl MediaConnection for FakeMediaConnection {
     fn set_key(&self, identity: &str, index: u8, key: Vec<u8>) {
         lock(&self.made.keys).push((identity.to_owned(), index, key));
+    }
+
+    fn publish_microphone(&mut self, muted: bool) {
+        let refusal = lock(&self.made.audio).microphone_refusal.clone();
+        let outcome = if let Some(error) = refusal {
+            MediaEvent::MicrophoneNotSent(error)
+        } else {
+            lock(&self.made.published).push(muted);
+            *lock(&self.made.muted) = Some(muted);
+            MediaEvent::MicrophoneSent
+        };
+        // The connection holds the receiver, so a send can't fail; nothing
+        // is sent once a test has cut the events.
+        drop(lock(&self.made.events).as_ref().map(|events| events.send(outcome)));
+    }
+
+    fn set_muted(&self, muted: bool) {
+        let mut state = lock(&self.made.muted);
+        if state.is_some() {
+            *state = Some(muted);
+        }
+    }
+
+    fn set_volume(&self, identity: &str, volume: PlayedVolume) {
+        let mut volumes = lock(&self.made.volumes);
+        volumes.retain(|(known, _)| known != identity);
+        volumes.push((identity.to_owned(), volume));
     }
 
     async fn next_event(&mut self) -> Option<MediaEvent> {
