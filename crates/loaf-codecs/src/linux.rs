@@ -5,5 +5,6 @@
 pub(crate) mod gpu_picture;
 pub(crate) mod nvidia;
 pub(crate) mod packed;
+pub(crate) mod preview;
 pub(crate) mod vaapi_cros;
 pub(crate) mod vaapi_h264;

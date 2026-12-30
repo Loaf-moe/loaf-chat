@@ -40,6 +40,8 @@ pub mod row_list;
 pub mod segmented;
 pub mod select;
 pub mod selectable_text;
+#[cfg(target_os = "linux")]
+pub mod share_picker;
 pub mod slider;
 pub mod source_view;
 pub mod space_rail;

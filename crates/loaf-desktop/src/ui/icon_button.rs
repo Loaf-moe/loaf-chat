@@ -128,8 +128,8 @@ pub struct IconButton {
     active: bool,
     /// Faded and ignoring clicks.
     disabled: bool,
-    /// Whether hovering it shows its label.
-    has_tooltip: bool,
+    /// What hovering it shows: its label unless told otherwise.
+    tooltip: Option<SharedString>,
     /// What a click runs.
     on_click: Option<OnClick>,
 }
@@ -137,15 +137,16 @@ pub struct IconButton {
 impl IconButton {
     /// A medium ghost button showing `icon`, labelled `label`.
     pub fn new(id: impl Into<ElementId>, icon: IconName, label: impl Into<SharedString>) -> Self {
+        let label = label.into();
         Self {
             id: id.into(),
             icon,
-            label: label.into(),
+            tooltip: Some(label.clone()),
+            label,
             variant: IconVariant::Ghost,
             size: Size::Md,
             active: false,
             disabled: false,
-            has_tooltip: true,
             on_click: None,
         }
     }
@@ -180,8 +181,16 @@ impl IconButton {
 
     /// Shows no tooltip: for a control that does nothing here.
     #[must_use]
-    pub const fn without_tooltip(mut self) -> Self {
-        self.has_tooltip = false;
+    pub fn without_tooltip(mut self) -> Self {
+        self.tooltip = None;
+        self
+    }
+
+    /// Shows `words` as its tooltip in place of its label: for a control
+    /// that says why it does nothing.
+    #[must_use]
+    pub fn tooltip(mut self, words: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(words.into());
         self
     }
 
@@ -202,7 +211,6 @@ impl RenderOnce for IconButton {
         let live = !self.disabled;
         let side = self.size.height();
         let label = self.label.clone();
-        let tip = self.label.clone();
         let fill_label = self.label.clone();
         let fill_selector = move || {
             format!(
@@ -232,7 +240,7 @@ impl RenderOnce for IconButton {
                 button.border(LINE_CONTROL).border_color(edge)
             })
             .when(!live, |button| button.opacity(OPACITY_DISABLED))
-            .when(self.has_tooltip, |button| {
+            .when_some(self.tooltip, |button, tip| {
                 button.tooltip(move |window, cx| build_tooltip(tip.clone(), window, cx))
             })
             .when(live, |button| {

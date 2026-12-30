@@ -57,7 +57,7 @@ pub enum CameraControl {
 }
 
 /// How the screen share stands, as the share control shows it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShareControl {
     /// Nothing is shared: the control shares the screen.
     Off,
@@ -65,9 +65,12 @@ pub enum ShareControl {
     Starting,
     /// Shared: the control opens the share settings panel.
     Sharing,
-    /// This system's screen can't be shared: the control is disabled and
-    /// says nothing.
-    Unavailable,
+    /// This system's screen can't be shared: the control is disabled, its
+    /// tooltip saying why.
+    Unavailable {
+        /// Why, as the tooltip says it.
+        why: SharedString,
+    },
 }
 
 /// How the call settings panel stands, as the call settings control shows
@@ -203,14 +206,14 @@ impl CallControls {
     fn draw_share(share: ShareControl, press: Option<OnPress>) -> IconButton {
         let label = match share {
             ShareControl::Sharing => messages::SHARE_SETTINGS,
-            ShareControl::Off | ShareControl::Starting | ShareControl::Unavailable => messages::SHARE_SCREEN,
+            ShareControl::Off | ShareControl::Starting | ShareControl::Unavailable { why: _ } => messages::SHARE_SCREEN,
         };
         let control = IconButton::new("share", IconName::MonitorUp, label);
         let control = match share {
             ShareControl::Off => control,
             ShareControl::Starting => control.disabled(true),
             ShareControl::Sharing => control.active(true),
-            ShareControl::Unavailable => control.disabled(true).without_tooltip(),
+            ShareControl::Unavailable { why } => control.disabled(true).tooltip(why),
         };
         control.size(Size::Sm).on_click(move |_, window, cx| {
             if let Some(press) = &press {
@@ -415,7 +418,7 @@ mod unit_tests {
 
     impl Render for Section {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-            let controls = CallControls::new(self.microphone, self.camera, self.share)
+            let controls = CallControls::new(self.microphone, self.camera, self.share.clone())
                 .settings(self.settings)
                 .on_mute(counting(&self.presses, |presses| &presses.mute))
                 .on_camera(counting(&self.presses, |presses| &presses.camera))
@@ -520,9 +523,14 @@ mod unit_tests {
 
     #[gpui::test]
     fn a_share_that_is_starting_or_unavailable_cant_be_pressed(cx: &mut TestAppContext) {
-        for share in [ShareControl::Starting, ShareControl::Unavailable] {
+        for share in [
+            ShareControl::Starting,
+            ShareControl::Unavailable {
+                why: SharedString::from(messages::NO_GPU_EXPORT),
+            },
+        ] {
             let disabled = Section {
-                share,
+                share: share.clone(),
                 ..section("hangout", CallStage::Joined, false)
             };
             let (presses, cx) = open_section(cx, disabled);

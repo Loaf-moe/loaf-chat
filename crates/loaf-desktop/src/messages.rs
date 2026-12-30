@@ -540,6 +540,59 @@ pub const TURN_CAMERA_ON: &str = "turn camera on";
 pub const TURN_CAMERA_OFF: &str = "turn camera off";
 /// The label and tooltip of the control that shares the screen.
 pub const SHARE_SCREEN: &str = "share screen";
+/// The tooltip of the share control on a session that isn't an X session.
+pub const NO_X11_SESSION: &str =
+    "Can't share the screen: this isn't an X session, and screens are shared on Xorg only.";
+/// The tooltip of the share control on an X server that doesn't hand its
+/// picture to the GPU.
+pub const NO_GPU_EXPORT: &str =
+    "Can't share the screen: the X server doesn't hand its picture to the GPU (DRI3 with glamor is off).";
+/// The tooltip of the share control once the account has signed out.
+pub const SIGNED_OUT_SHARE: &str = "Can't share the screen: the account has signed out.";
+
+/// The tooltip of the share control on a machine with no VA-API encoder
+/// for a share on `device`.
+#[must_use]
+pub fn no_share_encoder(device: &str) -> String {
+    format!("Can't share the screen: no VA-API H.264 encoder with video processing on {device}.")
+}
+
+/// The title of the picker that asks what to share.
+pub const SHARE_YOUR_SCREEN: &str = "share your screen";
+/// The label above the picker's monitors.
+pub const SCREENS: &str = "screens";
+/// The picker's button that shares what is picked.
+pub const SHARE: &str = "share";
+/// The picker's hint beside its buttons.
+pub const DOUBLE_CLICK_SHARES: &str = "double-click shares at once";
+
+/// The line under a monitor's name in the picker: its size and, when
+/// there are others, where it sits among them and whether it stands
+/// upright.
+#[must_use]
+pub fn monitor_detail(width: u16, height: u16, place: Option<&str>) -> String {
+    let portrait = if height > width { ", portrait" } else { "" };
+    match place {
+        Some(place) => format!("{width} × {height} · {place}{portrait}"),
+        None if portrait.is_empty() => format!("{width} × {height}"),
+        None => format!("{width} × {height} · portrait"),
+    }
+}
+
+/// The tooltip of the share control on an X server that failed the
+/// capture's check: `failure`, in X's terms.
+#[must_use]
+pub fn x_server_failed(failure: &str) -> String {
+    format!("Can't share the screen: the X server failed the capture's check ({failure}).")
+}
+
+/// The tooltip of the share control on an X server that lacks the
+/// extension `name`.
+#[must_use]
+pub fn no_x_extension(name: &str) -> String {
+    format!("Can't share the screen: the X server lacks the {name} extension.")
+}
+
 /// The label and tooltip of the control that opens the share settings
 /// panel.
 pub const SHARE_SETTINGS: &str = "share settings";

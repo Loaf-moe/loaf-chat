@@ -4,6 +4,9 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 #[cfg(target_os = "linux")]
+use std::path::PathBuf;
+
+#[cfg(target_os = "linux")]
 use crate::backend::EncoderBackend as _;
 #[cfg(target_os = "linux")]
 use crate::encoder::{EncodedFrame, EncoderConfig, Keyframe};
@@ -128,6 +131,12 @@ pub(crate) fn assert_close(got: &Nv12Picture, wanted: &Nv12Picture) {
     }
 }
 
+/// The first render node VA-API opens, as a capture would name its GPU.
+#[cfg(target_os = "linux")]
+pub(crate) fn first_render_node() -> PathBuf {
+    kodecs_vaapi::DrmDeviceIterator::default().next().unwrap()
+}
+
 /// A packed RGB picture on the GPU whose grey rises from black at the left
 /// edge to white at the right, in a BGRX surface VA-API makes for it.
 #[cfg(target_os = "linux")]
@@ -189,4 +198,35 @@ pub(crate) fn grey_ramp_on_the_gpu(size: Size) -> GpuRgbPicture {
         },
     )
     .unwrap()
+}
+
+/// The limited-range luma of a grey of `shade`.
+#[cfg(target_os = "linux")]
+#[expect(
+    clippy::arithmetic_side_effects,
+    clippy::integer_division,
+    clippy::integer_division_remainder_used,
+    reason = "small numbers that make a test picture"
+)]
+fn luma_of_grey(shade: u8) -> u8 {
+    u8::try_from(16 + u32::from(shade) * 219 / 255).unwrap()
+}
+
+/// Asserts that `rows` are the grey ramp's luma across their width,
+/// within what H.264 and scaling lose.
+#[cfg(target_os = "linux")]
+#[expect(
+    clippy::arithmetic_side_effects,
+    clippy::integer_division,
+    clippy::integer_division_remainder_used,
+    reason = "small numbers that make a test picture"
+)]
+pub(crate) fn assert_ramp(rows: &[Vec<u8>]) {
+    for (y, row) in rows.iter().enumerate() {
+        let width = row.len();
+        for (x, got) in row.iter().enumerate().skip(4).take(width - 8) {
+            let wanted = luma_of_grey(u8::try_from(x * 255 / width).unwrap());
+            assert!(got.abs_diff(wanted) <= 8, "({x}, {y}): luma {got} for {wanted}");
+        }
+    }
 }

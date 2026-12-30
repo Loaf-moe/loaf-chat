@@ -61,7 +61,7 @@ pub(crate) use sdk::{extend_call_membership, forget_encryption, keep_call_settin
 pub use settings::{CallSettings, CallSettingsChanges};
 pub use share::{
     NotShared, ScreenSharing, ShareError, ShareFailure, ShareFailures, ShareFrameRate, SharePhase, ShareQuality,
-    ShareResolution, ShareState, ShareStep,
+    ShareResolution, ShareState, ShareStep, Unshareable,
 };
 pub use voices::Voices;
 
@@ -226,7 +226,9 @@ impl Calls {
     pub fn screen_sharing(&self) -> ScreenSharing {
         self.session
             .rooms_of(&self.device)
-            .map_or(ScreenSharing::Unavailable, |rooms| rooms.calls().screen_sharing())
+            .map_or(ScreenSharing::Unavailable(Unshareable::SignedOut), |rooms| {
+                rooms.calls().screen_sharing()
+            })
     }
 
     /// Each time this device's screen share couldn't be started or stopped

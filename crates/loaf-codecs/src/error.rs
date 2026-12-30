@@ -78,6 +78,10 @@ pub enum BackendError {
     #[cfg(target_os = "linux")]
     #[error("{0:#}")]
     VaApiEncode(#[from] VaApiEncodeError),
+    /// VA-API's video processor refused or failed a conversion.
+    #[cfg(target_os = "linux")]
+    #[error("VA-API's video processor: {0:#}")]
+    VideoProcessor(#[source] VaApiEncodeError),
     /// VA-API's decoder failed on a frame.
     #[cfg(target_os = "linux")]
     #[error("{0:#}")]

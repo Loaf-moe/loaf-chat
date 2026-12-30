@@ -5,20 +5,55 @@
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-pub use macos::{SCREEN_SHARING, SOUND_CHANNELS, SOUND_RATE, ScreenCapture, ScreenFrame};
+pub use macos::{SOUND_CHANNELS, SOUND_RATE, ScreenCapture, ScreenFrame};
 
-/// No capture: Linux's screen isn't shared.
-#[cfg(target_os = "linux")]
+/// Capture of a monitor on Xorg.
+#[cfg(all(target_os = "linux", feature = "x11"))]
+mod x11;
+#[cfg(all(target_os = "linux", feature = "x11"))]
+pub use x11::{SOUND_CHANNELS, SOUND_RATE, ScreenCapture, ScreenFrame, screen_sharing};
+
+/// No capture: without Xorg, Linux's screen isn't shared.
+#[cfg(all(target_os = "linux", not(feature = "x11")))]
 mod linux;
-#[cfg(target_os = "linux")]
-pub use linux::{SCREEN_SHARING, SOUND_CHANNELS, SOUND_RATE, ScreenCapture, ScreenFrame};
+#[cfg(all(target_os = "linux", not(feature = "x11")))]
+pub use linux::{SOUND_CHANNELS, SOUND_RATE, ScreenCapture, ScreenFrame, screen_sharing};
 
+/// Asking the person what to share, through Loaf's own picker.
+#[cfg(target_os = "linux")]
+pub mod picks;
+
+/// Whether this system's screen can be shared.
+#[cfg(target_os = "macos")]
+#[must_use]
+pub const fn screen_sharing() -> loaf_core::calls::ScreenSharing {
+    macos::SCREEN_SHARING
+}
+
+/// Where a Linux capture's pictures go: it encodes them itself.
+#[cfg(target_os = "linux")]
+#[cfg_attr(
+    not(feature = "x11"),
+    expect(dead_code, reason = "without Xorg the screen isn't captured into it")
+)]
+pub struct ShareOutput {
+    /// Where the encoded frames go to be sent.
+    pub frames: NativeVideoSource,
+    /// Where the sharer's own picture of the share goes.
+    pub feed: VideoFeed,
+}
+
+#[cfg(target_os = "linux")]
+use livekit::webrtc::video_source::native::NativeVideoSource;
 use loaf_core::calls::ShareError;
+
+#[cfg(target_os = "linux")]
+use crate::ui::video::VideoFeed;
 
 /// What a capture reports, on threads of the capture's.
 #[cfg_attr(
     target_os = "linux",
-    expect(dead_code, reason = "Linux captures nothing, so its capture only ever ends")
+    expect(dead_code, reason = "a Linux capture sends its frames itself, and has no sound yet")
 )]
 pub enum CaptureEvent<'sound> {
     /// The content is captured at this size, in pixels, from here on:
@@ -42,8 +77,11 @@ pub enum CaptureEvent<'sound> {
 /// Why a capture is over.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(
-    target_os = "linux",
-    expect(dead_code, reason = "Linux captures nothing, so its capture only ever fails")
+    all(target_os = "linux", not(feature = "x11")),
+    expect(
+        dead_code,
+        reason = "without Xorg, Linux captures nothing, so its capture only ever fails"
+    )
 )]
 pub enum CaptureEnd {
     /// The person ended it: picked nothing, or stopped it from the

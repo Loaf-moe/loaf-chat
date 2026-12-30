@@ -10,6 +10,8 @@ mod conversation;
 mod person_volume;
 mod profile_card;
 mod room;
+#[cfg(target_os = "linux")]
+mod share_pick;
 mod share_settings_panel;
 mod toasts;
 mod video_tile_menu;
@@ -97,6 +99,9 @@ pub struct Shell {
     call_channels: HashMap<RoomId, SharedString>,
     /// What went wrong, above the profile card.
     toasts: Entity<Toasts>,
+    /// The picker a share opens to ask what to share.
+    #[cfg(target_os = "linux")]
+    share_pick: Entity<share_pick::SharePick>,
     /// The panel over the profile card: the call settings or the share
     /// settings, and whether it is open.
     foot_panel: FootPanel,
@@ -495,6 +500,11 @@ impl Shell {
                 call_shown,
                 call_channels: HashMap::new(),
                 toasts: cx.new(|_| Toasts::default()),
+                #[cfg(target_os = "linux")]
+                share_pick: {
+                    let picks = cx.global::<Bridge>().share_picks().clone();
+                    cx.new(|cx| share_pick::SharePick::new(picks, window, cx))
+                },
                 foot_panel: FootPanel::Unopened,
                 reading_devices: None,
                 volume: VolumeShown::None,
@@ -1360,50 +1370,52 @@ impl Render for Shell {
                 // A shell already gone has nothing to open.
                 drop(shell.update(cx, |shell, cx| shell.pick(id, cx)));
             });
-        Surface::new(
-            div()
-                .relative()
-                .size_full()
-                .flex()
-                .flex_col()
-                .child(TitleBarRow)
-                .child(
-                    div().flex_1().min_h_0().flex().child(rail).child(InsetPanel::new(
-                        div()
-                            .flex()
-                            .size_full()
-                            .child(ChannelColumn::new(self.title(), &self.column))
-                            .child(Divider::Down)
-                            .child(self.draw_pane(cx)),
-                    )),
-                )
-                .child(
+        let page = div()
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(TitleBarRow)
+            .child(
+                div().flex_1().min_h_0().flex().child(rail).child(InsetPanel::new(
                     div()
-                        .debug_selector(|| "shell foot".to_owned())
-                        .absolute()
-                        .left(FOOT_INSET)
-                        .bottom(FOOT_INSET)
-                        .w(foot_width())
                         .flex()
-                        .flex_col()
-                        // The lists scroll behind the foot: a click on it
-                        // reaches no row there, and the wheel still scrolls
-                        // them.
-                        .block_mouse_except_scroll()
-                        .child(self.toasts.clone())
-                        .child(foot_panel)
-                        .on_children_prepainted(move |children, _, cx| {
-                            // This runs mid-draw, where a redraw request is
-                            // dropped: fitting the foot waits for the draw to
-                            // end, so its redraw is drawn.
-                            let height = height_of(&children);
-                            let measured = measured.clone();
-                            cx.defer(move |cx| {
-                                // A shell already gone has no lists to fit.
-                                drop(measured.update(cx, |shell, cx| shell.fit_foot(height, cx)));
-                            });
-                        }),
-                ),
-        )
+                        .size_full()
+                        .child(ChannelColumn::new(self.title(), &self.column))
+                        .child(Divider::Down)
+                        .child(self.draw_pane(cx)),
+                )),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "shell foot".to_owned())
+                    .absolute()
+                    .left(FOOT_INSET)
+                    .bottom(FOOT_INSET)
+                    .w(foot_width())
+                    .flex()
+                    .flex_col()
+                    // The lists scroll behind the foot: a click on it
+                    // reaches no row there, and the wheel still scrolls
+                    // them.
+                    .block_mouse_except_scroll()
+                    .child(self.toasts.clone())
+                    .child(foot_panel)
+                    .on_children_prepainted(move |children, _, cx| {
+                        // This runs mid-draw, where a redraw request is
+                        // dropped: fitting the foot waits for the draw to
+                        // end, so its redraw is drawn.
+                        let height = height_of(&children);
+                        let measured = measured.clone();
+                        cx.defer(move |cx| {
+                            // A shell already gone has no lists to fit.
+                            drop(measured.update(cx, |shell, cx| shell.fit_foot(height, cx)));
+                        });
+                    }),
+            );
+        // Linux has no system picker: Loaf asks what to share.
+        #[cfg(target_os = "linux")]
+        let page = page.child(self.share_pick.clone());
+        Surface::new(page)
     }
 }

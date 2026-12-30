@@ -27,6 +27,8 @@ use super::is_unanswered;
 use crate::platform::screen_capture::{
     CaptureEnd, CaptureEvent, SOUND_CHANNELS, SOUND_RATE, ScreenCapture, ScreenFrame,
 };
+#[cfg(target_os = "linux")]
+use crate::platform::screen_capture::{ShareOutput, picks::SharePicker};
 use crate::ui::video::VideoFeed;
 
 /// The name `LiveKit` knows the share's picture by.
@@ -53,6 +55,7 @@ const SHARE_ENCODING: VideoEncoding = VideoEncoding {
 /// The longest side, in pixels, `VideoToolbox` encodes as H.264 in
 /// hardware: on an M2 Max under macOS 27 it takes 4096 by 2560 and 2304
 /// by 4096 and makes no encoder for 4098 by 1000.
+#[cfg(target_os = "macos")]
 const HARDWARE_SIDE: u32 = 4096;
 
 /// What encodes the share's picture.
@@ -60,14 +63,20 @@ const HARDWARE_SIDE: u32 = 4096;
 enum PictureEncoder {
     /// H.264 through `VideoToolbox`, in hardware, which reads the
     /// capture's pixel buffer as it is.
+    #[cfg(target_os = "macos")]
     Hardware,
     /// VP8 in software, for a picture larger than the hardware takes: it
     /// costs a conversion to I420 and a software encode for each frame.
+    #[cfg(target_os = "macos")]
     Software,
+    /// H.264 the capture encodes itself, on the GPU, at a size it takes.
+    #[cfg(target_os = "linux")]
+    PreEncoded,
 }
 
 impl PictureEncoder {
     /// What encodes a picture `width` by `height` pixels.
+    #[cfg(target_os = "macos")]
     const fn taking(width: u32, height: u32) -> Self {
         if width <= HARDWARE_SIDE && height <= HARDWARE_SIDE {
             Self::Hardware
@@ -76,12 +85,22 @@ impl PictureEncoder {
         }
     }
 
+    /// What encodes a picture of any size: the capture.
+    #[cfg(target_os = "linux")]
+    const fn taking(_width: u32, _height: u32) -> Self {
+        Self::PreEncoded
+    }
+
     /// How a picture this encodes is published: one layer, up to the
     /// largest choice.
     fn options(self) -> TrackPublishOptions {
         let (video_codec, video_encoder) = match self {
+            #[cfg(target_os = "macos")]
             Self::Hardware => (VideoCodec::H264, VideoEncoderBackend::VideoToolbox),
+            #[cfg(target_os = "macos")]
             Self::Software => (VideoCodec::VP8, VideoEncoderBackend::Software),
+            #[cfg(target_os = "linux")]
+            Self::PreEncoded => (VideoCodec::H264, VideoEncoderBackend::PreEncoded),
         };
         TrackPublishOptions {
             source: TrackSource::Screenshare,
@@ -198,10 +217,13 @@ impl OutgoingFrames {
 }
 
 impl Picture {
-    /// A picture with no frame yet.
+    /// A picture with no frame yet. On Linux its frames arrive encoded.
     fn new() -> Self {
         Self {
+            #[cfg(target_os = "macos")]
             frames: NativeVideoSource::new(FIRST_SIZE, true),
+            #[cfg(target_os = "linux")]
+            frames: NativeVideoSource::new_encoded(FIRST_SIZE),
             outgoing: Arc::default(),
         }
     }
@@ -412,12 +434,25 @@ pub(super) async fn start_share(
     participant: LocalParticipant,
     quality: ShareQuality,
     switch: Arc<ShareSwitch>,
+    #[cfg(target_os = "linux")] picker: SharePicker,
 ) -> Result<ShareStart, ShareUnsent> {
     let picture = Picture::new();
     let (sound_track, sound) = make_sound();
     let feed = VideoFeed::new();
     let (report, mut reports) = unbounded_channel();
-    let capture = ScreenCapture::pick(quality, route_events(picture.clone(), feed.clone(), sound, report));
+    let events = route_events(picture.clone(), feed.clone(), sound, report);
+    #[cfg(target_os = "macos")]
+    let capture = ScreenCapture::pick(quality, events);
+    #[cfg(target_os = "linux")]
+    let capture = ScreenCapture::pick(
+        quality,
+        ShareOutput {
+            frames: picture.frames.clone(),
+            feed: feed.clone(),
+        },
+        picker,
+        events,
+    );
     // The size the pick is captured at says which encoder takes it.
     let first = select! {
         first = reports.recv() => first,
@@ -545,6 +580,7 @@ mod unit_tests {
         assert!(!switch.is_on());
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn frames_are_sent_only_while_the_published_encoder_takes_them() {
         let mut outgoing = OutgoingFrames::default();
@@ -564,6 +600,7 @@ mod unit_tests {
         assert!(outgoing.are_sent());
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn a_picture_longer_than_4096_on_a_side_is_encoded_in_software() {
         assert_eq!(PictureEncoder::taking(4096, 2560), PictureEncoder::Hardware);
@@ -573,6 +610,7 @@ mod unit_tests {
         assert_eq!(PictureEncoder::taking(2304, 4098), PictureEncoder::Software);
     }
 
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn a_size_the_capture_reports_says_which_encoder_takes_it() {
         let (report, mut reports) = unbounded_channel();
@@ -587,5 +625,16 @@ mod unit_tests {
             reports.recv().await,
             Some(CaptureReport::Resized(PictureEncoder::Software))
         ));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_linux_share_is_sent_as_one_layer_of_h264_the_capture_encoded() {
+        let options = PictureEncoder::taking(5120, 2880).options();
+
+        assert_eq!(options.source, TrackSource::Screenshare);
+        assert_eq!(options.video_codec, VideoCodec::H264);
+        assert_eq!(options.video_encoder, VideoEncoderBackend::PreEncoded);
+        assert!(!options.simulcast);
     }
 }

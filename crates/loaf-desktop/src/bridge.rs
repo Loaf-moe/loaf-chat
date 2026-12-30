@@ -23,8 +23,8 @@ use loaf_core::timeline::{
     Timeline, TimelineRow, TimelineState, Unsent,
 };
 
-use crate::platform::PortsError;
 use crate::platform::media_engine::PictureFrames;
+use crate::platform::{PortsError, SharePicks};
 use crate::ui::message_list::ListChange;
 
 /// The running core.
@@ -33,6 +33,8 @@ pub struct Bridge {
     core: Arc<Core>,
     /// The frames of the pictures the calls carry.
     frames: PictureFrames,
+    /// The requests to pick what to share.
+    picks: SharePicks,
 }
 
 impl Global for Bridge {}
@@ -63,16 +65,24 @@ impl From<PortsError> for BridgeError {
 impl Bridge {
     /// Starts the core, resolving once the stored session, if any, is
     /// restored. `frames` are those of the pictures the media engine in
-    /// `config` carries.
+    /// `config` carries, and `picks` the requests its shares make to pick
+    /// what to share.
     ///
     /// # Errors
     ///
     /// [`BridgeError::Core`] when the core can't start.
-    pub async fn start(config: CoreConfig, frames: PictureFrames) -> Result<Self, BridgeError> {
+    pub async fn start(config: CoreConfig, frames: PictureFrames, picks: SharePicks) -> Result<Self, BridgeError> {
         Ok(Self {
             core: Core::start(config).await?,
             frames,
+            picks,
         })
+    }
+
+    /// The requests the calls' shares make to pick what to share.
+    #[must_use]
+    pub const fn share_picks(&self) -> &SharePicks {
+        &self.picks
     }
 
     /// The frames of the pictures the calls carry.

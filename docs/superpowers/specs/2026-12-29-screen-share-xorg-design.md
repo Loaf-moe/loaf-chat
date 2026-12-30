@@ -95,7 +95,10 @@ does.
 
 ### A monitor
 
-1. Loaf opens its own X connection for the capture, apart from GPUI's.
+1. Loaf opens its own X connection for the capture, apart from GPUI's,
+   and asks DRI3 `Open` for the server's GPU. The availability check, the
+   encoder and the preview all use that GPU's render node, so on a
+   machine with two GPUs the buffer is read where it lives.
 2. On start it makes a pixmap the size of the monitor and exports it once
    with DRI3 `BuffersFromPixmap`: one DMA-BUF, XRGB8888, with the
    modifier the server reports.
@@ -133,7 +136,8 @@ last window stays shared.
 ### When a frame is made
 
 XDamage (`ReportNonEmpty`) on the monitor's root or the window, and cursor
-moves when the cursor is shown, wake the capture. A frame is made at most
+moves when the cursor is shown (XInput raw motion, XFixes cursor changes),
+wake the capture. A frame is made at most
 at the chosen frame rate, and only after a change; with no change, the
 last frame is sent again once a second, so late joiners and the call
 server's keyframe requests get a picture. A keyframe request makes a frame
@@ -141,9 +145,9 @@ at once.
 
 ### The picker's pictures
 
-While the picker is open, each monitor and window is drawn into a small
-pixmap by the server (RENDER with a scaling transform) and read back,
-about once a second. These pictures are the only CPU read of the screen,
+Each monitor and window is drawn into a small pixmap by the server (RENDER
+with a scaling transform) and read back as the picker opens, then about
+once a second while it is open. These pictures are the only CPU read of the screen,
 and only while the picker is open.
 
 ## Encode and send
@@ -162,11 +166,13 @@ and only while the picker is open.
   at 60.
 - The share is published through the pre-encoded path the camera uses
   (`NativeVideoSource::new_encoded`), as `TrackSource::Screenshare`. The
-  camera's encoder thread (`platform/media_engine/camera_encoder.rs`)
-  serves both. macOS keeps its own path through libwebrtc and
-  VideoToolbox.
-- The sharer's own picture is the video processor's NV12 output, exported
-  as a DMA-BUF and drawn by the same GPU path that draws received video.
+  capture's thread encodes each frame with the encoding step the camera's
+  encoder thread uses (`platform/media_engine/video_encoder.rs`). macOS
+  keeps its own path through libwebrtc and VideoToolbox.
+- The sharer's own picture is a second video-processor pass of the copied
+  picture to NV12 at the tile's size (at most 640×360, at most 30 a
+  second), exported as a DMA-BUF and drawn by the same GPU path that draws
+  received video.
 
 ## Copies per frame
 
@@ -206,8 +212,12 @@ As the wires draw it:
 ## Core
 
 - `ScreenSharing::Unavailable(Unshareable)`: why this machine can't
-  share. Variants: `NoX11Session`, `NoGpuExport` (DRI3 with glamor off),
-  `NoEncoder { device }` (no VA-API H.264 encoder with video processing).
+  share. Variants: `NoX11Session`, `NoXExtension { name }` (the server
+  lacks one the capture needs), `NoGpuExport` (DRI3 with glamor off, or
+  no render node for the server's GPU), `NoEncoder { device }` (no VA-API
+  H.264 encoder with video processing on the server's GPU),
+  `XServer { failure }` (a request the check makes failed, or a screen
+  that isn't 24 bits deep, in X's terms), `SignedOut`.
   The desktop says each as the tooltip.
 - Pause: `pause_share` and `resume_share`; `ShareState::On` says whether
   it is paused; the port's connection mutes and unmutes the share's

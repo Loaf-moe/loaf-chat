@@ -4,13 +4,14 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::num::NonZeroU32;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use kodecs_vaapi::Codec as VaApiCodec;
 use kodecs_vaapi::decode::{self, DecodeErrorKind};
 use kodecs_vaapi::encode::{self, H264Profile};
+use kodecs_vaapi::{Display, vpp};
 
-use crate::backend::{DecodeFailure, DecoderBackend, EncoderBackend};
+use crate::backend::{BackendName, DecodeFailure, DecoderBackend, EncoderBackend, EncoderOpener};
 use crate::encoder::{EncodedFrame, EncoderConfig, FrameKind, Keyframe};
 use crate::error::BackendError;
 use crate::linux::gpu_picture::GpuNv12Picture;
@@ -60,6 +61,13 @@ impl VaApiH264Encoder {
     /// Opens an encoder as a backend.
     pub(crate) fn open_backend(config: &EncoderConfig) -> Result<Box<dyn EncoderBackend>, BackendError> {
         Ok(Box::new(Self::open(config)?))
+    }
+
+    /// Opens encoders as backends on the render node at `device` only.
+    pub(crate) fn opener_on(device: PathBuf) -> EncoderOpener {
+        EncoderOpener::new(BackendName::VaApi, move |config| {
+            Ok(Box::new(Self::open_on(config, Some(device.clone()))?))
+        })
     }
 }
 
@@ -133,6 +141,33 @@ impl DecoderBackend for VaApiH264Decoder {
     }
 }
 
+/// Why a GPU doesn't encode H.264 from a picture in its buffer.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("no VA-API H.264 encoder with video processing on {device}")]
+pub struct NoGpuRgbEncoder {
+    /// The GPU's render node, such as `/dev/dri/renderD128`.
+    pub device: String,
+}
+
+/// Whether the GPU at the render node `device` encodes H.264 from an RGB
+/// picture in its buffer: its VA-API driver has an H.264 encoder and a
+/// video processor.
+///
+/// # Errors
+///
+/// [`NoGpuRgbEncoder`] naming `device` when it doesn't.
+pub fn gpu_rgb_encoding(device: &Path) -> Result<(), NoGpuRgbEncoder> {
+    let encodes = Display::open_drm_display(device)
+        .is_ok_and(|display| encode::probe(&display, VaApiCodec::H264).is_ok() && vpp::probe(&display).is_ok());
+    if encodes {
+        Ok(())
+    } else {
+        Err(NoGpuRgbEncoder {
+            device: device.display().to_string(),
+        })
+    }
+}
+
 /// What a failed frame says of the decoder: bytes it could not read leave
 /// it working, and anything else is the decoder's own failure.
 fn failure_of(error: decode::DecodeError) -> DecodeFailure {
@@ -152,12 +187,16 @@ fn failure_of(error: decode::DecodeError) -> DecodeFailure {
 
 #[cfg(test)]
 mod unit_tests {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use super::*;
+    use crate::encoder::Encoder;
     use crate::encoder::{EncodedFrame, FrameKind, Keyframe};
+    use crate::error::EncoderError;
     use crate::picture::{DecodedPicture, Size, Timestamp};
-    use crate::samples::{assert_close, config, gradient, grey_ramp_on_the_gpu, software_stream};
+    use crate::samples::{
+        assert_close, assert_ramp, config, first_render_node, gradient, grey_ramp_on_the_gpu, software_stream,
+    };
     use crate::software::h264::SoftwareDecoder;
 
     /// The picture the decoder gives for `frame`, which stays on the GPU.
@@ -212,17 +251,6 @@ mod unit_tests {
         assert_eq!(forced.kind, FrameKind::Key);
     }
 
-    /// The limited-range luma of a grey of `shade`.
-    #[expect(
-        clippy::arithmetic_side_effects,
-        clippy::integer_division,
-        clippy::integer_division_remainder_used,
-        reason = "small numbers that make a test picture"
-    )]
-    fn luma_of_grey(shade: u8) -> u8 {
-        u8::try_from(16 + u32::from(shade) * 219 / 255).unwrap()
-    }
-
     /// The software decoder's luma of `frame`, row by row.
     fn decoded_luma(frame: &EncodedFrame) -> (Size, Vec<Vec<u8>>) {
         let mut decoder = SoftwareDecoder::open();
@@ -242,22 +270,50 @@ mod unit_tests {
         (picture.size(), rows)
     }
 
-    /// Asserts that `rows` are the grey ramp's luma across their width,
-    /// within what H.264 and scaling lose.
-    #[expect(
-        clippy::arithmetic_side_effects,
-        clippy::integer_division,
-        clippy::integer_division_remainder_used,
-        reason = "small numbers that make a test picture"
-    )]
-    fn assert_ramp(rows: &[Vec<u8>]) {
-        for (y, row) in rows.iter().enumerate() {
-            let width = row.len();
-            for (x, got) in row.iter().enumerate().skip(4).take(width - 8) {
-                let wanted = luma_of_grey(u8::try_from(x * 255 / width).unwrap());
-                assert!(got.abs_diff(wanted) <= 8, "({x}, {y}): luma {got} for {wanted}");
-            }
-        }
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn vaapi_has_a_gpu_that_encodes_an_rgb_picture() {
+        assert_eq!(gpu_rgb_encoding(&first_render_node()), Ok(()));
+    }
+
+    #[test]
+    fn a_render_node_that_is_not_there_encodes_no_rgb_picture() {
+        let missing = Path::new("/dev/dri/no-such-render-node");
+
+        assert_eq!(
+            gpu_rgb_encoding(missing),
+            Err(NoGpuRgbEncoder {
+                device: "/dev/dri/no-such-render-node".to_owned()
+            })
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn an_encoder_opened_on_a_gpu_encodes_its_rgb_picture() {
+        let size = Size::new(1280, 720).unwrap();
+        let mut encoder = Encoder::open_on_gpu(config(size), &first_render_node()).unwrap();
+
+        let frame = encoder
+            .encode(&CapturedPicture::GpuRgb(grey_ramp_on_the_gpu(size)), Keyframe::Forced)
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(frame.kind, FrameKind::Key);
+        assert_ramp(&decoded_luma(&frame).1);
+    }
+
+    #[test]
+    fn an_encoder_on_a_gpu_that_is_not_there_doesnt_open() {
+        let size = Size::new(1280, 720).unwrap();
+
+        let opened = Encoder::open_on_gpu(config(size), Path::new("/dev/dri/no-such-render-node"));
+
+        let Err(EncoderError::NoEncoder { tried }) = opened else {
+            panic!("an encoder opened on a GPU that is not there");
+        };
+        let backends: Vec<_> = tried.iter().map(|failure| failure.backend).collect();
+        assert_eq!(backends, [BackendName::VaApi]);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 use loaf_core::calls::{
     CameraState, NotShared, ScreenSharing, ShareError, ShareFailure, ShareFailures, ShareFrameRate, SharePhase,
-    ShareQuality, ShareResolution, ShareState, ShareStep,
+    ShareQuality, ShareResolution, ShareState, ShareStep, Unshareable,
 };
 use loaf_core::fakes::ShareCall;
 use loaf_core::ports::media_engine::ShareUnsent;
@@ -455,7 +455,34 @@ async fn whether_the_screen_can_be_shared_is_the_engines_answer() {
     let fixture = account_in_lounge().await;
     assert_eq!(fixture.calls().screen_sharing(), ScreenSharing::Available);
 
-    fixture.device.media.forbid_screen_sharing();
+    for why in [
+        Unshareable::NoX11Session,
+        Unshareable::NoXExtension {
+            name: "DAMAGE".to_owned(),
+        },
+        Unshareable::NoGpuExport,
+        Unshareable::NoEncoder {
+            device: "/dev/dri/renderD128".to_owned(),
+        },
+        Unshareable::XServer {
+            failure: "X11 Setup: its screen is 30 bits deep, and only 24 is captured".to_owned(),
+        },
+    ] {
+        fixture.device.media.forbid_screen_sharing(why.clone());
 
-    assert_eq!(fixture.calls().screen_sharing(), ScreenSharing::Unavailable);
+        assert_eq!(fixture.calls().screen_sharing(), ScreenSharing::Unavailable(why));
+    }
+}
+
+#[tokio::test]
+async fn the_screen_isnt_shared_once_the_account_signed_out() {
+    let fixture = account_in_lounge().await;
+    let calls = fixture.calls();
+
+    account(&fixture.core).unwrap().sign_out().await;
+
+    assert_eq!(
+        calls.screen_sharing(),
+        ScreenSharing::Unavailable(Unshareable::SignedOut)
+    );
 }

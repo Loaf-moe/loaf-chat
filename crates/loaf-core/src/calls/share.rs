@@ -101,12 +101,42 @@ pub struct ShareQuality {
 }
 
 /// Whether this machine's screen can be shared.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScreenSharing {
     /// It can.
     Available,
-    /// What carries the call's media doesn't capture this system's screen.
-    Unavailable,
+    /// It can't, for this reason.
+    Unavailable(Unshareable),
+}
+
+/// Why this machine's screen can't be shared.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unshareable {
+    /// The account has signed out.
+    SignedOut,
+    /// The session isn't an X session, the one display server whose screen
+    /// is captured on Linux.
+    NoX11Session,
+    /// The X server lacks an extension the capture uses.
+    NoXExtension {
+        /// The extension's X name, such as `DAMAGE`.
+        name: String,
+    },
+    /// The X server doesn't hand its picture to the GPU: DRI3 with glamor
+    /// is off.
+    NoGpuExport,
+    /// No VA-API H.264 encoder with video processing opened on `device`.
+    NoEncoder {
+        /// The X server's render node, such as `/dev/dri/renderD128`.
+        device: String,
+    },
+    /// The X server failed a request the capture checks with, or has a
+    /// screen it doesn't capture.
+    XServer {
+        /// What failed, in X's terms, such as `X11 RRQueryVersion error 1:
+        /// Request`.
+        failure: String,
+    },
 }
 
 /// What a screen capture was doing when the system failed it.

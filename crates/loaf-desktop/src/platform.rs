@@ -38,15 +38,22 @@ pub enum PortsError {
     WebClient(#[from] WebClientError),
 }
 
-/// The ports for this platform, keeping the app's settings in `data_dir`,
-/// and the frames of the pictures its media engine's calls carry.
+/// The ports for this platform, keeping the app's settings in `data_dir`;
+/// the frames of the pictures its media engine's calls carry; and the
+/// requests to pick what to share its shares make.
 ///
 /// # Errors
 ///
 /// [`PortsError::SecretStore`] when the secret store couldn't be opened;
 /// [`PortsError::WebClient`] when the web client couldn't start.
-pub fn ports(data_dir: &Path) -> Result<(Platform, PictureFrames), PortsError> {
-    let media = media_engine::LiveKitEngine::default();
+pub fn ports(data_dir: &Path) -> Result<(Platform, PictureFrames, SharePicks), PortsError> {
+    #[cfg(target_os = "macos")]
+    let (media, picks) = (media_engine::LiveKitEngine::default(), SharePicks);
+    #[cfg(target_os = "linux")]
+    let (media, picks) = {
+        let (picker, requests) = screen_capture::picks::share_picks();
+        (media_engine::LiveKitEngine::new(picker), requests)
+    };
     let frames = media.picture_frames();
     let platform = Platform {
         secrets: Arc::new(secret_store::Keychain::new()?),
@@ -58,8 +65,17 @@ pub fn ports(data_dir: &Path) -> Result<(Platform, PictureFrames), PortsError> {
         settings: Arc::new(settings_store::SettingsFile::new(data_dir)),
         web_pages: Arc::new(HttpWebPages::public()?),
     };
-    Ok((platform, frames))
+    Ok((platform, frames, picks))
 }
+
+/// The requests to pick what to share that the app's window answers.
+#[cfg(target_os = "linux")]
+pub type SharePicks = screen_capture::picks::PickRequests;
+
+/// Nothing: macOS asks the system's picker.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SharePicks;
 
 /// What a `frust-auth-session` session reports, as the port's result: its
 /// callback URL, `Cancelled`, or `CouldntOpen` with the session's reason.

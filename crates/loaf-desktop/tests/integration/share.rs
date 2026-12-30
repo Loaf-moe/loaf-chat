@@ -3,16 +3,22 @@
 
 use core::time::Duration;
 
-use gpui::{TestAppContext, VisualTestContext};
-use loaf_core::calls::{PictureId, PictureKind, ShareError, ShareFrameRate, ShareQuality, ShareResolution, ShareStep};
+use gpui::{Modifiers, TestAppContext, VisualTestContext};
+use loaf_core::calls::{
+    PictureId, PictureKind, ShareError, ShareFrameRate, ShareQuality, ShareResolution, ShareStep, Unshareable,
+};
 use loaf_core::fakes::ShareCall;
 use loaf_core::ports::media_engine::{MediaEvent, MediaPicture, ShareUnsent};
 use loaf_desktop::messages;
 
 use crate::support::{
-    Ports, button, click, error_banner, icon_button, is_shown, person, text, wait_for, wait_until, wait_until_gone,
+    Ports, bounds, button, click, error_banner, icon_button, is_shown, person, text, tooltip, wait_for, wait_until,
+    wait_until_gone,
 };
 use crate::voice::{ALICE_IDENTITY, ERROR_SHOWS, Voice, join_hangout, open_with_everyone, right_click};
+
+/// Longer than GPUI waits before it shows a tooltip.
+const TOOLTIP_WAIT: Duration = Duration::from_secs(1);
 
 /// The debug label of the share settings panel.
 const SHARE_SETTINGS_PANEL: &str = "popover share settings";
@@ -256,13 +262,26 @@ fn the_same_failure_twice_is_said_twice(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_machine_whose_screen_cant_be_shared_has_the_control_disabled(cx: &mut TestAppContext) {
     let ports = Ports::new();
-    ports.media.forbid_screen_sharing();
+    ports.media.forbid_screen_sharing(Unshareable::NoGpuExport);
     let (cx, _voice) = open_in_call(cx, &ports);
 
     click(cx, &icon_button(messages::SHARE_SCREEN));
     cx.run_until_parked();
 
     assert_eq!(share_calls(&ports), []);
+}
+
+#[gpui::test]
+fn the_disabled_controls_tooltip_says_why_the_screen_cant_be_shared(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    ports.media.forbid_screen_sharing(Unshareable::NoGpuExport);
+    let (cx, _voice) = open_in_call(cx, &ports);
+
+    let middle = bounds(cx, &icon_button(messages::SHARE_SCREEN)).center();
+    cx.simulate_mouse_move(middle, None, Modifiers::none());
+    cx.executor().advance_clock(TOOLTIP_WAIT);
+
+    wait_for(cx, &tooltip(messages::NO_GPU_EXPORT));
 }
 
 #[gpui::test]

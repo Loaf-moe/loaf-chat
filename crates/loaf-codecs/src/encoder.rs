@@ -1,10 +1,16 @@
 //! Encoding a camera's pictures into H.264.
 
 use alloc::boxed::Box;
+#[cfg(target_os = "linux")]
+use alloc::vec;
 use alloc::vec::{IntoIter, Vec};
+#[cfg(target_os = "linux")]
+use std::path::Path;
 
 use crate::backend::{self, BackendName, EncoderBackend, EncoderOpener};
 use crate::error::{BackendFailure, EncoderError};
+#[cfg(target_os = "linux")]
+use crate::linux::vaapi_h264::VaApiH264Encoder;
 use crate::picture::{Bitrate, CapturedPicture, FrameRate, Size};
 
 /// Whether a frame must be one a stream can start from.
@@ -101,6 +107,17 @@ impl Encoder {
         Self::open_among(config, backend::encoders())
     }
 
+    /// Opens an encoder for `config` on VA-API's driver for the GPU at the
+    /// render node `device`, for pictures in that GPU's buffers. No other
+    /// backend reads them, so none takes over when it fails.
+    ///
+    /// # Errors
+    /// [`EncoderError::NoEncoder`] when the GPU's driver opens none.
+    #[cfg(target_os = "linux")]
+    pub fn open_on_gpu(config: EncoderConfig, device: &Path) -> Result<Self, EncoderError> {
+        Self::open_among(config, vec![VaApiH264Encoder::opener_on(device.to_path_buf())])
+    }
+
     /// Opens an encoder for `config` on the first of `openers` that opens
     /// one.
     pub(crate) fn open_among(config: EncoderConfig, openers: Vec<EncoderOpener>) -> Result<Self, EncoderError> {
@@ -121,6 +138,12 @@ impl Encoder {
     #[must_use]
     pub const fn backend(&self) -> BackendName {
         self.name
+    }
+
+    /// The size of the frames it makes.
+    #[must_use]
+    pub const fn size(&self) -> Size {
+        self.config.size()
     }
 
     /// Encodes `picture` into one frame, a keyframe when `wanted` forces

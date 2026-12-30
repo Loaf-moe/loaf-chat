@@ -55,7 +55,11 @@ run = "cargo nextest run --workspace --locked --lib --bins"
 
 [tasks."test:vaapi"]
 description = "Run the codec, renderer and drawing tests that need a GPU with VA-API (written against AMD's driver), which CI has none of"
-run = "cargo nextest run -p loaf-codecs -p gpui-fork-tests -p loaf-desktop --locked --run-ignored ignored-only -E 'test(linux::vaapi) | test(without_the_driver) | test(video_gpu) | test(a_picture_the_gpu_decoded)'"
+run = "cargo nextest run -p loaf-codecs -p gpui-fork-tests -p loaf-desktop --locked --run-ignored ignored-only -E 'test(linux::vaapi) | test(linux::preview) | test(without_the_driver) | test(video_gpu) | test(a_picture_the_gpu_decoded)'"
+
+[tasks."test:xorg"]
+description = "Run the screen capture tests that need an Xorg session and a VA-API GPU, which CI has none of"
+run = "cargo nextest run -p loaf-desktop --locked --run-ignored ignored-only -E 'test(screen_capture::x11)'"
 
 [tasks."test:nvidia"]
 description = "Run the codec tests that need an NVIDIA card, which CI has none of"
