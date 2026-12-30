@@ -6,8 +6,8 @@ use core::time::Duration;
 
 use loaf_core::calls::{
     AudioDevices, AudioDevicesError, Call, CallConnection, CallError, CallSettings, CallStage, CallStatus,
-    CallStatuses, Calls, CameraChoice, DeviceChoice, DeviceName, Level, NotHeard, PersonVolume, PersonVolumes,
-    PlayedVolume, ShareQuality, Voice, Volume,
+    CallStatuses, Calls, CameraChoice, DeviceChoice, DeviceName, Level, MicrophoneProcessing, NotHeard, PersonVolume,
+    PersonVolumes, PlayedVolume, ShareQuality, Voice, Volume,
 };
 use loaf_core::core::Core;
 use loaf_core::fakes::{FakeConnection, FakeMediaEngine};
@@ -39,6 +39,8 @@ mod camera;
 mod devices;
 /// This device's key in an encrypted call.
 mod own_key;
+/// Whether this device plays the call's sound.
+mod playback;
 /// This device's screen share.
 mod share;
 
@@ -1926,6 +1928,17 @@ fn change_every_setting(calls: &Calls) {
     calls.set_volume_of(&carol_id(), PersonVolume::try_from(150).unwrap());
     calls.choose_input(device_named("Yeti Nano"));
     calls.choose_output(device_named("Headphones"));
+    calls.set_microphone_processing(echo_cancellation_only());
+}
+
+/// Every microphone process off but echo cancellation.
+fn echo_cancellation_only() -> MicrophoneProcessing {
+    MicrophoneProcessing {
+        high_pass: false,
+        noise_suppression: false,
+        gain_control: false,
+        ..MicrophoneProcessing::default()
+    }
 }
 
 /// The settings after [`change_every_setting`], `muted` or not.
@@ -1938,6 +1951,7 @@ fn changed_settings(muted: bool) -> CallSettings {
         output: device_named("Headphones"),
         camera: CameraChoice::SystemDefault,
         share: ShareQuality::default(),
+        microphone_processing: echo_cancellation_only(),
         volumes: [(carol_id(), PersonVolume::try_from(150).unwrap())]
             .into_iter()
             .collect(),
@@ -1980,6 +1994,7 @@ async fn the_settings_outlast_the_session_and_mute_doesnt() {
 
     assert_eq!(settings_of(&fixture.calls()).await, changed_settings(false));
     assert_eq!(fixture.device.media.microphone_volume(), Volume::try_from(40).unwrap());
+    assert_eq!(fixture.device.media.microphone_processing(), echo_cancellation_only());
     assert_eq!(
         fixture.device.media.chosen(),
         (device_named("Yeti Nano"), device_named("Headphones"))
@@ -2018,8 +2033,10 @@ async fn a_volume_and_a_device_reach_the_engine_outside_a_call() {
     calls.set_microphone_volume(Volume::try_from(40).unwrap());
     calls.choose_input(device_named("Yeti Nano"));
     calls.choose_output(device_named("Headphones"));
+    calls.set_microphone_processing(echo_cancellation_only());
 
     assert_eq!(fixture.device.media.microphone_volume(), Volume::try_from(40).unwrap());
+    assert_eq!(fixture.device.media.microphone_processing(), echo_cancellation_only());
     assert_eq!(
         fixture.device.media.chosen(),
         (device_named("Yeti Nano"), device_named("Headphones"))

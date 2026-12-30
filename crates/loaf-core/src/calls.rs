@@ -47,13 +47,13 @@ use tokio::sync::watch;
 
 pub(crate) use active::CallsService;
 pub use audio::{
-    AudioDevices, AudioDevicesError, AudioDirection, DeviceChoice, DeviceName, Level, PercentOutOfRange, PersonVolume,
-    PersonVolumes, PlayedVolume, Voice, Volume,
+    AudioDevices, AudioDevicesError, AudioDirection, DeviceChoice, DeviceName, Level, MicrophoneProcessing,
+    PercentOutOfRange, PersonVolume, PersonVolumes, PlayedVolume, Voice, Volume,
 };
 pub use camera::{
     Camera, CameraChoice, CameraError, CameraFailures, CameraId, CameraState, CameraStep, Cameras, NotSeen, SessionPart,
 };
-pub use devices::{DeviceFallback, DeviceFallbacks};
+pub use devices::{DeviceSwitch, DeviceSwitches};
 pub use pictures::{Picture, PictureId, PictureKind, PictureSender, Pictures};
 pub use reports::Reports;
 #[cfg(any(test, feature = "test-support"))]
@@ -128,6 +128,11 @@ impl Calls {
     /// Sets how loud the microphone is sent.
     pub fn set_microphone_volume(&self, volume: Volume) {
         self.tell_calls(|calls| calls.set_microphone_volume(volume));
+    }
+
+    /// Sets what the microphone's sound goes through before it is sent.
+    pub fn set_microphone_processing(&self, processing: MicrophoneProcessing) {
+        self.tell_calls(|calls| calls.set_microphone_processing(processing));
     }
 
     /// Sets how loud every call is heard.
@@ -274,14 +279,14 @@ impl Calls {
     }
 
     /// Each device that goes away while a call uses it, with the one that
-    /// took over, as it happens: the system's default takes over, and the
-    /// choice stays for the next call.
+    /// took over, and each chosen device that comes back and is in use
+    /// again, as it happens. The choice stays for the next call.
     ///
     /// # Errors
     ///
     /// [`Ended`] when the account has already been signed out.
-    pub fn device_fallbacks(&self) -> Result<DeviceFallbacks, Ended> {
-        Ok(self.session.rooms_of(&self.device)?.calls().device_fallbacks())
+    pub fn device_switches(&self) -> Result<DeviceSwitches, Ended> {
+        Ok(self.session.rooms_of(&self.device)?.calls().device_switches())
     }
 
     /// Who in the account's call is speaking and who is muted, now and as
@@ -401,6 +406,8 @@ pub struct Call {
     pub share: ShareState,
     /// How loud each person's screen share is heard, as set in this call.
     pub share_volumes: PersonVolumes,
+    /// Whether this device plays the call's sound.
+    pub playback: Playback,
 }
 
 impl Call {
@@ -415,6 +422,7 @@ impl Call {
             camera: CameraState::Off { unseen: None },
             share: ShareState::Off { unshared: None },
             share_volumes: PersonVolumes::none(),
+            playback: Playback::Playing,
         }
     }
 
@@ -447,6 +455,10 @@ pub enum NotHeard {
         /// The media engine's own text.
         text: String,
     },
+    /// The microphone dropped out: nobody hears it until the media engine
+    /// has it back, which it keeps trying.
+    #[error("the microphone dropped out")]
+    MicrophoneInterrupted,
     /// The backend at `host` didn't take this device's microphone: nobody
     /// hears it.
     #[error("{host} didn't take the microphone: {text}")]
@@ -466,6 +478,16 @@ pub enum NotHeard {
         /// their devices have no keys to encrypt it for.
         cause: Option<CallError>,
     },
+}
+
+/// Whether this device plays the call's sound.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Playback {
+    /// It plays everyone it connects to.
+    Playing,
+    /// It plays nobody while the media engine tries again; the call goes
+    /// on.
+    Lost,
 }
 
 /// How far along a call's connection is.

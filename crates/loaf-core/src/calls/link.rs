@@ -103,6 +103,9 @@ pub(crate) struct BackendConnection {
     voices: Vec<MediaVoice>,
     /// The pictures it carries, as it reported last.
     pictures: Vec<MediaPicture>,
+    /// Whether this device can't play its sound, while the engine tries
+    /// again.
+    playback_lost: bool,
 }
 
 /// How a connection that was made is.
@@ -304,6 +307,7 @@ impl BackendConnection {
             health: ConnectionHealth::Up,
             voices: Vec::new(),
             pictures: Vec::new(),
+            playback_lost: false,
         }
     }
 
@@ -368,6 +372,11 @@ impl BackendConnection {
         self.health == ConnectionHealth::Reconnecting
     }
 
+    /// Whether this device can't play its sound.
+    pub(crate) const fn playback_lost(&self) -> bool {
+        self.playback_lost
+    }
+
     /// Waits for the next event of the connection and takes it in; gives
     /// back one that is the call's to take in.
     ///
@@ -380,14 +389,21 @@ impl BackendConnection {
             Some(MediaEvent::Reconnected) => self.health = ConnectionHealth::Up,
             Some(MediaEvent::Voices(voices)) => self.voices = voices,
             Some(MediaEvent::Pictures(pictures)) => self.pictures = pictures,
+            Some(MediaEvent::PlaybackLost) => self.playback_lost = true,
+            Some(MediaEvent::PlaybackBack) => self.playback_lost = false,
             Some(MediaEvent::Ended(end)) => return Err(CallError::from_media_end(end, &self.host)),
             Some(
                 event @ (MediaEvent::MicrophoneSent
                 | MediaEvent::MicrophoneNotSent(_)
+                | MediaEvent::MicrophoneInterrupted
                 | MediaEvent::DeviceFellBack {
                     direction: _,
                     gone: _,
                     now: _,
+                }
+                | MediaEvent::DeviceReturned {
+                    direction: _,
+                    device: _,
                 }
                 | MediaEvent::InputsChanged
                 | MediaEvent::CameraSent

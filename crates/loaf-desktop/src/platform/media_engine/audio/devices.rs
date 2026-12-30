@@ -1,4 +1,4 @@
-//! The machine's audio devices as `WebRTC` lists them, which of them a call
+//! The machine's audio devices as `WebRTC` or `PipeWire` lists them, which of them a call
 //! uses, and what to do when the list changes.
 
 use loaf_core::calls::{DeviceChoice, DeviceName};
@@ -43,6 +43,12 @@ pub(super) enum DeviceChange {
     /// The system's default is another device now, and the one in use is
     /// still on the machine.
     Followed,
+    /// The device chosen, which wasn't the one in use, is on the machine:
+    /// back after it went away, or there after it was missing.
+    Returned {
+        /// Its name.
+        name: String,
+    },
     /// The one in use went away, and the system's default takes over.
     FellBack {
         /// The name of the device that went away.
@@ -115,11 +121,20 @@ impl Listed {
 }
 
 impl InUse {
-    /// What the machine's devices being `list` now means for this one.
-    pub(super) fn after(&self, list: &Listed) -> DeviceChange {
+    /// What the machine's devices being `list` now means for this one,
+    /// `choice` being what was chosen.
+    pub(super) fn after(&self, choice: &DeviceChoice, list: &Listed) -> DeviceChange {
         let Some(default) = list.default_name() else {
             return DeviceChange::None;
         };
+        if let DeviceChoice::Device(id) = choice
+            && self.choice != *choice
+            && list.has(id.as_str())
+        {
+            return DeviceChange::Returned {
+                name: id.as_str().to_owned(),
+            };
+        }
         let is_listed = list.has(&self.name);
         match self.choice {
             DeviceChoice::Device(_) if is_listed => DeviceChange::None,
@@ -231,7 +246,7 @@ mod unit_tests {
             .unwrap()
             .in_use;
 
-        let change = in_use.after(&listed(&["Built-in"]));
+        let change = in_use.after(&device("Yeti Nano"), &listed(&["Built-in"]));
 
         assert_eq!(
             change,
@@ -249,7 +264,10 @@ mod unit_tests {
             .unwrap()
             .in_use;
 
-        assert_eq!(in_use.after(&listed(&["Yeti Nano", "Built-in"])), DeviceChange::None);
+        assert_eq!(
+            in_use.after(&device("Yeti Nano"), &listed(&["Yeti Nano", "Built-in"])),
+            DeviceChange::None
+        );
     }
 
     #[test]
@@ -259,7 +277,7 @@ mod unit_tests {
             .unwrap()
             .in_use;
 
-        let change = in_use.after(&listed(&["Built-in"]));
+        let change = in_use.after(&DeviceChoice::SystemDefault, &listed(&["Built-in"]));
 
         assert_eq!(
             change,
@@ -277,7 +295,10 @@ mod unit_tests {
             .unwrap()
             .in_use;
 
-        assert_eq!(in_use.after(&listed(&["AirPods", "Built-in"])), DeviceChange::Followed);
+        assert_eq!(
+            in_use.after(&DeviceChoice::SystemDefault, &listed(&["AirPods", "Built-in"])),
+            DeviceChange::Followed
+        );
     }
 
     #[test]
@@ -287,6 +308,33 @@ mod unit_tests {
             .unwrap()
             .in_use;
 
-        assert_eq!(in_use.after(&Listed::read([])), DeviceChange::None);
+        assert_eq!(
+            in_use.after(&DeviceChoice::SystemDefault, &Listed::read([])),
+            DeviceChange::None
+        );
+    }
+
+    #[test]
+    fn a_chosen_device_back_after_a_fallback_is_taken_again() {
+        let in_use = listed(&["Built-in"]).select(&device("Yeti Nano")).unwrap().in_use;
+
+        let change = in_use.after(&device("Yeti Nano"), &listed(&["Built-in", "Yeti Nano"]));
+
+        assert_eq!(
+            change,
+            DeviceChange::Returned {
+                name: "Yeti Nano".to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn a_chosen_device_still_missing_stays_on_the_default() {
+        let in_use = listed(&["Built-in"]).select(&device("Yeti Nano")).unwrap().in_use;
+
+        assert_eq!(
+            in_use.after(&device("Yeti Nano"), &listed(&["Built-in", "AirPods"])),
+            DeviceChange::None
+        );
     }
 }

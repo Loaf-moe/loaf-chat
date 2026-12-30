@@ -4,8 +4,8 @@
 
 use gpui::SharedString;
 use loaf_core::calls::{
-    CallConnection, CallError, CallStage, CallStatus, CameraError, CameraState, DeviceFallback, NotHeard, NotSeen,
-    NotShared, ShareFailure, SharePhase,
+    CallConnection, CallError, CallStage, CallStatus, CameraError, CameraState, DeviceSwitch, NotHeard, NotSeen,
+    NotShared, Playback, ShareFailure, SharePhase,
 };
 use loaf_core::rooms::RoomId;
 use loaf_core::session::UserId;
@@ -20,6 +20,26 @@ pub fn lost_connection_banner(status: &CallStatus) -> Option<Banner> {
     match status {
         CallStatus::Active(call) => (call.connection == CallConnection::Reconnecting)
             .then(|| Banner::new(BannerTone::Warning, messages::LOST_CONNECTION).body(messages::RECONNECTING)),
+        CallStatus::None
+        | CallStatus::Ended {
+            room: _,
+            error: _,
+            during: _,
+        } => None,
+    }
+}
+
+/// The notice for a call whose sound dropped out, for as long as the media
+/// engine tries to play it again; `None` while it plays, and outside a
+/// call.
+pub fn lost_playback_banner(status: &CallStatus) -> Option<Banner> {
+    match status {
+        CallStatus::Active(call) => match &call.playback {
+            Playback::Playing => None,
+            Playback::Lost => {
+                Some(Banner::new(BannerTone::Info, messages::SOUND_DROPPED_OUT).body(messages::RECONNECTING))
+            }
+        },
         CallStatus::None
         | CallStatus::Ended {
             room: _,
@@ -118,6 +138,8 @@ pub enum MicrophoneTrouble {
         /// The media engine's own text.
         text: String,
     },
+    /// It dropped out, while the media engine captures it again.
+    DroppedOut,
 }
 
 impl MicrophoneTrouble {
@@ -159,6 +181,9 @@ impl MicrophoneTrouble {
             Self::NotSent { host, text } => {
                 Banner::new(BannerTone::Danger, messages::CANT_BE_HEARD).body(messages::microphone_not_sent(host, text))
             }
+            Self::DroppedOut => {
+                Banner::new(BannerTone::Info, messages::MICROPHONE_DROPPED_OUT).body(messages::RECONNECTING)
+            }
         }
     }
 }
@@ -183,6 +208,7 @@ impl TryFrom<&NotHeard> for MicrophoneTrouble {
                 host: host.clone(),
                 text: text.clone(),
             }),
+            NotHeard::MicrophoneInterrupted => Ok(Self::DroppedOut),
             NotHeard::KeysNotSent { people: _, cause: _ } => Err(MicrophoneSent),
         }
     }
@@ -345,6 +371,7 @@ impl KeysMissed {
                 | NotHeard::MicrophoneRefused
                 | NotHeard::NoInputDevice
                 | NotHeard::InputNotOpened { text: _ }
+                | NotHeard::MicrophoneInterrupted
                 | NotHeard::MicrophoneNotSent { host: _, text: _ } => None,
             })
             .collect()
@@ -358,11 +385,18 @@ impl KeysMissed {
     }
 }
 
-/// The banner that says the device `fallback` names went away, and which
-/// is in use now.
-pub fn fallback_banner(fallback: &DeviceFallback) -> Banner {
-    Banner::new(BannerTone::Info, messages::device_disconnected(&fallback.gone))
-        .body(messages::using_device(&fallback.now))
+/// The banner that says which device the call moved to by itself, and why.
+pub fn switch_banner(switch: &DeviceSwitch) -> Banner {
+    match switch {
+        DeviceSwitch::FellBack {
+            direction: _,
+            gone,
+            now,
+        } => Banner::new(BannerTone::Info, messages::device_disconnected(gone)).body(messages::using_device(now)),
+        DeviceSwitch::Returned { direction: _, device } => {
+            Banner::new(BannerTone::Info, messages::device_returned(device)).body(messages::using_device(device))
+        }
+    }
 }
 
 /// A failure of `room`'s call for each error in `now` beyond those in
@@ -410,6 +444,7 @@ mod unit_tests {
             camera: CameraState::Off { unseen: None },
             share: ShareState::Off { unshared: None },
             share_volumes: PersonVolumes::none(),
+            playback: Playback::Playing,
         })
     }
 
@@ -491,6 +526,7 @@ mod unit_tests {
             camera: CameraState::Off { unseen: None },
             share: ShareState::Off { unshared: None },
             share_volumes: PersonVolumes::none(),
+            playback: Playback::Playing,
         })
     }
 
@@ -518,6 +554,7 @@ mod unit_tests {
             camera,
             share: ShareState::Off { unshared: None },
             share_volumes: PersonVolumes::none(),
+            playback: Playback::Playing,
         })
     }
 

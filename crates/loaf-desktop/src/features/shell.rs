@@ -27,8 +27,8 @@ use gpui::{
     Pixels, Point, Render, SharedString, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use loaf_core::calls::{
-    AudioDevices, AudioDevicesError, CallStatus, DeviceFallback, NotSeen, Picture, PictureId, PictureKind,
-    ShareFailure, ShareState,
+    AudioDevices, AudioDevicesError, CallStatus, DeviceSwitch, NotSeen, Picture, PictureId, PictureKind, ShareFailure,
+    ShareState,
 };
 use loaf_core::rooms::{Channel, DirectRow, LiveList, Participant, RoomId, Rooms, Space, SpaceRow, SyncState};
 use loaf_core::session::{Account, Ended, UserId};
@@ -49,8 +49,8 @@ use crate::ui::window_chrome::TitleBarRow;
 use call_section::{SectionPanels, draw_call_section, microphone_control};
 use call_settings_panel::{CallDevices, CallSettingsPanel};
 use call_toasts::{
-    CallFailure, CameraTrouble, KeysMissed, MicrophoneTrouble, camera_banner, fallback_banner, lost_connection_banner,
-    share_banner,
+    CallFailure, CameraTrouble, KeysMissed, MicrophoneTrouble, camera_banner, lost_connection_banner,
+    lost_playback_banner, share_banner, switch_banner,
 };
 use channel_column::{
     ChannelColumn, home_channel, home_entries, home_person, home_room, show_voices, space_channel, space_channels,
@@ -426,6 +426,11 @@ fn row_keyed<'entries>(entries: &'entries [ListEntry], key: &str) -> Option<&'en
 }
 
 impl Shell {
+    /// The account's call, whose settings the settings page shows too.
+    pub fn call(&self) -> Entity<ObservedCall> {
+        self.call.clone()
+    }
+
     /// The app for `account`, whose sync is `sync`, open on Home.
     ///
     /// # Errors
@@ -459,8 +464,8 @@ impl Shell {
                 cx.subscribe(&column, |this, _, opened: &RowOpening, cx| {
                     this.join_call(&opened.key, cx);
                 }),
-                cx.subscribe(&call, |this, _, fallback: &DeviceFallback, cx| {
-                    this.show_timed(fallback_banner(fallback), cx);
+                cx.subscribe(&call, |this, _, switch: &DeviceSwitch, cx| {
+                    this.show_timed(switch_banner(switch), cx);
                 }),
                 cx.subscribe(&call, |this, _, failure: &NotSeen, cx| {
                     this.show_camera_failure(failure, cx);
@@ -688,7 +693,8 @@ impl Shell {
     }
 
     /// Draws the call as it is now, and shows what its new status brings:
-    /// a dropped connection for as long as it is being made again, why its
+    /// a dropped connection for as long as it is being made again, sound
+    /// that can't be played for as long as it can't, why its
     /// microphone and its camera can't be used for as long as they can't,
     /// each new error and each new set of people its key missed. The call
     /// settings panel and the tiles' fits go with the call, a popover
@@ -697,6 +703,7 @@ impl Shell {
     fn show_call_change(&mut self, cx: &mut Context<Self>) {
         let now = self.call.read(cx).status().clone();
         self.show_while(ToastCause::CallConnection, lost_connection_banner(&now), cx);
+        self.show_while(ToastCause::Playback, lost_playback_banner(&now), cx);
         self.show_microphone_trouble(&now, cx);
         self.show_while(
             ToastCause::Camera,

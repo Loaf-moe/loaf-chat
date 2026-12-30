@@ -174,9 +174,11 @@ it looks is the Loaf Design System session's.
 - **Muted people show as muted**, the person's own included.
 - **Devices**: the input and the output are picked from the machine's
   devices or left on the system default, also during a call. A chosen
-  device that disappears mid-call falls back to the system default.
+  device that disappears mid-call falls back to the system default, and
+  the call moves back to it when it returns.
 - **Remembered between runs**: the chosen devices, the microphone volume,
-  the playback volume, each person's volume. Not the person's own mute.
+  the microphone's processing, the playback volume, each person's volume.
+  Not the person's own mute.
 
 ### As the wires draw it
 
@@ -218,6 +220,8 @@ The component specs are the standard for every value.
     server refused the microphone track.").
   - The chosen device disappeared: Info, 5 seconds, "<device>
     disconnected" / "Using <device now in use>."
+  - The chosen device is back: Info, 5 seconds, "<device> is back" /
+    "Using <device>."
 - Not drawn, so not built: any left-click action on a person, boost on the
   microphone or sound sliders, and anything for a disappearing output
   device beyond the same Info banner.
@@ -314,9 +318,10 @@ impl Calls {
     /// it changes.
     pub fn voices(&self) -> Result<Voices, Ended>;
     /// Each device that goes away while a call uses it, with the one that
-    /// took over (`DeviceFallback { direction, gone, now }`), as it
-    /// happens.
-    pub fn device_fallbacks(&self) -> Result<DeviceFallbacks, Ended>;
+    /// took over (`DeviceSwitch::FellBack { direction, gone, now }`), and
+    /// each chosen device that is in use again
+    /// (`DeviceSwitch::Returned { direction, device }`), as it happens.
+    pub fn device_switches(&self) -> Result<DeviceSwitches, Ended>;
 }
 
 /// The microphone's or playback's volume, from silence to 100%.
@@ -376,12 +381,13 @@ pub struct Level(/* 0..=100 */);
   volume, worked out in core and set per identity on every connection that
   carries them.
 - A chosen device that isn't on the machine when a call starts, or leaves
-  during one, is replaced by the system default for that call; the choice
-  stays remembered, and is used again when the device is back at the next
-  join.
+  during one, is replaced by the system default; the choice stays
+  remembered, and the call moves back to the device as soon as the machine
+  has it again.
 - Each join tells the engine the chosen devices again, with the system
   default in place of one the machine doesn't list. Only a device that
-  goes away during a call is reported on `device_fallbacks`.
+  goes away, or comes back, during a call is reported on
+  `device_switches`.
 - A microphone that had no input to capture from is published when the
   machine's inputs change (`MediaEvent::InputsChanged`).
 
@@ -397,14 +403,25 @@ ends the call:
 | `NoInputDevice` | the machine has no input device | goes on, listen-only |
 | `InputNotOpened { text }` | the input device couldn't be opened, or the OS couldn't be asked for access; `text` is the engine's own | goes on, listen-only |
 | `MicrophoneNotSent { host, text }` | the backend refused the published track, whole | goes on, listen-only |
+| `MicrophoneInterrupted` | the microphone dropped out; the engine captures it again on its own | goes on, listen-only, until it's back |
 | `KeysNotSent { people, cause }` | the media key didn't reach some people's devices in the call; `cause` is the homeserver's error when it gave one | goes on; those people don't hear this one |
 
 These are reported on `Call` beside `unheard`, as `unsent: Vec<NotHeard>`,
 which the app words as toasts: `InputNotOpened` is a Danger banner that
 stays while the input can't be opened, "can't be heard" / "Couldn't open
-the audio input: <text>.". `CallError` has no microphone variants: a
+the audio input: <text>.". `MicrophoneInterrupted` is a blip the engine
+gets over on its own, so it is a short Info notice instead, "microphone
+dropped out" / "Reconnecting.", while it lasts; the engine logs why.
+`CallError` has no microphone variants: a
 connect never fails for the microphone. A call the person can hear is
 never ended because they can't be heard.
+
+Playing the call's sound can fail too, while the call goes on: the media
+engine reports `MediaEvent::PlaybackLost`, logs why and keeps trying,
+then `MediaEvent::PlaybackBack` once it plays again. `Call::playback` is
+`Playback::Lost` while any connection's sound can't be played, else
+`Playback::Playing`. The app shows a short Info notice while it lasts:
+"sound dropped out" / "Reconnecting.". The call is never ended over it.
 
 ### Joining, what changes
 
@@ -539,8 +556,17 @@ pub enum MediaEvent {
     MicrophoneNotSent(MicrophoneError),
     /// The device in use went away and the system default took over.
     DeviceFellBack { direction: AudioDirection, gone: String, now: String },
+    /// The chosen device is in use again.
+    DeviceReturned { direction: AudioDirection, device: String },
     /// The machine's audio inputs changed.
     InputsChanged,
+    /// This device's microphone dropped out; the engine captures it again,
+    /// then reports `MicrophoneSent`.
+    MicrophoneInterrupted,
+    /// This device can't play the connection's sound; the engine keeps
+    /// trying, until it plays again.
+    PlaybackLost,
+    PlaybackBack,
 }
 ```
 
@@ -584,8 +610,48 @@ and set.
   vetted at plan time (`objc2-av-foundation` is the candidate; `objc2` is
   already in the build). No `unsafe` of ours: if no crate gives it safely,
   it goes back to Chris.
-- Linux: PulseAudio or ALSA through the device module; nothing asks for
-  permission.
+- Linux: nothing asks for permission. With the `pipewire` build feature
+  (on by default) the microphone is Loaf's own `PipeWire` capture stream
+  (`node.name` `loaf-microphone`, media role Communication), following the system's
+  default input unless one is chosen. Each 10 ms goes through WebRTC's
+  echo canceller and high-pass filter, then RNNoise, then WebRTC's gain
+  control, is scaled by the microphone volume and sent as a native track.
+  Each of the four processes has its own switch in the settings page's
+  microphone section (while signed in), under one, "microphone
+  processing", that turns them all off and sends the sound as captured
+  (for a filter chain of one's own); the four hold their state while it's
+  off. All are on by default (`MicrophoneProcessing`, kept with the call
+  settings). Only this backend can switch them, so the page draws them
+  only on Linux with the feature.
+  The echo canceller of each capture takes in the played mix 10 ms at a
+  time as its far end; libwebrtc's own recording
+  is switched off. A capture that stops, or can't move to a chosen input,
+  keeps its published track, silent meanwhile: the engine logs why,
+  reports `MicrophoneInterrupted` and starts the capture again after 1 s,
+  doubling to 8 s, then `MicrophoneSent`. A core that publishes the
+  microphone again meanwhile has it tried at once, and is told how that
+  went.
+  libwebrtc links its own copies of `PipeWire`'s functions,
+  so the fork's `native::pipewire::initialize()` loads the library before
+  Loaf's first `PipeWire` call. Inputs and outputs are listed from
+  `PipeWire`'s registry and default metadata. The call is played through
+  Loaf's own `PipeWire` stream too (`loaf-playback`, media role
+  Communication), on the chosen output or the system's default: each
+  subscribed remote audio track is read as 48 kHz mono and mixed, every
+  connection's into one, each person's voice and share at its own
+  volume, at most 100 ms behind. The mix plays in stereo, the same in
+  both ears: a mono stream can be linked to the left ear alone.
+  libwebrtc's device module isn't opened, so its synthetic device drives
+  the tracks. The stream starts with the
+  first connection and stops with the last; when it stops or can't be
+  started, the engine logs why, reports `PlaybackLost` and starts it again after
+  1 s, doubling to 8 s, then `PlaybackBack`. While a connection is open,
+  `PipeWire`'s registry is watched for inputs and outputs coming and going
+  and for another default; each change is followed as the device module's
+  are (`DeviceFellBack`, then `InputsChanged`), the capture or playback
+  starting anew on what is in use. The watch starts again the same way
+  playback does, and checks the devices once it is back. Without the
+  feature, both directions are the device module's.
 - `ui/`: the components the wires name (a slider, the pickers' select or
   menu, the per-person control), each on gpui-component's.
 - `features/shell/`: the controls where the wires put them, drawn from
@@ -616,12 +682,18 @@ and set.
     later gets theirs;
   - a chosen device reaches the engine and stays remembered when the
     engine can't move to it; devices that can't be read are an error with
-    the engine's text; a device that falls back mid-call is reported;
+    the engine's text; a device that falls back mid-call is reported, and
+    one that comes back;
   - settings changed outside a call apply to the next;
   - the settings survive signing the session out of memory and restoring
     it; mute doesn't.
 - **Desktop, adapter:** what can be tested without a LiveKit server: the
-  conversions between LiveKit's and the port's types.
+  conversions between LiveKit's and the port's types; on Linux, the
+  microphone's framing into 10 ms, the first frame held back, the volume
+  scaling and holding samples to their range, the input and output lists
+  read from `PipeWire`'s nodes and default, the playback mix (volumes,
+  range, the 100 ms cap), and the playback being started again with its
+  waits.
 - **Desktop, `TestAppContext`, fake engine:** whatever the wires show:
   mute toggles and shows; each control sets its value; a speaking and a
   muted person are marked; a picker lists the devices and chooses one;
@@ -630,7 +702,9 @@ and set.
   heard; mute silences him; each volume
   changes what is heard; switching devices mid-call; unplugging the chosen
   device; an encrypted room. Screenshots of each wire state. Which room
-  and when is Chris's call. Linux audio is Chris's to check.
+  and when is Chris's call. On Linux: a call with the web client, Chris
+  heard and his room noise removed; on speakers, the web client doesn't
+  hear itself back.
 
 ## Order of the work
 

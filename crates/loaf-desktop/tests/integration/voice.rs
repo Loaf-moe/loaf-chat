@@ -671,6 +671,48 @@ fn a_lost_connection_says_it_is_reconnecting(cx: &mut TestAppContext) {
     assert!(is_shown(cx, &call_section("hangout")));
 }
 
+/// The debug label of the notice for a call whose sound dropped out.
+fn lost_playback() -> String {
+    banner(messages::SOUND_DROPPED_OUT, messages::RECONNECTING)
+}
+
+/// The debug label of the notice for a microphone that dropped out.
+fn dropped_microphone() -> String {
+    banner(messages::MICROPHONE_DROPPED_OUT, messages::RECONNECTING)
+}
+
+#[gpui::test]
+fn lost_playback_shows_a_notice_until_it_plays_again(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, voice) = Voice::open_joinable(cx, &ports);
+    join_hangout(cx, &ports, &voice);
+    let lost = lost_playback();
+    assert!(!is_shown(cx, &lost));
+
+    ports.media.emit("sfu.", MediaEvent::PlaybackLost);
+    wait_for(cx, &lost);
+    cx.executor().advance_clock(ERROR_SHOWS.saturating_mul(2));
+    cx.run_until_parked();
+    assert!(is_shown(cx, &lost), "it stays until the sound plays again");
+    assert!(is_shown(cx, &call_section("hangout")));
+
+    ports.media.emit("sfu.", MediaEvent::PlaybackBack);
+    wait_until_gone(cx, &lost);
+}
+
+#[gpui::test]
+fn leaving_while_playback_is_lost_clears_it(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, voice) = Voice::open_joinable(cx, &ports);
+    join_hangout(cx, &ports, &voice);
+    ports.media.emit("sfu.", MediaEvent::PlaybackLost);
+    let lost = lost_playback();
+    wait_for(cx, &lost);
+
+    click(cx, &icon_button(messages::LEAVE_CALL));
+    wait_until_gone(cx, &lost);
+}
+
 #[gpui::test]
 fn leaving_while_reconnecting_clears_the_lost_connection(cx: &mut TestAppContext) {
     let ports = Ports::new();
@@ -1354,6 +1396,26 @@ fn no_microphone_shows_its_banner_while_there_is_none(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_microphone_that_dropped_out_shows_a_notice_until_it_is_back(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, voice) = Voice::open_joinable(cx, &ports);
+    join_hangout(cx, &ports, &voice);
+    wait_until(cx, |_| ports.media.connections()[0].published == [false]);
+
+    ports.media.emit("sfu.", MediaEvent::MicrophoneInterrupted);
+    wait_for(cx, &dropped_microphone());
+    cx.executor().advance_clock(ERROR_SHOWS.saturating_mul(2));
+    cx.run_until_parked();
+    assert!(
+        is_shown(cx, &dropped_microphone()),
+        "it stays until the microphone is back"
+    );
+
+    ports.media.emit("sfu.", MediaEvent::MicrophoneSent);
+    wait_until_gone(cx, &dropped_microphone());
+}
+
+#[gpui::test]
 fn an_input_that_cant_be_opened_says_why(cx: &mut TestAppContext) {
     let ports = Ports::new();
     ports.media.refuse_microphone(MicrophoneError::InputNotOpened {
@@ -1455,6 +1517,24 @@ fn a_device_that_fell_back_names_both_for_five_seconds(cx: &mut TestAppContext) 
     cx.run_until_parked();
     assert!(is_shown(cx, &fell_back));
     wait_until_gone(cx, &fell_back);
+}
+
+#[gpui::test]
+fn a_chosen_device_back_says_it_is_in_use_again(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, voice) = Voice::open_joinable(cx, &ports);
+    join_hangout(cx, &ports, &voice);
+
+    ports.media.emit(
+        "sfu.",
+        MediaEvent::DeviceReturned {
+            direction: AudioDirection::Input,
+            device: "Yeti Nano".to_owned(),
+        },
+    );
+    let returned = banner("Yeti Nano is back", "Using Yeti Nano.");
+    wait_for(cx, &returned);
+    wait_until_gone(cx, &returned);
 }
 
 #[gpui::test]

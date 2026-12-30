@@ -92,11 +92,12 @@ opt-level = 1
 # libwebrtc and webrtc-sys with what LiveKit's release leaves out: a
 # playout volume for each remote track, a capture gain, a report when the
 # machine's audio devices change, camera and screen capture on macOS, a
-# decoded frame's pixel buffer, and received video handed over encoded
+# decoded frame's pixel buffer, received video handed over encoded
 # (livekit/rust-sdks pull request 1515, without H.265, with each frame's
-# rotation). Loaf's commits sit on livekit/rust-sdks.
-libwebrtc = { git = "https://github.com/Loaf-moe/rust-sdks", rev = "5cf22d1ef378a4b980d7aef4c2f0a5945a74dab0" }
-webrtc-sys = { git = "https://github.com/Loaf-moe/rust-sdks", rev = "5cf22d1ef378a4b980d7aef4c2f0a5945a74dab0" }
+# rotation), and a loader for libwebrtc's own copies of PipeWire's
+# functions. Loaf's commits sit on livekit/rust-sdks.
+libwebrtc = { git = "https://github.com/Loaf-moe/rust-sdks", rev = "b755d1b086e98f8c267d406b11ee9b3977e77e90" }
+webrtc-sys = { git = "https://github.com/Loaf-moe/rust-sdks", rev = "b755d1b086e98f8c267d406b11ee9b3977e77e90" }
 # libvpx's bindings generated with bindgen 0.72: the release's 0.68 emits
 # the structs without their fields under clang 23, and `vpx-rs` then
 # doesn't compile.

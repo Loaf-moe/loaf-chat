@@ -4,7 +4,7 @@ use async_trait::async_trait;
 
 use crate::calls::{
     AudioDevices, AudioDevicesError, AudioDirection, CameraChoice, CameraError, Cameras, DeviceChoice, Level,
-    PictureId, PictureKind, PlayedVolume, ScreenSharing, ShareError, ShareQuality, Volume,
+    MicrophoneProcessing, PictureId, PictureKind, PlayedVolume, ScreenSharing, ShareError, ShareQuality, Volume,
 };
 
 /// Carries a call's media: connects to a call backend and plays what the
@@ -54,6 +54,10 @@ pub trait MediaEngine: Send + Sync {
 
     /// Sends the microphone at `volume` from here on.
     fn set_microphone_volume(&self, volume: Volume);
+
+    /// Has the microphone's sound go through `processing` from here on. An
+    /// engine whose processing can't be switched keeps its own.
+    fn set_microphone_processing(&self, processing: MicrophoneProcessing);
 
     /// The machine's cameras as they are now.
     fn cameras(&self) -> Cameras;
@@ -151,8 +155,24 @@ pub enum MediaEvent {
         /// The name of the device in use now.
         now: String,
     },
+    /// The chosen device went away earlier, or was missing when the
+    /// connection opened, and is in use again.
+    DeviceReturned {
+        /// Whether it captures or plays.
+        direction: AudioDirection,
+        /// Its name.
+        device: String,
+    },
     /// The machine's audio inputs changed.
     InputsChanged,
+    /// This device's microphone dropped out; the engine keeps trying to
+    /// capture it, logs why, and reports `MicrophoneSent` once it's back.
+    MicrophoneInterrupted,
+    /// This device can't play the connection's sound; the engine keeps
+    /// trying to, and logs why.
+    PlaybackLost,
+    /// This device plays the connection's sound again.
+    PlaybackBack,
     /// This device's camera is captured and sent.
     CameraSent,
     /// This device's camera isn't sent, or stopped being sent.

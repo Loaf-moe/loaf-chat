@@ -1,7 +1,7 @@
 //! Who on a connection is speaking and who is muted, and the scales
 //! `WebRTC` takes volumes in.
 
-use loaf_core::calls::{Level, PlayedVolume, Volume};
+use loaf_core::calls::{Level, Volume};
 use loaf_core::ports::media_engine::MediaVoice;
 
 /// What `LiveKit` says of one participant's sound.
@@ -43,12 +43,6 @@ pub(super) fn level(audio_level: f32) -> Level {
         .find(|&percent| f32::from(percent) <= scaled)
         .and_then(|percent| Level::try_from(percent).ok())
         .unwrap_or_default()
-}
-
-/// `volume` on the scale `WebRTC` plays a track at: 1 is as sent.
-#[expect(clippy::float_arithmetic, reason = "WebRTC takes a track's volume as a float")]
-pub(super) fn track_volume(volume: PlayedVolume) -> f64 {
-    f64::from(volume.percent()) / 100.0
 }
 
 /// `volume` as the gain `WebRTC` applies to the captured microphone: 1 is

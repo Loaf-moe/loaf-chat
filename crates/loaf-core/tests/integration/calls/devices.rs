@@ -1,6 +1,6 @@
 //! The audio devices a call captures from and plays on.
 
-use loaf_core::calls::{AudioDirection, DeviceFallback};
+use loaf_core::calls::{AudioDirection, DeviceSwitch};
 
 use super::*;
 
@@ -35,7 +35,7 @@ async fn account_with_headset_chosen() -> Fixture {
 #[tokio::test]
 async fn a_device_that_falls_back_mid_call_is_reported() {
     let fixture = account_with_headset_chosen().await;
-    let mut fallbacks = fixture.calls().device_fallbacks().unwrap();
+    let mut switches = fixture.calls().device_switches().unwrap();
     fixture.join_lounge().await;
 
     fixture.emit(
@@ -47,10 +47,10 @@ async fn a_device_that_falls_back_mid_call_is_reported() {
         },
     );
 
-    let fallback = timeout(Duration::from_secs(5), fallbacks.next()).await.unwrap();
+    let fallback = timeout(Duration::from_secs(5), switches.next()).await.unwrap();
     assert_eq!(
         fallback,
-        Some(DeviceFallback {
+        Some(DeviceSwitch::FellBack {
             direction: AudioDirection::Output,
             gone: "Headset".to_owned(),
             now: "Built-in Speakers".to_owned(),
@@ -58,6 +58,31 @@ async fn a_device_that_falls_back_mid_call_is_reported() {
     );
     // The choice is kept for the next call.
     assert_eq!(settings_of(&fixture.calls()).await.output, device_named("Headset"));
+}
+
+#[tokio::test]
+async fn a_chosen_device_back_mid_call_is_reported() {
+    let fixture = account_with_headset_chosen().await;
+    let mut switches = fixture.calls().device_switches().unwrap();
+    fixture.join_lounge().await;
+
+    fixture.emit(
+        &fixture.tokens,
+        MediaEvent::DeviceReturned {
+            direction: AudioDirection::Input,
+            device: "Headset".to_owned(),
+        },
+    );
+
+    let returned = timeout(Duration::from_secs(5), switches.next()).await.unwrap();
+    assert_eq!(
+        returned,
+        Some(DeviceSwitch::Returned {
+            direction: AudioDirection::Input,
+            device: "Headset".to_owned(),
+        })
+    );
+    assert_eq!(settings_of(&fixture.calls()).await.input, device_named("Headset"));
 }
 
 #[tokio::test]

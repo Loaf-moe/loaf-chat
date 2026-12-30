@@ -15,7 +15,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::{Notify, broadcast, watch};
 
 use super::backends::{Backend, backends_to_connect};
-use super::devices::DeviceFallback;
+use super::devices::DeviceSwitch;
 use super::identity::MediaIdentity;
 use super::keys::{KeyRing, MediaKey};
 use super::link::{BackendConnection, Connector, Link, LinkChange, advance_first};
@@ -25,7 +25,7 @@ use super::sdk::{CallRoom, MediaKeys, OtherMember, RoomChanges, Standing};
 use super::voices::voices_of;
 use super::{
     CallConnection, CallError, CallSettings, CameraState, NotHeard, NotSeen, NotShared, PersonVolume, PersonVolumes,
-    Picture, ShareFailure, SharePhase, ShareState, Voice,
+    Picture, Playback, ShareFailure, SharePhase, ShareState, Voice,
 };
 use crate::ports::media_engine::{
     CameraUnsent, MediaEncryption, MediaEngine, MediaEvent, MediaPicture, MediaVoice, MicrophoneError,
@@ -181,6 +181,9 @@ pub(crate) struct MediaHealth {
     pub share: ShareState,
     /// How loud each person's screen share is heard.
     pub share_volumes: PersonVolumes,
+    /// Whether this device plays the call's sound: lost while any
+    /// connection's sound can't be played.
+    pub playback: Playback,
 }
 
 /// Something the account asks of the call it is in.
@@ -213,8 +216,8 @@ pub(crate) struct CallContext {
     pub settings: watch::Receiver<CallSettings>,
     /// Notified each time the microphone may be publishable again.
     pub microphone_retries: Arc<Notify>,
-    /// Where a device that falls back is reported.
-    pub fallbacks: broadcast::Sender<DeviceFallback>,
+    /// Where a device the call moves to by itself is reported.
+    pub switches: broadcast::Sender<DeviceSwitch>,
     /// Where a camera that couldn't be started or stopped being sent is
     /// reported.
     pub camera_failures: broadcast::Sender<NotSeen>,
@@ -740,6 +743,9 @@ impl Connections {
         let is_own = self.own_index() == Some(index);
         match event {
             MediaEvent::MicrophoneSent if is_own => self.microphone = Microphone::Sent,
+            MediaEvent::MicrophoneInterrupted if is_own => {
+                self.microphone = Microphone::NotSent(NotHeard::MicrophoneInterrupted);
+            }
             MediaEvent::MicrophoneNotSent(error) if is_own => {
                 let error = NotHeard::from_microphone(error, host);
                 tracing::warn!(%error, "the microphone isn't sent");
@@ -766,7 +772,15 @@ impl Connections {
             }
             MediaEvent::DeviceFellBack { direction, gone, now } => {
                 // Nobody may be listening.
-                drop(self.context.fallbacks.send(DeviceFallback { direction, gone, now }));
+                drop(
+                    self.context
+                        .switches
+                        .send(DeviceSwitch::FellBack { direction, gone, now }),
+                );
+            }
+            MediaEvent::DeviceReturned { direction, device } => {
+                // Nobody may be listening.
+                drop(self.context.switches.send(DeviceSwitch::Returned { direction, device }));
             }
             MediaEvent::InputsChanged => {
                 if matches!(
@@ -787,7 +801,10 @@ impl Connections {
             | MediaEvent::ShareSent
             | MediaEvent::ShareNotSent(_)
             | MediaEvent::ShareEnded
-            | MediaEvent::Pictures(_) => {}
+            | MediaEvent::Pictures(_)
+            | MediaEvent::MicrophoneInterrupted
+            | MediaEvent::PlaybackLost
+            | MediaEvent::PlaybackBack => {}
         }
     }
 
@@ -991,6 +1008,16 @@ impl CallMedia for Connections {
             camera: CameraState::from(&self.camera),
             share: ShareState::from(&self.share),
             share_volumes: self.share_volumes.clone(),
+            playback: if self
+                .links
+                .iter()
+                .filter_map(Link::connection)
+                .any(BackendConnection::playback_lost)
+            {
+                Playback::Lost
+            } else {
+                Playback::Playing
+            },
         }
     }
 

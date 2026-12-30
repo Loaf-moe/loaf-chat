@@ -16,7 +16,7 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 
 use super::backends::Backend;
 use super::connections::{CallCommand, CallContext, CallMedia, Connections, MediaHealth};
-use super::devices::{DeviceFallback, DeviceFallbacks, choose_device};
+use super::devices::{DeviceSwitch, DeviceSwitches, choose_device};
 use super::membership::Membership;
 use super::pictures::Pictures;
 use super::run::{CallEnd, CallRun};
@@ -27,8 +27,8 @@ use super::settings::{CallSettingsChanges, keep_settings, load_settings};
 use super::voices::Voices;
 use super::{
     AudioDevices, AudioDevicesError, AudioDirection, Call, CallError, CallSettings, CallStage, CallStatus,
-    CallStatuses, CameraChoice, CameraFailures, Cameras, DeviceChoice, NotSeen, PersonVolume, Picture, ScreenSharing,
-    ShareFailure, ShareFailures, ShareFrameRate, ShareQuality, ShareResolution, Voice, Volume,
+    CallStatuses, CameraChoice, CameraFailures, Cameras, DeviceChoice, MicrophoneProcessing, NotSeen, PersonVolume,
+    Picture, ScreenSharing, ShareFailure, ShareFailures, ShareFrameRate, ShareQuality, ShareResolution, Voice, Volume,
 };
 use crate::core::CoreRuntime;
 use crate::ports::media_engine::{MediaEncryption, MediaEngine};
@@ -54,8 +54,8 @@ pub(crate) struct CallsService {
     voices: watch::Sender<Vec<Voice>>,
     /// Who in the call sends which picture, as the apps observe it.
     pictures: watch::Sender<Vec<Picture>>,
-    /// Where the calls report a device that fell back.
-    fallbacks: broadcast::Sender<DeviceFallback>,
+    /// Where the calls report a device they moved to by themselves.
+    switches: broadcast::Sender<DeviceSwitch>,
     /// Where the calls report a camera that couldn't be started or
     /// stopped being sent.
     camera_failures: broadcast::Sender<NotSeen>,
@@ -128,6 +128,7 @@ impl CallsService {
         let stored = StoredSettings::new(client);
         let settings = load_settings(&stored).await;
         media.set_microphone_volume(settings.microphone_volume);
+        media.set_microphone_processing(settings.microphone_processing);
         choose_device(&*media, AudioDirection::Input, &settings.input);
         choose_device(&*media, AudioDirection::Output, &settings.output);
         media.choose_camera(&settings.camera);
@@ -143,16 +144,16 @@ impl CallsService {
             microphone_retries: Arc::default(),
             voices: watch::Sender::new(Vec::new()),
             pictures: watch::Sender::new(Vec::new()),
-            fallbacks: DeviceFallbacks::sender(),
+            switches: DeviceSwitches::sender(),
             camera_failures: CameraFailures::sender(),
             share_failures: ShareFailures::sender(),
             calls: Mutex::default(),
         }
     }
 
-    /// Each device that falls back during a call, from here on.
-    pub(crate) fn device_fallbacks(&self) -> DeviceFallbacks {
-        DeviceFallbacks::of(&self.fallbacks)
+    /// Each device switch during a call, from here on.
+    pub(crate) fn device_switches(&self) -> DeviceSwitches {
+        DeviceSwitches::of(&self.switches)
     }
 
     /// Who in the account's call is speaking and who is muted, now and as
@@ -184,6 +185,12 @@ impl CallsService {
     pub(crate) fn set_microphone_volume(&self, volume: Volume) {
         self.change_settings(|settings| settings.microphone_volume = volume);
         self.media.set_microphone_volume(volume);
+    }
+
+    /// Sets what the microphone's sound goes through before it is sent.
+    pub(crate) fn set_microphone_processing(&self, processing: MicrophoneProcessing) {
+        self.change_settings(|settings| settings.microphone_processing = processing);
+        self.media.set_microphone_processing(processing);
     }
 
     /// Sets how loud every call is heard.
@@ -357,7 +364,7 @@ impl CallsService {
             context: CallContext {
                 settings: self.settings.subscribe(),
                 microphone_retries: Arc::clone(&self.microphone_retries),
-                fallbacks: self.fallbacks.clone(),
+                switches: self.switches.clone(),
                 camera_failures: self.camera_failures.clone(),
                 share_failures: self.share_failures.clone(),
             },
@@ -470,6 +477,7 @@ impl CallReport {
             &call.camera,
             &call.share,
             &call.share_volumes,
+            &call.playback,
         );
         let stands = (
             health.connection,
@@ -478,6 +486,7 @@ impl CallReport {
             &health.camera,
             &health.share,
             &health.share_volumes,
+            &health.playback,
         );
         if stood == stands {
             return;
@@ -488,6 +497,7 @@ impl CallReport {
         self.call.camera = health.camera;
         self.call.share = health.share;
         self.call.share_volumes = health.share_volumes;
+        self.call.playback = health.playback;
         self.publish(CallStatus::Active(self.call.clone()));
     }
 
@@ -767,7 +777,7 @@ mod unit_tests {
     use tokio::time::Instant;
 
     use super::*;
-    use crate::calls::{CallConnection, CameraState, PersonVolumes, ShareState};
+    use crate::calls::{CallConnection, CameraState, PersonVolumes, Playback, ShareState};
 
     /// A call in `room` that was joined, and its task.
     fn joined(room: &RoomId) -> (RunningCalls, CallRun) {
@@ -819,6 +829,7 @@ mod unit_tests {
                 camera: CameraState::Off { unseen: None },
                 share: ShareState::Off { unshared: None },
                 share_volumes: PersonVolumes::none(),
+                playback: Playback::Playing,
             }
         }
 

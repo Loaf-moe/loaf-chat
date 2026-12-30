@@ -1,7 +1,11 @@
 //! The settings page: opened from anywhere, its appearance and motion worn
 //! at once and kept.
 
+#[cfg(all(target_os = "linux", feature = "pipewire"))]
+use gpui::{ScrollDelta, ScrollEvent, point, px, size};
 use gpui::{TestAppContext, VisualTestContext};
+#[cfg(all(target_os = "linux", feature = "pipewire"))]
+use loaf_core::calls::MicrophoneProcessing;
 use loaf_core::ports::settings_store::{SettingsStore as _, SettingsStoreError};
 use loaf_core::settings::{AppSettings, Appearance, Motion};
 use loaf_core::test_support::SyncedRoom;
@@ -15,6 +19,8 @@ use loaf_desktop::{Scheme as SystemScheme, SystemAppearance};
 
 #[cfg(all(target_os = "linux", feature = "portal"))]
 use crate::support::banner;
+#[cfg(all(target_os = "linux", feature = "pipewire"))]
+use crate::support::bounds;
 #[cfg(target_os = "linux")]
 use crate::support::open_app_on;
 use crate::support::{
@@ -131,6 +137,99 @@ fn the_profile_cards_gear_opens_settings_and_back_returns_to_the_shell(cx: &mut 
     click(cx, &icon_button(messages::BACK));
 
     wait_for(cx, "space-rail");
+}
+
+/// Opens settings from the profile card of an account signed in.
+#[cfg(all(target_os = "linux", feature = "pipewire"))]
+fn open_signed_in_settings<'cx>(cx: &'cx mut TestAppContext, ports: &Ports) -> &'cx mut VisualTestContext {
+    let rooms = [SyncedRoom::room("!kitchen:example.org", "kitchen")];
+    let server = ports.block_on(async {
+        let server = Homeserver::new().await;
+        server.mount_synced_account(&rooms, 1).await;
+        server
+    });
+    let cx = open_app(cx, ports, server.address());
+    sign_in(cx, ports, &server);
+    wait_for(cx, "space-rail");
+    open_settings(cx);
+    cx
+}
+
+/// Clicks the switch whose id is `id`.
+#[cfg(all(target_os = "linux", feature = "pipewire"))]
+fn toggle(cx: &mut VisualTestContext, id: &str) {
+    click(cx, &format!("switch {id} track"));
+    cx.run_until_parked();
+}
+
+#[cfg(all(target_os = "linux", feature = "pipewire"))]
+#[gpui::test]
+fn a_microphone_process_switched_off_reaches_the_engine_alone(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_signed_in_settings(cx, &ports);
+
+    toggle(cx, "noise-suppression");
+
+    wait_until(cx, |_| {
+        ports.media.microphone_processing()
+            == MicrophoneProcessing {
+                noise_suppression: false,
+                ..MicrophoneProcessing::default()
+            }
+    });
+}
+
+#[cfg(all(target_os = "linux", feature = "pipewire"))]
+#[gpui::test]
+fn processing_switched_off_reaches_the_engine_and_holds_each_process(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_signed_in_settings(cx, &ports);
+    let off = MicrophoneProcessing {
+        on: false,
+        ..MicrophoneProcessing::default()
+    };
+
+    toggle(cx, "microphone-processing");
+    wait_until(cx, |_| ports.media.microphone_processing() == off);
+    toggle(cx, "echo-cancellation");
+
+    assert_eq!(
+        ports.media.microphone_processing(),
+        off,
+        "each process waits while it's off"
+    );
+}
+
+#[cfg(all(target_os = "linux", feature = "pipewire"))]
+#[gpui::test]
+fn settings_taller_than_the_window_scroll_to_their_last_switch(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_signed_in_settings(cx, &ports);
+    let short = size(px(760.0), px(300.0));
+    cx.simulate_resize(short);
+    cx.run_until_parked();
+    let last = "switch gain-control track";
+    assert!(bounds(cx, last).bottom() > short.height);
+
+    let position = bounds(cx, &heading(messages::SETTINGS)).center();
+    cx.simulate_event(ScrollEvent {
+        position,
+        delta: ScrollDelta::Pixels(point(px(0.0), px(-100_000.0))),
+        ..ScrollEvent::default()
+    });
+    cx.run_until_parked();
+
+    assert!(bounds(cx, last).bottom() <= short.height, "{:?}", bounds(cx, last));
+}
+
+#[cfg(all(target_os = "linux", feature = "pipewire"))]
+#[gpui::test]
+fn signed_out_settings_show_no_microphone_processing(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_signed_out(cx, &ports);
+    open_settings(cx);
+
+    assert!(!is_shown(cx, "switch microphone-processing track"));
 }
 
 #[gpui::test]
