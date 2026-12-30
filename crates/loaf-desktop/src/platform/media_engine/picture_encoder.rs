@@ -1,8 +1,10 @@
 //! A track's pictures (the camera's, or on Linux the screen share's),
 //! encoded on a thread of their own and handed to `LiveKit` as H.264.
 
+use alloc::sync::Arc;
+use core::mem;
 use std::io;
-use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
+use std::sync::{Condvar, Mutex, PoisonError};
 use std::thread;
 
 use livekit::webrtc::video_frame::{EncodedFrameType, EncodedVideoCodec, EncodedVideoFrame};
@@ -119,20 +121,64 @@ impl From<NotEncoded> for ShareError {
     }
 }
 
-/// What the encoder's thread is asked to do next.
-enum Work {
-    /// Encode this picture.
-    Picture(CapturedPicture),
-    /// Encode the newest picture again, as a keyframe.
-    NewestAsKeyframe,
+/// How a track is encoded for pictures of a size.
+type ConfigFor = Box<dyn Fn(Size) -> Result<EncoderConfig, EncoderError> + Send>;
+
+/// What waits for the encoder's thread.
+#[derive(Default)]
+struct Waiting {
+    /// The newest picture not yet encoded. A picture that arrives while one
+    /// waits takes its place.
+    picture: Option<CapturedPicture>,
+    /// Whether the newest picture is to be encoded as a keyframe, again
+    /// when no other waits.
+    is_keyframe_wanted: bool,
+    /// How to encode from here on, when that changed.
+    config: Option<ConfigFor>,
+    /// Whether the [`PictureEncoder`] was dropped.
+    is_over: bool,
+}
+
+impl Waiting {
+    /// Whether there is nothing for the thread to do.
+    const fn is_empty(&self) -> bool {
+        self.picture.is_none() && !self.is_keyframe_wanted && self.config.is_none() && !self.is_over
+    }
+}
+
+/// What a [`PictureEncoder`] and its thread share.
+#[derive(Default)]
+struct Shared {
+    /// What waits for the thread.
+    waiting: Mutex<Waiting>,
+    /// Woken when something waits.
+    arrived: Condvar,
+}
+
+impl Shared {
+    /// Changes what waits, and wakes the thread.
+    fn change(&self, change: impl FnOnce(&mut Waiting)) {
+        change(&mut self.waiting.lock().unwrap_or_else(PoisonError::into_inner));
+        self.arrived.notify_one();
+    }
+
+    /// Waits for something to do and takes it; `None` once the
+    /// [`PictureEncoder`] was dropped.
+    fn take(&self) -> Option<Waiting> {
+        let waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut waiting = self
+            .arrived
+            .wait_while(waiting, |waiting| waiting.is_empty())
+            .unwrap_or_else(PoisonError::into_inner);
+        (!waiting.is_over).then(|| mem::take(&mut *waiting))
+    }
 }
 
 /// A track's encoder, on a thread of its own. Dropping it ends the thread
 /// after the picture it is encoding.
 pub(super) struct PictureEncoder {
-    /// Takes the thread's next work. It holds one while the thread encodes
-    /// a picture.
-    work: SyncSender<Work>,
+    /// What waits for the thread.
+    shared: Arc<Shared>,
 }
 
 impl PictureEncoder {
@@ -164,56 +210,67 @@ impl PictureEncoder {
         source: impl EncodedSource,
         report: impl Fn(NotEncoded) + Send + 'static,
     ) -> Result<Self, NotEncoded> {
-        Self::start_with(thread, move |size| Encoder::open(config(size)?), source, report)
+        Self::start_with(thread, Box::new(config), Encoder::open, source, report)
     }
 
     /// [`Self::start`], with the encoders `open` opens on the thread that
     /// then runs them.
     fn start_with<Opened>(
         thread: &str,
-        open: impl FnMut(Size) -> Result<Opened, EncoderError> + Send + 'static,
+        config: ConfigFor,
+        open: impl FnMut(EncoderConfig) -> Result<Opened, EncoderError> + Send + 'static,
         source: impl EncodedSource,
         report: impl Fn(NotEncoded) + Send + 'static,
     ) -> Result<Self, NotEncoded>
     where
         Opened: OpenEncoder,
     {
-        let (work, taken) = sync_channel(1);
+        let shared = Arc::new(Shared::default());
+        let taken = Arc::clone(&shared);
         thread::Builder::new()
             .name(thread.to_owned())
             .spawn(move || {
-                if let Err(error) = encode_each(open, &taken, &source) {
+                if let Err(error) = encode_each(config, open, &taken, &source) {
                     report(error.into());
                 }
             })
             .map_err(NotEncoded::Thread)?;
-        Ok(Self { work })
+        Ok(Self { shared })
     }
 
-    /// Hands `picture` to the encoder. It is dropped when the encoder is
-    /// still busy with an earlier one and other work already waits, and
-    /// when the encoder has stopped.
+    /// Hands `picture` to the encoder. It takes the place of one that
+    /// still waits while the encoder is busy: the newest is the one
+    /// encoded.
     pub(super) fn send(&self, picture: CapturedPicture) {
-        self.ask(Work::Picture(picture));
+        self.shared.change(|waiting| waiting.picture = Some(picture));
     }
 
-    /// Has the newest picture encoded again as a keyframe, for a track
-    /// whose pictures stop coming while nothing in them changes. Nothing is
-    /// encoded when no picture was yet. When a picture already waits, it
-    /// answers the request that led here.
+    /// Has the newest picture encoded as a keyframe, again when no other
+    /// waits, for a track whose pictures stop coming while nothing in them
+    /// changes. Nothing is encoded when no picture was yet.
     #[cfg_attr(
         not(any(target_os = "linux", test)),
         expect(dead_code, reason = "only the Linux screen share stops getting pictures")
     )]
     pub(super) fn encode_newest_as_keyframe(&self) {
-        self.ask(Work::NewestAsKeyframe);
+        self.shared.change(|waiting| waiting.is_keyframe_wanted = true);
     }
 
-    /// Hands `work` to the thread, unless other work waits or it stopped.
-    fn ask(&self, work: Work) {
-        match self.work.try_send(work) {
-            Ok(()) | Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {}
-        }
+    /// Encodes as `config` says from here on, with an encoder opened for
+    /// it on the same thread once the picture being encoded is done. It
+    /// starts with the newest picture, as a keyframe.
+    #[cfg_attr(
+        not(any(target_os = "linux", test)),
+        expect(dead_code, reason = "only the Linux screen share changes how it is encoded")
+    )]
+    pub(super) fn encode_as(&self, config: impl Fn(Size) -> Result<EncoderConfig, EncoderError> + Send + 'static) {
+        self.shared.change(|waiting| waiting.config = Some(Box::new(config)));
+    }
+}
+
+impl Drop for PictureEncoder {
+    fn drop(&mut self) {
+        self.shared.change(|waiting| waiting.is_over = true);
     }
 }
 
@@ -227,20 +284,22 @@ struct Open<Opened> {
     has_sent: bool,
 }
 
-/// Does each piece of `work` until the [`PictureEncoder`] is dropped,
-/// encoding into `source`. An encoder is opened with `open` for the size
-/// of the first picture, and again for a picture of another size. A
-/// keyframe is forced until an encoder has sent one frame, whenever
-/// `source` asks for one, and for the newest picture encoded again. The
-/// bitrate `source` last asked for is kept across encoders.
+/// Encodes what waits in `shared` into `source` until the
+/// [`PictureEncoder`] is dropped. An encoder is opened with `open`, as
+/// `config` says, for the size of the first picture, and again for a
+/// picture of another size and when how to encode changes. A keyframe is
+/// forced until an encoder has sent one frame and whenever one is asked
+/// for; with no new picture, the newest is encoded again. The bitrate
+/// `source` last asked for is kept across encoders.
 ///
 /// # Errors
 ///
 /// Why no encoder opened, or the encoder's own, when it fails and none
 /// replaces it.
 fn encode_each<Opened>(
-    mut open: impl FnMut(Size) -> Result<Opened, EncoderError>,
-    work: &Receiver<Work>,
+    mut config: ConfigFor,
+    mut open: impl FnMut(EncoderConfig) -> Result<Opened, EncoderError>,
+    shared: &Shared,
     source: &impl EncodedSource,
 ) -> Result<(), EncoderError>
 where
@@ -249,11 +308,13 @@ where
     let mut current: Option<Open<Opened>> = None;
     let mut bitrate = None;
     let mut newest: Option<CapturedPicture> = None;
-    for work in work {
-        let (picture, is_again) = match (work, newest.take()) {
-            (Work::Picture(picture), _) => (picture, false),
-            (Work::NewestAsKeyframe, Some(picture)) => (picture, true),
-            (Work::NewestAsKeyframe, None) => continue,
+    while let Some(taken) = shared.take() {
+        if let Some(changed) = taken.config {
+            config = changed;
+            current = None;
+        }
+        let Some(picture) = taken.picture.or_else(|| newest.take()) else {
+            continue;
         };
         // A picture with an empty side holds nothing to encode.
         let Some(size) = picture.size() else {
@@ -263,7 +324,7 @@ where
         bitrate = wanted.or(bitrate);
         match (current.as_mut().filter(|open| open.size == size), wanted) {
             (None, _) => {
-                let mut encoder = open(size)?;
+                let mut encoder = open(config(size)?)?;
                 if let Some(kept) = bitrate {
                     encoder.set_bitrate(kept);
                 }
@@ -280,7 +341,7 @@ where
             continue;
         };
         let asked = source.take_keyframe_request();
-        let keyframe = if asked || is_again || !ready.has_sent {
+        let keyframe = if asked || taken.is_keyframe_wanted || !ready.has_sent {
             Keyframe::Forced
         } else {
             Keyframe::AsNeeded
@@ -429,8 +490,8 @@ mod unit_tests {
         asked: Arc<Mutex<Asked>>,
         /// Each captured frame's kind and size.
         captured: Receiver<(FrameKind, Size)>,
-        /// The size each encoder was opened for.
-        opened: Receiver<Size>,
+        /// The size and frame rate each encoder was opened for.
+        opened: Receiver<(Size, u32)>,
         /// Set to ask for a keyframe.
         keyframe_wanted: Arc<AtomicBool>,
         /// Set to ask for a bitrate.
@@ -451,8 +512,10 @@ mod unit_tests {
             let (opened_for, opened) = channel();
             let asked_of_each = Arc::clone(&asked);
             // The gate goes to the first encoder opened.
-            let open = move |size| {
-                opened_for.send(size).unwrap();
+            let open = move |config: EncoderConfig| {
+                opened_for
+                    .send((config.size(), config.frame_rate().frames_a_second()))
+                    .unwrap();
                 Ok(FakeEncoder {
                     asked: Arc::clone(&asked_of_each),
                     answers: answers.clone(),
@@ -465,8 +528,10 @@ mod unit_tests {
                 bitrate_wanted: Arc::clone(&bitrate_wanted),
             };
             let encoder =
-                PictureEncoder::start_with("test-encoder", open, source, move |error| drop(report.send(error)))
-                    .unwrap();
+                PictureEncoder::start_with("test-encoder", Box::new(config_at(30)), open, source, move |error| {
+                    drop(report.send(error));
+                })
+                .unwrap();
             Self {
                 encoder,
                 asked,
@@ -509,6 +574,17 @@ mod unit_tests {
         }
     }
 
+    /// A config for pictures of a size at `frames` a second.
+    fn config_at(frames: u32) -> impl Fn(Size) -> Result<EncoderConfig, EncoderError> + Send + 'static {
+        move |size| {
+            Ok(EncoderConfig::new(
+                size,
+                FrameRate::new(frames).unwrap(),
+                Bitrate::new(1_000_000).unwrap(),
+            ))
+        }
+    }
+
     /// A 4 by 2 picture of mid grey.
     fn picture() -> CapturedPicture {
         picture_sized(4, 2)
@@ -532,7 +608,7 @@ mod unit_tests {
         rig.send_and_capture_sized(640, 480);
 
         assert_eq!(said, vga, "the frame is sent as the size it was encoded at");
-        assert_eq!(rig.opened.try_iter().collect::<Vec<_>>(), [vga]);
+        assert_eq!(rig.opened.try_iter().collect::<Vec<_>>(), [(vga, 30)]);
     }
 
     #[test]
@@ -604,19 +680,27 @@ mod unit_tests {
 
         rig.encoder.encode_newest_as_keyframe();
 
-        // A picture sent while that request still waits is dropped, so
-        // pictures are sent until one is encoded.
-        let started = Instant::now();
-        let (first, _) = loop {
-            rig.encoder.send(picture());
-            if let Ok(captured) = rig.captured.recv_timeout(Duration::from_millis(20)) {
-                break captured;
-            }
-            assert!(started.elapsed() < WAIT, "no picture was encoded");
-        };
         // The request encoded nothing: the first frame is the first picture's.
-        assert_eq!(first, FrameKind::Key);
-        assert_eq!(rig.keyframes().first(), Some(&Keyframe::Forced));
+        assert_eq!(rig.send_and_capture(), FrameKind::Key);
+        assert_eq!(rig.keyframes(), [Keyframe::Forced]);
+    }
+
+    #[test]
+    fn another_frame_rate_gets_an_encoder_that_starts_with_the_newest_picture_as_a_keyframe() {
+        let rig = Rig::new(vec![Answer::Frame], None);
+        let size = Size::new(8, 4).unwrap();
+        rig.send_and_capture_sized(8, 4);
+        rig.send_and_capture_sized(8, 4);
+        *rig.bitrate_wanted.lock().unwrap() = Bitrate::new(500_000);
+        rig.send_and_capture_sized(8, 4);
+
+        rig.encoder.encode_as(config_at(60));
+
+        // No new picture came: the screen may be still.
+        assert_eq!(rig.captured.recv_timeout(WAIT).unwrap(), (FrameKind::Key, size));
+        assert_eq!(rig.opened.try_iter().collect::<Vec<_>>(), [(size, 30), (size, 60)]);
+        // The network's bitrate goes on to the new encoder.
+        assert_eq!(rig.asked.lock().unwrap().bitrates, [Bitrate::new(500_000).unwrap(); 2]);
     }
 
     #[test]
@@ -657,23 +741,22 @@ mod unit_tests {
     }
 
     #[test]
-    fn a_picture_taken_while_the_encoder_is_busy_is_dropped() {
+    fn the_newest_picture_taken_while_the_encoder_is_busy_is_the_one_encoded() {
         let (arrived_at, arrived) = channel();
         let (go, go_from) = channel();
         let rig = Rig::new(vec![Answer::Frame], Some((arrived_at, go_from)));
 
         rig.encoder.send(picture());
         arrived.recv_timeout(WAIT).unwrap();
-        // One waits its turn; the next finds no room.
-        rig.encoder.send(picture());
-        rig.encoder.send(picture());
-        go.send(()).unwrap();
-        arrived.recv_timeout(WAIT).unwrap();
+        // Two more while the first is encoded: the later one is the screen
+        // as it now is.
+        rig.encoder.send(picture_sized(8, 4));
+        rig.encoder.send(picture_sized(16, 8));
         go.send(()).unwrap();
 
-        rig.captured.recv_timeout(WAIT).unwrap();
-        rig.captured.recv_timeout(WAIT).unwrap();
-        assert!(arrived.recv_timeout(Duration::from_millis(200)).is_err());
+        assert_eq!(rig.captured.recv_timeout(WAIT).unwrap().1, Size::new(4, 2).unwrap());
+        assert_eq!(rig.captured.recv_timeout(WAIT).unwrap().1, Size::new(16, 8).unwrap());
+        rig.captured.recv_timeout(Duration::from_millis(200)).unwrap_err();
     }
 
     #[test]
@@ -700,6 +783,7 @@ mod unit_tests {
         let (report, stopped) = channel();
         let encoder = PictureEncoder::start_with(
             CAMERA_THREAD,
+            Box::new(config_at(30)),
             |_| Err::<FakeEncoder, _>(EncoderError::NoEncoder { tried: Vec::new() }),
             source,
             move |error| drop(report.send(error)),
