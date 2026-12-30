@@ -174,15 +174,14 @@ impl Choices<CameraId> {
     }
 }
 
-/// A group titled `title`: a select, over a slider when it has one.
-fn draw_group(title: &'static str, select: Select, slider: Option<Slider>) -> Div {
+/// A group of a settings panel, titled `title` over `control`.
+pub(super) fn draw_group(title: &'static str, control: impl IntoElement) -> Div {
     div()
         .flex()
         .flex_col()
         .gap(SPACE_2)
         .child(Text::new(TextStyle::TitleSm, title))
-        .child(select)
-        .children(slider)
+        .child(control)
 }
 
 impl RenderOnce for CallSettingsPanel {
@@ -203,16 +202,18 @@ impl RenderOnce for CallSettingsPanel {
             .flex()
             .flex_col()
             .gap(SPACE_4)
-            .child(draw_group(
-                messages::MICROPHONE,
-                Select::new("input", inputs.label, inputs.rows, inputs.chosen)
-                    .on_open(move |window, cx| list_inputs(window, cx))
-                    .on_choose(move |place, _, cx| {
-                        input
-                            .read(cx)
-                            .choose_input(Choices::device_at(&input_devices, place).into());
-                    }),
-                Some(
+            .child(
+                draw_group(
+                    messages::MICROPHONE,
+                    Select::new("input", inputs.label, inputs.rows, inputs.chosen)
+                        .on_open(move |window, cx| list_inputs(window, cx))
+                        .on_choose(move |place, _, cx| {
+                            input
+                                .read(cx)
+                                .choose_input(Choices::device_at(&input_devices, place).into());
+                        }),
+                )
+                .child(
                     Slider::new(
                         messages::MICROPHONE_VOLUME,
                         self.microphone_volume.percent(),
@@ -226,17 +227,19 @@ impl RenderOnce for CallSettingsPanel {
                         }
                     }),
                 ),
-            ))
-            .child(draw_group(
-                messages::SOUND,
-                Select::new("output", outputs.label, outputs.rows, outputs.chosen)
-                    .on_open(move |window, cx| list_outputs(window, cx))
-                    .on_choose(move |place, _, cx| {
-                        output
-                            .read(cx)
-                            .choose_output(Choices::device_at(&output_devices, place).into());
-                    }),
-                Some(
+            )
+            .child(
+                draw_group(
+                    messages::SOUND,
+                    Select::new("output", outputs.label, outputs.rows, outputs.chosen)
+                        .on_open(move |window, cx| list_outputs(window, cx))
+                        .on_choose(move |place, _, cx| {
+                            output
+                                .read(cx)
+                                .choose_output(Choices::device_at(&output_devices, place).into());
+                        }),
+                )
+                .child(
                     Slider::new(messages::SOUND_VOLUME, self.playback_volume.percent(), Volume::TOP)
                         .icon(IconName::Volume2)
                         .on_change(move |percent, _, cx| {
@@ -245,7 +248,7 @@ impl RenderOnce for CallSettingsPanel {
                             }
                         }),
                 ),
-            ))
+            )
             .child(draw_group(
                 messages::CAMERA,
                 Select::new("camera", cameras.label, cameras.rows, cameras.chosen)
@@ -255,7 +258,6 @@ impl RenderOnce for CallSettingsPanel {
                             .read(cx)
                             .choose_camera(Choices::device_at(&camera_devices, place).into());
                     }),
-                None,
             ))
     }
 }

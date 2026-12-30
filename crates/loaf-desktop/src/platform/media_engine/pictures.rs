@@ -147,17 +147,28 @@ pub(super) struct ConnectionPictures {
     /// their track.
     remote: BTreeMap<String, RemotePicture>,
     /// This device's camera, while it is captured.
-    own: Option<OwnCamera>,
+    own_camera: Option<OwnPicture>,
+    /// This device's screen share, while it is captured.
+    own_share: Option<OwnPicture>,
     /// The pictures as last reported.
     reported: Vec<MediaPicture>,
 }
 
-/// This device's camera, captured.
-struct OwnCamera {
+/// A picture this device captures and sends.
+struct OwnPicture {
     /// The picture it sends.
     picture: MediaPicture,
     /// The feed its frames go into.
     feed: VideoFeed,
+}
+
+impl OwnPicture {
+    /// Ends the picture, which is no longer captured: its feed shows
+    /// nothing and `frames` lets its frames go.
+    fn end(self, frames: &PictureFrames) {
+        self.feed.clear();
+        frames.remove(self.picture.id);
+    }
 }
 
 /// A picture someone else sends.
@@ -169,12 +180,18 @@ struct RemotePicture {
 }
 
 impl ConnectionPictures {
+    /// The pictures this device captures and sends now.
+    fn own_pictures(&self) -> impl Iterator<Item = &OwnPicture> {
+        self.own_camera.iter().chain(&self.own_share)
+    }
+
     /// No pictures yet; their frames will be handed out by `frames`.
     pub(super) fn new(frames: PictureFrames) -> Self {
         Self {
             frames,
             remote: BTreeMap::new(),
-            own: None,
+            own_camera: None,
+            own_share: None,
             reported: Vec::new(),
         }
     }
@@ -184,23 +201,43 @@ impl ConnectionPictures {
     /// it starts.
     pub(super) fn show_own_camera(&mut self, identity: &str, feed: VideoFeed) {
         self.hide_own_camera();
-        let id = self.frames.add_own(feed.clone());
-        self.own = Some(OwnCamera {
+        self.own_camera = Some(self.own_picture(identity, PictureKind::Camera, feed));
+    }
+
+    /// Makes this device's screen share, sent as `identity` and captured
+    /// into `feed`, one of the connection's pictures: a new picture each
+    /// time one starts.
+    pub(super) fn show_own_share(&mut self, identity: &str, feed: VideoFeed) {
+        self.hide_own_share();
+        self.own_share = Some(self.own_picture(identity, PictureKind::Screen, feed));
+    }
+
+    /// Ends the picture of this device's screen share, which is no longer
+    /// captured.
+    pub(super) fn hide_own_share(&mut self) {
+        if let Some(own) = self.own_share.take() {
+            own.end(&self.frames);
+        }
+    }
+
+    /// A new picture of `kind` that this device sends as `identity` and
+    /// captures into `feed`.
+    fn own_picture(&self, identity: &str, kind: PictureKind, feed: VideoFeed) -> OwnPicture {
+        OwnPicture {
             picture: MediaPicture {
                 identity: identity.to_owned(),
-                kind: PictureKind::Camera,
-                id,
+                kind,
+                id: self.frames.add_own(feed.clone()),
             },
             feed,
-        });
+        }
     }
 
     /// Ends the picture of this device's camera, which is no longer
     /// captured.
     pub(super) fn hide_own_camera(&mut self) {
-        if let Some(own) = self.own.take() {
-            own.feed.clear();
-            self.frames.remove(own.picture.id);
+        if let Some(own) = self.own_camera.take() {
+            own.end(&self.frames);
         }
     }
 
@@ -256,7 +293,7 @@ impl ConnectionPictures {
             .remote
             .values()
             .map(|remote| remote.picture.clone())
-            .chain(self.own.iter().map(|own| own.picture.clone()))
+            .chain(self.own_pictures().map(|own| own.picture.clone()))
             .collect();
         pictures.sort_by_key(|picture| picture.id.get());
         (pictures != self.reported).then(|| {
@@ -269,7 +306,7 @@ impl ConnectionPictures {
 impl Drop for ConnectionPictures {
     /// The connection's pictures end with it.
     fn drop(&mut self) {
-        let own = self.own.iter().map(|own| own.picture.id);
+        let own = self.own_pictures().map(|own| own.picture.id);
         for picture in self.remote.values().map(|remote| remote.picture.id).chain(own) {
             self.frames.remove(picture);
         }
