@@ -256,7 +256,7 @@ Buttons sized to their label shrink to their room and end a long label in
 
 Strings follow `voice.md`: labels and headers lowercase, sentences
 capitalised and punctuated, errors naming what failed. The wired strings are
-used as written. `copy.rs` is rewritten to the same rules, for example
+used as written. `messages.rs` follows the same rules, for example
 "That password is wrong for @chris:loaf.moe." and "Can't reach loaf.moe.
 Check your connection, then try again." Network causes collapse to "can't
 reach" (the voice rules don't split timeouts from resets); "isn't answering

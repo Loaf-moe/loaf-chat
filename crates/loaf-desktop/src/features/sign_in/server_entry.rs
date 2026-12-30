@@ -6,9 +6,10 @@ use core::time::Duration;
 
 use gpui::{AppContext as _, Context, Entity, Focusable as _, Subscription, Task, Window};
 use gpui_component::input::{InputEvent, InputState};
-use loaf_core::session::{DiscoverError, Server};
+use loaf_core::session::{DiscoverError, Server, UserId};
 
-use super::{LOAF_MOE, Screen, SignInScreen, copy};
+use super::{LOAF_MOE, Screen, SignInScreen};
+use crate::messages;
 
 /// How long typing must pause before the server is looked up.
 const DEBOUNCE: Duration = Duration::from_millis(400);
@@ -39,7 +40,7 @@ pub enum Lookup {
         /// The lookup; replacing it drops it.
         _task: Task<()>,
     },
-    /// The server is there; "continue" goes to its choices.
+    /// The server is there; the continue button goes to its choices.
     Found {
         /// The server.
         server: Rc<Server>,
@@ -53,8 +54,7 @@ pub enum Lookup {
 impl SignInScreen {
     /// Shows the server field.
     pub fn use_another_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let field =
-            cx.new(|cx| InputState::new(window, cx).placeholder(format!("{LOAF_MOE}, https://… or @you:server")));
+        let field = cx.new(|cx| InputState::new(window, cx).placeholder(messages::server_examples(LOAF_MOE)));
         let subscription = cx.subscribe_in(&field, window, |this, field, event: &InputEvent, _, cx| match event {
             InputEvent::Change => {
                 let text = field.read(cx).value().to_string();
@@ -96,8 +96,8 @@ impl SignInScreen {
         let Screen::ServerEntry(entry) = &mut self.screen else {
             return;
         };
-        let host = copy::lookup_host(&text);
-        let prefill = copy::username_prefill(&text);
+        let host = lookup_host(&text);
+        let prefill = username_prefill(&text);
         let signed_out = self.signed_out.clone();
         let discovery = cx
             .background_executor()
@@ -123,14 +123,14 @@ impl SignInScreen {
             Ok(server) => self.mark_server_found(Rc::new(server), prefill, cx),
             Err(error) => {
                 if let Screen::ServerEntry(entry) = &mut self.screen {
-                    entry.lookup = Lookup::Failed(copy::discover_error(host, &error));
+                    entry.lookup = Lookup::Failed(messages::discover_error(host, &error));
                     cx.notify();
                 }
             }
         }
     }
 
-    /// Marks `server` found; "continue" goes on to it.
+    /// Marks `server` found; the continue button goes on to it.
     pub fn mark_server_found(&mut self, server: Rc<Server>, prefill: Option<String>, cx: &mut Context<Self>) {
         if let Screen::ServerEntry(entry) = &mut self.screen {
             entry.lookup = Lookup::Found { server, prefill };
@@ -156,5 +156,37 @@ impl SignInScreen {
             };
             cx.notify();
         }
+    }
+}
+
+/// The host the lookup line names: a user id's server, else the text.
+fn lookup_host(text: &str) -> String {
+    UserId::try_from(text).map_or_else(|_| text.trim().to_owned(), |user| user.server_name().to_owned())
+}
+
+/// The username a typed user id fills in: the whole id.
+fn username_prefill(text: &str) -> Option<String> {
+    UserId::try_from(text).ok().map(|user| user.as_str().to_owned())
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn lookup_host_reads_user_ids() {
+        assert_eq!(lookup_host(" @sam:matrix.org\n"), "matrix.org");
+        assert_eq!(lookup_host("https://x.org/a"), "https://x.org/a");
+        assert_eq!(lookup_host("  matrix.org "), "matrix.org");
+    }
+
+    #[test]
+    fn username_prefill_keeps_whole_ids() {
+        assert_eq!(
+            username_prefill(" @sam:matrix.org\n").as_deref(),
+            Some("@sam:matrix.org")
+        );
+        assert_eq!(username_prefill("sam"), None);
+        assert_eq!(username_prefill("matrix.org"), None);
     }
 }
