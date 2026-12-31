@@ -6,6 +6,7 @@ use vpx_rs::dec::{CodecId, DecodedImageData, DecoderConfig};
 use vpx_rs::image::UVImagePlanes;
 
 use crate::backend::{DecodeFailure, DecoderBackend};
+use crate::colour::StreamColour;
 use crate::error::BackendError;
 use crate::picture::{Codec, DecodedPicture, I420Picture, Plane, Size, Timestamp};
 use crate::software::frame_threads;
@@ -39,7 +40,12 @@ impl VpxDecoder {
 }
 
 impl DecoderBackend for VpxDecoder {
-    fn decode(&mut self, access_unit: &[u8], _at: Timestamp) -> Result<Option<DecodedPicture>, DecodeFailure> {
+    fn decode(
+        &mut self,
+        access_unit: &[u8],
+        _at: Timestamp,
+        colour: StreamColour,
+    ) -> Result<Option<DecodedPicture>, DecodeFailure> {
         let images = self.decoder.decode(access_unit).map_err(|error| {
             // libvpx reports damaged bytes and bytes of another codec the
             // same way; the decoder takes the next keyframe either way.
@@ -63,6 +69,7 @@ impl DecoderBackend for VpxDecoder {
             let (samples, rows) = size.halved();
             I420Picture::new(
                 size,
+                colour.of_pictures(size),
                 Plane::of_rows_in(luma, luma_stride, size.width(), size.height())?,
                 Plane::of_rows_in(chroma.u, chroma.u_stride(), samples, rows)?,
                 Plane::of_rows_in(chroma.v, chroma.v_stride(), samples, rows)?,
@@ -88,7 +95,11 @@ mod unit_tests {
 
         let pictures: Vec<_> = samples::frames(samples::VP8)
             .into_iter()
-            .filter_map(|frame| decoder.decode(frame, Timestamp::from_micros(0)).unwrap())
+            .filter_map(|frame| {
+                decoder
+                    .decode(frame, Timestamp::from_micros(0), StreamColour::UNSTATED)
+                    .unwrap()
+            })
             .collect();
 
         assert_eq!(pictures.len(), samples::FRAMES);
@@ -107,7 +118,7 @@ mod unit_tests {
     fn vp8_garbage_is_malformed() {
         let mut decoder = VpxDecoder::open(Codec::Vp8).unwrap();
 
-        let outcome = decoder.decode(&[0xA5; 64], Timestamp::from_micros(0));
+        let outcome = decoder.decode(&[0xA5; 64], Timestamp::from_micros(0), StreamColour::UNSTATED);
 
         assert!(matches!(outcome, Err(DecodeFailure::Malformed)), "{outcome:?}");
     }
@@ -118,7 +129,11 @@ mod unit_tests {
 
         let pictures: Vec<_> = samples::frames(samples::VP9)
             .into_iter()
-            .filter_map(|frame| decoder.decode(frame, Timestamp::from_micros(0)).unwrap())
+            .filter_map(|frame| {
+                decoder
+                    .decode(frame, Timestamp::from_micros(0), StreamColour::UNSTATED)
+                    .unwrap()
+            })
             .collect();
 
         assert_eq!(pictures.len(), samples::FRAMES);
@@ -134,7 +149,7 @@ mod unit_tests {
     fn vp9_garbage_is_malformed() {
         let mut decoder = VpxDecoder::open(Codec::Vp9).unwrap();
 
-        let outcome = decoder.decode(&[0xA5; 64], Timestamp::from_micros(0));
+        let outcome = decoder.decode(&[0xA5; 64], Timestamp::from_micros(0), StreamColour::UNSTATED);
 
         assert!(matches!(outcome, Err(DecodeFailure::Malformed)), "{outcome:?}");
     }

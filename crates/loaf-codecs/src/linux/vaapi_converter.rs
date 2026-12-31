@@ -1,11 +1,16 @@
 //! A captured picture in a GPU buffer, made NV12 at the size it is sent at
 //! without leaving the GPU, through VA-API's video processor.
 
-use kodecs_vaapi::{Color, vpp};
+use kodecs_vaapi::vpp;
 
+use crate::colour::{Colour, Matrix, Range};
 use crate::error::BackendError;
 use crate::linux::gpu_picture::{GpuNv12Picture, GpuPicture};
 use crate::picture::Size;
+
+/// The colour the converter writes its pictures in: BT.709 in limited
+/// range, which every picture it gives says of itself.
+const WRITTEN: Colour = Colour::new(Matrix::Bt709, Range::Limited);
 
 /// What converts and scales pictures on the GPU. It belongs to the thread
 /// that opened it.
@@ -26,9 +31,9 @@ impl GpuConverter {
         })
     }
 
-    /// `picture` as NV12 at `size`, in a GPU buffer of its own. Nothing is
-    /// copied to memory. The colours are written as a decoder takes a
-    /// stream of that height to be.
+    /// `picture` as NV12 at `size`, in a GPU buffer of its own, written
+    /// as BT.709 in limited range from whatever colour `picture` has.
+    /// Nothing is copied to memory.
     ///
     /// # Errors
     ///
@@ -36,18 +41,20 @@ impl GpuConverter {
     /// (a layout it doesn't take), and [`BackendError::VaApiConvert`] when
     /// it does not convert it, or `size` has an odd side.
     pub fn convert(&self, picture: GpuPicture, size: Size) -> Result<GpuNv12Picture, BackendError> {
-        let surface = self.processor.import(picture.into_dma_buf())?;
+        let buffer = picture.into_dma_buf()?;
+        // The buffer's own colour is read from its import.
+        let read_as = buffer.color;
+        let surface = self.processor.import(buffer)?;
         let converted = self
             .processor
             .resize(
                 &surface,
                 (size.width(), size.height()),
-                None,
-                // What the picture is drawn and sent as, whatever its rows.
-                Some(Color::BT709),
+                read_as,
+                Some(WRITTEN.try_into()?),
             )
             .map_err(BackendError::VaApiConvert)?;
-        GpuNv12Picture::from_exported(converted)
+        GpuNv12Picture::from_exported(converted, WRITTEN)
     }
 }
 
@@ -55,6 +62,7 @@ impl GpuConverter {
 mod unit_tests {
     use super::*;
     use crate::backend::{DecoderBackend as _, EncoderBackend as _};
+    use crate::colour::StreamColour;
     use crate::encoder::{FrameKind, Keyframe};
     use crate::linux::gpu_picture::DrmFormat;
     use crate::linux::vaapi_h264::{VaApiH264Decoder, VaApiH264Encoder};
@@ -66,7 +74,10 @@ mod unit_tests {
         let size = Size::new(1280, 720).unwrap();
         let mut decoder = VaApiH264Decoder::open().unwrap();
         let stream = software_stream(size, 1);
-        match decoder.decode(&stream[0].data, Timestamp::from_micros(0)).unwrap() {
+        match decoder
+            .decode(&stream[0].data, Timestamp::from_micros(0), StreamColour::UNSTATED)
+            .unwrap()
+        {
             Some(DecodedPicture::Gpu(picture)) => picture,
             other => panic!("expected a picture on the GPU, got {other:?}"),
         }
@@ -74,12 +85,13 @@ mod unit_tests {
 
     /// `picture`'s buffer as a captured one, laid out as `modifier` says.
     fn captured(picture: &GpuNv12Picture, modifier: u64) -> GpuPicture {
-        GpuPicture::new(
+        GpuPicture::of_yuv(
             picture.fd().try_clone_to_owned().unwrap(),
             DrmFormat::NV12,
             modifier,
             picture.size(),
             &picture.planes(),
+            picture.colour(),
         )
         .unwrap()
     }
@@ -116,7 +128,9 @@ mod unit_tests {
                 .unwrap();
 
             assert_eq!(frame.kind, FrameKind::Key);
-            let Some(DecodedPicture::Gpu(decoded)) = back.decode(&frame.data, Timestamp::from_micros(0)).unwrap()
+            let Some(DecodedPicture::Gpu(decoded)) = back
+                .decode(&frame.data, Timestamp::from_micros(0), StreamColour::UNSTATED)
+                .unwrap()
             else {
                 panic!("the frame at {size:?} gave no picture");
             };

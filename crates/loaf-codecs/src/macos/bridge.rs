@@ -11,16 +11,20 @@ use core::ptr::{self, NonNull};
 #[cfg(test)]
 use core::slice;
 
+#[cfg(test)]
+use apple_cf::cv::CVAttachmentMode;
+
 use apple_cf::cf::{CFData, CFDictionary, CFString};
 use apple_cf::cm::{CMBlockBuffer, CMFormatDescription, CMSampleBuffer, CMTime};
-use apple_cf::cv::CVPixelBuffer as AppleCfPixelBuffer;
+use apple_cf::cv::{CVBuffer, CVPixelBuffer as AppleCfPixelBuffer};
 use apple_cf::iosurface::IOSurface;
 use apple_cf::raw;
 use objc2_core_foundation::CFRetained;
 use objc2_core_video::CVPixelBuffer;
 use videotoolbox::ffi;
 
-use crate::error::BackendError;
+use crate::colour::{Colour, Matrix, Range};
+use crate::error::{BackendError, PixelBufferError};
 use crate::picture::{Codec, Nv12Picture, Plane, Size, Timestamp};
 
 /// A codec by the four characters CoreMedia knows it by.
@@ -45,7 +49,42 @@ const LENGTH_BYTES: i32 = 4;
 /// A picture in a CoreVideo pixel buffer, which a camera fills, VideoToolbox
 /// encodes from and decodes into, and the renderer draws.
 #[derive(Clone)]
-pub struct PixelBuffer(CFRetained<CVPixelBuffer>);
+pub struct PixelBuffer {
+    /// The buffer.
+    buffer: CFRetained<CVPixelBuffer>,
+    /// How its samples stand for colours.
+    colour: Colour,
+}
+
+/// The attachment a pixel buffer names its matrix in,
+/// `kCVImageBufferYCbCrMatrixKey`.
+const MATRIX_KEY: &str = "CVImageBufferYCbCrMatrix";
+
+/// The matrices drawn here, each by the name CoreVideo and VideoToolbox
+/// know it by.
+const MATRIX_NAMES: [(&str, Matrix); 4] = [
+    ("ITU_R_601_4", Matrix::Bt601),
+    ("ITU_R_709_2", Matrix::Bt709),
+    ("ITU_R_2020", Matrix::Bt2020),
+    ("SMPTE_240M_1995", Matrix::Smpte240m),
+];
+
+/// The name CoreVideo and VideoToolbox know `matrix` by.
+pub(crate) fn name_of(matrix: Matrix) -> &'static str {
+    MATRIX_NAMES
+        .iter()
+        .find_map(|(name, named)| (*named == matrix).then_some(*name))
+        .unwrap_or("ITU_R_709_2")
+}
+
+/// The range of the samples of a buffer whose pixel format is `format`.
+const fn range_of(format: u32) -> Result<Range, PixelBufferError> {
+    match format {
+        FULL_RANGE_NV12 => Ok(Range::Full),
+        VIDEO_RANGE_NV12 => Ok(Range::Limited),
+        _ => Err(PixelBufferError::NotNv12 { format }),
+    }
+}
 
 // SAFETY: a pixel buffer is a reference-counted CoreFoundation object. Its
 // retain and release are atomic, its properties never change, and its
@@ -60,23 +99,59 @@ impl fmt::Debug for PixelBuffer {
     }
 }
 
-impl From<CFRetained<CVPixelBuffer>> for PixelBuffer {
-    fn from(buffer: CFRetained<CVPixelBuffer>) -> Self {
-        Self(buffer)
+impl TryFrom<CFRetained<CVPixelBuffer>> for PixelBuffer {
+    type Error = PixelBufferError;
+
+    /// The picture in `buffer`, as what filled the buffer describes it:
+    /// its range by its pixel format, and its matrix by the attachment
+    /// every camera and screen capture sets.
+    fn try_from(buffer: CFRetained<CVPixelBuffer>) -> Result<Self, PixelBufferError> {
+        let shared = shared(&buffer);
+        let range = range_of(shared.pixel_format())?;
+        let named = CVBuffer::from_pixel_buffer(&shared)
+            .and_then(|attached| attached.attachment(&CFString::new(MATRIX_KEY)))
+            .ok_or(PixelBufferError::NoMatrix)?;
+        let matrix = MATRIX_NAMES
+            .iter()
+            .find_map(|(name, matrix)| (named == CFString::new(name).into_cf_type()).then_some(*matrix))
+            .ok_or_else(|| PixelBufferError::MatrixNotDrawn {
+                name: named.description(),
+            })?;
+        Ok(Self {
+            buffer,
+            colour: Colour::new(matrix, range),
+        })
     }
 }
 
 impl From<PixelBuffer> for CFRetained<CVPixelBuffer> {
     fn from(buffer: PixelBuffer) -> Self {
-        buffer.0
+        buffer.buffer
     }
+}
+
+/// `buffer` as the type VideoToolbox's crate takes.
+fn shared(buffer: &CFRetained<CVPixelBuffer>) -> AppleCfPixelBuffer {
+    let raw = CFRetained::as_ptr(buffer).as_ptr().cast::<c_void>();
+    // SAFETY: `raw` is a live `CVPixelBufferRef`, since `buffer` holds a
+    // reference to it for the whole call. `from_raw_borrowed` retains it,
+    // which the returned handle's drop releases.
+    let shared = unsafe { AppleCfPixelBuffer::from_raw_borrowed(raw) };
+    // It is `None` only for a null pointer, which `CFRetained` never holds.
+    shared.unwrap_or_else(unreachable_null)
 }
 
 impl PixelBuffer {
     /// The buffer as CoreVideo's own type.
     #[must_use]
     pub const fn as_retained(&self) -> &CFRetained<CVPixelBuffer> {
-        &self.0
+        &self.buffer
+    }
+
+    /// How the picture's samples stand for colours.
+    #[must_use]
+    pub const fn colour(&self) -> Colour {
+        self.colour
     }
 
     /// The picture's size; `None` for a buffer with an empty side.
@@ -97,22 +172,22 @@ impl PixelBuffer {
 
     /// The same buffer as the type VideoToolbox's crate takes.
     fn shared(&self) -> AppleCfPixelBuffer {
-        let buffer = CFRetained::as_ptr(&self.0).as_ptr().cast::<c_void>();
-        // SAFETY: `buffer` is a live `CVPixelBufferRef`, since `self` holds
-        // a reference to it for the whole call. `from_raw_borrowed` retains
-        // it, which the returned handle's drop releases.
-        let shared = unsafe { AppleCfPixelBuffer::from_raw_borrowed(buffer) };
-        // It is `None` only for a null pointer, which `CFRetained` never holds.
-        shared.unwrap_or_else(unreachable_null)
+        shared(&self.buffer)
     }
 
-    /// The buffer `decoded` holds, sharing it.
-    pub(crate) fn sharing(decoded: &AppleCfPixelBuffer) -> Option<Self> {
+    /// The buffer `decoded` holds, sharing it: a picture VideoToolbox
+    /// decoded with the stream's `matrix`, in the range its pixel format
+    /// says. `None` for a buffer that is not NV12.
+    pub(crate) fn sharing(decoded: &AppleCfPixelBuffer, matrix: Matrix) -> Option<Self> {
+        let range = range_of(decoded.pixel_format()).ok()?;
         let buffer = NonNull::new(decoded.as_ptr().cast::<CVPixelBuffer>())?;
-        // SAFETY: `buffer` is a live `CVPixelBufferRef`, since `decoded`
-        // holds a reference to it for the whole call. `retain` takes a
-        // reference of its own, which `CFRetained`'s drop releases.
-        Some(Self(unsafe { CFRetained::retain(buffer) }))
+        Some(Self {
+            // SAFETY: `buffer` is a live `CVPixelBufferRef`, since `decoded`
+            // holds a reference to it for the whole call. `retain` takes a
+            // reference of its own, which `CFRetained`'s drop releases.
+            buffer: unsafe { CFRetained::retain(buffer) },
+            colour: Colour::new(matrix, range),
+        })
     }
 
     /// A copy of the picture in memory, for an encoder that reads memory.
@@ -135,7 +210,7 @@ impl PixelBuffer {
             Some(Plane::lent_by(bytes.to_vec(), stride))
         };
         self.size()
-            .and_then(|size| Nv12Picture::new(size, copy_of(0)?, copy_of(1)?))
+            .and_then(|size| Nv12Picture::new(size, self.colour, copy_of(0)?, copy_of(1)?))
             .ok_or(BackendError::NotNv12 { format })
     }
 }
@@ -296,10 +371,29 @@ const fn raw_time(time: CMTime) -> raw::CMTime {
 
 #[cfg(test)]
 impl PixelBuffer {
-    /// A full-range NV12 picture on a surface, as a camera gives one, with
-    /// a pattern that moves with `seed`.
-    #[expect(clippy::arithmetic_side_effects, reason = "a test's picture")]
+    /// [`patterned_as`](Self::patterned_as) for a picture that says it is
+    /// BT.709.
     pub(crate) fn patterned(size: Size, seed: u8) -> Self {
+        Self::patterned_as(size, Matrix::Bt709, seed)
+    }
+
+    /// A full-range NV12 picture on a surface, as a camera gives one, that
+    /// names `matrix` as a camera's buffer does, with a pattern that moves
+    /// with `seed`.
+    pub(crate) fn patterned_as(size: Size, matrix: Matrix, seed: u8) -> Self {
+        let buffer = Self::unlabelled(size, seed);
+        CVBuffer::from_pixel_buffer(&shared(&buffer)).unwrap().set_attachment(
+            &CFString::new(MATRIX_KEY),
+            &CFString::new(name_of(matrix)),
+            CVAttachmentMode::ShouldPropagate,
+        );
+        Self::try_from(buffer).unwrap()
+    }
+
+    /// A full-range NV12 buffer on a surface that names no matrix, with a
+    /// pattern that moves with `seed`.
+    #[expect(clippy::arithmetic_side_effects, reason = "a test's picture")]
+    pub(crate) fn unlabelled(size: Size, seed: u8) -> CFRetained<CVPixelBuffer> {
         use objc2_core_foundation::{CFDictionary as Dictionary, CFString as Text, CFType};
 
         let no_properties = Dictionary::<Text, CFType>::empty();
@@ -322,9 +416,9 @@ impl PixelBuffer {
         }
         // SAFETY: a successful create wrote a buffer holding one reference
         // that is the caller's to release.
-        let buffer = Self(unsafe { CFRetained::from_raw(NonNull::new(created).unwrap()) });
+        let buffer = unsafe { CFRetained::from_raw(NonNull::new(created).unwrap()) };
 
-        let shared = buffer.shared();
+        let shared = shared(&buffer);
         let mut guard = shared.lock_read_write().unwrap();
         for plane in 0..2 {
             let rows = guard.height_of_plane(plane);
@@ -368,6 +462,34 @@ mod unit_tests {
         // The pattern's first row starts at three times the seed times 17.
         assert_eq!(picture.luma().bytes()[..2], [51, 54]);
         assert!(samples::mean_of(picture.luma(), size) > 1.0_f64);
+    }
+
+    #[test]
+    fn a_pixel_buffer_says_the_colour_its_format_and_attachment_name() {
+        let size = Size::new(64, 48).unwrap();
+
+        let colours = [Matrix::Bt601, Matrix::Bt709, Matrix::Bt2020, Matrix::Smpte240m]
+            .map(|matrix| PixelBuffer::patterned_as(size, matrix, 0).colour().matrix);
+
+        assert_eq!(
+            colours,
+            [Matrix::Bt601, Matrix::Bt709, Matrix::Bt2020, Matrix::Smpte240m]
+        );
+        // The pattern's buffers are `420f`.
+        assert_eq!(PixelBuffer::patterned(size, 0).colour().range, Range::Full);
+        assert_eq!(
+            PixelBuffer::patterned(size, 0).copied_to_memory().unwrap().colour(),
+            Colour::new(Matrix::Bt709, Range::Full)
+        );
+    }
+
+    #[test]
+    fn a_pixel_buffer_that_names_no_matrix_is_refused() {
+        let unlabelled = PixelBuffer::unlabelled(Size::new(64, 48).unwrap(), 0);
+
+        let refused = PixelBuffer::try_from(unlabelled).unwrap_err();
+
+        assert!(matches!(refused, PixelBufferError::NoMatrix), "{refused}");
     }
 
     #[test]

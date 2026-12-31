@@ -4,6 +4,7 @@ use alloc::boxed::Box;
 use alloc::vec::{IntoIter, Vec};
 
 use crate::backend::{self, BackendName, EncoderBackend, EncoderOpener};
+use crate::colour::Colour;
 use crate::error::{BackendFailure, EncoderError};
 use crate::picture::{Bitrate, CapturedPicture, FrameRate, Size};
 
@@ -40,6 +41,9 @@ pub struct EncodedFrame {
 pub struct EncoderConfig {
     /// The size of every picture it is given.
     size: Size,
+    /// How the samples of every picture it is given stand for colours,
+    /// which its stream states.
+    colour: Colour,
     /// How many pictures a second it is given.
     frame_rate: FrameRate,
     /// What its frames aim at.
@@ -47,12 +51,13 @@ pub struct EncoderConfig {
 }
 
 impl EncoderConfig {
-    /// Pictures of `size`, `frame_rate` of them a second, aimed at
-    /// `bitrate`.
+    /// Pictures of `size` whose samples stand for colours as `colour`
+    /// says, `frame_rate` of them a second, aimed at `bitrate`.
     #[must_use]
-    pub const fn new(size: Size, frame_rate: FrameRate, bitrate: Bitrate) -> Self {
+    pub const fn new(size: Size, colour: Colour, frame_rate: FrameRate, bitrate: Bitrate) -> Self {
         Self {
             size,
+            colour,
             frame_rate,
             bitrate,
         }
@@ -62,6 +67,12 @@ impl EncoderConfig {
     #[must_use]
     pub const fn size(&self) -> Size {
         self.size
+    }
+
+    /// How every picture's samples stand for colours.
+    #[must_use]
+    pub const fn colour(&self) -> Colour {
+        self.colour
     }
 
     /// Pictures a second.
@@ -129,12 +140,21 @@ impl Encoder {
     /// the frame, as a keyframe.
     ///
     /// # Errors
+    /// [`EncoderError::OtherColour`] for a picture whose colour is not
+    /// the one the encoder was opened for, which its stream states, and
     /// [`EncoderError::Failed`] when the backend fails and no other opens.
     pub fn encode(
         &mut self,
         picture: &CapturedPicture,
         wanted: Keyframe,
     ) -> Result<Option<EncodedFrame>, EncoderError> {
+        let given = picture.colour();
+        if given != self.config.colour {
+            return Err(EncoderError::OtherColour {
+                opened: self.config.colour,
+                given,
+            });
+        }
         let mut keyframe = wanted;
         loop {
             let error = match self.current.encode(picture, keyframe) {
@@ -202,8 +222,10 @@ mod unit_tests {
 
     use super::*;
     use crate::backend::{EncoderBackend, EncoderOpener};
+    use crate::colour::{Matrix, Range};
     use crate::error::BackendError;
-    use crate::picture::unit_tests::grey_nv12;
+    use crate::picture::unit_tests::{BT709, grey_nv12};
+    use crate::picture::{Nv12Picture, Plane};
 
     /// What a fake encoder was asked, by every fake of one test.
     #[derive(Default)]
@@ -256,6 +278,7 @@ mod unit_tests {
     fn config() -> EncoderConfig {
         EncoderConfig::new(
             Size::new(1280, 720).unwrap(),
+            BT709,
             FrameRate::new(30).unwrap(),
             Bitrate::new(1_700_000).unwrap(),
         )
@@ -350,5 +373,22 @@ mod unit_tests {
         let asked = asked.borrow();
         assert_eq!(asked.bitrates, [(BackendName::VaApi, lower)]);
         assert_eq!(asked.opened_at.last(), Some(&(BackendName::Software, lower)));
+    }
+
+    #[test]
+    fn a_picture_of_another_colour_than_the_stream_states_is_refused() {
+        let asked = Rc::new(RefCell::new(Asked::default()));
+        let mut encoder = Encoder::open_among(config(), vec![opening(BackendName::Software, false, &asked)]).unwrap();
+        let full = Colour::new(Matrix::Bt709, Range::Full);
+        let size = Size::new(4, 2).unwrap();
+        let plane = || Plane::new(vec![128; 8].into(), 4);
+        let picture = CapturedPicture::Nv12(Nv12Picture::new(size, full, plane(), plane()).unwrap());
+
+        let error = encoder.encode(&picture, Keyframe::AsNeeded).unwrap_err();
+
+        assert!(
+            matches!(error, EncoderError::OtherColour { opened, given } if opened == BT709 && given == full),
+            "{error}"
+        );
     }
 }

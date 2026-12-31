@@ -9,6 +9,7 @@ use kodecs_h264::{PlaneRef, decode, encode};
 
 use crate::annex_b::{self, UnitKind};
 use crate::backend::{DecodeFailure, DecoderBackend, EncoderBackend};
+use crate::colour::{Colour, Range, StreamColour};
 use crate::encoder::{EncodedFrame, EncoderConfig, FrameKind, Keyframe};
 use crate::error::BackendError;
 use crate::picture::{Bitrate, CapturedPicture, DecodedPicture, I420Picture, Nv12Picture, Plane, Size, Timestamp};
@@ -34,6 +35,7 @@ impl SoftwareEncoder {
         let size = config.size();
         let mut settings = encode::Config::new(size.width(), size.height(), (config.frame_rate().frames_a_second(), 1));
         settings.rate = rate_of(config.bitrate());
+        settings.video_signal = Some(signal_of(config.colour())?);
         settings.threads =
             thread::available_parallelism().map_or(NonZeroUsize::MIN, |threads| threads.min(MOST_THREADS));
         Ok(Self {
@@ -47,6 +49,23 @@ impl SoftwareEncoder {
     pub(crate) fn open_backend(config: &EncoderConfig) -> Result<Box<dyn EncoderBackend>, BackendError> {
         Ok(Box::new(Self::open(config)?))
     }
+}
+
+/// `colour` as the stream states it: its range and its matrix. The
+/// primaries and the transfer curve are written as unspecified, since a
+/// picture here says nothing of them.
+fn signal_of(colour: Colour) -> Result<encode::Signal, BackendError> {
+    /// The number that says a part of the description is unspecified.
+    const UNSPECIFIED: u8 = 2;
+    let description = kodecs_h264::Colour {
+        primaries: UNSPECIFIED,
+        transfer: UNSPECIFIED,
+        matrix: colour.matrix.code(),
+    };
+    let mut signal = encode::Signal::FULL_RANGE;
+    signal.full_range = colour.range == Range::Full;
+    signal.colour = Some(description.try_into()?);
+    Ok(signal)
 }
 
 /// `bitrate` as `kodecs-h264` is told it: held on average and within a
@@ -147,7 +166,12 @@ impl SoftwareDecoder {
 }
 
 impl DecoderBackend for SoftwareDecoder {
-    fn decode(&mut self, access_unit: &[u8], at: Timestamp) -> Result<Option<DecodedPicture>, DecodeFailure> {
+    fn decode(
+        &mut self,
+        access_unit: &[u8],
+        at: Timestamp,
+        colour: StreamColour,
+    ) -> Result<Option<DecodedPicture>, DecodeFailure> {
         let tag = u64::try_from(at.micros()).unwrap_or(0);
         let mut units = 0_usize;
         let mut latest = None;
@@ -155,7 +179,7 @@ impl DecoderBackend for SoftwareDecoder {
             units = units.saturating_add(1);
             self.decoder.unit(tag).finish_with(unit).map_err(failure_of)?;
             while let Some(picture) = self.decoder.next_picture() {
-                latest = Some(copy_of(picture).ok_or(DecodeFailure::Malformed)?);
+                latest = Some(copy_of(picture, colour).ok_or(DecodeFailure::Malformed)?);
             }
         }
         if units == 0 {
@@ -182,9 +206,10 @@ fn failure_of(error: kodecs_h264::Error) -> DecodeFailure {
     }
 }
 
-/// A copy of `picture`, which the decoder lends until its next unit. The
-/// decoder's rows are wider than the picture; the copy's are not.
-fn copy_of(picture: &kodecs_h264::Picture) -> Option<I420Picture> {
+/// A copy of `picture`, which the decoder lends until its next unit, of a
+/// stream that says `colour` of its pictures. The decoder's rows are wider
+/// than the picture; the copy's are not.
+fn copy_of(picture: &kodecs_h264::Picture, colour: StreamColour) -> Option<I420Picture> {
     let size = Size::new(
         u32::try_from(picture.width()).ok()?,
         u32::try_from(picture.height()).ok()?,
@@ -196,6 +221,7 @@ fn copy_of(picture: &kodecs_h264::Picture) -> Option<I420Picture> {
     };
     I420Picture::new(
         size,
+        colour.of_pictures(size),
         plane(0, size.width(), size.height())?,
         plane(1, samples, rows)?,
         plane(2, samples, rows)?,
@@ -212,11 +238,12 @@ mod unit_tests {
     use crate::encoder::{EncoderConfig, FrameKind, Keyframe};
     #[cfg(target_os = "macos")]
     use crate::picture::CapturedPicture;
+    use crate::picture::unit_tests::BT709;
     use crate::picture::{Bitrate, DecodedPicture, FrameRate, Size, Timestamp};
     use crate::samples::gradient;
 
     fn config(size: Size, bitrate: u32) -> EncoderConfig {
-        EncoderConfig::new(size, FrameRate::new(30).unwrap(), Bitrate::new(bitrate).unwrap())
+        EncoderConfig::new(size, BT709, FrameRate::new(30).unwrap(), Bitrate::new(bitrate).unwrap())
     }
 
     fn kinds(frame: &[u8]) -> Vec<UnitKind> {
@@ -224,7 +251,10 @@ mod unit_tests {
     }
 
     fn decoded(decoder: &mut SoftwareDecoder, frame: &[u8]) -> I420Picture {
-        match decoder.decode(frame, Timestamp::from_micros(0)).unwrap() {
+        match decoder
+            .decode(frame, Timestamp::from_micros(0), StreamColour::UNSTATED)
+            .unwrap()
+        {
             Some(DecodedPicture::I420(picture)) => picture,
             other => panic!("expected an I420 picture, got {other:?}"),
         }
@@ -269,6 +299,7 @@ mod unit_tests {
 
         let rebuilt = I420Picture::new(
             size,
+            picture.colour(),
             picture.luma().clone(),
             picture.blue().clone(),
             picture.red().clone(),
@@ -350,7 +381,7 @@ mod unit_tests {
         let mut decoder = SoftwareDecoder::open();
 
         let cut = &frame.data[..frame.data.len().div_ceil(2)];
-        let outcome = decoder.decode(cut, Timestamp::from_micros(0));
+        let outcome = decoder.decode(cut, Timestamp::from_micros(0), StreamColour::UNSTATED);
 
         assert!(matches!(outcome, Err(DecodeFailure::Malformed)), "{outcome:?}");
     }
@@ -359,7 +390,7 @@ mod unit_tests {
     fn bytes_with_no_unit_are_malformed() {
         let mut decoder = SoftwareDecoder::open();
 
-        let outcome = decoder.decode(&[1, 2, 3, 4, 5], Timestamp::from_micros(0));
+        let outcome = decoder.decode(&[1, 2, 3, 4, 5], Timestamp::from_micros(0), StreamColour::UNSTATED);
 
         assert!(matches!(outcome, Err(DecodeFailure::Malformed)), "{outcome:?}");
     }
@@ -380,7 +411,9 @@ mod unit_tests {
             .encode(&CapturedPicture::PixelBuffer(source), Keyframe::AsNeeded)
             .unwrap()
             .unwrap();
-        let shown = decoder.decode(&frame.data, Timestamp::from_micros(0)).unwrap();
+        let shown = decoder
+            .decode(&frame.data, Timestamp::from_micros(0), StreamColour::UNSTATED)
+            .unwrap();
 
         let Some(DecodedPicture::I420(shown)) = shown else {
             panic!("expected an I420 picture, got {shown:?}");

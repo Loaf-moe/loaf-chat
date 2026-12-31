@@ -12,9 +12,10 @@ use std::sync::Arc;
 /// A source of a surface's content.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SurfaceSource {
-    /// A CoreVideo image buffer, and the turn that shows it upright.
+    /// A CoreVideo image buffer of full-range luma and chroma, the matrix
+    /// they were made with, and the turn that shows the picture upright.
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    Surface(CFRetained<CVPixelBuffer>, crate::VideoRotation),
+    Surface(CFRetained<CVPixelBuffer>, crate::YuvMatrix, crate::VideoRotation),
     /// A decoded I420 frame, converted to RGB on the GPU.
     Frame(Arc<crate::VideoFrame>),
 }
@@ -37,20 +38,15 @@ impl From<Arc<crate::VideoFrame>> for SurfaceSource {
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
-impl From<CFRetained<CVPixelBuffer>> for SurfaceSource {
-    fn from(value: CFRetained<CVPixelBuffer>) -> Self {
-        SurfaceSource::Surface(value, crate::VideoRotation::None)
-    }
-}
-
-#[cfg(any(target_os = "macos", target_os = "ios"))]
 impl SurfaceSource {
-    /// `buffer`, shown upright by `rotation`, as a surface's content when it
-    /// is in the format the renderer draws pixel buffers in (two planes, 8
-    /// bits, full range); `None` for a buffer in any other format, which has
-    /// to be converted first.
+    /// `buffer`, whose luma and chroma were made with `matrix`, shown
+    /// upright by `rotation`, as a surface's content when it is in the
+    /// format the renderer draws pixel buffers in (two planes, 8 bits, full
+    /// range); `None` for a buffer in any other format, which has to be
+    /// converted first.
     pub fn drawable(
         buffer: CFRetained<CVPixelBuffer>,
+        matrix: crate::YuvMatrix,
         rotation: crate::VideoRotation,
     ) -> Option<Self> {
         use objc2_core_video::{
@@ -58,7 +54,7 @@ impl SurfaceSource {
         };
         (CVPixelBufferGetPixelFormatType(&buffer)
             == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)
-            .then_some(SurfaceSource::Surface(buffer, rotation))
+            .then_some(SurfaceSource::Surface(buffer, matrix, rotation))
     }
 }
 
@@ -142,7 +138,7 @@ impl Element for Surface {
     ) {
         let picture_size = match &self.source {
             #[cfg(any(target_os = "macos", target_os = "ios"))]
-            SurfaceSource::Surface(surface, rotation) => rotation.upright(crate::size(
+            SurfaceSource::Surface(surface, _, rotation) => rotation.upright(crate::size(
                 CVPixelBufferGetWidth(surface).into(),
                 CVPixelBufferGetHeight(surface).into(),
             )),

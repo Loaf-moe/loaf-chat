@@ -5,8 +5,10 @@ use alloc::vec::Vec;
 
 #[cfg(target_os = "linux")]
 use crate::backend::EncoderBackend as _;
+use crate::colour::Colour;
 #[cfg(target_os = "linux")]
 use crate::encoder::{EncodedFrame, EncoderConfig, Keyframe};
+use crate::picture::unit_tests::BT709;
 #[cfg(target_os = "linux")]
 use crate::picture::{Bitrate, FrameRate};
 use crate::picture::{CapturedPicture, I420Picture, Nv12Picture, Plane, Size};
@@ -19,6 +21,11 @@ pub(crate) const VP8: &[u8] = include_bytes!("../tests/samples/vp8.ivf");
 pub(crate) const VP9: &[u8] = include_bytes!("../tests/samples/vp9.ivf");
 /// Five frames of AV1.
 pub(crate) const AV1: &[u8] = include_bytes!("../tests/samples/av1.ivf");
+
+/// One frame of VP9 that says it is BT.709 in full range.
+pub(crate) const VP9_BT709_FULL: &[u8] = include_bytes!("../tests/samples/vp9-bt709-full.ivf");
+/// One frame of AV1 that says it is BT.2020 in full range.
+pub(crate) const AV1_BT2020_FULL: &[u8] = include_bytes!("../tests/samples/av1-bt2020-full.ivf");
 
 /// How many frames each sample holds.
 pub(crate) const FRAMES: usize = 5;
@@ -41,22 +48,33 @@ pub(crate) fn frames(ivf: &[u8]) -> Vec<&[u8]> {
     found
 }
 
+/// [`gradient_of`] for a picture said to be BT.709 in limited range.
+pub(crate) fn gradient(size: Size, frame: u32) -> CapturedPicture {
+    gradient_of(size, BT709, frame)
+}
+
 /// A picture whose brightness rises from left to right and moves one
-/// step each `frame`, with flat chroma.
+/// step each `frame`, with flat chroma, said to be `colour`.
 #[expect(
     clippy::arithmetic_side_effects,
     clippy::integer_division,
     clippy::integer_division_remainder_used,
     reason = "small numbers that make a test picture"
 )]
-pub(crate) fn gradient(size: Size, frame: u32) -> CapturedPicture {
+pub(crate) fn gradient_of(size: Size, colour: Colour, frame: u32) -> CapturedPicture {
     let (width, height) = (size.width(), size.height());
     let luma: Vec<u8> = (0..height)
         .flat_map(|_| (0..width).map(move |x| u8::try_from((x * 200 / width + frame * 3) % 220 + 16).unwrap()))
         .collect();
     let chroma = vec![128; usize::try_from(width * height / 2).unwrap()];
     CapturedPicture::Nv12(
-        Nv12Picture::new(size, Plane::new(luma.into(), width), Plane::new(chroma.into(), width)).unwrap(),
+        Nv12Picture::new(
+            size,
+            colour,
+            Plane::new(luma.into(), width),
+            Plane::new(chroma.into(), width),
+        )
+        .unwrap(),
     )
 }
 
@@ -89,7 +107,12 @@ pub(crate) fn mean_of(plane: &Plane, size: Size) -> f64 {
 /// An encoder's settings for the tests' pictures of `size`.
 #[cfg(target_os = "linux")]
 pub(crate) fn config(size: Size) -> EncoderConfig {
-    EncoderConfig::new(size, FrameRate::new(30).unwrap(), Bitrate::new(4_000_000).unwrap())
+    EncoderConfig::new(
+        size,
+        BT709,
+        FrameRate::new(30).unwrap(),
+        Bitrate::new(4_000_000).unwrap(),
+    )
 }
 
 /// The first `frames` pictures of the moving gradient, encoded on the processor.

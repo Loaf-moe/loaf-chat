@@ -5,9 +5,12 @@
 extern crate alloc;
 
 mod annex_b;
+mod av1_header;
 #[cfg(target_os = "macos")]
 mod avcc;
 mod backend;
+mod bits;
+mod colour;
 mod decoder;
 mod encoder;
 mod error;
@@ -19,10 +22,15 @@ mod picture;
 #[cfg(test)]
 mod samples;
 mod software;
+mod stream_colour;
+mod vp9_header;
 
 pub use backend::BackendName;
+pub use colour::{Colour, Matrix, Range};
 pub use decoder::{Decoded, Decoder};
 pub use encoder::{EncodedFrame, Encoder, EncoderConfig, FrameKind, Keyframe};
+#[cfg(target_os = "macos")]
+pub use error::PixelBufferError;
 pub use error::{BackendError, BackendFailure, DecoderError, EncoderError};
 #[cfg(target_os = "linux")]
 pub use linux::gpu_picture::{DrmFormat, GpuNv12Picture, GpuPicture, GpuPlane};

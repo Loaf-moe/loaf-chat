@@ -3,117 +3,73 @@
 use alloc::vec;
 
 use crate::backend::DecodeFailure;
-use crate::macos::bits::{Bits, low_byte};
+use crate::bits::{Bits, low_byte};
 use crate::macos::bridge::VP9;
 use crate::macos::decoder::Configuration;
 use crate::picture::Size;
-
-/// The three bytes every VP9 keyframe carries after its first flags.
-const SYNC_CODE: u32 = 0x49_83_42;
+use crate::vp9_header::{self, FrameStart, KeyframeStart, SRGB};
 
 /// The configuration `frame` states when it is a keyframe, as the `vpcC`
 /// atom VideoToolbox opens a decoder from; `None` for any other frame.
 pub(crate) fn keyframe_configuration(frame: &[u8]) -> Result<Option<Configuration>, DecodeFailure> {
-    match Header::read(&mut Bits::of(frame)) {
-        Some(Header::Keyframe(configuration)) => Ok(Some(configuration)),
-        Some(Header::Other) => Ok(None),
+    let mut bits = Bits::of(frame);
+    match FrameStart::read(&mut bits) {
+        Some(FrameStart::Keyframe(start)) => atom_of(&start, &mut bits).map(Some).ok_or(DecodeFailure::Malformed),
+        Some(FrameStart::Other) => Ok(None),
         None => Err(DecodeFailure::Malformed),
     }
 }
 
-/// What a frame's header says of it.
-enum Header {
-    /// A keyframe, which states the stream's configuration.
-    Keyframe(Configuration),
-    /// Any other frame.
-    Other,
-}
-
-impl Header {
-    /// Reads a frame's uncompressed header, by section 6.2 of the VP9
-    /// specification; `None` when it is no VP9 frame's.
-    fn read(bits: &mut Bits<'_>) -> Option<Self> {
-        if bits.number(2)? != 2 {
-            return None;
-        }
-        let profile = bits.number(1)? | (bits.number(1)? << 1_u32);
-        if profile == 3 {
+/// The `vpcC` atom for the keyframe whose header starts with `start` and
+/// goes on in `bits`, by section 6.2 of the VP9 specification.
+fn atom_of(start: &KeyframeStart, bits: &mut Bits<'_>) -> Option<Configuration> {
+    let odd_profile = start.profile == 1 || start.profile == 3;
+    let (subsampled_across, subsampled_down) = if start.colour_space == SRGB {
+        // sRGB is 4:4:4.
+        if odd_profile {
             bits.skip(1)?;
         }
-        let shows_an_earlier_frame = bits.flag()?;
-        if shows_an_earlier_frame || bits.number(1)? != 0 {
-            return Some(Self::Other);
-        }
-        // Whether it is shown, and whether it is error resilient.
-        bits.skip(2)?;
-        if bits.number(24)? != SYNC_CODE {
-            return None;
-        }
-        let odd_profile = profile == 1 || profile == 3;
-        let bit_depth = if profile >= 2 {
-            if bits.flag()? { 12_u32 } else { 10 }
-        } else {
-            8
-        };
-        let colour_space = bits.number(3)?;
-        let (full_range, subsampled_across, subsampled_down) = if colour_space == 7 {
-            // sRGB is full range 4:4:4.
-            if odd_profile {
-                bits.skip(1)?;
-            }
-            (1, 0, 0)
-        } else {
-            let range = bits.number(1)?;
-            if odd_profile {
-                let across = bits.number(1)?;
-                let down = bits.number(1)?;
-                bits.skip(1)?;
-                (range, across, down)
-            } else {
-                (range, 1, 1)
-            }
-        };
-        let width = bits.number(16)?.checked_add(1)?;
-        let height = bits.number(16)?.checked_add(1)?;
-        // The atom's numbering: 1 is 4:2:0, 2 is 4:2:2, 3 is 4:4:4.
-        let chroma = match (subsampled_across, subsampled_down) {
-            (1, 1) => 1_u32,
-            (1, 0) => 2,
-            _ => 3,
-        };
-        // Primaries, transfer and matrix by the numbers of ISO/IEC 23001-8.
-        let (primaries, transfer, matrix) = match colour_space {
-            1 | 3 => (6, 6, 6),
-            2 => (1, 1, 1),
-            4 => (7, 7, 7),
-            5 => (9, 14, 9),
-            7 => (1, 13, 0),
-            _ => (2, 2, 2),
-        };
-        let payload = vec![
-            // Version 1, no flags.
-            1,
-            0,
-            0,
-            0,
-            low_byte(profile),
-            // The level, which VideoToolbox does not read.
-            0,
-            low_byte((bit_depth << 4_u32) | (chroma << 1_u32) | full_range),
-            primaries,
-            transfer,
-            matrix,
-            // VP9 has no initialisation data.
-            0,
-            0,
-        ];
-        Some(Self::Keyframe(Configuration::Atom {
-            codec: VP9,
-            size: Size::new(width, height)?,
-            name: "vpcC",
-            payload,
-        }))
-    }
+        (0, 0)
+    } else if odd_profile {
+        let across = bits.number(1)?;
+        let down = bits.number(1)?;
+        bits.skip(1)?;
+        (across, down)
+    } else {
+        (1, 1)
+    };
+    let width = bits.number(16)?.checked_add(1)?;
+    let height = bits.number(16)?.checked_add(1)?;
+    // The atom's numbering: 1 is 4:2:0, 2 is 4:2:2, 3 is 4:4:4.
+    let chroma = match (subsampled_across, subsampled_down) {
+        (1, 1) => 1_u32,
+        (1, 0) => 2,
+        _ => 3,
+    };
+    let (primaries, transfer, matrix) = vp9_header::colour_codes(start.colour_space);
+    let payload = vec![
+        // Version 1, no flags.
+        1,
+        0,
+        0,
+        0,
+        low_byte(start.profile),
+        // The level, which VideoToolbox does not read.
+        0,
+        low_byte((start.bit_depth << 4_u32) | (chroma << 1_u32) | u32::from(start.is_full_range)),
+        primaries,
+        transfer,
+        matrix,
+        // VP9 has no initialisation data.
+        0,
+        0,
+    ];
+    Some(Configuration::Atom {
+        codec: VP9,
+        size: Size::new(width, height)?,
+        name: "vpcC",
+        payload,
+    })
 }
 
 #[cfg(test)]

@@ -5648,7 +5648,8 @@ impl Window {
         Ok(())
     }
 
-    /// Paint a surface into the scene for the next frame at the current z-index.
+    /// Paint a surface into the scene for the next frame at the current z-index:
+    /// a pixel buffer whose luma and chroma were made with `matrix`.
     ///
     /// This method should only be called as part of the paint phase of element drawing.
     #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -5656,13 +5657,14 @@ impl Window {
         &mut self,
         bounds: Bounds<Pixels>,
         image_buffer: CFRetained<CVPixelBuffer>,
+        matrix: crate::YuvMatrix,
     ) {
         self.paint_surface_source(
             bounds,
             bounds,
             Corners::default(),
             false,
-            crate::SurfaceSource::Surface(image_buffer, crate::VideoRotation::None),
+            crate::SurfaceSource::Surface(image_buffer, matrix, crate::VideoRotation::None),
         );
     }
 

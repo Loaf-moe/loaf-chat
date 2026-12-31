@@ -25,6 +25,7 @@ use cros_codecs::{Fourcc, FrameLayout, PlaneLayout, Resolution};
 use libva::{Display, DrmPrimeSurfaceDescriptor, Image, Surface, UsageHint, VAEntrypoint, VAProfile};
 
 use crate::backend::{DecodeFailure, DecoderBackend};
+use crate::colour::StreamColour;
 use crate::error::BackendError;
 use crate::linux::gpu_picture::{GpuNv12Picture, GpuPlane};
 use crate::picture::{Codec, DecodedPicture, Size, Timestamp};
@@ -200,7 +201,7 @@ impl VaApiCrosDecoder {
     /// Takes what the decoder has to hand over: the stream's sizes when
     /// they change, and each finished picture, of which `latest` keeps the
     /// last.
-    fn take_events(&mut self, latest: &mut Option<GpuNv12Picture>) -> Result<(), BackendError> {
+    fn take_events(&mut self, latest: &mut Option<GpuNv12Picture>, colour: StreamColour) -> Result<(), BackendError> {
         while let Some(event) = self.decoder.next_event() {
             match event {
                 DecoderEvent::FormatChanged => {
@@ -223,6 +224,7 @@ impl VaApiCrosDecoder {
                         exported,
                         frame.sizes.visible,
                         frame.sizes.coded,
+                        colour.of_pictures(frame.sizes.visible),
                     )?);
                 }
             }
@@ -232,7 +234,12 @@ impl VaApiCrosDecoder {
 }
 
 impl DecoderBackend for VaApiCrosDecoder {
-    fn decode(&mut self, access_unit: &[u8], at: Timestamp) -> Result<Option<DecodedPicture>, DecodeFailure> {
+    fn decode(
+        &mut self,
+        access_unit: &[u8],
+        at: Timestamp,
+        colour: StreamColour,
+    ) -> Result<Option<DecodedPicture>, DecodeFailure> {
         let shown_at = u64::try_from(at.micros()).unwrap_or(0);
         let mut rest = access_unit;
         let mut latest = None;
@@ -253,7 +260,7 @@ impl DecoderBackend for VaApiCrosDecoder {
             match self.decoder.decode(shown_at, rest, &mut frame_for_a_picture) {
                 Ok(taken) => rest = rest.get(taken..).unwrap_or(&[]),
                 Err(DecodeError::CheckEvents | DecodeError::NotEnoughOutputBuffers(_)) => {
-                    self.take_events(&mut latest).map_err(DecodeFailure::Backend)?;
+                    self.take_events(&mut latest, colour).map_err(DecodeFailure::Backend)?;
                 }
                 Err(DecodeError::ParseFrameError(error)) => {
                     tracing::debug!(%error, "VA-API took no picture from the bytes");
@@ -264,7 +271,7 @@ impl DecoderBackend for VaApiCrosDecoder {
                 }
             }
         }
-        self.take_events(&mut latest).map_err(DecodeFailure::Backend)?;
+        self.take_events(&mut latest, colour).map_err(DecodeFailure::Backend)?;
         Ok(latest.map(DecodedPicture::Gpu))
     }
 }
@@ -329,6 +336,7 @@ pub(crate) fn read_back(
 mod unit_tests {
     use super::*;
     use crate::backend::BackendName;
+    use crate::colour::StreamColour;
     use crate::decoder::Decoder;
     use crate::picture::{I420Picture, Nv12Picture};
     use crate::samples;
@@ -339,12 +347,15 @@ mod unit_tests {
     fn software_pictures(mut decoder: Box<dyn DecoderBackend>, sample: &[u8]) -> Vec<I420Picture> {
         samples::frames(sample)
             .into_iter()
-            .filter_map(
-                |frame| match decoder.decode(frame, Timestamp::from_micros(0)).unwrap() {
+            .filter_map(|frame| {
+                match decoder
+                    .decode(frame, Timestamp::from_micros(0), StreamColour::UNSTATED)
+                    .unwrap()
+                {
                     Some(DecodedPicture::I420(picture)) => Some(picture),
                     _ => None,
-                },
-            )
+                }
+            })
             .collect()
     }
 
@@ -353,12 +364,15 @@ mod unit_tests {
         let mut decoder = VaApiCrosDecoder::open(codec).unwrap();
         samples::frames(sample)
             .into_iter()
-            .filter_map(
-                |frame| match decoder.decode(frame, Timestamp::from_micros(0)).unwrap() {
+            .filter_map(|frame| {
+                match decoder
+                    .decode(frame, Timestamp::from_micros(0), StreamColour::UNSTATED)
+                    .unwrap()
+                {
                     Some(DecodedPicture::Gpu(picture)) => Some(picture),
                     _ => None,
-                },
-            )
+                }
+            })
             .collect()
     }
 

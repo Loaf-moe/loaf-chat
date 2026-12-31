@@ -12,11 +12,12 @@ use kodecs_vaapi::decode::{self, DecodeErrorKind};
 use kodecs_vaapi::encode::{self, H264Profile};
 
 use crate::backend::{DecodeFailure, DecoderBackend, EncoderBackend};
+use crate::colour::StreamColour;
 use crate::encoder::{EncodedFrame, EncoderConfig, FrameKind, Keyframe};
 use crate::error::BackendError;
 use crate::linux::gpu_picture::GpuNv12Picture;
 use crate::linux::packed::packed_of;
-use crate::picture::{Bitrate, CapturedPicture, DecodedPicture, Timestamp};
+use crate::picture::{Bitrate, CapturedPicture, DecodedPicture, Size, Timestamp};
 
 /// How many frames may pass between keyframes nobody asked for: none in
 /// any call, so a keyframe is sent only when a viewer needs one.
@@ -51,6 +52,7 @@ impl VaApiH264Encoder {
             FRAMES_BETWEEN_KEYFRAMES,
         );
         settings.h264_profile = H264Profile::ConstrainedBaseline;
+        settings.color = config.colour().try_into()?;
         settings.device = device;
         Ok(Self {
             encoder: encode::Encoder::new(settings)?,
@@ -138,12 +140,20 @@ impl VaApiH264Decoder {
 }
 
 impl DecoderBackend for VaApiH264Decoder {
-    fn decode(&mut self, access_unit: &[u8], at: Timestamp) -> Result<Option<DecodedPicture>, DecodeFailure> {
+    fn decode(
+        &mut self,
+        access_unit: &[u8],
+        at: Timestamp,
+        colour: StreamColour,
+    ) -> Result<Option<DecodedPicture>, DecodeFailure> {
         let shown_at = u64::try_from(at.micros()).unwrap_or(0);
         self.decoder.submit(access_unit, shown_at).map_err(failure_of)?;
         let mut latest = None;
         while let Some(frame) = self.decoder.receive_exported().map_err(failure_of)? {
-            latest = Some(GpuNv12Picture::from_exported(frame).map_err(DecodeFailure::Backend)?);
+            let size =
+                Size::new(frame.width, frame.height).ok_or(DecodeFailure::Backend(BackendError::NotEightBit420))?;
+            latest =
+                Some(GpuNv12Picture::from_exported(frame, colour.of_pictures(size)).map_err(DecodeFailure::Backend)?);
         }
         Ok(latest.map(DecodedPicture::Gpu))
     }
@@ -171,6 +181,7 @@ mod unit_tests {
     use std::path::PathBuf;
 
     use super::*;
+    use crate::colour::StreamColour;
     use crate::encoder::{EncodedFrame, FrameKind, Keyframe};
     use crate::picture::{DecodedPicture, Size, Timestamp};
     use crate::samples::{assert_close, config, gradient, software_stream};
@@ -178,7 +189,10 @@ mod unit_tests {
 
     /// The picture the decoder gives for `frame`, which stays on the GPU.
     fn on_the_gpu(decoder: &mut VaApiH264Decoder, frame: &EncodedFrame) -> GpuNv12Picture {
-        match decoder.decode(&frame.data, Timestamp::from_micros(0)).unwrap() {
+        match decoder
+            .decode(&frame.data, Timestamp::from_micros(0), StreamColour::UNSTATED)
+            .unwrap()
+        {
             Some(DecodedPicture::Gpu(picture)) => picture,
             other => panic!("expected a picture on the GPU, got {other:?}"),
         }
@@ -195,7 +209,9 @@ mod unit_tests {
             let source = gradient(size, frame);
             let output = encoder.encode(&source, Keyframe::AsNeeded).unwrap().unwrap();
             assert_eq!(output.kind == FrameKind::Key, frame == 0, "frame {frame}");
-            let Some(DecodedPicture::I420(picture)) = decoder.decode(&output.data, Timestamp::from_micros(0)).unwrap()
+            let Some(DecodedPicture::I420(picture)) = decoder
+                .decode(&output.data, Timestamp::from_micros(0), StreamColour::UNSTATED)
+                .unwrap()
             else {
                 panic!("frame {frame} gave no picture");
             };

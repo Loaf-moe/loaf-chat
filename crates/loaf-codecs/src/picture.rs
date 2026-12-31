@@ -5,6 +5,7 @@ use alloc::sync::Arc;
 use core::fmt;
 use core::num::NonZeroU32;
 
+use crate::colour::Colour;
 use crate::error::BackendError;
 
 #[cfg(target_os = "linux")]
@@ -217,6 +218,8 @@ impl Plane {
 pub struct Nv12Picture {
     /// Its size.
     size: Size,
+    /// How its samples stand for colours.
+    colour: Colour,
     /// One byte a pixel.
     luma: Plane,
     /// Two bytes for every two by two pixels.
@@ -248,13 +251,15 @@ impl AsRef<[u8]> for Rows {
 }
 
 impl Nv12Picture {
-    /// The picture of `size` in `luma` and `chroma`; `None` when a plane
-    /// is too short for the size.
+    /// The picture of `size` in `luma` and `chroma`, whose samples stand
+    /// for colours as `colour` says; `None` when a plane is too short for
+    /// the size.
     #[must_use]
-    pub fn new(size: Size, luma: Plane, chroma: Plane) -> Option<Self> {
+    pub fn new(size: Size, colour: Colour, luma: Plane, chroma: Plane) -> Option<Self> {
         let (pairs, rows) = size.halved();
         (luma.holds(size.width(), size.height()) && chroma.holds(pairs.checked_mul(2)?, rows)).then_some(Self {
             size,
+            colour,
             luma,
             chroma,
             packed: None,
@@ -263,11 +268,11 @@ impl Nv12Picture {
 
     /// The picture of `size` whose rows `bytes` holds packed together:
     /// every luma row, each as wide as the picture, then every chroma
-    /// row, each a whole number of pairs. `None` when `bytes` is too
-    /// short for those rows. The picture keeps `bytes` and copies
-    /// nothing.
+    /// row, each a whole number of pairs; its samples stand for colours
+    /// as `colour` says. `None` when `bytes` is too short for those rows.
+    /// The picture keeps `bytes` and copies nothing.
     #[must_use]
-    pub fn from_packed(bytes: Vec<u8>, size: Size) -> Option<Self> {
+    pub fn from_packed(bytes: Vec<u8>, size: Size, colour: Colour) -> Option<Self> {
         let (pairs, rows) = size.halved();
         let chroma_stride = pairs.checked_mul(2)?;
         let luma_bytes = usize::try_from(u64::from(size.width()).checked_mul(u64::from(size.height()))?).ok()?;
@@ -281,6 +286,7 @@ impl Nv12Picture {
         };
         (bytes.len() >= end).then(|| Self {
             size,
+            colour,
             luma: Plane::lent_by(rows_in(0, luma_bytes), size.width()),
             chroma: Plane::lent_by(rows_in(luma_bytes, end), chroma_stride),
             packed: Some(rows_in(0, end)),
@@ -298,6 +304,12 @@ impl Nv12Picture {
     #[must_use]
     pub const fn size(&self) -> Size {
         self.size
+    }
+
+    /// How its samples stand for colours.
+    #[must_use]
+    pub const fn colour(&self) -> Colour {
+        self.colour
     }
 
     /// One byte a pixel.
@@ -319,6 +331,8 @@ impl Nv12Picture {
 pub struct I420Picture {
     /// Its size.
     size: Size,
+    /// How its samples stand for colours.
+    colour: Colour,
     /// One byte a pixel.
     luma: Plane,
     /// The blue difference.
@@ -328,19 +342,33 @@ pub struct I420Picture {
 }
 
 impl I420Picture {
-    /// The picture of `size` in its three planes; `None` when a plane is
-    /// too short for the size.
+    /// The picture of `size` in its three planes, whose samples stand for
+    /// colours as `colour` says; `None` when a plane is too short for the
+    /// size.
     #[must_use]
-    pub fn new(size: Size, luma: Plane, blue: Plane, red: Plane) -> Option<Self> {
+    pub fn new(size: Size, colour: Colour, luma: Plane, blue: Plane, red: Plane) -> Option<Self> {
         let (samples, rows) = size.halved();
-        (luma.holds(size.width(), size.height()) && blue.holds(samples, rows) && red.holds(samples, rows))
-            .then_some(Self { size, luma, blue, red })
+        (luma.holds(size.width(), size.height()) && blue.holds(samples, rows) && red.holds(samples, rows)).then_some(
+            Self {
+                size,
+                colour,
+                luma,
+                blue,
+                red,
+            },
+        )
     }
 
     /// Its size.
     #[must_use]
     pub const fn size(&self) -> Size {
         self.size
+    }
+
+    /// How its samples stand for colours.
+    #[must_use]
+    pub const fn colour(&self) -> Colour {
+        self.colour
     }
 
     /// One byte a pixel.
@@ -389,6 +417,18 @@ impl CapturedPicture {
         }
     }
 
+    /// How the picture's samples stand for colours.
+    #[must_use]
+    pub fn colour(&self) -> Colour {
+        match self {
+            Self::Nv12(picture) => picture.colour(),
+            #[cfg(target_os = "linux")]
+            Self::GpuNv12(picture) => picture.colour(),
+            #[cfg(target_os = "macos")]
+            Self::PixelBuffer(buffer) => buffer.colour(),
+        }
+    }
+
     /// The picture in memory: itself, or a copy of the pixel buffer or GPU
     /// buffer it is in.
     #[cfg_attr(
@@ -424,18 +464,37 @@ pub enum DecodedPicture {
     Gpu(GpuNv12Picture),
 }
 
+impl DecodedPicture {
+    /// How the picture's samples stand for colours.
+    #[must_use]
+    pub fn colour(&self) -> Colour {
+        match self {
+            Self::I420(picture) => picture.colour(),
+            Self::Nv12(picture) => picture.colour(),
+            #[cfg(target_os = "macos")]
+            Self::PixelBuffer(buffer) => buffer.colour(),
+            #[cfg(target_os = "linux")]
+            Self::Gpu(picture) => picture.colour(),
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod unit_tests {
     use alloc::vec;
 
     use super::*;
+    use crate::colour::{Matrix, Range};
+
+    /// The colour the tests' pictures are said to have.
+    pub(crate) const BT709: Colour = Colour::new(Matrix::Bt709, Range::Limited);
 
     /// A 4 by 2 picture of mid grey.
     pub(crate) fn grey_nv12() -> CapturedPicture {
         let size = Size::new(4, 2).unwrap();
         let luma = Plane::new(vec![128; 8].into(), 4);
         let chroma = Plane::new(vec![128; 4].into(), 4);
-        CapturedPicture::Nv12(Nv12Picture::new(size, luma, chroma).unwrap())
+        CapturedPicture::Nv12(Nv12Picture::new(size, BT709, luma, chroma).unwrap())
     }
 
     /// A 4 by 2 picture of mid grey.
@@ -443,7 +502,7 @@ pub(crate) mod unit_tests {
         let size = Size::new(4, 2).unwrap();
         let luma = Plane::new(vec![128; 8].into(), 4);
         let chroma = || Plane::new(vec![128; 2].into(), 2);
-        I420Picture::new(size, luma, chroma(), chroma()).unwrap()
+        I420Picture::new(size, BT709, luma, chroma(), chroma()).unwrap()
     }
 
     #[test]
@@ -457,11 +516,20 @@ pub(crate) mod unit_tests {
         let size = Size::new(4, 2).unwrap();
         let luma = || Plane::new(vec![0; 8].into(), 4);
 
-        assert!(Nv12Picture::new(size, luma(), Plane::new(vec![0; 3].into(), 4)).is_none());
-        assert!(Nv12Picture::new(size, Plane::new(vec![0; 7].into(), 4), Plane::new(vec![0; 4].into(), 4)).is_none());
+        assert!(Nv12Picture::new(size, BT709, luma(), Plane::new(vec![0; 3].into(), 4)).is_none());
+        assert!(
+            Nv12Picture::new(
+                size,
+                BT709,
+                Plane::new(vec![0; 7].into(), 4),
+                Plane::new(vec![0; 4].into(), 4)
+            )
+            .is_none()
+        );
         assert!(
             I420Picture::new(
                 size,
+                BT709,
                 luma(),
                 Plane::new(vec![0; 2].into(), 2),
                 Plane::new(vec![0; 1].into(), 2)
@@ -476,8 +544,8 @@ pub(crate) mod unit_tests {
         let luma = Plane::new(vec![0; 9].into(), 3);
 
         // Two rows of two pairs.
-        assert!(Nv12Picture::new(size, luma.clone(), Plane::new(vec![0; 8].into(), 4)).is_some());
-        assert!(Nv12Picture::new(size, luma, Plane::new(vec![0; 4].into(), 4)).is_none());
+        assert!(Nv12Picture::new(size, BT709, luma.clone(), Plane::new(vec![0; 8].into(), 4)).is_some());
+        assert!(Nv12Picture::new(size, BT709, luma, Plane::new(vec![0; 4].into(), 4)).is_none());
     }
 
     #[test]
@@ -485,7 +553,7 @@ pub(crate) mod unit_tests {
         let size = Size::new(4, 2).unwrap();
         let luma = Plane::new(vec![0; 12].into(), 6);
 
-        assert!(Nv12Picture::new(size, luma, Plane::new(vec![0; 6].into(), 6)).is_some());
+        assert!(Nv12Picture::new(size, BT709, luma, Plane::new(vec![0; 6].into(), 6)).is_some());
     }
 
     #[test]
@@ -493,7 +561,7 @@ pub(crate) mod unit_tests {
         // 3 by 3: three luma rows of 3, then two chroma rows of 4.
         let bytes: Vec<u8> = (1..=17).collect();
 
-        let picture = Nv12Picture::from_packed(bytes.clone(), Size::new(3, 3).unwrap()).unwrap();
+        let picture = Nv12Picture::from_packed(bytes.clone(), Size::new(3, 3).unwrap(), BT709).unwrap();
 
         assert_eq!((picture.luma().bytes(), picture.luma().stride()), (&bytes[..9], 3));
         assert_eq!((picture.chroma().bytes(), picture.chroma().stride()), (&bytes[9..], 4));
@@ -502,12 +570,12 @@ pub(crate) mod unit_tests {
 
     #[test]
     fn packed_bytes_too_few_for_the_size_are_no_picture() {
-        assert!(Nv12Picture::from_packed(vec![0; 11], Size::new(4, 2).unwrap()).is_none());
+        assert!(Nv12Picture::from_packed(vec![0; 11], Size::new(4, 2).unwrap(), BT709).is_none());
     }
 
     #[test]
     fn bytes_after_a_packed_picture_are_left_out() {
-        let picture = Nv12Picture::from_packed(vec![0; 16], Size::new(4, 2).unwrap()).unwrap();
+        let picture = Nv12Picture::from_packed(vec![0; 16], Size::new(4, 2).unwrap(), BT709).unwrap();
 
         assert_eq!(picture.chroma().bytes().len(), 4);
         assert_eq!(picture.packed().map(<[u8]>::len), Some(12));
@@ -516,7 +584,12 @@ pub(crate) mod unit_tests {
     #[test]
     fn a_picture_made_of_two_planes_isnt_packed() {
         let size = Size::new(4, 2).unwrap();
-        let picture = Nv12Picture::new(size, Plane::new(vec![0; 8].into(), 4), Plane::new(vec![0; 4].into(), 4));
+        let picture = Nv12Picture::new(
+            size,
+            BT709,
+            Plane::new(vec![0; 8].into(), 4),
+            Plane::new(vec![0; 4].into(), 4),
+        );
 
         assert_eq!(picture.unwrap().packed(), None);
     }
@@ -528,7 +601,7 @@ pub(crate) mod unit_tests {
         // renderer reads whole rows.
         let luma = Plane::new(vec![0; 10].into(), 6);
 
-        assert!(Nv12Picture::new(size, luma, Plane::new(vec![0; 6].into(), 6)).is_none());
+        assert!(Nv12Picture::new(size, BT709, luma, Plane::new(vec![0; 6].into(), 6)).is_none());
     }
 
     #[test]

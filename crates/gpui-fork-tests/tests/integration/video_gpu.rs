@@ -12,8 +12,8 @@ use gpui::{
 };
 use gpui_wgpu::WgpuHeadlessRenderer;
 use loaf_codecs::{
-    Bitrate, CapturedPicture, Codec, Decoded, DecodedPicture, Decoder, Encoder, EncoderConfig, FrameRate,
-    GpuNv12Picture, Keyframe, Nv12Picture, Plane, Size, Timestamp,
+    Bitrate, CapturedPicture, Codec, Colour, Decoded, DecodedPicture, Decoder, Encoder, EncoderConfig, FrameRate,
+    GpuNv12Picture, Keyframe, Matrix, Nv12Picture, Plane, Range, Size, Timestamp,
 };
 
 /// The width of the pictures.
@@ -117,6 +117,9 @@ impl Nv12Planes for InMemory {
     }
 }
 
+/// The colour the pictures here are made in, and drawn in.
+const BT709: Colour = Colour::new(Matrix::Bt709, Range::Limited);
+
 /// A picture whose luma rises left to right from `darkest`, with colour
 /// that changes top to bottom.
 fn source(darkest: u8) -> CapturedPicture {
@@ -133,6 +136,7 @@ fn source(darkest: u8) -> CapturedPicture {
         .collect();
     let picture = Nv12Picture::new(
         Size::new(WIDTH, HEIGHT).unwrap(),
+        BT709,
         Plane::new(luma.into(), WIDTH),
         Plane::new(chroma.into(), WIDTH),
     );
@@ -144,6 +148,7 @@ fn source(darkest: u8) -> CapturedPicture {
 fn decoded() -> [GpuNv12Picture; 2] {
     let config = EncoderConfig::new(
         Size::new(WIDTH, HEIGHT).unwrap(),
+        BT709,
         FrameRate::new(30).unwrap(),
         Bitrate::new(4_000_000).unwrap(),
     );

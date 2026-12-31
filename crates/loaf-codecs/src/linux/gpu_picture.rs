@@ -11,6 +11,7 @@ use kodecs_vaapi::dmabuf::{self, DmaBuf};
 use libva::DrmPrimeSurfaceDescriptor;
 
 use crate::backend::BackendName;
+use crate::colour::{Colour, Matrix, Range};
 use crate::error::{BackendError, BackendFailure, DecoderError};
 use crate::linux::vaapi_cros;
 use crate::picture::{Nv12Picture, Size};
@@ -43,6 +44,26 @@ impl DrmFormat {
     pub const NV12: Self = Self(0x3231_564E);
 }
 
+impl TryFrom<Colour> for kodecs_vaapi::Color {
+    type Error = BackendError;
+
+    /// `colour` as VA-API's encoder and video processor are told it: they
+    /// know BT.601 and BT.709.
+    fn try_from(colour: Colour) -> Result<Self, BackendError> {
+        let matrix = match colour.matrix {
+            Matrix::Bt601 => kodecs_vaapi::Matrix::Bt601,
+            Matrix::Bt709 => kodecs_vaapi::Matrix::Bt709,
+            Matrix::Bt2020 | Matrix::Smpte240m => {
+                return Err(BackendError::MatrixNotWritten { matrix: colour.matrix });
+            }
+        };
+        Ok(Self {
+            matrix,
+            full_range: colour.range == Range::Full,
+        })
+    }
+}
+
 /// A captured picture in one GPU buffer, in whatever layout what captured
 /// it chose (a desktop's packed RGB, a camera's YUV).
 #[derive(Debug)]
@@ -57,20 +78,43 @@ pub struct GpuPicture {
     size: Size,
     /// The planes, in the format's order.
     planes: Vec<GpuPlane>,
+    /// How its samples stand for colours, for luma and chroma; `None` for
+    /// red, green and blue, which need no saying.
+    colour: Option<Colour>,
 }
 
 impl GpuPicture {
-    /// The picture of `size` in the buffer `fd`, whose pixels are `format`
-    /// laid out as `modifier` says, in `planes`; `None` unless there are
-    /// one to four planes.
+    /// The picture of `size` in the buffer `fd`, whose pixels are the
+    /// packed red, green and blue `format` laid out as `modifier` says, in
+    /// `planes`; `None` unless there are one to four planes.
     #[must_use]
-    pub fn new(fd: OwnedFd, format: DrmFormat, modifier: u64, size: Size, planes: &[GpuPlane]) -> Option<Self> {
+    pub fn of_rgb(fd: OwnedFd, format: DrmFormat, modifier: u64, size: Size, planes: &[GpuPlane]) -> Option<Self> {
         (1..=4).contains(&planes.len()).then(|| Self {
             fd,
             format,
             modifier,
             size,
             planes: planes.to_vec(),
+            colour: None,
+        })
+    }
+
+    /// The picture of `size` in the buffer `fd`, whose pixels are the luma
+    /// and chroma `format` laid out as `modifier` says, in `planes`, and
+    /// stand for colours as `colour` says; `None` unless there are one to
+    /// four planes.
+    #[must_use]
+    pub fn of_yuv(
+        fd: OwnedFd,
+        format: DrmFormat,
+        modifier: u64,
+        size: Size,
+        planes: &[GpuPlane],
+        colour: Colour,
+    ) -> Option<Self> {
+        Self::of_rgb(fd, format, modifier, size, planes).map(|picture| Self {
+            colour: Some(colour),
+            ..picture
         })
     }
 
@@ -95,16 +139,16 @@ impl GpuPicture {
     }
 
     /// The picture as VA-API imports it.
-    pub(crate) fn into_dma_buf(self) -> DmaBuf {
-        DmaBuf {
+    pub(crate) fn into_dma_buf(self) -> Result<DmaBuf, BackendError> {
+        Ok(DmaBuf {
             drm_format: self.format.0,
             modifier: self.modifier,
             width: self.size.width(),
             height: self.size.height(),
             planes: self.planes.into_iter().map(Into::into).collect(),
             fd: self.fd,
-            color: None,
-        }
+            color: self.colour.map(TryInto::try_into).transpose()?,
+        })
     }
 }
 
@@ -119,6 +163,8 @@ pub struct GpuNv12Picture {
     fd: Arc<OwnedFd>,
     /// The picture's size.
     size: Size,
+    /// How its samples stand for colours.
+    colour: Colour,
     /// How the buffer's memory is laid out, as DRM names it.
     modifier: u64,
     /// The luma plane, then the chroma plane.
@@ -141,6 +187,7 @@ impl fmt::Debug for GpuNv12Picture {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("GpuNv12Picture")
             .field("size", &self.size)
+            .field("colour", &self.colour)
             .field("modifier", &self.modifier)
             .field("planes", &self.planes)
             .finish_non_exhaustive()
@@ -176,8 +223,8 @@ fn luma_and_chroma(buffers: usize, planes: &[(u8, GpuPlane)]) -> Result<[GpuPlan
 
 impl GpuNv12Picture {
     /// The picture `frame` exports, when it is one buffer holding a luma
-    /// and a chroma plane.
-    pub(crate) fn from_exported(frame: ExportedFrame) -> Result<Self, BackendError> {
+    /// and a chroma plane; its samples stand for colours as `colour` says.
+    pub(crate) fn from_exported(frame: ExportedFrame, colour: Colour) -> Result<Self, BackendError> {
         let planes = planes_of(
             frame
                 .layers()
@@ -190,6 +237,7 @@ impl GpuNv12Picture {
         };
         Ok(Self {
             size,
+            colour,
             modifier: object.modifier,
             planes,
             fd: Arc::new(object.fd.try_clone_to_owned()?),
@@ -198,12 +246,14 @@ impl GpuNv12Picture {
     }
 
     /// The picture of `size` in the surface `exported` describes, which was
-    /// made at `coded` for this picture alone. The picture keeps its own
-    /// handle on the buffer.
+    /// made at `coded` for this picture alone; its samples stand for
+    /// colours as `colour` says. The picture keeps its own handle on the
+    /// buffer.
     pub(crate) fn from_surface_export(
         exported: &DrmPrimeSurfaceDescriptor,
         size: Size,
         coded: Size,
+        colour: Colour,
     ) -> Result<Self, BackendError> {
         let planes = planes_of(
             exported
@@ -215,6 +265,7 @@ impl GpuNv12Picture {
         let object = exported.objects.first().ok_or(BackendError::NotEightBit420)?;
         Ok(Self {
             size,
+            colour,
             modifier: object.drm_format_modifier,
             planes,
             fd: Arc::new(object.fd.try_clone()?),
@@ -226,6 +277,12 @@ impl GpuNv12Picture {
     #[must_use]
     pub const fn size(&self) -> Size {
         self.size
+    }
+
+    /// How the picture's samples stand for colours.
+    #[must_use]
+    pub const fn colour(&self) -> Colour {
+        self.colour
     }
 
     /// The buffer, as a DMA-BUF. It is lent: a duplicate of it does not keep
@@ -259,7 +316,8 @@ impl GpuNv12Picture {
             height: self.size.height(),
             planes: self.planes.into_iter().map(Into::into).collect(),
             fd: self.fd.try_clone()?,
-            // The stream's own colours, as the converter wrote them.
+            // The encoder is opened for the picture's colour, so the
+            // buffer's is the stream's and nothing is converted.
             color: None,
         })
     }
@@ -284,11 +342,11 @@ impl GpuNv12Picture {
         match &*self.buffer {
             Buffer::Exported(frame) => {
                 let frame = frame.download()?;
-                Nv12Picture::from_packed(frame.data, self.size).ok_or(BackendError::NotEightBit420)
+                Nv12Picture::from_packed(frame.data, self.size, self.colour).ok_or(BackendError::NotEightBit420)
             }
             Buffer::OfOnePicture { coded } => {
                 let bytes = vaapi_cros::read_back(self.fd(), *coded, self.size, self.modifier, self.planes)?;
-                Nv12Picture::from_packed(bytes, self.size).ok_or(BackendError::NotEightBit420)
+                Nv12Picture::from_packed(bytes, self.size, self.colour).ok_or(BackendError::NotEightBit420)
             }
         }
     }
@@ -304,7 +362,7 @@ mod unit_tests {
     fn captured_with(planes: usize) -> Option<GpuPicture> {
         let plane = GpuPlane { offset: 0, pitch: 16 };
         let (handle, size) = (File::open("/dev/null").ok()?, Size::new(4, 2)?);
-        GpuPicture::new(handle.into(), DrmFormat::NV12, 0, size, &vec![plane; planes])
+        GpuPicture::of_rgb(handle.into(), DrmFormat(0x3432_5258), 0, size, &vec![plane; planes])
     }
 
     #[test]

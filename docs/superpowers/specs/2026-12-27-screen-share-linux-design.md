@@ -490,11 +490,16 @@ what the hands-on pass below checks first:
   others when the share is the connection's first track.
 - The three GPU tests of `GpuConverter` (`#[ignore = "needs a GPU"]`).
 
-Known and not fixed here: pictures converted in memory are written as
-BT.601 (libyuv's `ARGBToNV12`) and drawn and labelled as BT.709, so
-saturated colours are slightly off on NVENC and software machines. Pictures converted on the GPU are BT.709 throughout.
-Carrying the matrix from capture through the encoders to the draw is a
-change across `loaf-codecs` of its own.
+Colour (2026-12-30): the share is BT.709 in limited range, and says so.
+The desktop's frames are RGB, so the conversion is where the colour is
+made: on the GPU the VA-API converter is given BT.709 limited as its
+output, and in memory the `yuv` crate (`bgra_to_yuv_nv12`,
+`rgba_to_yuv_nv12`) writes the same. Both build their picture with that
+`Colour`, the encoder writes it into the stream, and the self-view draws
+from it. The first build converted in memory with libyuv's `ARGBToNV12`,
+which writes BT.601, while the stream and the draw said BT.709; the `yuv`
+dependency (`=0.8.24`, Linux only) replaced it. The codec spec's Colour
+section has the types.
 
 What the build settled that this doc had left open:
 

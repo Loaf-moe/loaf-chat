@@ -12,6 +12,7 @@ use crate::avcc;
 use crate::backend::EncoderBackend;
 use crate::encoder::{EncodedFrame, EncoderConfig, FrameKind, Keyframe};
 use crate::error::BackendError;
+use crate::macos::bridge;
 use crate::picture::{Bitrate, CapturedPicture};
 
 /// How many frames may pass between keyframes nobody asked for: none in
@@ -50,6 +51,13 @@ impl VideoToolboxEncoder {
         .with_max_keyframe_interval(FRAMES_BETWEEN_KEYFRAMES)
         .with_profile_level(ProfileLevel::H264ConstrainedBaselineAutoLevel)
         .build()?;
+        // The stream states the matrix of the pictures it is opened for.
+        // Their range it takes from each buffer's pixel format.
+        let matrix = CFDictionary::from_pairs(&[(
+            &CFString::new("YCbCrMatrix"),
+            &CFString::new(bridge::name_of(config.colour().matrix)),
+        )]);
+        session.set_properties(&matrix)?;
         Ok(Self {
             session,
             pictures: 0,
@@ -118,12 +126,39 @@ mod unit_tests {
     use super::*;
     use crate::annex_b::{self, UnitKind};
     use crate::backend::DecoderBackend as _;
+    use crate::colour::StreamColour;
+    use crate::colour::{Colour, Matrix, Range};
     use crate::encoder::{EncoderConfig, FrameKind, Keyframe};
     use crate::macos::bridge::PixelBuffer;
+    use crate::picture::Codec;
+    use crate::picture::unit_tests::BT709;
     use crate::picture::unit_tests::grey_nv12;
     use crate::picture::{Bitrate, CapturedPicture, DecodedPicture, FrameRate, Size, Timestamp};
     use crate::samples;
     use crate::software::h264::SoftwareDecoder;
+    use crate::stream_colour;
+
+    #[test]
+    fn the_stream_states_its_pictures_colour() {
+        for matrix in [Matrix::Bt601, Matrix::Bt709, Matrix::Bt2020, Matrix::Smpte240m] {
+            let picture = CapturedPicture::PixelBuffer(PixelBuffer::patterned_as(size(), matrix, 1));
+            let config = EncoderConfig::new(
+                size(),
+                picture.colour(),
+                FrameRate::new(30).unwrap(),
+                Bitrate::new(500_000).unwrap(),
+            );
+            let mut encoder = VideoToolboxEncoder::open(&config).unwrap();
+
+            let keyframe = encoder.encode(&picture, Keyframe::Forced).unwrap().unwrap();
+
+            assert_eq!(
+                stream_colour::stated_by(Codec::H264, &keyframe.data),
+                Ok(Some(Colour::new(matrix, Range::Full).into())),
+                "{matrix}"
+            );
+        }
+    }
 
     /// The size the tests encode at.
     fn size() -> Size {
@@ -132,7 +167,7 @@ mod unit_tests {
 
     /// An encoder of 640 by 360 at 30 frames a second.
     fn encoder(bits: u32) -> VideoToolboxEncoder {
-        let config = EncoderConfig::new(size(), FrameRate::new(30).unwrap(), Bitrate::new(bits).unwrap());
+        let config = EncoderConfig::new(size(), BT709, FrameRate::new(30).unwrap(), Bitrate::new(bits).unwrap());
         VideoToolboxEncoder::open(&config).unwrap()
     }
 
@@ -157,7 +192,9 @@ mod unit_tests {
             .encode(&CapturedPicture::PixelBuffer(source), Keyframe::AsNeeded)
             .unwrap()
             .unwrap();
-        let shown = decoder.decode(&frame.data, Timestamp::from_micros(0)).unwrap();
+        let shown = decoder
+            .decode(&frame.data, Timestamp::from_micros(0), StreamColour::UNSTATED)
+            .unwrap();
 
         let Some(DecodedPicture::I420(shown)) = shown else {
             panic!("expected an I420 picture, got {shown:?}");

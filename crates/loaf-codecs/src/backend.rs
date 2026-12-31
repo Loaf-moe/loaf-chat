@@ -5,6 +5,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
 
+use crate::colour::StreamColour;
 use crate::encoder::{EncodedFrame, EncoderConfig, Keyframe};
 use crate::error::BackendError;
 #[cfg(target_os = "linux")]
@@ -59,9 +60,15 @@ pub(crate) trait EncoderBackend {
 
 /// One open decoder of a backend.
 pub(crate) trait DecoderBackend {
-    /// Decodes one access unit shown at `at`; `None` while the decoder has
-    /// no picture to give yet.
-    fn decode(&mut self, access_unit: &[u8], at: Timestamp) -> Result<Option<DecodedPicture>, DecodeFailure>;
+    /// Decodes one access unit shown at `at`, of a stream that says
+    /// `colour` of its pictures; `None` while the decoder has no picture
+    /// to give yet.
+    fn decode(
+        &mut self,
+        access_unit: &[u8],
+        at: Timestamp,
+        colour: StreamColour,
+    ) -> Result<Option<DecodedPicture>, DecodeFailure>;
 }
 
 /// Why a backend decoded nothing from an access unit.
