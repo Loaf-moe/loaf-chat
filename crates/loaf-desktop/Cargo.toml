@@ -63,6 +63,10 @@ ashpd = { version = "0.13", default-features = false, features = ["async-io", "s
 # is first shared and needs nothing of PipeWire's to build.
 kodecs-pipewire = { git = "https://github.com/Loaf-moe/kodecs", rev = "d4d250de367606152f8ce0b7ee942583eea0883d" }
 zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-async-io-crypto-rust"] }
+# Packed RGB to NV12 in BT.709, as the share's pictures are drawn and
+# labelled; the libyuv this build binds converts only in BT.601. Pinned:
+# version 0.8.24 was read.
+yuv = "=0.8.24"
 # Camera capture through Video4Linux. Pinned: version 0.14.0 was read.
 v4l = "=0.14.0"
 # Names the system's error numbers the camera's failures are told apart by.

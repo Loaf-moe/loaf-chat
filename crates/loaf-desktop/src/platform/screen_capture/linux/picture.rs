@@ -2,10 +2,16 @@
 //! the size the share's quality asks for: on the GPU where VA-API converts
 //! the desktop's buffers, and in memory everywhere else.
 
-use livekit::webrtc::native::yuv_helper::{abgr_to_nv12, argb_to_nv12};
 use livekit::webrtc::video_frame::NV12Buffer;
-use loaf_codecs::{BackendError, CapturedPicture, GpuConverter, GpuNv12Picture, GpuPicture, Nv12Picture, Size};
+use loaf_codecs::{
+    BackendError, CapturedPicture, Colour, GpuConverter, GpuNv12Picture, GpuPicture, Matrix, Nv12Picture, Range, Size,
+};
 use loaf_core::calls::ShareResolution;
+
+use yuv::{
+    BufferStoreMut, YuvBiPlanarImageMut, YuvConversionMode, YuvRange, YuvStandardMatrix, bgra_to_yuv_nv12,
+    rgba_to_yuv_nv12,
+};
 
 use crate::platform::pipewire_video::{Buffers, NodeFrame, RgbLayout};
 
@@ -17,8 +23,9 @@ const DRIVERS_OWN_LAYOUT: u64 = 0x00ff_ffff_ffff_ffff;
 /// DRM's name for a buffer whose rows lie one after another.
 const ROWS_IN_ORDER: u64 = 0;
 
-/// The bytes of one packed RGB pixel.
-const PIXEL_BYTES: u32 = 4;
+/// The colour a picture converted in memory is written in: BT.709 in
+/// limited range, as the GPU's converter writes its own.
+const WRITTEN: Colour = Colour::new(Matrix::Bt709, Range::Limited);
 
 /// `size` without its last column or row where that side is odd: an
 /// encoder takes even sides, and leaving one line out keeps every other
@@ -157,29 +164,37 @@ impl<Converter: ConvertOnGpu> PictureMaker<Converter> {
 }
 
 /// The NV12 picture, at `target`, of `pixels`: rows of `layout` pixels
-/// `stride` bytes apart that hold a picture of `size`. libyuv converts
-/// them in one pass (BT.601, limited range), into memory whose rows are
-/// packed as a GPU's encoder takes them; a smaller `target` costs a second
-/// pass that scales, and a third that packs the rows. `None` when `pixels`
-/// ends before the picture does.
+/// `stride` bytes apart that hold a picture of `size`. They are converted
+/// in one pass (BT.709, limited range, as the picture is drawn and
+/// labelled), into memory whose rows are packed as a GPU's encoder takes
+/// them; a smaller `target` costs a second pass that scales, and a third
+/// that packs the rows. `None` when `pixels` ends before the picture does.
 fn nv12_of(layout: RgbLayout, size: Size, stride: u32, pixels: &[u8], target: Size) -> Option<Nv12Picture> {
     let (width, height) = (size.width(), size.height());
-    let (signed_width, signed_height) = (i32::try_from(width).ok()?, i32::try_from(height).ok()?);
-    // libyuv names a layout as one number: its "ARGB" is blue first in memory.
     let convert = match layout {
-        RgbLayout::Bgrx | RgbLayout::Bgra => argb_to_nv12,
-        RgbLayout::Rgbx | RgbLayout::Rgba => abgr_to_nv12,
+        RgbLayout::Bgrx | RgbLayout::Bgra => bgra_to_yuv_nv12,
+        RgbLayout::Rgbx | RgbLayout::Rgba => rgba_to_yuv_nv12,
     };
-    let row_bytes = width.checked_mul(PIXEL_BYTES)?;
-    let padded = usize::try_from(u64::from(stride).checked_mul(u64::from(height))?).ok()?;
-    // The conversion wants every row a whole stride long; a last row that
-    // ends with its pixels is copied out with the rest.
-    let tight;
-    let (rows, stride) = if pixels.len() >= padded {
-        (pixels, stride)
-    } else {
-        tight = rows_packed(pixels, stride, row_bytes, height)?;
-        (tight.as_slice(), row_bytes)
+    // Refuses memory that ends before the picture's last pixel.
+    let convert_into = |luma: &mut [u8], luma_stride: u32, chroma: &mut [u8], chroma_stride: u32| {
+        let mut planes = YuvBiPlanarImageMut {
+            y_plane: BufferStoreMut::Borrowed(luma),
+            y_stride: luma_stride,
+            uv_plane: BufferStoreMut::Borrowed(chroma),
+            uv_stride: chroma_stride,
+            width,
+            height,
+        };
+        convert(
+            &mut planes,
+            pixels,
+            stride,
+            // The colour `WRITTEN` names.
+            YuvRange::Limited,
+            YuvStandardMatrix::Bt709,
+            YuvConversionMode::Balanced,
+        )
+        .ok()
     };
     if target == size {
         let luma_bytes = usize::try_from(u64::from(width).checked_mul(u64::from(height))?).ok()?;
@@ -188,31 +203,13 @@ fn nv12_of(layout: RgbLayout, size: Size, stride: u32, pixels: &[u8], target: Si
             usize::try_from(u64::from(chroma_stride).checked_mul(u64::from(height.div_ceil(2)))?).ok()?;
         let mut packed = vec![0; luma_bytes.checked_add(chroma_bytes)?];
         let (luma, chroma) = packed.split_at_mut(luma_bytes);
-        convert(
-            rows,
-            stride,
-            luma,
-            width,
-            chroma,
-            chroma_stride,
-            signed_width,
-            signed_height,
-        );
-        return Nv12Picture::from_packed(packed, size);
+        convert_into(luma, width, chroma, chroma_stride)?;
+        return Nv12Picture::from_packed(packed, size, WRITTEN);
     }
     let mut whole = NV12Buffer::new(width, height);
     let (luma_stride, chroma_stride) = whole.strides();
     let (luma, chroma) = whole.data_mut();
-    convert(
-        rows,
-        stride,
-        luma,
-        luma_stride,
-        chroma,
-        chroma_stride,
-        signed_width,
-        signed_height,
-    );
+    convert_into(luma, luma_stride, chroma, chroma_stride)?;
     let scaled = whole.scale(
         i32::try_from(target.width()).ok()?,
         i32::try_from(target.height()).ok()?,
@@ -227,7 +224,7 @@ fn nv12_of(layout: RgbLayout, size: Size, stride: u32, pixels: &[u8], target: Si
         target.width(),
         target.height().div_ceil(2),
     )?);
-    Nv12Picture::from_packed(packed, target)
+    Nv12Picture::from_packed(packed, target, WRITTEN)
 }
 
 /// `count` rows of `row_bytes` bytes out of `rows`, where they lie
@@ -283,7 +280,7 @@ mod unit_tests {
     }
 
     /// The luma and the two chroma samples of `[red, green, blue]` in
-    /// BT.601's limited range.
+    /// BT.709's limited range.
     #[expect(
         clippy::float_arithmetic,
         clippy::cast_possible_truncation,
@@ -291,18 +288,18 @@ mod unit_tests {
         clippy::as_conversions,
         reason = "the standard's own formula, for samples between 16 and 240"
     )]
-    fn bt601([red, green, blue]: [u8; 3]) -> [u8; 3] {
+    fn bt709([red, green, blue]: [u8; 3]) -> [u8; 3] {
         let [red, green, blue] = [f64::from(red), f64::from(green), f64::from(blue)];
         [
-            16.0 + 0.257 * red + 0.504 * green + 0.098 * blue,
-            128.0 - 0.148 * red - 0.291 * green + 0.439 * blue,
-            128.0 + 0.439 * red - 0.368 * green - 0.071 * blue,
+            16.0 + 0.1826 * red + 0.6142 * green + 0.0620 * blue,
+            128.0 - 0.1006 * red - 0.3386 * green + 0.4392 * blue,
+            128.0 + 0.4392 * red - 0.3989 * green - 0.0403 * blue,
         ]
         .map(|sample| sample.round() as u8)
     }
 
     /// Checks that `picture`, 8 by 8, holds [`QUARTERS`] within 2 of
-    /// BT.601's samples.
+    /// BT.709's samples.
     #[expect(
         clippy::arithmetic_side_effects,
         clippy::integer_division,
@@ -310,9 +307,10 @@ mod unit_tests {
         reason = "positions in an 8 by 8 picture"
     )]
     fn assert_quartered(picture: &Nv12Picture) {
+        assert_eq!(picture.colour(), Colour::new(Matrix::Bt709, Range::Limited));
         let (luma, chroma) = (picture.luma(), picture.chroma());
         for (quarter, colour) in QUARTERS.into_iter().enumerate() {
-            let [wanted_luma, wanted_blue, wanted_red] = bt601(colour);
+            let [wanted_luma, wanted_blue, wanted_red] = bt709(colour);
             // A sample well inside the quarter.
             let (row, column) = ((quarter / 2) * 4 + 1, (quarter % 2) * 4 + 1);
             let luma_stride = usize::try_from(luma.stride()).unwrap();
@@ -391,7 +389,7 @@ mod unit_tests {
         let picture = nv12_of(RgbLayout::Rgbx, size(16, 16), 64, &pixels, size(8, 8)).unwrap();
 
         assert_eq!(picture.size(), size(8, 8));
-        let [luma, blue, red] = bt601([128, 128, 128]);
+        let [luma, blue, red] = bt709([128, 128, 128]);
         assert_eq!(picture.luma().bytes().len(), 64);
         assert!(picture.luma().bytes().iter().all(|sample| sample.abs_diff(luma) <= 2));
         assert_eq!(picture.chroma().bytes().len(), 32);
@@ -457,7 +455,7 @@ mod unit_tests {
     fn gpu_frame() -> NodeFrame<'static> {
         let plane = GpuPlane { offset: 0, pitch: 5120 };
         let buffer = File::open("/dev/null").unwrap().into();
-        NodeFrame::Gpu(GpuPicture::new(buffer, DrmFormat(0), DRIVERS_OWN_LAYOUT, size(1280, 720), &[plane]).unwrap())
+        NodeFrame::Gpu(GpuPicture::of_rgb(buffer, DrmFormat(0), DRIVERS_OWN_LAYOUT, size(1280, 720), &[plane]).unwrap())
     }
 
     #[test]

@@ -11,7 +11,8 @@ use livekit::webrtc::video_frame::{EncodedFrameType, EncodedVideoCodec, EncodedV
 use livekit::webrtc::video_source::native::NativeVideoSource;
 use livekit::webrtc::video_source::{EncodedRateControl, VideoResolution};
 use loaf_codecs::{
-    Bitrate, CapturedPicture, EncodedFrame, Encoder, EncoderConfig, EncoderError, FrameKind, FrameRate, Keyframe, Size,
+    Bitrate, CapturedPicture, Colour, EncodedFrame, Encoder, EncoderConfig, EncoderError, FrameKind, FrameRate,
+    Keyframe, Size,
 };
 use loaf_core::calls::{CameraError, ShareError};
 
@@ -122,7 +123,7 @@ impl From<NotEncoded> for ShareError {
 }
 
 /// How a track is encoded for pictures of a size.
-type ConfigFor = Box<dyn Fn(Size) -> Result<EncoderConfig, EncoderError> + Send>;
+type ConfigFor = Box<dyn Fn(Size, Colour) -> Result<EncoderConfig, EncoderError> + Send>;
 
 /// What waits for the encoder's thread.
 #[derive(Default)]
@@ -206,7 +207,7 @@ impl PictureEncoder {
     /// [`NotEncoded::Thread`] when the encoder's thread didn't start.
     pub(super) fn start(
         thread: &str,
-        config: impl Fn(Size) -> Result<EncoderConfig, EncoderError> + Send + 'static,
+        config: impl Fn(Size, Colour) -> Result<EncoderConfig, EncoderError> + Send + 'static,
         source: impl EncodedSource,
         report: impl Fn(NotEncoded) + Send + 'static,
     ) -> Result<Self, NotEncoded> {
@@ -263,7 +264,10 @@ impl PictureEncoder {
         not(any(target_os = "linux", test)),
         expect(dead_code, reason = "only the Linux screen share changes how it is encoded")
     )]
-    pub(super) fn encode_as(&self, config: impl Fn(Size) -> Result<EncoderConfig, EncoderError> + Send + 'static) {
+    pub(super) fn encode_as(
+        &self,
+        config: impl Fn(Size, Colour) -> Result<EncoderConfig, EncoderError> + Send + 'static,
+    ) {
         self.shared.change(|waiting| waiting.config = Some(Box::new(config)));
     }
 }
@@ -278,6 +282,9 @@ impl Drop for PictureEncoder {
 struct Open<Opened> {
     /// The size of the pictures it was opened for.
     size: Size,
+    /// The colour of the pictures it was opened for, which its stream
+    /// states.
+    colour: Colour,
     /// The encoder.
     encoder: Opened,
     /// Whether a frame of its has been sent.
@@ -286,8 +293,8 @@ struct Open<Opened> {
 
 /// Encodes what waits in `shared` into `source` until the
 /// [`PictureEncoder`] is dropped. An encoder is opened with `open`, as
-/// `config` says, for the size of the first picture, and again for a
-/// picture of another size and when how to encode changes. A keyframe is
+/// `config` says, for the size and colour of the first picture, and again
+/// for a picture of another size or colour and when how to encode changes. A keyframe is
 /// forced until an encoder has sent one frame and whenever one is asked
 /// for; with no new picture, the newest is encoded again. The bitrate
 /// `source` last asked for is kept across encoders.
@@ -322,14 +329,21 @@ where
         };
         let wanted = source.take_bitrate();
         bitrate = wanted.or(bitrate);
-        match (current.as_mut().filter(|open| open.size == size), wanted) {
+        // A stream states one size and one colour: pictures of another
+        // get an encoder of their own.
+        let colour = picture.colour();
+        let opened_for_these = current
+            .as_mut()
+            .filter(|open| open.size == size && open.colour == colour);
+        match (opened_for_these, wanted) {
             (None, _) => {
-                let mut encoder = open(config(size)?)?;
+                let mut encoder = open(config(size, colour)?)?;
                 if let Some(kept) = bitrate {
                     encoder.set_bitrate(kept);
                 }
                 current = Some(Open {
                     size,
+                    colour,
                     encoder,
                     has_sent: false,
                 });
@@ -355,11 +369,11 @@ where
     Ok(())
 }
 
-/// How the camera's track is encoded for pictures of `size`.
-fn camera_config(size: Size) -> Result<EncoderConfig, EncoderError> {
+/// How the camera's track is encoded for pictures of `size` and `colour`.
+fn camera_config(size: Size, colour: Colour) -> Result<EncoderConfig, EncoderError> {
     let config = FrameRate::new(FRAMES_A_SECOND)
         .zip(Bitrate::new(STARTING_BITS_A_SECOND))
-        .map(|(frame_rate, bitrate)| EncoderConfig::new(size, frame_rate, bitrate));
+        .map(|(frame_rate, bitrate)| EncoderConfig::new(size, colour, frame_rate, bitrate));
     // The two are constants above zero.
     config.ok_or(EncoderError::NoEncoder { tried: Vec::new() })
 }
@@ -376,7 +390,7 @@ mod unit_tests {
 
     use loaf_codecs::{
         BackendError, BackendFailure, BackendName, Bitrate, CapturedPicture, EncodedFrame, EncoderError, FrameKind,
-        Keyframe, Nv12Picture, Plane, Size,
+        Keyframe, Matrix, Nv12Picture, Plane, Range, Size,
     };
     use loaf_core::calls::CameraError;
 
@@ -492,6 +506,8 @@ mod unit_tests {
         captured: Receiver<(FrameKind, Size)>,
         /// The size and frame rate each encoder was opened for.
         opened: Receiver<(Size, u32)>,
+        /// The colour each encoder was opened for.
+        opened_colours: Receiver<Colour>,
         /// Set to ask for a keyframe.
         keyframe_wanted: Arc<AtomicBool>,
         /// Set to ask for a bitrate.
@@ -510,12 +526,14 @@ mod unit_tests {
             let bitrate_wanted = Arc::new(Mutex::new(None));
             let (report, stopped) = channel();
             let (opened_for, opened) = channel();
+            let (opened_for_colour, opened_colours) = channel();
             let asked_of_each = Arc::clone(&asked);
             // The gate goes to the first encoder opened.
             let open = move |config: EncoderConfig| {
                 opened_for
                     .send((config.size(), config.frame_rate().frames_a_second()))
                     .unwrap();
+                opened_for_colour.send(config.colour()).unwrap();
                 Ok(FakeEncoder {
                     asked: Arc::clone(&asked_of_each),
                     answers: answers.clone(),
@@ -537,6 +555,7 @@ mod unit_tests {
                 asked,
                 captured,
                 opened,
+                opened_colours,
                 keyframe_wanted,
                 bitrate_wanted,
                 stopped,
@@ -575,10 +594,11 @@ mod unit_tests {
     }
 
     /// A config for pictures of a size at `frames` a second.
-    fn config_at(frames: u32) -> impl Fn(Size) -> Result<EncoderConfig, EncoderError> + Send + 'static {
-        move |size| {
+    fn config_at(frames: u32) -> impl Fn(Size, Colour) -> Result<EncoderConfig, EncoderError> + Send + 'static {
+        move |size, colour| {
             Ok(EncoderConfig::new(
                 size,
+                colour,
                 FrameRate::new(frames).unwrap(),
                 Bitrate::new(1_000_000).unwrap(),
             ))
@@ -590,13 +610,20 @@ mod unit_tests {
         picture_sized(4, 2)
     }
 
-    /// A picture of mid grey, `width` by `height`, both even.
+    /// A picture of mid grey, `width` by `height`, both even, said to be
+    /// BT.709 in limited range.
     fn picture_sized(width: u32, height: u32) -> CapturedPicture {
+        picture_of(width, height, Colour::new(Matrix::Bt709, Range::Limited))
+    }
+
+    /// A picture of mid grey, `width` by `height`, both even, said to be
+    /// `colour`.
+    fn picture_of(width: u32, height: u32, colour: Colour) -> CapturedPicture {
         let size = Size::new(width, height).unwrap();
         let samples = usize::try_from(width.strict_mul(height)).unwrap();
         let luma = Plane::new(vec![128; samples].into(), width);
         let chroma = Plane::new(vec![128; samples.div_ceil(2)].into(), width);
-        CapturedPicture::Nv12(Nv12Picture::new(size, luma, chroma).unwrap())
+        CapturedPicture::Nv12(Nv12Picture::new(size, colour, luma, chroma).unwrap())
     }
 
     #[test]
@@ -621,6 +648,21 @@ mod unit_tests {
 
         assert_eq!((kind, said), (FrameKind::Key, Size::new(320, 240).unwrap()));
         assert_eq!(rig.opened.try_iter().count(), 2);
+    }
+
+    #[test]
+    fn pictures_of_another_colour_get_a_new_encoder_opened_for_it_that_starts_with_a_keyframe() {
+        let rig = Rig::new(vec![Answer::Frame], None);
+        let full = Colour::new(Matrix::Bt601, Range::Full);
+        rig.send_and_capture();
+        rig.send_and_capture();
+
+        rig.encoder.send(picture_of(4, 2, full));
+        let (kind, _) = rig.captured.recv_timeout(WAIT).unwrap();
+
+        assert_eq!(kind, FrameKind::Key);
+        let opened: Vec<_> = rig.opened_colours.try_iter().collect();
+        assert_eq!(opened, [Colour::new(Matrix::Bt709, Range::Limited), full]);
     }
 
     #[test]

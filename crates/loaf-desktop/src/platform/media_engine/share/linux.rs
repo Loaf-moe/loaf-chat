@@ -12,7 +12,7 @@ use livekit::track::{LocalTrack, LocalVideoTrack, TrackSource};
 use livekit::webrtc::rtp_sender::VideoEncoderBackend;
 use livekit::webrtc::video_source::RtcVideoSource;
 use livekit::webrtc::video_source::native::NativeVideoSource;
-use loaf_codecs::{Bitrate, CapturedPicture, EncoderConfig, EncoderError, FrameRate, Size};
+use loaf_codecs::{Bitrate, CapturedPicture, Colour, EncoderConfig, EncoderError, FrameRate, Size};
 use loaf_core::calls::{ShareError, ShareQuality};
 use loaf_core::ports::media_engine::ShareUnsent;
 use tokio::select;
@@ -33,8 +33,10 @@ const ENCODER_THREAD: &str = "share-encoder";
 /// How the share's track is encoded at `quality` for pictures of a size:
 /// at the quality's frame rate, starting at a bitrate that goes with the
 /// picture's rows and that rate until `LiveKit` asks for another.
-fn share_config(quality: ShareQuality) -> impl Fn(Size) -> Result<EncoderConfig, EncoderError> + Send + 'static {
-    move |size| {
+fn share_config(
+    quality: ShareQuality,
+) -> impl Fn(Size, Colour) -> Result<EncoderConfig, EncoderError> + Send + 'static {
+    move |size, colour| {
         let frames = u32::from(quality.frame_rate.frames_a_second());
         // At 15, 30 and 60 frames a second: 0.6, 1 and 1.5 times as much.
         let (at_15, at_30, at_60): (u32, u32, u32) = match size.height() {
@@ -50,7 +52,7 @@ fn share_config(quality: ShareQuality) -> impl Fn(Size) -> Result<EncoderConfig,
         };
         let config = FrameRate::new(frames)
             .zip(Bitrate::new(bits))
-            .map(|(frame_rate, bitrate)| EncoderConfig::new(size, frame_rate, bitrate));
+            .map(|(frame_rate, bitrate)| EncoderConfig::new(size, colour, frame_rate, bitrate));
         // Both are above zero for every quality.
         config.ok_or(EncoderError::NoEncoder { tried: Vec::new() })
     }
@@ -268,6 +270,7 @@ fn route_events(
 
 #[cfg(test)]
 mod unit_tests {
+    use loaf_codecs::{Matrix, Range};
     use loaf_core::calls::{ShareFrameRate, ShareResolution};
 
     use super::*;
@@ -279,7 +282,8 @@ mod unit_tests {
             resolution: ShareResolution::Source,
             frame_rate,
         };
-        let config = share_config(quality)(Size::new(width, height).unwrap()).unwrap();
+        let bt709 = Colour::new(Matrix::Bt709, Range::Limited);
+        let config = share_config(quality)(Size::new(width, height).unwrap(), bt709).unwrap();
         config.bitrate().bits_a_second()
     }
 

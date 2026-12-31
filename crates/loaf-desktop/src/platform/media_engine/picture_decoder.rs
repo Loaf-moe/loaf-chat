@@ -10,18 +10,18 @@ use std::thread;
 
 use futures_util::future::{Either, select};
 use futures_util::{Stream, StreamExt as _};
-use gpui::{I420Planes, SurfaceSource, VideoFrameError, VideoStream, YuvMatrix, YuvRange};
+use gpui::{SurfaceSource, VideoFrameError, VideoStream};
 #[cfg(target_os = "linux")]
 use loaf_codecs::GpuNv12Picture;
-use loaf_codecs::{
-    Codec, Decoded, DecodedPicture, Decoder, DecoderError, FrameKind, I420Picture, Nv12Picture, Timestamp,
-};
+use loaf_codecs::{Codec, Decoded, DecodedPicture, Decoder, DecoderError, FrameKind, Nv12Picture, Timestamp};
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 
+#[cfg(target_os = "macos")]
+use crate::platform::pixels;
 #[cfg(target_os = "linux")]
 use crate::platform::pixels::GpuPixels;
-use crate::platform::pixels::Nv12Pixels;
+use crate::platform::pixels::{I420Pixels, Nv12Pixels};
 use crate::ui::video::VideoFeed;
 
 /// The name of each thread that decodes a picture's frames.
@@ -214,6 +214,9 @@ impl Drawing {
             },
             Ok(Decoded::Pending) => {}
             Ok(Decoded::NeedsKeyframe) | Err(DecoderError::Malformed { codec: _ }) => frame.request_keyframe(),
+            // The decoder works, and the stream's next keyframe says the
+            // same of its colour.
+            Err(error @ DecoderError::MatrixNotDrawn { codec: _, matrix: _ }) => self.warn(error),
             Err(error @ (DecoderError::NoDecoder { codec: _, tried: _ } | DecoderError::Failed(_))) => {
                 // No backend is left; the next keyframe opens them afresh.
                 self.open = None;
@@ -235,14 +238,7 @@ impl Drawing {
         rotation: gpui::VideoRotation,
     ) -> Result<SurfaceSource, NotDrawn> {
         match picture {
-            DecodedPicture::I420(planes) => self
-                .stream
-                .frame(
-                    Arc::new(Planes(planes)),
-                    YuvMatrix::default(),
-                    YuvRange::default(),
-                    rotation,
-                )
+            DecodedPicture::I420(planes) => I420Pixels::frame_on(planes, &self.stream, rotation)
                 .map(SurfaceSource::from)
                 .map_err(NotDrawn::Planes),
             DecodedPicture::Nv12(picture) => self.nv12_surface(picture, rotation),
@@ -250,7 +246,8 @@ impl Drawing {
             DecodedPicture::Gpu(picture) => self.gpu_surface(picture, rotation),
             #[cfg(target_os = "macos")]
             DecodedPicture::PixelBuffer(buffer) => {
-                SurfaceSource::drawable(buffer.into(), rotation).ok_or(NotDrawn::PixelFormat)
+                let matrix = pixels::yuv_matrix(buffer.colour().matrix);
+                SurfaceSource::drawable(buffer.into(), matrix, rotation).ok_or(NotDrawn::PixelFormat)
             }
         }
     }
@@ -261,13 +258,7 @@ impl Drawing {
     ///
     /// [`NotDrawn::Planes`] when GPUI refuses its planes.
     fn nv12_surface(&self, picture: Nv12Picture, rotation: gpui::VideoRotation) -> Result<SurfaceSource, NotDrawn> {
-        self.stream
-            .nv12_frame(
-                Arc::new(Nv12Pixels::from(picture)),
-                YuvMatrix::default(),
-                YuvRange::default(),
-                rotation,
-            )
+        Nv12Pixels::frame_on(picture, &self.stream, rotation)
             .map(SurfaceSource::from)
             .map_err(NotDrawn::Planes)
     }
@@ -289,14 +280,7 @@ impl Drawing {
     ) -> Result<SurfaceSource, NotDrawn> {
         if self.feed.is_drawn_from_gpu_buffers() {
             self.is_reading_back = false;
-            return self
-                .stream
-                .gpu_nv12_frame(
-                    Arc::new(GpuPixels::new(picture, self.feed.gpu_buffers())),
-                    YuvMatrix::default(),
-                    YuvRange::default(),
-                    rotation,
-                )
+            return GpuPixels::frame_on(picture, self.feed.gpu_buffers(), &self.stream, rotation)
                 .map(SurfaceSource::from)
                 .map_err(NotDrawn::Planes);
         }
@@ -335,28 +319,6 @@ enum NotDrawn {
     ReadBack(DecoderError),
 }
 
-/// A decoded picture's three planes, as GPUI reads them.
-struct Planes(I420Picture);
-
-impl I420Planes for Planes {
-    fn width(&self) -> u32 {
-        self.0.size().width()
-    }
-
-    fn height(&self) -> u32 {
-        self.0.size().height()
-    }
-
-    fn plane(&self, index: usize) -> (&[u8], u32) {
-        let plane = match index {
-            0 => self.0.luma(),
-            1 => self.0.blue(),
-            _ => self.0.red(),
-        };
-        (plane.bytes(), plane.stride())
-    }
-}
-
 #[cfg(test)]
 mod unit_tests {
     use alloc::sync::Arc;
@@ -365,10 +327,10 @@ mod unit_tests {
     use std::time::Instant;
 
     use futures_util::stream;
-    use gpui::SurfaceSource;
+    use gpui::{SurfaceSource, YuvMatrix, YuvRange};
     use loaf_codecs::{
-        Bitrate, CapturedPicture, Codec, Encoder, EncoderConfig, FrameKind, FrameRate, Keyframe, Nv12Picture, Plane,
-        Size, Timestamp,
+        Bitrate, CapturedPicture, Codec, Colour, Encoder, EncoderConfig, FrameKind, FrameRate, I420Picture, Keyframe,
+        Matrix, Nv12Picture, Plane, Range, Size, Timestamp,
     };
     use tokio::sync::mpsc::unbounded_channel;
     use tokio::time::sleep;
@@ -441,11 +403,18 @@ mod unit_tests {
         fn of_size(edge: u32, count: usize) -> Self {
             let size = Size::new(edge, edge).unwrap();
             let pixels = usize::try_from(edge.strict_mul(edge)).unwrap();
-            let config = EncoderConfig::new(size, FrameRate::new(30).unwrap(), Bitrate::new(300_000).unwrap());
+            let colour = Colour::new(Matrix::Bt709, Range::Limited);
+            let config = EncoderConfig::new(
+                size,
+                colour,
+                FrameRate::new(30).unwrap(),
+                Bitrate::new(300_000).unwrap(),
+            );
             let mut encoder = Encoder::open(config).unwrap();
             let picture = CapturedPicture::Nv12(
                 Nv12Picture::new(
                     size,
+                    colour,
                     Plane::new(vec![128; pixels].into(), edge),
                     Plane::new(vec![128; pixels.div_ceil(2)].into(), edge),
                 )
@@ -484,11 +453,20 @@ mod unit_tests {
         }
     }
 
+    /// The matrix and range `surface`, a frame in memory, is drawn with.
+    fn colour_drawn(surface: &SurfaceSource) -> (YuvMatrix, YuvRange) {
+        match surface {
+            SurfaceSource::Frame(frame) => (frame.matrix(), frame.range()),
+            #[cfg(target_os = "macos")]
+            SurfaceSource::Surface(..) => panic!("expected a frame in memory"),
+        }
+    }
+
     /// The turn `surface` is drawn with.
     fn turn_of(surface: &SurfaceSource) -> gpui::VideoRotation {
         match surface {
             #[cfg(target_os = "macos")]
-            SurfaceSource::Surface(_, rotation) => *rotation,
+            SurfaceSource::Surface(_, _, rotation) => *rotation,
             SurfaceSource::Frame(frame) => frame.rotation(),
         }
     }
@@ -498,6 +476,7 @@ mod unit_tests {
         // 4 by 2, in rows of 8 and 4 as a software decoder may keep them.
         let picture = I420Picture::new(
             Size::new(4, 2).unwrap(),
+            Colour::new(Matrix::Bt601, Range::Full),
             Plane::new(vec![128; 16].into(), 8),
             Plane::new(vec![128; 4].into(), 4),
             Plane::new(vec![128; 4].into(), 4),
@@ -510,6 +489,8 @@ mod unit_tests {
             matches!(&surface, Ok(SurfaceSource::Frame(frame)) if matches!(frame.pixels(), gpui::VideoPixels::I420(_))),
             "{surface:?}"
         );
+        // It is drawn in the colour the picture says, whatever that is.
+        assert_eq!(colour_drawn(&surface.unwrap()), (YuvMatrix::Bt601, YuvRange::Full));
     }
 
     #[test]
@@ -517,6 +498,7 @@ mod unit_tests {
         let size = Size::new(4, 2).unwrap();
         let picture = Nv12Picture::new(
             size,
+            Colour::new(Matrix::Bt2020, Range::Limited),
             Plane::new(vec![128; 8].into(), 4),
             Plane::new(vec![128; 4].into(), 4),
         );
@@ -530,6 +512,7 @@ mod unit_tests {
             matches!(&surface, SurfaceSource::Frame(frame) if matches!(frame.pixels(), gpui::VideoPixels::Nv12(_))),
             "{surface:?}"
         );
+        assert_eq!(colour_drawn(&surface), (YuvMatrix::Bt2020, YuvRange::Limited));
     }
 
     /// Whether the frame `feed` shows is a picture in a GPU buffer.

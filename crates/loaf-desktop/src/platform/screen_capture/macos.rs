@@ -6,9 +6,11 @@ use livekit::webrtc::screen_capture::{self, CaptureFailure, CaptureLimits, Captu
 pub use livekit::webrtc::screen_capture::{SOUND_CHANNELS, SOUND_RATE};
 use livekit::webrtc::video_frame::{VideoFrame, VideoRotation};
 use livekit::webrtc::video_source::native::NativeVideoSource;
+use loaf_codecs::PixelBuffer;
 use loaf_core::calls::{ScreenSharing, ShareError, ShareQuality, ShareStep};
 
 use super::{CaptureEnd, CaptureEvent};
+use crate::platform::pixels;
 
 /// Whether this system's screen can be shared.
 pub const SCREEN_SHARING: ScreenSharing = ScreenSharing::Available;
@@ -29,11 +31,14 @@ impl ScreenFrame {
         });
     }
 
-    /// The frame as GPUI draws it, its pixels shared with it; `None` for a
-    /// frame in a format GPUI doesn't draw.
+    /// The frame as GPUI draws it, in the colour the capture says its
+    /// samples have, its pixels shared with it; `None` for a frame in a
+    /// format GPUI doesn't draw, or one that names no matrix that is drawn.
     #[must_use]
     pub fn surface(&self) -> Option<gpui::SurfaceSource> {
-        gpui::SurfaceSource::drawable(self.0.pixel_buffer(), gpui::VideoRotation::None)
+        let picture = PixelBuffer::try_from(self.0.pixel_buffer()).ok()?;
+        let matrix = pixels::yuv_matrix(picture.colour().matrix);
+        gpui::SurfaceSource::drawable(picture.into(), matrix, gpui::VideoRotation::None)
     }
 }
 

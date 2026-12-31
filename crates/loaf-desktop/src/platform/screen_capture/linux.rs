@@ -13,7 +13,7 @@ use std::sync::{Mutex, PoisonError};
 
 use futures_util::FutureExt as _;
 use futures_util::future::BoxFuture;
-use gpui::{SurfaceSource, VideoRotation, VideoStream, YuvMatrix, YuvRange};
+use gpui::{SurfaceSource, VideoRotation, VideoStream};
 use loaf_codecs::{CapturedPicture, Size};
 use loaf_core::calls::{PipeWireStep, ScreenSharing, ShareError, ShareQuality};
 use tokio::select;
@@ -54,20 +54,12 @@ impl ScreenFrame {
         let in_memory = match &self.picture {
             CapturedPicture::Nv12(picture) => picture.clone(),
             CapturedPicture::GpuNv12(picture) if feed.is_drawn_from_gpu_buffers() => {
-                let pixels = Arc::new(GpuPixels::new(picture.clone(), feed.gpu_buffers()));
-                let frame =
-                    self.stream
-                        .gpu_nv12_frame(pixels, YuvMatrix::default(), YuvRange::default(), VideoRotation::None);
+                let frame = GpuPixels::frame_on(picture.clone(), feed.gpu_buffers(), &self.stream, VideoRotation::None);
                 return frame.ok().map(SurfaceSource::from);
             }
             CapturedPicture::GpuNv12(picture) => picture.download().ok()?,
         };
-        let frame = self.stream.nv12_frame(
-            Arc::new(Nv12Pixels::from(in_memory)),
-            YuvMatrix::default(),
-            YuvRange::default(),
-            VideoRotation::None,
-        );
+        let frame = Nv12Pixels::frame_on(in_memory, &self.stream, VideoRotation::None);
         frame.ok().map(SurfaceSource::from)
     }
 

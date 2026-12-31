@@ -5560,6 +5560,7 @@ dependencies = [
  "url",
  "v4l",
  "wiremock",
+ "yuv",
  "zbus-secret-service-keyring-store",
 ]
 
@@ -12552,6 +12553,15 @@ dependencies = [
  "quote",
  "syn 3.0.10",
  "synstructure",
+]
+
+[[package]]
+name = "yuv"
+version = "0.8.24"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2e26498f3b7af1165e444bc9e96dd1878218e8803852c845d9db6ece517efcdd"
+dependencies = [
+ "num-traits",
 ]
 
 [[package]]

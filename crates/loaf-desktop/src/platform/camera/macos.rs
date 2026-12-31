@@ -1,11 +1,14 @@
 //! The machine's cameras and their capture through `AVFoundation`, by the
 //! capture in the `rust-sdks` fork, which captures at 1280 by 720.
 
+use core::sync::atomic::{AtomicBool, Ordering};
 use livekit::webrtc::camera_capture::{self, CameraCapture, CameraInfo, CaptureError, CaptureEvent, CapturedFrame};
-use loaf_codecs::CapturedPicture;
+
+use loaf_codecs::{CapturedPicture, PixelBuffer, PixelBufferError};
 use loaf_core::calls::{Camera, CameraChoice, CameraError, CameraId, CameraStep, Cameras, SessionPart};
 
 use super::Captured;
+use crate::platform::pixels;
 
 /// The machine's cameras as they are now, each known by its name.
 #[must_use]
@@ -25,21 +28,46 @@ fn listed(cameras: &[CameraInfo]) -> Cameras {
     )
 }
 
-/// One frame a camera took.
-pub struct CameraFrame(CapturedFrame);
+/// One frame a camera took: its pixel buffer, and the colour the camera
+/// says its samples have.
+pub struct CameraFrame(PixelBuffer);
+
+impl TryFrom<CapturedFrame> for CameraFrame {
+    type Error = PixelBufferError;
+
+    /// The frame, when its buffer is NV12 and names its matrix.
+    fn try_from(frame: CapturedFrame) -> Result<Self, PixelBufferError> {
+        PixelBuffer::try_from(frame.pixel_buffer()).map(Self)
+    }
+}
 
 impl CameraFrame {
     /// The frame as an encoder takes it, its pixels shared with it.
     #[must_use]
     pub fn picture(&self) -> CapturedPicture {
-        CapturedPicture::PixelBuffer(self.0.pixel_buffer().into())
+        CapturedPicture::PixelBuffer(self.0.clone())
     }
 
     /// The frame as GPUI draws it, its pixels shared with it; `None` for a
     /// frame in a format GPUI doesn't draw.
     #[must_use]
     pub fn surface(&self) -> Option<gpui::SurfaceSource> {
-        gpui::SurfaceSource::drawable(self.0.pixel_buffer(), gpui::VideoRotation::None)
+        let matrix = pixels::yuv_matrix(self.0.colour().matrix);
+        gpui::SurfaceSource::drawable(self.0.clone().into(), matrix, gpui::VideoRotation::None)
+    }
+}
+
+/// The kind of picture a camera gives when its pixel buffers are refused
+/// for `error`, as [`CameraError::WrongFormat`] names it.
+#[expect(
+    clippy::big_endian_bytes,
+    reason = "a pixel format's four characters are its bytes, the first the highest"
+)]
+fn format_refused(error: &PixelBufferError) -> String {
+    match error {
+        PixelBufferError::NotNv12 { format } => String::from_utf8_lossy(&format.to_be_bytes()).into_owned(),
+        PixelBufferError::NoMatrix => "unlabelled YUV".to_owned(),
+        PixelBufferError::MatrixNotDrawn { name } => format!("{name} YUV"),
     }
 }
 
@@ -69,9 +97,18 @@ impl Capture {
             .and_then(|index| cameras.get(index))
             .ok_or(CameraError::NoCamera)?;
         let stopped = camera.name.clone();
+        let is_refused = AtomicBool::new(false);
         let capture = CameraCapture::start(&camera.unique_id, move |event| {
             on_event(match event {
-                CaptureEvent::Frame(frame) => Captured::Frame(CameraFrame(frame)),
+                CaptureEvent::Frame(frame) => match CameraFrame::try_from(frame) {
+                    Ok(frame) => Captured::Frame(frame),
+                    // Reported once: every frame after it is the same.
+                    Err(_) if is_refused.swap(true, Ordering::Relaxed) => return,
+                    Err(error) => Captured::Stopped(CameraError::WrongFormat {
+                        camera: stopped.clone(),
+                        format: format_refused(&error),
+                    }),
+                },
                 CaptureEvent::Stopped(error) => Captured::Stopped(
                     Failure {
                         camera: &stopped,

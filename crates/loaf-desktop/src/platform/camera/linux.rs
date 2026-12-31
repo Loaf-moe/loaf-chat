@@ -9,13 +9,14 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::thread::{self, JoinHandle};
 
-use gpui::{SurfaceSource, VideoRotation, VideoStream, YuvMatrix, YuvRange};
+use gpui::{SurfaceSource, VideoRotation, VideoStream};
 use livekit::webrtc::native::yuv_helper::yuy2_to_nv12;
-use loaf_codecs::{CapturedPicture, Nv12Picture, Size};
+use loaf_codecs::{CapturedPicture, Colour, Matrix, Nv12Picture, Range, Size};
 use loaf_core::calls::{Camera, CameraChoice, CameraError, CameraId, CameraStep, Cameras};
 use v4l::buffer::{Flags as BufferFlags, Type};
 use v4l::capability::Flags;
 use v4l::context::{self, Node as DeviceNode};
+use v4l::format::{Colorspace, Quantization};
 use v4l::io::mmap::Stream;
 use v4l::io::traits::CaptureStream as _;
 use v4l::video::Capture as _;
@@ -129,12 +130,41 @@ struct Layout {
     stride: u32,
     /// How many bytes a whole frame takes.
     bytes: usize,
+    /// How the frames' samples stand for colours.
+    colour: Colour,
+}
+
+/// How the samples of frames in `format` stand for colours, as the driver
+/// says: its colour space names the matrix, and its quantization the
+/// range, each by the kernel's own rule where the driver leaves it at the
+/// colour space's default (`V4L2_MAP_YCBCR_ENC_DEFAULT` and
+/// `V4L2_MAP_QUANTIZATION_DEFAULT` in `videodev2.h`).
+fn colour_of(format: &Format) -> Colour {
+    let matrix = match format.colorspace {
+        Colorspace::Rec709 | Colorspace::DCIP3 => Matrix::Bt709,
+        Colorspace::Rec2020 => Matrix::Bt2020,
+        Colorspace::SMPTE240M => Matrix::Smpte240m,
+        Colorspace::Default
+        | Colorspace::SMPTE170M
+        | Colorspace::NTSC
+        | Colorspace::EBUTech3212
+        | Colorspace::JPEG
+        | Colorspace::SRGB
+        | Colorspace::OPRGB
+        | Colorspace::RAW => Matrix::Bt601,
+    };
+    let range = match (format.quantization, format.colorspace) {
+        (Quantization::FullRange, _) | (Quantization::Default, Colorspace::JPEG) => Range::Full,
+        (Quantization::LimitedRange | Quantization::Default, _) => Range::Limited,
+    };
+    Colour::new(matrix, range)
 }
 
 impl Layout {
-    /// A frame `width` by `height` whose rows are `stride` bytes apart;
-    /// `None` for a size no frame has, or rows closer than their pixels.
-    fn new(width: u32, height: u32, stride: u32) -> Option<Self> {
+    /// A frame `width` by `height` whose rows are `stride` bytes apart
+    /// and whose samples stand for colours as `colour` says; `None` for a
+    /// size no frame has, or rows closer than their pixels.
+    fn new(width: u32, height: u32, stride: u32, colour: Colour) -> Option<Self> {
         let row = usize::try_from(width.div_ceil(2).checked_mul(4)?).ok()?;
         let rows_before_last = usize::try_from(height.checked_sub(1)?).ok()?;
         let apart = usize::try_from(stride).ok()?;
@@ -144,6 +174,7 @@ impl Layout {
             height,
             stride,
             bytes,
+            colour,
         })
     }
 
@@ -161,15 +192,18 @@ impl Layout {
                 format: format.fourcc.to_string(),
             });
         }
-        Self::new(format.width, format.height, format.stride).ok_or_else(|| CameraError::UnusableFrameSize {
-            camera: camera.to_owned(),
-            width: format.width,
-            height: format.height,
-            stride: format.stride,
+        Self::new(format.width, format.height, format.stride, colour_of(format)).ok_or_else(|| {
+            CameraError::UnusableFrameSize {
+                camera: camera.to_owned(),
+                width: format.width,
+                height: format.height,
+                stride: format.stride,
+            }
         })
     }
 
-    /// The NV12 picture of `yuyv`, a frame of this layout; `None` when
+    /// The NV12 picture of `yuyv`, a frame of this layout, in the colour
+    /// the camera gives: its samples are moved, not changed. `None` when
     /// `yuyv` is shorter than a whole frame. libyuv converts it in one
     /// pass: each pair of rows gives one row of chroma, the mean of the
     /// two rows' samples. The picture's rows are packed in one piece of
@@ -193,7 +227,7 @@ impl Layout {
             i32::try_from(self.width).ok()?,
             i32::try_from(self.height).ok()?,
         );
-        Nv12Picture::from_packed(packed, size)
+        Nv12Picture::from_packed(packed, size, self.colour)
     }
 }
 
@@ -216,12 +250,7 @@ impl CameraFrame {
     /// frame GPUI can't draw.
     #[must_use]
     pub fn surface(&self) -> Option<SurfaceSource> {
-        let frame = self.stream.nv12_frame(
-            Arc::new(Nv12Pixels::from(self.picture.clone())),
-            YuvMatrix::default(),
-            YuvRange::default(),
-            VideoRotation::None,
-        );
+        let frame = Nv12Pixels::frame_on(self.picture.clone(), &self.stream, VideoRotation::None);
         frame.ok().map(SurfaceSource::from)
     }
 }
@@ -392,6 +421,43 @@ mod unit_tests {
     /// The integrated camera's node.
     const NODE: &str = "/dev/video0";
 
+    /// What a webcam that says nothing of its colour gives.
+    const BT601: Colour = Colour::new(Matrix::Bt601, Range::Limited);
+
+    /// The colour of YUYV frames a driver describes with `colorspace` and
+    /// `quantization`.
+    fn colour_said_by(colorspace: Colorspace, quantization: Quantization) -> Colour {
+        let mut format = Format::new(1280, 720, FourCC::new(&YUYV));
+        format.colorspace = colorspace;
+        format.quantization = quantization;
+        colour_of(&format)
+    }
+
+    #[test]
+    fn a_cameras_colour_is_what_its_driver_says_of_its_format() {
+        let full = Colour::new(Matrix::Bt601, Range::Full);
+
+        // What most webcams report: sRGB primaries, and the defaults.
+        assert_eq!(colour_said_by(Colorspace::SRGB, Quantization::Default), BT601);
+        assert_eq!(
+            colour_said_by(Colorspace::Rec709, Quantization::Default),
+            Colour::new(Matrix::Bt709, Range::Limited)
+        );
+        assert_eq!(colour_said_by(Colorspace::JPEG, Quantization::Default), full);
+        assert_eq!(colour_said_by(Colorspace::SRGB, Quantization::FullRange), full);
+        assert_eq!(colour_said_by(Colorspace::JPEG, Quantization::LimitedRange), BT601);
+    }
+
+    #[test]
+    fn a_frame_has_its_cameras_colour() {
+        let yuyv = [10, 100, 20, 200, 0, 0, 30, 110, 40, 210];
+        let full = Colour::new(Matrix::Bt709, Range::Full);
+
+        let picture = Layout::new(2, 2, 6, full).unwrap().convert(&yuyv).unwrap();
+
+        assert_eq!(picture.colour(), full);
+    }
+
     /// Why the integrated camera isn't captured after the system's error
     /// numbered `code` at `step`.
     fn failed(step: CameraStep, code: i32) -> CameraError {
@@ -417,7 +483,7 @@ mod unit_tests {
         // Two rows of two pixels, each row padded to six bytes.
         let yuyv = [10, 100, 20, 200, 0, 0, 30, 110, 40, 210];
 
-        let picture = Layout::new(2, 2, 6).unwrap().convert(&yuyv).unwrap();
+        let picture = Layout::new(2, 2, 6, BT601).unwrap().convert(&yuyv).unwrap();
 
         assert_eq!((picture.size().width(), picture.size().height()), (2, 2));
         assert_eq!(picture.luma().bytes(), [10, 20, 30, 40]);
@@ -434,7 +500,7 @@ mod unit_tests {
         ]
         .concat();
 
-        let picture = Layout::new(3, 3, 8).unwrap().convert(&yuyv).unwrap();
+        let picture = Layout::new(3, 3, 8, BT601).unwrap().convert(&yuyv).unwrap();
 
         assert_eq!(picture.luma().bytes(), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
         assert_eq!(picture.chroma().bytes(), [105, 205, 85, 185, 120, 220, 70, 170]);
@@ -444,21 +510,21 @@ mod unit_tests {
     fn a_converted_picture_is_packed_for_a_gpu_encoder() {
         let yuyv = [10, 100, 20, 200, 0, 0, 30, 110, 40, 210];
 
-        let picture = Layout::new(2, 2, 6).unwrap().convert(&yuyv).unwrap();
+        let picture = Layout::new(2, 2, 6, BT601).unwrap().convert(&yuyv).unwrap();
 
         assert_eq!(picture.packed(), Some([10, 20, 30, 40, 105, 205].as_slice()));
     }
 
     #[test]
     fn a_frame_cut_short_is_no_picture() {
-        assert!(Layout::new(2, 2, 6).unwrap().convert(&[0; 9]).is_none());
+        assert!(Layout::new(2, 2, 6, BT601).unwrap().convert(&[0; 9]).is_none());
     }
 
     #[test]
     fn a_size_no_frame_has_is_no_layout() {
-        assert_eq!(Layout::new(2, 2, 3), None, "rows closer than their pixels");
-        assert_eq!(Layout::new(0, 0, 0), None);
-        assert_eq!(Layout::new(2, 0, 4), None);
+        assert_eq!(Layout::new(2, 2, 3, BT601), None, "rows closer than their pixels");
+        assert_eq!(Layout::new(0, 0, 0, BT601), None);
+        assert_eq!(Layout::new(2, 0, 4, BT601), None);
     }
 
     #[test]
@@ -538,6 +604,7 @@ mod unit_tests {
                 height: 480,
                 stride: 1280,
                 bytes: 614_400,
+                colour: BT601,
             })
         );
     }

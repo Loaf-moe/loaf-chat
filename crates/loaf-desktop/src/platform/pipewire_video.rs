@@ -507,7 +507,7 @@ fn frame_of(format: Format, crop: Option<Region>, plane: Plane<'_>) -> Result<No
                 offset: plane.offset,
                 pitch: stride,
             };
-            GpuPicture::new(fd, format.layout.drm_format(), modifier, size, &[plane])
+            GpuPicture::of_rgb(fd, format.layout.drm_format(), modifier, size, &[plane])
                 .map(NodeFrame::Gpu)
                 .ok_or(NoFrame::NotReadable)
         }
