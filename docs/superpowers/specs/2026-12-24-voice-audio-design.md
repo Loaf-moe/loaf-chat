@@ -650,6 +650,38 @@ adapter, and a real call with the microphone before the controls are
 drawn. The components and the controls come last, from the published
 wires.
 
+## Known defect: a Bluetooth headset on macOS plays others low and slow
+
+Found 2027-01-01 in a call with AirPods Pro as input and output. Not
+fixed: Loaf will own audio capture and playback itself, and this goes
+with that work (Chris, 2027-01-01: "We will own audio. Don't deal with
+it now.").
+
+- **Cause.** libwebrtc's macOS audio device
+  (`modules/audio_device/mac/audio_device_mac.cc`, `m150_release`,
+  `HandleStreamFormatChange`) checks the channel count of every
+  stream-format change against the recording channel count
+  (`streamFormat.mChannelsPerFrame != _recChannels`), whichever device
+  the change is on. The recording count is 1 with a mono microphone, so a
+  change on a 2-channel output is refused with `Changing channels not
+  supported (mChannelsPerFrame = 2)` before the playout converter is
+  rebuilt. Playout goes on converting for the sample rate it read in
+  `InitPlayout`, and the device plays those samples at its new rate.
+- **When it happens.** A headset's output changes format when its
+  microphone opens, which a call does at the join. The built-in speakers
+  keep their format, so they are unaffected unless something changes
+  their sample rate during a call.
+- **Evidence.** The app logs from 2026-12-24 to 2027-01-01 hold 29 joins.
+  The two with the headset connected each log the refusal 1.3 to 3.4 s
+  after playout is enabled; the 27 on built-in devices never log it.
+- **Not measured.** The two sample rates: no headset was connected when
+  this was traced. Slow playback means the output's new rate is lower
+  than the one read at `InitPlayout`.
+- **Why it isn't patched.** The libwebrtc binary is LiveKit's prebuilt
+  release, so a fix in that file means Loaf building libwebrtc. A
+  restart of playout from Rust on the format change would work around
+  it and was set aside with the decision above.
+
 ## Left to the builder
 
 - Module layout and private names.
