@@ -652,12 +652,14 @@ wires.
 
 ## Known defect: a Bluetooth headset on macOS plays others low and slow
 
-Found 2027-01-01 in a call with AirPods Pro as input and output. Not
-fixed: Loaf will own audio capture and playback itself, and this goes
-with that work (Chris, 2027-01-01: "We will own audio. Don't deal with
-it now.").
+Found 2027-01-01 in a call with AirPods Pro as input and output, and the
+microphone was sent at the wrong rate too (Chris: "Sample rate mismatch
+extends to microphone input."). Closed by Loaf capturing and playing the
+call itself: see [a call's audio, captured and played by
+Loaf](2027-01-01-call-audio-design.md) (Chris, 2027-01-01: "We will own
+audio.").
 
-- **Cause.** libwebrtc's macOS audio device
+- **Cause, playback.** libwebrtc's macOS audio device
   (`modules/audio_device/mac/audio_device_mac.cc`, `m150_release`,
   `HandleStreamFormatChange`) checks the channel count of every
   stream-format change against the recording channel count
@@ -667,34 +669,20 @@ it now.").
   supported (mChannelsPerFrame = 2)` before the playout converter is
   rebuilt. Playout goes on converting for the sample rate it read in
   `InitPlayout`, and the device plays those samples at its new rate.
-- **When it happens.** A headset's output changes format when its
-  microphone opens, which a call does at the join. The built-in speakers
-  keep their format, so they are unaffected unless something changes
-  their sample rate during a call.
+- **Measured** (2027-01-01, AirPods Pro 3, macOS 27.0.1). The headset's
+  output was seen at 48000 Hz and at 24000 Hz, both 2 channels: the
+  refused change, and half-speed playback. Its input reports 24000 Hz
+  idle and flaps 24000, 48000, 24000, 48000 Hz within 300 ms of opening.
+- **Cause, microphone.** Capture converts from the format read in
+  `InitRecording`, which falls inside that flapping, and swaps its
+  converter on a later change under the capture thread with no lock (the
+  source's own TODO). Which of the two the call hit is not in the logs:
+  a change that is followed logs nothing above verbose.
 - **Evidence.** The app logs from 2026-12-24 to 2027-01-01 hold 29 joins.
   The two with the headset connected each log the refusal 1.3 to 3.4 s
   after playout is enabled; the 27 on built-in devices never log it.
-- **The microphone is wrong too** (Chris, 2027-01-01: "Sample rate
-  mismatch extends to microphone input."). The refusal above explains
-  playback only: it is logged once per join, for a 2-channel format, and
-  the headset's input has 1 channel. Capture converts from the format
-  read in `InitRecording` and follows a later change only when it
-  arrives as `kAudioDevicePropertyStreamFormat` on the input device with
-  the recording channel count; it then swaps the converter under the
-  capture thread with no lock (the source's own TODO). A change that is
-  followed logs nothing above verbose, so the logs don't show which of
-  these the microphone hit. Its cause is open.
-- **Not measured.** Either device's sample rate before and after the
-  join: no headset was connected when this was traced. Slow playback
-  means the output's new rate is lower than the one read at
-  `InitPlayout`. Logging both devices' formats while the headset's
-  microphone opens would settle both directions.
-- **What owning audio must do.** Capture and playback each follow their
-  device's format whenever it changes during a call.
-- **Why it isn't patched.** The libwebrtc binary is LiveKit's prebuilt
-  release, so a fix in that file means Loaf building libwebrtc. A
-  restart of playout from Rust on the format change would work around
-  it and was set aside with the decision above.
+- **Why it isn't patched in place.** The libwebrtc binary is LiveKit's
+  prebuilt release, so a fix in that file means Loaf building libwebrtc.
 
 ## Left to the builder
 
