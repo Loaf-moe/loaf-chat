@@ -12,7 +12,7 @@ use std::time::Instant;
 
 use gpui::{Bounds, Modifiers, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px};
 use loaf_core::core::{AppState, CoreConfig, Platform};
-use loaf_core::fakes::{FakeMediaEngine, FakeSecretStore, FakeSettingsStore, ScriptedAuthBrowser};
+use loaf_core::fakes::{FakeMediaEngine, FakeSecretStore, FakeSettingsStore, FakeWebPages, ScriptedAuthBrowser};
 use loaf_core::ports::secret_store::SecretStore as _;
 use loaf_core::rooms::SyncState;
 use loaf_core::session::{Account, SessionState};
@@ -353,6 +353,8 @@ pub struct Ports {
     pub browser: Arc<ScriptedAuthBrowser>,
     /// Carries no media; records what the core asks of it.
     pub media: Arc<FakeMediaEngine>,
+    /// The web, as link previews see it.
+    pub web_pages: Arc<FakeWebPages>,
     /// The frames of the pictures the app draws.
     pub frames: PictureFrames,
     /// The app's data folder.
@@ -368,6 +370,7 @@ impl Ports {
             settings: Arc::new(FakeSettingsStore::new()),
             browser: ScriptedAuthBrowser::new(Url::parse(REDIRECT).unwrap()),
             media: FakeMediaEngine::new(),
+            web_pages: Arc::new(FakeWebPages::new()),
             frames: PictureFrames::default(),
             data_dir: TempDir::new().unwrap(),
             runtime: Runtime::new().unwrap(),
@@ -389,6 +392,7 @@ impl Ports {
                 auth_browser: Arc::<ScriptedAuthBrowser>::clone(&self.browser),
                 media: Arc::<FakeMediaEngine>::clone(&self.media),
                 settings: Arc::<FakeSettingsStore>::clone(&self.settings),
+                web_pages: Arc::<FakeWebPages>::clone(&self.web_pages),
             },
         };
         self.block_on(Bridge::start(config, self.frames.clone())).unwrap()

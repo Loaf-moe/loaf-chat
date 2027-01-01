@@ -7,7 +7,7 @@ use gpui::{TestAppContext, VisualTestContext};
 #[cfg(all(target_os = "linux", feature = "pipewire"))]
 use loaf_core::calls::MicrophoneProcessing;
 use loaf_core::ports::settings_store::{SettingsStore as _, SettingsStoreError};
-use loaf_core::settings::{AppSettings, Appearance, Motion};
+use loaf_core::settings::{AppSettings, Appearance, LinkPreviews, Motion};
 use loaf_core::test_support::SyncedRoom;
 use loaf_desktop::messages;
 use loaf_desktop::ui::theme::{Scheme, Theme};
@@ -156,7 +156,6 @@ fn open_signed_in_settings<'cx>(cx: &'cx mut TestAppContext, ports: &Ports) -> &
 }
 
 /// Clicks the switch whose id is `id`.
-#[cfg(all(target_os = "linux", feature = "pipewire"))]
 fn toggle(cx: &mut VisualTestContext, id: &str) {
     click(cx, &format!("switch {id} track"));
     cx.run_until_parked();
@@ -541,4 +540,19 @@ fn a_picked_system_motion_the_portal_stops_reporting_is_full_and_says_why(cx: &m
             &messages::system_motion_unavailable(&missing)
         )
     ));
+}
+
+#[gpui::test]
+fn switching_link_previews_off_keeps_it(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_signed_out(cx, &ports);
+    open_settings(cx);
+
+    toggle(cx, "link-previews");
+
+    let off = AppSettings {
+        link_previews: Some(LinkPreviews::Off),
+        ..AppSettings::default()
+    };
+    wait_until(cx, |_| ports.block_on(ports.settings.read()) == Ok(Some(off.clone())));
 }

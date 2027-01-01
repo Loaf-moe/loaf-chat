@@ -97,18 +97,34 @@ pub fn fit(pixels: Option<(u32, u32)>, largest: Size<Pixels>) -> Size<Pixels> {
 }
 
 impl RenderOnce for Picture {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = *cx.global::<Scheme>();
         let id = self.id.clone();
         let word = self.state.word();
+        let image_id = format!("picture image {}", self.id);
+        let hovered = window.use_keyed_state(format!("picture hovered {}", self.id), cx, |_, _| false);
+        // Under reduced motion an animated image plays only while pointed at.
+        let playing = !cx.reduce_motion() || *hovered.read(cx);
         let image = |source: Arc<RenderImage>| {
             img(ImageSource::Render(source))
+                // GPUI plays an image's frames only for an img with an id.
+                .id(image_id)
                 .size_full()
                 .object_fit(ObjectFit::Cover)
+                .playing(playing)
         };
         let frame = div()
             .id(format!("picture {}", self.id))
             .debug_selector(move || format!("picture {id} {word}"))
+            .on_hover(move |now, _, cx| {
+                hovered.update(cx, |hovered, cx| {
+                    *hovered = *now;
+                    // Only reduced motion draws a hovered picture differently.
+                    if cx.reduce_motion() {
+                        cx.notify();
+                    }
+                });
+            })
             .w(self.frame.width)
             .h(self.frame.height)
             .rounded(RADIUS_LG)

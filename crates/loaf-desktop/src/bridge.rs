@@ -13,6 +13,7 @@ use loaf_core::calls::{
     ShareResolution, Voice, Volume,
 };
 use loaf_core::core::{Core, CoreConfig, StartError};
+use loaf_core::links::http::WebClientError;
 use loaf_core::ports::secret_store::SecretStoreError;
 use loaf_core::rooms::{LiveList, RoomId, Rooms, SyncState, VectorDiff};
 use loaf_core::session::{Account, Ended, Profile, SessionState, UserId};
@@ -21,6 +22,7 @@ use loaf_core::timeline::{
     ImageMedia, ImageWanted, MediaError, QueueError, Timeline, TimelineRow, TimelineState, Unsent,
 };
 
+use crate::platform::PortsError;
 use crate::platform::media_engine::PictureFrames;
 use crate::ui::message_list::ListChange;
 
@@ -40,9 +42,21 @@ pub enum BridgeError {
     /// The platform's secret store couldn't be opened.
     #[error(transparent)]
     SecretStore(#[from] SecretStoreError),
+    /// The web client for link previews couldn't start.
+    #[error(transparent)]
+    WebClient(#[from] WebClientError),
     /// The core couldn't start.
     #[error(transparent)]
     Core(#[from] StartError),
+}
+
+impl From<PortsError> for BridgeError {
+    fn from(error: PortsError) -> Self {
+        match error {
+            PortsError::SecretStore(error) => Self::SecretStore(error),
+            PortsError::WebClient(error) => Self::WebClient(error),
+        }
+    }
 }
 
 impl Bridge {

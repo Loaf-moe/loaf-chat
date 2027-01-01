@@ -13,12 +13,13 @@ use gpui::{
 
 use super::room::Room;
 use gpui_component::input::TextareaState;
+use loaf_core::links::LoneLink;
 use loaf_core::rooms::RoomId;
 use loaf_core::timeline::{
-    Date, Delivery, Image, ImageWanted, Load, MessageContent, OlderLoad, QueueError, RunPlace, SendError, Sender,
-    Timeline, TimelineRow, TimelineState, Unsent,
+    Date, Delivery, Image, ImageWanted, Load, MessageContent, OlderLoad, PixelSize, QueueError, RunPlace, SendError,
+    Sender, Timeline, TimelineRow, TimelineState, Unsent,
 };
-use pictures::{Changed, Pictures, load, pixels_of, release};
+use pictures::{Changed, LinkShown, Pictures, load, pixels_of, release};
 
 use crate::bridge::{Bridge, ObservedTimeline, TimelineChange};
 use crate::messages;
@@ -64,15 +65,20 @@ pub struct Conversation {
 struct Viewing {
     /// Its message's id.
     id: SharedString,
-    /// The image.
-    image: Arc<Image>,
+    /// What names it under the image.
+    caption: SharedString,
+    /// Its size as the sender gave it, when given.
+    size: Option<PixelSize>,
     /// What it shows: the preview, which the conversation's picture
-    /// shares, until the whole file is decoded.
+    /// shares, until the whole file is decoded, or the conversation's own
+    /// whole file.
     state: PictureState,
     /// Takes Escape while it shows.
     focus: FocusHandle,
-    /// Fetches and decodes the whole file; dropped as it closes.
-    _loading: Task<()>,
+    /// Fetches and decodes the whole file, dropped as it closes; `None`
+    /// when it draws the conversation's own whole file, which the
+    /// conversation keeps and frees.
+    loading: Option<Task<()>>,
 }
 
 /// What the room's queue is asked to do with a message.
@@ -155,7 +161,7 @@ impl Conversation {
             _following: following,
             _release: cx.on_release(|this, cx| {
                 if let Some(viewing) = this.viewing.take() {
-                    Self::release_view(viewing.state, cx);
+                    Self::release_view(viewing, cx);
                 }
             }),
         }
@@ -227,33 +233,59 @@ impl Conversation {
         .detach();
     }
 
-    /// Shows message `id`'s `image` full size, its preview until the
-    /// whole file is decoded.
-    fn view(&mut self, id: SharedString, image: Arc<Image>, window: &mut Window, cx: &mut Context<Self>) {
-        let preview = match self.pictures.read(cx).shown(&id) {
-            Some(PictureState::Shown(preview)) => Some(Arc::clone(preview)),
-            Some(PictureState::Loading(_) | PictureState::Failed(_)) | None => None,
+    /// Shows message `id`'s `image` full size: the whole file the
+    /// conversation already shows, else its preview until the whole file
+    /// is decoded.
+    fn view(&mut self, id: SharedString, image: &Image, window: &mut Window, cx: &mut Context<Self>) {
+        let (state, loading) = if let Some(whole) = self.pictures.read(cx).whole(&id) {
+            (PictureState::Shown(whole), None)
+        } else {
+            let preview = match self.pictures.read(cx).shown(&id) {
+                Some(PictureState::Shown(preview)) => Some(Arc::clone(preview)),
+                Some(PictureState::Loading(_) | PictureState::Failed(_)) | None => None,
+            };
+            let loading = load(self.timeline.read(cx), image, ImageWanted::Full, &self.server, cx);
+            let named = id.clone();
+            let loading = cx.spawn(async move |this, cx| {
+                let state = loading.await;
+                // A room already closed shows no image.
+                drop(this.update(cx, |this, cx| {
+                    if let Some(viewing) = this.viewing.as_mut().filter(|viewing| viewing.id == named) {
+                        viewing.state = state;
+                        cx.notify();
+                    }
+                }));
+            });
+            (PictureState::Loading(preview), Some(loading))
         };
-        let loading = load(self.timeline.read(cx), &image, ImageWanted::Full, &self.server, cx);
-        let named = id.clone();
-        let loading = cx.spawn(async move |this, cx| {
-            let state = loading.await;
-            // A room already closed shows no image.
-            drop(this.update(cx, |this, cx| {
-                if let Some(viewing) = this.viewing.as_mut().filter(|viewing| viewing.id == named) {
-                    viewing.state = state;
-                    cx.notify();
-                }
-            }));
-        });
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         self.viewing = Some(Viewing {
             id,
-            image,
-            state: PictureState::Loading(preview),
+            caption: image.caption.clone().into(),
+            size: image.size,
+            state,
             focus,
-            _loading: loading,
+            loading,
+        });
+        cx.notify();
+    }
+
+    /// Shows link-only message `id`'s preview, from `host`, full size, once
+    /// the conversation shows it: a preview is its whole file.
+    fn view_link(&mut self, id: SharedString, host: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(whole) = self.pictures.read(cx).whole(&id) else {
+            return;
+        };
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        self.viewing = Some(Viewing {
+            id,
+            caption: host,
+            size: None,
+            state: PictureState::Shown(whole),
+            focus,
+            loading: None,
         });
         cx.notify();
     }
@@ -262,17 +294,17 @@ impl Conversation {
     /// the focus back to the box.
     fn close_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(viewing) = self.viewing.take() {
-            Self::release_view(viewing.state, cx);
+            Self::release_view(viewing, cx);
         }
         self.message_box.update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
     }
 
-    /// Frees the window's copy of the whole file `state` shows; the
-    /// preview stays, as the conversation's picture draws it.
-    fn release_view(state: PictureState, cx: &mut App) {
-        if matches!(state, PictureState::Shown(_)) {
-            release(state, cx);
+    /// Frees the window's copy of the whole file `viewing` fetched; what
+    /// the conversation's picture draws stays.
+    fn release_view(viewing: Viewing, cx: &mut App) {
+        if viewing.loading.is_some() && matches!(viewing.state, PictureState::Shown(_)) {
+            release(viewing.state, cx);
         }
     }
 
@@ -280,14 +312,13 @@ impl Conversation {
     fn draw_view(&self, cx: &Context<Self>) -> Option<Lightbox> {
         let viewing = self.viewing.as_ref()?;
         let pixels = viewing
-            .image
             .size
             .map(|size| (size.width(), size.height()))
             .or_else(|| pixels_of(&viewing.state));
         let conversation = cx.weak_entity();
         Some(Lightbox::new(
             viewing.id.clone(),
-            viewing.image.caption.clone(),
+            viewing.caption.clone(),
             pixels,
             viewing.state.clone(),
             viewing.focus.clone(),
@@ -465,6 +496,14 @@ enum ShownBody {
     Words(MessageBody),
     /// An image, drawn as it arrives.
     Image(Arc<Image>),
+    /// A message that is only a link: the image its page offers, else the
+    /// link's words.
+    Link {
+        /// The link.
+        link: LoneLink,
+        /// The message's words.
+        words: SharedString,
+    },
 }
 
 /// A row of the room with its words as the list draws them, worked out
@@ -526,7 +565,13 @@ impl From<&TimelineRow> for ShownRow {
                 let id = message.id().to_owned().into();
                 let delivery = ShownDelivery::from(&message.delivery);
                 let body = match &message.content {
-                    MessageContent::Text(text) => ShownBody::Words(MessageBody::Text(text.body.clone().into())),
+                    MessageContent::Text(text) => text.lone_link().map_or_else(
+                        || ShownBody::Words(MessageBody::Text(text.body.clone().into())),
+                        |link| ShownBody::Link {
+                            link,
+                            words: text.body.clone().into(),
+                        },
+                    ),
                     MessageContent::Notice(notice) => ShownBody::Words(MessageBody::Text(notice.body.clone().into())),
                     MessageContent::Image(image) => ShownBody::Image(Arc::new(image.clone())),
                     MessageContent::Unknown(unknown) => {
@@ -554,6 +599,44 @@ impl From<&TimelineRow> for ShownRow {
 }
 
 impl ShownBody {
+    /// What link-only message `id` holds as it draws: the image `link`'s
+    /// page offers, as `pictures` has it now, else its `words`. A click on
+    /// a shown image has `conversation` show it full size.
+    fn draw_link(
+        id: &SharedString,
+        link: &LoneLink,
+        words: &SharedString,
+        conversation: &WeakEntity<Conversation>,
+        pictures: &Entity<Pictures>,
+        cx: &mut App,
+    ) -> MessageBody {
+        let (state, size) = match pictures.update(cx, |pictures, cx| pictures.link_state(id, link, cx)) {
+            LinkShown::Picture { state, size } => (state, size),
+            LinkShown::Words(None) => return MessageBody::Text(words.clone()),
+            LinkShown::Words(Some(why)) => {
+                return MessageBody::Noted {
+                    text: words.clone(),
+                    note: why,
+                };
+            }
+        };
+        let frame = fit(
+            size.map(|size| (size.width(), size.height()))
+                .or_else(|| pixels_of(&state)),
+            LARGEST,
+        );
+        let (named, host, conversation) = (
+            id.clone(),
+            SharedString::from(link.host().to_owned()),
+            conversation.clone(),
+        );
+        MessageBody::Picture(Picture::new(id.clone(), frame, state).on_click(move |window, cx| {
+            drop(conversation.update(cx, |conversation, cx| {
+                conversation.view_link(named.clone(), host.clone(), window, cx);
+            }));
+        }))
+    }
+
     /// What message `id` holds as it draws, an image as `pictures` has it
     /// now; a click on a shown image has `conversation` show it full size.
     fn draw(
@@ -567,6 +650,7 @@ impl ShownBody {
         let image = match self {
             Self::Words(body) => return body.clone(),
             Self::Image(image) => image,
+            Self::Link { link, words } => return Self::draw_link(id, link, words, conversation, pictures, cx),
         };
         let state = pictures.update(cx, |pictures, cx| pictures.state(id, image, window.scale_factor(), cx));
         let frame = fit(
@@ -579,7 +663,7 @@ impl ShownBody {
         let (named, image, conversation) = (id.clone(), Arc::clone(image), conversation.clone());
         MessageBody::Picture(Picture::new(id.clone(), frame, state).on_click(move |window, cx| {
             drop(conversation.update(cx, |conversation, cx| {
-                conversation.view(named.clone(), Arc::clone(&image), window, cx);
+                conversation.view(named.clone(), &image, window, cx);
             }));
         }))
     }

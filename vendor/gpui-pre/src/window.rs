@@ -2583,6 +2583,10 @@ impl Window {
             self.visibility_observers
                 .clone()
                 .retain(|callback| callback(visibility, self, cx));
+            if visibility.is_visible() {
+                // A playing image stopped while hidden picks up again.
+                self.refresh();
+            }
         }
         #[cfg(feature = "profiler")]
         if self.invalidator.is_dirty() || self.needs_present.get() {

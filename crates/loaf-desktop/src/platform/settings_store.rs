@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 use loaf_core::ports::settings_store::{SettingsStore, SettingsStoreError};
-use loaf_core::settings::{AppSettings, Appearance, Motion};
+use loaf_core::settings::{AppSettings, Appearance, LinkPreviews, Motion};
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 use tokio::task::spawn_blocking;
@@ -91,6 +91,37 @@ struct Kept {
     /// The motion picked; absent until one is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     motion: Option<KeptMotion>,
+    /// Whether link previews are on; absent until picked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    link_previews: Option<KeptLinkPreviews>,
+}
+
+/// Whether link previews are on, as the file names it.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum KeptLinkPreviews {
+    /// `"on"`.
+    On,
+    /// `"off"`.
+    Off,
+}
+
+impl From<LinkPreviews> for KeptLinkPreviews {
+    fn from(link_previews: LinkPreviews) -> Self {
+        match link_previews {
+            LinkPreviews::On => Self::On,
+            LinkPreviews::Off => Self::Off,
+        }
+    }
+}
+
+impl From<KeptLinkPreviews> for LinkPreviews {
+    fn from(kept: KeptLinkPreviews) -> Self {
+        match kept {
+            KeptLinkPreviews::On => Self::On,
+            KeptLinkPreviews::Off => Self::Off,
+        }
+    }
 }
 
 /// An appearance, as the file names it.
@@ -110,6 +141,7 @@ impl From<&AppSettings> for Kept {
         Self {
             appearance: settings.appearance.map(KeptAppearance::from),
             motion: settings.motion.map(KeptMotion::from),
+            link_previews: settings.link_previews.map(KeptLinkPreviews::from),
         }
     }
 }
@@ -119,6 +151,7 @@ impl From<Kept> for AppSettings {
         Self {
             appearance: kept.appearance.map(Appearance::from),
             motion: kept.motion.map(Motion::from),
+            link_previews: kept.link_previews.map(LinkPreviews::from),
         }
     }
 }
@@ -181,7 +214,7 @@ mod unit_tests {
     use std::os::unix::fs::PermissionsExt as _;
 
     use loaf_core::ports::settings_store::{SettingsStore as _, SettingsStoreError};
-    use loaf_core::settings::{AppSettings, Appearance, Motion};
+    use loaf_core::settings::{AppSettings, Appearance, LinkPreviews, Motion};
     use tempfile::TempDir;
 
     use super::SettingsFile;
@@ -251,6 +284,24 @@ mod unit_tests {
         for settings in motions() {
             file.write(&settings).await.unwrap();
 
+            assert_eq!(file.read().await, Ok(Some(settings)));
+        }
+    }
+
+    #[tokio::test]
+    async fn picked_link_previews_read_back_named_in_lowercase() {
+        let dir = TempDir::new().unwrap();
+        let file = SettingsFile::new(dir.path());
+        for (link_previews, name) in [(LinkPreviews::On, "on"), (LinkPreviews::Off, "off")] {
+            let settings = AppSettings {
+                link_previews: Some(link_previews),
+                ..AppSettings::default()
+            };
+            file.write(&settings).await.unwrap();
+
+            let json: serde_json::Value =
+                serde_json::from_slice(&fs::read(dir.path().join("settings.json")).unwrap()).unwrap();
+            assert_eq!(json, serde_json::json!({ "link_previews": name }));
             assert_eq!(file.read().await, Ok(Some(settings)));
         }
     }

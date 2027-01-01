@@ -29,6 +29,14 @@ pub enum Motion {
     System,
 }
 
+/// Whether a message that is only a link shows what its page offers. The
+/// app fetches the page itself, so the site sees the reader's address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkPreviews {
+    On,
+    Off,
+}
+
 /// The app's settings. Each is `None` until picked; the app shows its
 /// platform's default.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -37,6 +45,17 @@ pub struct AppSettings {
     pub appearance: Option<Appearance>,
     /// Whether transitions move.
     pub motion: Option<Motion>,
+    /// Whether link-only messages show what their page offers.
+    pub link_previews: Option<LinkPreviews>,
+}
+
+impl AppSettings {
+    /// Whether link-only messages show what their page offers: on until
+    /// picked.
+    #[must_use]
+    pub fn link_previews(&self) -> LinkPreviews {
+        self.link_previews.unwrap_or(LinkPreviews::On)
+    }
 }
 
 /// A setting couldn't be changed.
@@ -123,6 +142,17 @@ impl Settings {
     /// stay as they were.
     pub async fn set_motion(&self, motion: Motion) -> Result<(), SettingsError> {
         self.change(move |settings| settings.motion = Some(motion)).await
+    }
+
+    /// Keeps `link_previews`, then shows it. See [`Self::change`].
+    ///
+    /// # Errors
+    ///
+    /// [`SettingsError::Store`] when the store won't keep it; the settings
+    /// stay as they were.
+    pub async fn set_link_previews(&self, link_previews: LinkPreviews) -> Result<(), SettingsError> {
+        self.change(move |settings| settings.link_previews = Some(link_previews))
+            .await
     }
 
     /// Keeps the settings as `edit` changes them, then shows them. A change

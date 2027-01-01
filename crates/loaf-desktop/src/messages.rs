@@ -7,7 +7,9 @@ use std::path::Path;
 
 use chrono::{NaiveDate, Timelike as _};
 use loaf_core::calls::{AudioDirection, CallError, CameraError, CameraStep, SessionPart, ShareError, ShareStep};
+use loaf_core::links::LinkPreviewError;
 use loaf_core::ports::settings_store::SettingsStoreError;
+use loaf_core::ports::web_pages::WebPageError;
 use loaf_core::rooms::RequiredFeature;
 use loaf_core::session::{
     AccountError, BrowserError, DiscoverError, EmptyFields, FinishError, NotStarted, PasswordError, Refusal,
@@ -361,6 +363,11 @@ pub const MOTION: &str = "motion";
 pub const FULL: &str = "full";
 /// Transitions jump.
 pub const REDUCED: &str = "reduced";
+/// The settings section and switch for previews of link-only messages.
+pub const LINK_PREVIEWS: &str = "link previews";
+/// What switching link previews on means.
+pub const LINK_PREVIEWS_HINT: &str =
+    "Loaf fetches a link-only message's page itself, so the site sees your IP address.";
 /// The banner when a setting couldn't be kept.
 pub const COULDNT_SAVE_SETTINGS: &str = "couldn't save your settings";
 /// The banner when the kept settings couldn't be read at start.
@@ -993,14 +1000,52 @@ pub fn image_not_loaded(caption: &str, server: &str, error: &MediaError) -> Stri
         MediaError::CouldntReach(_) => RequestCause::CouldntReach,
         MediaError::Refused(refusal) => RequestCause::Refused(refusal),
         MediaError::Sdk { message } => RequestCause::Sdk(message),
+        MediaError::OutsideServer { host, server } => {
+            return format!(
+                "Couldn't load {caption}: Loaf loads GIFs only from {server} and its subdomains, not {host}."
+            );
+        }
+        MediaError::Web(error) => return format!("Couldn't load {caption}: {}.", web_page_cause(error)),
     };
     format!("Couldn't load {caption}: {}.", request_cause(server, cause))
+}
+
+/// Why `host`'s link couldn't be previewed; `None` when previews are off,
+/// which is no failure.
+#[must_use]
+pub fn link_not_previewed(host: &str, error: &LinkPreviewError) -> Option<String> {
+    match error {
+        LinkPreviewError::Off => None,
+        LinkPreviewError::NothingToShow { host } => Some(format!("{host}'s page has no image to show.")),
+        LinkPreviewError::Fetch(error) => Some(format!("Couldn't preview {host}: {}.", web_page_cause(error))),
+    }
+}
+
+/// What stopped a fetch of a page or its image.
+fn web_page_cause(error: &WebPageError) -> String {
+    match error {
+        WebPageError::CouldntReach { host } => format!("can't reach {host}"),
+        WebPageError::Refused { host, status } => format!("{host} answered {status}"),
+        WebPageError::PrivateAddress { host } => {
+            format!("{host} is on a private network, which a message can't make Loaf fetch from")
+        }
+        WebPageError::NotAPage { host } => format!("{host} didn't answer with a web page"),
+        WebPageError::NotAnImage { host } => format!("{host} didn't answer with an image"),
+        WebPageError::TooBig { host, limit_mib } => format!("{host}'s image is over {limit_mib} MiB"),
+    }
 }
 
 /// An image `caption` that came but doesn't decode.
 #[must_use]
 pub fn image_undrawable(caption: &str) -> String {
     format!("{caption} isn't an image Loaf can draw.")
+}
+
+/// An image `caption` that came but needs more memory than Loaf gives one
+/// image.
+#[must_use]
+pub fn image_too_big(caption: &str) -> String {
+    format!("{caption} is too big for Loaf to draw.")
 }
 
 /// What stopped a request to a server.
@@ -1223,6 +1268,45 @@ mod unit_tests {
         );
         assert_eq!(unreachable, "Couldn't load image.png: can't reach loaf.moe.");
         assert_eq!(undecryptable, "Couldn't decrypt image.png: the hash doesn't match.");
+    }
+
+    #[test]
+    fn a_gif_link_outside_the_server_names_the_hosts_loaf_loads_from() {
+        let outside = image_not_loaded(
+            "https://gifs.example.com/dog.gif",
+            "loaf.moe",
+            &MediaError::OutsideServer {
+                host: "gifs.example.com".to_owned(),
+                server: "loaf.moe".to_owned(),
+            },
+        );
+
+        assert_eq!(
+            outside,
+            "Couldn't load https://gifs.example.com/dog.gif: Loaf loads GIFs only from loaf.moe and its subdomains, not gifs.example.com."
+        );
+    }
+
+    #[test]
+    fn a_gif_link_that_didnt_load_names_its_host_and_cause() {
+        let refused = image_not_loaded(
+            "https://gifs.loaf.moe/dog.gif",
+            "loaf.moe",
+            &MediaError::Web(WebPageError::Refused {
+                host: "gifs.loaf.moe".to_owned(),
+                status: 404,
+            }),
+        );
+
+        assert_eq!(
+            refused,
+            "Couldn't load https://gifs.loaf.moe/dog.gif: gifs.loaf.moe answered 404."
+        );
+    }
+
+    #[test]
+    fn an_image_too_big_to_hold_names_the_file() {
+        assert_eq!(image_too_big("image.gif"), "image.gif is too big for Loaf to draw.");
     }
 
     #[test]

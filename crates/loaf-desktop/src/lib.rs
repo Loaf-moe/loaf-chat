@@ -14,6 +14,7 @@ extern crate alloc;
 mod app;
 mod bridge;
 mod features;
+mod frames;
 mod identity;
 pub mod messages;
 mod platform;

@@ -44,6 +44,7 @@ use self::calls::ListedCalls;
 use super::error::{HierarchyError, HierarchyFailure, SyncFailure, SyncSetupError};
 use super::rows::{Child, DirectRoom, Person, SpaceTree, given_name, room_name};
 use super::{Channel, ChannelKind, RoomId, Space, SpaceRow};
+use crate::ports::web_pages::WebPages;
 use crate::retry::next_retry;
 use crate::session::{MatrixClient, Refusal, Unreachable, UserId};
 use crate::timeline::JoinedRoom;
@@ -81,6 +82,8 @@ pub(crate) struct AccountSync {
     spaces: Arc<SpaceService>,
     /// The rooms opened last, which sync brings every event of.
     recent_rooms: Arc<RecentRooms>,
+    /// Fetches the GIFs of `moe.loaf.gif` messages.
+    web: Arc<dyn WebPages>,
 }
 
 /// How many rooms sync brings every event of: the ones opened last.
@@ -169,12 +172,13 @@ pub(crate) enum SyncChange {
 }
 
 impl AccountSync {
-    /// The sync for `client`, not yet started.
+    /// The sync for `client`, not yet started, whose rooms' GIF links
+    /// `web` fetches.
     ///
     /// # Errors
     ///
     /// See [`SyncSetupError`].
-    pub(crate) async fn new(client: &MatrixClient) -> Result<Self, SyncSetupError> {
+    pub(crate) async fn new(client: &MatrixClient, web: Arc<dyn WebPages>) -> Result<Self, SyncSetupError> {
         let sdk = client.sdk().clone();
         let service = SyncService::builder(sdk.clone()).with_offline_mode().build().await?;
         // Sends the messages an earlier run left unsent.
@@ -187,6 +191,7 @@ impl AccountSync {
             all_rooms,
             spaces,
             recent_rooms: Arc::default(),
+            web,
         })
     }
 
@@ -368,6 +373,7 @@ impl AccountSync {
             room,
             self.service.room_list_service(),
             Arc::clone(&self.recent_rooms),
+            Arc::clone(&self.web),
         ))
     }
 

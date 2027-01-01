@@ -1,7 +1,7 @@
 //! The app's own settings: read at launch, kept before they show.
 
 use loaf_core::ports::settings_store::{SettingsStore as _, SettingsStoreError};
-use loaf_core::settings::{AppSettings, Appearance, Motion, SettingsError};
+use loaf_core::settings::{AppSettings, Appearance, LinkPreviews, Motion, SettingsError};
 
 use crate::support::TestDevice;
 
@@ -165,7 +165,28 @@ async fn picking_one_setting_keeps_the_others() {
     let both = AppSettings {
         appearance: Some(Appearance::Light),
         motion: Some(Motion::Reduced),
+        ..AppSettings::default()
     };
     assert_eq!(device.settings.read().await.unwrap(), Some(both.clone()));
     assert_eq!(core.settings().get(), both);
+}
+
+#[tokio::test]
+async fn picked_link_previews_are_kept_and_shown() {
+    let device = TestDevice::new();
+    let core = device.launch().await;
+
+    core.settings().set_link_previews(LinkPreviews::Off).await.unwrap();
+
+    let off = AppSettings {
+        link_previews: Some(LinkPreviews::Off),
+        ..AppSettings::default()
+    };
+    assert_eq!(device.settings.read().await.unwrap(), Some(off.clone()));
+    assert_eq!(core.settings().get(), off);
+}
+
+#[tokio::test]
+async fn link_previews_are_on_until_picked() {
+    assert_eq!(AppSettings::default().link_previews(), LinkPreviews::On);
 }

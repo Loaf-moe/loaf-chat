@@ -19,6 +19,8 @@ use matrix_sdk_ui::timeline::{
     self, EventSendState, EventTimelineItem, PaginationError, TimelineBuilder, TimelineDetails, TimelineFocus,
     TimelineItem, TimelineItemKind, VirtualTimelineItem,
 };
+use serde::Deserialize;
+use url::Url;
 
 use super::load::{LoadError, OlderLoad};
 use super::media::{ImageWanted, MediaError};
@@ -27,6 +29,7 @@ use super::rows::{
     Timestamp, Unknown, UnsentText,
 };
 use super::send::{QueueError, SendError, Unsent};
+use crate::ports::web_pages::WebPages;
 use crate::rooms::RecentRooms;
 #[cfg(any(test, feature = "test-support"))]
 use crate::session::Seam;
@@ -44,22 +47,33 @@ pub(crate) struct JoinedRoom {
     room_list: Arc<RoomListService>,
     /// The rooms the account opened last.
     recent: Arc<RecentRooms>,
+    /// Fetches the GIFs of `moe.loaf.gif` messages.
+    web: Arc<dyn WebPages>,
 }
 
 impl JoinedRoom {
     /// `room`, synced by `room_list`, on an account that opened `recent`
-    /// last.
-    pub(crate) const fn new(room: Room, room_list: Arc<RoomListService>, recent: Arc<RecentRooms>) -> Self {
+    /// last, whose GIF links `web` fetches.
+    pub(crate) const fn new(
+        room: Room,
+        room_list: Arc<RoomListService>,
+        recent: Arc<RecentRooms>,
+        web: Arc<dyn WebPages>,
+    ) -> Self {
         Self {
             room,
             room_list,
             recent,
+            web,
         }
     }
 
     /// What fetches the images this room's messages show.
     pub(crate) fn images(&self) -> Images {
-        Images(self.room.client())
+        Images {
+            client: self.room.client(),
+            web: Arc::clone(&self.web),
+        }
     }
 
     /// Asks sync for every event of this room and of the rooms opened
@@ -422,14 +436,61 @@ impl Content {
             })),
             Some(MessageType::Emote(emote)) => Self::Emote(emote.body.clone()),
             Some(MessageType::Image(image)) => Self::Message(MessageContent::Image(Image::from_sdk(image, item))),
-            Some(_) | None => Self::Message(MessageContent::Unknown(Unknown {
-                json: item.original_json()?.json().get().to_owned(),
-            })),
+            Some(other) if other.msgtype() == LOAF_GIF => match Image::from_loaf_gif(other) {
+                Some(image) => Self::Message(MessageContent::Image(image)),
+                None => Self::unknown(item)?,
+            },
+            Some(_) | None => Self::unknown(item)?,
         })
+    }
+
+    /// `item` shown by its JSON; `None` when it has none.
+    fn unknown(item: &EventTimelineItem) -> Option<Self> {
+        Some(Self::Message(MessageContent::Unknown(Unknown {
+            json: item.original_json()?.json().get().to_owned(),
+        })))
     }
 }
 
+/// The msgtype of a GIF from Loaf's GIF server: its file is at an https
+/// link, not on Matrix.
+const LOAF_GIF: &str = "moe.loaf.gif";
+
+/// What Loaf reads of a `moe.loaf.gif` message's content.
+#[derive(Deserialize)]
+struct LoafGif {
+    /// Where the GIF is.
+    url: Url,
+    /// Its size, when the sender gave it.
+    info: Option<LoafGifInfo>,
+}
+
+/// The size a `moe.loaf.gif` message gives its GIF.
+#[derive(Deserialize)]
+struct LoafGifInfo {
+    /// Pixels across.
+    #[serde(rename = "w")]
+    width: Option<u32>,
+    /// Pixels down.
+    #[serde(rename = "h")]
+    height: Option<u32>,
+}
+
 impl Image {
+    /// The GIF a `moe.loaf.gif` message shows; `None` when its content has
+    /// no https link.
+    fn from_loaf_gif(message: &MessageType) -> Option<Self> {
+        let gif: LoafGif = serde_json::from_value(serde_json::Value::Object(message.data().into_owned())).ok()?;
+        let link = GifLink::new(gif.url)?;
+        let size = gif.info.and_then(|info| PixelSize::new(info.width?, info.height?));
+        Some(Self {
+            caption: message.body().to_owned(),
+            size,
+            blurhash: None,
+            media: ImageMedia::Web(link),
+        })
+    }
+
     /// The image `image` of `item` shows. Its blurhash is read from the
     /// event's JSON, under MSC2448's name or the one it had unstable.
     fn from_sdk(image: &ImageMessageEventContent, item: &EventTimelineItem) -> Self {
@@ -449,30 +510,57 @@ impl Image {
             caption: image.body.clone(),
             size,
             blurhash,
-            media: ImageMedia {
+            media: ImageMedia::Matrix(MatrixImage {
                 file: image.source.clone(),
                 thumbnail: info.and_then(|info| info.thumbnail_source.clone()),
-            },
+                gif: info
+                    .and_then(|info| info.mimetype.as_deref())
+                    .is_some_and(|mimetype| mimetype.eq_ignore_ascii_case("image/gif")),
+            }),
         }
     }
 }
 
-/// Where an image's file is, and its thumbnail when the sender gave one.
+/// Where an image's file is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImageMedia {
+    /// On Matrix.
+    Matrix(MatrixImage),
+    /// At a link: a `moe.loaf.gif`'s GIF.
+    Web(GifLink),
+}
+
+/// An https link to a `moe.loaf.gif`'s GIF.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GifLink(Url);
+
+impl GifLink {
+    /// `url`, when it is https.
+    fn new(url: Url) -> Option<Self> {
+        (url.scheme() == "https").then_some(Self(url))
+    }
+}
+
+/// Where an image's file is on Matrix, and its thumbnail when the sender
+/// gave one.
 #[derive(Debug, Clone)]
-pub struct ImageMedia {
+pub struct MatrixImage {
     /// The file.
     file: MediaSource,
     /// The sender's thumbnail of it.
     thumbnail: Option<MediaSource>,
+    /// Whether the sender says it is a GIF, whose thumbnails are stills.
+    gif: bool,
 }
 
 // `MediaSource` has no `PartialEq` of its own.
 #[expect(clippy::missing_trait_methods, reason = "`ne` is `eq` negated")]
-impl PartialEq for ImageMedia {
+impl PartialEq for MatrixImage {
     /// The same files at the same places.
     fn eq(&self, other: &Self) -> bool {
         place(&self.file) == place(&other.file)
             && self.thumbnail.as_ref().map(place) == other.thumbnail.as_ref().map(place)
+            && self.gif == other.gif
     }
 }
 
@@ -480,7 +568,7 @@ impl PartialEq for ImageMedia {
     clippy::missing_trait_methods,
     reason = "its one method is the derive's hidden check"
 )]
-impl Eq for ImageMedia {}
+impl Eq for MatrixImage {}
 
 /// Where `source`'s file is.
 const fn place(source: &MediaSource) -> &ruma::OwnedMxcUri {
@@ -491,29 +579,51 @@ const fn place(source: &MediaSource) -> &ruma::OwnedMxcUri {
 }
 
 impl ImageMedia {
+    /// Whether a preview of it is its whole file: a GIF at a link, which
+    /// nothing thumbnails, or see [`MatrixImage::preview_is_full`].
+    #[must_use]
+    pub fn preview_is_full(&self) -> bool {
+        match self {
+            Self::Matrix(matrix) => matrix.preview_is_full(),
+            Self::Web(_) => true,
+        }
+    }
+}
+
+impl MatrixImage {
+    /// Whether a preview of it is its whole file: a GIF, whose thumbnails
+    /// are stills, or an encrypted file the sender gave no thumbnail of,
+    /// which the server can't make one of.
+    fn preview_is_full(&self) -> bool {
+        self.gif || matches!((&self.file, &self.thumbnail), (MediaSource::Encrypted(_), None))
+    }
+
     /// What to ask matrix-sdk for to get `wanted` of this image.
     fn request(&self, wanted: ImageWanted) -> MediaRequestParameters {
-        let (source, format) = match (wanted, &self.file, &self.thumbnail) {
-            (ImageWanted::Preview(size), MediaSource::Plain(_), _) => (
+        let (source, format) = match (wanted, &self.thumbnail) {
+            (ImageWanted::Preview(_), _) if self.preview_is_full() => (self.file.clone(), MediaFormat::File),
+            (ImageWanted::Preview(size), _) if matches!(self.file, MediaSource::Plain(_)) => (
                 self.file.clone(),
                 MediaFormat::Thumbnail(MediaThumbnailSettings::new(size.width().into(), size.height().into())),
             ),
-            (ImageWanted::Preview(_), MediaSource::Encrypted(_), Some(thumbnail)) => {
-                (thumbnail.clone(), MediaFormat::File)
-            }
-            (ImageWanted::Preview(_), MediaSource::Encrypted(_), None) | (ImageWanted::Full, _, _) => {
-                (self.file.clone(), MediaFormat::File)
-            }
+            (ImageWanted::Preview(_), Some(thumbnail)) => (thumbnail.clone(), MediaFormat::File),
+            (ImageWanted::Preview(_), None) | (ImageWanted::Full, _) => (self.file.clone(), MediaFormat::File),
         };
         MediaRequestParameters { source, format }
     }
 }
 
-/// Fetches the images an account's messages show: through the
-/// authenticated media endpoints when the server has them, decrypted, and
-/// kept in the account's store.
+/// Fetches the images an account's messages show: Matrix files through
+/// the authenticated media endpoints when the server has them, decrypted,
+/// and kept in the account's store; GIF links from the web, only from the
+/// account's own server.
 #[derive(Clone)]
-pub(crate) struct Images(Client);
+pub(crate) struct Images {
+    /// The account.
+    client: Client,
+    /// Fetches GIF links.
+    web: Arc<dyn WebPages>,
+}
 
 impl Images {
     /// The bytes of `wanted` of `media`.
@@ -521,13 +631,41 @@ impl Images {
     /// # Errors
     ///
     /// The server couldn't be reached or refused, the file couldn't be
-    /// decrypted, or matrix-sdk failed.
+    /// decrypted, or matrix-sdk failed; for a link,
+    /// [`MediaError::OutsideServer`] or [`MediaError::Web`].
     pub(crate) async fn fetch(&self, media: &ImageMedia, wanted: ImageWanted) -> Result<Vec<u8>, MediaError> {
-        self.0
-            .media()
-            .get_media_content(&media.request(wanted), true)
-            .await
-            .map_err(|error| MediaError::from(&error))
+        match media {
+            ImageMedia::Matrix(matrix) => self
+                .client
+                .media()
+                .get_media_content(&matrix.request(wanted), true)
+                .await
+                .map_err(|error| MediaError::from(&error)),
+            ImageMedia::Web(GifLink(url)) => {
+                self.check_on_server(url)?;
+                Ok(self.web.image(url).await?)
+            }
+        }
+    }
+
+    /// Whether `url`'s host is the account's server or one of its
+    /// subdomains, the only hosts a message may make Loaf fetch from.
+    ///
+    /// # Errors
+    ///
+    /// [`MediaError::OutsideServer`] for any other host.
+    fn check_on_server(&self, url: &Url) -> Result<(), MediaError> {
+        let server = self.client.user_id().map_or("", |user| user.server_name().as_str());
+        let host = url.host_str().unwrap_or_default();
+        let on_server =
+            !server.is_empty() && (host == server || host.strip_suffix(server).is_some_and(|sub| sub.ends_with('.')));
+        if on_server {
+            return Ok(());
+        }
+        Err(MediaError::OutsideServer {
+            host: host.to_owned(),
+            server: server.to_owned(),
+        })
     }
 }
 
@@ -615,7 +753,7 @@ mod unit_tests {
     use matrix_sdk::ruma::events::room::MediaSource;
     use serde_json::json;
 
-    use super::{ImageMedia, ImageWanted, PixelSize};
+    use super::{ImageWanted, MatrixImage, PixelSize};
 
     /// A source for an unencrypted file at `mxc://example.org/{media}`.
     fn plain(media: &str) -> MediaSource {
@@ -636,7 +774,7 @@ mod unit_tests {
 
     /// Where `wanted` of `media` is fetched from, and whether as a
     /// server thumbnail.
-    fn fetched(media: &ImageMedia, wanted: ImageWanted) -> (String, bool) {
+    fn fetched(media: &MatrixImage, wanted: ImageWanted) -> (String, bool) {
         let request = media.request(wanted);
         let place = super::place(&request.source).to_string();
         (place, matches!(request.format, MediaFormat::Thumbnail(_)))
@@ -649,9 +787,10 @@ mod unit_tests {
 
     #[test]
     fn an_unencrypted_preview_is_the_servers_thumbnail_of_the_file() {
-        let media = ImageMedia {
+        let media = MatrixImage {
             file: plain("file"),
             thumbnail: Some(plain("thumb")),
+            gif: false,
         };
 
         assert_eq!(fetched(&media, preview()), ("mxc://example.org/file".to_owned(), true));
@@ -659,9 +798,10 @@ mod unit_tests {
 
     #[test]
     fn an_encrypted_preview_is_the_senders_thumbnail() {
-        let media = ImageMedia {
+        let media = MatrixImage {
             file: encrypted("file"),
             thumbnail: Some(encrypted("thumb")),
+            gif: false,
         };
 
         assert_eq!(
@@ -672,9 +812,10 @@ mod unit_tests {
 
     #[test]
     fn an_encrypted_preview_without_a_thumbnail_is_the_file() {
-        let media = ImageMedia {
+        let media = MatrixImage {
             file: encrypted("file"),
             thumbnail: None,
+            gif: false,
         };
 
         assert_eq!(fetched(&media, preview()), ("mxc://example.org/file".to_owned(), false));
@@ -682,13 +823,47 @@ mod unit_tests {
 
     #[test]
     fn the_full_image_is_always_the_file() {
-        let media = ImageMedia {
+        let media = MatrixImage {
             file: encrypted("file"),
             thumbnail: Some(encrypted("thumb")),
+            gif: false,
         };
 
         assert_eq!(
             fetched(&media, ImageWanted::Full),
+            ("mxc://example.org/file".to_owned(), false)
+        );
+    }
+
+    #[test]
+    fn a_preview_is_the_whole_file_only_when_its_fetched_as_the_file() {
+        let thumbnailed = |file, thumbnail, gif| MatrixImage { file, thumbnail, gif };
+
+        assert!(thumbnailed(plain("file"), None, true).preview_is_full());
+        assert!(thumbnailed(encrypted("file"), None, false).preview_is_full());
+        assert!(!thumbnailed(plain("file"), None, false).preview_is_full());
+        assert!(!thumbnailed(encrypted("file"), Some(encrypted("thumb")), false).preview_is_full());
+    }
+
+    #[test]
+    fn a_gifs_preview_is_its_whole_file() {
+        let unencrypted = MatrixImage {
+            file: plain("file"),
+            thumbnail: Some(plain("thumb")),
+            gif: true,
+        };
+        let encrypted = MatrixImage {
+            file: encrypted("file"),
+            thumbnail: Some(encrypted("thumb")),
+            gif: true,
+        };
+
+        assert_eq!(
+            fetched(&unencrypted, preview()),
+            ("mxc://example.org/file".to_owned(), false)
+        );
+        assert_eq!(
+            fetched(&encrypted, preview()),
             ("mxc://example.org/file".to_owned(), false)
         );
     }

@@ -232,6 +232,13 @@ what fontconfig's rules give the default pattern. The text system rasterises
 subpixel masks in that order, so the renderer ignores the order GPUI's Linux
 backends report (`Xft.rgba` on X11, the output's subpixel on Wayland).
 
+In `gpui-pre`, an `img` playing an animated image redraws its view once when
+the shown frame's delay ends, on a timer, instead of asking for a frame at
+every display refresh; it reads the time from the executor's clock, which
+tests advance. It plays only while its window is focused and visible, and a
+window shown again redraws, so a stopped image picks up. `playing(bool)`
+sets whether an image plays in place of the app's reduced-motion setting.
+
 It lives in `vendor/gpui-pre`, `vendor/gpui-pre-apple` and
 `vendor/gpui-pre-wgpu`, applied with
 `[patch.crates-io]`, and is reviewed in the same PRs as the code using it.
@@ -248,6 +255,12 @@ fontconfig's rendering), frame validation and naga validation of the shaders
 the wgpu renderer compiles, ported from the PoC's `tests/patch.rs`, and, on
 macOS, colour-bar frames drawn by both renderers. The PoC's measurement
 scripts stay in the PoC.
+
+A build with the `frame-telemetry` feature links GPUI's profiler, which times
+every frame and task, so normal builds leave it out. With `loaf::frames` at
+debug in `RUST_LOG` (`mise run desktop:frames`), it logs one line per window
+every 5 s while the window draws: frames drawn and presented, draw and present
+times, invalidations, the refresh interval and skipped requests by reason.
 
 ## 4. iOS
 

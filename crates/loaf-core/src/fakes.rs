@@ -23,7 +23,104 @@ use crate::ports::media_engine::{
 };
 use crate::ports::secret_store::{SecretStore, SecretStoreError};
 use crate::ports::settings_store::{SettingsStore, SettingsStoreError};
+use crate::ports::web_pages::{Page, WebPageError, WebPages};
 use crate::settings::AppSettings;
+
+/// `WebPages` in memory: serves what a test puts up, and counts fetches.
+#[derive(Default)]
+pub struct FakeWebPages {
+    /// The pages up, by link.
+    pages: Mutex<HashMap<Url, Result<Page, WebPageError>>>,
+    /// The images up, by link.
+    images: Mutex<HashMap<Url, Result<Vec<u8>, WebPageError>>>,
+    /// The pages and images that answer only once released, by link.
+    held: Mutex<HashMap<Url, watch::Receiver<bool>>>,
+    /// How many pages and images were fetched.
+    fetches: AtomicUsize,
+}
+
+/// A page or image held by [`FakeWebPages::hold`]: its fetch answers once
+/// this is released or dropped.
+pub struct HeldFetch(watch::Sender<bool>);
+
+impl HeldFetch {
+    /// Lets the fetch answer.
+    pub fn release(&self) {
+        self.0.send_replace(true);
+    }
+}
+
+impl FakeWebPages {
+    /// No pages up.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// `url` answers with `html`.
+    pub fn put_page(&self, url: &Url, html: &str) {
+        let page = Page {
+            url: url.clone(),
+            html: html.to_owned(),
+        };
+        lock(&self.pages).insert(url.clone(), Ok(page));
+    }
+
+    /// `url` answers with the image `bytes`.
+    pub fn put_image(&self, url: &Url, bytes: &[u8]) {
+        lock(&self.images).insert(url.clone(), Ok(bytes.to_vec()));
+    }
+
+    /// Fetching the page or image at `url` fails with `error`.
+    pub fn fail(&self, url: &Url, error: WebPageError) {
+        lock(&self.pages).insert(url.clone(), Err(error.clone()));
+        lock(&self.images).insert(url.clone(), Err(error));
+    }
+
+    /// Fetching the page or image at `url` answers only once the returned
+    /// hold is released.
+    #[must_use]
+    pub fn hold(&self, url: &Url) -> HeldFetch {
+        let (release, released) = watch::channel(false);
+        lock(&self.held).insert(url.clone(), released);
+        HeldFetch(release)
+    }
+
+    /// How many pages and images were fetched.
+    pub fn fetches(&self) -> usize {
+        self.fetches.load(Ordering::SeqCst)
+    }
+
+    /// What `url` answers in `up`, once released if held; a host nobody put
+    /// up can't be reached.
+    async fn answer<T>(&self, up: &Mutex<HashMap<Url, Result<T, WebPageError>>>, url: &Url) -> Result<T, WebPageError>
+    where
+        T: Clone,
+    {
+        self.fetches.fetch_add(1, Ordering::SeqCst);
+        let held = lock(&self.held).get(url).cloned();
+        if let Some(mut held) = held {
+            // A hold dropped unreleased lets the fetch answer too.
+            drop(held.wait_for(|released| *released).await);
+        }
+        lock(up).get(url).cloned().unwrap_or_else(|| {
+            Err(WebPageError::CouldntReach {
+                host: url.host_str().unwrap_or_default().to_owned(),
+            })
+        })
+    }
+}
+
+#[async_trait]
+impl WebPages for FakeWebPages {
+    async fn page(&self, url: &Url) -> Result<Page, WebPageError> {
+        self.answer(&self.pages, url).await
+    }
+
+    async fn image(&self, url: &Url) -> Result<Vec<u8>, WebPageError> {
+        self.answer(&self.images, url).await
+    }
+}
 
 /// A `SettingsStore` in memory that fails when a test says so.
 #[derive(Default)]

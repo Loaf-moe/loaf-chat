@@ -8,3 +8,5 @@ pub mod media_engine;
 pub mod secret_store;
 /// Where the app's own settings are kept.
 pub mod settings_store;
+/// Web pages, fetched for link previews.
+pub mod web_pages;

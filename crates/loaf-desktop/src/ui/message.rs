@@ -49,6 +49,14 @@ pub enum MessageBody {
     Text(SharedString),
     /// An image.
     Picture(Picture),
+    /// What the person typed, with a quiet line under it saying something
+    /// about it.
+    Noted {
+        /// What they typed.
+        text: SharedString,
+        /// The line under it.
+        note: SharedString,
+    },
     /// An event Loaf can't draw: its JSON as the server sent it.
     RawJson(SharedString),
 }
@@ -248,6 +256,14 @@ fn draw_body(id: &SharedString, body: MessageBody, tone: Tone, scheme: &Scheme) 
             .min_w_0()
             .child(SelectableText::new(key, TextStyle::Body, text).tone(tone)),
         MessageBody::Picture(picture) => div().debug_selector(name).py(SPACE_1).child(picture),
+        MessageBody::Noted { text, note } => div()
+            .debug_selector(name)
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(SelectableText::new(key, TextStyle::Body, text).tone(tone))
+            .child(Text::new(TextStyle::BodySm, note).tone(Tone::Muted)),
         MessageBody::RawJson(json) => div()
             .debug_selector(name)
             .flex()
