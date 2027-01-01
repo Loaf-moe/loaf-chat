@@ -147,6 +147,8 @@ impl<Converter: ConvertOnGpu> PictureMaker<Converter> {
                     .map(CapturedPicture::Nv12)
                     .ok_or(NotMade::NotAPicture)
             }
+            // A screen is asked for RGB, so a camera's layout is none of its.
+            NodeFrame::Nv12 { .. } | NodeFrame::Yuy2 { .. } => Err(NotMade::NotAPicture),
         }
     }
 

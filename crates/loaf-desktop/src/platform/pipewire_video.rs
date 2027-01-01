@@ -1,5 +1,6 @@
-//! The video frames of one `PipeWire` node, as packed RGB in a GPU buffer or
-//! in memory. It knows nothing of where the node came from.
+//! The video frames of one `PipeWire` node: a screen's, as packed RGB in a
+//! GPU buffer or in memory, or a camera's, as NV12 or YUY2 in memory. It
+//! knows nothing of where the node came from.
 
 use alloc::rc::Rc;
 use core::cell::{Cell, RefCell};
@@ -17,12 +18,12 @@ use kodecs_pipewire::properties::properties;
 use kodecs_pipewire::spa::buffer::meta::MetaType;
 use kodecs_pipewire::spa::buffer::{ChunkFlags, Data, DataType};
 use kodecs_pipewire::spa::param::format::{FormatProperties, MediaSubtype, MediaType};
-use kodecs_pipewire::spa::param::video::{VideoFlags, VideoFormat, VideoInfoRaw};
+use kodecs_pipewire::spa::param::video::{VideoColorMatrix, VideoColorRange, VideoFlags, VideoFormat, VideoInfoRaw};
 use kodecs_pipewire::spa::param::{ParamBuffers, ParamMeta, ParamType};
 use kodecs_pipewire::spa::pod::{self, ChoiceValue, Object, PodBuf, Property, PropertyFlags, Value};
 use kodecs_pipewire::spa::utils::{Choice, ChoiceEnum, ChoiceFlags, Fraction, Rectangle, Region, SpaTypes};
 use kodecs_pipewire::stream::{Connect, Input, InputStream, Stream, StreamFlags, StreamListener, StreamState};
-use loaf_codecs::{DrmFormat, GpuPicture, GpuPlane, Size};
+use loaf_codecs::{Colour, DrmFormat, GpuPicture, GpuPlane, Matrix, Range, Size};
 
 /// The name of the thread a node's frames arrive on.
 const THREAD: &str = "pipewire-video";
@@ -45,7 +46,30 @@ const CROP_RECORD_BYTES: i32 = 16;
 /// The object id `PipeWire`'s errors name the connection itself by.
 const CONNECTION: u32 = 0;
 
-/// Which buffers a node is asked for.
+/// Where `PipeWire` is reached.
+#[derive(Debug)]
+pub(crate) enum Remote {
+    /// On a connection handed over, as a portal's is.
+    Handed(OwnedFd),
+    /// The session's own `PipeWire`.
+    Session,
+}
+
+/// What kind of pictures a node is asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Asked {
+    /// A screen's: packed RGB in the buffers named, a frame each time the
+    /// content changes.
+    Screen(Buffers),
+    /// A camera's: NV12, or YUY2 from a camera with no NV12, in memory at
+    /// a steady rate.
+    Camera {
+        /// The size asked for; a camera without it gives its nearest.
+        size: Size,
+    },
+}
+
+/// Which buffers a screen's node is asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Buffers {
     /// GPU buffers laid out in one of `modifiers`, DRM's names for
@@ -120,6 +144,32 @@ pub(crate) enum NodeFrame<'buffer> {
         /// The rows, from the first visible pixel.
         pixels: &'buffer [u8],
     },
+    /// A camera's frame as NV12 in memory.
+    Nv12 {
+        /// The frame's size.
+        size: Size,
+        /// How its samples stand for colours.
+        colour: Colour,
+        /// The bytes from one luma row's start to the next's.
+        luma_stride: u32,
+        /// The bytes from one chroma row's start to the next's.
+        chroma_stride: u32,
+        /// The luma rows.
+        luma: &'buffer [u8],
+        /// The rows of chroma pairs, one for every two of luma.
+        chroma: &'buffer [u8],
+    },
+    /// A camera's frame as YUY2 in memory: two pixels in four bytes.
+    Yuy2 {
+        /// The frame's size.
+        size: Size,
+        /// How its samples stand for colours.
+        colour: Colour,
+        /// The bytes from one row's start to the next's.
+        stride: u32,
+        /// The rows.
+        pixels: &'buffer [u8],
+    },
 }
 
 /// What a node reports, on the thread its frames arrive on.
@@ -182,11 +232,10 @@ pub(crate) struct NodeVideo {
 }
 
 impl NodeVideo {
-    /// Connects to `node` over `remote`, a connection to `PipeWire`, and
-    /// asks it for frames at up to `frames_a_second`. `make_on_event`
-    /// runs on the stream's thread before it connects: it gives the
-    /// buffers to ask for, and what gets each frame and then the node's
-    /// end there.
+    /// Connects to `node` at `remote` and asks it for frames at up to
+    /// `frames_a_second`. `make_on_event` runs on the stream's thread
+    /// before it connects: it gives the pictures to ask for, and what gets
+    /// each frame and then the node's end there.
     ///
     /// # Errors
     ///
@@ -194,10 +243,10 @@ impl NodeVideo {
     /// and [`PipeWireError::NotConnected`] when the connection or the
     /// stream wasn't made.
     pub(crate) fn start<OnEvent>(
-        remote: OwnedFd,
+        remote: Remote,
         node: u32,
         frames_a_second: u32,
-        make_on_event: impl FnOnce() -> (Buffers, OnEvent) + Send + 'static,
+        make_on_event: impl FnOnce() -> (Asked, OnEvent) + Send + 'static,
     ) -> Result<Self, PipeWireError>
     where
         OnEvent: FnMut(NodeEvent<'_>) -> AfterEvent + 'static,
@@ -208,11 +257,8 @@ impl NodeVideo {
         let thread = thread::Builder::new()
             .name(THREAD.to_owned())
             .spawn(move || {
-                let (buffers, on_event) = make_on_event();
-                let offer = Offer {
-                    buffers,
-                    frames_a_second,
-                };
+                let (asked, on_event) = make_on_event();
+                let offer = Offer { asked, frames_a_second };
                 let connected = Connected::new(remote, node, offer, on_event);
                 let (connected, started) = match connected {
                     Ok(connected) => (Some(connected), Ok(())),
@@ -262,17 +308,27 @@ fn not_connected(error: &kodecs_pipewire::Error) -> PipeWireError {
 /// What a node is asked for.
 #[derive(Debug, Clone)]
 struct Offer {
-    /// Which buffers.
-    buffers: Buffers,
+    /// Which pictures.
+    asked: Asked,
     /// The most frames a second.
     frames_a_second: u32,
 }
 
 impl Offer {
-    /// The formats offered, the ones liked best first: each layout in a
-    /// GPU buffer, when those are asked for, then each in memory.
+    /// The formats offered, the ones liked best first. A screen's: each
+    /// layout in a GPU buffer, when those are asked for, then each in
+    /// memory. A camera's: NV12, which is copied, then YUY2, which is
+    /// converted.
     fn formats(&self) -> Vec<Object> {
-        let on_gpu = match &self.buffers {
+        let buffers = match &self.asked {
+            Asked::Screen(buffers) => buffers,
+            Asked::Camera { size } => {
+                return [VideoFormat::NV12, VideoFormat::YUY2]
+                    .map(|format| self.camera_format(format, *size))
+                    .into();
+            }
+        };
+        let on_gpu = match buffers {
             Buffers::Gpu { modifiers } if !modifiers.is_empty() => Some(modifiers.as_slice()),
             Buffers::Gpu { modifiers: _ } | Buffers::Memory => None,
         };
@@ -283,9 +339,50 @@ impl Offer {
         on_gpu.chain(in_memory).collect()
     }
 
-    /// One offered format: `layout` at any size, at whatever rate the node
-    /// has frames up to the offer's, in a GPU buffer laid out in one of
-    /// `modifiers` when there are any.
+    /// One format offered to a camera: `format` in memory at `size` or the
+    /// nearest the camera has, at the offer's rate or the nearest below.
+    fn camera_format(&self, format: VideoFormat, size: Size) -> Object {
+        let frames = self.frames_a_second.max(1);
+        pod::object!(
+            SpaTypes::ObjectParamFormat,
+            ParamType::EnumFormat,
+            pod::property!(FormatProperties::MediaType, Id, MediaType::Video),
+            pod::property!(FormatProperties::MediaSubtype, Id, MediaSubtype::Raw),
+            pod::property!(FormatProperties::VideoFormat, Id, format),
+            pod::property!(
+                FormatProperties::VideoSize,
+                Value::Choice(ChoiceValue::Rectangle(Choice(
+                    ChoiceFlags::empty(),
+                    ChoiceEnum::Range {
+                        default: Rectangle {
+                            width: size.width(),
+                            height: size.height(),
+                        },
+                        min: Rectangle { width: 1, height: 1 },
+                        max: Rectangle {
+                            width: LARGEST_SIDE,
+                            height: LARGEST_SIDE,
+                        },
+                    },
+                )))
+            ),
+            pod::property!(
+                FormatProperties::VideoFramerate,
+                Value::Choice(ChoiceValue::Fraction(Choice(
+                    ChoiceFlags::empty(),
+                    ChoiceEnum::Range {
+                        default: Fraction { num: frames, denom: 1 },
+                        min: Fraction { num: 1, denom: 1 },
+                        max: Fraction { num: frames, denom: 1 },
+                    },
+                )))
+            ),
+        )
+    }
+
+    /// One format offered to a screen: `layout` at any size, at whatever
+    /// rate the node has frames up to the offer's, in a GPU buffer laid
+    /// out in one of `modifiers` when there are any.
     fn format(&self, layout: RgbLayout, modifiers: Option<&[u64]>) -> Object {
         let frames = self.frames_a_second.max(1);
         let mut format = pod::object!(
@@ -361,11 +458,58 @@ enum Storage {
     Memory,
 }
 
+/// How a frame's pixels are laid out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Layout {
+    /// Packed RGB, in this order of bytes.
+    Rgb(RgbLayout),
+    /// NV12, whose samples stand for colours as said.
+    Nv12(Colour),
+    /// YUY2, whose samples stand for colours as said.
+    Yuy2(Colour),
+}
+
+impl Layout {
+    /// The layout `info` describes; `None` for one that isn't offered.
+    fn of(info: VideoInfoRaw) -> Option<Self> {
+        let format = info.format();
+        if format == VideoFormat::NV12 {
+            Some(Self::Nv12(colour_of(info)))
+        } else if format == VideoFormat::YUY2 {
+            Some(Self::Yuy2(colour_of(info)))
+        } else {
+            RgbLayout::of(format).map(Self::Rgb)
+        }
+    }
+}
+
+/// How the samples of a camera's frames stand for colours, as `info` says:
+/// BT.601 in limited range where it names no matrix or no range, which is
+/// what a webcam that says nothing gives.
+fn colour_of(info: VideoInfoRaw) -> Colour {
+    let matrix = info.color_matrix();
+    let matrix = if matrix == VideoColorMatrix::BT709 {
+        Matrix::Bt709
+    } else if matrix == VideoColorMatrix::BT2020 {
+        Matrix::Bt2020
+    } else if matrix == VideoColorMatrix::SMPTE240M {
+        Matrix::Smpte240m
+    } else {
+        Matrix::Bt601
+    };
+    let range = if info.color_range() == VideoColorRange::Full {
+        Range::Full
+    } else {
+        Range::Limited
+    };
+    Colour::new(matrix, range)
+}
+
 /// The format a node and the stream agreed on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Format {
-    /// The order of each pixel's bytes.
-    layout: RgbLayout,
+    /// How each buffer's picture is laid out.
+    layout: Layout,
     /// The size of each buffer's picture.
     size: Size,
     /// Where the buffers are.
@@ -378,7 +522,7 @@ impl Format {
     fn of(info: VideoInfoRaw) -> Option<Self> {
         let size = info.size();
         Some(Self {
-            layout: RgbLayout::of(info.format())?,
+            layout: Layout::of(info)?,
             size: Size::new(size.width, size.height)?,
             storage: if info.flags().contains(VideoFlags::MODIFIER) {
                 Storage::Gpu {
@@ -391,8 +535,9 @@ impl Format {
     }
 
     /// What the node is told once the format is agreed: where its buffers
-    /// are to be, and that each may say which part of it is the picture.
-    fn buffer_params(self) -> [Object; 2] {
+    /// are to be, and for a screen's that each may say which part of it is
+    /// the picture.
+    fn buffer_params(self) -> Vec<Object> {
         let kinds = match self.storage {
             Storage::Gpu { modifier: _ } => bit_of(DataType::DmaBuf),
             Storage::Memory => bit_of(DataType::MemFd) | bit_of(DataType::MemPtr),
@@ -417,7 +562,10 @@ impl Format {
             pod::property!(ParamMeta::Type, Id, MetaType::VideoCrop),
             pod::property!(ParamMeta::Size, Int, CROP_RECORD_BYTES),
         );
-        [buffers, crop]
+        match self.layout {
+            Layout::Rgb(_) => vec![buffers, crop],
+            Layout::Nv12(_) | Layout::Yuy2(_) => vec![buffers],
+        }
     }
 }
 
@@ -487,9 +635,118 @@ fn visible_part(size: Size, crop: Option<Region>) -> (u32, u32, Size) {
     }
 }
 
-/// The frame in `plane`, a buffer of `format` whose picture is the part
-/// `crop` names.
-fn frame_of(format: Format, crop: Option<Region>, plane: Plane<'_>) -> Result<NodeFrame<'_>, NoFrame> {
+/// The frame in `planes`, a buffer of `format`; a screen's picture is the
+/// part `crop` names.
+fn frame_of<'buffer>(
+    format: Format,
+    crop: Option<Region>,
+    planes: &[Plane<'buffer>],
+) -> Result<NodeFrame<'buffer>, NoFrame> {
+    match (format.layout, planes) {
+        (Layout::Rgb(layout), [plane]) => rgb_frame_of(layout, format, crop, *plane),
+        // Packed RGB is one plane.
+        (Layout::Rgb(_), _) => Err(NoFrame::Empty),
+        (Layout::Nv12(colour), [luma, chroma @ ..]) => {
+            nv12_frame_of(format.size, colour, *luma, chroma.first().copied())
+        }
+        (Layout::Yuy2(colour), [plane]) => yuy2_frame_of(format.size, colour, *plane),
+        (Layout::Nv12(_) | Layout::Yuy2(_), _) => Err(NoFrame::NotReadable),
+    }
+}
+
+/// A plane in memory that holds a picture.
+#[derive(Debug, Clone, Copy)]
+struct Rows<'buffer> {
+    /// The plane's bytes.
+    bytes: &'buffer [u8],
+    /// Where the picture starts in them.
+    start: u64,
+    /// The bytes from one row's start to the next's.
+    stride: u32,
+}
+
+impl<'buffer> Rows<'buffer> {
+    /// The rows of `plane`.
+    ///
+    /// # Errors
+    ///
+    /// [`NoFrame::Empty`] for a plane that is damaged or holds nothing, and
+    /// [`NoFrame::NotReadable`] for one that isn't mapped or whose rows run
+    /// backwards.
+    fn of(plane: Plane<'buffer>) -> Result<Self, NoFrame> {
+        if plane.is_corrupted || plane.filled == 0 {
+            return Err(NoFrame::Empty);
+        }
+        Ok(Self {
+            bytes: plane.bytes.ok_or(NoFrame::NotReadable)?,
+            start: u64::from(plane.offset),
+            stride: u32::try_from(plane.stride).map_err(|_negative| NoFrame::NotReadable)?,
+        })
+    }
+
+    /// `count` rows of `row` bytes each, the first `skipped` rows in;
+    /// `None` when the plane ends before the last does, or its rows are
+    /// closer than `row`.
+    fn span(self, skipped: u32, count: u32, row: u32) -> Option<&'buffer [u8]> {
+        let stride = u64::from(self.stride);
+        let start = self.start.checked_add(u64::from(skipped).checked_mul(stride)?)?;
+        let length = u64::from(count.checked_sub(1)?)
+            .checked_mul(stride)?
+            .checked_add(u64::from(row))?;
+        let start = usize::try_from(start).ok()?;
+        let end = start.checked_add(usize::try_from(length).ok()?)?;
+        (self.stride >= row).then(|| self.bytes.get(start..end))?
+    }
+}
+
+/// A camera's NV12 frame of `size`: its chroma rows are in `chroma`, or
+/// follow the luma rows in `luma` when the buffer is one plane.
+fn nv12_frame_of<'buffer>(
+    size: Size,
+    colour: Colour,
+    luma: Plane<'buffer>,
+    chroma: Option<Plane<'buffer>>,
+) -> Result<NodeFrame<'buffer>, NoFrame> {
+    let luma = Rows::of(luma)?;
+    let chroma_rows = size.height().div_ceil(2);
+    let chroma_row = size.width().div_ceil(2).checked_mul(2).ok_or(NoFrame::NotReadable)?;
+    let (chroma, chroma_stride) = match chroma {
+        Some(plane) => {
+            let chroma = Rows::of(plane)?;
+            (chroma.span(0, chroma_rows, chroma_row), chroma.stride)
+        }
+        None => (luma.span(size.height(), chroma_rows, chroma_row), luma.stride),
+    };
+    Ok(NodeFrame::Nv12 {
+        size,
+        colour,
+        luma_stride: luma.stride,
+        chroma_stride,
+        luma: luma.span(0, size.height(), size.width()).ok_or(NoFrame::NotReadable)?,
+        chroma: chroma.ok_or(NoFrame::NotReadable)?,
+    })
+}
+
+/// A camera's YUY2 frame of `size` in `plane`.
+fn yuy2_frame_of(size: Size, colour: Colour, plane: Plane<'_>) -> Result<NodeFrame<'_>, NoFrame> {
+    let rows = Rows::of(plane)?;
+    let row = size.width().div_ceil(2).checked_mul(4).ok_or(NoFrame::NotReadable)?;
+    Ok(NodeFrame::Yuy2 {
+        size,
+        colour,
+        stride: rows.stride,
+        pixels: rows.span(0, size.height(), row).ok_or(NoFrame::NotReadable)?,
+    })
+}
+
+/// A screen's frame in `plane`, a buffer of `format` whose pixels are laid
+/// out as `layout` and whose picture is the part `crop` names.
+fn rgb_frame_of(
+    layout: RgbLayout,
+    format: Format,
+    crop: Option<Region>,
+    plane: Plane<'_>,
+) -> Result<NodeFrame<'_>, NoFrame> {
     if plane.is_corrupted {
         return Err(NoFrame::Empty);
     }
@@ -507,7 +764,7 @@ fn frame_of(format: Format, crop: Option<Region>, plane: Plane<'_>) -> Result<No
                 offset: plane.offset,
                 pitch: stride,
             };
-            GpuPicture::of_rgb(fd, format.layout.drm_format(), modifier, size, &[plane])
+            GpuPicture::of_rgb(fd, layout.drm_format(), modifier, size, &[plane])
                 .map(NodeFrame::Gpu)
                 .ok_or(NoFrame::NotReadable)
         }
@@ -518,7 +775,7 @@ fn frame_of(format: Format, crop: Option<Region>, plane: Plane<'_>) -> Result<No
             let bytes = plane.bytes.ok_or(NoFrame::NotReadable)?;
             let pixels = rows_of(bytes, plane.offset, stride, left, top, size).ok_or(NoFrame::NotReadable)?;
             Ok(NodeFrame::Memory {
-                layout: format.layout,
+                layout,
                 size,
                 stride,
                 pixels,
@@ -622,14 +879,17 @@ where
         let Some(format) = self.format.get() else {
             return AfterEvent::GoOn;
         };
-        // Packed RGB is one plane.
-        let [data] = data else {
+        let frame = match data {
+            [] => None,
+            [only] => Plane::of(only).map(|only| frame_of(format, crop, &[only])),
+            [first, second, ..] => Plane::of(first)
+                .zip(Plane::of(second))
+                .map(|(first, second)| frame_of(format, crop, &[first, second])),
+        };
+        let Some(frame) = frame else {
             return AfterEvent::GoOn;
         };
-        let Some(plane) = Plane::of(data) else {
-            return AfterEvent::GoOn;
-        };
-        match frame_of(format, crop, plane) {
+        match frame {
             Ok(frame) => {
                 self.is_readable.set(true);
                 (self.on_event.borrow_mut())(NodeEvent::Frame(frame))
@@ -695,16 +955,25 @@ impl<OnEvent> Connected<OnEvent>
 where
     OnEvent: FnMut(NodeEvent<'_>) -> AfterEvent + 'static,
 {
-    /// Connects a stream to `node` over `remote` with `offer`.
-    fn new(remote: OwnedFd, node: u32, offer: Offer, on_event: OnEvent) -> Result<Self, PipeWireError> {
+    /// Connects a stream to `node` at `remote` with `offer`.
+    fn new(remote: Remote, node: u32, offer: Offer, on_event: OnEvent) -> Result<Self, PipeWireError> {
         let main_loop = MainLoopRc::new(None).map_err(|error| not_connected(&error))?;
         let context = ContextRc::new(&main_loop, None).map_err(|error| not_connected(&error))?;
-        let core = context
-            .connect_fd_rc(remote, None)
-            .map_err(|error| not_connected(&error))?;
-        let properties = properties! {
-            *keys::MEDIA_TYPE => "Video",
-            *keys::MEDIA_CATEGORY => "Capture",
+        let core = match remote {
+            Remote::Handed(connection) => context.connect_fd_rc(connection, None),
+            Remote::Session => context.connect_rc(None),
+        }
+        .map_err(|error| not_connected(&error))?;
+        let properties = match offer.asked {
+            Asked::Screen(_) => properties! {
+                *keys::MEDIA_TYPE => "Video",
+                *keys::MEDIA_CATEGORY => "Capture",
+            },
+            Asked::Camera { size: _ } => properties! {
+                *keys::MEDIA_TYPE => "Video",
+                *keys::MEDIA_CATEGORY => "Capture",
+                *keys::MEDIA_ROLE => "Camera",
+            },
         };
         let stream = InputStream::new(core.clone(), "loaf-video", properties).map_err(|error| not_connected(&error))?;
         let formats = offer.formats();
@@ -760,9 +1029,10 @@ where
                     // The buffer goes back before the stream is changed.
                     drop(buffer);
                     // Asked once: frames in GPU buffers may still be on their way.
-                    let takes_gpu_buffers = shared.offer.borrow().buffers != Buffers::Memory;
+                    let takes_gpu_buffers =
+                        matches!(shared.offer.borrow().asked, Asked::Screen(Buffers::Gpu { modifiers: _ }));
                     if after == AfterEvent::TakeMemoryBuffers && takes_gpu_buffers {
-                        shared.offer.borrow_mut().buffers = Buffers::Memory;
+                        shared.offer.borrow_mut().asked = Asked::Screen(Buffers::Memory);
                         shared.offer_again(process);
                     }
                 }
@@ -809,18 +1079,41 @@ mod unit_tests {
     use std::fs::File;
     use std::os::fd::AsFd as _;
 
-    use kodecs_pipewire::spa::utils::Point;
+    use kodecs_pipewire::spa::utils::{Id, Point};
 
     use super::*;
 
     /// DRM's name for a layout the driver chose and doesn't say.
     const UNNAMED: u64 = 0x00ff_ffff_ffff_ffff;
 
-    /// An offer of `buffers` at up to 30 frames a second.
+    /// An offer of a screen's pictures in `buffers` at up to 30 frames a
+    /// second.
     fn offer(buffers: Buffers) -> Offer {
         Offer {
-            buffers,
+            asked: Asked::Screen(buffers),
             frames_a_second: 30,
+        }
+    }
+
+    /// An offer of a camera's pictures, 1280 by 720 at 30 frames a second.
+    fn camera_offer() -> Offer {
+        Offer {
+            asked: Asked::Camera {
+                size: Size::new(1280, 720).unwrap(),
+            },
+            frames_a_second: 30,
+        }
+    }
+
+    /// BT.601 in limited range.
+    const BT601_LIMITED: Colour = Colour::new(Matrix::Bt601, Range::Limited);
+
+    /// A camera's format of `width` by `height` in memory.
+    fn camera_format(layout: Layout, width: u32, height: u32) -> Format {
+        Format {
+            layout,
+            size: Size::new(width, height).unwrap(),
+            storage: Storage::Memory,
         }
     }
 
@@ -832,7 +1125,7 @@ mod unit_tests {
     /// A format of 8 by 4 pixels of `layout` in `storage`.
     fn format(layout: RgbLayout, storage: Storage) -> Format {
         Format {
-            layout,
+            layout: Layout::Rgb(layout),
             size: Size::new(8, 4).unwrap(),
             storage,
         }
@@ -902,7 +1195,7 @@ mod unit_tests {
     #[test]
     fn the_offer_carries_the_largest_frame_rate() {
         let offer = Offer {
-            buffers: Buffers::Memory,
+            asked: Asked::Screen(Buffers::Memory),
             frames_a_second: 60,
         };
 
@@ -985,7 +1278,7 @@ mod unit_tests {
         let frame = frame_of(
             format(RgbLayout::Bgrx, Storage::Memory),
             Some(crop(2, 1, 4, 2)),
-            in_memory(&bytes, 40),
+            &[in_memory(&bytes, 40)],
         )
         .unwrap();
 
@@ -1027,8 +1320,8 @@ mod unit_tests {
             ..in_memory(&bytes, 40)
         };
 
-        assert_eq!(frame_of(memory, None, empty).unwrap_err(), NoFrame::Empty);
-        assert_eq!(frame_of(memory, None, corrupted).unwrap_err(), NoFrame::Empty);
+        assert_eq!(frame_of(memory, None, &[empty]).unwrap_err(), NoFrame::Empty);
+        assert_eq!(frame_of(memory, None, &[corrupted]).unwrap_err(), NoFrame::Empty);
     }
 
     #[test]
@@ -1036,7 +1329,7 @@ mod unit_tests {
         let bytes = [0; 100];
 
         assert_eq!(
-            frame_of(format(RgbLayout::Bgrx, Storage::Memory), None, in_memory(&bytes, 40)).unwrap_err(),
+            frame_of(format(RgbLayout::Bgrx, Storage::Memory), None, &[in_memory(&bytes, 40)]).unwrap_err(),
             NoFrame::NotReadable
         );
     }
@@ -1051,7 +1344,7 @@ mod unit_tests {
         info.set_size(Rectangle { width: 16, height: 8 });
         let second = Format::of(info).unwrap();
 
-        let sizes = [first, second].map(|format| match frame_of(format, None, in_memory(&bytes, 64)) {
+        let sizes = [first, second].map(|format| match frame_of(format, None, &[in_memory(&bytes, 64)]) {
             Ok(NodeFrame::Memory {
                 layout,
                 size,
@@ -1078,7 +1371,7 @@ mod unit_tests {
         };
         let on_gpu = format(RgbLayout::Bgrx, Storage::Gpu { modifier: UNNAMED });
 
-        let frame = frame_of(on_gpu, Some(crop(0, 0, 6, 4)), plane).unwrap();
+        let frame = frame_of(on_gpu, Some(crop(0, 0, 6, 4)), &[plane]).unwrap();
 
         let NodeFrame::Gpu(picture) = frame else {
             panic!("expected a frame on the GPU");
@@ -1102,10 +1395,148 @@ mod unit_tests {
             frame_of(
                 format(RgbLayout::Bgrx, Storage::Gpu { modifier: 0 }),
                 Some(crop(2, 1, 4, 2)),
-                plane
+                &[plane],
             )
             .unwrap_err(),
             NoFrame::NotReadable
         );
+    }
+
+    #[test]
+    fn a_camera_offer_names_nv12_then_yuy2_in_memory() {
+        let formats = camera_offer().formats();
+
+        let named = formats
+            .iter()
+            .map(|format| property(format, FormatProperties::VideoFormat).unwrap().value.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            named,
+            [VideoFormat::NV12, VideoFormat::YUY2].map(|format| Value::Id(Id(format.as_raw())))
+        );
+        for format in &formats {
+            assert!(property(format, FormatProperties::VideoModifier).is_none());
+            assert_eq!(
+                property(format, FormatProperties::VideoFramerate).unwrap().value,
+                Value::Choice(ChoiceValue::Fraction(Choice(
+                    ChoiceFlags::empty(),
+                    ChoiceEnum::Range {
+                        default: Fraction { num: 30, denom: 1 },
+                        min: Fraction { num: 1, denom: 1 },
+                        max: Fraction { num: 30, denom: 1 },
+                    },
+                )))
+            );
+        }
+    }
+
+    #[test]
+    fn nv12_in_one_buffer_is_a_frame_of_both_planes() {
+        // Two rows of luma and one of chroma, each eight bytes apart.
+        let bytes: Vec<u8> = (0..24).collect();
+        let format = camera_format(Layout::Nv12(BT601_LIMITED), 4, 2);
+
+        let frame = frame_of(format, None, &[in_memory(&bytes, 8)]).unwrap();
+
+        match frame {
+            NodeFrame::Nv12 {
+                size,
+                colour,
+                luma_stride,
+                chroma_stride,
+                luma,
+                chroma,
+            } => {
+                assert_eq!((size.width(), size.height(), colour), (4, 2, BT601_LIMITED));
+                assert_eq!((luma_stride, chroma_stride), (8, 8));
+                assert_eq!(luma, &bytes[..12]);
+                assert_eq!(chroma, &bytes[16..20]);
+            }
+            other => panic!("expected NV12, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn nv12_in_two_buffers_is_a_frame_of_both_planes() {
+        let (luma_bytes, chroma_bytes) = ([1_u8; 16], [2_u8; 6]);
+        let format = camera_format(Layout::Nv12(BT601_LIMITED), 4, 2);
+
+        let frame = frame_of(format, None, &[in_memory(&luma_bytes, 8), in_memory(&chroma_bytes, 6)]).unwrap();
+
+        match frame {
+            NodeFrame::Nv12 {
+                luma_stride,
+                chroma_stride,
+                luma,
+                chroma,
+                ..
+            } => {
+                assert_eq!((luma_stride, chroma_stride), (8, 6));
+                assert_eq!((luma, chroma), (&[1_u8; 12][..], &[2_u8; 4][..]));
+            }
+            other => panic!("expected NV12, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_odd_sized_nv12_picture_has_chroma_for_its_last_row_and_column() {
+        // Three rows of luma, then two of chroma, four bytes apart.
+        let bytes = [0_u8; 20];
+        let format = camera_format(Layout::Nv12(BT601_LIMITED), 3, 3);
+
+        let frame = frame_of(format, None, &[in_memory(&bytes, 4)]).unwrap();
+
+        match frame {
+            NodeFrame::Nv12 { luma, chroma, .. } => assert_eq!((luma.len(), chroma.len()), (4 * 2 + 3, 4 + 4)),
+            other => panic!("expected NV12, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_yuy2_buffer_is_a_frame_of_its_rows() {
+        let bytes = [0_u8; 20];
+        let format = camera_format(Layout::Yuy2(BT601_LIMITED), 4, 2);
+
+        let frame = frame_of(format, None, &[in_memory(&bytes, 10)]).unwrap();
+
+        match frame {
+            NodeFrame::Yuy2 {
+                size,
+                colour,
+                stride,
+                pixels,
+            } => {
+                assert_eq!((size.width(), size.height(), colour, stride), (4, 2, BT601_LIMITED, 10));
+                assert_eq!(pixels.len(), 10 + 8);
+            }
+            other => panic!("expected YUY2, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_camera_buffer_shorter_than_its_picture_gives_no_frame() {
+        let bytes = [0_u8; 17];
+
+        for layout in [Layout::Nv12(BT601_LIMITED), Layout::Yuy2(BT601_LIMITED)] {
+            assert_eq!(
+                frame_of(camera_format(layout, 4, 2), None, &[in_memory(&bytes, 10)]).unwrap_err(),
+                NoFrame::NotReadable
+            );
+        }
+    }
+
+    #[test]
+    fn a_camera_format_states_its_colour_and_bt601_limited_when_it_says_none() {
+        let mut info = VideoInfoRaw::new();
+        info.set_format(VideoFormat::NV12);
+        info.set_size(Rectangle { width: 4, height: 2 });
+        let unstated = Format::of(info).unwrap();
+        info.set_format(VideoFormat::YUY2);
+        info.set_color_matrix(VideoColorMatrix::BT709);
+        info.set_color_range(VideoColorRange::Full);
+        let stated = Format::of(info).unwrap();
+
+        assert_eq!(unstated.layout, Layout::Nv12(BT601_LIMITED));
+        assert_eq!(stated.layout, Layout::Yuy2(Colour::new(Matrix::Bt709, Range::Full)));
     }
 }

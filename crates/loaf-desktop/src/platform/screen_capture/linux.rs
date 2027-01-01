@@ -23,7 +23,9 @@ use self::picture::{NotMade, PictureMaker};
 use self::portal::{NotPicked, Picked, PortalSession};
 use self::sound::{NoSound, ShareSound};
 use super::{CaptureEnd, CaptureEvent};
-use crate::platform::pipewire_video::{AfterEvent, Buffers, NodeEnd, NodeEvent, NodeFrame, NodeVideo, PipeWireError};
+use crate::platform::pipewire_video::{
+    AfterEvent, Asked, Buffers, NodeEnd, NodeEvent, NodeFrame, NodeVideo, PipeWireError, Remote,
+};
 use crate::platform::pixels::{GpuPixels, Nv12Pixels};
 use crate::ui::video::VideoFeed;
 
@@ -185,7 +187,10 @@ impl Source for Desktop {
         frames_a_second: u32,
         make_on_event: Box<dyn FnOnce() -> (Buffers, OnNodeEvent) + Send>,
     ) -> Result<NodeVideo, PipeWireError> {
-        NodeVideo::start(remote, node, frames_a_second, make_on_event)
+        NodeVideo::start(Remote::Handed(remote), node, frames_a_second, move || {
+            let (buffers, on_event) = make_on_event();
+            (Asked::Screen(buffers), on_event)
+        })
     }
 
     fn set_frame_rate(&self, video: &NodeVideo, frames_a_second: u32) {
