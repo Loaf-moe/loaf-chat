@@ -12,6 +12,7 @@ use std::thread::{self, JoinHandle};
 use std::{env, process};
 
 use kodecs_pipewire::channel::{Receiver, Sender, channel};
+use kodecs_pipewire::client::{Client as PipeWireClient, ClientListener};
 use kodecs_pipewire::context::ContextRc;
 use kodecs_pipewire::core::CoreRc;
 use kodecs_pipewire::keys;
@@ -125,27 +126,40 @@ impl Port {
 /// and its program's file name. Inside a Flatpak sandbox the id is the
 /// sandbox's own count, where every app's first process has the same one,
 /// so the program's name tells them apart.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Player<'name> {
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Player {
     /// `application.process.id`.
     process: Option<u32>,
     /// `application.process.binary`.
-    program: Option<&'name str>,
+    program: Option<String>,
 }
 
-impl<'name> Player<'name> {
-    /// The process a node with `props` plays for.
-    fn of(props: &'name DictRef) -> Self {
+impl Player {
+    /// The process `props` name: a node's, or a client's.
+    fn of(props: &DictRef) -> Self {
         Self {
             process: props.get(*keys::APP_PROCESS_ID).and_then(|id| id.parse().ok()),
-            program: props.get(*keys::APP_PROCESS_BINARY),
+            program: props.get(*keys::APP_PROCESS_BINARY).map(str::to_owned),
+        }
+    }
+
+    /// This process, as its own clients name it.
+    fn this_process() -> Self {
+        let program = env::current_exe().ok();
+        Self {
+            process: Some(process::id()),
+            program: program
+                .as_deref()
+                .and_then(Path::file_name)
+                .and_then(OsStr::to_str)
+                .map(str::to_owned),
         }
     }
 
     /// Whether this is `loaf`: the same process id, and the same program
     /// where both name one.
-    fn is(self, loaf: Self) -> bool {
-        let same_program = match (self.program, loaf.program) {
+    fn is(&self, loaf: &Self) -> bool {
+        let same_program = match (&self.program, &loaf.program) {
             (Some(program), Some(loafs)) => program == loafs,
             (None, _) | (_, None) => true,
         };
@@ -153,10 +167,53 @@ impl<'name> Player<'name> {
     }
 }
 
-/// Whether a node is one the share carries: an app's playback, for a
-/// process other than `loaf`.
-fn is_shared(media_class: Option<&str>, player: Player<'_>, loaf: Player<'_>) -> bool {
-    media_class == Some(PLAYBACK) && !player.is(loaf)
+/// Where the sound a playback node plays comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sound {
+    /// The app that made the node.
+    ItsOwn,
+    /// Sound that entered `PipeWire` elsewhere and is played again: the
+    /// node is the output half of a loopback, a filter chain or an echo
+    /// canceller (it names a `node.link-group`). What it plays is either
+    /// another app's playback, which the share already carries, or what a
+    /// microphone hears.
+    PlayedAgain,
+}
+
+/// A node an app plays sound through, as its own properties describe it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Playback {
+    /// The process the node names. One that plays through `PipeWire`'s
+    /// Pulse server names it; one that plays through `PipeWire` itself or
+    /// ALSA leaves that to its client.
+    player: Player,
+    /// The client that made the node.
+    client: Option<u32>,
+    /// Where its sound comes from.
+    sound: Sound,
+}
+
+impl Playback {
+    /// The playback node with `props`; `None` for a node of another kind.
+    fn of(props: &DictRef) -> Option<Self> {
+        (props.get(*keys::MEDIA_CLASS) == Some(PLAYBACK)).then(|| Self {
+            player: Player::of(props),
+            client: props.get(*keys::CLIENT_ID).and_then(|id| id.parse().ok()),
+            sound: match props.get(*keys::NODE_LINK_GROUP) {
+                Some(_) => Sound::PlayedAgain,
+                None => Sound::ItsOwn,
+            },
+        })
+    }
+}
+
+/// What is known of a client the registry announced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Client {
+    /// It was asked which process it is and hasn't answered.
+    Asked,
+    /// The process it is.
+    Of(Player),
 }
 
 /// The links that carry `playback`, one node's output ports, into
@@ -178,26 +235,47 @@ fn links_for(playback: &[Port], capture: &[Port]) -> Vec<(u32, u32)> {
         .collect()
 }
 
-/// What the registry has told of the graph: the playback that is shared,
-/// and the ports.
+/// What the registry has told of the graph: the playback nodes, the
+/// clients that made them, and the ports.
 #[derive(Debug, Default)]
 struct Graph {
-    /// The nodes whose sound the share carries.
-    shared: BTreeSet<u32>,
+    /// Every playback node that has described itself, by id.
+    playback: BTreeMap<u32, Playback>,
+    /// Every client announced, by id.
+    clients: BTreeMap<u32, Client>,
     /// Every port, by id.
     ports: BTreeMap<u32, Port>,
 }
 
 impl Graph {
-    /// Forgets the node or port `id`, which is gone.
+    /// Forgets the node, client or port `id`, which is gone.
     fn remove(&mut self, id: u32) {
-        self.shared.remove(&id);
+        self.playback.remove(&id);
+        self.clients.remove(&id);
         self.ports.remove(&id);
     }
 
+    /// Whether the share carries `playback`: an app's own sound, of a
+    /// process other than `loaf`. The process is the one the node names,
+    /// and otherwise its client's, once that has answered; a node whose
+    /// client this connection isn't shown is some other app's.
+    fn is_shared(&self, playback: &Playback, loaf: &Player) -> bool {
+        if playback.sound == Sound::PlayedAgain {
+            return false;
+        }
+        if playback.player.process.is_some() {
+            return !playback.player.is(loaf);
+        }
+        match playback.client.and_then(|client| self.clients.get(&client)) {
+            Some(Client::Of(player)) => !player.is(loaf),
+            Some(Client::Asked) => false,
+            None => true,
+        }
+    }
+
     /// The links the graph calls for now, into the capture stream that is
-    /// the node `capture`.
-    fn links_into(&self, capture: u32) -> BTreeSet<(u32, u32)> {
+    /// the node `capture`, with Loaf's own playback, `loaf`'s, left out.
+    fn links_into(&self, capture: u32, loaf: &Player) -> BTreeSet<(u32, u32)> {
         let ports_of = |node: u32, direction: Direction| {
             let ports = self.ports.values().copied();
             ports
@@ -205,9 +283,12 @@ impl Graph {
                 .collect::<Vec<_>>()
         };
         let inputs = ports_of(capture, Direction::In);
-        let shared = self.shared.iter().filter(|node| **node != capture);
+        let shared = self
+            .playback
+            .iter()
+            .filter(|(_, playback)| self.is_shared(playback, loaf));
         shared
-            .flat_map(|node| links_for(&ports_of(*node, Direction::Out), &inputs))
+            .flat_map(|(node, _)| links_for(&ports_of(*node, Direction::Out), &inputs))
             .collect()
     }
 }
@@ -302,15 +383,19 @@ struct Linking {
     stream: InputStream,
     /// What is known of the graph.
     graph: RefCell<Graph>,
+    /// This process, whose playback is left out.
+    loaf: Player,
     /// The links made, by output and input port. Dropping one removes it.
     links: RefCell<BTreeMap<(u32, u32), Link>>,
-    /// The playback nodes being asked whose they are, by id.
+    /// The playback nodes asked to describe themselves, by id.
     asked: RefCell<BTreeMap<u32, (Node, NodeListener)>>,
+    /// The clients asked which process they are, by id.
+    asked_clients: RefCell<BTreeMap<u32, (PipeWireClient, ClientListener)>>,
 }
 
 impl Linking {
-    /// Takes what the registry announced: a port is noted, and a node an
-    /// app plays through is asked which process it belongs to.
+    /// Takes what the registry announced: a port is noted, and a client
+    /// and a node an app plays through are asked to describe themselves.
     fn take(self: &Rc<Self>, global: &GlobalObject<&DictRef>) {
         let Some(props) = global.props else {
             return;
@@ -320,13 +405,46 @@ impl Linking {
             self.graph.borrow_mut().ports.insert(global.id, port);
             self.link();
         }
+        if global.type_ == ObjectType::Client {
+            self.ask_which_process(global);
+        }
         if global.type_ == ObjectType::Node && props.get(*keys::MEDIA_CLASS) == Some(PLAYBACK) {
             self.ask_whose(global);
         }
     }
 
-    /// Asks the playback node `global` for its properties, which name its
+    /// Asks the client `global` for its properties, which name its
     /// process; the registry's announcement doesn't.
+    fn ask_which_process(self: &Rc<Self>, global: &GlobalObject<&DictRef>) {
+        let client = match self.registry.bind::<PipeWireClient, _>(global) {
+            Ok(client) => client,
+            Err(error) => {
+                tracing::warn!(%error, client = global.id, "a client couldn't be asked which process it is");
+                return;
+            }
+        };
+        let (linking, id) = (Rc::downgrade(self), global.id);
+        let listener = client
+            .add_listener_local()
+            .info(move |info| {
+                let (Some(linking), Some(props)) = (linking.upgrade(), info.props()) else {
+                    return;
+                };
+                linking
+                    .graph
+                    .borrow_mut()
+                    .clients
+                    .insert(id, Client::Of(Player::of(props)));
+                linking.link();
+            })
+            .register();
+        self.graph.borrow_mut().clients.insert(id, Client::Asked);
+        self.asked_clients.borrow_mut().insert(id, (client, listener));
+    }
+
+    /// Asks the playback node `global` for its properties, which name its
+    /// process, its client and its link group; the registry's announcement
+    /// doesn't.
     fn ask_whose(self: &Rc<Self>, global: &GlobalObject<&DictRef>) {
         let node = match self.registry.bind::<Node, _>(global) {
             Ok(node) => node,
@@ -339,16 +457,11 @@ impl Linking {
         let listener = node
             .add_listener_local()
             .info(move |info| {
-                let (Some(linking), Some(props)) = (linking.upgrade(), info.props()) else {
+                let Some(linking) = linking.upgrade() else {
                     return;
                 };
-                let program = env::current_exe().ok();
-                let loaf = Player {
-                    process: Some(process::id()),
-                    program: program.as_deref().and_then(Path::file_name).and_then(OsStr::to_str),
-                };
-                if is_shared(props.get(*keys::MEDIA_CLASS), Player::of(props), loaf) {
-                    linking.graph.borrow_mut().shared.insert(id);
+                if let Some(playback) = info.props().and_then(Playback::of) {
+                    linking.graph.borrow_mut().playback.insert(id, playback);
                     linking.link();
                 }
             })
@@ -356,17 +469,19 @@ impl Linking {
         self.asked.borrow_mut().insert(id, (node, listener));
     }
 
-    /// Forgets the node or port `id`, which is gone, with its links.
+    /// Forgets the node, client or port `id`, which is gone, with its
+    /// links.
     fn forget(&self, id: u32) {
         self.graph.borrow_mut().remove(id);
         self.asked.borrow_mut().remove(&id);
+        self.asked_clients.borrow_mut().remove(&id);
         self.link();
     }
 
     /// Makes the links the graph calls for and has none of yet, and drops
     /// the ones it no longer calls for.
     fn link(&self) {
-        let wanted = self.graph.borrow().links_into(self.stream.node_id());
+        let wanted = self.graph.borrow().links_into(self.stream.node_id(), &self.loaf);
         let mut links = self.links.borrow_mut();
         links.retain(|ports, _| wanted.contains(ports));
         for (output, input) in wanted {
@@ -423,8 +538,10 @@ impl Capturing {
             registry: registry.clone(),
             stream: stream.clone(),
             graph: RefCell::default(),
+            loaf: Player::this_process(),
             links: RefCell::default(),
             asked: RefCell::default(),
+            asked_clients: RefCell::default(),
         });
         let sound = RefCell::new((TenMs::default(), on_sound));
         let stream_listener = stream
@@ -536,25 +653,43 @@ fn sound_format() -> Object {
 mod unit_tests {
     use super::*;
 
-    /// This process, as the tests name Loaf.
-    const LOAF: Player<'static> = Player {
-        process: Some(4242),
-        program: Some("loaf"),
-    };
-
     /// The process `id` running `program`.
-    const fn player(id: u32, program: &'static str) -> Player<'static> {
+    fn player(id: u32, program: &str) -> Player {
         Player {
             process: Some(id),
-            program: Some(program),
+            program: Some(program.to_owned()),
         }
     }
 
-    /// A node that names no process.
-    const UNNAMED: Player<'static> = Player {
-        process: None,
-        program: None,
-    };
+    /// This process, as the tests name Loaf.
+    fn loaf() -> Player {
+        player(4242, "loaf")
+    }
+
+    /// A playback node of an app's own sound that names `player` and the
+    /// client `client`.
+    const fn playback(player: Player, client: Option<u32>) -> Playback {
+        Playback {
+            player,
+            client,
+            sound: Sound::ItsOwn,
+        }
+    }
+
+    /// The playback node 20, with a left and a right port, 21 and 22, in
+    /// the graph the capture stream is in.
+    fn graph_playing(playback: Playback) -> Graph {
+        let mut graph = graph();
+        graph.ports.insert(21, output(21, 20, Channel::Left));
+        graph.ports.insert(22, output(22, 20, Channel::Right));
+        graph.playback.insert(20, playback);
+        graph
+    }
+
+    /// The links for the whole of node 20.
+    fn linked() -> BTreeSet<(u32, u32)> {
+        BTreeSet::from([(21, 11), (22, 12)])
+    }
 
     /// The capture stream's node.
     const CAPTURE: u32 = 10;
@@ -587,16 +722,19 @@ mod unit_tests {
     }
 
     #[test]
-    fn loafs_own_playback_is_not_shared() {
-        assert!(is_shared(Some(PLAYBACK), player(900, "firefox"), LOAF));
-        assert!(!is_shared(Some(PLAYBACK), player(4242, "loaf"), LOAF));
-        // A node that names no process is some other app's.
-        assert!(is_shared(Some(PLAYBACK), UNNAMED, LOAF));
+    fn a_node_that_names_another_process_is_shared_and_loafs_own_is_not() {
+        let other = graph_playing(playback(player(900, "firefox"), None));
+        let own = graph_playing(playback(loaf(), None));
+
+        assert_eq!(other.links_into(CAPTURE, &loaf()), linked());
+        assert!(own.links_into(CAPTURE, &loaf()).is_empty());
     }
 
     #[test]
     fn another_sandboxs_process_with_loafs_id_is_shared() {
-        assert!(is_shared(Some(PLAYBACK), player(4242, "firefox"), LOAF));
+        let graph = graph_playing(playback(player(4242, "firefox"), None));
+
+        assert_eq!(graph.links_into(CAPTURE, &loaf()), linked());
     }
 
     #[test]
@@ -605,15 +743,55 @@ mod unit_tests {
             process: Some(4242),
             program: None,
         };
+        let graph = graph_playing(playback(unnamed_program, None));
 
-        assert!(!is_shared(Some(PLAYBACK), unnamed_program, LOAF));
+        assert!(graph.links_into(CAPTURE, &loaf()).is_empty());
     }
 
     #[test]
-    fn a_capture_stream_is_not_shared() {
-        assert!(!is_shared(Some("Stream/Input/Audio"), player(900, "firefox"), LOAF));
-        assert!(!is_shared(Some("Audio/Sink"), player(900, "firefox"), LOAF));
-        assert!(!is_shared(None, player(900, "firefox"), LOAF));
+    fn a_node_that_names_no_process_is_its_clients() {
+        // An app that plays through PipeWire itself or ALSA: only its
+        // client names the process.
+        let mut own = graph_playing(playback(Player::default(), Some(5)));
+        own.clients.insert(5, Client::Of(loaf()));
+        let mut other = graph_playing(playback(Player::default(), Some(5)));
+        other.clients.insert(5, Client::Of(player(900, "mpv")));
+
+        assert!(own.links_into(CAPTURE, &loaf()).is_empty());
+        assert_eq!(other.links_into(CAPTURE, &loaf()), linked());
+    }
+
+    #[test]
+    fn a_node_waits_for_its_client_to_say_which_process_it_is() {
+        let mut graph = graph_playing(playback(Player::default(), Some(5)));
+        graph.clients.insert(5, Client::Asked);
+        assert!(graph.links_into(CAPTURE, &loaf()).is_empty());
+
+        graph.clients.insert(5, Client::Of(player(900, "mpv")));
+
+        assert_eq!(graph.links_into(CAPTURE, &loaf()), linked());
+    }
+
+    #[test]
+    fn a_node_whose_client_isnt_shown_is_shared() {
+        let no_client = graph_playing(playback(Player::default(), None));
+        let hidden_client = graph_playing(playback(Player::default(), Some(5)));
+
+        assert_eq!(no_client.links_into(CAPTURE, &loaf()), linked());
+        assert_eq!(hidden_client.links_into(CAPTURE, &loaf()), linked());
+    }
+
+    #[test]
+    fn sound_played_again_is_not_shared() {
+        // The output half of a loopback, a filter chain or an echo
+        // canceller.
+        let graph = graph_playing(Playback {
+            player: Player::default(),
+            client: None,
+            sound: Sound::PlayedAgain,
+        });
+
+        assert!(graph.links_into(CAPTURE, &loaf()).is_empty());
     }
 
     #[test]
@@ -631,38 +809,38 @@ mod unit_tests {
     #[test]
     fn a_node_that_appears_later_is_linked() {
         let mut graph = graph();
-        assert!(graph.links_into(CAPTURE).is_empty());
+        assert!(graph.links_into(CAPTURE, &loaf()).is_empty());
 
-        // An app starts playing: its ports are announced, then it is
-        // found to be another process's.
+        // An app starts playing: its ports are announced, then it
+        // describes itself as another process's.
         graph.ports.insert(21, output(21, 20, Channel::Left));
         graph.ports.insert(22, output(22, 20, Channel::Right));
-        assert!(graph.links_into(CAPTURE).is_empty());
-        graph.shared.insert(20);
+        assert!(graph.links_into(CAPTURE, &loaf()).is_empty());
+        graph.playback.insert(20, playback(player(900, "firefox"), None));
 
-        assert_eq!(graph.links_into(CAPTURE), BTreeSet::from([(21, 11), (22, 12)]));
+        assert_eq!(graph.links_into(CAPTURE, &loaf()), linked());
     }
 
     #[test]
     fn a_node_that_goes_takes_its_links_with_it() {
-        let mut graph = graph();
-        graph.ports.insert(21, output(21, 20, Channel::Left));
-        graph.shared.insert(20);
-        assert_eq!(graph.links_into(CAPTURE), BTreeSet::from([(21, 11)]));
+        let mut graph = graph_playing(playback(player(900, "firefox"), None));
+        assert_eq!(graph.links_into(CAPTURE, &loaf()), linked());
 
         graph.remove(21);
+        graph.remove(22);
         graph.remove(20);
 
-        assert!(graph.links_into(CAPTURE).is_empty());
+        assert!(graph.links_into(CAPTURE, &loaf()).is_empty());
     }
 
     #[test]
-    fn the_capture_streams_own_ports_are_never_linked_to_themselves() {
-        let mut graph = graph();
-        graph.ports.insert(13, output(13, CAPTURE, Channel::Left));
-        graph.shared.insert(CAPTURE);
+    fn a_client_that_goes_is_forgotten() {
+        let mut graph = graph_playing(playback(Player::default(), Some(5)));
+        graph.clients.insert(5, Client::Of(loaf()));
 
-        assert!(graph.links_into(CAPTURE).is_empty());
+        graph.remove(5);
+
+        assert!(graph.clients.is_empty());
     }
 
     #[test]

@@ -362,12 +362,22 @@ system with no capture at all, which Linux no longer is.
   stream's ports to it (left to left, right to right, a single channel to
   both), made as playback streams appear in the registry and for as long
   as the share runs. Loaf's own playback streams are left out: each
-  playback node is asked for its properties, and one whose
-  `application.process.id` is this process and whose
-  `application.process.binary`, where it names one, is this program is
-  not linked. Inside a Flatpak sandbox the id is the sandbox's own count,
-  which another sandboxed app's process can share; the program's name
-  tells them apart. Sound is handed
+  playback node and each client is asked for its properties, and a node
+  is Loaf's when the process it names is this one, by
+  `application.process.id` and, where both name one,
+  `application.process.binary`. A node that plays through `PipeWire`'s
+  Pulse server names its process itself; one that plays through
+  `PipeWire` directly or ALSA names none, and its client (`client.id`)
+  does, so such a node is linked once its client has answered. Inside a
+  Flatpak sandbox the id is the sandbox's own count, which another
+  sandboxed app's process can share; the program's name tells them
+  apart. A playback node that names a `node.link-group` is the output
+  half of a loopback, a filter chain or an echo canceller: it plays again
+  what another app played, which the share already carries, or what a
+  microphone hears, and is not linked. (Checked on `PipeWire` 1.0.5 with
+  WirePlumber: apps playing through Pulse, `PipeWire` and ALSA are
+  linked; `module-loopback`, a filter-chain sink and `module-echo-cancel`
+  are not; EasyEffects makes no playback node of its own.) Sound is handed
   on 10 ms at a time, as the macOS capture hands it. A capture with no
   sound says so (`CaptureEvent::NoSound`, Linux only) before it says it
   is captured, and the share then publishes no sound track.
@@ -485,10 +495,9 @@ what the hands-on pass below checks first:
 - The largest picture the card's VA-API encodes, and how fast the software
   encoder takes a larger one.
 - What the desktop reports when a shared window closes.
-- That `application.process.id` and `application.process.binary` name
-  Loaf on its own playback nodes (`pw-dump` with Loaf in a call, in the
-  Flatpak and out of it), and whether loopback, filter-chain or
-  echo-cancel nodes (`node.link-group`) bring sound in twice.
+- Which way Loaf's own call sound reaches `PipeWire` (Pulse, ALSA or
+  directly), and that it is left out of a share, in the Flatpak and out
+  of it; and that a sandboxed Loaf is shown the other clients.
 - That a buffer negotiated with `DRM_FORMAT_MOD_INVALID` imports to the
   right picture, not only without error.
 - That the keyframe answering libwebrtc's first request reaches the
