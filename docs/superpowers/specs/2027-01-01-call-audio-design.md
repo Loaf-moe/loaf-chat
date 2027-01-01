@@ -272,6 +272,14 @@ Chris, 2027-01-01: "A banner", over ending the call or only logging it.
   and the default changes, we switch to the new default." They hold for
   the input and the output, at the join and during the call, and when a
   stopped stream is opened again.
+- "Default" and the device that happens to be the default are two
+  choices (Chris, 2027-01-01), as core's `DeviceChoice` and the picker
+  already have them: the row "System default (MacBook Pro Speakers)" and
+  the row "MacBook Pro Speakers". The first follows the default wherever
+  it goes. The second stays on that device when the default moves, and
+  falls back only when the device itself isn't available. The crate's
+  open and move calls take the same two-way choice; a backend never
+  turns "default" into a device's name and keeps that.
 - Capture that stops for another reason is the event core has:
   `MediaEvent::MicrophoneNotSent`, with the system's reason.
 - Playback that stops for another reason is first opened again, once,
