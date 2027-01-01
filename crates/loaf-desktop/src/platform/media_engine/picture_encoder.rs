@@ -17,11 +17,11 @@ use loaf_codecs::{
 use loaf_core::calls::{CameraError, ShareError};
 
 /// How many frames a second the camera's track is encoded for.
-const FRAMES_A_SECOND: u32 = 30;
+const FRAME_RATE: FrameRate = FrameRate::new(30).unwrap();
 
 /// The bitrate the camera's track starts at, until the network asks for
 /// another.
-const STARTING_BITS_A_SECOND: u32 = 1_700_000;
+const STARTING_BITRATE: Bitrate = Bitrate::new(1_700_000).unwrap();
 
 /// The name of the thread that encodes the camera's pictures.
 const CAMERA_THREAD: &str = "camera-encoder";
@@ -123,7 +123,7 @@ impl From<NotEncoded> for ShareError {
 }
 
 /// How a track is encoded for pictures of a size.
-type ConfigFor = Box<dyn Fn(Size, Colour) -> Result<EncoderConfig, EncoderError> + Send>;
+type ConfigFor = Box<dyn Fn(Size, Colour) -> EncoderConfig + Send>;
 
 /// What waits for the encoder's thread.
 #[derive(Default)]
@@ -207,7 +207,7 @@ impl PictureEncoder {
     /// [`NotEncoded::Thread`] when the encoder's thread didn't start.
     pub(super) fn start(
         thread: &str,
-        config: impl Fn(Size, Colour) -> Result<EncoderConfig, EncoderError> + Send + 'static,
+        config: impl Fn(Size, Colour) -> EncoderConfig + Send + 'static,
         source: impl EncodedSource,
         report: impl Fn(NotEncoded) + Send + 'static,
     ) -> Result<Self, NotEncoded> {
@@ -264,10 +264,7 @@ impl PictureEncoder {
         not(any(target_os = "linux", test)),
         expect(dead_code, reason = "only the Linux screen share changes how it is encoded")
     )]
-    pub(super) fn encode_as(
-        &self,
-        config: impl Fn(Size, Colour) -> Result<EncoderConfig, EncoderError> + Send + 'static,
-    ) {
+    pub(super) fn encode_as(&self, config: impl Fn(Size, Colour) -> EncoderConfig + Send + 'static) {
         self.shared.change(|waiting| waiting.config = Some(Box::new(config)));
     }
 }
@@ -337,7 +334,7 @@ where
             .filter(|open| open.size == size && open.colour == colour);
         match (opened_for_these, wanted) {
             (None, _) => {
-                let mut encoder = open(config(size, colour)?)?;
+                let mut encoder = open(config(size, colour))?;
                 if let Some(kept) = bitrate {
                     encoder.set_bitrate(kept);
                 }
@@ -370,12 +367,8 @@ where
 }
 
 /// How the camera's track is encoded for pictures of `size` and `colour`.
-fn camera_config(size: Size, colour: Colour) -> Result<EncoderConfig, EncoderError> {
-    let config = FrameRate::new(FRAMES_A_SECOND)
-        .zip(Bitrate::new(STARTING_BITS_A_SECOND))
-        .map(|(frame_rate, bitrate)| EncoderConfig::new(size, colour, frame_rate, bitrate));
-    // The two are constants above zero.
-    config.ok_or(EncoderError::NoEncoder { tried: Vec::new() })
+const fn camera_config(size: Size, colour: Colour) -> EncoderConfig {
+    EncoderConfig::new(size, colour, FRAME_RATE, STARTING_BITRATE)
 }
 
 #[cfg(test)]
@@ -594,14 +587,14 @@ mod unit_tests {
     }
 
     /// A config for pictures of a size at `frames` a second.
-    fn config_at(frames: u32) -> impl Fn(Size, Colour) -> Result<EncoderConfig, EncoderError> + Send + 'static {
+    fn config_at(frames: u32) -> impl Fn(Size, Colour) -> EncoderConfig + Send + 'static {
         move |size, colour| {
-            Ok(EncoderConfig::new(
+            EncoderConfig::new(
                 size,
                 colour,
                 FrameRate::new(frames).unwrap(),
                 Bitrate::new(1_000_000).unwrap(),
-            ))
+            )
         }
     }
 

@@ -607,9 +607,16 @@ pub fn share_error(error: &ShareError) -> String {
             )
         }
         ShareError::Unavailable => "loaf doesn't capture the screen on this system.".to_owned(),
-        ShareError::CaptureLost => "The screen capture stopped, and macOS gave no error.".to_owned(),
+        ShareError::CaptureLost => format!("The screen capture stopped, and {CAPTURING_SYSTEM} gave no error."),
     }
 }
+
+/// What captures the screen on this system, as a sentence names it.
+#[cfg(target_os = "macos")]
+const CAPTURING_SYSTEM: &str = "macOS";
+/// What captures the screen on this system, as a sentence names it.
+#[cfg(not(target_os = "macos"))]
+const CAPTURING_SYSTEM: &str = "the desktop";
 
 /// The line under [`SHARE_DIDNT_START`] for a share the call backend at
 /// `host` didn't take, in the media engine's own `text`.

@@ -363,7 +363,11 @@ system with no capture at all, which Linux no longer is.
   both), made as playback streams appear in the registry and for as long
   as the share runs. Loaf's own playback streams are left out: each
   playback node is asked for its properties, and one whose
-  `application.process.id` is this process is not linked. Sound is handed
+  `application.process.id` is this process and whose
+  `application.process.binary`, where it names one, is this program is
+  not linked. Inside a Flatpak sandbox the id is the sandbox's own count,
+  which another sandboxed app's process can share; the program's name
+  tells them apart. Sound is handed
   on 10 ms at a time, as the macOS capture hands it. A capture with no
   sound says so (`CaptureEvent::NoSound`, Linux only) before it says it
   is captured, and the share then publishes no sound track.
@@ -481,8 +485,9 @@ what the hands-on pass below checks first:
 - The largest picture the card's VA-API encodes, and how fast the software
   encoder takes a larger one.
 - What the desktop reports when a shared window closes.
-- That `application.process.id` names Loaf on its own playback nodes
-  (`pw-dump` with Loaf in a call), and whether loopback, filter-chain or
+- That `application.process.id` and `application.process.binary` name
+  Loaf on its own playback nodes (`pw-dump` with Loaf in a call, in the
+  Flatpak and out of it), and whether loopback, filter-chain or
   echo-cancel nodes (`node.link-group`) bring sound in twice.
 - That a buffer negotiated with `DRM_FORMAT_MOD_INVALID` imports to the
   right picture, not only without error.

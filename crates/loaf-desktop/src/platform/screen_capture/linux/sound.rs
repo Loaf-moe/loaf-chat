@@ -5,9 +5,11 @@
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
 use core::cell::RefCell;
-use std::process;
+use std::ffi::OsStr;
+use std::path::Path;
 use std::sync::mpsc::sync_channel;
 use std::thread::{self, JoinHandle};
+use std::{env, process};
 
 use kodecs_pipewire::channel::{Receiver, Sender, channel};
 use kodecs_pipewire::context::ContextRc;
@@ -119,10 +121,42 @@ impl Port {
     }
 }
 
-/// Whether a node is one the share carries: an app's playback, of a
-/// process other than `own_process`, which is Loaf.
-fn is_shared(media_class: Option<&str>, process: Option<&str>, own_process: u32) -> bool {
-    media_class == Some(PLAYBACK) && process.and_then(|process| process.parse().ok()) != Some(own_process)
+/// A process as `PipeWire`'s clients name the one they play for: its id,
+/// and its program's file name. Inside a Flatpak sandbox the id is the
+/// sandbox's own count, where every app's first process has the same one,
+/// so the program's name tells them apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Player<'name> {
+    /// `application.process.id`.
+    process: Option<u32>,
+    /// `application.process.binary`.
+    program: Option<&'name str>,
+}
+
+impl<'name> Player<'name> {
+    /// The process a node with `props` plays for.
+    fn of(props: &'name DictRef) -> Self {
+        Self {
+            process: props.get(*keys::APP_PROCESS_ID).and_then(|id| id.parse().ok()),
+            program: props.get(*keys::APP_PROCESS_BINARY),
+        }
+    }
+
+    /// Whether this is `loaf`: the same process id, and the same program
+    /// where both name one.
+    fn is(self, loaf: Self) -> bool {
+        let same_program = match (self.program, loaf.program) {
+            (Some(program), Some(loafs)) => program == loafs,
+            (None, _) | (_, None) => true,
+        };
+        self.process.is_some() && self.process == loaf.process && same_program
+    }
+}
+
+/// Whether a node is one the share carries: an app's playback, for a
+/// process other than `loaf`.
+fn is_shared(media_class: Option<&str>, player: Player<'_>, loaf: Player<'_>) -> bool {
+    media_class == Some(PLAYBACK) && !player.is(loaf)
 }
 
 /// The links that carry `playback`, one node's output ports, into
@@ -308,8 +342,12 @@ impl Linking {
                 let (Some(linking), Some(props)) = (linking.upgrade(), info.props()) else {
                     return;
                 };
-                let whose = props.get(*keys::APP_PROCESS_ID);
-                if is_shared(props.get(*keys::MEDIA_CLASS), whose, process::id()) {
+                let program = env::current_exe().ok();
+                let loaf = Player {
+                    process: Some(process::id()),
+                    program: program.as_deref().and_then(Path::file_name).and_then(OsStr::to_str),
+                };
+                if is_shared(props.get(*keys::MEDIA_CLASS), Player::of(props), loaf) {
                     linking.graph.borrow_mut().shared.insert(id);
                     linking.link();
                 }
@@ -499,7 +537,24 @@ mod unit_tests {
     use super::*;
 
     /// This process, as the tests name Loaf.
-    const LOAF: u32 = 4242;
+    const LOAF: Player<'static> = Player {
+        process: Some(4242),
+        program: Some("loaf"),
+    };
+
+    /// The process `id` running `program`.
+    const fn player(id: u32, program: &'static str) -> Player<'static> {
+        Player {
+            process: Some(id),
+            program: Some(program),
+        }
+    }
+
+    /// A node that names no process.
+    const UNNAMED: Player<'static> = Player {
+        process: None,
+        program: None,
+    };
 
     /// The capture stream's node.
     const CAPTURE: u32 = 10;
@@ -533,17 +588,32 @@ mod unit_tests {
 
     #[test]
     fn loafs_own_playback_is_not_shared() {
-        assert!(is_shared(Some(PLAYBACK), Some("900"), LOAF));
-        assert!(!is_shared(Some(PLAYBACK), Some("4242"), LOAF));
+        assert!(is_shared(Some(PLAYBACK), player(900, "firefox"), LOAF));
+        assert!(!is_shared(Some(PLAYBACK), player(4242, "loaf"), LOAF));
         // A node that names no process is some other app's.
-        assert!(is_shared(Some(PLAYBACK), None, LOAF));
+        assert!(is_shared(Some(PLAYBACK), UNNAMED, LOAF));
+    }
+
+    #[test]
+    fn another_sandboxs_process_with_loafs_id_is_shared() {
+        assert!(is_shared(Some(PLAYBACK), player(4242, "firefox"), LOAF));
+    }
+
+    #[test]
+    fn a_process_with_loafs_id_that_names_no_program_is_loaf() {
+        let unnamed_program = Player {
+            process: Some(4242),
+            program: None,
+        };
+
+        assert!(!is_shared(Some(PLAYBACK), unnamed_program, LOAF));
     }
 
     #[test]
     fn a_capture_stream_is_not_shared() {
-        assert!(!is_shared(Some("Stream/Input/Audio"), Some("900"), LOAF));
-        assert!(!is_shared(Some("Audio/Sink"), Some("900"), LOAF));
-        assert!(!is_shared(None, Some("900"), LOAF));
+        assert!(!is_shared(Some("Stream/Input/Audio"), player(900, "firefox"), LOAF));
+        assert!(!is_shared(Some("Audio/Sink"), player(900, "firefox"), LOAF));
+        assert!(!is_shared(None, player(900, "firefox"), LOAF));
     }
 
     #[test]

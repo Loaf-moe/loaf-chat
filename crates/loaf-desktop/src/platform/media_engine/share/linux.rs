@@ -12,8 +12,8 @@ use livekit::track::{LocalTrack, LocalVideoTrack, TrackSource};
 use livekit::webrtc::rtp_sender::VideoEncoderBackend;
 use livekit::webrtc::video_source::RtcVideoSource;
 use livekit::webrtc::video_source::native::NativeVideoSource;
-use loaf_codecs::{Bitrate, CapturedPicture, Colour, EncoderConfig, EncoderError, FrameRate, Size};
-use loaf_core::calls::{ShareError, ShareQuality};
+use loaf_codecs::{Bitrate, CapturedPicture, Colour, EncoderConfig, FrameRate, Size};
+use loaf_core::calls::{ShareError, ShareFrameRate, ShareQuality};
 use loaf_core::ports::media_engine::ShareUnsent;
 use tokio::select;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -30,31 +30,58 @@ use crate::ui::video::VideoFeed;
 /// The name of the thread the share's pictures are encoded on.
 const ENCODER_THREAD: &str = "share-encoder";
 
+/// The bitrates a share starts at, at 15, 30 and 60 frames a second (0.6,
+/// 1 and 1.5 times as much), for pictures of up to 720, 1080 and 1440
+/// rows and for taller ones.
+const STARTING_BITRATES: [[Bitrate; 3]; 4] = [
+    [
+        Bitrate::new(900_000).unwrap(),
+        Bitrate::new(1_500_000).unwrap(),
+        Bitrate::new(2_250_000).unwrap(),
+    ],
+    [
+        Bitrate::new(1_800_000).unwrap(),
+        Bitrate::new(3_000_000).unwrap(),
+        Bitrate::new(4_500_000).unwrap(),
+    ],
+    [
+        Bitrate::new(3_000_000).unwrap(),
+        Bitrate::new(5_000_000).unwrap(),
+        Bitrate::new(7_500_000).unwrap(),
+    ],
+    [
+        Bitrate::new(4_800_000).unwrap(),
+        Bitrate::new(8_000_000).unwrap(),
+        Bitrate::new(12_000_000).unwrap(),
+    ],
+];
+
+/// The frame rates a share is encoded for: 15, 30 and 60 frames a second.
+const FRAME_RATES: [FrameRate; 3] = [
+    FrameRate::new(15).unwrap(),
+    FrameRate::new(30).unwrap(),
+    FrameRate::new(60).unwrap(),
+];
+
 /// How the share's track is encoded at `quality` for pictures of a size:
 /// at the quality's frame rate, starting at a bitrate that goes with the
 /// picture's rows and that rate until `LiveKit` asks for another.
-fn share_config(
-    quality: ShareQuality,
-) -> impl Fn(Size, Colour) -> Result<EncoderConfig, EncoderError> + Send + 'static {
+fn share_config(quality: ShareQuality) -> impl Fn(Size, Colour) -> EncoderConfig + Send + 'static {
     move |size, colour| {
-        let frames = u32::from(quality.frame_rate.frames_a_second());
-        // At 15, 30 and 60 frames a second: 0.6, 1 and 1.5 times as much.
-        let (at_15, at_30, at_60): (u32, u32, u32) = match size.height() {
-            ..=720 => (900_000, 1_500_000, 2_250_000),
-            721..=1080 => (1_800_000, 3_000_000, 4_500_000),
-            1081..=1440 => (3_000_000, 5_000_000, 7_500_000),
-            _ => (4_800_000, 8_000_000, 12_000_000),
+        let [up_to_720, up_to_1080, up_to_1440, taller] = STARTING_BITRATES;
+        let [at_15, at_30, at_60] = match size.height() {
+            ..=720 => up_to_720,
+            721..=1080 => up_to_1080,
+            1081..=1440 => up_to_1440,
+            _ => taller,
         };
-        let bits = match frames {
-            ..=15 => at_15,
-            16..=30 => at_30,
-            _ => at_60,
+        let [fps_15, fps_30, fps_60] = FRAME_RATES;
+        let (frame_rate, bitrate) = match quality.frame_rate {
+            ShareFrameRate::Fps15 => (fps_15, at_15),
+            ShareFrameRate::Fps30 => (fps_30, at_30),
+            ShareFrameRate::Fps60 => (fps_60, at_60),
         };
-        let config = FrameRate::new(frames)
-            .zip(Bitrate::new(bits))
-            .map(|(frame_rate, bitrate)| EncoderConfig::new(size, colour, frame_rate, bitrate));
-        // Both are above zero for every quality.
-        config.ok_or(EncoderError::NoEncoder { tried: Vec::new() })
+        EncoderConfig::new(size, colour, frame_rate, bitrate)
     }
 }
 
@@ -270,8 +297,8 @@ fn route_events(
 
 #[cfg(test)]
 mod unit_tests {
-    use loaf_codecs::{Matrix, Range};
-    use loaf_core::calls::{ShareFrameRate, ShareResolution};
+    use loaf_codecs::{EncoderError, Matrix, Range};
+    use loaf_core::calls::ShareResolution;
 
     use super::*;
 
@@ -283,7 +310,7 @@ mod unit_tests {
             frame_rate,
         };
         let bt709 = Colour::new(Matrix::Bt709, Range::Limited);
-        let config = share_config(quality)(Size::new(width, height).unwrap(), bt709).unwrap();
+        let config = share_config(quality)(Size::new(width, height).unwrap(), bt709);
         config.bitrate().bits_a_second()
     }
 
