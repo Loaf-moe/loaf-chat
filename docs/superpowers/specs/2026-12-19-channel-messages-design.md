@@ -134,12 +134,29 @@ All of this is drawn on the wires' Messages page, light and dark.
 - **Day labels.** Each day that has messages opens with a label in
   `eyebrow` with a hairline to its right: "Today", "Yesterday", or the
   date written "Dec 10, 2026". Days are local days.
-- **Text and notices** (`m.text`, `m.notice`) show their plain-text body.
-  A formatted message shows the plain text it carries, which is usually
-  the markdown the person typed.
+- **Text and notices** (`m.text`, `m.notice`) show their formatted body
+  when they carry Matrix HTML (`org.matrix.custom.html`) with anything
+  left to show, else their plain-text body. Formatted text keeps the
+  spec's tags and attributes, drops the reply fallback, scripts and
+  styles, shows an image as its alt text, and links only to http, https
+  and mailto; a link opens in the browser. A plain-text body's http and
+  https links are links too, without the punctuation after them or a
+  closing bracket they didn't open.
+- **Spoilers** (`<span data-mx-spoiler>`) draw covered by an `ink-muted`
+  block the width of their words, after their reason in italics when the
+  sender gave one. A click on the block shows that spoiler alone, for as
+  long as Loaf runs, the room left and opened again included; an edit
+  covers it again. A link inside a covered spoiler is only its words
+  until it shows.
 - **Emotes** (`m.emote`) stand on their own line: the sender's name then
   the action, "Mika waves", in Lora italic and `ink-muted`, with no avatar,
-  name header or time, lined up with the message text.
+  name header or time, lined up with the message text. An action in Matrix
+  HTML keeps its formatting inline in that line, as messages do, spoilers
+  included.
+- **Bridged people.** Someone a bridge brings in from Discord carries a
+  small Discord mark in `ink-muted`: after their name on a run's first
+  message, before the line of an emote. Resting the pointer on it reads
+  "from Discord".
 - **Images** (`m.image`) show in a box at their shape, at most 400×320
   and never grown, with the sender's blurred preview (blurhash) until the
   server's thumbnail arrives. A click shows the whole file over the window
@@ -159,20 +176,26 @@ All of this is drawn on the wires' Messages page, light and dark.
   fetched and the row says which hosts Loaf loads GIFs from. The
   link-previews setting doesn't apply: the GIF is the message. One whose
   content has no https link shows as any other unknown event.
-- **A message that is only one https link** shows the image its page
-  offers (`og:image`, else `twitter:image`), drawn like an image: a GIF
-  plays, and a click shows it full size. The link's words show while the
-  page is fetched, then a plain box at the image size the page gives
-  (`og:image:width`/`height`), or the words still when it gives none,
-  while the image is. Loaf fetches the page and image
-  itself, not through the homeserver (whose preview whitelist can't hold
-  every GIF site), over https from public addresses only, so a message
-  can't make the reader's Loaf reach a device on their network. A preview
-  once fetched is kept for the session. A link that can't be previewed shows its
-  words with a quiet line under them naming the host and why. A setting
-  turns previews off; they are on until it is picked, and with them off
-  the link shows as words and nothing is fetched. The page's `og:video` is
-  read for when Loaf plays video.
+- **A message that is only one https link** always shows its link, and
+  a preview under it when there is one. First Loaf asks the homeserver
+  (`/preview_url`), which previews only the sites it allows; its preview
+  is a card: the site's name, the page's title, two lines of its
+  description, and its image, which a click shows full size. Data with
+  neither a title nor an image is no preview. When the server has none,
+  a link to a GIF site (tenor.com, giphy.com, klipy.com, and their
+  subdomains) shows the GIF its page offers (`og:image`, else
+  `twitter:image`), under the link and drawn like an image: it plays, and
+  a click shows it full size. Its box comes at the size the page gives
+  (`og:image:width`/`height`), or with the GIF when the page gives none.
+  Loaf fetches a GIF site's page and image itself, over https from public
+  addresses only, so a message can't make the reader's Loaf reach a device
+  on their network. Any other link, and one whose preview fails, shows
+  the link alone; failures are logged. A message from Discord through a
+  bridge gets no preview from Loaf: Discord's own embed comes with it. A
+  preview once found is kept for the session. A setting turns previews
+  off; they are on until it is picked, and with them off the link shows
+  alone and nothing is asked or fetched. The page's `og:video` is read for
+  when Loaf plays video.
 - **Everything else** shows as its JSON exactly as the server sent it, in
   `code` on a `danger-soft` block led by an alert icon, under the sender's
   avatar and name like any message, and in a run like any message. This
@@ -264,8 +287,8 @@ pub struct Message {
 }
 
 pub enum MessageContent {
-    Text(Text),        // m.text: its plain body
-    Notice(Notice),    // m.notice: its plain body
+    Text(Text),        // m.text: its plain body, and its formatted text
+    Notice(Notice),    // m.notice: its plain body, and its formatted text
     Image(Image),      // m.image: caption, size, blurhash, where its file is
     Unknown(Unknown),  // anything else: the event's JSON as sent
 }
@@ -276,12 +299,16 @@ pub struct Emote {
     pub sent: Timestamp,
     /// What follows the name: "waves".
     pub action: String,
+    /// The action with its formatting, when it has any that shows.
+    pub formatted: Option<Formatted>,
 }
 
 pub struct Sender {
     pub id: UserId,
     /// Their display name in this room, when they have one.
     pub name: Option<String>,
+    /// The network a bridge brought them in from.
+    pub network: Option<Network>,  // Discord
 }
 ```
 
@@ -290,6 +317,15 @@ pub struct Sender {
   the slice that first draws it.
 - `Unknown` holds the event's JSON as the server sent it, unparsed and
   unformatted.
+- `Sender::network` comes from the room's bridges. Sync doesn't carry
+  bridge state, so the core asks the server for the room's state when a
+  timeline opens, and rows mark their senders once it answers; a failed
+  ask is logged and marks no one. A bridge is an `m.bridge` or
+  `uk.half-shot.bridge` event naming a bridge bot and protocol
+  `discord`. Its bot is from that network, and so is anyone on the bot's
+  server named with the bot's name up to its last `_` (OOYE's
+  `_ooye_bot` brings in `_ooye_…`); a bot without `_` in its name brings
+  in only itself.
 - `Image` holds its caption (the body), its size in pixels when the sender
   gave one inside 1 to 32 768 a side (`PixelSize`), the sender's blurhash,
   and `ImageMedia`, which says where the file is and hides the SDK's

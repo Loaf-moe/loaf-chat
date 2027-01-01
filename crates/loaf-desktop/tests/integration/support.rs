@@ -10,7 +10,10 @@ use std::sync::Mutex;
 use std::thread::sleep;
 use std::time::Instant;
 
-use gpui::{Bounds, Modifiers, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px};
+use gpui::{
+    Bounds, Modifiers, Pixels, PlatformTextSystem, Point, ScrollDelta, ScrollEvent, TestAppContext, TestDispatcher,
+    VisualTestContext, point, px,
+};
 use loaf_core::core::{AppState, CoreConfig, Platform};
 use loaf_core::fakes::{FakeMediaEngine, FakeSecretStore, FakeSettingsStore, FakeWebPages, ScriptedAuthBrowser};
 use loaf_core::ports::secret_store::SecretStore as _;
@@ -704,4 +707,65 @@ pub fn type_into(cx: &mut VisualTestContext, field: &str, text: &str) {
     click(cx, &self::field(field));
     cx.simulate_keystrokes(CLEAR_FIELD);
     cx.simulate_input(text);
+}
+
+/// A test app whose windows shape and paint text as the platform's own text
+/// system does, with Loaf's fonts once `init` registers them.
+pub fn real_text() -> TestAppContext {
+    TestAppContext::build_with_text_system(TestDispatcher::new(0), None, platform_text())
+}
+
+/// The text system GPUI's Linux platform builds, without the machine's fonts.
+#[cfg(target_os = "linux")]
+fn platform_text() -> Arc<dyn PlatformTextSystem> {
+    Arc::new(gpui_wgpu::CosmicTextSystem::new_without_system_fonts("Outfit"))
+}
+
+/// The text system GPUI's macOS platform builds.
+#[cfg(target_os = "macos")]
+fn platform_text() -> Arc<dyn PlatformTextSystem> {
+    Arc::new(gpui_apple::AppleTextSystem::new())
+}
+
+/// The glyphs painted with ink whose centres lie inside `bounds`, in window
+/// pixels, grouped into lines from top to bottom, each left to right.
+#[expect(
+    clippy::float_arithmetic,
+    reason = "scaled pixels back to window pixels; half a glyph's height"
+)]
+pub fn glyph_lines(cx: &mut VisualTestContext, bounds: Bounds<Pixels>) -> Vec<Vec<Bounds<Pixels>>> {
+    let mut glyphs: Vec<Bounds<Pixels>> = cx.update(|window, _| {
+        let scale = window.scale_factor();
+        window
+            .painted_sprites()
+            .into_iter()
+            .filter(|sprite| sprite.color.a > 0.0)
+            .map(|sprite| {
+                let drawn = sprite.bounds;
+                Bounds::new(
+                    point(px(drawn.origin.x.0 / scale), px(drawn.origin.y.0 / scale)),
+                    gpui::size(px(drawn.size.width.0 / scale), px(drawn.size.height.0 / scale)),
+                )
+            })
+            .filter(|glyph| bounds.contains(&glyph.center()))
+            .collect()
+    });
+    let tallest = glyphs
+        .iter()
+        .map(|glyph| glyph.size.height.as_f32())
+        .fold(0.0, f32::max);
+    glyphs.sort_by(|one, other| one.center().y.as_f32().total_cmp(&other.center().y.as_f32()));
+    let mut lines: Vec<Vec<Bounds<Pixels>>> = Vec::new();
+    for glyph in glyphs {
+        match lines.last_mut() {
+            Some(line) if (glyph.center().y.as_f32() - line[0].center().y.as_f32()).abs() < tallest / 2.0 => {
+                line.push(glyph);
+            }
+            _ => lines.push(vec![glyph]),
+        }
+    }
+    for line in &mut lines {
+        line.sort_by(|one, other| one.origin.x.as_f32().total_cmp(&other.origin.x.as_f32()));
+    }
+    lines
 }

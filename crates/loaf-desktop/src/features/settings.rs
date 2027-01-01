@@ -11,7 +11,7 @@ use gpui::{
 };
 #[cfg(all(target_os = "linux", feature = "pipewire"))]
 use loaf_core::calls::MicrophoneProcessing;
-use loaf_core::settings::{Appearance, LinkPreviews, Motion, Settings, SettingsError};
+use loaf_core::settings::{Appearance, DevMode, LinkPreviews, Motion, Settings, SettingsError};
 
 use crate::bridge::{Bridge, ObservedCall, ObservedSettings};
 use crate::messages;
@@ -99,6 +99,8 @@ enum Pick {
     Motion(Motion),
     /// On or off.
     LinkPreviews(LinkPreviews),
+    /// On or off.
+    DevMode(DevMode),
 }
 
 /// Leaving the page, by back or Escape.
@@ -161,6 +163,7 @@ impl SettingsScreen {
                 Pick::Appearance(appearance) => settings.set_appearance(appearance).await,
                 Pick::Motion(motion) => settings.set_motion(motion).await,
                 Pick::LinkPreviews(link_previews) => settings.set_link_previews(link_previews).await,
+                Pick::DevMode(dev_mode) => settings.set_dev_mode(dev_mode).await,
             };
             drop(this.update(cx, |this, cx| {
                 this.refused = kept.err();
@@ -298,7 +301,9 @@ impl Render for SettingsScreen {
                                                 .tone(Tone::Muted),
                                         ),
                                 )
-                                .children(self.microphone_section(cx)),
+                                .children(self.microphone_section(cx))
+                                .child(ListSection::new(messages::DEV_MODE))
+                                .child(self.dev_mode_section(cx)),
                         ),
                 ),
         )
@@ -306,6 +311,23 @@ impl Render for SettingsScreen {
 }
 
 impl SettingsScreen {
+    /// The switch for the tools for looking inside Loaf, and what it means.
+    fn dev_mode_section(&self, cx: &Context<Self>) -> impl IntoElement {
+        let on = self.observed.read(cx).settings().dev_mode() == DevMode::On;
+        let this = cx.entity().downgrade();
+        let switch = Switch::new("dev-mode", messages::DEV_MODE, on).on_toggle(move |on, _, cx| {
+            let dev_mode = if on { DevMode::On } else { DevMode::Off };
+            drop(this.update(cx, |this, cx| this.pick(Pick::DevMode(dev_mode), cx)));
+        });
+        div()
+            .pb(SPACE_4)
+            .flex()
+            .flex_col()
+            .gap(SPACE_2)
+            .child(switch)
+            .child(Text::new(TextStyle::BodySm, messages::DEV_MODE_HINT).tone(Tone::Muted))
+    }
+
     /// The microphone's processes, each with its switch, under one for
     /// them all; `None` while no one is signed in.
     #[cfg(all(target_os = "linux", feature = "pipewire"))]

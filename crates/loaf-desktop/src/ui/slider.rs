@@ -445,6 +445,17 @@ mod unit_tests {
         point(track.left() + track.size.width * share, track.center().y)
     }
 
+    /// Asserts the thumb's centre sits within a pixel of `share` of the way
+    /// along `track`: a pressed thumb's edges snap to half pixels as it grows.
+    fn assert_thumb_at(cx: &mut VisualTestContext, track: Bounds<Pixels>, share: f32) {
+        let thumb = bounds(cx, "slider volume thumb").center().x;
+        let wanted = along(track, share).x;
+        assert!(
+            (thumb - wanted).abs() <= px(1.0),
+            "thumb at {thumb:?}, wanted {wanted:?}"
+        );
+    }
+
     #[gpui::test]
     fn a_click_on_the_track_reports_the_value_there(cx: &mut TestAppContext) {
         let (_, reported, cx) = open(cx, page(80, 100));
@@ -470,7 +481,7 @@ mod unit_tests {
         cx.simulate_mouse_up(along(track, 0.75), MouseButton::Left, Modifiers::none());
 
         assert_eq!(reported.borrow().last(), Some(&75));
-        assert_eq!(bounds(cx, "slider volume thumb").center().x, along(track, 0.75).x);
+        assert_thumb_at(cx, track, 0.75);
     }
 
     #[gpui::test]
@@ -484,7 +495,7 @@ mod unit_tests {
 
         cx.simulate_click(along(track, 0.25), Modifiers::none());
 
-        assert_eq!(bounds(cx, "slider volume thumb").center().x, along(track, 0.25).x);
+        assert_thumb_at(cx, track, 0.25);
     }
 
     #[gpui::test]
@@ -498,7 +509,7 @@ mod unit_tests {
         });
         cx.run_until_parked();
 
-        assert_eq!(bounds(cx, "slider volume thumb").center().x, along(track, 0.2).x);
+        assert_thumb_at(cx, track, 0.2);
         assert!(reported.borrow().is_empty());
     }
 
@@ -547,7 +558,7 @@ mod unit_tests {
         // the thumb.
         cx.simulate_click(along(track, 0.52), Modifiers::none());
         assert_eq!(*reported.borrow(), [100]);
-        assert_eq!(bounds(cx, "slider volume thumb").center().x, along(track, 0.5).x);
+        assert_thumb_at(cx, track, 0.5);
         cx.simulate_click(along(track, 0.6), Modifiers::none());
         assert_eq!(*reported.borrow(), [100, 120]);
     }

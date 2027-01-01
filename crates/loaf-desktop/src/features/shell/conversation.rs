@@ -4,34 +4,46 @@
 
 mod pictures;
 
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::sync::Arc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, IntoElement, ParentElement, Render, SharedString,
-    Styled as _, Subscription, Task, WeakEntity, Window, div, prelude::FluentBuilder as _,
+    AnchoredPositionMode, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Global,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render,
+    SharedString, Styled as _, Subscription, Task, WeakEntity, Window, anchored, deferred, div,
+    prelude::FluentBuilder as _, px,
 };
 
 use super::room::Room;
 use gpui_component::input::TextareaState;
 use loaf_core::links::LoneLink;
 use loaf_core::rooms::RoomId;
+use loaf_core::settings::DevMode;
 use loaf_core::timeline::{
-    Date, Delivery, Image, ImageWanted, Load, MessageContent, OlderLoad, PixelSize, QueueError, RunPlace, SendError,
-    Sender, Timeline, TimelineRow, TimelineState, Unsent,
+    Date, Delivery, EventId, Formatted, Image, ImageWanted, Load, MessageContent, Network, OlderLoad, PixelSize,
+    QueueError, RunPlace, SendError, Sender, Timeline, TimelineRow, TimelineState, Unsent,
 };
 use pictures::{Changed, LinkShown, Pictures, load, pixels_of, release};
 
-use crate::bridge::{Bridge, ObservedTimeline, TimelineChange};
+use crate::bridge::{Bridge, ObservedSettings, ObservedTimeline, TimelineChange};
 use crate::messages;
 use crate::ui::lightbox::Lightbox;
+use crate::ui::link_card::LinkCard;
 use crate::ui::list_row::Lead;
-use crate::ui::message::{DayLabel, EmoteRow, LoadNotice, MessageBody, MessageRow, Remedy};
+use crate::ui::menu::Menu;
+use crate::ui::message::{DayLabel, EmoteRow, LinkPreview, LoadNotice, MessageBody, MessageRow, Remedy};
 use crate::ui::message_box::MessageBox;
 use crate::ui::message_list::{ListChange, MessageList, MessageListState};
 use crate::ui::pane_header::PaneHeader;
 use crate::ui::picture::{LARGEST, Picture, PictureState, fit};
+use crate::ui::popover::Popover;
+use crate::ui::rich_text::Spoilers;
+use crate::ui::source_view::{SourceState, SourceView};
 use crate::ui::text::{Text, TextStyle, Tone};
 use crate::ui::theme::SPACE_4;
+
+/// How wide a message's menu is.
+const MENU_WIDTH: f32 = 200.0;
 
 /// One room's messages, beside the column its row was picked in.
 pub struct Conversation {
@@ -53,6 +65,16 @@ pub struct Conversation {
     pictures: Entity<Pictures>,
     /// The image shown full size over the window.
     viewing: Option<Viewing>,
+    /// Whether the tools for looking inside the app show.
+    dev_mode: DevMode,
+    /// The menu a right-click on a message opened.
+    menu: Option<MessageMenu>,
+    /// A message's source shown over the window.
+    source: Option<ShowingSource>,
+    /// The app's settings, which say whether dev mode is on.
+    _settings: Entity<ObservedSettings>,
+    /// Follows dev mode as the settings change.
+    _dev_mode: Subscription,
     /// Applies the rows' changes to the list, loads older messages as the
     /// rows, the load state and the scroll change, and measures a row
     /// again when its image arrives.
@@ -79,6 +101,28 @@ struct Viewing {
     /// when it draws the conversation's own whole file, which the
     /// conversation keeps and frees.
     loading: Option<Task<()>>,
+}
+
+/// The menu of a message, open where it was right-clicked.
+struct MessageMenu {
+    /// The message's event.
+    event: EventId,
+    /// What names its row.
+    id: SharedString,
+    /// Where in the window the pointer was.
+    at: Point<Pixels>,
+}
+
+/// A message's source, shown over the window.
+struct ShowingSource {
+    /// What names its row.
+    id: SharedString,
+    /// What it shows.
+    state: SourceState,
+    /// Takes Escape while it shows.
+    focus: FocusHandle,
+    /// Fetches the source, dropped as it closes.
+    _loading: Task<()>,
 }
 
 /// What the room's queue is asked to do with a message.
@@ -111,6 +155,9 @@ impl Conversation {
             state
         });
         let pictures = cx.new(|cx| Pictures::new(timeline.clone(), server.clone(), cx));
+        let core = Arc::clone(cx.global::<Bridge>().core());
+        let settings = Bridge::observe_settings(core.settings(), cx);
+        let dev_mode = settings.read(cx).settings().dev_mode();
         let count = timeline.read(cx).rows().len();
         let list = cx.new(|cx| {
             let mut list = MessageListState::new(cx);
@@ -158,6 +205,17 @@ impl Conversation {
             queue_error: None,
             pictures,
             viewing: None,
+            dev_mode,
+            menu: None,
+            source: None,
+            _dev_mode: cx.observe(&settings, |this, settings, cx| {
+                this.dev_mode = settings.read(cx).settings().dev_mode();
+                if this.dev_mode == DevMode::Off {
+                    this.menu = None;
+                }
+                cx.notify();
+            }),
+            _settings: settings,
             _following: following,
             _release: cx.on_release(|this, cx| {
                 if let Some(viewing) = this.viewing.take() {
@@ -231,6 +289,34 @@ impl Conversation {
             }));
         })
         .detach();
+    }
+
+    /// Shows spoiler `spoiler` of message `id` while it reads `formatted`,
+    /// for as long as Loaf runs.
+    fn reveal(&mut self, id: &SharedString, formatted: &Formatted, spoiler: usize, cx: &mut Context<Self>) {
+        let revealed = cx.default_global::<RevealedSpoilers>();
+        let shown = revealed.0.entry(id.clone()).or_insert_with(|| Revealed {
+            formatted: formatted.clone(),
+            spoilers: BTreeSet::new(),
+        });
+        if shown.formatted != *formatted {
+            *shown = Revealed {
+                formatted: formatted.clone(),
+                spoilers: BTreeSet::new(),
+            };
+        }
+        shown.spoilers.insert(spoiler);
+        let index = self
+            .timeline
+            .read(cx)
+            .rows()
+            .iter()
+            .position(|row| row.id() == Some(id));
+        if let Some(index) = index {
+            self.list
+                .update(cx, |list, cx| list.apply(ListChange::Set { index }, cx));
+        }
+        cx.notify();
     }
 
     /// Shows message `id`'s `image` full size: the whole file the
@@ -328,6 +414,98 @@ impl Conversation {
         ))
     }
 
+    /// Opens the menu of message `id`, event `event`, at `at`.
+    fn open_menu(&mut self, event: EventId, id: SharedString, at: Point<Pixels>, cx: &mut Context<Self>) {
+        self.menu = Some(MessageMenu { event, id, at });
+        cx.notify();
+    }
+
+    /// Closes the open menu.
+    fn close_menu(&mut self, cx: &mut Context<Self>) {
+        self.menu = None;
+        cx.notify();
+    }
+
+    /// Shows the source of the message whose menu is open, and closes the
+    /// menu.
+    fn view_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu) = self.menu.take() else {
+            return;
+        };
+        let fetching = self.timeline.read(cx).source(&menu.event, cx);
+        let named = menu.id.clone();
+        let loading = cx.spawn(async move |this, cx| {
+            let state = match fetching.await {
+                Ok(source) => SourceState::Shown {
+                    original: source.original.into(),
+                    latest_edit: source.latest_edit.map(SharedString::from),
+                },
+                Err(error) => SourceState::Failed(messages::source_not_shown(&error).into()),
+            };
+            // A source already closed shows nothing.
+            drop(this.update(cx, |this, cx| {
+                if let Some(source) = this.source.as_mut().filter(|source| source.id == named) {
+                    source.state = state;
+                    cx.notify();
+                }
+            }));
+        });
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        self.source = Some(ShowingSource {
+            id: menu.id,
+            state: SourceState::Loading,
+            focus,
+            _loading: loading,
+        });
+        cx.notify();
+    }
+
+    /// Closes the source shown, and hands the focus back to the box.
+    fn close_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.source = None;
+        self.message_box.update(cx, |state, cx| state.focus(window, cx));
+        cx.notify();
+    }
+
+    /// The open message menu, floating where it was opened.
+    fn draw_menu(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let menu = self.menu.as_ref()?;
+        let (close, pick) = (cx.weak_entity(), cx.weak_entity());
+        let rows = Menu::new("message", vec![messages::VIEW_SOURCE.into()], None).on_pick(move |_, window, cx| {
+            drop(pick.update(cx, |conversation, cx| conversation.view_source(window, cx)));
+        });
+        let popover = Popover::menu(format!("message {}", menu.id), div(), px(MENU_WIDTH))
+            .open(true)
+            .on_close(move |_, cx| {
+                drop(close.update(cx, Conversation::close_menu));
+            })
+            .child(rows);
+        Some(
+            deferred(
+                anchored()
+                    .position_mode(AnchoredPositionMode::Window)
+                    .position(menu.at)
+                    .child(div().w(px(MENU_WIDTH)).child(popover)),
+            )
+            .into_any_element(),
+        )
+    }
+
+    /// The source shown over the window, when one is.
+    fn draw_source(&self, cx: &Context<Self>) -> Option<SourceView> {
+        let source = self.source.as_ref()?;
+        let conversation = cx.weak_entity();
+        Some(SourceView::new(
+            source.id.clone(),
+            source.state.clone(),
+            source.focus.clone(),
+            move |window, cx| {
+                drop(conversation.update(cx, |conversation, cx| conversation.close_source(window, cx)));
+            },
+        ))
+    }
+
     /// Puts `text` back in the box, on a line of its own under what the
     /// box holds, with the cursor after it.
     fn put_back(&self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -365,13 +543,21 @@ impl Conversation {
         let server = self.server.clone();
         let above = self.server.clone();
         let today = Date::today();
+        let dev_mode = self.dev_mode == DevMode::On;
         MessageList::new(
             "messages",
             &self.list,
             move |index, window, cx| {
                 rows.read(cx).rows().get(index).cloned().map_or_else(
                     || div().into_any_element(),
-                    |row| row.draw(today, &server, &conversation, &pictures, window, cx),
+                    |row| {
+                        let drawn = row.draw(today, &server, &conversation, &pictures, window, cx);
+                        if dev_mode {
+                            row.offering_menu(drawn, &conversation)
+                        } else {
+                            drawn
+                        }
+                    },
                 )
             },
             move |_, cx| draw_older_notice(&slot.read(cx).state().older, &above),
@@ -440,8 +626,8 @@ fn under(held: &str, text: &str) -> String {
 /// How a shown message stands with the server.
 #[derive(Clone)]
 enum ShownDelivery {
-    /// The server holds it.
-    Sent,
+    /// The server holds it as this event.
+    Sent(EventId),
     /// It is in the queue, not yet sent.
     Sending,
     /// It is in the queue as `unsent`, and the last try at sending it
@@ -458,7 +644,7 @@ impl From<&Delivery> for ShownDelivery {
     /// What the list keeps of `delivery`.
     fn from(delivery: &Delivery) -> Self {
         match delivery {
-            Delivery::Sent(_) => Self::Sent,
+            Delivery::Sent(event) => Self::Sent(event.clone()),
             Delivery::Sending(_) => Self::Sending,
             Delivery::Failed(unsent, error) => Self::Failed {
                 unsent: unsent.clone(),
@@ -474,7 +660,7 @@ impl ShownDelivery {
     /// have `conversation` send it again or delete it.
     fn show_on(&self, row: MessageRow, server: &str, conversation: &WeakEntity<Conversation>) -> MessageRow {
         match self {
-            Self::Sent => row,
+            Self::Sent(_) => row,
             Self::Sending => row.sending(),
             Self::Failed { unsent, error } => {
                 let (unsent, conversation) = (unsent.clone(), conversation.clone());
@@ -489,20 +675,59 @@ impl ShownDelivery {
     }
 }
 
+/// The spoilers shown while Loaf runs, by the message that holds them.
+#[derive(Default)]
+struct RevealedSpoilers(BTreeMap<SharedString, Revealed>);
+
+impl Global for RevealedSpoilers {}
+
+/// A message's spoilers shown: their numbers, while it reads `formatted`;
+/// an edit covers them again.
+struct Revealed {
+    /// What the message read when they were shown.
+    formatted: Formatted,
+    /// Their numbers.
+    spoilers: BTreeSet<usize>,
+}
+
+/// Message `id`'s spoilers while it reads `formatted`: those shown so
+/// far, a click on another revealed through `conversation`.
+fn spoilers_of(
+    id: &SharedString,
+    formatted: &Formatted,
+    conversation: &WeakEntity<Conversation>,
+    cx: &App,
+) -> Spoilers {
+    let revealed = cx
+        .try_global::<RevealedSpoilers>()
+        .and_then(|revealed| revealed.0.get(id))
+        .filter(|shown| shown.formatted == *formatted)
+        .map_or_else(BTreeSet::new, |shown| shown.spoilers.clone());
+    let (named, reading, conversation) = (id.clone(), formatted.clone(), conversation.clone());
+    let on_reveal = Arc::new(move |spoiler, cx: &mut App| {
+        drop(conversation.update(cx, |conversation, cx| {
+            conversation.reveal(&named, &reading, spoiler, cx);
+        }));
+    });
+    Spoilers::new(revealed, on_reveal)
+}
+
 /// What a shown message holds.
 #[derive(Clone)]
 enum ShownBody {
     /// Words, or what stands in for an event Loaf can't draw.
     Words(MessageBody),
+    /// Words with formatting, their spoilers as revealed when drawn.
+    Formatted(Formatted),
     /// An image, drawn as it arrives.
     Image(Arc<Image>),
     /// A message that is only a link: the image its page offers, else the
-    /// link's words.
+    /// link.
     Link {
         /// The link.
         link: LoneLink,
-        /// The message's words.
-        words: SharedString,
+        /// The message's words, the link in them.
+        words: Formatted,
     },
 }
 
@@ -529,6 +754,8 @@ enum ShownRow {
         name: SharedString,
         /// When it was sent, on the clock.
         time: SharedString,
+        /// The network a bridge brought the sender in from.
+        network: Option<Network>,
         /// What it says.
         body: ShownBody,
         /// How it stands with the server.
@@ -550,7 +777,23 @@ enum ShownRow {
         id: SharedString,
         /// The sender's name, then the action.
         line: SharedString,
+        /// The sender's name, as the line leads with it.
+        name: SharedString,
+        /// The action with its formatting, when it has any.
+        formatted: Option<Formatted>,
+        /// The network a bridge brought the sender in from.
+        network: Option<Network>,
+        /// The event.
+        event: EventId,
     },
+}
+
+/// A message's words: formatted when it has formatting, else `body`.
+fn words(body: &str, formatted: Option<&Formatted>) -> ShownBody {
+    formatted.map_or_else(
+        || ShownBody::Words(MessageBody::Text(body.to_owned().into())),
+        |formatted| ShownBody::Formatted(formatted.clone()),
+    )
 }
 
 impl From<&TimelineRow> for ShownRow {
@@ -565,14 +808,11 @@ impl From<&TimelineRow> for ShownRow {
                 let id = message.id().to_owned().into();
                 let delivery = ShownDelivery::from(&message.delivery);
                 let body = match &message.content {
-                    MessageContent::Text(text) => text.lone_link().map_or_else(
-                        || ShownBody::Words(MessageBody::Text(text.body.clone().into())),
-                        |link| ShownBody::Link {
-                            link,
-                            words: text.body.clone().into(),
-                        },
-                    ),
-                    MessageContent::Notice(notice) => ShownBody::Words(MessageBody::Text(notice.body.clone().into())),
+                    MessageContent::Text(text) => match (message.previewed_link(), text.formatted.clone()) {
+                        (Some(link), Some(words)) => ShownBody::Link { link, words },
+                        (Some(_) | None, _) => words(&text.body, text.formatted.as_ref()),
+                    },
+                    MessageContent::Notice(notice) => words(&notice.body, notice.formatted.as_ref()),
                     MessageContent::Image(image) => ShownBody::Image(Arc::new(image.clone())),
                     MessageContent::Unknown(unknown) => {
                         ShownBody::Words(MessageBody::RawJson(unknown.json.clone().into()))
@@ -584,6 +824,7 @@ impl From<&TimelineRow> for ShownRow {
                         person: message.sender.id.as_str().to_owned().into(),
                         name: shown_name(&message.sender).to_owned().into(),
                         time: messages::clock_time(message.sent).into(),
+                        network: message.sender.network,
                         body,
                         delivery,
                     },
@@ -593,48 +834,64 @@ impl From<&TimelineRow> for ShownRow {
             TimelineRow::Emote(emote) => Self::Emote {
                 id: emote.id.as_str().to_owned().into(),
                 line: messages::emote(shown_name(&emote.sender), &emote.action).into(),
+                name: shown_name(&emote.sender).to_owned().into(),
+                formatted: emote.formatted.clone(),
+                network: emote.sender.network,
+                event: emote.id.clone(),
             },
         }
     }
 }
 
 impl ShownBody {
-    /// What link-only message `id` holds as it draws: the image `link`'s
-    /// page offers, as `pictures` has it now, else its `words`. A click on
-    /// a shown image has `conversation` show it full size.
+    /// What link-only message `id` holds as it draws: its `words`, the
+    /// link in them, and under them `link`'s preview as `pictures` has it
+    /// now. A click on a shown image has `conversation` show it full size.
     fn draw_link(
         id: &SharedString,
         link: &LoneLink,
-        words: &SharedString,
+        words: &Formatted,
         conversation: &WeakEntity<Conversation>,
         pictures: &Entity<Pictures>,
         cx: &mut App,
     ) -> MessageBody {
-        let (state, size) = match pictures.update(cx, |pictures, cx| pictures.link_state(id, link, cx)) {
-            LinkShown::Picture { state, size } => (state, size),
-            LinkShown::Words(None) => return MessageBody::Text(words.clone()),
-            LinkShown::Words(Some(why)) => {
-                return MessageBody::Noted {
-                    text: words.clone(),
-                    note: why,
-                };
+        let spoilers = spoilers_of(id, words, conversation, cx);
+        let shown = pictures.update(cx, |pictures, cx| pictures.link_state(id, link, cx));
+        let host = SharedString::from(link.host().to_owned());
+        let picture = |state: PictureState, size: Option<PixelSize>| {
+            let frame = fit(
+                size.map(|size| (size.width(), size.height()))
+                    .or_else(|| pixels_of(&state)),
+                LARGEST,
+            );
+            let (named, host, conversation) = (id.clone(), host.clone(), conversation.clone());
+            Picture::new(id.clone(), frame, state).on_click(move |window, cx| {
+                drop(conversation.update(cx, |conversation, cx| {
+                    conversation.view_link(named.clone(), host.clone(), window, cx);
+                }));
+            })
+        };
+        let preview = match shown {
+            // A GIF of no known size gets no box until it comes.
+            LinkShown::Bare
+            | LinkShown::Gif {
+                state: PictureState::Loading(_),
+                size: None,
+            } => return MessageBody::Formatted(words.clone(), spoilers),
+            LinkShown::Gif { state, size } => LinkPreview::Picture(picture(state, size)),
+            LinkShown::Card { card, image } => {
+                let words = |text: &Option<String>| text.clone().map(SharedString::from);
+                let size = card.image.as_ref().and_then(|image| image.size);
+                LinkPreview::Card(LinkCard::new(
+                    id.clone(),
+                    words(&card.site),
+                    words(&card.title),
+                    words(&card.description),
+                    image.map(|state| picture(state, size)),
+                ))
             }
         };
-        let frame = fit(
-            size.map(|size| (size.width(), size.height()))
-                .or_else(|| pixels_of(&state)),
-            LARGEST,
-        );
-        let (named, host, conversation) = (
-            id.clone(),
-            SharedString::from(link.host().to_owned()),
-            conversation.clone(),
-        );
-        MessageBody::Picture(Picture::new(id.clone(), frame, state).on_click(move |window, cx| {
-            drop(conversation.update(cx, |conversation, cx| {
-                conversation.view_link(named.clone(), host.clone(), window, cx);
-            }));
-        }))
+        MessageBody::Previewed(words.clone(), spoilers, preview)
     }
 
     /// What message `id` holds as it draws, an image as `pictures` has it
@@ -649,6 +906,9 @@ impl ShownBody {
     ) -> MessageBody {
         let image = match self {
             Self::Words(body) => return body.clone(),
+            Self::Formatted(formatted) => {
+                return MessageBody::Formatted(formatted.clone(), spoilers_of(id, formatted, conversation, cx));
+            }
             Self::Image(image) => image,
             Self::Link { link, words } => return Self::draw_link(id, link, words, conversation, pictures, cx),
         };
@@ -679,6 +939,7 @@ impl ShownRow {
                 person: _,
                 name: _,
                 time: _,
+                network: _,
                 body: _,
                 delivery: _,
             }
@@ -687,7 +948,46 @@ impl ShownRow {
                 body: _,
                 delivery: _,
             }
-            | Self::Emote { id, line: _ } => Some(id),
+            | Self::Emote {
+                id,
+                line: _,
+                name: _,
+                formatted: _,
+                network: _,
+                event: _,
+            } => Some(id),
+        }
+    }
+
+    /// The event the row shows, once the server holds it.
+    const fn event(&self) -> Option<&EventId> {
+        match self {
+            Self::Day { day: _, written: _ } => None,
+            Self::Lead {
+                id: _,
+                person: _,
+                name: _,
+                time: _,
+                network: _,
+                body: _,
+                delivery,
+            }
+            | Self::Continued {
+                id: _,
+                body: _,
+                delivery,
+            } => match delivery {
+                ShownDelivery::Sent(event) => Some(event),
+                ShownDelivery::Sending | ShownDelivery::Failed { unsent: _, error: _ } => None,
+            },
+            Self::Emote {
+                id: _,
+                line: _,
+                name: _,
+                formatted: _,
+                network: _,
+                event,
+            } => Some(event),
         }
     }
 
@@ -714,11 +1014,13 @@ impl ShownRow {
                 person,
                 name,
                 time,
+                network,
                 body,
                 delivery,
             } => {
                 let body = body.draw(id, conversation, pictures, window, cx);
-                let row = MessageRow::lead(id.clone(), person.clone(), name.clone(), time.clone(), body);
+                let row =
+                    MessageRow::lead(id.clone(), person.clone(), name.clone(), time.clone(), body).network(*network);
                 delivery.show_on(row, server, conversation).into_any_element()
             }
             Self::Continued { id, body, delivery } => {
@@ -727,7 +1029,47 @@ impl ShownRow {
                     .show_on(MessageRow::continued(id.clone(), body), server, conversation)
                     .into_any_element()
             }
-            Self::Emote { id, line } => EmoteRow::new(id.clone(), line.clone()).into_any_element(),
+            Self::Emote {
+                id,
+                line,
+                name,
+                formatted,
+                network,
+                event: _,
+            } => formatted
+                .as_ref()
+                .map_or_else(
+                    || EmoteRow::new(id.clone(), line.clone()),
+                    |formatted| {
+                        EmoteRow::formatted(
+                            id.clone(),
+                            formatted.led_by(name),
+                            spoilers_of(id, formatted, conversation, cx),
+                        )
+                    },
+                )
+                .network(*network)
+                .into_any_element(),
+        }
+    }
+
+    /// `row`, as drawn, opening its menu on a right-click when the server
+    /// holds its message.
+    fn offering_menu(&self, row: AnyElement, conversation: &WeakEntity<Conversation>) -> AnyElement {
+        match (self.event(), self.id()) {
+            (Some(event), Some(id)) => {
+                let (event, id, conversation) = (event.clone(), id.clone(), conversation.clone());
+                div()
+                    .on_mouse_down(MouseButton::Right, move |down: &MouseDownEvent, _, cx| {
+                        let (event, id) = (event.clone(), id.clone());
+                        drop(conversation.update(cx, |conversation, cx| {
+                            conversation.open_menu(event, id, down.position, cx);
+                        }));
+                    })
+                    .child(row)
+                    .into_any_element()
+            }
+            (None, _) | (Some(_), None) => row,
         }
     }
 }
@@ -753,11 +1095,15 @@ impl Render for Conversation {
                 drop(conversation.update(cx, |conversation, cx| conversation.send(window, cx)));
             });
         let view = self.draw_view(cx);
+        let menu = self.draw_menu(cx);
+        let source = self.draw_source(cx);
         div()
             .size_full()
             .flex()
             .flex_col()
             .when_some(view, ParentElement::child)
+            .when_some(menu, ParentElement::child)
+            .when_some(source, ParentElement::child)
             .child(PaneHeader::new(self.room.name().clone()).lead(self.room.lead().clone()))
             .child(div().flex_1().min_h_0().child(content))
             .child(div().flex_none().px(SPACE_4).pb(SPACE_4).child(message_box))
@@ -775,6 +1121,7 @@ mod unit_tests {
         Sender {
             id: UserId::try_from("@mika:loaf.moe").unwrap(),
             name: name.map(str::to_owned),
+            network: None,
         }
     }
 

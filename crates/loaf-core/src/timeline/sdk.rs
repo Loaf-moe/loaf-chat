@@ -5,12 +5,15 @@
 use alloc::sync::Arc;
 use core::fmt;
 
-use eyeball_im::Vector;
+use eyeball_im::{Vector, VectorDiff};
 use futures_util::{Stream, StreamExt as _, future, stream};
 use matrix_sdk::event_cache::{EventCacheError, PaginationStatus};
 use matrix_sdk::media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings};
+use matrix_sdk::ruma::api::client::state::get_state_events;
 use matrix_sdk::ruma::events::room::MediaSource;
-use matrix_sdk::ruma::events::room::message::{ImageMessageEventContent, MessageType, RoomMessageEventContent};
+use matrix_sdk::ruma::events::room::message::{
+    FormattedBody, ImageMessageEventContent, MessageFormat, MessageType, RoomMessageEventContent,
+};
 use matrix_sdk::ruma::{self, MilliSecondsSinceUnixEpoch, TransactionId};
 use matrix_sdk::send_queue::{RoomSendQueueError, RoomSendQueueStorageError, SendHandle};
 use matrix_sdk::{Client, Room};
@@ -22,6 +25,8 @@ use matrix_sdk_ui::timeline::{
 use serde::Deserialize;
 use url::Url;
 
+use super::bridges::Bridges;
+use super::formatted::Formatted;
 use super::load::{LoadError, OlderLoad};
 use super::media::{ImageWanted, MediaError};
 use super::rows::{
@@ -29,6 +34,7 @@ use super::rows::{
     Timestamp, Unknown, UnsentText,
 };
 use super::send::{QueueError, SendError, Unsent};
+use super::source::{EventSource, SourceError};
 use crate::ports::web_pages::WebPages;
 use crate::rooms::RecentRooms;
 #[cfg(any(test, feature = "test-support"))]
@@ -74,6 +80,11 @@ impl JoinedRoom {
             client: self.room.client(),
             web: Arc::clone(&self.web),
         }
+    }
+
+    /// What asks the account's server for previews of web pages.
+    pub(crate) fn previews(&self) -> ServerPreviews {
+        ServerPreviews(self.room.client())
     }
 
     /// Asks sync for every event of this room and of the rooms opened
@@ -122,27 +133,68 @@ impl LiveTimeline {
     }
 
     /// The timeline's items now, oldest first, and the items after each
-    /// batch of changes, until the timeline is gone.
+    /// batch of changes, until the timeline is gone. Senders carry their
+    /// bridge's network once the room's state, asked of the server now,
+    /// arrives.
     pub(crate) async fn items(&self) -> (Vec<Item>, impl Stream<Item = Vec<Item>> + Send + use<>) {
         let (mut items, changes) = self.0.subscribe().await;
-        let now = core_items(&items);
-        let later = changes.map(move |batch| {
-            for change in batch {
-                change.apply(&mut items);
-            }
-            core_items(&items)
+        let mut bridges = Bridges::default();
+        let now = core_items(&items, &bridges);
+        let room = self.0.room().clone();
+        let found = stream::once(async move { room_bridges(&room).await }).map(Change::Bridges);
+        let later = stream::select(changes.map(Change::Items), found).filter_map(move |change| {
+            let shows_more = match change {
+                Change::Items(batch) => {
+                    for change in batch {
+                        change.apply(&mut items);
+                    }
+                    true
+                }
+                Change::Bridges(found) => {
+                    let new = found != bridges;
+                    bridges = found;
+                    new
+                }
+            };
+            future::ready(shows_more.then(|| core_items(&items, &bridges)))
         });
         (now, later)
+    }
+
+    /// The source of `id`: the server's copy of it, and of its latest
+    /// edit, pretty-printed.
+    ///
+    /// # Errors
+    ///
+    /// [`SourceError::NotInTimeline`] when the timeline doesn't hold
+    /// `id`; [`SourceError::NotEchoed`] when the server hasn't sent the
+    /// account's event back yet; [`SourceError::NotHeld`] when it holds it
+    /// without the server's copy.
+    pub(crate) async fn source(&self, id: &EventId) -> Result<EventSource, SourceError> {
+        let id = ruma::EventId::parse(id.as_str()).map_err(|_not_an_id| SourceError::NotInTimeline)?;
+        let item = self.0.item_by_event_id(&id).await.ok_or(SourceError::NotInTimeline)?;
+        if item.is_local_echo() {
+            return Err(SourceError::NotEchoed);
+        }
+        let original = item.original_json().ok_or(SourceError::NotHeld)?;
+        Ok(EventSource {
+            original: pretty(original.json().get()),
+            latest_edit: item.latest_edit_json().map(|edit| pretty(edit.json().get())),
+        })
     }
 
     /// The oldest event the timeline holds, whether or not it shows it
     /// yet: the SDK holds back all but the newest events until older
     /// ones are asked for.
     pub(crate) async fn oldest_event(&self) -> Option<EventId> {
-        self.0.items().await.iter().find_map(|item| match Item::from_sdk(item) {
-            Some(Item::Event(event)) => Some(event.id),
-            Some(Item::Day(_) | Item::Unsent(_)) | None => None,
-        })
+        self.0
+            .items()
+            .await
+            .iter()
+            .find_map(|item| match Item::from_sdk(item, &Bridges::default()) {
+                Some(Item::Event(event)) => Some(event.id),
+                Some(Item::Day(_) | Item::Unsent(_)) | None => None,
+            })
     }
 
     /// Loads a page of the events before the oldest one held, from the
@@ -279,8 +331,32 @@ fn is_short_of_start(status: PaginationStatus) -> bool {
 }
 
 /// The core's items for the SDK's, oldest first.
-fn core_items(items: &Vector<Arc<TimelineItem>>) -> Vec<Item> {
-    items.iter().filter_map(|item| Item::from_sdk(item)).collect()
+fn core_items(items: &Vector<Arc<TimelineItem>>, bridges: &Bridges) -> Vec<Item> {
+    items.iter().filter_map(|item| Item::from_sdk(item, bridges)).collect()
+}
+
+/// What changed in a live timeline.
+enum Change {
+    /// A batch of the SDK's changes to its items.
+    Items(Vec<VectorDiff<Arc<TimelineItem>>>),
+    /// The room's bridges, as the server named them.
+    Bridges(Bridges),
+}
+
+/// The bridges `room`'s state declares, asked of the server: sync doesn't
+/// carry bridge state. None when the server can't say.
+async fn room_bridges(room: &Room) -> Bridges {
+    match room
+        .client()
+        .send(get_state_events::v3::Request::new(room.room_id().to_owned()))
+        .await
+    {
+        Ok(state) => Bridges::from_events(state.room_state.iter().map(|event| event.json().get())),
+        Err(error) => {
+            tracing::warn!(room = %room.room_id(), %error, "couldn't ask for the room's bridges");
+            Bridges::default()
+        }
+    }
 }
 
 impl From<&timeline::Error> for LoadError {
@@ -348,26 +424,26 @@ impl Item {
     /// The core's item for the SDK's: a day for a date divider, an event
     /// or an unsent text for an event that still has its content. The
     /// read marker, the start of the room and a deleted event have none.
-    fn from_sdk(item: &TimelineItem) -> Option<Self> {
+    fn from_sdk(item: &TimelineItem, bridges: &Bridges) -> Option<Self> {
         match item.kind() {
             TimelineItemKind::Virtual(VirtualTimelineItem::DateDivider(start)) => {
                 Some(Self::Day(Date::local(Timestamp::from(*start))))
             }
             TimelineItemKind::Virtual(VirtualTimelineItem::ReadMarker | VirtualTimelineItem::TimelineStart) => None,
-            TimelineItemKind::Event(event) => Self::from_sdk_event(event),
+            TimelineItemKind::Event(event) => Self::from_sdk_event(event, bridges),
         }
     }
 
     /// The core's item for the SDK's event item: an unsent text while the
     /// server doesn't hold it, an event once it does. `None` for a deleted
     /// event.
-    fn from_sdk_event(item: &EventTimelineItem) -> Option<Self> {
+    fn from_sdk_event(item: &EventTimelineItem, bridges: &Bridges) -> Option<Self> {
         if item.content().is_redacted() {
             return None;
         }
         match (item.event_id(), item.transaction_id()) {
-            (None, Some(transaction)) => UnsentText::from_sdk(item, transaction).map(Self::Unsent),
-            (Some(id), _) => Event::from_sdk(item, id).map(Self::Event),
+            (None, Some(transaction)) => UnsentText::from_sdk(item, transaction, bridges).map(Self::Unsent),
+            (Some(id), _) => Event::from_sdk(item, id, bridges).map(Self::Event),
             (None, None) => {
                 tracing::warn!(item = ?item.identifier(), "skipping a timeline item with no id");
                 None
@@ -380,7 +456,7 @@ impl UnsentText {
     /// The core's unsent text for the SDK's local item queued as
     /// `transaction`; `None` for anything but a text, which is all the
     /// core queues.
-    fn from_sdk(item: &EventTimelineItem, transaction: &TransactionId) -> Option<Self> {
+    fn from_sdk(item: &EventTimelineItem, transaction: &TransactionId, bridges: &Bridges) -> Option<Self> {
         let Some(MessageType::Text(text)) = item.content().as_message().map(timeline::Message::msgtype) else {
             tracing::warn!(item = ?item.identifier(), "skipping a queued event that is no text");
             return None;
@@ -396,7 +472,7 @@ impl UnsentText {
         };
         Some(Self {
             unsent: Unsent::new(transaction.as_str()),
-            sender: Sender::from_sdk(item),
+            sender: Sender::from_sdk(item, bridges),
             sent: Timestamp::from(item.timestamp()),
             body: text.body.clone(),
             attempt,
@@ -408,14 +484,14 @@ impl Event {
     /// The core's event for the SDK's item the server holds as `id`.
     /// `None` for an item with no content to show, which a synced event
     /// always has.
-    fn from_sdk(item: &EventTimelineItem, id: &ruma::EventId) -> Option<Self> {
+    fn from_sdk(item: &EventTimelineItem, id: &ruma::EventId, bridges: &Bridges) -> Option<Self> {
         let Some(content) = Content::from_sdk(item) else {
             tracing::warn!(item = ?item.identifier(), "skipping a timeline item with no JSON");
             return None;
         };
         Some(Self {
             id: EventId::new(id.as_str()),
-            sender: Sender::from_sdk(item),
+            sender: Sender::from_sdk(item, bridges),
             sent: Timestamp::from(item.timestamp()),
             content,
         })
@@ -430,11 +506,16 @@ impl Content {
         Some(match item.content().as_message().map(timeline::Message::msgtype) {
             Some(MessageType::Text(text)) => Self::Message(MessageContent::Text(Text {
                 body: text.body.clone(),
+                formatted: formatted(&text.body, text.formatted.as_ref()),
             })),
             Some(MessageType::Notice(notice)) => Self::Message(MessageContent::Notice(Notice {
                 body: notice.body.clone(),
+                formatted: formatted(&notice.body, notice.formatted.as_ref()),
             })),
-            Some(MessageType::Emote(emote)) => Self::Emote(emote.body.clone()),
+            Some(MessageType::Emote(emote)) => Self::Emote {
+                action: emote.body.clone(),
+                formatted: formatted(&emote.body, emote.formatted.as_ref()),
+            },
             Some(MessageType::Image(image)) => Self::Message(MessageContent::Image(Image::from_sdk(image, item))),
             Some(other) if other.msgtype() == LOAF_GIF => match Image::from_loaf_gif(other) {
                 Some(image) => Self::Message(MessageContent::Image(image)),
@@ -579,6 +660,19 @@ const fn place(source: &MediaSource) -> &ruma::OwnedMxcUri {
 }
 
 impl ImageMedia {
+    /// The unencrypted Matrix file at `uri`, a GIF when `gif`; `None` when
+    /// `uri` is no valid `mxc://` URI.
+    pub(crate) fn from_mxc(uri: &str, gif: bool) -> Option<Self> {
+        let file = ruma::OwnedMxcUri::from(uri);
+        file.is_valid().then(|| {
+            Self::Matrix(MatrixImage {
+                file: MediaSource::Plain(file),
+                thumbnail: None,
+                gif,
+            })
+        })
+    }
+
     /// Whether a preview of it is its whole file: a GIF at a link, which
     /// nothing thumbnails, or see [`MatrixImage::preview_is_full`].
     #[must_use]
@@ -669,6 +763,35 @@ impl Images {
     }
 }
 
+/// Asks the account's server for previews of web pages, which it makes
+/// only for the sites it allows.
+#[derive(Clone)]
+pub struct ServerPreviews(Client);
+
+impl ServerPreviews {
+    /// The server's preview data for `url`, its `OpenGraph` fields by
+    /// name; `None` when it has none or won't make one, which is logged.
+    pub(crate) async fn data(&self, url: &url::Url) -> Option<serde_json::Value> {
+        match self.0.media().get_media_preview(url.as_str(), None).await {
+            Ok(data) => data.and_then(|raw| {
+                serde_json::from_str(raw.get())
+                    .inspect_err(|error| tracing::debug!(%error, %url, "the server's preview isn't JSON"))
+                    .ok()
+            }),
+            Err(error) => {
+                tracing::debug!(%error, %url, "the server has no preview of a link");
+                None
+            }
+        }
+    }
+}
+
+impl fmt::Debug for ServerPreviews {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ServerPreviews").finish_non_exhaustive()
+    }
+}
+
 impl From<&matrix_sdk::Error> for MediaError {
     /// Why an image couldn't be fetched.
     fn from(error: &matrix_sdk::Error) -> Self {
@@ -686,14 +809,17 @@ impl From<&matrix_sdk::Error> for MediaError {
 }
 
 impl Sender {
-    /// Who sent `item`, with their display name once the SDK has it.
-    fn from_sdk(item: &EventTimelineItem) -> Self {
+    /// Who sent `item`, with their display name once the SDK has it, and
+    /// the network one of `bridges` brought them from.
+    fn from_sdk(item: &EventTimelineItem, bridges: &Bridges) -> Self {
         let name = match item.sender_profile() {
             TimelineDetails::Ready(profile) => profile.display_name.clone(),
             TimelineDetails::Unavailable | TimelineDetails::Pending | TimelineDetails::Error(_) => None,
         };
+        let id = UserId::from(item.sender());
         Self {
-            id: UserId::from(item.sender()),
+            network: bridges.network_of(&id),
+            id,
             name,
         }
     }
@@ -745,6 +871,21 @@ impl From<MilliSecondsSinceUnixEpoch> for Timestamp {
     fn from(moment: MilliSecondsSinceUnixEpoch) -> Self {
         Self::from_millis(moment.get().into())
     }
+}
+
+/// The formatted text a message holds: its `html`, when that is HTML with
+/// something that shows, else its plain `body` when that has web links.
+fn formatted(body: &str, html: Option<&FormattedBody>) -> Option<Formatted> {
+    let html = html.filter(|html| html.format == MessageFormat::Html);
+    html.map_or_else(|| Formatted::from_plain(body), |html| Formatted::from_html(&html.body))
+}
+
+/// `json` laid out with indents; as it is if it doesn't parse, which JSON
+/// the SDK holds always does.
+fn pretty(json: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(json)
+        .and_then(|value| serde_json::to_string_pretty(&value))
+        .unwrap_or_else(|_unparsed| json.to_owned())
 }
 
 #[cfg(test)]

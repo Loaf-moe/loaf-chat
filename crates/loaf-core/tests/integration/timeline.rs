@@ -9,16 +9,20 @@ use chrono::NaiveDate;
 use eyeball_im::VectorDiff;
 use futures_util::future;
 use loaf_core::core::Core;
+use loaf_core::links::{LinkPreview, LinkPreviewError, LoneLink, PageImage};
 use loaf_core::ports::web_pages::WebPageError;
 use loaf_core::rooms::{LiveList, RoomId, SyncState};
 use loaf_core::session::{Ended, Refusal, Unreachable};
+use loaf_core::settings::LinkPreviews;
 use loaf_core::test_support::{
     HeldResponse, RoomListAnswer, SLIDING_SYNC_PATH, SendAnswer, SyncedEvent, SyncedRoom, break_timelines,
-    mend_timelines, messages_answer, messages_requests, mount_messages, mount_sends, mount_sliding_sync, send_requests,
+    mend_timelines, messages_answer, messages_requests, mount_messages, mount_room_state, mount_sends,
+    mount_sliding_sync, send_requests,
 };
 use loaf_core::timeline::{
-    Blurhash, Date, Delivery, Image, ImageWanted, Load, LoadError, MediaError, MessageContent, OlderLoad, PixelSize,
-    QueueError, RunPlace, SendError, Timeline, TimelineRow, TimelineState, TimelineStates, Timestamp, Unsent,
+    Blurhash, Date, Delivery, EventId, Image, ImageWanted, Load, LoadError, MediaError, Message, MessageContent,
+    Network, Notice, OlderLoad, PixelSize, QueueError, RunPlace, SendError, SourceError, Timeline, TimelineRow,
+    TimelineState, TimelineStates, Timestamp, Unsent,
 };
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
@@ -1716,4 +1720,490 @@ async fn a_loaf_gif_with_no_link_shows_as_unknown() {
         &[day(SENT), "lead $1 Mika unknown: m.room.message".to_owned()],
     )
     .await;
+}
+
+/// The event id of the message row at `index` of `rows`.
+fn sent_id(rows: &[TimelineRow], index: usize) -> EventId {
+    match &rows[index] {
+        TimelineRow::Message(message) => match &message.delivery {
+            Delivery::Sent(id) => id.clone(),
+            other @ (Delivery::Sending(_) | Delivery::Failed(..)) => panic!("row {index} isn't sent: {other:?}"),
+        },
+        other @ (TimelineRow::Day(_) | TimelineRow::Emote(_)) => panic!("row {index} isn't a message: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_messages_source_is_its_event_as_the_server_sent_it() {
+    let fixture = room_holding(&[text("$1", "mika", SENT, "morning")]).await;
+    let timeline = fixture.timeline();
+    let mut rows = timeline.rows();
+    wait_for_lines(&mut rows, &[day(SENT), "lead $1 Mika text: morning".to_owned()]).await;
+
+    let source = timeline.source(&sent_id(rows.rows(), 1)).await.unwrap();
+
+    let original: Value = serde_json::from_str(&source.original).unwrap();
+    assert_eq!(
+        (&original["event_id"], &original["content"]["body"], &original["type"]),
+        (&json!("$1"), &json!("morning"), &json!("m.room.message"))
+    );
+    assert_eq!(source.latest_edit, None);
+}
+
+#[tokio::test]
+async fn an_edited_messages_source_holds_its_latest_edit() {
+    let fixture = room_holding(&[text("$1", "mika", SENT, "mornign")]).await;
+    let timeline = fixture.timeline();
+    let mut rows = timeline.rows();
+    wait_for_lines(&mut rows, &[day(SENT), "lead $1 Mika text: mornign".to_owned()]).await;
+    let edit = json!({
+        "msgtype": "m.text",
+        "body": "* morning",
+        "m.new_content": { "msgtype": "m.text", "body": "morning" },
+        "m.relates_to": { "rel_type": "m.replace", "event_id": "$1" },
+    });
+    fixture.sync(&[event("$2", SENT + 1000, "m.room.message", &edit, &json!({}))]);
+    wait_for_lines(&mut rows, &[day(SENT), "lead $1 Mika text: morning".to_owned()]).await;
+
+    let source = timeline.source(&sent_id(rows.rows(), 1)).await.unwrap();
+
+    let latest: Value = serde_json::from_str(&source.latest_edit.unwrap()).unwrap();
+    assert_eq!(latest["event_id"], json!("$2"));
+}
+
+#[tokio::test]
+async fn a_deleted_messages_source_isnt_held() {
+    let fixture = room_holding(&[text("$1", "mika", SENT, "morning")]).await;
+    let timeline = fixture.timeline();
+    let mut rows = timeline.rows();
+    wait_for_lines(&mut rows, &[day(SENT), "lead $1 Mika text: morning".to_owned()]).await;
+    let id = sent_id(rows.rows(), 1);
+    fixture.sync(&[event(
+        "$3",
+        SENT + 1000,
+        "m.room.redaction",
+        &json!({ "redacts": "$1" }),
+        &json!({ "redacts": "$1" }),
+    )]);
+    wait_for_lines(&mut rows, &[]).await;
+
+    assert_eq!(timeline.source(&id).await, Err(SourceError::NotHeld));
+}
+
+#[tokio::test]
+async fn a_sent_messages_source_waits_for_the_servers_copy() {
+    let fixture = room_holding(&[text("$1", "mika", SENT, "morning")]).await;
+    mount_sends(&fixture.homeserver.mock, ROOM, "$sent").await;
+    let timeline = fixture.timeline();
+    let mut rows = timeline.rows();
+    wait_for_deliveries(&mut rows, &["sent $1: morning"]).await;
+    timeline.send("hello").await.unwrap();
+    wait_for_deliveries(&mut rows, &["sent $1: morning", "sent $sent: hello"]).await;
+
+    let source = timeline.source(&sent_id(rows.rows(), 3)).await;
+
+    assert_eq!(source, Err(SourceError::NotEchoed));
+}
+
+/// The first notice in `rows`.
+fn first_notice(rows: &[TimelineRow]) -> Notice {
+    rows.iter()
+        .find_map(|row| match row {
+            TimelineRow::Message(message) => match &message.content {
+                MessageContent::Notice(notice) => Some(notice.clone()),
+                MessageContent::Text(_) | MessageContent::Image(_) | MessageContent::Unknown(_) => None,
+            },
+            TimelineRow::Day(_) | TimelineRow::Emote(_) => None,
+        })
+        .unwrap()
+}
+
+#[tokio::test]
+async fn an_emote_in_html_carries_its_formatted_text() {
+    let content = json!({
+        "msgtype": "m.emote",
+        "body": "waves **hard**",
+        "format": "org.matrix.custom.html",
+        "formatted_body": "waves <strong>hard</strong>",
+    });
+    let fixture = room_holding(&[event("$1", SENT, "m.room.message", &content, &json!({}))]).await;
+    let timeline = fixture.timeline();
+    let mut rows = timeline.rows();
+    wait_for_lines(&mut rows, &[day(SENT), "emote $1 Mika waves **hard**".to_owned()]).await;
+
+    let formatted = rows
+        .rows()
+        .iter()
+        .find_map(|row| match row {
+            TimelineRow::Emote(emote) => emote.formatted.clone(),
+            TimelineRow::Day(_) | TimelineRow::Message(_) => None,
+        })
+        .unwrap();
+
+    assert_eq!(formatted.html(|_| false), "waves <strong>hard</strong>");
+}
+
+#[tokio::test]
+async fn a_notice_in_html_carries_its_formatted_text() {
+    let embed = "<blockquote><p><strong>r/ClaudeAI</strong></p></blockquote>";
+    let content = json!({
+        "msgtype": "m.notice",
+        "body": "| ## r/ClaudeAI",
+        "format": "org.matrix.custom.html",
+        "formatted_body": embed,
+    });
+    let fixture = room_holding(&[event("$1", SENT, "m.room.message", &content, &json!({}))]).await;
+    let timeline = fixture.timeline();
+    let mut rows = timeline.rows();
+    wait_for_lines(
+        &mut rows,
+        &[day(SENT), "lead $1 Mika notice: | ## r/ClaudeAI".to_owned()],
+    )
+    .await;
+
+    let formatted = first_notice(rows.rows()).formatted.unwrap();
+
+    assert_eq!(formatted.html(|_| false), embed);
+}
+
+#[tokio::test]
+async fn a_notice_with_only_a_body_has_no_formatted_text() {
+    let fixture = room_holding(&[said("$1", "mika", SENT, "m.notice", "plain")]).await;
+    let timeline = fixture.timeline();
+    let mut rows = timeline.rows();
+    wait_for_lines(&mut rows, &[day(SENT), "lead $1 Mika notice: plain".to_owned()]).await;
+
+    assert_eq!(first_notice(rows.rows()).formatted, None);
+}
+
+/// OOYE's bridge to a Discord channel: its bot is `@_ooye_bot:example.org`.
+fn ooye_bridge(id: &str, sent: u64) -> SyncedEvent {
+    let content = json!({
+        "bridgebot": "@_ooye_bot:example.org",
+        "protocol": { "id": "discord", "displayname": "Discord" },
+        "channel": { "id": "1", "displayname": "general" },
+    });
+    event(
+        id,
+        sent,
+        "uk.half-shot.bridge",
+        &content,
+        &json!({ "state_key": "moe.cadence.ooye://discord/1/1" }),
+    )
+}
+
+/// Message `id` in `rows`, when they hold it.
+fn message<'rows>(rows: &'rows [TimelineRow], id: &str) -> Option<&'rows Message> {
+    rows.iter().find_map(|row| match row {
+        TimelineRow::Message(message) if message.id() == id => Some(message),
+        TimelineRow::Message(_) | TimelineRow::Day(_) | TimelineRow::Emote(_) => None,
+    })
+}
+
+#[tokio::test]
+async fn a_message_from_a_bridges_namespace_carries_its_network() {
+    let fixture = room_holding(&[
+        said("$1", "_ooye_juno", SENT, "m.text", "from discord"),
+        said("$2", "mika", SENT.saturating_add(1), "m.text", "from matrix"),
+    ])
+    .await;
+    mount_room_state(&fixture.homeserver.mock, ROOM, &[ooye_bridge("$0", SENT)]).await;
+    let timeline = fixture.timeline();
+    let mut rows = timeline.rows();
+
+    let from_discord = |rows: &[TimelineRow]| {
+        message(rows, "$1").is_some_and(|message| message.sender.network == Some(Network::Discord))
+    };
+    timeout(Duration::from_secs(5), async {
+        while !from_discord(rows.rows()) {
+            assert!(
+                rows.next().await.is_some(),
+                "the rows ended at {:?}",
+                lines(rows.rows())
+            );
+        }
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(message(rows.rows(), "$2").unwrap().sender.network, None);
+}
+
+/// A link whose site the server previews.
+const BREAD: &str = "https://loaf.moe/bread";
+/// Tenor's page for the dog, and its GIF.
+const DOG_PAGE: &str = "https://tenor.com/view/stagger-dog";
+const DOG_GIF: &str = "https://media1.tenor.com/m/x/dog.gif";
+
+fn lone(link: &str) -> LoneLink {
+    LoneLink::of(link).unwrap()
+}
+
+/// Has the server answer every request for a link's preview with
+/// `answer`, `times` times when given.
+async fn mount_preview(fixture: &Fixture, answer: ResponseTemplate, times: Option<u64>) {
+    let mock = Mock::given(method("GET"))
+        .and(path_regex("/preview_url$"))
+        .respond_with(answer);
+    match times {
+        Some(times) => mock.expect(times),
+        None => mock,
+    }
+    .mount(fixture.homeserver.mock.server())
+    .await;
+}
+
+/// Tenor's page for the dog, offering its GIF at 400 × 300.
+fn put_up_the_dog(fixture: &Fixture) {
+    fixture.device.web_pages.put_page(
+        &Url::parse(DOG_PAGE).unwrap(),
+        r#"<head><meta property="og:image" content="https://media1.tenor.com/m/x/dog.gif">
+        <meta property="og:image:width" content="400"><meta property="og:image:height" content="300"></head>"#,
+    );
+}
+
+/// What the server answers when its rules don't let it preview a site.
+fn not_allowed() -> ResponseTemplate {
+    ResponseTemplate::new(403).set_body_json(json!({ "errcode": "M_UNKNOWN", "error": "IP address blocked" }))
+}
+
+#[tokio::test]
+async fn a_servers_preview_of_a_link_is_its_card() {
+    let fixture = room_holding(&[]).await;
+    mount_preview(
+        &fixture,
+        ResponseTemplate::new(200).set_body_json(json!({
+            "og:site_name": "Loaf",
+            "og:title": "Bread",
+            "og:description": "All about bread.",
+            "og:image": "mxc://example.org/abc",
+            "og:image:width": 400_u32,
+            "og:image:height": 300_u32,
+        })),
+        None,
+    )
+    .await;
+    mount_media(
+        &fixture.homeserver,
+        "download",
+        "abc",
+        ResponseTemplate::new(200).set_body_bytes(b"png".to_vec()),
+    )
+    .await;
+    let timeline = fixture.timeline();
+
+    let Ok(LinkPreview::Card(card)) = fixture
+        .core
+        .links()
+        .preview(&lone(BREAD), &timeline.server_previews())
+        .await
+    else {
+        panic!("no card");
+    };
+    let image = card.image.unwrap();
+    let bytes = timeline.image(&image.media, ImageWanted::Full).await.unwrap();
+
+    assert_eq!(
+        (card.site.as_deref(), card.title.as_deref(), card.description.as_deref()),
+        (Some("Loaf"), Some("Bread"), Some("All about bread."))
+    );
+    assert_eq!((image.size, bytes), (PixelSize::new(400, 300), b"png".to_vec()));
+}
+
+#[tokio::test]
+async fn a_servers_preview_with_no_title_and_no_image_is_none() {
+    let fixture = room_holding(&[]).await;
+    mount_preview(
+        &fixture,
+        ResponseTemplate::new(200).set_body_json(json!({ "og:description": "words" })),
+        None,
+    )
+    .await;
+    let timeline = fixture.timeline();
+
+    let preview = fixture
+        .core
+        .links()
+        .preview(&lone(BREAD), &timeline.server_previews())
+        .await;
+
+    assert_eq!(
+        preview,
+        Err(LinkPreviewError::NothingToShow {
+            host: "loaf.moe".to_owned()
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_link_the_server_wont_preview_has_none_and_its_page_isnt_fetched() {
+    let fixture = room_holding(&[]).await;
+    mount_preview(&fixture, not_allowed(), None).await;
+    let timeline = fixture.timeline();
+
+    let preview = fixture
+        .core
+        .links()
+        .preview(
+            &lone("https://www.youtube.com/watch?v=BKKlHmMZJmQ"),
+            &timeline.server_previews(),
+        )
+        .await;
+
+    assert_eq!(
+        (preview, fixture.device.web_pages.fetches()),
+        (
+            Err(LinkPreviewError::NothingToShow {
+                host: "www.youtube.com".to_owned()
+            }),
+            0
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_gif_site_the_server_wont_preview_shows_its_pages_gif() {
+    let fixture = room_holding(&[]).await;
+    mount_preview(&fixture, not_allowed(), None).await;
+    put_up_the_dog(&fixture);
+    let timeline = fixture.timeline();
+
+    let preview = fixture
+        .core
+        .links()
+        .preview(&lone(DOG_PAGE), &timeline.server_previews())
+        .await;
+
+    assert_eq!(
+        preview,
+        Ok(LinkPreview::Gif(PageImage {
+            url: Url::parse(DOG_GIF).unwrap(),
+            size: PixelSize::new(400, 300),
+        }))
+    );
+}
+
+#[tokio::test]
+async fn a_gif_site_the_server_previews_shows_the_servers_card() {
+    let fixture = room_holding(&[]).await;
+    mount_preview(
+        &fixture,
+        ResponseTemplate::new(200).set_body_json(json!({ "og:title": "Stagger dog" })),
+        None,
+    )
+    .await;
+    put_up_the_dog(&fixture);
+    let timeline = fixture.timeline();
+
+    let preview = fixture
+        .core
+        .links()
+        .preview(&lone(DOG_PAGE), &timeline.server_previews())
+        .await;
+
+    assert!(matches!(preview, Ok(LinkPreview::Card(_))));
+    assert_eq!(fixture.device.web_pages.fetches(), 0);
+}
+
+#[tokio::test]
+async fn a_gif_sites_page_that_cant_be_fetched_has_no_preview() {
+    let fixture = room_holding(&[]).await;
+    mount_preview(&fixture, not_allowed(), None).await;
+    fixture.device.web_pages.fail(
+        &Url::parse(DOG_PAGE).unwrap(),
+        WebPageError::Refused {
+            host: "tenor.com".to_owned(),
+            status: 404,
+        },
+    );
+    let timeline = fixture.timeline();
+
+    let preview = fixture
+        .core
+        .links()
+        .preview(&lone(DOG_PAGE), &timeline.server_previews())
+        .await;
+
+    assert_eq!(
+        preview,
+        Err(LinkPreviewError::NothingToShow {
+            host: "tenor.com".to_owned()
+        })
+    );
+}
+
+#[tokio::test]
+async fn with_previews_off_no_preview_is_asked_for() {
+    let fixture = room_holding(&[]).await;
+    mount_preview(&fixture, not_allowed(), Some(0)).await;
+    put_up_the_dog(&fixture);
+    fixture
+        .core
+        .settings()
+        .set_link_previews(LinkPreviews::Off)
+        .await
+        .unwrap();
+    let timeline = fixture.timeline();
+
+    let preview = fixture
+        .core
+        .links()
+        .preview(&lone(DOG_PAGE), &timeline.server_previews())
+        .await;
+
+    assert_eq!(
+        (preview, fixture.device.web_pages.fetches()),
+        (Err(LinkPreviewError::Off), 0)
+    );
+}
+
+#[tokio::test]
+async fn a_preview_once_found_is_kept_for_the_session() {
+    let fixture = room_holding(&[]).await;
+    mount_preview(
+        &fixture,
+        ResponseTemplate::new(200).set_body_json(json!({ "og:title": "Bread" })),
+        Some(1),
+    )
+    .await;
+    let timeline = fixture.timeline();
+
+    for _ in 0..2_u8 {
+        fixture
+            .core
+            .links()
+            .preview(&lone(BREAD), &timeline.server_previews())
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_lone_link_from_discord_isnt_previewed_and_one_from_matrix_is() {
+    let fixture = room_holding(&[
+        said("$1", "_ooye_juno", SENT, "m.text", BREAD),
+        said("$2", "mika", SENT.saturating_add(1), "m.text", BREAD),
+    ])
+    .await;
+    mount_room_state(&fixture.homeserver.mock, ROOM, &[ooye_bridge("$0", SENT)]).await;
+    let timeline = fixture.timeline();
+    let mut rows = timeline.rows();
+
+    let from_discord = |rows: &[TimelineRow]| {
+        message(rows, "$1").is_some_and(|message| message.sender.network == Some(Network::Discord))
+    };
+    timeout(Duration::from_secs(5), async {
+        while !from_discord(rows.rows()) {
+            assert!(
+                rows.next().await.is_some(),
+                "the rows ended at {:?}",
+                lines(rows.rows())
+            );
+        }
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(message(rows.rows(), "$1").unwrap().previewed_link(), None);
+    assert_eq!(message(rows.rows(), "$2").unwrap().previewed_link(), Some(lone(BREAD)));
 }

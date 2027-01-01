@@ -7,23 +7,27 @@ use alloc::rc::Rc;
 
 use gpui::{
     App, Div, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    RenderOnce, SharedString, Stateful, Styled as _, Window, div, px,
+    RenderOnce, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use gpui_base::SelectableText as Selectable;
 use gpui_component::{Colorize as _, Icon};
+use loaf_core::timeline::{Formatted, Network};
 
-use crate::messages::{DELETE, TRY_AGAIN};
+use crate::messages::{DELETE, FROM_DISCORD, TRY_AGAIN};
 use crate::ui::alert_line::alert_line;
 use crate::ui::avatar::Avatar;
 use crate::ui::button::{Button, Size, Variant};
 use crate::ui::fonts;
 use crate::ui::icon::IconName;
+use crate::ui::link_card::LinkCard;
 use crate::ui::loading_loaf::LoadingLoaf;
 use crate::ui::motion::part_key;
 use crate::ui::picture::Picture;
+use crate::ui::rich_text::{RichText, Spoilers};
 use crate::ui::selectable_text::SelectableText;
 use crate::ui::text::{Text, TextStyle, Tone};
 use crate::ui::theme::{ICON_SM, LINE_HAIRLINE, RADIUS_LG, SPACE_1, SPACE_2, SPACE_3, SPACE_4, Scheme};
+use crate::ui::tooltip::build_tooltip;
 
 /// The padding above and below every row's words: two continued messages
 /// sit `space-1` apart.
@@ -47,18 +51,25 @@ const EMOTE_LINE: Pixels = px(22.0);
 pub enum MessageBody {
     /// What the person typed, shown whole with its line breaks.
     Text(SharedString),
+    /// What the person wrote, with its formatting, and which of its
+    /// spoilers show.
+    Formatted(Formatted, Spoilers),
     /// An image.
     Picture(Picture),
-    /// What the person typed, with a quiet line under it saying something
-    /// about it.
-    Noted {
-        /// What they typed.
-        text: SharedString,
-        /// The line under it.
-        note: SharedString,
-    },
+    /// What the person wrote, with its formatting and spoilers, and a
+    /// preview of its link under it.
+    Previewed(Formatted, Spoilers, LinkPreview),
     /// An event Loaf can't draw: its JSON as the server sent it.
     RawJson(SharedString),
+}
+
+/// What shows under a link.
+#[derive(Clone)]
+pub enum LinkPreview {
+    /// An image, alone.
+    Picture(Picture),
+    /// A card of the page.
+    Card(LinkCard),
 }
 
 /// What a failed message's buttons offer.
@@ -99,6 +110,8 @@ struct Head {
     name: SharedString,
     /// When the message was sent, as the row shows it.
     time: SharedString,
+    /// The network a bridge brought them in from.
+    network: Option<Network>,
 }
 
 /// One message: the first of a run, with its avatar, name and time, or a
@@ -131,6 +144,7 @@ impl MessageRow {
                 person: person.into(),
                 name: name.into(),
                 time: time.into(),
+                network: None,
             }),
             body,
             delivery: Delivery::Sent,
@@ -145,6 +159,16 @@ impl MessageRow {
             body,
             delivery: Delivery::Sent,
         }
+    }
+
+    /// Marks the sender as brought in from `network` by a bridge; a
+    /// continued message shows no mark, its run's first one does.
+    #[must_use]
+    pub fn network(mut self, network: Option<Network>) -> Self {
+        if let Some(head) = &mut self.head {
+            head.network = network;
+        }
+        self
     }
 
     /// Shows the message as one the server hasn't accepted yet.
@@ -244,6 +268,22 @@ fn draw_alert(color: Hsla) -> Icon {
     Icon::new(IconName::CircleAlert).size(ICON_SM).text_color(color)
 }
 
+/// The mark beside the name of someone `network` brings in, on row `id`,
+/// naming the network when the pointer rests on it.
+fn draw_network(id: &SharedString, network: Network, scheme: &Scheme) -> Stateful<Div> {
+    let (icon, tip, word) = match network {
+        Network::Discord => (IconName::Discord, FROM_DISCORD, "discord"),
+    };
+    let named = id.clone();
+    div()
+        .id(part_key(&ElementId::Name(id.clone()), "network"))
+        .flex_none()
+        .self_center()
+        .debug_selector(move || format!("message-network {named} {word}"))
+        .tooltip(move |window, cx| build_tooltip(tip.into(), window, cx))
+        .child(Icon::new(icon).size(ICON_SM).text_color(scheme.ink_muted))
+}
+
 /// `body` as it draws under a name: text, or raw JSON on its block.
 fn draw_body(id: &SharedString, body: MessageBody, tone: Tone, scheme: &Scheme) -> Div {
     let key = part_key(&ElementId::Name(id.clone()), "text");
@@ -256,14 +296,22 @@ fn draw_body(id: &SharedString, body: MessageBody, tone: Tone, scheme: &Scheme) 
             .min_w_0()
             .child(SelectableText::new(key, TextStyle::Body, text).tone(tone)),
         MessageBody::Picture(picture) => div().debug_selector(name).py(SPACE_1).child(picture),
-        MessageBody::Noted { text, note } => div()
+        MessageBody::Formatted(formatted, spoilers) => div()
+            .debug_selector(name)
+            .w_full()
+            .min_w_0()
+            .child(RichText::new(key, id.clone(), &formatted, &spoilers).tone(tone)),
+        MessageBody::Previewed(formatted, spoilers, preview) => div()
             .debug_selector(name)
             .w_full()
             .min_w_0()
             .flex()
             .flex_col()
-            .child(SelectableText::new(key, TextStyle::Body, text).tone(tone))
-            .child(Text::new(TextStyle::BodySm, note).tone(Tone::Muted)),
+            .child(RichText::new(key, id.clone(), &formatted, &spoilers).tone(tone))
+            .child(match preview {
+                LinkPreview::Picture(picture) => div().py(SPACE_1).child(picture),
+                LinkPreview::Card(card) => div().child(card),
+            }),
         MessageBody::RawJson(json) => div()
             .debug_selector(name)
             .flex()
@@ -319,6 +367,7 @@ impl RenderOnce for MessageRow {
             return div().w_full().child(hovering.child(body));
         };
         let named = self.id.clone();
+        let mark_id = self.id.clone();
         let name_key = part_key(&ElementId::Name(self.id), "name");
         div().w_full().pt(SPACE_4).child(
             hovering
@@ -345,6 +394,7 @@ impl RenderOnce for MessageRow {
                                     TextStyle::TitleSm,
                                     head.name,
                                 )))
+                                .children(head.network.map(|network| draw_network(&mark_id, network, &scheme)))
                                 .child(
                                     div()
                                         .flex_none()
@@ -364,7 +414,17 @@ pub struct EmoteRow {
     /// Names the row and its selectable line.
     id: SharedString,
     /// The line: "Mika waves".
-    line: SharedString,
+    line: EmoteLine,
+    /// The network a bridge brought the sender in from.
+    network: Option<Network>,
+}
+
+/// An emote's line: its words, or its words with their formatting.
+enum EmoteLine {
+    /// Plain words.
+    Plain(SharedString),
+    /// Formatted words, and which of their spoilers show.
+    Formatted(Formatted, Spoilers),
 }
 
 impl EmoteRow {
@@ -372,8 +432,26 @@ impl EmoteRow {
     pub fn new(id: impl Into<SharedString>, line: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
-            line: line.into(),
+            line: EmoteLine::Plain(line.into()),
+            network: None,
         }
+    }
+
+    /// The emote reading `line`, formatted, its spoilers as `spoilers`
+    /// has them.
+    pub fn formatted(id: impl Into<SharedString>, line: Formatted, spoilers: Spoilers) -> Self {
+        Self {
+            id: id.into(),
+            line: EmoteLine::Formatted(line, spoilers),
+            network: None,
+        }
+    }
+
+    /// Marks the sender as brought in from `network` by a bridge.
+    #[must_use]
+    pub const fn network(mut self, network: Option<Network>) -> Self {
+        self.network = network;
+        self
     }
 }
 
@@ -381,26 +459,41 @@ impl RenderOnce for EmoteRow {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = *cx.global::<Scheme>();
         let named = self.id.clone();
-        let words = self.line.clone();
         let hovering = draw_row(&self.id, INDENT, RowFill::Hover, &scheme);
-        let key = part_key(&ElementId::Name(self.id), "text");
+        let mark = self.network.map(|network| draw_network(&self.id, network, &scheme));
+        let key = part_key(&ElementId::Name(self.id.clone()), "text");
+        let line = match self.line {
+            EmoteLine::Plain(words) => {
+                let shown = words.clone();
+                div()
+                    .debug_selector(move || format!("text {shown}"))
+                    .flex_1()
+                    .min_w_0()
+                    .child(Selectable::new(key, words).selection_color(scheme.selection))
+            }
+            EmoteLine::Formatted(formatted, spoilers) => div().flex_1().min_w_0().child(
+                RichText::new(key, self.id, &formatted, &spoilers)
+                    .tone(Tone::Muted)
+                    .inherit_type(),
+            ),
+        };
         div().w_full().pt(SPACE_4).child(
             hovering.child(
                 div()
                     .debug_selector(move || format!("message-text {named}"))
                     .w_full()
                     .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(SPACE_2)
+                    .children(mark)
                     .font_family(fonts::DISPLAY)
                     .italic()
                     .font_weight(FontWeight::MEDIUM)
                     .text_size(EMOTE_SIZE)
                     .line_height(EMOTE_LINE)
                     .text_color(scheme.ink_muted)
-                    .child(
-                        div()
-                            .debug_selector(move || format!("text {words}"))
-                            .child(Selectable::new(key, self.line).selection_color(scheme.selection)),
-                    ),
+                    .child(line),
             ),
         )
     }
@@ -573,7 +666,8 @@ mod unit_tests {
                         MessageBody::Text(long_word()),
                     ))
                     .child(MessageRow::continued("long", MessageBody::Text(long_word())))
-                    .child(MessageRow::continued("raw", MessageBody::RawJson(long_word()))),
+                    .child(MessageRow::continued("raw", MessageBody::RawJson(long_word())))
+                    .child(EmoteRow::new("long emote", long_word()).network(Some(Network::Discord))),
             )
         }
     }
@@ -682,7 +776,12 @@ mod unit_tests {
         cx.run_until_parked();
         let column = cx.debug_bounds("column").unwrap();
         let one_line = cx.debug_bounds("message-text next").unwrap().size.height;
-        for wrapped in ["message-text long lead", "message-text long", "message-text raw"] {
+        for wrapped in [
+            "message-text long lead",
+            "message-text long",
+            "message-text raw",
+            "message-text long emote",
+        ] {
             let text = cx.debug_bounds(wrapped).unwrap();
             assert!(text.right() <= column.right() - SPACE_4, "{wrapped}: {text:?}");
             assert!(text.size.height > one_line * 2.0, "{wrapped}: {text:?}");

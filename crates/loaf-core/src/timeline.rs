@@ -1,6 +1,10 @@
 //! A room's messages, as rows ready to draw that stay current, and how far
 //! they have loaded.
 
+/// The bridges in a room, and whom they bring in.
+mod bridges;
+/// A message's formatted text, as the HTML Loaf allows.
+mod formatted;
 /// How far the messages have loaded, and why a load failed.
 mod load;
 /// Fetching an image a message shows.
@@ -11,16 +15,20 @@ mod rows;
 mod sdk;
 /// What became of a message the account sent.
 mod send;
+/// An event's source.
+mod source;
 
+pub use formatted::Formatted;
 pub use load::{Load, LoadError, OlderLoad, TimelineState, TimelineStates};
 pub use media::{ImageWanted, MediaError};
 pub use rows::{
-    Blurhash, Date, Emote, EventId, Image, Message, MessageContent, Notice, PixelSize, RowKey, RunPlace, Sender, Text,
-    TimelineRow, Timestamp, Unknown,
+    Blurhash, Date, Emote, EventId, Image, Message, MessageContent, Network, Notice, PixelSize, RowKey, RunPlace,
+    Sender, Text, TimelineRow, Timestamp, Unknown,
 };
 pub(crate) use sdk::JoinedRoom;
-pub use sdk::{GifLink, ImageMedia, MatrixImage};
+pub use sdk::{GifLink, ImageMedia, MatrixImage, ServerPreviews};
 pub use send::{Delivery, QueueError, SendError, Unsent};
+pub use source::{EventSource, SourceError};
 
 use alloc::sync::{Arc, Weak};
 use core::fmt;
@@ -52,6 +60,8 @@ pub struct Timeline {
     shared: Weak<Shared>,
     /// Fetches the images the room's messages show.
     images: Images,
+    /// Asks the server for previews of the room's links.
+    previews: ServerPreviews,
     /// Runs those fetches, which need the core's runtime.
     runtime: Arc<CoreRuntime>,
     /// The task that follows the room, stopped when this is dropped.
@@ -73,13 +83,22 @@ struct Shared {
     asked: mpsc::UnboundedSender<Ask>,
 }
 
-/// Something to do with a message of the account's, and where the
-/// outcome goes.
-struct Ask {
-    /// What to do.
-    action: Action,
-    /// Where the outcome goes.
-    answer: oneshot::Sender<Result<(), QueueError>>,
+/// Something asked of the timeline's task, and where the outcome goes.
+enum Ask {
+    /// Something to do with a message of the account's.
+    Queue {
+        /// What to do.
+        action: Action,
+        /// Where the outcome goes.
+        answer: oneshot::Sender<Result<(), QueueError>>,
+    },
+    /// An event's source.
+    Source {
+        /// The event.
+        id: EventId,
+        /// Where its source goes.
+        answer: oneshot::Sender<Result<EventSource, SourceError>>,
+    },
 }
 
 /// What a timeline does with a message of the account's.
@@ -112,6 +131,7 @@ impl Timeline {
         Self {
             shared: held,
             images: room.images(),
+            previews: room.previews(),
             runtime,
             _task: spawn(Box::pin(async move { shared.follow(&room, asks).await })),
         }
@@ -142,6 +162,12 @@ impl Timeline {
     ) -> impl Future<Output = Result<Vec<u8>, MediaError>> + Send + use<> {
         let (images, media, runtime) = (self.images.clone(), media.clone(), Arc::clone(&self.runtime));
         async move { runtime.run(async move { images.fetch(&media, wanted).await }).await }
+    }
+
+    /// What asks the account's server for previews of the room's links.
+    #[must_use]
+    pub fn server_previews(&self) -> ServerPreviews {
+        self.previews.clone()
     }
 
     /// How far the messages have loaded, now and as it changes; its first
@@ -218,12 +244,36 @@ impl Timeline {
         let asked = self.shared.upgrade().ok_or(QueueError::Ended).and_then(|shared| {
             shared
                 .asked
-                .send(Ask { action, answer })
+                .send(Ask::Queue { action, answer })
                 .map_err(|_ended| QueueError::Ended)
         });
         async move {
             asked?;
             outcome.await.map_err(|_ended| QueueError::Ended)?
+        }
+    }
+
+    /// The source of `id`: the event as the server sent it, and its
+    /// latest edit.
+    ///
+    /// # Errors
+    ///
+    /// [`SourceError::NotInTimeline`] when the timeline no longer holds
+    /// the event; [`SourceError::NotEchoed`] when the server hasn't sent
+    /// the account's event back yet; [`SourceError::NotHeld`] when it holds
+    /// it without the server's copy; [`SourceError::Ended`] when the
+    /// timeline has ended.
+    pub fn source(&self, id: &EventId) -> impl Future<Output = Result<EventSource, SourceError>> + Send + use<> {
+        let (answer, outcome) = oneshot::channel();
+        let asked = self.shared.upgrade().ok_or(SourceError::Ended).and_then(|shared| {
+            shared
+                .asked
+                .send(Ask::Source { id: id.clone(), answer })
+                .map_err(|_ended| SourceError::Ended)
+        });
+        async move {
+            asked?;
+            outcome.await.map_err(|_ended| SourceError::Ended)?
         }
     }
 }
@@ -286,13 +336,18 @@ impl Shared {
         };
         let answer_asks = async {
             while let Some(ask) = asks.recv().await {
-                let outcome = match ask.action {
-                    Action::Send(text) => timeline.send(&text).await,
-                    Action::SendAgain(unsent) => timeline.send_again(&unsent).await,
-                    Action::Delete(unsent) => timeline.delete(&unsent).await,
-                };
                 // The caller may have stopped waiting.
-                drop(ask.answer.send(outcome));
+                match ask {
+                    Ask::Queue { action, answer } => {
+                        let outcome = match action {
+                            Action::Send(text) => timeline.send(&text).await,
+                            Action::SendAgain(unsent) => timeline.send_again(&unsent).await,
+                            Action::Delete(unsent) => timeline.delete(&unsent).await,
+                        };
+                        drop(answer.send(outcome));
+                    }
+                    Ask::Source { id, answer } => drop(answer.send(timeline.source(&id).await)),
+                }
             }
         };
         Box::pin(future::join4(show_changes, load_pages, reopen_older, answer_asks)).await;

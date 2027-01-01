@@ -4,10 +4,11 @@ use alloc::borrow::Cow;
 
 use gpui::{AssetSource, Result, SharedString};
 
-/// Loaf's own files, by the path they're served at: the logo, and the
-/// Lucide icons gpui-component's default set leaves out.
-const LOAF: [(&str, &[u8]); 13] = [
+/// Loaf's own files, by the path they're served at: the logo, the Lucide
+/// icons gpui-component's default set leaves out, and Simple Icons' Discord.
+const LOAF: [(&str, &[u8]); 14] = [
     ("logo/cat.svg", include_bytes!("../../assets/logo/cat.svg")),
+    ("icons/discord.svg", include_bytes!("../../assets/icons/discord.svg")),
     ("icons/hash.svg", include_bytes!("../../assets/icons/hash.svg")),
     ("icons/house.svg", include_bytes!("../../assets/icons/house.svg")),
     ("icons/lock.svg", include_bytes!("../../assets/icons/lock.svg")),

@@ -40,6 +40,8 @@ icon_names! {
     CircleAlert => "circle-alert",
     CircleCheck => "circle-check",
     Close => "close",
+    Copy => "copy",
+    Discord => "discord",
     Hash => "hash",
     House => "house",
     Info => "info",

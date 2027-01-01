@@ -1,8 +1,10 @@
 //! Text that can be selected and copied, set in a type style.
 
+use core::ops::Range;
+
 use gpui::{
-    App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _,
-    Window, div,
+    App, ElementId, HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
+    Styled as _, Window, div,
 };
 use gpui_base::SelectableText as Selectable;
 
@@ -23,6 +25,8 @@ pub struct SelectableText {
     tone: Tone,
     /// What it says.
     words: SharedString,
+    /// How parts of it are set apart, by byte range.
+    highlights: Vec<(Range<usize>, HighlightStyle)>,
 }
 
 impl SelectableText {
@@ -33,6 +37,7 @@ impl SelectableText {
             style,
             tone: Tone::Ink,
             words: text.into(),
+            highlights: Vec::new(),
         }
     }
 
@@ -40,6 +45,14 @@ impl SelectableText {
     #[must_use]
     pub const fn tone(mut self, tone: Tone) -> Self {
         self.tone = tone;
+        self
+    }
+
+    /// Sets apart the parts of it at `highlights`' byte ranges, which are
+    /// in order and don't overlap.
+    #[must_use]
+    pub fn highlights(mut self, highlights: Vec<(Range<usize>, HighlightStyle)>) -> Self {
+        self.highlights = highlights;
         self
     }
 }
@@ -53,7 +66,11 @@ impl RenderOnce for SelectableText {
             .apply(div())
             .debug_selector(move || format!("text {words}"))
             .text_color(self.tone.color(&scheme))
-            .child(Selectable::new(self.id, text).selection_color(scheme.selection))
+            .child(
+                Selectable::new(self.id, text)
+                    .highlights(self.highlights)
+                    .selection_color(scheme.selection),
+            )
     }
 }
 

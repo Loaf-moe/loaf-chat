@@ -109,8 +109,10 @@ cros-libva = { git = "https://github.com/Loaf-moe/cros-libva", rev = "2af07fc2c0
 # row: the release lends width times height samples, which stops short
 # when libvpx pads its rows.
 vpx-rs = { git = "https://github.com/Loaf-moe/vpx-rs", rev = "a6d7b3b6f9afc9158948b1b6de82ddd4f7e9ca13" }
-# The GPUI fork: crates.io's sources at the pinned version, with Loaf's
-# patches (docs/superpowers/specs/2026-11-21-rust-rewrite-architecture-design.md).
+# The GPUI fork, gpui-base with it: crates.io's sources at the pinned
+# version, with Loaf's patches
+# (docs/superpowers/specs/2026-11-21-rust-rewrite-architecture-design.md).
+gpui-base = { path = "vendor/gpui-base" }
 gpui-pre = { path = "vendor/gpui-pre" }
 gpui-pre-apple = { path = "vendor/gpui-pre-apple" }
 gpui-pre-wgpu = { path = "vendor/gpui-pre-wgpu" }

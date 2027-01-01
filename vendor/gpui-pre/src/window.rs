@@ -1228,6 +1228,16 @@ enum InputModality {
     Touch,
 }
 
+/// A sprite a frame painted, as [`Window::painted_sprites`] reports it.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PaintedSprite {
+    /// Where it was painted, in scaled pixels.
+    pub bounds: Bounds<ScaledPixels>,
+    /// The color it was painted in.
+    pub color: Hsla,
+}
+
 /// Holds the state for a specific window.
 pub struct Window {
     pub(crate) handle: AnyWindowHandle,
@@ -3276,6 +3286,26 @@ impl Window {
     #[cfg(any(test, feature = "test-support"))]
     pub fn painted_quads(&self) -> Vec<Quad> {
         self.rendered_frame.scene.quads.clone()
+    }
+
+    /// Returns the monochrome and subpixel sprites in the most recently rendered frame's
+    /// scene, each with its bounds, in scaled pixels, and its color: every glyph but
+    /// emoji, and every SVG, which paint as monochrome sprites too.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn painted_sprites(&self) -> Vec<PaintedSprite> {
+        let scene = &self.rendered_frame.scene;
+        scene
+            .monochrome_sprites
+            .iter()
+            .map(|sprite| PaintedSprite {
+                bounds: sprite.bounds,
+                color: sprite.color,
+            })
+            .chain(scene.subpixel_sprites.iter().map(|sprite| PaintedSprite {
+                bounds: sprite.bounds,
+                color: sprite.color,
+            }))
+            .collect()
     }
 
     /// Returns the surfaces in the most recently rendered frame's scene.

@@ -1,5 +1,5 @@
-//! A message that is only a link, and what its page offers to show: the
-//! page's `OpenGraph` image (an animated GIF on GIF sites) and video.
+//! A message that is only a link, and its preview: the server's, else, on a
+//! GIF site, the animated GIF the page offers.
 
 use alloc::sync::Arc;
 use std::collections::HashMap;
@@ -10,7 +10,7 @@ use url::Url;
 use crate::core::CoreRuntime;
 use crate::ports::web_pages::{WebPageError, WebPages};
 use crate::settings::{LinkPreviews, Settings};
-use crate::timeline::PixelSize;
+use crate::timeline::{ImageMedia, PixelSize, ServerPreviews};
 
 mod page;
 
@@ -43,6 +43,81 @@ impl LoneLink {
     pub fn host(&self) -> &str {
         self.0.host_str().unwrap_or_default()
     }
+
+    /// Whether it links to a GIF site, whose pages Loaf fetches itself for
+    /// their GIF.
+    #[must_use]
+    pub fn is_gif_host(&self) -> bool {
+        let host = self.host();
+        GIF_HOSTS
+            .iter()
+            .any(|site| host == *site || host.strip_suffix(site).is_some_and(|sub| sub.ends_with('.')))
+    }
+}
+
+/// The GIF sites, whose page's image is the GIF itself.
+const GIF_HOSTS: [&str; 3] = ["tenor.com", "giphy.com", "klipy.com"];
+
+/// What a link-only message shows under its link.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkPreview {
+    /// The server's preview of the page.
+    Card(LinkCard),
+    /// A GIF site's GIF, which Loaf fetched itself.
+    Gif(PageImage),
+}
+
+/// The server's preview of a page: what it names, says and shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkCard {
+    /// The site's name (`og:site_name`).
+    pub site: Option<String>,
+    /// The page's title (`og:title`).
+    pub title: Option<String>,
+    /// What the page says of itself (`og:description`).
+    pub description: Option<String>,
+    /// Its image, as the server keeps it.
+    pub image: Option<CardImage>,
+}
+
+/// The image of a server's preview.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardImage {
+    /// Where the server keeps it, for [`Timeline::image`](crate::timeline::Timeline::image).
+    pub media: ImageMedia,
+    /// Its size, when the server gives one an image can have.
+    pub size: Option<PixelSize>,
+}
+
+impl LinkCard {
+    /// The card the server's preview `data` describes: `None` when it
+    /// names no title and shows no image.
+    fn from_data(data: &serde_json::Value) -> Option<Self> {
+        let words = |key: &str| {
+            data.get(key)?
+                .as_str()
+                .map(str::trim)
+                .filter(|words| !words.is_empty())
+                .map(str::to_owned)
+        };
+        let side = |key: &str| u32::try_from(data.get(key)?.as_u64()?).ok();
+        let gif = words("og:image:type").as_deref() == Some("image/gif");
+        let image = words("og:image")
+            .and_then(|uri| ImageMedia::from_mxc(&uri, gif))
+            .map(|media| CardImage {
+                media,
+                size: side("og:image:width")
+                    .zip(side("og:image:height"))
+                    .and_then(|(width, height)| PixelSize::new(width, height)),
+            });
+        let title = words("og:title");
+        (title.is_some() || image.is_some()).then(|| Self {
+            site: words("og:site_name"),
+            title,
+            description: words("og:description"),
+            image,
+        })
+    }
 }
 
 /// What a page offers to show, from its `OpenGraph` tags.
@@ -69,16 +144,16 @@ pub enum LinkPreviewError {
     /// Link previews are switched off.
     #[error("link previews are off")]
     Off,
-    /// The page has nothing to show.
-    #[error("{host}'s page has no image to show")]
+    /// Neither the server nor, on a GIF site, the page has a preview.
+    #[error("{host} has no preview")]
     NothingToShow { host: String },
-    /// The page or its image couldn't be fetched.
+    /// A GIF site's image couldn't be fetched.
     #[error(transparent)]
     Fetch(#[from] WebPageError),
 }
 
-/// Previews link-only messages, unless the settings say not to: first the
-/// page, for the image it offers, then that image.
+/// Previews link-only messages, unless the settings say not to: the
+/// server's preview, else a GIF site's GIF, then the GIF's file.
 pub struct Links {
     /// What the fetches run on.
     runtime: Arc<CoreRuntime>,
@@ -86,8 +161,8 @@ pub struct Links {
     settings: Arc<Settings>,
     /// Fetches the pages and images.
     web: Arc<dyn WebPages>,
-    /// The image each link's page offers, as fetched so far this session.
-    pages: Arc<Mutex<HashMap<LoneLink, PageImage>>>,
+    /// Each link's preview, as found so far this session.
+    previews: Arc<Mutex<HashMap<LoneLink, LinkPreview>>>,
     /// Each image fetched so far this session, by where it is.
     images: Arc<Mutex<HashMap<Url, Arc<[u8]>>>>,
 }
@@ -100,47 +175,64 @@ impl Links {
             runtime,
             settings,
             web,
-            pages: Arc::default(),
+            previews: Arc::default(),
             images: Arc::default(),
         }
     }
 
-    /// The image `link`'s page offers, kept for the session once fetched.
+    /// `link`'s preview: what `server` makes of it, else, on a GIF site,
+    /// the image its page offers. Kept for the session once found; a
+    /// server that won't preview it, and a GIF page that can't be fetched,
+    /// are logged.
     ///
     /// # Errors
     ///
     /// [`LinkPreviewError::Off`] when previews are switched off, and nothing
-    /// is fetched; [`LinkPreviewError::NothingToShow`] when the page has no
-    /// image; [`LinkPreviewError::Fetch`] when the page couldn't be fetched.
-    pub fn page(&self, link: &LoneLink) -> impl Future<Output = Result<PageImage, LinkPreviewError>> + Send + use<> {
+    /// is asked; [`LinkPreviewError::NothingToShow`] when there is no
+    /// preview.
+    pub fn preview(
+        &self,
+        link: &LoneLink,
+        server: &ServerPreviews,
+    ) -> impl Future<Output = Result<LinkPreview, LinkPreviewError>> + Send + use<> {
         let on = self.on();
-        let (runtime, web, pages, link) = (
+        let (runtime, web, previews, server, link) = (
             Arc::clone(&self.runtime),
             Arc::clone(&self.web),
-            Arc::clone(&self.pages),
+            Arc::clone(&self.previews),
+            server.clone(),
             link.clone(),
         );
         async move {
             if !on {
                 return Err(LinkPreviewError::Off);
             }
-            if let Some(image) = lock(&pages).get(&link).cloned() {
-                return Ok(image);
+            if let Some(preview) = lock(&previews).get(&link).cloned() {
+                return Ok(preview);
             }
-            let image = runtime
+            let asked = link.clone();
+            let found = runtime
                 .run(async move {
-                    let page = web.page(link.url()).await?;
-                    page::media(&page.html, &page.url)
-                        .image
-                        .ok_or_else(|| LinkPreviewError::NothingToShow {
-                            host: link.host().to_owned(),
-                        })
-                        .map(|image| (link, image))
+                    if let Some(card) = server.data(asked.url()).await.as_ref().and_then(LinkCard::from_data) {
+                        return Some(LinkPreview::Card(card));
+                    }
+                    if !asked.is_gif_host() {
+                        return None;
+                    }
+                    match web.page(asked.url()).await {
+                        Ok(page) => page::media(&page.html, &page.url).image.map(LinkPreview::Gif),
+                        Err(error) => {
+                            tracing::debug!(%error, url = %asked.url(), "a GIF site's page wasn't fetched");
+                            None
+                        }
+                    }
                 })
                 .await;
-            let (link, image) = image?;
-            lock(&pages).insert(link, image.clone());
-            Ok(image)
+            let preview = found.ok_or_else(|| LinkPreviewError::NothingToShow {
+                host: link.host().to_owned(),
+            })?;
+            lock(&previews).insert(link, preview.clone());
+            Ok(preview)
         }
     }
 
@@ -194,6 +286,28 @@ mod unit_tests {
         let link = LoneLink::of("  https://tenor.com/view/stagger-dog-meme-gif-8199700697277664635\n").unwrap();
 
         assert_eq!(link.host(), "tenor.com");
+    }
+
+    #[test]
+    fn a_gif_site_and_its_subdomains_are_gif_hosts() {
+        for link in [
+            "https://tenor.com/view/x",
+            "https://media1.giphy.com/x",
+            "https://klipy.com/gifs/x",
+        ] {
+            assert!(LoneLink::of(link).unwrap().is_gif_host(), "{link}");
+        }
+    }
+
+    #[test]
+    fn a_site_whose_name_only_ends_like_a_gif_sites_isnt_one() {
+        for link in [
+            "https://nottenor.com/x",
+            "https://www.youtube.com/watch?v=x",
+            "https://tenor.com.evil.example/x",
+        ] {
+            assert!(!LoneLink::of(link).unwrap().is_gif_host(), "{link}");
+        }
     }
 
     #[test]

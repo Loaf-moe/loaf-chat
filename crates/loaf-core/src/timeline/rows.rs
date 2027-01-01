@@ -9,6 +9,7 @@ use crate::links::LoneLink;
 use crate::rooms::Keyed;
 use crate::session::UserId;
 
+use super::formatted::Formatted;
 use super::sdk::ImageMedia;
 use super::send::{Delivery, SendError, Unsent};
 
@@ -67,6 +68,19 @@ pub struct Message {
 }
 
 impl Message {
+    /// The link it previews: a text that is one https link and nothing
+    /// else, unless it came from Discord, whose own embed previews it.
+    #[must_use]
+    pub fn previewed_link(&self) -> Option<LoneLink> {
+        if self.sender.network == Some(Network::Discord) {
+            return None;
+        }
+        match &self.content {
+            MessageContent::Text(text) => text.lone_link(),
+            MessageContent::Notice(_) | MessageContent::Image(_) | MessageContent::Unknown(_) => None,
+        }
+    }
+
     /// What names the message: its event id, or the transaction id it is
     /// queued under until the server holds it.
     #[must_use]
@@ -174,6 +188,8 @@ impl Blurhash {
 pub struct Text {
     /// Its plain-text body, as the sender wrote it.
     pub body: String,
+    /// Its formatted text, when it has any that shows.
+    pub formatted: Option<Formatted>,
 }
 
 impl Text {
@@ -190,6 +206,8 @@ impl Text {
 pub struct Notice {
     /// Its plain-text body, as the sender wrote it.
     pub body: String,
+    /// Its formatted text, when it has any that shows.
+    pub formatted: Option<Formatted>,
 }
 
 /// An event with no type of its own here.
@@ -210,6 +228,15 @@ pub struct Emote {
     pub sent: Timestamp,
     /// What follows the sender's name: "waves".
     pub action: String,
+    /// The action with its formatting, when it has any that shows.
+    pub formatted: Option<Formatted>,
+}
+
+/// A chat network a bridge brings people in from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Network {
+    /// Discord.
+    Discord,
 }
 
 /// Who sent an event.
@@ -219,6 +246,8 @@ pub struct Sender {
     pub id: UserId,
     /// Their display name in the room, when they have one.
     pub name: Option<String>,
+    /// The network a bridge brought them in from, when one did.
+    pub network: Option<Network>,
 }
 
 /// A Matrix event id such as `$abc`.
@@ -358,7 +387,12 @@ pub(crate) enum Content {
     /// What shows as a message: a text, a notice, or any other event.
     Message(MessageContent),
     /// An `m.emote` message's action.
-    Emote(String),
+    Emote {
+        /// Its plain words.
+        action: String,
+        /// Its formatting, when it has any that shows.
+        formatted: Option<Formatted>,
+    },
 }
 
 /// `items` as rows: each day that has an event under it, each emote on its
@@ -387,11 +421,12 @@ impl Event {
     fn into_row(self, above: Option<&TimelineRow>) -> TimelineRow {
         let place = place_under(&self.sender, above);
         match self.content {
-            Content::Emote(action) => TimelineRow::Emote(Emote {
+            Content::Emote { action, formatted } => TimelineRow::Emote(Emote {
                 id: self.id,
                 sender: self.sender,
                 sent: self.sent,
                 action,
+                formatted,
             }),
             Content::Message(content) => TimelineRow::Message(Message {
                 delivery: Delivery::Sent(self.id),
@@ -416,7 +451,10 @@ impl UnsentText {
             sender: self.sender,
             sent: self.sent,
             place,
-            content: MessageContent::Text(Text { body: self.body }),
+            content: MessageContent::Text(Text {
+                body: self.body,
+                formatted: None,
+            }),
         }
     }
 }
@@ -438,6 +476,7 @@ mod unit_tests {
         Sender {
             id: UserId::try_from(user).unwrap(),
             name: None,
+            network: None,
         }
     }
 
@@ -454,7 +493,10 @@ mod unit_tests {
         said(
             id,
             user,
-            Content::Message(MessageContent::Text(Text { body: id.to_owned() })),
+            Content::Message(MessageContent::Text(Text {
+                body: id.to_owned(),
+                formatted: None,
+            })),
         )
     }
 
@@ -525,7 +567,14 @@ mod unit_tests {
     fn an_emote_ends_the_run_and_the_next_message_leads() {
         let rows = rows_of(vec![
             text("$1", "@mika:x.org"),
-            said("$2", "@mika:x.org", Content::Emote("waves".to_owned())),
+            said(
+                "$2",
+                "@mika:x.org",
+                Content::Emote {
+                    action: "waves".to_owned(),
+                    formatted: None,
+                },
+            ),
             text("$3", "@mika:x.org"),
         ]);
         assert_eq!(shape(&rows), ["lead", "emote", "lead"]);

@@ -1,24 +1,30 @@
 //! A channel's messages: picking a row in the column shows that room's
 //! messages beside it, and older ones load as its top comes into view.
 
+use alloc::sync::Arc;
 use core::cell::RefCell;
 use core::iter::repeat_n;
+use core::slice;
 use core::time::Duration;
 use std::io::Cursor;
 
-use gpui::{Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px};
+use gpui::{
+    Background, Bounds, Modifiers, Pixels, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px,
+};
 use image::codecs::gif::GifEncoder;
-use loaf_core::links::LinkPreviewError;
 use loaf_core::ports::settings_store::SettingsStore as _;
 use loaf_core::ports::web_pages::WebPageError;
+use loaf_core::rooms::RoomId;
 use loaf_core::session::{Account, Refusal, Unreachable};
-use loaf_core::settings::{AppSettings, LinkPreviews};
+use loaf_core::settings::{AppSettings, DevMode, LinkPreviews};
 use loaf_core::test_support::{
     HeldResponse, MessagesAnswer, RoomListAnswer, SendAnswer, SyncedEvent, SyncedRoom, break_sends, break_timelines,
-    mend_sends, mend_timelines, messages_answer, messages_requests, mount_hierarchy, mount_messages, mount_sends,
+    mend_sends, mend_timelines, messages_answer, messages_requests, mount_hierarchy, mount_messages, mount_room_state,
+    mount_sends,
 };
-use loaf_core::timeline::{Date, LoadError, MediaError, SendError, Timestamp};
-use loaf_desktop::messages;
+use loaf_core::timeline::{Date, Delivery, LoadError, MediaError, SendError, TimelineRow, Timestamp};
+use loaf_desktop::ui::theme::Scheme;
+use loaf_desktop::{Bridge, messages};
 use serde_json::json;
 use tokio::time::{sleep, timeout};
 use url::Url;
@@ -26,9 +32,10 @@ use wiremock::matchers::{method, path_regex};
 use wiremock::{Mock, Respond, ResponseTemplate};
 
 use crate::support::{
-    Homeserver, Ports, bounds, button, click, error, icon_button, is_shown, matrix_error, open_app, sign_in, text,
-    wait_for, wait_until, wait_until_gone,
+    Homeserver, Ports, account, bounds, button, click, error, glyph_lines, icon_button, is_shown, matrix_error,
+    open_app, real_text, sign_in, text, wait_for, wait_until, wait_until_gone,
 };
+use crate::voice::right_click;
 
 /// The server name of the account the mock homeserver signs in.
 const SERVER: &str = "example.org";
@@ -1074,6 +1081,84 @@ fn a_link_only_message_shows_the_gif_its_page_offers(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_gif_sites_gif_shows_under_its_link(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    put_up_the_dog(&ports);
+
+    let cx = open_link(cx, &ports);
+
+    wait_for(cx, &picture("shown"));
+    assert!(is_shown(cx, &rich_text("$1")));
+}
+
+/// A link whose site the server previews.
+const BREAD: &str = "https://loaf.moe/bread";
+
+/// Opens `general`, holding a message that is only `link`, the server
+/// answering for its preview with `preview`.
+fn open_previewed<'app>(
+    cx: &'app mut TestAppContext,
+    ports: &Ports,
+    link: &str,
+    preview: ResponseTemplate,
+) -> &'app mut VisualTestContext {
+    let (cx, _chat) = Chat::open_before(
+        cx,
+        ports,
+        &[room("general", &[wrote("$1", "mika", link)])],
+        async move |server| {
+            Mock::given(method("GET"))
+                .and(path_regex("/preview_url$"))
+                .respond_with(preview)
+                .mount(server.mock.server())
+                .await;
+            Mock::given(method("GET"))
+                .and(path_regex("/(thumbnail|download)/example.org/bread$"))
+                .respond_with(ResponseTemplate::new(200).set_body_bytes(gif()))
+                .mount(server.mock.server())
+                .await;
+        },
+    );
+    pick(cx, "general");
+    cx
+}
+
+#[gpui::test]
+fn a_link_the_server_previews_shows_its_card_under_it(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let preview = ResponseTemplate::new(200).set_body_json(json!({
+        "og:site_name": "Loaf",
+        "og:title": "Bread",
+        "og:description": "All about bread.",
+        "og:image": "mxc://example.org/bread",
+        "og:image:width": 64_u32,
+        "og:image:height": 48_u32,
+    }));
+
+    let cx = open_previewed(cx, &ports, BREAD, preview);
+
+    wait_for(cx, &picture("shown"));
+    assert!(is_shown(cx, &rich_text("$1")));
+    for words in ["Loaf", "Bread", "All about bread."] {
+        assert!(is_shown(cx, &text(words)), "{words}");
+    }
+}
+
+#[gpui::test]
+fn a_link_with_no_preview_shows_only_its_link(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let refused = ResponseTemplate::new(403).set_body_json(json!({ "errcode": "M_UNKNOWN", "error": "blocked" }));
+
+    let cx = open_previewed(cx, &ports, "https://www.youtube.com/watch?v=BKKlHmMZJmQ", refused);
+
+    wait_for(cx, &rich_text("$1"));
+    cx.run_until_parked();
+    assert!(!is_shown(cx, "link-card $1"));
+    assert!(!is_shown(cx, &picture("shown")));
+    assert_eq!(ports.web_pages.fetches(), 0);
+}
+
+#[gpui::test]
 fn a_click_shows_a_links_gif_full_size(cx: &mut TestAppContext) {
     let ports = Ports::new();
     put_up_the_dog(&ports);
@@ -1087,19 +1172,20 @@ fn a_click_shows_a_links_gif_full_size(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_link_that_cant_be_previewed_shows_its_words_and_why(cx: &mut TestAppContext) {
+fn a_gif_sites_page_that_cant_be_fetched_shows_only_its_link(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let refused = WebPageError::Refused {
         host: "tenor.com".to_owned(),
         status: 404,
     };
-    ports.web_pages.fail(&Url::parse(DOG_PAGE).unwrap(), refused.clone());
+    ports.web_pages.fail(&Url::parse(DOG_PAGE).unwrap(), refused);
 
     let cx = open_link(cx, &ports);
 
-    let why = messages::link_not_previewed("tenor.com", &LinkPreviewError::Fetch(refused)).unwrap();
-    wait_for(cx, &text(&why));
-    assert!(is_shown(cx, &text(DOG_PAGE)));
+    wait_until(cx, |_| ports.web_pages.fetches() == 1);
+    cx.run_until_parked();
+    assert!(is_shown(cx, &rich_text("$1")));
+    assert!(!is_shown(cx, &picture("loading")));
 }
 
 #[gpui::test]
@@ -1115,8 +1201,28 @@ fn with_link_previews_off_a_link_shows_its_words_and_nothing_is_fetched(cx: &mut
 
     let cx = open_link(cx, &ports);
 
-    wait_for(cx, &text(DOG_PAGE));
+    wait_for(cx, &rich_text("$1"));
     assert_eq!(ports.web_pages.fetches(), 0);
+}
+
+#[gpui::test]
+#[expect(clippy::arithmetic_side_effects, reason = "pixel positions are small")]
+fn a_click_on_a_link_that_isnt_previewed_opens_it(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    put_up_the_dog(&ports);
+    ports
+        .block_on(ports.settings.write(&AppSettings {
+            link_previews: Some(LinkPreviews::Off),
+            ..AppSettings::default()
+        }))
+        .unwrap();
+    let cx = open_link(cx, &ports);
+    wait_for(cx, &rich_text("$1"));
+    let shown = bounds(cx, &rich_text("$1"));
+
+    cx.simulate_click(point(shown.origin.x + px(8.0), shown.center().y), Modifiers::none());
+
+    assert_eq!(cx.opened_url().as_deref(), Some(DOG_PAGE));
 }
 
 /// Flips the link previews switch on the settings page, and leaves it.
@@ -1138,7 +1244,7 @@ fn switching_link_previews_off_shows_an_open_rooms_links_as_words(cx: &mut TestA
 
     flip_link_previews(cx);
 
-    wait_for(cx, &text(DOG_PAGE));
+    wait_for(cx, &rich_text("$1"));
     assert!(!is_shown(cx, &picture("shown")));
 }
 
@@ -1153,7 +1259,7 @@ fn switching_link_previews_on_previews_an_open_rooms_links(cx: &mut TestAppConte
         }))
         .unwrap();
     let cx = open_link(cx, &ports);
-    wait_for(cx, &text(DOG_PAGE));
+    wait_for(cx, &rich_text("$1"));
 
     flip_link_previews(cx);
 
@@ -1161,15 +1267,17 @@ fn switching_link_previews_on_previews_an_open_rooms_links(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn a_link_whose_image_doesnt_draw_shows_its_words_and_why(cx: &mut TestAppContext) {
+fn a_gif_that_doesnt_draw_shows_only_its_link(cx: &mut TestAppContext) {
     let ports = Ports::new();
     put_up_the_dog(&ports);
     ports.web_pages.put_image(&Url::parse(DOG_GIF).unwrap(), b"not a gif");
 
     let cx = open_link(cx, &ports);
 
-    wait_for(cx, &text(&messages::image_undrawable("tenor.com's image")));
-    assert!(is_shown(cx, &text(DOG_PAGE)));
+    wait_until(cx, |_| ports.web_pages.fetches() == 2);
+    cx.run_until_parked();
+    assert!(is_shown(cx, &rich_text("$1")));
+    assert!(!is_shown(cx, &picture("loading")));
 }
 
 #[gpui::test]
@@ -1180,7 +1288,7 @@ fn a_link_shows_its_words_while_its_page_loads(cx: &mut TestAppContext) {
 
     let cx = open_link(cx, &ports);
 
-    wait_for(cx, &text(DOG_PAGE));
+    wait_for(cx, &rich_text("$1"));
     assert!(!is_shown(cx, &picture("loading")));
 }
 
@@ -1214,9 +1322,655 @@ fn a_link_whose_page_gives_no_size_shows_its_words_until_its_gif_arrives(cx: &mu
     let cx = open_link(cx, &ports);
 
     wait_until(cx, |_| ports.web_pages.fetches() == 2);
-    let waiting = is_shown(cx, &text(DOG_PAGE)) && !is_shown(cx, &picture("loading"));
+    let waiting = is_shown(cx, &rich_text("$1")) && !is_shown(cx, &picture("loading"));
     held.release();
 
     assert!(waiting);
     wait_for(cx, &picture("shown"));
+}
+
+/// The menu row that shows a message's source.
+fn view_source() -> String {
+    format!("menu-row {}", messages::VIEW_SOURCE)
+}
+
+/// Opens `general`, holding Mika's "morning", with dev mode `on` or off.
+fn open_morning<'app>(cx: &'app mut TestAppContext, ports: &Ports, on: bool) -> &'app mut VisualTestContext {
+    ports
+        .block_on(ports.settings.write(&AppSettings {
+            dev_mode: Some(if on { DevMode::On } else { DevMode::Off }),
+            ..AppSettings::default()
+        }))
+        .unwrap();
+    let (cx, _chat) = Chat::open(cx, ports, &[room("general", &[wrote("$1", "mika", "morning")])]);
+    pick(cx, "general");
+    wait_for(cx, &text("morning"));
+    cx
+}
+
+/// The source of `general`'s first message, as the core gives it.
+fn morning_source(cx: &mut VisualTestContext, ports: &Ports) -> String {
+    let timeline = account(cx)
+        .rooms()
+        .timeline(&RoomId::try_from(GENERAL).unwrap())
+        .unwrap()
+        .unwrap();
+    let first_sent = || {
+        timeline.rows().rows().iter().find_map(|row| match row {
+            TimelineRow::Message(message) => match &message.delivery {
+                Delivery::Sent(id) => Some(id.clone()),
+                Delivery::Sending(_) | Delivery::Failed(_, _) => None,
+            },
+            TimelineRow::Day(_) | TimelineRow::Emote(_) => None,
+        })
+    };
+    wait_until(cx, |_| first_sent().is_some());
+    let id = first_sent().unwrap();
+    ports.block_on(timeline.source(&id)).unwrap().original
+}
+
+#[gpui::test]
+fn with_dev_mode_off_a_right_click_on_a_message_offers_nothing(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_morning(cx, &ports, false);
+
+    right_click(cx, &text("morning"));
+
+    assert!(!is_shown(cx, &view_source()));
+}
+
+#[gpui::test]
+fn with_dev_mode_on_a_right_click_on_a_message_offers_its_source(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_morning(cx, &ports, true);
+
+    right_click(cx, &text("morning"));
+
+    wait_for(cx, &view_source());
+}
+
+#[gpui::test]
+fn switching_dev_mode_on_offers_an_open_rooms_message_menus(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_morning(cx, &ports, false);
+    let settings = cx.read(|cx| Arc::clone(cx.global::<Bridge>().core().settings()));
+    ports.block_on(settings.set_dev_mode(DevMode::On)).unwrap();
+    cx.run_until_parked();
+
+    right_click(cx, &text("morning"));
+
+    wait_for(cx, &view_source());
+}
+
+#[gpui::test]
+fn viewing_a_messages_source_shows_its_event(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_morning(cx, &ports, true);
+    right_click(cx, &text("morning"));
+    wait_for(cx, &view_source());
+
+    click(cx, &view_source());
+
+    let source = morning_source(cx, &ports);
+    wait_for(cx, &text(&source));
+    assert!(!is_shown(cx, &view_source()));
+}
+
+#[gpui::test]
+fn escape_closes_a_messages_source(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_morning(cx, &ports, true);
+    right_click(cx, &text("morning"));
+    wait_for(cx, &view_source());
+    click(cx, &view_source());
+    let source = morning_source(cx, &ports);
+    wait_for(cx, &text(&source));
+
+    cx.simulate_keystrokes("escape");
+
+    wait_until_gone(cx, &text(&source));
+}
+
+#[gpui::test]
+fn a_click_on_a_messages_source_keeps_it_open(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_morning(cx, &ports, true);
+    right_click(cx, &text("morning"));
+    wait_for(cx, &view_source());
+    click(cx, &view_source());
+    let source = morning_source(cx, &ports);
+    wait_for(cx, &text(&source));
+
+    click(cx, &text(&source));
+
+    assert!(is_shown(cx, &text(&source)));
+}
+
+/// Opens the source of `general`'s "morning", and returns it as the core
+/// gives it once it shows.
+fn show_morning_source(cx: &mut VisualTestContext, ports: &Ports) -> String {
+    right_click(cx, &text("morning"));
+    wait_for(cx, &view_source());
+    click(cx, &view_source());
+    let source = morning_source(cx, ports);
+    wait_for(cx, &text(&source));
+    source
+}
+
+#[gpui::test]
+fn the_close_button_closes_a_messages_source(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_morning(cx, &ports, true);
+    let source = show_morning_source(cx, &ports);
+
+    click(cx, &icon_button(messages::CLOSE));
+
+    wait_until_gone(cx, &text(&source));
+}
+
+#[gpui::test]
+fn copying_a_messages_source_puts_its_event_on_the_clipboard(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_morning(cx, &ports, true);
+    let source = show_morning_source(cx, &ports);
+
+    click(cx, &icon_button(messages::COPY_SOURCE));
+
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied, Some(source));
+}
+
+#[gpui::test]
+fn a_copied_source_says_so(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_morning(cx, &ports, true);
+    show_morning_source(cx, &ports);
+
+    click(cx, &icon_button(messages::COPY_SOURCE));
+
+    wait_for(cx, &icon_button(messages::COPIED));
+    assert!(!is_shown(cx, &icon_button(messages::COPY_SOURCE)));
+}
+
+#[gpui::test]
+fn a_source_shown_again_offers_to_copy_again(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_morning(cx, &ports, true);
+    let source = show_morning_source(cx, &ports);
+    click(cx, &icon_button(messages::COPY_SOURCE));
+    wait_for(cx, &icon_button(messages::COPIED));
+    cx.simulate_keystrokes("escape");
+    wait_until_gone(cx, &text(&source));
+
+    show_morning_source(cx, &ports);
+
+    assert!(is_shown(cx, &icon_button(messages::COPY_SOURCE)));
+}
+
+/// Mika's notice `id`, as `html` with `body` as its plain words.
+fn formatted(id: &str, html: &str, body: &str) -> SyncedEvent {
+    SyncedEvent::raw(json!({
+        "type": "m.room.message",
+        "event_id": id,
+        "sender": "@mika:example.org",
+        "origin_server_ts": SENT,
+        "content": {
+            "msgtype": "m.notice",
+            "body": body,
+            "format": "org.matrix.custom.html",
+            "formatted_body": html,
+        },
+    }))
+}
+
+/// How the formatted text of message `id` is named.
+fn rich_text(id: &str) -> String {
+    format!("rich-text {id}")
+}
+
+#[gpui::test]
+fn a_formatted_message_shows_its_formatted_text(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let embed = formatted(
+        "$1",
+        "<blockquote><p><strong>bread</strong> is up</p></blockquote>",
+        "| **bread** is up",
+    );
+    let (cx, _chat) = Chat::open(cx, &ports, &[room("general", &[embed])]);
+
+    pick(cx, "general");
+
+    wait_for(cx, &rich_text("$1"));
+    assert!(!is_shown(cx, &text("| **bread** is up")));
+}
+
+#[gpui::test]
+#[expect(clippy::arithmetic_side_effects, reason = "pixel positions are small")]
+fn a_click_on_a_formatted_messages_link_opens_it(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let link = formatted("$1", r#"<a href="https://loaf.moe/">loaf</a>"#, "loaf");
+    let (cx, _chat) = Chat::open(cx, &ports, &[room("general", &[link])]);
+    pick(cx, "general");
+    wait_for(cx, &rich_text("$1"));
+    let shown = bounds(cx, &rich_text("$1"));
+
+    cx.simulate_click(point(shown.origin.x + px(8.0), shown.center().y), Modifiers::none());
+
+    assert_eq!(cx.opened_url().as_deref(), Some("https://loaf.moe/"));
+}
+
+#[gpui::test]
+#[expect(clippy::arithmetic_side_effects, reason = "pixel positions are small")]
+fn a_click_on_a_link_in_plain_words_opens_it(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let link = wrote("$1", "mika", "https://loaf.moe/ is up");
+    let (cx, _chat) = Chat::open(cx, &ports, &[room("general", &[link])]);
+    pick(cx, "general");
+    wait_for(cx, &rich_text("$1"));
+    let shown = bounds(cx, &rich_text("$1"));
+
+    cx.simulate_click(point(shown.origin.x + px(8.0), shown.center().y), Modifiers::none());
+
+    assert_eq!(cx.opened_url().as_deref(), Some("https://loaf.moe/"));
+}
+
+#[gpui::test]
+fn a_formatted_link_only_message_still_shows_its_pages_gif(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    put_up_the_dog(&ports);
+    let link = SyncedEvent::raw(json!({
+        "type": "m.room.message",
+        "event_id": "$1",
+        "sender": "@mika:example.org",
+        "origin_server_ts": SENT,
+        "content": {
+            "msgtype": "m.text",
+            "body": DOG_PAGE,
+            "format": "org.matrix.custom.html",
+            "formatted_body": format!(r#"<a href="{DOG_PAGE}">{DOG_PAGE}</a>"#),
+        },
+    }));
+    let (cx, _chat) = Chat::open(cx, &ports, &[room("general", &[link])]);
+
+    pick(cx, "general");
+
+    wait_for(cx, &picture("shown"));
+}
+
+/// The blocks covering spoilers in message `id`'s formatted text, left to
+/// right, in window pixels.
+#[expect(clippy::float_arithmetic, reason = "scaled pixels back to window pixels")]
+fn covers(cx: &mut VisualTestContext, id: &str) -> Vec<Bounds<Pixels>> {
+    let shown = bounds(cx, &rich_text(id));
+    let mut covers: Vec<Bounds<Pixels>> = cx.update(|window, cx| {
+        let cover = Background::from(cx.global::<Scheme>().ink_muted);
+        let scale = window.scale_factor();
+        window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| quad.background == cover)
+            .map(|quad| {
+                let drawn = quad.bounds;
+                Bounds::new(
+                    point(px(drawn.origin.x.0 / scale), px(drawn.origin.y.0 / scale)),
+                    gpui::size(px(drawn.size.width.0 / scale), px(drawn.size.height.0 / scale)),
+                )
+            })
+            .filter(|cover| shown.contains(&cover.center()))
+            .collect()
+    });
+    covers.sort_by(|one, other| one.origin.x.as_f32().total_cmp(&other.origin.x.as_f32()));
+    covers
+}
+
+#[gpui::test]
+fn a_spoiler_is_covered(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let spoiler = formatted(
+        "$1",
+        "it was <span data-mx-spoiler>the butler</span>",
+        "it was the butler",
+    );
+    let (cx, _chat) = Chat::open(cx, &ports, &[room("general", &[spoiler])]);
+
+    pick(cx, "general");
+    wait_for(cx, &rich_text("$1"));
+
+    assert_eq!(covers(cx, "$1").len(), 1);
+}
+
+#[gpui::test]
+fn a_click_on_a_spoiler_reveals_it(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let spoiler = formatted(
+        "$1",
+        "it was <span data-mx-spoiler>the butler</span>",
+        "it was the butler",
+    );
+    let (cx, _chat) = Chat::open(cx, &ports, &[room("general", &[spoiler])]);
+    pick(cx, "general");
+    wait_for(cx, &rich_text("$1"));
+    let cover = covers(cx, "$1")[0];
+
+    cx.simulate_click(cover.center(), Modifiers::none());
+    cx.run_until_parked();
+
+    assert_eq!(covers(cx, "$1"), []);
+    assert_eq!(cx.opened_url(), None);
+}
+
+#[gpui::test]
+fn revealing_one_spoiler_leaves_the_next_covered(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let spoilers = formatted(
+        "$1",
+        "<span data-mx-spoiler>the butler</span> and <span data-mx-spoiler>the cook</span>",
+        "the butler and the cook",
+    );
+    let (cx, _chat) = Chat::open(cx, &ports, &[room("general", &[spoilers])]);
+    pick(cx, "general");
+    wait_for(cx, &rich_text("$1"));
+    let [first, second] = covers(cx, "$1")[..] else {
+        panic!("two covers");
+    };
+
+    cx.simulate_click(first.center(), Modifiers::none());
+    cx.run_until_parked();
+
+    let left = covers(cx, "$1");
+    assert_eq!(left.len(), 1);
+    assert!(
+        left[0].origin.x >= first.right(),
+        "{left:?} after {first:?}, {second:?}"
+    );
+}
+
+#[gpui::test]
+fn a_revealed_spoiler_stays_revealed_after_another_room(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let spoiler = formatted(
+        "$1",
+        "it was <span data-mx-spoiler>the butler</span>",
+        "it was the butler",
+    );
+    let (cx, _chat) = Chat::open(cx, &ports, &[room("general", &[spoiler]), room("random", &[])]);
+    pick(cx, "general");
+    wait_for(cx, &rich_text("$1"));
+    let cover = covers(cx, "$1")[0];
+    cx.simulate_click(cover.center(), Modifiers::none());
+    cx.run_until_parked();
+
+    pick(cx, "random");
+    wait_until_gone(cx, &rich_text("$1"));
+    pick(cx, "general");
+    wait_for(cx, &rich_text("$1"));
+
+    assert_eq!(covers(cx, "$1"), []);
+}
+
+#[gpui::test]
+fn an_edit_covers_a_revealed_spoiler_again(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let spoiler = formatted(
+        "$1",
+        "it was <span data-mx-spoiler>the butler</span>",
+        "it was the butler",
+    );
+    let (cx, chat) = Chat::open(cx, &ports, &[room("general", slice::from_ref(&spoiler))]);
+    pick(cx, "general");
+    wait_for(cx, &rich_text("$1"));
+    let cover = covers(cx, "$1")[0];
+    cx.simulate_click(cover.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(covers(cx, "$1"), []);
+    let edit = SyncedEvent::raw(json!({
+        "type": "m.room.message",
+        "event_id": "$2",
+        "sender": "@mika:example.org",
+        "origin_server_ts": SENT + 1,
+        "content": {
+            "msgtype": "m.notice",
+            "body": "* it was the cook",
+            "m.new_content": {
+                "msgtype": "m.notice",
+                "body": "it was the cook",
+                "format": "org.matrix.custom.html",
+                "formatted_body": "it was <span data-mx-spoiler>the cook</span>",
+            },
+            "m.relates_to": {"rel_type": "m.replace", "event_id": "$1"},
+        },
+    }));
+
+    chat.synced.set(
+        &[
+            room("general", &[spoiler, edit]),
+            SyncedRoom::space("!loaf:example.org", "Loaf"),
+        ],
+        2,
+    );
+
+    wait_until(cx, |cx| covers(cx, "$1").len() == 1);
+}
+
+/// Mika's emote `id`, as `html` with `body` as its plain words.
+fn formatted_emote(id: &str, html: &str, body: &str) -> SyncedEvent {
+    SyncedEvent::raw(json!({
+        "type": "m.room.message",
+        "event_id": id,
+        "sender": "@mika:example.org",
+        "origin_server_ts": SENT,
+        "content": {
+            "msgtype": "m.emote",
+            "body": body,
+            "format": "org.matrix.custom.html",
+            "formatted_body": html,
+        },
+    }))
+}
+
+#[gpui::test]
+fn a_formatted_emote_shows_its_formatted_text(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let emote = formatted_emote("$1", "waves <strong>hard</strong>", "waves **hard**");
+    let (cx, _chat) = Chat::open(cx, &ports, &[room("general", &[emote])]);
+
+    pick(cx, "general");
+
+    wait_for(cx, &rich_text("$1"));
+    assert!(!is_shown(cx, &text("Mika waves **hard**")));
+}
+
+#[gpui::test]
+fn a_revealed_spoiler_in_an_emote_stays_revealed_when_the_sender_is_renamed(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let events = [
+        formatted_emote("$1", "waves <span data-mx-spoiler>hard</span>", "waves hard"),
+        said("$2", "mika", "m.emote", "naps"),
+    ];
+    let (cx, chat) = Chat::open(cx, &ports, &[room("general", &events)]);
+    pick(cx, "general");
+    wait_for(cx, &rich_text("$1"));
+    let cover = covers(cx, "$1")[0];
+    cx.simulate_click(cover.center(), Modifiers::none());
+    cx.run_until_parked();
+
+    let renamed = SyncedRoom::room(GENERAL, "general")
+        .with_members(&[("@mika:example.org", "Miko")])
+        .with_events(&events);
+    chat.synced
+        .set(&[renamed, SyncedRoom::space("!loaf:example.org", "Loaf")], 2);
+    wait_for(cx, &text(&messages::emote("Miko", "naps")));
+
+    assert_eq!(covers(cx, "$1"), []);
+}
+
+#[test]
+fn a_formatted_emotes_name_and_action_paint_on_one_line() {
+    let mut cx = real_text();
+    let ports = Ports::new();
+    let emote = formatted_emote("$1", "waves <strong>hard</strong>", "waves **hard**");
+    let (cx, _chat) = Chat::open(&mut cx, &ports, &[room("general", &[emote])]);
+    pick(cx, "general");
+    wait_for(cx, &rich_text("$1"));
+
+    let shown = bounds(cx, &rich_text("$1"));
+    let lines = glyph_lines(cx, shown);
+
+    assert_eq!(lines.iter().map(Vec::len).collect::<Vec<_>>(), ["Mikawaveshard".len()]);
+}
+
+#[test]
+fn a_formatted_emote_paints_in_a_plain_emotes_type() {
+    let mut cx = real_text();
+    let ports = Ports::new();
+    let plain = said("$1", "mika", "m.emote", "waves");
+    let formatted = formatted_emote("$2", "waves <strong>hard</strong>", "waves **hard**");
+    let (cx, _chat) = Chat::open(&mut cx, &ports, &[room("general", &[plain, formatted])]);
+    pick(cx, "general");
+    wait_for(cx, &rich_text("$2"));
+    let plain = bounds(cx, &text(&messages::emote("Mika", "waves")));
+    let formatted = bounds(cx, &rich_text("$2"));
+
+    let sizes = |lines: Vec<Vec<Bounds<Pixels>>>| -> Vec<_> {
+        lines[0]
+            .iter()
+            .take("Mikawaves".len())
+            .map(|glyph| glyph.size)
+            .collect()
+    };
+    let (plain, formatted) = (sizes(glyph_lines(cx, plain)), sizes(glyph_lines(cx, formatted)));
+
+    assert_eq!(plain.len(), "Mikawaves".len());
+    for (plain, formatted) in plain.iter().zip(&formatted) {
+        assert!(
+            (plain.width - formatted.width).abs() <= px(1.0) && (plain.height - formatted.height).abs() <= px(1.0),
+            "{plain:?} plain, {formatted:?} formatted"
+        );
+    }
+}
+
+#[test]
+fn a_long_formatted_emote_wraps_back_under_the_name() {
+    let mut cx = real_text();
+    let ports = Ports::new();
+    let action = "waves <strong>hard</strong> at everyone in the room, then keeps on waving for quite a while longer \
+                  than anyone expected, until the whole channel is waving back at once";
+    let emote = formatted_emote("$1", action, "waves hard at everyone");
+    let (cx, _chat) = Chat::open(&mut cx, &ports, &[room("general", &[emote])]);
+    pick(cx, "general");
+    wait_for(cx, &rich_text("$1"));
+
+    let action = bounds(cx, &rich_text("$1"));
+    let row = Bounds::new(
+        point(px(0.0), action.origin.y),
+        gpui::size(px(f32::MAX), action.size.height),
+    );
+    let lines = glyph_lines(cx, row);
+
+    assert!(lines.len() > 1, "the emote wraps: {lines:?}");
+    let (name, wrapped) = (lines[0][0].center().x, lines[1][0].center().x);
+    assert!(
+        (wrapped - name).abs() < px(4.0),
+        "line 2 starts at {wrapped:?}, the name at {name:?}"
+    );
+}
+
+#[gpui::test]
+fn a_click_on_an_emotes_spoiler_reveals_it(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let emote = formatted_emote("$1", "waves <span data-mx-spoiler>hard</span>", "waves hard");
+    let (cx, _chat) = Chat::open(cx, &ports, &[room("general", &[emote])]);
+    pick(cx, "general");
+    wait_for(cx, &rich_text("$1"));
+    let cover = covers(cx, "$1")[0];
+
+    cx.simulate_click(cover.center(), Modifiers::none());
+    cx.run_until_parked();
+
+    assert_eq!(covers(cx, "$1"), []);
+}
+
+#[gpui::test]
+fn with_dev_mode_on_a_right_click_on_formatted_text_offers_its_source(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    ports
+        .block_on(ports.settings.write(&AppSettings {
+            dev_mode: Some(DevMode::On),
+            ..AppSettings::default()
+        }))
+        .unwrap();
+    let embed = formatted(
+        "$1",
+        "<blockquote><p><strong>bread</strong> is up</p></blockquote>",
+        "| **bread** is up",
+    );
+    let (cx, _chat) = Chat::open(cx, &ports, &[room("general", &[embed])]);
+    pick(cx, "general");
+    wait_for(cx, &rich_text("$1"));
+
+    right_click(cx, &rich_text("$1"));
+
+    wait_for(cx, &view_source());
+}
+
+/// OOYE's bridge from `general` to a Discord channel.
+fn ooye_bridge() -> SyncedEvent {
+    SyncedEvent::raw(json!({
+        "type": "uk.half-shot.bridge",
+        "state_key": "moe.cadence.ooye://discord/1/1",
+        "event_id": "$bridge",
+        "sender": "@_ooye_bot:example.org",
+        "origin_server_ts": SENT,
+        "content": {
+            "bridgebot": "@_ooye_bot:example.org",
+            "protocol": { "id": "discord", "displayname": "Discord" },
+        },
+    }))
+}
+
+/// Opens `general`, bridged to Discord by OOYE, holding `events`.
+fn open_bridged<'app>(
+    cx: &'app mut TestAppContext,
+    ports: &Ports,
+    events: &[SyncedEvent],
+) -> &'app mut VisualTestContext {
+    let (cx, _chat) = Chat::open_before(cx, ports, &[room("general", events)], async |server| {
+        mount_room_state(&server.mock, GENERAL, &[ooye_bridge()]).await;
+    });
+    pick(cx, "general");
+    cx
+}
+
+/// How the Discord mark on message `id` is named.
+fn discord_mark(id: &str) -> String {
+    format!("message-network {id} discord")
+}
+
+#[gpui::test]
+fn a_message_from_discord_carries_the_discord_mark(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_bridged(cx, &ports, &[said("$1", "_ooye_juno", "m.text", "from discord")]);
+
+    wait_for(cx, &discord_mark("$1"));
+}
+
+#[gpui::test]
+fn a_message_from_matrix_in_a_bridged_room_carries_no_mark(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let events = [
+        said("$1", "_ooye_juno", "m.text", "from discord"),
+        said("$2", "mika", "m.text", "from matrix"),
+    ];
+    let cx = open_bridged(cx, &ports, &events);
+
+    wait_for(cx, &discord_mark("$1"));
+    assert!(!is_shown(cx, &discord_mark("$2")));
+}
+
+#[gpui::test]
+fn an_action_from_discord_carries_the_discord_mark(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_bridged(cx, &ports, &[said("$1", "_ooye_juno", "m.emote", "waves")]);
+
+    wait_for(cx, &discord_mark("$1"));
 }
