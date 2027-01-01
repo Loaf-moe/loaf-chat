@@ -29,6 +29,7 @@ use crate::core::{AppState, CoreRuntime, Platform};
 use crate::ports::auth_browser::AuthBrowser;
 use crate::ports::media_engine::MediaEngine;
 use crate::ports::secret_store::{SecretStore, SecretStoreError};
+use crate::ports::web_pages::WebPages;
 use crate::retry::next_retry;
 use crate::rooms::{RoomsService, SyncSetupError};
 
@@ -48,6 +49,8 @@ pub struct Session {
     auth_browser: Arc<dyn AuthBrowser>,
     /// Carries the media of the account's calls.
     media: Arc<dyn MediaEngine>,
+    /// Fetches the GIFs of `moe.loaf.gif` messages.
+    web_pages: Arc<dyn WebPages>,
     /// The name other sessions see for this device.
     device_name: String,
     /// The app's data directory. Each Matrix store is a directory in it,
@@ -167,6 +170,7 @@ impl Session {
             secrets: platform.secrets,
             auth_browser: platform.auth_browser,
             media: platform.media,
+            web_pages: platform.web_pages,
             device_name,
             data_dir,
             signing_in: Arc::new(AsyncMutex::new(())),
@@ -467,7 +471,15 @@ impl Session {
         #[cfg(any(test, feature = "test-support"))]
         client.fail_if_broken(Seam::SyncSetup).await?;
         let profile = AccountProfile::load(client).await;
-        let rooms = RoomsService::new(client, user, Arc::clone(&self.media), &self.runtime, profile.clone()).await?;
+        let rooms = RoomsService::new(
+            client,
+            user,
+            Arc::clone(&self.media),
+            Arc::clone(&self.web_pages),
+            &self.runtime,
+            profile.clone(),
+        )
+        .await?;
         Ok(AccountServices { rooms, profile })
     }
 

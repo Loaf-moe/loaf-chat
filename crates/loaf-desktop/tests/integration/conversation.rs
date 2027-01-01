@@ -996,6 +996,51 @@ fn gif() -> Vec<u8> {
     gif
 }
 
+/// Mika's `moe.loaf.gif` of the GIF at `link`, as message `$1`.
+fn loaf_gif_message(link: &str) -> SyncedEvent {
+    SyncedEvent::raw(json!({
+        "type": "m.room.message",
+        "event_id": "$1",
+        "sender": "@mika:example.org",
+        "origin_server_ts": SENT,
+        "content": {
+            "msgtype": "moe.loaf.gif",
+            "body": link,
+            "url": link,
+            "info": { "w": 4_u32, "h": 2_u32, "mimetype": "image/gif" },
+        },
+    }))
+}
+
+#[gpui::test]
+fn a_loaf_gif_shows_from_its_link(cx: &mut TestAppContext) {
+    const LINK: &str = "https://gifs.example.org/api/gif/media/dog/full";
+    let ports = Ports::new();
+    ports.web_pages.put_image(&Url::parse(LINK).unwrap(), &gif());
+    let (cx, _chat) = Chat::open(cx, &ports, &[room("general", &[loaf_gif_message(LINK)])]);
+
+    pick(cx, "general");
+
+    wait_for(cx, &picture("shown"));
+}
+
+#[gpui::test]
+fn a_loaf_gif_from_another_host_says_why(cx: &mut TestAppContext) {
+    const LINK: &str = "https://gifs.example.com/dog.gif";
+    let ports = Ports::new();
+    let (cx, _chat) = Chat::open(cx, &ports, &[room("general", &[loaf_gif_message(LINK)])]);
+    let outside = MediaError::OutsideServer {
+        host: "gifs.example.com".to_owned(),
+        server: "example.org".to_owned(),
+    };
+
+    pick(cx, "general");
+
+    wait_for(cx, &text(&messages::image_not_loaded(LINK, SERVER, &outside)));
+    assert!(is_shown(cx, &picture("failed")));
+    assert_eq!(ports.web_pages.fetches(), 0);
+}
+
 /// Puts tenor's dog page, and its GIF, on `ports`' web.
 fn put_up_the_dog(ports: &Ports) {
     let page = Url::parse(DOG_PAGE).unwrap();

@@ -1,5 +1,6 @@
 //! Fetching an image a message shows.
 
+use crate::ports::web_pages::WebPageError;
 use crate::session::{Refusal, Unreachable};
 
 use super::rows::PixelSize;
@@ -36,4 +37,16 @@ pub enum MediaError {
         /// matrix-sdk's own text.
         message: String,
     },
+    /// A GIF's link is on a host other than the account's server or one
+    /// of its subdomains, so nothing was fetched.
+    #[error("{host} isn't {server} or one of its subdomains")]
+    OutsideServer {
+        /// The link's host.
+        host: String,
+        /// The account's server name.
+        server: String,
+    },
+    /// A GIF's link couldn't be fetched.
+    #[error(transparent)]
+    Web(#[from] WebPageError),
 }

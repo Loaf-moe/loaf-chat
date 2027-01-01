@@ -18,8 +18,8 @@ pub use rows::{
     Blurhash, Date, Emote, EventId, Image, Message, MessageContent, Notice, PixelSize, RowKey, RunPlace, Sender, Text,
     TimelineRow, Timestamp, Unknown,
 };
-pub use sdk::ImageMedia;
 pub(crate) use sdk::JoinedRoom;
+pub use sdk::{GifLink, ImageMedia, MatrixImage};
 pub use send::{Delivery, QueueError, SendError, Unsent};
 
 use alloc::sync::{Arc, Weak};

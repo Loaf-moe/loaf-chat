@@ -151,6 +151,14 @@ All of this is drawn on the wires' Messages page, light and dark.
   256 MiB says it is too big. An image whose inline copy is already its whole file opens
   full size from that copy, without fetching it again. An image that doesn't load names the file
   and why.
+- **GIFs from Loaf's GIF server** (`moe.loaf.gif`: `url` and `body` an
+  https link, `info` its `w`, `h` and mimetype) show like an image's GIF,
+  from the link, captioned with the body. Loaf fetches the link itself,
+  only when its host is the reader's own server name or a subdomain of
+  it (`loaf.moe`, `gifs.loaf.moe`); from any other host nothing is
+  fetched and the row says which hosts Loaf loads GIFs from. The
+  link-previews setting doesn't apply: the GIF is the message. One whose
+  content has no https link shows as any other unknown event.
 - **A message that is only one https link** shows the image its page
   offers (`og:image`, else `twitter:image`), drawn like an image: a GIF
   plays, and a click shows it full size. The link's words show while the
@@ -284,14 +292,20 @@ pub struct Sender {
   unformatted.
 - `Image` holds its caption (the body), its size in pixels when the sender
   gave one inside 1 to 32 768 a side (`PixelSize`), the sender's blurhash,
-  and `ImageMedia`, which says where the file and its thumbnail are and
-  hides the SDK's types. `Timeline::image(media, wanted)` fetches it on
+  and `ImageMedia`, which says where the file is and hides the SDK's
+  types: on Matrix with its thumbnail (`MatrixImage`), or at a
+  `moe.loaf.gif`'s https link (`GifLink`, which only an https URL
+  builds). `Timeline::image(media, wanted)` fetches it on
   the core's runtime: `Preview` asks the server for a thumbnail at the
   size given, or for an encrypted file the sender's thumbnail, else the
   file, and for a GIF (by the sender's mimetype) the file, since its
   thumbnails are stills; `Full` is the file. `ImageMedia::preview_is_full`
-  says when a preview is the whole file. Failures are `MediaError`: couldn't reach,
-  refused with the server's answer, undecryptable, or the SDK's text.
+  says when a preview is the whole file; a link's is always. A link is
+  fetched through the `WebPages` port, after its host is checked against
+  the account's server name. Failures are `MediaError`: couldn't reach,
+  refused with the server's answer, undecryptable, the SDK's text, a
+  link outside the server (`OutsideServer`, naming both), or the link's
+  own fetch failure (`Web`, the `WebPageError`).
 - `Date` is a day on the calendar, held as chrono's `NaiveDate` so every
   `Date` is a real day. It is built from a timestamp (`Date::local`),
   from the clock (`Date::today`) or from a `NaiveDate`, gives the day

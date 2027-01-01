@@ -1000,6 +1000,12 @@ pub fn image_not_loaded(caption: &str, server: &str, error: &MediaError) -> Stri
         MediaError::CouldntReach(_) => RequestCause::CouldntReach,
         MediaError::Refused(refusal) => RequestCause::Refused(refusal),
         MediaError::Sdk { message } => RequestCause::Sdk(message),
+        MediaError::OutsideServer { host, server } => {
+            return format!(
+                "Couldn't load {caption}: Loaf loads GIFs only from {server} and its subdomains, not {host}."
+            );
+        }
+        MediaError::Web(error) => return format!("Couldn't load {caption}: {}.", web_page_cause(error)),
     };
     format!("Couldn't load {caption}: {}.", request_cause(server, cause))
 }
@@ -1262,6 +1268,40 @@ mod unit_tests {
         );
         assert_eq!(unreachable, "Couldn't load image.png: can't reach loaf.moe.");
         assert_eq!(undecryptable, "Couldn't decrypt image.png: the hash doesn't match.");
+    }
+
+    #[test]
+    fn a_gif_link_outside_the_server_names_the_hosts_loaf_loads_from() {
+        let outside = image_not_loaded(
+            "https://gifs.example.com/dog.gif",
+            "loaf.moe",
+            &MediaError::OutsideServer {
+                host: "gifs.example.com".to_owned(),
+                server: "loaf.moe".to_owned(),
+            },
+        );
+
+        assert_eq!(
+            outside,
+            "Couldn't load https://gifs.example.com/dog.gif: Loaf loads GIFs only from loaf.moe and its subdomains, not gifs.example.com."
+        );
+    }
+
+    #[test]
+    fn a_gif_link_that_didnt_load_names_its_host_and_cause() {
+        let refused = image_not_loaded(
+            "https://gifs.loaf.moe/dog.gif",
+            "loaf.moe",
+            &MediaError::Web(WebPageError::Refused {
+                host: "gifs.loaf.moe".to_owned(),
+                status: 404,
+            }),
+        );
+
+        assert_eq!(
+            refused,
+            "Couldn't load https://gifs.loaf.moe/dog.gif: gifs.loaf.moe answered 404."
+        );
     }
 
     #[test]

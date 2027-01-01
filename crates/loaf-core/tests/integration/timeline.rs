@@ -9,6 +9,7 @@ use chrono::NaiveDate;
 use eyeball_im::VectorDiff;
 use futures_util::future;
 use loaf_core::core::Core;
+use loaf_core::ports::web_pages::WebPageError;
 use loaf_core::rooms::{LiveList, RoomId, SyncState};
 use loaf_core::session::{Ended, Refusal, Unreachable};
 use loaf_core::test_support::{
@@ -21,6 +22,7 @@ use loaf_core::timeline::{
 };
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
+use url::Url;
 use wiremock::matchers::{method, path_regex, query_param};
 use wiremock::{Mock, ResponseTemplate};
 
@@ -45,7 +47,7 @@ struct Fixture {
     /// The room's people besides the account.
     members: Vec<(&'static str, &'static str)>,
     /// Keeps the device's data dir for the test.
-    _device: TestDevice,
+    device: TestDevice,
 }
 
 /// [`ROOM`] with Mika and Juno in it, holding `events`.
@@ -70,7 +72,7 @@ async fn room_holding(events: &[SyncedEvent]) -> Fixture {
         core,
         answer,
         members,
-        _device: device,
+        device,
     }
 }
 
@@ -1207,7 +1209,7 @@ async fn a_message_unsent_at_quit_is_sent_at_the_next_launch() {
     let Fixture {
         homeserver,
         core,
-        _device: device,
+        device,
         answer: _,
         members: _,
     } = fixture;
@@ -1360,7 +1362,7 @@ async fn a_failed_message_is_there_after_a_restart() {
     let Fixture {
         homeserver,
         core,
-        _device: device,
+        device,
         answer: _,
         members: _,
     } = fixture;
@@ -1412,9 +1414,14 @@ fn image_event(id: &str, sent: u64, media: &str, info: &Value) -> SyncedEvent {
 
 /// The image `$1` shows, once [`ROOM`]'s timeline holds it.
 async fn shown_image(fixture: &Fixture) -> (Timeline, Image) {
+    shown_captioned(fixture, "image.png").await
+}
+
+/// The image `$1` shows with `caption`, once [`ROOM`]'s timeline holds it.
+async fn shown_captioned(fixture: &Fixture, caption: &str) -> (Timeline, Image) {
     let timeline = fixture.timeline();
     let mut list = timeline.rows();
-    wait_for_lines(&mut list, &[day(SENT), "lead $1 Mika image: image.png".to_owned()]).await;
+    wait_for_lines(&mut list, &[day(SENT), format!("lead $1 Mika image: {caption}")]).await;
     let image = list
         .rows()
         .iter()
@@ -1574,4 +1581,139 @@ async fn an_image_behind_a_failing_proxy_couldnt_be_reached() {
     let error = timeline.image(&image.media, ImageWanted::Full).await.unwrap_err();
 
     assert_eq!(error, MediaError::CouldntReach(Unreachable::Status { code: 502 }));
+}
+
+/// A `moe.loaf.gif` from Mika with `content` besides its `msgtype`.
+fn loaf_gif_event(content: &Value) -> SyncedEvent {
+    let mut content = content.clone();
+    content["msgtype"] = json!("moe.loaf.gif");
+    event("$1", SENT, "m.room.message", &content, &json!({}))
+}
+
+/// A `moe.loaf.gif` of the GIF at `link`, 480 by 270.
+fn loaf_gif_at(link: &str) -> SyncedEvent {
+    loaf_gif_event(&json!({
+        "body": link,
+        "url": link,
+        "info": { "w": 480_u32, "h": 270_u32, "mimetype": "image/gif", "size": 4_753_643_u32 },
+    }))
+}
+
+/// The full image of the `moe.loaf.gif` at `link`, as the timeline fetches
+/// it while the device's web serves `served` there.
+async fn fetched_loaf_gif(link: &str, served: Result<&[u8], WebPageError>) -> (Result<Vec<u8>, MediaError>, usize) {
+    let fixture = room_holding(&[loaf_gif_at(link)]).await;
+    let url = Url::parse(link).unwrap();
+    match served {
+        Ok(bytes) => fixture.device.web_pages.put_image(&url, bytes),
+        Err(error) => fixture.device.web_pages.fail(&url, error),
+    }
+    let (timeline, image) = shown_captioned(&fixture, link).await;
+    let bytes = timeline.image(&image.media, ImageWanted::Full).await;
+    (bytes, fixture.device.web_pages.fetches())
+}
+
+#[tokio::test]
+async fn a_loaf_gif_shows_as_an_image_of_its_size() {
+    let link = "https://gifs.example.org/api/gif/media/dog/full";
+    let fixture = room_holding(&[loaf_gif_at(link)]).await;
+
+    let (_timeline, image) = shown_captioned(&fixture, link).await;
+
+    assert_eq!(image.caption, link);
+    assert_eq!(image.size.map(|size| (size.width(), size.height())), Some((480, 270)));
+    assert!(image.media.preview_is_full());
+}
+
+#[tokio::test]
+async fn a_loaf_gif_is_fetched_from_its_link_on_a_subdomain_of_the_accounts_server() {
+    let fetched = Box::pin(fetched_loaf_gif(
+        "https://gifs.example.org/api/gif/media/dog/full",
+        Ok(b"GIF89a"),
+    ))
+    .await;
+
+    assert_eq!(fetched, (Ok(b"GIF89a".to_vec()), 1));
+}
+
+#[tokio::test]
+async fn a_loaf_gif_is_fetched_from_the_accounts_server_itself() {
+    let fetched = Box::pin(fetched_loaf_gif("https://example.org/dog.gif", Ok(b"GIF89a"))).await;
+
+    assert_eq!(fetched, (Ok(b"GIF89a".to_vec()), 1));
+}
+
+#[tokio::test]
+async fn a_loaf_gif_on_another_host_isnt_fetched() {
+    let fetched = Box::pin(fetched_loaf_gif("https://gifs.example.com/dog.gif", Ok(b"GIF89a"))).await;
+
+    assert_eq!(
+        fetched,
+        (
+            Err(MediaError::OutsideServer {
+                host: "gifs.example.com".to_owned(),
+                server: "example.org".to_owned(),
+            }),
+            0
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_loaf_gif_on_a_host_ending_in_the_servers_name_isnt_fetched() {
+    let fetched = Box::pin(fetched_loaf_gif("https://badexample.org/dog.gif", Ok(b"GIF89a"))).await;
+
+    assert_eq!(
+        fetched,
+        (
+            Err(MediaError::OutsideServer {
+                host: "badexample.org".to_owned(),
+                server: "example.org".to_owned(),
+            }),
+            0
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_loaf_gif_that_isnt_served_says_why() {
+    let refused = WebPageError::Refused {
+        host: "gifs.example.org".to_owned(),
+        status: 404,
+    };
+
+    let fetched = Box::pin(fetched_loaf_gif(
+        "https://gifs.example.org/gone.gif",
+        Err(refused.clone()),
+    ))
+    .await;
+
+    assert_eq!(fetched, (Err(MediaError::Web(refused)), 1));
+}
+
+#[tokio::test]
+async fn a_loaf_gif_with_an_http_link_shows_as_unknown() {
+    let link = "http://gifs.example.org/dog.gif";
+    let fixture = room_holding(&[loaf_gif_event(&json!({ "body": link, "url": link }))]).await;
+    let timeline = fixture.timeline();
+    let mut rows = timeline.rows();
+
+    wait_for_lines(
+        &mut rows,
+        &[day(SENT), "lead $1 Mika unknown: m.room.message".to_owned()],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_loaf_gif_with_no_link_shows_as_unknown() {
+    let fixture = room_holding(&[loaf_gif_event(&json!({ "body": "dog" }))]).await;
+    let timeline = fixture.timeline();
+    let mut rows = timeline.rows();
+
+    wait_for_lines(
+        &mut rows,
+        &[day(SENT), "lead $1 Mika unknown: m.room.message".to_owned()],
+    )
+    .await;
 }

@@ -25,6 +25,7 @@ use super::{Channel, DirectRow, Keyed, RoomId, Space, SpaceRow};
 use crate::calls::CallsService;
 use crate::core::CoreRuntime;
 use crate::ports::media_engine::MediaEngine;
+use crate::ports::web_pages::WebPages;
 use crate::retry::next_retry;
 use crate::session::{AccountProfile, MatrixClient, UserId};
 use crate::timeline::Timeline;
@@ -297,7 +298,8 @@ impl Control {
 
 impl RoomsService {
     /// The sync for `client`, signed in as `user`, not yet started, with
-    /// the media of the account's calls carried by `media`, telling
+    /// the media of the account's calls carried by `media` and its
+    /// messages' GIF links fetched by `web`, telling
     /// `profile` when to ask the server. Reads whether a sync has finished
     /// on this device before (a store that won't say reads as not), and
     /// starts following the sync's changes.
@@ -309,10 +311,11 @@ impl RoomsService {
         client: &MatrixClient,
         user: &UserId,
         media: Arc<dyn MediaEngine>,
+        web: Arc<dyn WebPages>,
         runtime: &Arc<CoreRuntime>,
         profile: AccountProfile,
     ) -> Result<Arc<Self>, SyncSetupError> {
-        let sync = AccountSync::new(client).await?;
+        let sync = AccountSync::new(client, web).await?;
         let finished_before = has_finished_before(&sync).await;
         let server = user.server_name().to_owned();
         let space_rows = SpaceRows::load(&sync).await;
