@@ -1,6 +1,6 @@
 # The Linux camera through the camera portal
 
-Status: proposed, 2027-01-01. Card:
+Status: approved by Chris, 2027-01-01 ("This is fine."). Card:
 https://app.basecamp.com/6302925/buckets/49261264/card_tables/cards/10638002041
 
 ## Why
@@ -33,7 +33,7 @@ person, then hands over a connection to PipeWire that shows only cameras.
   says so. The camera portal doesn't depend on Wayland, so X11 desktops
   with `xdg-desktop-portal` and PipeWire are served.
 
-## Proposed, for Chris's yes or no
+## Proposed and approved (Chris, 2027-01-01)
 
 1. **The dialog appears when the camera is first turned on.** That is
    where the app already asks (`GuardedDevice::Camera.access()` in
