@@ -28,6 +28,8 @@ mod settings;
 #[cfg(test)]
 mod share;
 #[cfg(test)]
+mod share_picker;
+#[cfg(test)]
 mod sign_in;
 #[cfg(test)]
 mod support;

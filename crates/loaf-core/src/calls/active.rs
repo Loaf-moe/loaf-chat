@@ -28,7 +28,8 @@ use super::voices::Voices;
 use super::{
     AudioDevices, AudioDevicesError, AudioDirection, Call, CallError, CallSettings, CallStage, CallStatus,
     CallStatuses, CameraChoice, CameraFailures, Cameras, DeviceChoice, MicrophoneProcessing, NotSeen, PersonVolume,
-    Picture, ScreenSharing, ShareFailure, ShareFailures, ShareFrameRate, ShareQuality, ShareResolution, Voice, Volume,
+    Picture, ScreenSharing, ShareCursor, ShareFailure, ShareFailures, ShareFrameRate, ShareQuality, ShareResolution,
+    ShareSound, Voice, Volume,
 };
 use crate::core::CoreRuntime;
 use crate::ports::media_engine::{MediaEncryption, MediaEngine};
@@ -264,6 +265,16 @@ impl CallsService {
         self.ask_call(CallCommand::StopSharing);
     }
 
+    /// Pauses this device's screen share.
+    pub(crate) fn pause_share(&self) {
+        self.ask_call(CallCommand::PauseShare);
+    }
+
+    /// Resumes this device's paused screen share.
+    pub(crate) fn resume_share(&self) {
+        self.ask_call(CallCommand::ResumeShare);
+    }
+
     /// Each screen share failure of a call, from here on.
     pub(crate) fn share_failures(&self) -> ShareFailures {
         ShareFailures::of(&self.share_failures)
@@ -282,6 +293,16 @@ impl CallsService {
     /// Shares at `frame_rate`.
     pub(crate) fn set_share_frame_rate(&self, frame_rate: ShareFrameRate) {
         self.change_share_quality(|quality| quality.frame_rate = frame_rate);
+    }
+
+    /// Shares with the cursor `cursor`.
+    pub(crate) fn set_share_cursor(&self, cursor: ShareCursor) {
+        self.change_share_quality(|quality| quality.cursor = cursor);
+    }
+
+    /// Sends a share's sound or not.
+    pub(crate) fn set_share_sound(&self, sound: ShareSound) {
+        self.change_share_quality(|quality| quality.sound = sound);
     }
 
     /// Changes how a share is sent, and tells what carries the media.

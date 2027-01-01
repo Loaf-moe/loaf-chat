@@ -12,6 +12,7 @@ use gpui::{
 use gpui_component::{Icon, Sizable as _};
 
 use crate::ui::avatar::{Avatar, AvatarSize, HALO_OPACITY, VoiceMark, halo_reach};
+use crate::ui::badge::{Badge, BadgeTone};
 use crate::ui::fonts;
 use crate::ui::theme::{RADIUS_FULL, RADIUS_LG, RADIUS_MD, SPACE_1, SPACE_2, Scheme, cream_100, forest_900};
 use crate::ui::video::{Fit, Video, VideoFeed};
@@ -90,6 +91,8 @@ pub struct VideoTile {
     place: TilePlace,
     /// What a right-click on the tile runs.
     on_secondary_click: Option<OnSecondaryClick>,
+    /// A warning beside the name.
+    note: Option<SharedString>,
 }
 
 impl VideoTile {
@@ -111,6 +114,7 @@ impl VideoTile {
             voice: VoiceMark::Quiet,
             place: TilePlace::Grid,
             on_secondary_click: None,
+            note: None,
         }
     }
 
@@ -151,6 +155,13 @@ impl VideoTile {
         self
     }
 
+    /// Puts `note`, a warning, beside the name.
+    #[must_use]
+    pub fn note(mut self, note: impl Into<SharedString>) -> Self {
+        self.note = Some(note.into());
+        self
+    }
+
     /// Where the tile is.
     #[must_use]
     pub const fn place(mut self, place: TilePlace) -> Self {
@@ -158,8 +169,29 @@ impl VideoTile {
         self
     }
 
-    /// The pill at the tile's bottom left: a mark, when there is one, and
-    /// the name on one line.
+    /// The tile's bottom left: the name's pill, and the note beside it.
+    fn draw_label(&self) -> impl IntoElement + use<> {
+        let id = self.id.clone();
+        div()
+            .absolute()
+            .left(SPACE_2)
+            .bottom(SPACE_2)
+            .max_w(gpui::relative(0.9))
+            .flex()
+            .items_center()
+            .gap(SPACE_1)
+            .child(self.draw_pill())
+            .children(self.note.clone().map(|note| {
+                let words = note.clone();
+                div()
+                    .debug_selector(move || format!("video tile {id} note {words}"))
+                    .flex_none()
+                    .child(Badge::new(note).tone(BadgeTone::Warning))
+            }))
+    }
+
+    /// The name's pill: a mark, when there is one, and the name on one
+    /// line.
     fn draw_pill(&self) -> impl IntoElement + use<> {
         let mark = match self.place {
             TilePlace::Stage => Some((IconName::Monitor, "screen")),
@@ -170,10 +202,7 @@ impl VideoTile {
         let id = self.id.clone();
         div()
             .debug_selector(move || format!("video tile {id} name"))
-            .absolute()
-            .left(SPACE_2)
-            .bottom(SPACE_2)
-            .max_w(gpui::relative(0.9))
+            .min_w_0()
             .flex()
             .items_center()
             .gap(SPACE_1)
@@ -247,7 +276,7 @@ impl RenderOnce for VideoTile {
                 .opacity(WAITING_OPACITY)
                 .child(Avatar::person(self.person.clone(), self.name.clone()).size(AvatarSize::Lg))
         });
-        let pill = (self.place != TilePlace::Column).then(|| self.draw_pill());
+        let pill = (self.place != TilePlace::Column).then(|| self.draw_label());
         let tile_id = self.id.clone();
         let picture = Video::new(self.feed)
             .fit(self.fit)
@@ -322,6 +351,35 @@ mod unit_tests {
             voice: VoiceMark::Quiet,
             place: TilePlace::Grid,
         }
+    }
+
+    /// Juno's screen on the stage, with a note.
+    struct Noted;
+
+    impl Render for Noted {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div().p(px(20.0)).child(
+                div().w(px(320.0)).h(px(180.0)).child(
+                    VideoTile::new("juno", "@juno:x", "your screen", VideoFeed::new())
+                        .place(TilePlace::Stage)
+                        .note("window not on screen"),
+                ),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_note_sits_beside_the_name(cx: &mut TestAppContext) {
+        let (_, cx) = themed_window(cx, WindowAppearance::Light, |_, _| Noted);
+        cx.run_until_parked();
+
+        let (name, note) = (
+            bounds(cx, "video tile juno name"),
+            bounds(cx, "video tile juno note window not on screen"),
+        );
+
+        assert!(note.left() > name.right());
+        assert_eq!(note.center().y, name.center().y);
     }
 
     #[gpui::test]

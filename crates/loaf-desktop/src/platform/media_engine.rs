@@ -13,6 +13,7 @@ mod picture_decoder;
 mod pictures;
 /// This device's screen share on a connection.
 mod share;
+pub(crate) mod video_encoder;
 /// Who is speaking and muted, and `WebRTC`'s volume scales.
 mod voices;
 
@@ -40,7 +41,7 @@ use livekit::{DisconnectReason, Room, RoomError, RoomEvent, RoomOptions};
 use livekit_signaling::SignalError;
 use loaf_core::calls::{
     AudioDevices, AudioDevicesError, AudioDirection, CameraChoice, CameraError, Cameras, DeviceChoice,
-    MicrophoneProcessing, PlayedVolume, ScreenSharing, ShareQuality, Volume,
+    MicrophoneProcessing, PlayedVolume, ScreenSharing, ShareQuality, ShareShowing, Volume,
 };
 use loaf_core::ports::media_engine::{
     CameraUnsent, DeviceNotUsed, MediaConnection, MediaEncryption, MediaEnd, MediaEngine, MediaError, MediaEvent,
@@ -61,7 +62,9 @@ use self::share::{ShareOver, ShareStart, ShareSwitch, StartedShare, start_share}
 use self::voices::Participant;
 use super::camera::list as list_cameras;
 use super::device_access::{Access, GuardedDevice};
-use super::screen_capture::SCREEN_SHARING;
+#[cfg(target_os = "linux")]
+use super::screen_capture::picks::SharePicker;
+use super::screen_capture::screen_sharing;
 
 /// How many of a sender's ratcheted keys are tried for a frame; Element
 /// Call's value, which every sender in a call assumes.
@@ -74,7 +77,7 @@ const KEY_RING_SIZE: i32 = 256;
 const MICROPHONE_TRACK: &str = "microphone";
 
 /// The media engine over `LiveKit`'s Rust SDK.
-#[derive(Default)]
+#[cfg_attr(target_os = "macos", derive(Default))]
 pub struct LiveKitEngine {
     /// The audio its connections share.
     audio: Arc<EngineAudio>,
@@ -84,6 +87,9 @@ pub struct LiveKitEngine {
     share_quality: watch::Sender<ShareQuality>,
     /// The frames of its connections' pictures.
     pictures: PictureFrames,
+    /// Asks the person what to share.
+    #[cfg(target_os = "linux")]
+    picker: SharePicker,
 }
 
 #[async_trait]
@@ -114,6 +120,8 @@ impl MediaEngine for LiveKitEngine {
             camera_choice: self.camera.subscribe(),
             share: Share::Off,
             share_quality: self.share_quality.subscribe(),
+            #[cfg(target_os = "linux")]
+            picker: self.picker.clone(),
             pictures: ConnectionPictures::new(self.pictures.clone()),
             voices: Vec::new(),
             pending: VecDeque::new(),
@@ -154,7 +162,7 @@ impl MediaEngine for LiveKitEngine {
     }
 
     fn screen_sharing(&self) -> ScreenSharing {
-        SCREEN_SHARING
+        screen_sharing()
     }
 
     fn set_share_quality(&self, quality: ShareQuality) {
@@ -168,6 +176,20 @@ impl MediaEngine for LiveKitEngine {
 }
 
 impl LiveKitEngine {
+    /// An engine whose shares ask the person through `picker` what to
+    /// share.
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub fn new(picker: SharePicker) -> Self {
+        Self {
+            audio: Arc::default(),
+            camera: watch::Sender::default(),
+            share_quality: watch::Sender::default(),
+            pictures: PictureFrames::default(),
+            picker,
+        }
+    }
+
     /// The frames of the pictures its connections carry, for whatever
     /// draws them.
     #[must_use]
@@ -264,6 +286,9 @@ struct LiveKitConnection {
     share: Share,
     /// How a share is sent, and each change of it.
     share_quality: watch::Receiver<ShareQuality>,
+    /// Asks the person what to share.
+    #[cfg(target_os = "linux")]
+    picker: SharePicker,
     /// The pictures the connection carries.
     pictures: ConnectionPictures,
     /// The voices as last reported.
@@ -312,6 +337,8 @@ enum Next {
     ShareStartEnded(Result<ShareStart, ShareUnsent>),
     /// The share is over.
     ShareOver(ShareOver),
+    /// The share shows something else.
+    ShareShowing(ShareShowing),
     /// The share is to be sent another way.
     ShareQualityChosen,
 }
@@ -383,6 +410,14 @@ impl MediaConnection for LiveKitConnection {
         }
     }
 
+    fn set_share_paused(&mut self, paused: bool) {
+        if let Share::On(shared) = &mut self.share {
+            shared.get_mut().set_paused(paused);
+            self.pictures.pause_own_share(paused);
+            self.report_pictures();
+        }
+    }
+
     fn stop_share(&mut self) {
         match &self.share {
             Share::Off => {}
@@ -433,6 +468,7 @@ impl MediaConnection for LiveKitConnection {
                         ShareOver::Unsent(unsent) => MediaEvent::ShareNotSent(unsent),
                     });
                 }
+                Next::ShareShowing(showing) => self.pending.push_back(MediaEvent::ShareShowing(showing)),
                 Next::ShareQualityChosen => {
                     let quality = *self.share_quality.borrow_and_update();
                     if let Share::On(shared) = &mut self.share {
@@ -517,8 +553,12 @@ impl LiveKitConnection {
                     }
                 }
                 Share::On(shared) => {
-                    if let Poll::Ready(over) = shared.get_mut().poll_over(cx) {
+                    let shared = shared.get_mut();
+                    if let Poll::Ready(over) = shared.poll_over(cx) {
                         return Poll::Ready(Next::ShareOver(over));
+                    }
+                    if let Poll::Ready(Some(showing)) = shared.poll_showing(cx) {
+                        return Poll::Ready(Next::ShareShowing(showing));
                     }
                 }
             }
@@ -581,7 +621,13 @@ impl LiveKitConnection {
     fn begin_share(&mut self) {
         let quality = *self.share_quality.borrow();
         let wanted = Arc::new(ShareSwitch::on());
-        let starting = start_share(self.room.local_participant(), quality, Arc::clone(&wanted));
+        let starting = start_share(
+            self.room.local_participant(),
+            quality,
+            Arc::clone(&wanted),
+            #[cfg(target_os = "linux")]
+            self.picker.clone(),
+        );
         self.share = Share::Starting {
             starting: SyncWrapper::new(starting.boxed()),
             wanted,

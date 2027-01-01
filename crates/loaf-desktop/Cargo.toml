@@ -15,7 +15,7 @@ workspace = true
 # a packager turns off what it doesn't ship.
 [features]
 default = ["x11", "wayland", "portal", "pipewire"]
-x11 = ["gpui_platform/x11"]
+x11 = ["gpui_platform/x11", "dep:x11rb", "tokio/net"]
 wayland = ["gpui_platform/wayland"]
 portal = ["dep:ashpd"]
 pipewire = ["dep:pipewire", "dep:nnnoiseless"]
@@ -91,6 +91,9 @@ libc = "0.2"
 # cleaned of noise by RNNoise.
 pipewire = { version = "0.10.1", features = ["v0_3_49"], optional = true }
 nnnoiseless = { version = "0.5.2", default-features = false, optional = true }
+# The screen share's capture on Xorg: the monitor or window copied into a
+# pixmap the GPU encodes from, made only when it changes.
+x11rb = { version = "=0.13.2", features = ["composite", "damage", "dri3", "randr", "render", "sync", "xfixes", "xinput"], optional = true }
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dev-dependencies]
 # Builds the HTTP status a LiveKit signal error carries, in the adapter's tests.

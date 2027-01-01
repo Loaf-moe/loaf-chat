@@ -23,6 +23,8 @@ use self::webrtc as backend;
 
 pub(super) use self::backend::{AudioNext, ConnectionAudio, MicrophoneCapture};
 use self::devices::{DeviceChange, InUse, Listed, Selected};
+#[cfg(all(target_os = "linux", feature = "pipewire"))]
+pub(super) use self::pipewire::ShareSoundCapture;
 use crate::messages;
 
 /// The audio every connection shares: what was chosen, and what is in use

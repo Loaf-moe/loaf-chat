@@ -60,8 +60,8 @@ pub use reports::Reports;
 pub(crate) use sdk::{extend_call_membership, forget_encryption, keep_call_settings, restart_delayed_leave};
 pub use settings::{CallSettings, CallSettingsChanges};
 pub use share::{
-    NotShared, ScreenSharing, ShareError, ShareFailure, ShareFailures, ShareFrameRate, SharePhase, ShareQuality,
-    ShareResolution, ShareState, ShareStep,
+    NotShared, ScreenSharing, ShareCursor, ShareError, ShareFailure, ShareFailures, ShareFrameRate, SharePhase,
+    ShareQuality, ShareResolution, ShareShowing, ShareSound, ShareState, ShareStep, SharedContent, Unshareable,
 };
 pub use voices::Voices;
 
@@ -210,6 +210,18 @@ impl Calls {
         self.tell_calls(CallsService::stop_sharing);
     }
 
+    /// Pauses this device's screen share: nothing is captured or sent
+    /// until it is resumed, and the others see its last picture. Does
+    /// nothing while no share is sent.
+    pub fn pause_share(&self) {
+        self.tell_calls(CallsService::pause_share);
+    }
+
+    /// Resumes this device's paused screen share.
+    pub fn resume_share(&self) {
+        self.tell_calls(CallsService::resume_share);
+    }
+
     /// Shares at `resolution`, now and in later shares.
     pub fn set_share_resolution(&self, resolution: ShareResolution) {
         self.tell_calls(|calls| calls.set_share_resolution(resolution));
@@ -220,13 +232,25 @@ impl Calls {
         self.tell_calls(|calls| calls.set_share_frame_rate(frame_rate));
     }
 
+    /// Shares with the cursor `cursor`, now and in later shares.
+    pub fn set_share_cursor(&self, cursor: ShareCursor) {
+        self.tell_calls(|calls| calls.set_share_cursor(cursor));
+    }
+
+    /// Sends a share's sound or not, now and in later shares.
+    pub fn set_share_sound(&self, sound: ShareSound) {
+        self.tell_calls(|calls| calls.set_share_sound(sound));
+    }
+
     /// Whether this machine's screen can be shared; it can't once the
     /// account has signed out.
     #[must_use]
     pub fn screen_sharing(&self) -> ScreenSharing {
         self.session
             .rooms_of(&self.device)
-            .map_or(ScreenSharing::Unavailable, |rooms| rooms.calls().screen_sharing())
+            .map_or(ScreenSharing::Unavailable(Unshareable::SignedOut), |rooms| {
+                rooms.calls().screen_sharing()
+            })
     }
 
     /// Each time this device's screen share couldn't be started or stopped

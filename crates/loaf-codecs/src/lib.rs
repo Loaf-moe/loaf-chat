@@ -25,7 +25,11 @@ pub use decoder::{Decoded, Decoder};
 pub use encoder::{EncodedFrame, Encoder, EncoderConfig, FrameKind, Keyframe};
 pub use error::{BackendError, BackendFailure, DecoderError, EncoderError};
 #[cfg(target_os = "linux")]
-pub use linux::gpu_picture::{GpuNv12Picture, GpuPlane};
+pub use linux::gpu_picture::{GpuNv12Picture, GpuPlane, GpuRgbPicture, RgbLayout};
+#[cfg(target_os = "linux")]
+pub use linux::preview::Previewer;
+#[cfg(target_os = "linux")]
+pub use linux::vaapi_h264::{NoGpuRgbEncoder, gpu_rgb_encoding};
 #[cfg(target_os = "macos")]
 pub use macos::bridge::PixelBuffer;
 pub use picture::{

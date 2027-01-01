@@ -1,17 +1,13 @@
 //! The camera's pictures, encoded on a thread of their own and handed to
 //! `LiveKit` as H.264.
 
-use std::io;
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::thread;
 
-use livekit::webrtc::video_frame::{EncodedFrameType, EncodedVideoCodec, EncodedVideoFrame};
-use livekit::webrtc::video_source::native::NativeVideoSource;
-use livekit::webrtc::video_source::{EncodedRateControl, VideoResolution};
-use loaf_codecs::{
-    Bitrate, CapturedPicture, EncodedFrame, Encoder, EncoderConfig, EncoderError, FrameKind, FrameRate, Keyframe, Size,
-};
+use loaf_codecs::{Bitrate, CapturedPicture, Encoder, EncoderConfig, EncoderError, FrameRate, Size};
 use loaf_core::calls::CameraError;
+
+use super::video_encoder::{EncodedSource, Encoding, NotEncoded, PictureEncoder};
 
 /// How many frames a second the camera's track is encoded for.
 const FRAMES_A_SECOND: u32 = 30;
@@ -22,86 +18,6 @@ const STARTING_BITS_A_SECOND: u32 = 1_700_000;
 
 /// The name of the thread that encodes the camera's pictures.
 const THREAD_NAME: &str = "camera-encoder";
-
-/// Where the camera's encoded frames go to be sent, and what the far side
-/// asks of the encoder.
-pub(super) trait EncodedSource: Send + 'static {
-    /// Hands over one encoded frame of a picture of `size`.
-    fn capture(&self, frame: &EncodedFrame, size: Size);
-
-    /// Whether a keyframe was asked for since this was last called.
-    fn take_keyframe_request(&self) -> bool;
-
-    /// The bitrate asked for since this was last called, when one was.
-    fn take_bitrate(&self) -> Option<Bitrate>;
-}
-
-impl EncodedSource for NativeVideoSource {
-    fn capture(&self, frame: &EncodedFrame, size: Size) {
-        // A source with no track yet takes no frame, and none is owed it.
-        self.capture_encoded_frame(&EncodedVideoFrame {
-            codec: EncodedVideoCodec::H264,
-            payload: &frame.data,
-            // The source stamps the frame with the time it arrives.
-            timestamp_us: 0,
-            frame_type: match frame.kind {
-                FrameKind::Key => EncodedFrameType::Key,
-                FrameKind::Delta => EncodedFrameType::Delta,
-            },
-            resolution: VideoResolution {
-                width: size.width(),
-                height: size.height(),
-            },
-            frame_metadata: None,
-        });
-    }
-
-    fn take_keyframe_request(&self) -> bool {
-        Self::take_keyframe_request(self)
-    }
-
-    fn take_bitrate(&self) -> Option<Bitrate> {
-        self.take_rate_control_request().as_ref().and_then(bitrate_of)
-    }
-}
-
-/// The bitrate `request` asks for. The frame rate it asks for is left
-/// alone: the camera's every picture is encoded.
-fn bitrate_of(request: &EncodedRateControl) -> Option<Bitrate> {
-    Bitrate::new(u32::try_from(request.target_bitrate_bps).unwrap_or(u32::MAX))
-}
-
-/// What encodes the camera's pictures.
-pub(super) trait PictureEncoder {
-    /// Encodes `picture`, as a keyframe when `keyframe` forces one; `None`
-    /// when the encoder dropped the picture.
-    fn encode(&mut self, picture: &CapturedPicture, keyframe: Keyframe) -> Result<Option<EncodedFrame>, EncoderError>;
-
-    /// Aims the frames that follow at `bitrate`.
-    fn set_bitrate(&mut self, bitrate: Bitrate);
-}
-
-impl PictureEncoder for Encoder {
-    fn encode(&mut self, picture: &CapturedPicture, keyframe: Keyframe) -> Result<Option<EncodedFrame>, EncoderError> {
-        Self::encode(self, picture, keyframe)
-    }
-
-    fn set_bitrate(&mut self, bitrate: Bitrate) {
-        Self::set_bitrate(self, bitrate);
-    }
-}
-
-/// Why the camera's pictures aren't encoded.
-#[derive(Debug, thiserror::Error)]
-pub(super) enum NotEncoded {
-    /// No encoder opened, or the one that ran failed with none to replace
-    /// it.
-    #[error(transparent)]
-    Encoder(#[from] EncoderError),
-    /// The system didn't start the encoder's thread.
-    #[error("the encoder's thread couldn't be started: {0}")]
-    Thread(io::Error),
-}
 
 impl From<NotEncoded> for CameraError {
     fn from(error: NotEncoded) -> Self {
@@ -167,72 +83,24 @@ impl CameraEncoder {
     }
 }
 
-/// An encoder that is open, and what it has done.
-struct Open<Opened> {
-    /// The size of the pictures it was opened for.
-    size: Size,
-    /// The encoder.
-    encoder: Opened,
-    /// Whether a frame of its has been sent.
-    has_sent: bool,
-}
-
 /// Encodes each picture from `pictures` into `source` until the camera's
-/// encoder is dropped. An encoder is opened with `open` for the size of
-/// the first picture, and again for a picture of another size. A keyframe
-/// is forced until an encoder has sent one frame, and whenever `source`
-/// asks for one. The bitrate `source` last asked for is kept across
-/// encoders.
+/// encoder is dropped, with encoders `open` opens.
 ///
 /// # Errors
 ///
 /// Why no encoder opened, or the encoder's own, when it fails and none
 /// replaces it.
 fn encode_each<Opened>(
-    mut open: impl FnMut(Size) -> Result<Opened, EncoderError>,
+    open: impl FnMut(Size) -> Result<Opened, EncoderError>,
     pictures: &Receiver<CapturedPicture>,
     source: &impl EncodedSource,
 ) -> Result<(), EncoderError>
 where
     Opened: PictureEncoder,
 {
-    let mut current: Option<Open<Opened>> = None;
-    let mut bitrate = None;
+    let mut encoding = Encoding::new(open);
     for picture in pictures {
-        // A picture with an empty side holds nothing to encode.
-        let Some(size) = picture.size() else {
-            continue;
-        };
-        let wanted = source.take_bitrate();
-        bitrate = wanted.or(bitrate);
-        match (current.as_mut().filter(|open| open.size == size), wanted) {
-            (None, _) => {
-                let mut encoder = open(size)?;
-                if let Some(kept) = bitrate {
-                    encoder.set_bitrate(kept);
-                }
-                current = Some(Open {
-                    size,
-                    encoder,
-                    has_sent: false,
-                });
-            }
-            (Some(open), Some(asked)) => open.encoder.set_bitrate(asked),
-            (Some(_), None) => {}
-        }
-        let Some(ready) = current.as_mut() else {
-            continue;
-        };
-        let asked = source.take_keyframe_request();
-        let keyframe = if asked || !ready.has_sent {
-            Keyframe::Forced
-        } else {
-            Keyframe::AsNeeded
-        };
-        if let Some(frame) = ready.encoder.encode(&picture, keyframe)? {
-            source.capture(&frame, size);
-            ready.has_sent = true;
-        }
+        encoding.encode(&picture, source)?;
     }
     Ok(())
 }
@@ -295,6 +163,8 @@ mod unit_tests {
         answers: Vec<Answer>,
         /// Sent to when a picture arrives; the encoder waits on `go`.
         gate: Option<(Sender<()>, Receiver<()>)>,
+        /// The size it was opened for.
+        size: Size,
     }
 
     impl PictureEncoder for FakeEncoder {
@@ -333,6 +203,10 @@ mod unit_tests {
                 .unwrap_or_else(PoisonError::into_inner)
                 .bitrates
                 .push(bitrate);
+        }
+
+        fn size(&self) -> Size {
+            self.size
         }
     }
 
@@ -400,6 +274,7 @@ mod unit_tests {
                     asked: Arc::clone(&asked_of_each),
                     answers: answers.clone(),
                     gate: gate.take(),
+                    size,
                 })
             };
             let source = FakeSource {
@@ -537,21 +412,6 @@ mod unit_tests {
         rig.send_and_capture();
 
         assert_eq!(rig.asked.lock().unwrap().bitrates, [target]);
-    }
-
-    #[test]
-    fn a_frame_rate_target_is_not_applied() {
-        let slow = EncodedRateControl {
-            target_bitrate_bps: 800_000,
-            framerate_fps: 5.0,
-        };
-        let silent = EncodedRateControl {
-            target_bitrate_bps: 0,
-            framerate_fps: 30.0,
-        };
-
-        assert_eq!(bitrate_of(&slow), Bitrate::new(800_000));
-        assert_eq!(bitrate_of(&silent), None);
     }
 
     #[test]

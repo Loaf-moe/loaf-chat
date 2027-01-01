@@ -1,11 +1,14 @@
 //! The call section of the account's call, as the profile card carries it.
 
 use gpui::{App, Entity, SharedString};
-use loaf_core::calls::{Call, CallConnection, CallSettings, CallStatus, CameraState, ScreenSharing, ShareState};
+use loaf_core::calls::{
+    Call, CallConnection, CallSettings, CallStatus, CameraState, ScreenSharing, ShareState, Unshareable,
+};
 use loaf_core::ports::media_engine::MediaEncryption;
 
 use super::call_toasts::MicrophoneTrouble;
 use crate::bridge::ObservedCall;
+use crate::messages;
 use crate::ui::call_section::{
     CallControls, CallSection, CallStage, CameraControl, MicrophoneControl, OnPress, SettingsControl, ShareControl,
 };
@@ -24,12 +27,21 @@ impl From<&CameraState> for CameraControl {
 impl ShareControl {
     /// The share control of a share that stands as `share` says, on a
     /// machine whose screen can or can't be shared, as `sharing` says.
-    const fn new(share: &ShareState, sharing: ScreenSharing) -> Self {
+    fn new(share: &ShareState, sharing: ScreenSharing) -> Self {
         match (sharing, share) {
-            (ScreenSharing::Unavailable, _) => Self::Unavailable,
+            (ScreenSharing::Unavailable(why), _) => Self::Unavailable {
+                why: match why {
+                    Unshareable::SignedOut => messages::SIGNED_OUT_SHARE.into(),
+                    Unshareable::NoX11Session => messages::NO_X11_SESSION.into(),
+                    Unshareable::NoXExtension { name } => messages::no_x_extension(&name).into(),
+                    Unshareable::NoGpuExport => messages::NO_GPU_EXPORT.into(),
+                    Unshareable::NoEncoder { device } => messages::no_share_encoder(&device).into(),
+                    Unshareable::XServer { failure } => messages::x_server_failed(&failure).into(),
+                },
+            },
             (ScreenSharing::Available, ShareState::Off { unshared: _ }) => Self::Off,
             (ScreenSharing::Available, ShareState::Starting) => Self::Starting,
-            (ScreenSharing::Available, ShareState::On) => Self::Sharing,
+            (ScreenSharing::Available, ShareState::On { showing: _, paused: _ }) => Self::Sharing,
         }
     }
 }
@@ -90,7 +102,7 @@ pub fn draw_call_section(
     let (in_call, with_camera, with_share) = (calls.clone(), calls.clone(), calls.clone());
     let camera = CameraControl::from(&call.camera);
     let share = ShareControl::new(&call.share, calls.read(cx).screen_sharing());
-    let controls = CallControls::new(microphone, camera, share)
+    let controls = CallControls::new(microphone, camera, share.clone())
         .settings(settings)
         .on_mute(move |_, cx| {
             let calls = calls.read(cx);
@@ -105,11 +117,11 @@ pub fn draw_call_section(
                 CameraControl::Starting => {}
             }
         })
-        .on_share(move |window, cx| match share {
+        .on_share(move |window, cx| match &share {
             ShareControl::Off => with_share.read(cx).share_screen(),
             ShareControl::Sharing => on_share_settings(window, cx),
             // Its control is disabled.
-            ShareControl::Starting | ShareControl::Unavailable => {}
+            ShareControl::Starting | ShareControl::Unavailable { why: _ } => {}
         })
         .on_settings(on_settings)
         .on_leave(move |_, cx| {
@@ -117,4 +129,42 @@ pub fn draw_call_section(
         });
     CallSection::new(channel, CallStage::from(call.connection), controls)
         .encrypted(call.encryption == MediaEncryption::PerSender)
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn a_screen_that_cant_be_shared_says_why() {
+        let off = ShareState::Off { unshared: None };
+        for (why, words) in [
+            (Unshareable::SignedOut, messages::SIGNED_OUT_SHARE.to_owned()),
+            (Unshareable::NoX11Session, messages::NO_X11_SESSION.to_owned()),
+            (
+                Unshareable::NoXExtension {
+                    name: "DAMAGE".to_owned(),
+                },
+                messages::no_x_extension("DAMAGE"),
+            ),
+            (Unshareable::NoGpuExport, messages::NO_GPU_EXPORT.to_owned()),
+            (
+                Unshareable::NoEncoder {
+                    device: "/dev/dri/renderD128".to_owned(),
+                },
+                messages::no_share_encoder("/dev/dri/renderD128"),
+            ),
+            (
+                Unshareable::XServer {
+                    failure: "X11 Setup: its screen is 30 bits deep".to_owned(),
+                },
+                messages::x_server_failed("X11 Setup: its screen is 30 bits deep"),
+            ),
+        ] {
+            assert_eq!(
+                ShareControl::new(&off, ScreenSharing::Unavailable(why)),
+                ShareControl::Unavailable { why: words.into() }
+            );
+        }
+    }
 }

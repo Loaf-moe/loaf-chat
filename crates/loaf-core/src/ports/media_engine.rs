@@ -4,7 +4,8 @@ use async_trait::async_trait;
 
 use crate::calls::{
     AudioDevices, AudioDevicesError, AudioDirection, CameraChoice, CameraError, Cameras, DeviceChoice, Level,
-    MicrophoneProcessing, PictureId, PictureKind, PlayedVolume, ScreenSharing, ShareError, ShareQuality, Volume,
+    MicrophoneProcessing, PictureId, PictureKind, PlayedVolume, ScreenSharing, ShareError, ShareQuality, ShareShowing,
+    Volume,
 };
 
 /// Carries a call's media: connects to a call backend and plays what the
@@ -119,6 +120,9 @@ pub trait MediaConnection: Send + Sync {
     fn pick_share_again(&mut self);
     /// Stops capturing this device's share and sending it.
     fn stop_share(&mut self);
+    /// Pauses or resumes the share that is sent: while paused, nothing of
+    /// it is captured, encoded or sent. Does nothing while none is sent.
+    fn set_share_paused(&mut self, paused: bool);
     /// Plays the sound of the participant `identity`'s screen share at
     /// `volume` from here on, also when they aren't sharing yet.
     fn set_share_volume(&self, identity: &str, volume: PlayedVolume);
@@ -187,6 +191,9 @@ pub enum MediaEvent {
     /// The person ended this device's screen share outside the app, or
     /// picked nothing to share.
     ShareEnded,
+    /// What this device's screen share shows, sent each time that changes,
+    /// before or after `ShareSent`.
+    ShareShowing(ShareShowing),
 }
 
 /// A picture one participant on a connection sends.

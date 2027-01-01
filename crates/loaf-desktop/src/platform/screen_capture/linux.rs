@@ -1,12 +1,17 @@
-//! Linux, whose screen isn't captured: a capture ends as it starts.
+//! Linux without Xorg, whose screen isn't captured: a capture ends as it
+//! starts.
 
 use livekit::webrtc::video_source::native::NativeVideoSource;
-use loaf_core::calls::{ScreenSharing, ShareError, ShareQuality};
+use loaf_core::calls::{ScreenSharing, ShareError, ShareQuality, Unshareable};
 
-use super::{CaptureEnd, CaptureEvent};
+use super::picks::SharePicker;
+use super::{CaptureEnd, CaptureEvent, ShareOutput};
 
-/// Whether this system's screen can be shared.
-pub const SCREEN_SHARING: ScreenSharing = ScreenSharing::Unavailable;
+/// Whether this system's screen can be shared: not without Xorg.
+#[must_use]
+pub const fn screen_sharing() -> ScreenSharing {
+    ScreenSharing::Unavailable(Unshareable::NoX11Session)
+}
 
 /// The sample rate a capture's sound would be reported at.
 pub const SOUND_RATE: u32 = 48_000;
@@ -40,6 +45,8 @@ impl ScreenCapture {
     /// Reports to `on_event` that this system's screen isn't captured.
     pub fn pick(
         _quality: ShareQuality,
+        _output: ShareOutput,
+        _picker: SharePicker,
         on_event: impl for<'sound> Fn(CaptureEvent<'sound>) + Send + Sync + 'static,
     ) -> Self {
         on_event(CaptureEvent::Ended(CaptureEnd::Failed(ShareError::Unavailable)));
@@ -51,6 +58,9 @@ impl ScreenCapture {
 
     /// Nothing: nothing is captured.
     pub const fn set_quality(&self, _quality: ShareQuality) {}
+
+    /// Nothing: nothing is captured.
+    pub const fn set_paused(&self, _paused: bool) {}
 
     /// Nothing: nothing is captured.
     pub const fn stop(self) {}

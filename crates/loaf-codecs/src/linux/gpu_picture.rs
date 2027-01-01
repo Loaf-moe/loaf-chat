@@ -2,11 +2,13 @@
 //! into.
 
 use alloc::sync::Arc;
+use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
 use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
 
 use kodecs_vaapi::decode::ExportedFrame;
+use kodecs_vaapi::dmabuf::{DmaBuf, Plane};
 use libva::DrmPrimeSurfaceDescriptor;
 
 use crate::backend::BackendName;
@@ -190,5 +192,124 @@ impl GpuNv12Picture {
                 Nv12Picture::from_packed(bytes, self.size).ok_or(BackendError::NotEightBit420)
             }
         }
+    }
+}
+
+/// How a packed 32-bit RGB picture's channels lie in memory, as DRM names
+/// the layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RgbLayout {
+    /// `B G R X` in memory: an X server's 24-bit screen and windows.
+    Xrgb8888,
+    /// `B G R A` in memory: an X server's 32-bit windows.
+    Argb8888,
+}
+
+impl RgbLayout {
+    /// The layout's `DRM_FORMAT_*` code.
+    #[expect(
+        clippy::little_endian_bytes,
+        reason = "a DRM format code is its four characters, little-endian"
+    )]
+    const fn drm_format(self) -> u32 {
+        u32::from_le_bytes(*match self {
+            Self::Xrgb8888 => b"XR24",
+            Self::Argb8888 => b"AR24",
+        })
+    }
+}
+
+/// How many bytes a pixel of packed 32-bit RGB takes.
+const RGB_PIXEL_BYTES: u32 = 4;
+
+/// A packed RGB picture in one GPU buffer, which a hardware encoder reads
+/// without a copy. Clones share the buffer.
+#[derive(Clone)]
+pub struct GpuRgbPicture {
+    /// The buffer, described as VA-API imports it.
+    buffer: Arc<DmaBuf>,
+    /// The picture's size.
+    size: Size,
+}
+
+impl fmt::Debug for GpuRgbPicture {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GpuRgbPicture")
+            .field("size", &self.size)
+            .field("drm_format", &self.buffer.drm_format)
+            .field("modifier", &self.buffer.modifier)
+            .field("planes", &self.buffer.planes)
+            .finish_non_exhaustive()
+    }
+}
+
+impl GpuRgbPicture {
+    /// The picture of `size` in the buffer `fd`, its pixels in `layout`,
+    /// laid out by `modifier`, its rows where `plane` says.
+    ///
+    /// # Errors
+    ///
+    /// [`BackendError::RgbRowTooLong`] when a row of `size` is longer than
+    /// the plane's pitch.
+    pub fn new(
+        fd: OwnedFd,
+        size: Size,
+        layout: RgbLayout,
+        modifier: u64,
+        plane: GpuPlane,
+    ) -> Result<Self, BackendError> {
+        let row = size.width().saturating_mul(RGB_PIXEL_BYTES);
+        if plane.pitch < row {
+            return Err(BackendError::RgbRowTooLong {
+                pitch: plane.pitch,
+                row,
+            });
+        }
+        Ok(Self {
+            buffer: Arc::new(DmaBuf {
+                drm_format: layout.drm_format(),
+                modifier,
+                width: size.width(),
+                height: size.height(),
+                planes: vec![Plane {
+                    offset: plane.offset,
+                    pitch: plane.pitch,
+                }],
+                fd,
+                color: None,
+            }),
+            size,
+        })
+    }
+
+    /// The picture's size.
+    #[must_use]
+    pub const fn size(&self) -> Size {
+        self.size
+    }
+
+    /// The buffer, as the VA-API encoder takes it.
+    pub(crate) fn dma_buf(&self) -> Arc<DmaBuf> {
+        Arc::clone(&self.buffer)
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use std::fs::File;
+
+    use super::*;
+
+    #[test]
+    fn an_rgb_pitch_shorter_than_a_row_is_refused() {
+        let fd = OwnedFd::from(File::open("/dev/null").unwrap());
+        let size = Size::new(1280, 720).unwrap();
+
+        let made = GpuRgbPicture::new(fd, size, RgbLayout::Xrgb8888, 0, GpuPlane { offset: 0, pitch: 5116 });
+
+        assert!(matches!(
+            made,
+            Err(BackendError::RgbRowTooLong { pitch: 5116, row: 5120 })
+        ));
     }
 }

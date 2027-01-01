@@ -1,10 +1,16 @@
 //! Encoding a camera's pictures into H.264.
 
 use alloc::boxed::Box;
+#[cfg(target_os = "linux")]
+use alloc::vec;
 use alloc::vec::{IntoIter, Vec};
+#[cfg(target_os = "linux")]
+use std::path::Path;
 
 use crate::backend::{self, BackendName, EncoderBackend, EncoderOpener};
 use crate::error::{BackendFailure, EncoderError};
+#[cfg(target_os = "linux")]
+use crate::linux::vaapi_h264::VaApiH264Encoder;
 use crate::picture::{Bitrate, CapturedPicture, FrameRate, Size};
 
 /// Whether a frame must be one a stream can start from.
@@ -101,6 +107,17 @@ impl Encoder {
         Self::open_among(config, backend::encoders())
     }
 
+    /// Opens an encoder for `config` on VA-API's driver for the GPU at the
+    /// render node `device`, for pictures in that GPU's buffers. No other
+    /// backend reads them, so none takes over when it fails.
+    ///
+    /// # Errors
+    /// [`EncoderError::NoEncoder`] when the GPU's driver opens none.
+    #[cfg(target_os = "linux")]
+    pub fn open_on_gpu(config: EncoderConfig, device: &Path) -> Result<Self, EncoderError> {
+        Self::open_among(config, vec![VaApiH264Encoder::opener_on(device.to_path_buf())])
+    }
+
     /// Opens an encoder for `config` on the first of `openers` that opens
     /// one.
     pub(crate) fn open_among(config: EncoderConfig, openers: Vec<EncoderOpener>) -> Result<Self, EncoderError> {
@@ -123,10 +140,17 @@ impl Encoder {
         self.name
     }
 
+    /// The size of the frames it makes.
+    #[must_use]
+    pub const fn size(&self) -> Size {
+        self.config.size()
+    }
+
     /// Encodes `picture` into one frame, a keyframe when `wanted` forces
     /// one; `None` when the encoder dropped the picture to hold its
     /// bitrate. When the backend fails, the next one is opened and gives
-    /// the frame, as a keyframe.
+    /// the frame, as a keyframe; a picture on the GPU, which only the
+    /// backend that failed it reads, fails with it.
     ///
     /// # Errors
     /// [`EncoderError::Failed`] when the backend fails and no other opens.
@@ -146,6 +170,9 @@ impl Encoder {
                 error,
             };
             tracing::warn!(%failure, "the video encoder failed");
+            if picture.is_on_the_gpu() {
+                return Err(EncoderError::Failed(failure));
+            }
             let mut skipped = Vec::new();
             let Some((name, next)) = open_next(&mut self.untried, &self.config, &mut skipped) else {
                 return Err(EncoderError::Failed(failure));
@@ -316,6 +343,45 @@ mod unit_tests {
                 (BackendName::Software, Keyframe::Forced)
             ]
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_picture_on_the_gpu_keeps_the_failure_of_the_encoder_that_failed_it() {
+        use std::fs::File;
+        use std::os::fd::OwnedFd;
+
+        use crate::linux::gpu_picture::{GpuPlane, GpuRgbPicture, RgbLayout};
+
+        let asked = Rc::default();
+        let mut encoder = Encoder::open_among(
+            config(),
+            vec![
+                opening(BackendName::VaApi, true, &asked),
+                opening(BackendName::Software, false, &asked),
+            ],
+        )
+        .unwrap();
+        let fd = OwnedFd::from(File::open("/dev/null").unwrap());
+        let on_the_gpu = GpuRgbPicture::new(
+            fd,
+            config().size(),
+            RgbLayout::Xrgb8888,
+            0,
+            GpuPlane { offset: 0, pitch: 5120 },
+        )
+        .unwrap();
+
+        let error = encoder
+            .encode(&CapturedPicture::GpuRgb(on_the_gpu), Keyframe::AsNeeded)
+            .err()
+            .unwrap();
+
+        assert!(
+            matches!(&error, EncoderError::Failed(failure) if failure.backend == BackendName::VaApi),
+            "{error:?}"
+        );
+        assert_eq!(asked.borrow().keyframes, [(BackendName::VaApi, Keyframe::AsNeeded)]);
     }
 
     #[test]

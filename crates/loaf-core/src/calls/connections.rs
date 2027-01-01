@@ -25,7 +25,7 @@ use super::sdk::{CallRoom, MediaKeys, OtherMember, RoomChanges, Standing};
 use super::voices::voices_of;
 use super::{
     CallConnection, CallError, CallSettings, CameraState, NotHeard, NotSeen, NotShared, PersonVolume, PersonVolumes,
-    Picture, Playback, ShareFailure, SharePhase, ShareState, Voice,
+    Picture, Playback, ShareFailure, SharePhase, ShareShowing, ShareState, Voice,
 };
 use crate::ports::media_engine::{
     CameraUnsent, MediaEncryption, MediaEngine, MediaEvent, MediaPicture, MediaVoice, MicrophoneError,
@@ -49,6 +49,10 @@ pub(crate) struct Connections {
     camera: Outgoing<NotSeen>,
     /// How far sending the screen share is.
     share: Outgoing<ShareFailure>,
+    /// What the screen share last said it shows, since it was asked for.
+    share_showing: ShareShowing,
+    /// Whether the person paused the share; read only while it is sent.
+    share_paused: bool,
     /// The people whose screen share isn't heard as sent, and how loud it
     /// is heard.
     share_volumes: PersonVolumes,
@@ -199,6 +203,10 @@ pub(crate) enum CallCommand {
     ShareSomethingElse,
     /// To stop sharing this device's screen.
     StopSharing,
+    /// To pause this device's screen share.
+    PauseShare,
+    /// To resume this device's screen share.
+    ResumeShare,
     /// To play `person`'s screen share at `volume`.
     SetShareVolume {
         /// Whose screen share.
@@ -289,15 +297,19 @@ impl From<&Outgoing<ShareFailure>> for SharePhase {
     }
 }
 
-impl From<&Outgoing<ShareFailure>> for ShareState {
-    /// What a call shows of a share that is this far.
-    fn from(share: &Outgoing<ShareFailure>) -> Self {
+impl ShareState {
+    /// What a call shows of a share that is this far, showing `showing`
+    /// once it is sent, `paused` or not.
+    fn of(share: &Outgoing<ShareFailure>, showing: &ShareShowing, paused: bool) -> Self {
         match share {
             Outgoing::Off { failure } => Self::Off {
                 unshared: failure.clone(),
             },
             Outgoing::Waiting | Outgoing::Starting => Self::Starting,
-            Outgoing::On => Self::On,
+            Outgoing::On => Self::On {
+                showing: showing.clone(),
+                paused,
+            },
         }
     }
 }
@@ -351,6 +363,8 @@ impl Connections {
             microphone: Microphone::Unpublished,
             camera: Outgoing::off(),
             share: Outgoing::off(),
+            share_showing: ShareShowing::default(),
+            share_paused: false,
             share_volumes: PersonVolumes::default(),
             commands,
             others: Vec::new(),
@@ -430,6 +444,8 @@ impl Connections {
             CallCommand::TurnCameraOff => self.turn_camera_off(),
             CallCommand::ShareScreen => self.share_screen(),
             CallCommand::ShareSomethingElse => self.share_something_else(),
+            CallCommand::PauseShare => self.pause_share(true),
+            CallCommand::ResumeShare => self.pause_share(false),
             CallCommand::StopSharing => self.stop_sharing(),
             CallCommand::SetShareVolume { person, volume } => {
                 self.share_volumes.set(&person, volume);
@@ -516,6 +532,7 @@ impl Connections {
             return self.fail_share(NotShared::Backend(error));
         }
         self.share = Outgoing::Waiting;
+        self.share_showing = ShareShowing::default();
         self.start_share();
     }
 
@@ -553,6 +570,7 @@ impl Connections {
         if let Some(connection) = self.own_connection_mut() {
             connection.start_share();
             self.share = Outgoing::Starting;
+            self.share_paused = false;
         }
     }
 
@@ -562,6 +580,17 @@ impl Connections {
             && let Some(connection) = self.own_connection_mut()
         {
             connection.pick_share_again();
+        }
+    }
+
+    /// Pauses or resumes a share that is sent.
+    fn pause_share(&mut self, paused: bool) {
+        if matches!(self.share, Outgoing::On)
+            && self.share_paused != paused
+            && let Some(connection) = self.own_connection_mut()
+        {
+            connection.set_share_paused(paused);
+            self.share_paused = paused;
         }
     }
 
@@ -737,6 +766,49 @@ impl Connections {
         }
     }
 
+    /// Takes in what the own connection, to the `LiveKit` server at
+    /// `host`, reported of the screen share.
+    fn take_share_event(&mut self, event: MediaEvent, host: &str) {
+        match event {
+            MediaEvent::ShareSent if matches!(self.share, Outgoing::Starting) => self.share = Outgoing::On,
+            MediaEvent::ShareSent if self.share.is_off() => {
+                // A share that started after it was stopped is stopped.
+                if let Some(connection) = self.own_connection_mut() {
+                    connection.stop_share();
+                }
+            }
+            MediaEvent::ShareNotSent(unsent) if matches!(self.share, Outgoing::Starting | Outgoing::On) => {
+                self.fail_share(NotShared::from_unsent(unsent, host));
+            }
+            MediaEvent::ShareEnded => self.share = Outgoing::off(),
+            MediaEvent::ShareShowing(showing) => self.share_showing = showing,
+            MediaEvent::ShareSent
+            | MediaEvent::ShareNotSent(_)
+            | MediaEvent::Reconnecting
+            | MediaEvent::Reconnected
+            | MediaEvent::Ended(_)
+            | MediaEvent::MicrophoneSent
+            | MediaEvent::MicrophoneNotSent(_)
+            | MediaEvent::Voices(_)
+            | MediaEvent::DeviceFellBack {
+                direction: _,
+                gone: _,
+                now: _,
+            }
+            | MediaEvent::DeviceReturned {
+                direction: _,
+                device: _,
+            }
+            | MediaEvent::InputsChanged
+            | MediaEvent::MicrophoneInterrupted
+            | MediaEvent::PlaybackLost
+            | MediaEvent::PlaybackBack
+            | MediaEvent::CameraSent
+            | MediaEvent::CameraNotSent(_)
+            | MediaEvent::Pictures(_) => {}
+        }
+    }
+
     /// Takes in what the connection of the link at `index`, to the
     /// `LiveKit` server at `host`, reported.
     fn take_event(&mut self, index: usize, event: MediaEvent, host: &str) {
@@ -757,18 +829,13 @@ impl Connections {
             MediaEvent::CameraNotSent(unsent) if is_own && matches!(self.camera, Outgoing::Starting | Outgoing::On) => {
                 self.fail_camera(NotSeen::from_unsent(unsent, host));
             }
-            MediaEvent::ShareSent if is_own && matches!(self.share, Outgoing::Starting) => {
-                self.share = Outgoing::On;
-            }
-            MediaEvent::ShareNotSent(unsent) if is_own && matches!(self.share, Outgoing::Starting | Outgoing::On) => {
-                self.fail_share(NotShared::from_unsent(unsent, host));
-            }
-            MediaEvent::ShareEnded if is_own => self.share = Outgoing::off(),
-            MediaEvent::ShareSent if is_own && self.share.is_off() => {
-                // A share that started after it was stopped is stopped.
-                if let Some(connection) = self.own_connection_mut() {
-                    connection.stop_share();
-                }
+            share_event @ (MediaEvent::ShareSent
+            | MediaEvent::ShareNotSent(_)
+            | MediaEvent::ShareEnded
+            | MediaEvent::ShareShowing(_))
+                if is_own =>
+            {
+                self.take_share_event(share_event, host);
             }
             MediaEvent::DeviceFellBack { direction, gone, now } => {
                 // Nobody may be listening.
@@ -801,6 +868,7 @@ impl Connections {
             | MediaEvent::ShareSent
             | MediaEvent::ShareNotSent(_)
             | MediaEvent::ShareEnded
+            | MediaEvent::ShareShowing(_)
             | MediaEvent::Pictures(_)
             | MediaEvent::MicrophoneInterrupted
             | MediaEvent::PlaybackLost
@@ -1006,7 +1074,7 @@ impl CallMedia for Connections {
                 .collect(),
             unsent: self.unsent(),
             camera: CameraState::from(&self.camera),
-            share: ShareState::from(&self.share),
+            share: ShareState::of(&self.share, &self.share_showing, self.share_paused),
             share_volumes: self.share_volumes.clone(),
             playback: if self
                 .links

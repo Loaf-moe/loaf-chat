@@ -1,8 +1,9 @@
 //! This device's screen share in a call.
 
 use loaf_core::calls::{
-    CameraState, NotShared, ScreenSharing, ShareError, ShareFailure, ShareFailures, ShareFrameRate, SharePhase,
-    ShareQuality, ShareResolution, ShareState, ShareStep,
+    CameraState, NotShared, ScreenSharing, ShareCursor, ShareError, ShareFailure, ShareFailures, ShareFrameRate,
+    SharePhase, ShareQuality, ShareResolution, ShareShowing, ShareSound, ShareState, ShareStep, SharedContent,
+    Unshareable,
 };
 use loaf_core::fakes::ShareCall;
 use loaf_core::ports::media_engine::ShareUnsent;
@@ -42,7 +43,34 @@ impl Fixture {
     async fn join_sharing(&self) {
         self.join_lounge().await;
         self.calls().share_screen();
-        self.wait_for_share(&ShareState::On).await;
+        self.wait_for_share(&sent()).await;
+    }
+}
+
+/// A share that is sent and says nothing of what it shows.
+fn sent() -> ShareState {
+    ShareState::On {
+        showing: ShareShowing::default(),
+        paused: false,
+    }
+}
+
+/// A share that is paused and says nothing of what it shows.
+fn paused() -> ShareState {
+    ShareState::On {
+        showing: ShareShowing::default(),
+        paused: true,
+    }
+}
+
+/// What a share of the window titled `title` shows.
+fn window(title: &str, on_screen: bool, source_fits: bool) -> ShareShowing {
+    ShareShowing {
+        content: SharedContent::Window {
+            title: title.to_owned(),
+            on_screen,
+        },
+        source_fits,
     }
 }
 
@@ -91,7 +119,7 @@ async fn sharing_the_screen_starts_the_share_on_the_own_backend() {
     fixture.wait_for_share(&ShareState::Starting).await;
     fixture.wait_for_share_calls(&[ShareCall::Start]).await;
     fixture.emit(&fixture.tokens, MediaEvent::ShareSent);
-    fixture.wait_for_share(&ShareState::On).await;
+    fixture.wait_for_share(&sent()).await;
     assert_eq!(fixture.connected_to(&theirs).await.share_calls, []);
 }
 
@@ -119,7 +147,130 @@ async fn sharing_something_else_asks_again_and_the_share_goes_on() {
     fixture
         .wait_for_share_calls(&[ShareCall::Start, ShareCall::PickAgain])
         .await;
-    fixture.wait_for_share(&ShareState::On).await;
+    fixture.wait_for_share(&sent()).await;
+}
+
+#[tokio::test]
+async fn pausing_a_sent_share_pauses_it_on_the_own_backend() {
+    let fixture = account_in_lounge().await;
+    fixture.join_sharing().await;
+
+    fixture.calls().pause_share();
+
+    fixture.wait_for_share(&paused()).await;
+    fixture
+        .wait_for_share_calls(&[ShareCall::Start, ShareCall::Pause])
+        .await;
+}
+
+#[tokio::test]
+async fn resuming_a_paused_share_sends_it_again() {
+    let fixture = account_in_lounge().await;
+    fixture.join_sharing().await;
+    fixture.calls().pause_share();
+    fixture.wait_for_share(&paused()).await;
+
+    fixture.calls().resume_share();
+
+    fixture.wait_for_share(&sent()).await;
+    fixture
+        .wait_for_share_calls(&[ShareCall::Start, ShareCall::Pause, ShareCall::Resume])
+        .await;
+}
+
+#[tokio::test]
+async fn pausing_a_share_that_isnt_sent_does_nothing() {
+    let fixture = account_in_lounge().await;
+    fixture.device.media.hold_share_answers();
+    fixture.join_lounge().await;
+
+    fixture.calls().pause_share();
+    fixture.calls().share_screen();
+    fixture.calls().pause_share();
+
+    fixture.wait_for_share(&ShareState::Starting).await;
+    assert_eq!(fixture.own_connection().share_calls, [ShareCall::Start]);
+}
+
+#[tokio::test]
+async fn sharing_something_else_keeps_the_share_paused() {
+    let fixture = account_in_lounge().await;
+    fixture.join_sharing().await;
+    fixture.calls().pause_share();
+
+    fixture.calls().share_something_else();
+
+    fixture
+        .wait_for_share_calls(&[ShareCall::Start, ShareCall::Pause, ShareCall::PickAgain])
+        .await;
+    fixture.wait_for_share(&paused()).await;
+}
+
+#[tokio::test]
+async fn a_share_started_again_after_a_pause_is_not_paused() {
+    let fixture = account_in_lounge().await;
+    fixture.join_sharing().await;
+    fixture.calls().pause_share();
+    fixture.wait_for_share(&paused()).await;
+    fixture.calls().stop_sharing();
+    fixture.wait_for_share(&ShareState::Off { unshared: None }).await;
+
+    fixture.calls().share_screen();
+
+    fixture.wait_for_share(&sent()).await;
+}
+
+#[tokio::test]
+async fn a_sent_share_shows_what_the_engine_says_it_shows() {
+    let fixture = account_in_lounge().await;
+    fixture.join_sharing().await;
+
+    fixture.emit(&fixture.tokens, MediaEvent::ShareShowing(window("notes", true, true)));
+
+    fixture
+        .wait_for_share(&ShareState::On {
+            showing: window("notes", true, true),
+            paused: false,
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn what_a_share_shows_before_it_is_sent_is_what_it_shows_once_sent() {
+    let fixture = account_in_lounge().await;
+    fixture.device.media.hold_share_answers();
+    fixture.join_lounge().await;
+    fixture.calls().share_screen();
+    fixture.wait_for_share_calls(&[ShareCall::Start]).await;
+
+    fixture.emit(&fixture.tokens, MediaEvent::ShareShowing(window("notes", false, false)));
+    fixture.emit(&fixture.tokens, MediaEvent::ShareSent);
+
+    fixture
+        .wait_for_share(&ShareState::On {
+            showing: window("notes", false, false),
+            paused: false,
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn a_share_started_again_shows_nothing_of_the_last_one() {
+    let fixture = account_in_lounge().await;
+    fixture.join_sharing().await;
+    fixture.emit(&fixture.tokens, MediaEvent::ShareShowing(window("notes", true, false)));
+    fixture
+        .wait_for_share(&ShareState::On {
+            showing: window("notes", true, false),
+            paused: false,
+        })
+        .await;
+    fixture.calls().stop_sharing();
+    fixture.wait_for_share(&ShareState::Off { unshared: None }).await;
+
+    fixture.calls().share_screen();
+
+    fixture.wait_for_share(&sent()).await;
 }
 
 #[tokio::test]
@@ -207,7 +358,7 @@ async fn a_share_that_cant_be_sent_leaves_the_call_connected_and_the_share_off()
     // The next start that works clears the reason.
     fixture.device.media.allow_share();
     fixture.calls().share_screen();
-    fixture.wait_for_share(&ShareState::On).await;
+    fixture.wait_for_share(&sent()).await;
 }
 
 #[tokio::test]
@@ -311,7 +462,7 @@ async fn a_share_asked_for_before_the_own_backend_connects_starts_once_it_does()
     fixture.wait_for_share(&ShareState::Starting).await;
     fixture.device.media.release_connects();
 
-    fixture.wait_for_share(&ShareState::On).await;
+    fixture.wait_for_share(&sent()).await;
     assert_eq!(fixture.own_connection().share_calls, [ShareCall::Start]);
 }
 
@@ -324,7 +475,7 @@ async fn a_connection_that_drops_and_comes_back_keeps_the_share_on() {
     wait_for_connection(&mut fixture.calls().status().unwrap(), CallConnection::Reconnecting).await;
     fixture.emit(&fixture.tokens, MediaEvent::Reconnected);
 
-    fixture.wait_for_share(&ShareState::On).await;
+    fixture.wait_for_share(&sent()).await;
     assert_eq!(fixture.own_connection().share_calls, [ShareCall::Start]);
 }
 
@@ -378,7 +529,7 @@ async fn the_camera_and_the_share_are_sent_together() {
     wait_until(async || {
         matches!(
             next(&mut statuses).await.unwrap(),
-            CallStatus::Active(call) if call.camera == CameraState::On && call.share == ShareState::On
+            CallStatus::Active(call) if call.camera == CameraState::On && call.share == sent()
         )
     })
     .await;
@@ -433,6 +584,8 @@ async fn the_share_resolution_and_frame_rate_reach_the_engine_and_outlast_the_se
     let chosen = ShareQuality {
         resolution: ShareResolution::P1440,
         frame_rate: ShareFrameRate::Fps60,
+        cursor: ShareCursor::Shown,
+        sound: ShareSound::Sent,
     };
 
     fixture.calls().set_share_resolution(ShareResolution::P1440);
@@ -451,11 +604,74 @@ async fn the_share_resolution_and_frame_rate_reach_the_engine_and_outlast_the_se
 }
 
 #[tokio::test]
+async fn a_hidden_share_cursor_reaches_the_engine_and_outlasts_the_session() {
+    let mut fixture = account_in_lounge().await;
+
+    fixture.calls().set_share_cursor(ShareCursor::Hidden);
+
+    assert_eq!(fixture.device.media.share_quality().cursor, ShareCursor::Hidden);
+    let signed_in = account(&fixture.core).unwrap();
+    wait_until(async || are_call_settings_kept(&signed_in).await).await;
+    quit(fixture.core).await;
+    // The app starts again with an engine that was told nothing.
+    fixture.device.media = FakeMediaEngine::new();
+    fixture.core = fixture.device.launch().await;
+
+    assert_eq!(settings_of(&fixture.calls()).await.share.cursor, ShareCursor::Hidden);
+    assert_eq!(fixture.device.media.share_quality().cursor, ShareCursor::Hidden);
+}
+
+#[tokio::test]
+async fn share_sound_turned_off_reaches_the_engine_and_outlasts_the_session() {
+    let mut fixture = account_in_lounge().await;
+
+    fixture.calls().set_share_sound(ShareSound::Off);
+
+    assert_eq!(fixture.device.media.share_quality().sound, ShareSound::Off);
+    let signed_in = account(&fixture.core).unwrap();
+    wait_until(async || are_call_settings_kept(&signed_in).await).await;
+    quit(fixture.core).await;
+    // The app starts again with an engine that was told nothing.
+    fixture.device.media = FakeMediaEngine::new();
+    fixture.core = fixture.device.launch().await;
+
+    assert_eq!(settings_of(&fixture.calls()).await.share.sound, ShareSound::Off);
+    assert_eq!(fixture.device.media.share_quality().sound, ShareSound::Off);
+}
+
+#[tokio::test]
 async fn whether_the_screen_can_be_shared_is_the_engines_answer() {
     let fixture = account_in_lounge().await;
     assert_eq!(fixture.calls().screen_sharing(), ScreenSharing::Available);
 
-    fixture.device.media.forbid_screen_sharing();
+    for why in [
+        Unshareable::NoX11Session,
+        Unshareable::NoXExtension {
+            name: "DAMAGE".to_owned(),
+        },
+        Unshareable::NoGpuExport,
+        Unshareable::NoEncoder {
+            device: "/dev/dri/renderD128".to_owned(),
+        },
+        Unshareable::XServer {
+            failure: "X11 Setup: its screen is 30 bits deep, and only 24 is captured".to_owned(),
+        },
+    ] {
+        fixture.device.media.forbid_screen_sharing(why.clone());
 
-    assert_eq!(fixture.calls().screen_sharing(), ScreenSharing::Unavailable);
+        assert_eq!(fixture.calls().screen_sharing(), ScreenSharing::Unavailable(why));
+    }
+}
+
+#[tokio::test]
+async fn the_screen_isnt_shared_once_the_account_signed_out() {
+    let fixture = account_in_lounge().await;
+    let calls = fixture.calls();
+
+    account(&fixture.core).unwrap().sign_out().await;
+
+    assert_eq!(
+        calls.screen_sharing(),
+        ScreenSharing::Unavailable(Unshareable::SignedOut)
+    );
 }

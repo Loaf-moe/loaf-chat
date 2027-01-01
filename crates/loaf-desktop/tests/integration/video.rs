@@ -441,7 +441,7 @@ fn a_screen_share_takes_the_stage_and_the_newest_wins(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let (cx, _voice) = open_in_call(cx, &ports);
     let shared = vec![
-        picture(MYRA_IDENTITY, PictureKind::Screen, 5),
+        picture(MYRA_IDENTITY, PictureKind::Screen { paused: false }, 5),
         picture(ADALIND_IDENTITY, PictureKind::Camera, 6),
     ];
 
@@ -457,7 +457,7 @@ fn a_screen_share_takes_the_stage_and_the_newest_wins(cx: &mut TestAppContext) {
 
     let both = shared
         .into_iter()
-        .chain([picture(ADALIND_IDENTITY, PictureKind::Screen, 7)])
+        .chain([picture(ADALIND_IDENTITY, PictureKind::Screen { paused: false }, 7)])
         .collect();
     send_pictures(&ports, both);
 
@@ -477,9 +477,9 @@ fn a_share_that_isnt_drawn_isnt_received(cx: &mut TestAppContext) {
     send_pictures(
         &ports,
         vec![
-            picture(MYRA_IDENTITY, PictureKind::Screen, older),
+            picture(MYRA_IDENTITY, PictureKind::Screen { paused: false }, older),
             picture(ADALIND_IDENTITY, PictureKind::Camera, camera),
-            picture(ADALIND_IDENTITY, PictureKind::Screen, newer),
+            picture(ADALIND_IDENTITY, PictureKind::Screen { paused: false }, newer),
         ],
     );
 
@@ -556,10 +556,39 @@ fn a_right_click_on_someone_with_no_picture_opens_their_volume_at_the_pointer(cx
 }
 
 #[gpui::test]
+fn someone_elses_paused_share_stays_on_the_stage_marked_paused(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _voice) = open_in_call(cx, &ports);
+    send_pictures(
+        &ports,
+        vec![picture(MYRA_IDENTITY, PictureKind::Screen { paused: false }, 5)],
+    );
+    wait_for(cx, &tile(5));
+    let note = format!("{} note {}", tile(5), messages::PAUSED);
+    assert!(!is_shown(cx, &note));
+
+    send_pictures(
+        &ports,
+        vec![picture(MYRA_IDENTITY, PictureKind::Screen { paused: true }, 5)],
+    );
+
+    wait_for(cx, &note);
+    send_pictures(
+        &ports,
+        vec![picture(MYRA_IDENTITY, PictureKind::Screen { paused: false }, 5)],
+    );
+    wait_until_gone(cx, &note);
+    assert!(is_shown(cx, &tile(5)));
+}
+
+#[gpui::test]
 fn a_shares_popover_sets_the_shares_own_sound(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let (cx, _voice) = open_in_call(cx, &ports);
-    send_pictures(&ports, vec![picture(MYRA_IDENTITY, PictureKind::Screen, 5)]);
+    send_pictures(
+        &ports,
+        vec![picture(MYRA_IDENTITY, PictureKind::Screen { paused: false }, 5)],
+    );
     wait_for(cx, &tile(5));
     let share_played = |ports: &Ports| {
         let volumes = ports.media.connections()[0].share_volumes.clone();

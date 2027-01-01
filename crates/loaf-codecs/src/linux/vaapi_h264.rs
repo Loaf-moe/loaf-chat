@@ -1,16 +1,17 @@
-//! H.264 through VA-API: encode from pictures in memory, decode into
-//! pictures that stay on the GPU.
+//! H.264 through VA-API: encode from pictures in memory or RGB pictures on
+//! the GPU, decode into pictures that stay on the GPU.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::num::NonZeroU32;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use kodecs_vaapi::Codec as VaApiCodec;
 use kodecs_vaapi::decode::{self, DecodeErrorKind};
 use kodecs_vaapi::encode::{self, H264Profile};
+use kodecs_vaapi::{Display, vpp};
 
-use crate::backend::{DecodeFailure, DecoderBackend, EncoderBackend};
+use crate::backend::{BackendName, DecodeFailure, DecoderBackend, EncoderBackend, EncoderOpener};
 use crate::encoder::{EncodedFrame, EncoderConfig, FrameKind, Keyframe};
 use crate::error::BackendError;
 use crate::linux::gpu_picture::GpuNv12Picture;
@@ -61,13 +62,25 @@ impl VaApiH264Encoder {
     pub(crate) fn open_backend(config: &EncoderConfig) -> Result<Box<dyn EncoderBackend>, BackendError> {
         Ok(Box::new(Self::open(config)?))
     }
+
+    /// Opens encoders as backends on the render node at `device` only.
+    pub(crate) fn opener_on(device: PathBuf) -> EncoderOpener {
+        EncoderOpener::new(BackendName::VaApi, move |config| {
+            Ok(Box::new(Self::open_on(config, Some(device.clone()))?))
+        })
+    }
 }
 
 impl EncoderBackend for VaApiH264Encoder {
     fn encode(&mut self, picture: &CapturedPicture, keyframe: Keyframe) -> Result<Option<EncodedFrame>, BackendError> {
-        let in_memory = picture.in_memory()?;
-        let rows = packed_of(&in_memory, &mut self.packed);
-        self.encoder.submit_nv12(rows, keyframe == Keyframe::Forced)?;
+        let forced = keyframe == Keyframe::Forced;
+        if let CapturedPicture::GpuRgb(on_the_gpu) = picture {
+            self.encoder.submit_dmabuf(on_the_gpu.dma_buf(), forced)?;
+        } else {
+            let in_memory = picture.in_memory()?;
+            let rows = packed_of(&in_memory, &mut self.packed);
+            self.encoder.submit_nv12(rows, forced)?;
+        }
         let mut data = Vec::new();
         let Some(encoded) = self.encoder.receive(&mut data)? else {
             return Ok(None);
@@ -128,6 +141,33 @@ impl DecoderBackend for VaApiH264Decoder {
     }
 }
 
+/// Why a GPU doesn't encode H.264 from a picture in its buffer.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("no VA-API H.264 encoder with video processing on {device}")]
+pub struct NoGpuRgbEncoder {
+    /// The GPU's render node, such as `/dev/dri/renderD128`.
+    pub device: String,
+}
+
+/// Whether the GPU at the render node `device` encodes H.264 from an RGB
+/// picture in its buffer: its VA-API driver has an H.264 encoder and a
+/// video processor.
+///
+/// # Errors
+///
+/// [`NoGpuRgbEncoder`] naming `device` when it doesn't.
+pub fn gpu_rgb_encoding(device: &Path) -> Result<(), NoGpuRgbEncoder> {
+    let encodes = Display::open_drm_display(device)
+        .is_ok_and(|display| encode::probe(&display, VaApiCodec::H264).is_ok() && vpp::probe(&display).is_ok());
+    if encodes {
+        Ok(())
+    } else {
+        Err(NoGpuRgbEncoder {
+            device: device.display().to_string(),
+        })
+    }
+}
+
 /// What a failed frame says of the decoder: bytes it could not read leave
 /// it working, and anything else is the decoder's own failure.
 fn failure_of(error: decode::DecodeError) -> DecodeFailure {
@@ -147,12 +187,16 @@ fn failure_of(error: decode::DecodeError) -> DecodeFailure {
 
 #[cfg(test)]
 mod unit_tests {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use super::*;
+    use crate::encoder::Encoder;
     use crate::encoder::{EncodedFrame, FrameKind, Keyframe};
+    use crate::error::EncoderError;
     use crate::picture::{DecodedPicture, Size, Timestamp};
-    use crate::samples::{assert_close, config, gradient, software_stream};
+    use crate::samples::{
+        assert_close, assert_ramp, config, first_render_node, gradient, grey_ramp_on_the_gpu, software_stream,
+    };
     use crate::software::h264::SoftwareDecoder;
 
     /// The picture the decoder gives for `frame`, which stays on the GPU.
@@ -203,6 +247,117 @@ mod unit_tests {
         encoder.encode(&gradient(size, 0), Keyframe::AsNeeded).unwrap().unwrap();
 
         let forced = encoder.encode(&gradient(size, 1), Keyframe::Forced).unwrap().unwrap();
+
+        assert_eq!(forced.kind, FrameKind::Key);
+    }
+
+    /// The software decoder's luma of `frame`, row by row.
+    fn decoded_luma(frame: &EncodedFrame) -> (Size, Vec<Vec<u8>>) {
+        let mut decoder = SoftwareDecoder::open();
+        let Some(DecodedPicture::I420(picture)) = decoder.decode(&frame.data, Timestamp::from_micros(0)).unwrap()
+        else {
+            panic!("the frame gave no picture");
+        };
+        let stride = usize::try_from(picture.luma().stride()).unwrap();
+        let width = usize::try_from(picture.size().width()).unwrap();
+        let rows = picture
+            .luma()
+            .bytes()
+            .chunks(stride)
+            .take(usize::try_from(picture.size().height()).unwrap())
+            .map(|row| row[..width].to_vec())
+            .collect();
+        (picture.size(), rows)
+    }
+
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn vaapi_has_a_gpu_that_encodes_an_rgb_picture() {
+        assert_eq!(gpu_rgb_encoding(&first_render_node()), Ok(()));
+    }
+
+    #[test]
+    fn a_render_node_that_is_not_there_encodes_no_rgb_picture() {
+        let missing = Path::new("/dev/dri/no-such-render-node");
+
+        assert_eq!(
+            gpu_rgb_encoding(missing),
+            Err(NoGpuRgbEncoder {
+                device: "/dev/dri/no-such-render-node".to_owned()
+            })
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn an_encoder_opened_on_a_gpu_encodes_its_rgb_picture() {
+        let size = Size::new(1280, 720).unwrap();
+        let mut encoder = Encoder::open_on_gpu(config(size), &first_render_node()).unwrap();
+
+        let frame = encoder
+            .encode(&CapturedPicture::GpuRgb(grey_ramp_on_the_gpu(size)), Keyframe::Forced)
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(frame.kind, FrameKind::Key);
+        assert_ramp(&decoded_luma(&frame).1);
+    }
+
+    #[test]
+    fn an_encoder_on_a_gpu_that_is_not_there_doesnt_open() {
+        let size = Size::new(1280, 720).unwrap();
+
+        let opened = Encoder::open_on_gpu(config(size), Path::new("/dev/dri/no-such-render-node"));
+
+        let Err(EncoderError::NoEncoder { tried }) = opened else {
+            panic!("an encoder opened on a GPU that is not there");
+        };
+        let backends: Vec<_> = tried.iter().map(|failure| failure.backend).collect();
+        assert_eq!(backends, [BackendName::VaApi]);
+    }
+
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn vaapi_encodes_an_rgb_picture_on_the_gpu() {
+        let size = Size::new(1280, 720).unwrap();
+        let mut encoder = VaApiH264Encoder::open(&config(size)).unwrap();
+
+        let frame = encoder
+            .encode(&CapturedPicture::GpuRgb(grey_ramp_on_the_gpu(size)), Keyframe::AsNeeded)
+            .unwrap()
+            .unwrap();
+
+        let (decoded, rows) = decoded_luma(&frame);
+        assert_eq!(decoded, size);
+        assert_ramp(&rows);
+    }
+
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn an_rgb_picture_is_scaled_to_the_encoders_size() {
+        let target = Size::new(1280, 720).unwrap();
+        let mut encoder = VaApiH264Encoder::open(&config(target)).unwrap();
+        let source = grey_ramp_on_the_gpu(Size::new(1920, 1080).unwrap());
+
+        let frame = encoder
+            .encode(&CapturedPicture::GpuRgb(source), Keyframe::AsNeeded)
+            .unwrap()
+            .unwrap();
+
+        let (decoded, rows) = decoded_luma(&frame);
+        assert_eq!(decoded, target);
+        assert_ramp(&rows);
+    }
+
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_forced_keyframe_of_an_rgb_picture_is_a_keyframe() {
+        let size = Size::new(1280, 720).unwrap();
+        let mut encoder = VaApiH264Encoder::open(&config(size)).unwrap();
+        let source = CapturedPicture::GpuRgb(grey_ramp_on_the_gpu(size));
+        encoder.encode(&source, Keyframe::AsNeeded).unwrap().unwrap();
+
+        let forced = encoder.encode(&source, Keyframe::Forced).unwrap().unwrap();
 
         assert_eq!(forced.kind, FrameKind::Key);
     }

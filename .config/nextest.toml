@@ -1,3 +1,11 @@
 # Marks a test slow at 30 seconds and kills it, failed, at two minutes.
 [profile.default]
 slow-timeout = { period = "30s", terminate-after = 4 }
+
+# The X tests of a share that follows the focus set the root's focus.
+[test-groups]
+x11-focus = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = "test(the_focused_window_share)"
+test-group = "x11-focus"

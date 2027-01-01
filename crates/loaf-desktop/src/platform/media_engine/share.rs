@@ -17,16 +17,22 @@ use livekit::webrtc::audio_source::{AudioSourceOptions, RtcAudioSource};
 use livekit::webrtc::rtp_sender::VideoEncoderBackend;
 use livekit::webrtc::video_source::native::NativeVideoSource;
 use livekit::webrtc::video_source::{RtcVideoSource, VideoResolution};
-use loaf_core::calls::{ShareError, ShareQuality};
+use loaf_core::calls::{ShareError, ShareQuality, ShareShowing, ShareSound};
 use loaf_core::ports::media_engine::ShareUnsent;
 use tokio::select;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::{oneshot, watch};
 
+#[cfg(all(target_os = "linux", feature = "pipewire"))]
+use super::audio::ShareSoundCapture;
 use super::is_unanswered;
+#[cfg(all(target_os = "linux", feature = "pipewire"))]
+use crate::platform::screen_capture::SoundSource;
 use crate::platform::screen_capture::{
     CaptureEnd, CaptureEvent, SOUND_CHANNELS, SOUND_RATE, ScreenCapture, ScreenFrame,
 };
+#[cfg(target_os = "linux")]
+use crate::platform::screen_capture::{ShareOutput, picks::SharePicker};
 use crate::ui::video::VideoFeed;
 
 /// The name `LiveKit` knows the share's picture by.
@@ -53,6 +59,7 @@ const SHARE_ENCODING: VideoEncoding = VideoEncoding {
 /// The longest side, in pixels, `VideoToolbox` encodes as H.264 in
 /// hardware: on an M2 Max under macOS 27 it takes 4096 by 2560 and 2304
 /// by 4096 and makes no encoder for 4098 by 1000.
+#[cfg(target_os = "macos")]
 const HARDWARE_SIDE: u32 = 4096;
 
 /// What encodes the share's picture.
@@ -60,14 +67,20 @@ const HARDWARE_SIDE: u32 = 4096;
 enum PictureEncoder {
     /// H.264 through `VideoToolbox`, in hardware, which reads the
     /// capture's pixel buffer as it is.
+    #[cfg(target_os = "macos")]
     Hardware,
     /// VP8 in software, for a picture larger than the hardware takes: it
     /// costs a conversion to I420 and a software encode for each frame.
+    #[cfg(target_os = "macos")]
     Software,
+    /// H.264 the capture encodes itself, on the GPU, at a size it takes.
+    #[cfg(target_os = "linux")]
+    PreEncoded,
 }
 
 impl PictureEncoder {
     /// What encodes a picture `width` by `height` pixels.
+    #[cfg(target_os = "macos")]
     const fn taking(width: u32, height: u32) -> Self {
         if width <= HARDWARE_SIDE && height <= HARDWARE_SIDE {
             Self::Hardware
@@ -76,12 +89,22 @@ impl PictureEncoder {
         }
     }
 
+    /// What encodes a picture of any size: the capture.
+    #[cfg(target_os = "linux")]
+    const fn taking(_width: u32, _height: u32) -> Self {
+        Self::PreEncoded
+    }
+
     /// How a picture this encodes is published: one layer, up to the
     /// largest choice.
     fn options(self) -> TrackPublishOptions {
         let (video_codec, video_encoder) = match self {
+            #[cfg(target_os = "macos")]
             Self::Hardware => (VideoCodec::H264, VideoEncoderBackend::VideoToolbox),
+            #[cfg(target_os = "macos")]
             Self::Software => (VideoCodec::VP8, VideoEncoderBackend::Software),
+            #[cfg(target_os = "linux")]
+            Self::PreEncoded => (VideoCodec::H264, VideoEncoderBackend::PreEncoded),
         };
         TrackPublishOptions {
             source: TrackSource::Screenshare,
@@ -198,10 +221,13 @@ impl OutgoingFrames {
 }
 
 impl Picture {
-    /// A picture with no frame yet.
+    /// A picture with no frame yet. On Linux its frames arrive encoded.
     fn new() -> Self {
         Self {
+            #[cfg(target_os = "macos")]
             frames: NativeVideoSource::new(FIRST_SIZE, true),
+            #[cfg(target_os = "linux")]
+            frames: NativeVideoSource::new_encoded(FIRST_SIZE),
             outgoing: Arc::default(),
         }
     }
@@ -273,8 +299,12 @@ pub(super) struct StartedShare {
     sending: Option<BoxFuture<'static, ShareOver>>,
     /// Ends `sending` once the picture is no longer being published.
     stop: oneshot::Sender<()>,
+    /// What the capture says it shows, each time that changes.
+    showing: UnboundedReceiver<ShareShowing>,
     /// Unpublishes the share's tracks.
     participant: LocalParticipant,
+    /// The share's sound, and whether it goes out.
+    sound: Arc<Mutex<SoundOut>>,
 }
 
 impl StartedShare {
@@ -291,12 +321,47 @@ impl StartedShare {
     /// Captures at `quality` from here on.
     pub(super) fn set_quality(&self, quality: ShareQuality) {
         self.capture.set_quality(quality);
+        let mut sound = lock(&self.sound);
+        sound.sent = quality.sound == ShareSound::Sent;
+        sound.follow();
+        self.mute(TrackSource::ScreenshareAudio, !sound.goes_out());
+    }
+
+    /// Pauses or resumes the share: its tracks are muted while paused, so
+    /// the others see it paused. On Linux nothing is captured or encoded
+    /// meanwhile.
+    pub(super) fn set_paused(&self, paused: bool) {
+        #[cfg(target_os = "linux")]
+        self.capture.set_paused(paused);
+        let mut sound = lock(&self.sound);
+        sound.paused = paused;
+        sound.follow();
+        self.mute(TrackSource::Screenshare, paused);
+        self.mute(TrackSource::ScreenshareAudio, !sound.goes_out());
+    }
+
+    /// Mutes the share's track from `source`, or unmutes it.
+    fn mute(&self, source: TrackSource, muted: bool) {
+        for publication in self.participant.track_publications().into_values() {
+            if publication.source() == source {
+                if muted {
+                    publication.mute();
+                } else {
+                    publication.unmute();
+                }
+            }
+        }
     }
 
     /// Whether the backend is meant to have the share's picture: `false`
     /// while it is published again with another encoder.
     pub(super) fn has_picture_published(&self) -> bool {
         self.picture.is_published()
+    }
+
+    /// What the capture next says it shows; `None` once it says no more.
+    pub(super) fn poll_showing(&mut self, cx: &mut Context<'_>) -> Poll<Option<ShareShowing>> {
+        self.showing.poll_recv(cx)
     }
 
     /// Resolves with why the share is over, once it is. Polling it is what
@@ -314,6 +379,7 @@ impl StartedShare {
     /// backend. Needs a Tokio runtime.
     pub(super) fn stop(self) {
         self.capture.stop();
+        lock(&self.sound).stop();
         // Gone when the share is already over.
         let _already_over = self.stop.send(());
         tokio::spawn(async move {
@@ -362,9 +428,10 @@ enum CaptureReport {
 }
 
 /// Where the share's sound goes to be sent.
-struct ShareSound(NativeAudioSource);
+#[derive(Clone)]
+struct SoundTrack(NativeAudioSource);
 
-impl ShareSound {
+impl SoundTrack {
     /// Sends `samples`, 10 ms of interleaved sound at [`SOUND_RATE`] in
     /// [`SOUND_CHANNELS`] channels. Sound the track doesn't take is logged.
     fn send(&self, samples: &[i16]) {
@@ -388,8 +455,96 @@ impl ShareSound {
     }
 }
 
+/// The share's sound on its way out: whether it goes, and on Linux what
+/// captures it.
+struct SoundOut {
+    /// Where it goes to be sent.
+    #[cfg_attr(
+        not(all(target_os = "linux", feature = "pipewire")),
+        expect(dead_code, reason = "only `PipeWire` captures sound here")
+    )]
+    track: SoundTrack,
+    /// Whether the person wants it sent.
+    sent: bool,
+    /// Whether the share is paused.
+    paused: bool,
+    /// Whose sound it is, once the capture said.
+    #[cfg(all(target_os = "linux", feature = "pipewire"))]
+    source: Option<SoundSource>,
+    /// Captures it while it goes out.
+    #[cfg(all(target_os = "linux", feature = "pipewire"))]
+    capture: Option<ShareSoundCapture>,
+}
+
+impl SoundOut {
+    /// Sound for `track`, sent as `quality` says, not paused.
+    fn new(track: SoundTrack, quality: ShareQuality) -> Self {
+        Self {
+            track,
+            sent: quality.sound == ShareSound::Sent,
+            paused: false,
+            #[cfg(all(target_os = "linux", feature = "pipewire"))]
+            source: None,
+            #[cfg(all(target_os = "linux", feature = "pipewire"))]
+            capture: None,
+        }
+    }
+
+    /// Whether it goes out: wanted, and the share not paused.
+    const fn goes_out(&self) -> bool {
+        self.sent && !self.paused
+    }
+
+    /// Takes `source`'s sound from here on; the same source again changes
+    /// nothing, so links cut by hand stay cut.
+    #[cfg(all(target_os = "linux", feature = "pipewire"))]
+    fn take_from(&mut self, source: SoundSource) {
+        if self.source == Some(source) {
+            return;
+        }
+        self.source = Some(source);
+        if let Some(capture) = &self.capture {
+            capture.take_from(source);
+        }
+        self.follow();
+    }
+
+    /// Captures while it goes out and its source is known, and stops
+    /// otherwise. A capture that won't start is logged: the picture goes
+    /// on without sound.
+    #[cfg_attr(
+        not(all(target_os = "linux", feature = "pipewire")),
+        expect(clippy::unused_self, reason = "only `PipeWire` captures the share's sound")
+    )]
+    fn follow(&mut self) {
+        #[cfg(all(target_os = "linux", feature = "pipewire"))]
+        match (self.goes_out(), self.source, self.capture.is_some()) {
+            (true, Some(source), false) => {
+                let track = self.track.clone();
+                match ShareSoundCapture::start(source, move |samples| track.send(samples)) {
+                    Ok(capture) => self.capture = Some(capture),
+                    Err(error) => tracing::warn!(%error, "the share's sound isn't captured"),
+                }
+            }
+            (false, _, true) => self.capture = None,
+            _ => {}
+        }
+    }
+
+    /// Stops capturing it.
+    fn stop(&mut self) {
+        self.sent = false;
+        self.follow();
+    }
+}
+
+/// `sound`; a lock poisoned by a panic still holds it.
+fn lock(sound: &Mutex<SoundOut>) -> MutexGuard<'_, SoundOut> {
+    sound.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// The share's sound: its track, and where the sound goes to be sent.
-fn make_sound() -> (LocalAudioTrack, ShareSound) {
+fn make_sound() -> (LocalAudioTrack, SoundTrack) {
     // The sound is sent as it is: it is no voice to clean up.
     let unprocessed = AudioSourceOptions {
         echo_cancellation: false,
@@ -398,7 +553,7 @@ fn make_sound() -> (LocalAudioTrack, ShareSound) {
     };
     let samples = NativeAudioSource::new(unprocessed, SOUND_RATE, SOUND_CHANNELS, SOUND_QUEUE_MS);
     let track = LocalAudioTrack::create_audio_track(SHARE_SOUND_TRACK, RtcAudioSource::Native(samples.clone()));
-    (track, ShareSound(samples))
+    (track, SoundTrack(samples))
 }
 
 /// Asks the person what to share, captures it at `quality` and sends its
@@ -412,12 +567,37 @@ pub(super) async fn start_share(
     participant: LocalParticipant,
     quality: ShareQuality,
     switch: Arc<ShareSwitch>,
+    #[cfg(target_os = "linux")] picker: SharePicker,
 ) -> Result<ShareStart, ShareUnsent> {
     let picture = Picture::new();
-    let (sound_track, sound) = make_sound();
+    let (sound_track, track) = make_sound();
+    let sound = Arc::new(Mutex::new(SoundOut::new(track.clone(), quality)));
     let feed = VideoFeed::new();
     let (report, mut reports) = unbounded_channel();
-    let capture = ScreenCapture::pick(quality, route_events(picture.clone(), feed.clone(), sound, report));
+    let (show, showing) = unbounded_channel();
+    let events = route_events(
+        picture.clone(),
+        feed.clone(),
+        track,
+        #[cfg(all(target_os = "linux", feature = "pipewire"))]
+        Arc::clone(&sound),
+        Reports {
+            capture: report,
+            showing: show,
+        },
+    );
+    #[cfg(target_os = "macos")]
+    let capture = ScreenCapture::pick(quality, events);
+    #[cfg(target_os = "linux")]
+    let capture = ScreenCapture::pick(
+        quality,
+        ShareOutput {
+            frames: picture.frames.clone(),
+            feed: feed.clone(),
+        },
+        picker,
+        events,
+    );
     // The size the pick is captured at says which encoder takes it.
     let first = select! {
         first = reports.recv() => first,
@@ -433,12 +613,16 @@ pub(super) async fn start_share(
         .publish_with(&participant, encoder)
         .await
         .map_err(|error| share_unsent(&error))?;
-    if let Err(error) = participant
+    match participant
         .publish_track(LocalTrack::Audio(sound_track), sound_options())
         .await
     {
-        unpublish(&participant, &SHARE_SOURCES).await;
-        return Err(share_unsent(&error));
+        Ok(publication) if !lock(&sound).goes_out() => publication.mute(),
+        Ok(_) => {}
+        Err(error) => {
+            unpublish(&participant, &SHARE_SOURCES).await;
+            return Err(share_unsent(&error));
+        }
     }
     if !switch.is_on() {
         // Stopped while its tracks were published: nothing stays sent.
@@ -454,17 +638,29 @@ pub(super) async fn start_share(
         picture,
         sending: Some(sending.boxed()),
         stop,
+        showing,
         participant,
+        sound,
     }))
 }
 
+/// Where a capture's reports go.
+struct Reports {
+    /// What encodes its size, and its end.
+    capture: UnboundedSender<CaptureReport>,
+    /// What it shows.
+    showing: UnboundedSender<ShareShowing>,
+}
+
 /// Routes a capture's events: frames go to `picture` and into `feed`,
-/// sound to `sound`, and what encodes its size and its end to `report`.
+/// sound to `track`, whose sound it is to `sound`, and the rest to
+/// `reports`.
 fn route_events(
     picture: Picture,
     feed: VideoFeed,
-    sound: ShareSound,
-    report: UnboundedSender<CaptureReport>,
+    track: SoundTrack,
+    #[cfg(all(target_os = "linux", feature = "pipewire"))] sound: Arc<Mutex<SoundOut>>,
+    reports: Reports,
 ) -> impl for<'sound> Fn(CaptureEvent<'sound>) + Send + Sync + 'static {
     move |event| match event {
         CaptureEvent::Frame(frame) => {
@@ -473,15 +669,21 @@ fn route_events(
             }
             picture.send(frame);
         }
-        CaptureEvent::Sound(samples) => sound.send(samples),
+        CaptureEvent::Sound(samples) => track.send(samples),
+        #[cfg(all(target_os = "linux", feature = "pipewire"))]
+        CaptureEvent::SoundFrom(source) => lock(&sound).take_from(source),
+        #[cfg(all(target_os = "linux", not(feature = "pipewire")))]
+        CaptureEvent::SoundFrom(_) => {}
         CaptureEvent::Sized { width, height } => {
             let encoder = PictureEncoder::taking(width, height);
             // Frames the published encoder doesn't take wait for the next.
             picture.encode_with(encoder);
             // The share may be gone by now.
-            drop(report.send(CaptureReport::Resized(encoder)));
+            drop(reports.capture.send(CaptureReport::Resized(encoder)));
         }
-        CaptureEvent::Ended(end) => drop(report.send(CaptureReport::Ended(end))),
+        // The share may be gone by now.
+        CaptureEvent::Showing(showing) => drop(reports.showing.send(showing)),
+        CaptureEvent::Ended(end) => drop(reports.capture.send(CaptureReport::Ended(end))),
     }
 }
 
@@ -545,6 +747,7 @@ mod unit_tests {
         assert!(!switch.is_on());
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn frames_are_sent_only_while_the_published_encoder_takes_them() {
         let mut outgoing = OutgoingFrames::default();
@@ -564,6 +767,7 @@ mod unit_tests {
         assert!(outgoing.are_sent());
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn a_picture_longer_than_4096_on_a_side_is_encoded_in_software() {
         assert_eq!(PictureEncoder::taking(4096, 2560), PictureEncoder::Hardware);
@@ -573,10 +777,20 @@ mod unit_tests {
         assert_eq!(PictureEncoder::taking(2304, 4098), PictureEncoder::Software);
     }
 
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn a_size_the_capture_reports_says_which_encoder_takes_it() {
         let (report, mut reports) = unbounded_channel();
-        let events = route_events(Picture::new(), VideoFeed::new(), make_sound().1, report);
+        let (showing, _) = unbounded_channel();
+        let events = route_events(
+            Picture::new(),
+            VideoFeed::new(),
+            make_sound().1,
+            Reports {
+                capture: report,
+                showing,
+            },
+        );
 
         events(CaptureEvent::Sized {
             width: 5120,
@@ -587,5 +801,16 @@ mod unit_tests {
             reports.recv().await,
             Some(CaptureReport::Resized(PictureEncoder::Software))
         ));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_linux_share_is_sent_as_one_layer_of_h264_the_capture_encoded() {
+        let options = PictureEncoder::taking(5120, 2880).options();
+
+        assert_eq!(options.source, TrackSource::Screenshare);
+        assert_eq!(options.video_codec, VideoCodec::H264);
+        assert_eq!(options.video_encoder, VideoEncoderBackend::PreEncoded);
+        assert!(!options.simulcast);
     }
 }

@@ -12,7 +12,10 @@ pub enum PictureKind {
     /// Someone's camera.
     Camera,
     /// Someone's screen share.
-    Screen,
+    Screen {
+        /// Whether its sender paused it: it keeps its last picture.
+        paused: bool,
+    },
 }
 
 /// Names a picture to whatever draws it. The media engine makes it and
@@ -174,7 +177,7 @@ mod unit_tests {
         let members = [member("myra", "PHONE"), member("myra", "LAPTOP")];
         let phone_camera_and_both_laptop = [vec![
             reported("myra", "LAPTOP", PictureKind::Camera, 1),
-            reported("myra", "LAPTOP", PictureKind::Screen, 2),
+            reported("myra", "LAPTOP", PictureKind::Screen { paused: false }, 2),
             reported("myra", "PHONE", PictureKind::Camera, 3),
         ]];
 
@@ -184,7 +187,12 @@ mod unit_tests {
             pictures,
             [
                 picture("myra", PictureKind::Camera, 3, PictureSender::AnotherDevice),
-                picture("myra", PictureKind::Screen, 2, PictureSender::AnotherDevice),
+                picture(
+                    "myra",
+                    PictureKind::Screen { paused: false },
+                    2,
+                    PictureSender::AnotherDevice
+                ),
             ]
         );
     }
@@ -194,9 +202,9 @@ mod unit_tests {
         let members = [member("myra", "PHONE"), member("myra", "LAPTOP")];
         let both_cameras_and_both_screens = [vec![
             reported("myra", "PHONE", PictureKind::Camera, 1),
-            reported("myra", "PHONE", PictureKind::Screen, 2),
+            reported("myra", "PHONE", PictureKind::Screen { paused: false }, 2),
             reported("myra", "LAPTOP", PictureKind::Camera, 3),
-            reported("myra", "LAPTOP", PictureKind::Screen, 4),
+            reported("myra", "LAPTOP", PictureKind::Screen { paused: false }, 4),
         ]];
 
         let pictures = pictures_of(&members, &both_cameras_and_both_screens, &identity("myra", "LAPTOP"));
@@ -205,7 +213,12 @@ mod unit_tests {
             pictures,
             [
                 picture("myra", PictureKind::Camera, 3, PictureSender::ThisDevice),
-                picture("myra", PictureKind::Screen, 4, PictureSender::ThisDevice),
+                picture(
+                    "myra",
+                    PictureKind::Screen { paused: false },
+                    4,
+                    PictureSender::ThisDevice
+                ),
             ]
         );
     }

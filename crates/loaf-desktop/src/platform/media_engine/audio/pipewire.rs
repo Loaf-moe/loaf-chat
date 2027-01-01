@@ -8,6 +8,10 @@ mod client;
 mod pipeline;
 /// The call's sound as Loaf plays it.
 mod playback;
+/// The sound a screen share sends: the shared apps' playback.
+mod share_sound;
+
+pub(in crate::platform::media_engine) use self::share_sound::ShareSoundCapture;
 
 use alloc::sync::Arc;
 use core::future::{pending, poll_fn};

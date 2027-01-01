@@ -16,8 +16,57 @@ pub enum ShareState {
     /// Asked for: the person is picking what to share, or it isn't sent
     /// yet.
     Starting,
-    /// Captured and sent.
-    On,
+    /// Captured and sent, or paused.
+    On {
+        /// What it shows.
+        showing: ShareShowing,
+        /// Whether the person paused it: nothing is captured or sent, and
+        /// the others see its last picture, marked paused.
+        paused: bool,
+    },
+}
+
+/// What a share that is sent shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShareShowing {
+    /// The screen or window shared.
+    pub content: SharedContent,
+    /// Whether it can be sent at its own size: `false` when it is larger
+    /// than the encoder takes, and is sent at 1440p.
+    pub source_fits: bool,
+}
+
+impl Default for ShareShowing {
+    /// A screen that can be sent at its own size: what a share that says
+    /// nothing more shows.
+    fn default() -> Self {
+        Self {
+            content: SharedContent::Screen,
+            source_fits: true,
+        }
+    }
+}
+
+/// The screen or window a share shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SharedContent {
+    /// A whole screen, or whatever the system's picker shared.
+    Screen,
+    /// One window.
+    Window {
+        /// Its title.
+        title: String,
+        /// Whether it is on screen; one that isn't sends its last picture.
+        on_screen: bool,
+    },
+    /// Whichever window is focused, followed as focus moves.
+    FocusedWindow {
+        /// The title of the window shared now.
+        title: String,
+        /// Whether it is on screen; one that isn't, or was closed, sends
+        /// its last picture until another is focused.
+        on_screen: bool,
+    },
 }
 
 /// The largest picture a share is sent at. Smaller content is sent at its
@@ -91,6 +140,26 @@ impl ShareFrameRate {
     }
 }
 
+/// Whether the cursor is drawn in a shared picture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShareCursor {
+    /// It is.
+    #[default]
+    Shown,
+    /// It isn't.
+    Hidden,
+}
+
+/// Whether the shared content's sound is sent with it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShareSound {
+    /// It is.
+    #[default]
+    Sent,
+    /// It isn't.
+    Off,
+}
+
 /// How a share is sent.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ShareQuality {
@@ -98,15 +167,49 @@ pub struct ShareQuality {
     pub resolution: ShareResolution,
     /// The most frames a second it is sent at.
     pub frame_rate: ShareFrameRate,
+    /// Whether the cursor is drawn in it.
+    pub cursor: ShareCursor,
+    /// Whether its sound is sent.
+    pub sound: ShareSound,
 }
 
 /// Whether this machine's screen can be shared.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScreenSharing {
     /// It can.
     Available,
-    /// What carries the call's media doesn't capture this system's screen.
-    Unavailable,
+    /// It can't, for this reason.
+    Unavailable(Unshareable),
+}
+
+/// Why this machine's screen can't be shared.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unshareable {
+    /// The account has signed out.
+    SignedOut,
+    /// The session isn't an X session, the one display server whose screen
+    /// is captured on Linux.
+    NoX11Session,
+    /// The X server lacks an extension the capture uses.
+    NoXExtension {
+        /// The extension's X name, such as `DAMAGE`.
+        name: String,
+    },
+    /// The X server doesn't hand its picture to the GPU: DRI3 with glamor
+    /// is off.
+    NoGpuExport,
+    /// No VA-API H.264 encoder with video processing opened on `device`.
+    NoEncoder {
+        /// The X server's render node, such as `/dev/dri/renderD128`.
+        device: String,
+    },
+    /// The X server failed a request the capture checks with, or has a
+    /// screen it doesn't capture.
+    XServer {
+        /// What failed, in X's terms, such as `X11 RRQueryVersion error 1:
+        /// Request`.
+        failure: String,
+    },
 }
 
 /// What a screen capture was doing when the system failed it.

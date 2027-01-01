@@ -14,7 +14,7 @@ use url::Url;
 
 use crate::calls::{
     AudioDevices, AudioDevicesError, CameraChoice, Cameras, DeviceChoice, MicrophoneProcessing, PlayedVolume,
-    ScreenSharing, ShareQuality, Volume,
+    ScreenSharing, ShareQuality, Unshareable, Volume,
 };
 use crate::ports::auth_browser::{AuthBrowser, AuthBrowserError};
 use crate::ports::media_engine::{
@@ -386,8 +386,8 @@ pub struct FakeMediaEngine {
 /// The machine's screen sharing as a test set it and as the core left it.
 #[derive(Default)]
 struct FakeShare {
-    /// Whether the machine's screen can't be shared.
-    is_unavailable: bool,
+    /// Why the machine's screen can't be shared; `None` while it can.
+    unshareable: Option<Unshareable>,
     /// Why starting a share fails; `None` while it works.
     refusal: Option<ShareUnsent>,
     /// Whether a start is left unanswered, for a test to answer.
@@ -403,6 +403,10 @@ pub enum ShareCall {
     Start,
     /// To ask again what to share.
     PickAgain,
+    /// To pause it.
+    Pause,
+    /// To resume it.
+    Resume,
     /// To stop it.
     Stop,
 }
@@ -549,9 +553,9 @@ impl FakeMediaEngine {
         lock(&self.share).holds_answers = true;
     }
 
-    /// The machine's screen can't be shared from here on.
-    pub fn forbid_screen_sharing(&self) {
-        lock(&self.share).is_unavailable = true;
+    /// The machine's screen can't be shared from here on, for `why`.
+    pub fn forbid_screen_sharing(&self, why: Unshareable) {
+        lock(&self.share).unshareable = Some(why);
     }
 
     /// How the core last said a share is sent.
@@ -799,11 +803,10 @@ impl MediaEngine for FakeMediaEngine {
     }
 
     fn screen_sharing(&self) -> ScreenSharing {
-        if lock(&self.share).is_unavailable {
-            ScreenSharing::Unavailable
-        } else {
-            ScreenSharing::Available
-        }
+        lock(&self.share)
+            .unshareable
+            .clone()
+            .map_or(ScreenSharing::Available, ScreenSharing::Unavailable)
     }
 
     fn set_share_quality(&self, quality: ShareQuality) {
@@ -888,6 +891,10 @@ impl MediaConnection for FakeMediaConnection {
 
     fn stop_share(&mut self) {
         lock(&self.made.share_calls).push(ShareCall::Stop);
+    }
+
+    fn set_share_paused(&mut self, paused: bool) {
+        lock(&self.made.share_calls).push(if paused { ShareCall::Pause } else { ShareCall::Resume });
     }
 
     fn set_share_volume(&self, identity: &str, volume: PlayedVolume) {

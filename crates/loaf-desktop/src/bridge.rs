@@ -9,8 +9,8 @@ use futures_util::future::{Either, select};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
 use loaf_core::calls::{
     AudioDevices, AudioDevicesError, CallSettings, CallStatus, Calls, CameraChoice, Cameras, DeviceChoice,
-    DeviceSwitch, MicrophoneProcessing, NotSeen, PersonVolume, Picture, ScreenSharing, ShareFailure, ShareFrameRate,
-    ShareResolution, Voice, Volume,
+    DeviceSwitch, MicrophoneProcessing, NotSeen, PersonVolume, Picture, ScreenSharing, ShareCursor, ShareFailure,
+    ShareFrameRate, ShareResolution, ShareShowing, ShareSound, ShareState, Voice, Volume,
 };
 use loaf_core::core::{Core, CoreConfig, StartError};
 use loaf_core::links::http::WebClientError;
@@ -23,8 +23,8 @@ use loaf_core::timeline::{
     Timeline, TimelineRow, TimelineState, Unsent,
 };
 
-use crate::platform::PortsError;
 use crate::platform::media_engine::PictureFrames;
+use crate::platform::{PortsError, SharePicks};
 use crate::ui::message_list::ListChange;
 
 /// The running core.
@@ -33,6 +33,8 @@ pub struct Bridge {
     core: Arc<Core>,
     /// The frames of the pictures the calls carry.
     frames: PictureFrames,
+    /// The requests to pick what to share.
+    picks: SharePicks,
 }
 
 impl Global for Bridge {}
@@ -63,16 +65,24 @@ impl From<PortsError> for BridgeError {
 impl Bridge {
     /// Starts the core, resolving once the stored session, if any, is
     /// restored. `frames` are those of the pictures the media engine in
-    /// `config` carries.
+    /// `config` carries, and `picks` the requests its shares make to pick
+    /// what to share.
     ///
     /// # Errors
     ///
     /// [`BridgeError::Core`] when the core can't start.
-    pub async fn start(config: CoreConfig, frames: PictureFrames) -> Result<Self, BridgeError> {
+    pub async fn start(config: CoreConfig, frames: PictureFrames, picks: SharePicks) -> Result<Self, BridgeError> {
         Ok(Self {
             core: Core::start(config).await?,
             frames,
+            picks,
         })
+    }
+
+    /// The requests the calls' shares make to pick what to share.
+    #[must_use]
+    pub const fn share_picks(&self) -> &SharePicks {
+        &self.picks
     }
 
     /// The frames of the pictures the calls carry.
@@ -450,6 +460,27 @@ impl ObservedCall {
         cx.background_spawn(self.calls.leave())
     }
 
+    /// What this device's screen share shows; `None` while it isn't sent.
+    #[must_use]
+    pub const fn share_showing(&self) -> Option<&ShareShowing> {
+        let CallStatus::Active(call) = &self.status else {
+            return None;
+        };
+        match &call.share {
+            ShareState::On { showing, paused: _ } => Some(showing),
+            ShareState::Off { unshared: _ } | ShareState::Starting => None,
+        }
+    }
+
+    /// Whether this device's screen share is sent and paused.
+    #[must_use]
+    pub const fn share_paused(&self) -> bool {
+        matches!(
+            &self.status,
+            CallStatus::Active(call) if matches!(call.share, ShareState::On { showing: _, paused: true })
+        )
+    }
+
     /// The account's call settings.
     #[must_use]
     pub const fn settings(&self) -> &CallSettings {
@@ -512,6 +543,16 @@ impl ObservedCall {
         self.calls.stop_sharing();
     }
 
+    /// Pauses this device's screen share.
+    pub fn pause_share(&self) {
+        self.calls.pause_share();
+    }
+
+    /// Resumes this device's paused screen share.
+    pub fn resume_share(&self) {
+        self.calls.resume_share();
+    }
+
     /// Shares at `resolution`.
     pub fn set_share_resolution(&self, resolution: ShareResolution) {
         self.calls.set_share_resolution(resolution);
@@ -520,6 +561,16 @@ impl ObservedCall {
     /// Shares at `frame_rate`.
     pub fn set_share_frame_rate(&self, frame_rate: ShareFrameRate) {
         self.calls.set_share_frame_rate(frame_rate);
+    }
+
+    /// Shares with the cursor `cursor`.
+    pub fn set_share_cursor(&self, cursor: ShareCursor) {
+        self.calls.set_share_cursor(cursor);
+    }
+
+    /// Sends a share's sound or not.
+    pub fn set_share_sound(&self, sound: ShareSound) {
+        self.calls.set_share_sound(sound);
     }
 
     /// How loud `person`'s screen share is heard in the call the account is

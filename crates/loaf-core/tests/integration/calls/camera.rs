@@ -394,7 +394,7 @@ async fn pictures_follow_the_connections() {
         &theirs,
         MediaEvent::Pictures(vec![
             sent_by(MYRA_IDENTITY, PictureKind::Camera, 1),
-            sent_by(MYRA_IDENTITY, PictureKind::Screen, 2),
+            sent_by(MYRA_IDENTITY, PictureKind::Screen { paused: false }, 2),
         ]),
     );
     fixture.emit(
@@ -418,7 +418,7 @@ async fn pictures_follow_the_connections() {
         },
         Picture {
             user: myra_id(),
-            kind: PictureKind::Screen,
+            kind: PictureKind::Screen { paused: false },
             id: PictureId::from(2),
             sender: PictureSender::AnotherDevice,
         },

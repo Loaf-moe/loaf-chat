@@ -28,9 +28,14 @@ pub mod ui;
 pub use bridge::{Bridge, BridgeError, Latest, ObservedCall, ObservedProfile, ObservedRows, ObservedSync};
 pub use features::settings::SETTINGS_KEYSTROKE;
 pub use features::sign_in::LOAF_MOE;
+pub use platform::SharePicks;
 pub use platform::media_engine::{PictureFrames, PictureSubscription, Wanted};
 #[cfg(all(target_os = "linux", feature = "portal"))]
 pub use platform::portal::PortalError;
+#[cfg(target_os = "linux")]
+pub use platform::screen_capture::picks::{
+    AskedPick, Away, Monitor, Offer, PickRequest, SharePicker, ShareTarget, SharedWindow, Thumbnails, share_picks,
+};
 pub use platform::system_settings::{Scheme, SystemAppearance, Unavailable};
 pub use quit::{QUIT_KEYSTROKE, install as install_quit};
 pub use startup::{Failure, init, open_window, refocus, run};

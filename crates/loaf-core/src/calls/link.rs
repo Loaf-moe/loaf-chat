@@ -357,6 +357,11 @@ impl BackendConnection {
         self.connection.stop_share();
     }
 
+    /// Pauses or resumes this device's screen share.
+    pub(crate) fn set_share_paused(&mut self, paused: bool) {
+        self.connection.set_share_paused(paused);
+    }
+
     /// Starts publishing this device's microphone, muted or live.
     pub(crate) fn publish_microphone(&mut self, muted: bool) {
         self.connection.publish_microphone(muted);
@@ -410,7 +415,8 @@ impl BackendConnection {
                 | MediaEvent::CameraNotSent(_)
                 | MediaEvent::ShareSent
                 | MediaEvent::ShareNotSent(_)
-                | MediaEvent::ShareEnded),
+                | MediaEvent::ShareEnded
+                | MediaEvent::ShareShowing(_)),
             ) => return Ok(Some(event)),
             None => return Err(CallError::from_media_end(MediaEnd::Unreachable, &self.host)),
         }

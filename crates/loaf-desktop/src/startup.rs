@@ -53,13 +53,13 @@ use crate::{platform, quit};
 /// What stopped it, worded for the window.
 pub async fn start() -> Result<Bridge, Failure> {
     let data_dir = data_dir();
-    let (platform, frames) = platform::ports(&data_dir).map_err(BridgeError::from)?;
+    let (platform, frames, picks) = platform::ports(&data_dir).map_err(BridgeError::from)?;
     let config = CoreConfig {
         data_dir,
         device_name: format!("{APP_NAME} on {OS_NAME}"),
         platform,
     };
-    Ok(Bridge::start(config, frames).await?)
+    Ok(Bridge::start(config, frames, picks).await?)
 }
 
 /// Why the app couldn't start, as the window says it.

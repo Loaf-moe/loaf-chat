@@ -25,7 +25,9 @@ use loaf_core::test_support::{
 };
 #[cfg(target_os = "linux")]
 use loaf_desktop::Unavailable;
-use loaf_desktop::{Bridge, PictureFrames, SystemAppearance, init, open_window};
+use loaf_desktop::{Bridge, PictureFrames, SharePicks, SystemAppearance, init, open_window};
+#[cfg(target_os = "linux")]
+use loaf_desktop::{SharePicker, share_picks};
 use matrix_sdk::test_utils::mocks::MatrixMockServer;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -360,10 +362,34 @@ pub struct Ports {
     pub web_pages: Arc<FakeWebPages>,
     /// The frames of the pictures the app draws.
     pub frames: PictureFrames,
+    /// The picker's two ends.
+    pub picks: Picks,
     /// The app's data folder.
     pub data_dir: TempDir,
     /// Runs the mock homeservers, which need tokio.
     pub runtime: Runtime,
+}
+
+/// The picker's two ends: a test asks through `picker`, as a capture does,
+/// and the app answers.
+pub struct Picks {
+    /// Where a capture's requests go.
+    #[cfg(target_os = "linux")]
+    pub picker: SharePicker,
+    /// The requests the app answers.
+    pub requests: SharePicks,
+}
+
+impl Picks {
+    fn new() -> Self {
+        #[cfg(target_os = "linux")]
+        {
+            let (picker, requests) = share_picks();
+            Self { picker, requests }
+        }
+        #[cfg(target_os = "macos")]
+        Self { requests: SharePicks }
+    }
 }
 
 impl Ports {
@@ -375,6 +401,7 @@ impl Ports {
             media: FakeMediaEngine::new(),
             web_pages: Arc::new(FakeWebPages::new()),
             frames: PictureFrames::default(),
+            picks: Picks::new(),
             data_dir: TempDir::new().unwrap(),
             runtime: Runtime::new().unwrap(),
         }
@@ -398,7 +425,8 @@ impl Ports {
                 web_pages: Arc::<FakeWebPages>::clone(&self.web_pages),
             },
         };
-        self.block_on(Bridge::start(config, self.frames.clone())).unwrap()
+        self.block_on(Bridge::start(config, self.frames.clone(), self.picks.requests.clone()))
+            .unwrap()
     }
 
     /// Signs alice in on `server` and quits, leaving her session stored for
@@ -545,6 +573,11 @@ pub fn icon_button(label: &str) -> String {
 /// The debug label of the text reading `words`.
 pub fn text(words: &str) -> String {
     format!("text {words}")
+}
+
+/// The debug label of the tooltip saying `words`.
+pub fn tooltip(words: &str) -> String {
+    format!("tooltip {words}")
 }
 
 /// The debug label of the heading reading `words`.

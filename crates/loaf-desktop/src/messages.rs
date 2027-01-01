@@ -540,6 +540,74 @@ pub const TURN_CAMERA_ON: &str = "turn camera on";
 pub const TURN_CAMERA_OFF: &str = "turn camera off";
 /// The label and tooltip of the control that shares the screen.
 pub const SHARE_SCREEN: &str = "share screen";
+/// The tooltip of the share control on a session that isn't an X session.
+pub const NO_X11_SESSION: &str =
+    "Can't share the screen: this isn't an X session, and screens are shared on Xorg only.";
+/// The tooltip of the share control on an X server that doesn't hand its
+/// picture to the GPU.
+pub const NO_GPU_EXPORT: &str =
+    "Can't share the screen: the X server doesn't hand its picture to the GPU (DRI3 with glamor is off).";
+/// The tooltip of the share control once the account has signed out.
+pub const SIGNED_OUT_SHARE: &str = "Can't share the screen: the account has signed out.";
+
+/// The tooltip of the share control on a machine with no VA-API encoder
+/// for a share on `device`.
+#[must_use]
+pub fn no_share_encoder(device: &str) -> String {
+    format!("Can't share the screen: no VA-API H.264 encoder with video processing on {device}.")
+}
+
+/// The title of the picker that asks what to share.
+pub const SHARE_YOUR_SCREEN: &str = "share your screen";
+/// The label above the picker's monitors.
+pub const SCREENS: &str = "screens";
+/// The picker's button that shares what is picked.
+pub const SHARE: &str = "share";
+/// The picker's hint beside its buttons.
+pub const DOUBLE_CLICK_SHARES: &str = "double-click shares at once";
+/// The picker's group of windows.
+pub const WINDOWS: &str = "windows";
+/// The picker's tile that shares whichever window is focused.
+pub const THE_FOCUSED_WINDOW: &str = "the focused window";
+/// The picker's windows group when there is none to share.
+pub const NO_OTHER_WINDOWS: &str = "No other windows are open. Open one and it shows here.";
+/// The pill on a window that is hidden some other way than on another
+/// workspace, such as minimised.
+pub const NOT_ON_SCREEN: &str = "not on screen";
+
+/// The pill on a window on another workspace, `name`.
+#[must_use]
+pub fn on_workspace(name: &str) -> String {
+    format!("on workspace {name}")
+}
+
+/// The line under a monitor's name in the picker: its size and, when
+/// there are others, where it sits among them and whether it stands
+/// upright.
+#[must_use]
+pub fn monitor_detail(width: u16, height: u16, place: Option<&str>) -> String {
+    let portrait = if height > width { ", portrait" } else { "" };
+    match place {
+        Some(place) => format!("{width} × {height} · {place}{portrait}"),
+        None if portrait.is_empty() => format!("{width} × {height}"),
+        None => format!("{width} × {height} · portrait"),
+    }
+}
+
+/// The tooltip of the share control on an X server that failed the
+/// capture's check: `failure`, in X's terms.
+#[must_use]
+pub fn x_server_failed(failure: &str) -> String {
+    format!("Can't share the screen: the X server failed the capture's check ({failure}).")
+}
+
+/// The tooltip of the share control on an X server that lacks the
+/// extension `name`.
+#[must_use]
+pub fn no_x_extension(name: &str) -> String {
+    format!("Can't share the screen: the X server lacks the {name} extension.")
+}
+
 /// The label and tooltip of the control that opens the share settings
 /// panel.
 pub const SHARE_SETTINGS: &str = "share settings";
@@ -854,6 +922,30 @@ pub const P1080: &str = "1080p";
 pub const P1440: &str = "1440p";
 /// The resolution that is the shared content's own size.
 pub const SOURCE: &str = "source";
+/// Why "source" can't be chosen for content larger than the hardware
+/// encoder takes.
+pub const SOURCE_TOO_LARGE: &str =
+    "This is larger than the hardware encoder takes (4096 pixels a side), so it is sent at 1440p.";
+/// The share settings panel's note while the shared window is off screen.
+pub const WINDOW_OFF_SCREEN: &str = "This window isn't on screen. Others see its last picture until you show it again.";
+/// The share settings panel's note while the window a share that follows
+/// the focus shows is off screen, or was closed.
+pub const FOCUSED_WINDOW_OFF_SCREEN: &str =
+    "This window isn't on screen. Others see its last picture until you focus another one.";
+/// The line under the share settings panel's title while the share
+/// follows the focus.
+pub const FOLLOWS_FOCUS: &str = "follows the focused window";
+/// The pill on the sharer's own tile while the shared window is off screen.
+pub const WINDOW_NOT_ON_SCREEN: &str = "window not on screen";
+/// The pill on a paused screen share's tile, and beside the share
+/// settings panel's title while the share is paused.
+pub const PAUSED: &str = "paused";
+/// The share settings panel's note while the share is paused.
+pub const SHARE_PAUSED: &str = "Nothing is captured or sent. Others see your last picture, marked paused.";
+/// The share settings panel's button that pauses the share.
+pub const PAUSE_SHARE: &str = "pause";
+/// The share settings panel's button that resumes a paused share.
+pub const RESUME_SHARE: &str = "resume";
 /// The title over the most frames a second a share is sent at.
 pub const FRAME_RATE: &str = "frame rate";
 /// 15 frames a second.
@@ -862,6 +954,11 @@ pub const FPS_15: &str = "15";
 pub const FPS_30: &str = "30";
 /// 60 frames a second.
 pub const FPS_60: &str = "60";
+/// The share settings switch that draws the cursor in the shared picture.
+pub const SHOW_CURSOR: &str = "show cursor";
+
+/// The share settings switch that sends the shared apps' sound.
+pub const SHARE_SOUND: &str = "share sound";
 /// The button that asks again what to share.
 pub const SHARE_SOMETHING_ELSE: &str = "share something else";
 /// The button that stops the screen share.

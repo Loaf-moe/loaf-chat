@@ -55,14 +55,14 @@ impl TileMenu {
                 .on_close(move |window, cx| close(window, cx));
             let popover = match (target.picture.sender, target.picture.kind) {
                 (PictureSender::ThisDevice, PictureKind::Camera) => popover,
-                (PictureSender::ThisDevice, PictureKind::Screen) => {
+                (PictureSender::ThisDevice, PictureKind::Screen { paused: _ }) => {
                     popover.child(Text::new(TextStyle::TitleSm, messages::YOUR_SCREEN).lead(IconName::Monitor))
                 }
                 (PictureSender::AnotherDevice, PictureKind::Camera) => {
                     let (who, volume) = draw_person_volume(&call, &target.picture.user, &target.name, cx);
                     popover.child(who).child(volume)
                 }
-                (PictureSender::AnotherDevice, PictureKind::Screen) => popover
+                (PictureSender::AnotherDevice, PictureKind::Screen { paused: _ }) => popover
                     .child(Text::new(TextStyle::TitleSm, messages::screen_of(&target.name)).lead(IconName::Monitor))
                     .child(target.draw_share_volume(&call, cx)),
             };
