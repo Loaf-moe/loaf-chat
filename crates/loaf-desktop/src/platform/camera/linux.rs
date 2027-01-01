@@ -23,6 +23,9 @@ use v4l::video::Capture as _;
 use v4l::video::capture::Parameters;
 use v4l::{Device, Format, FourCC};
 
+mod nodes;
+mod portal;
+
 use super::{CAPTURE_HEIGHT, CAPTURE_WIDTH, Captured};
 use crate::platform::pixels::Nv12Pixels;
 

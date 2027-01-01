@@ -58,15 +58,32 @@ pub struct Cameras {
     /// What can be captured from.
     pub cameras: Vec<Camera>,
     /// The camera the system uses by default; `None` when the machine has
-    /// no camera.
+    /// no camera, or lists none.
     pub default: Option<CameraId>,
+    /// Whether the machine has cameras the system doesn't list: a Linux
+    /// desktop's portal names them only once it lets this app use them.
+    pub unlisted: bool,
 }
 
 impl Cameras {
     /// The machine's `cameras`, of which the system uses `default`.
     #[must_use]
     pub const fn new(cameras: Vec<Camera>, default: Option<CameraId>) -> Self {
-        Self { cameras, default }
+        Self {
+            cameras,
+            default,
+            unlisted: false,
+        }
+    }
+
+    /// Cameras the system has and doesn't list yet.
+    #[must_use]
+    pub const fn unlisted() -> Self {
+        Self {
+            cameras: Vec::new(),
+            default: None,
+            unlisted: true,
+        }
     }
 
     /// Where the camera `choice` is captured from is among the cameras:

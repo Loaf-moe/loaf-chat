@@ -156,8 +156,22 @@ impl Choices<DeviceName> {
 
 impl Choices<CameraId> {
     /// The rows for `cameras`, with `choice` the current one. A camera the
-    /// machine lacks reads as the machine called it.
+    /// machine lacks reads as the machine called it. Cameras the system
+    /// doesn't list yet are its default alone.
     fn of_cameras(cameras: &Cameras, choice: &CameraChoice) -> Self {
+        if cameras.unlisted {
+            let system_default: SharedString = messages::system_default(None).into();
+            let (chosen, label) = match choice {
+                CameraChoice::SystemDefault => (Some(0), system_default.clone()),
+                CameraChoice::Camera(id) => (None, id.as_str().to_owned().into()),
+            };
+            return Self {
+                devices: Vec::new(),
+                rows: vec![system_default],
+                chosen,
+                label,
+            };
+        }
         let listed: Vec<(CameraId, &str)> = cameras
             .cameras
             .iter()
@@ -289,6 +303,20 @@ mod unit_tests {
         // A device may be named like the default.
         assert_eq!(Choices::device_at(&devices, 1), Some(DeviceName::from("default")));
         assert_eq!(Choices::device_at(&devices, 2), Some(DeviceName::from("Yeti Nano")));
+    }
+
+    #[test]
+    fn cameras_the_system_hasnt_listed_read_as_the_system_default_alone() {
+        let unlisted = Cameras::unlisted();
+
+        let by_default = Choices::of_cameras(&unlisted, &CameraChoice::SystemDefault);
+        let chosen_before = Choices::of_cameras(&unlisted, &CameraChoice::Camera(CameraId::from("HD Webcam")));
+
+        assert_eq!(by_default.rows, [SharedString::from("System default")]);
+        assert_eq!((by_default.chosen, by_default.label.as_ref()), (Some(0), "System default"));
+        assert_eq!(chosen_before.rows, [SharedString::from("System default")]);
+        assert_eq!((chosen_before.chosen, chosen_before.label.as_ref()), (None, "HD Webcam"));
+        assert_eq!(Choices::device_at(&by_default.devices, 0), None);
     }
 
     #[test]

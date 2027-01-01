@@ -11,7 +11,7 @@ use std::thread::{self, JoinHandle};
 
 use kodecs_pipewire::channel::{Receiver, Sender, channel};
 use kodecs_pipewire::context::ContextRc;
-use kodecs_pipewire::core::Listener;
+use kodecs_pipewire::core::{CoreRc, Listener};
 use kodecs_pipewire::keys;
 use kodecs_pipewire::main_loop::MainLoopRc;
 use kodecs_pipewire::properties::properties;
@@ -53,6 +53,38 @@ pub(crate) enum Remote {
     Handed(OwnedFd),
     /// The session's own `PipeWire`.
     Session,
+}
+
+impl Remote {
+    /// Connects to `PipeWire` here, its events arriving on `main_loop`.
+    ///
+    /// # Errors
+    ///
+    /// [`PipeWireError::NotConnected`] with `PipeWire`'s own error.
+    pub(crate) fn connect(self, main_loop: &MainLoopRc) -> Result<CoreRc, PipeWireError> {
+        let context = ContextRc::new(main_loop, None).map_err(|error| not_connected(&error))?;
+        match self {
+            Self::Handed(connection) => context.connect_fd_rc(connection, None),
+            Self::Session => context.connect_rc(None),
+        }
+        .map_err(|error| not_connected(&error))
+    }
+
+    /// The same place again, for a second connection.
+    ///
+    /// # Errors
+    ///
+    /// [`PipeWireError::NotConnected`] when the system has no descriptor
+    /// left for a connection that was handed over.
+    pub(crate) fn try_clone(&self) -> Result<Self, PipeWireError> {
+        match self {
+            Self::Handed(connection) => connection
+                .try_clone()
+                .map(Self::Handed)
+                .map_err(|error| PipeWireError::NotConnected(error.to_string())),
+            Self::Session => Ok(Self::Session),
+        }
+    }
 }
 
 /// What kind of pictures a node is asked for.
@@ -301,7 +333,7 @@ impl Drop for NodeVideo {
 }
 
 /// `PipeWire`'s `error` as a connection that wasn't made.
-fn not_connected(error: &kodecs_pipewire::Error) -> PipeWireError {
+pub(crate) fn not_connected(error: &kodecs_pipewire::Error) -> PipeWireError {
     PipeWireError::NotConnected(error.to_string())
 }
 
@@ -958,12 +990,7 @@ where
     /// Connects a stream to `node` at `remote` with `offer`.
     fn new(remote: Remote, node: u32, offer: Offer, on_event: OnEvent) -> Result<Self, PipeWireError> {
         let main_loop = MainLoopRc::new(None).map_err(|error| not_connected(&error))?;
-        let context = ContextRc::new(&main_loop, None).map_err(|error| not_connected(&error))?;
-        let core = match remote {
-            Remote::Handed(connection) => context.connect_fd_rc(connection, None),
-            Remote::Session => context.connect_rc(None),
-        }
-        .map_err(|error| not_connected(&error))?;
+        let core = remote.connect(&main_loop)?;
         let properties = match offer.asked {
             Asked::Screen(_) => properties! {
                 *keys::MEDIA_TYPE => "Video",
