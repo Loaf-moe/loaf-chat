@@ -459,7 +459,19 @@ pub const COULDNT_LIST_DEVICES: &str = "couldn't list audio devices";
 /// The banner's title when the operating system refused the camera.
 pub const CAMERA_BLOCKED: &str = "camera blocked";
 /// The line under [`CAMERA_BLOCKED`].
+#[cfg(target_os = "macos")]
 pub const CAMERA_REFUSED: &str = "macOS denied loaf access to the camera.";
+/// The line under [`CAMERA_BLOCKED`].
+#[cfg(not(target_os = "macos"))]
+pub const CAMERA_REFUSED: &str = "The desktop portal denied loaf access to the camera.";
+/// What is asked for the camera, as a sentence that says it couldn't be
+/// asked starts.
+#[cfg(target_os = "macos")]
+const CAMERA_ASKED_OF: &str = "macOS";
+/// What is asked for the camera, as a sentence that says it couldn't be
+/// asked starts.
+#[cfg(not(target_os = "macos"))]
+const CAMERA_ASKED_OF: &str = "The desktop's portal";
 /// The banner's title when the machine has no camera.
 pub const NO_CAMERA: &str = "no camera";
 /// The line under [`NO_CAMERA`].
@@ -486,7 +498,7 @@ pub fn camera_error(error: &CameraError) -> String {
         CameraError::AccessRefused => CAMERA_REFUSED.to_owned(),
         CameraError::AccessNotAsked { text } => {
             format!(
-                "macOS couldn't be asked for the camera: {}.",
+                "{CAMERA_ASKED_OF} couldn't be asked for the camera: {}.",
                 text.trim_end_matches('.')
             )
         }

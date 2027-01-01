@@ -1,6 +1,7 @@
 //! Whether the operating system lets this app use the microphone and the
-//! camera. macOS asks the person once for each and keeps the answer;
-//! Linux asks nothing.
+//! camera. macOS asks the person once for each and keeps the answer. On
+//! Linux the desktop's camera portal asks for the camera and keeps the
+//! answer, and nothing asks for the microphone.
 
 /// A device the operating system asks the person about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,10 +14,6 @@ pub enum GuardedDevice {
 
 /// Whether this app may use a device.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    target_os = "linux",
-    expect(dead_code, reason = "Linux asks nothing, so it only ever allows")
-)]
 pub enum Access {
     /// It may.
     Allowed,
@@ -24,6 +21,10 @@ pub enum Access {
     /// change that.
     Refused,
     /// The system asked the person and got no answer.
+    #[cfg_attr(
+        target_os = "linux",
+        expect(dead_code, reason = "a portal's request ends with an answer or an error")
+    )]
     Unanswered,
     /// The system couldn't be asked, for the reason it gave.
     NotAsked {
@@ -73,15 +74,50 @@ impl GuardedDevice {
         }
     }
 
-    /// Whether this app may use the device: always, on Linux.
+    /// Whether this app may use the device. The desktop's camera portal
+    /// (`org.freedesktop.portal.Camera`) is asked for the camera: it asks
+    /// the person first when it hasn't yet, and this resolves with their
+    /// answer. Nothing guards the microphone.
     #[cfg(target_os = "linux")]
-    #[expect(
-        clippy::unused_async,
-        clippy::unused_async_trait_impl,
-        reason = "macOS waits for the person's answer"
-    )]
     pub async fn access(self) -> Access {
-        Access::Allowed
+        match self {
+            Self::Microphone => Access::Allowed,
+            Self::Camera => ask_camera_portal().await.into(),
+        }
+    }
+}
+
+/// Asks the desktop's camera portal to let this app use the camera.
+///
+/// # Errors
+///
+/// The portal's own error: the person's refusal is its cancelled response.
+#[cfg(target_os = "linux")]
+async fn ask_camera_portal() -> Result<(), ashpd::Error> {
+    use ashpd::desktop::camera::{Camera, CameraAccessOptions};
+
+    let portal = Camera::new().await?;
+    portal
+        .request_access(CameraAccessOptions::default())
+        .await?
+        .response()
+}
+
+#[cfg(target_os = "linux")]
+impl From<Result<(), ashpd::Error>> for Access {
+    /// The camera portal's answer, as the app acts on it. A desktop with
+    /// no camera portal guards no camera, so the app may use it.
+    fn from(answer: Result<(), ashpd::Error>) -> Self {
+        use ashpd::desktop::ResponseError;
+
+        match answer {
+            Ok(()) => Self::Allowed,
+            Err(ashpd::Error::Response(ResponseError::Cancelled)) => Self::Refused,
+            Err(error) if super::portal::is_missing(&error) => Self::Allowed,
+            Err(error) => Self::NotAsked {
+                text: error.to_string(),
+            },
+        }
     }
 }
 
@@ -117,5 +153,47 @@ mod unit_tests {
     #[test]
     fn a_question_left_unanswered_is_no_refusal() {
         assert_eq!(Access::from(AuthorizationStatus::NotDetermined), Access::Unanswered);
+    }
+}
+
+#[cfg(test)]
+#[cfg(target_os = "linux")]
+mod unit_tests {
+    use ashpd::PortalError;
+    use ashpd::desktop::ResponseError;
+    use ashpd::zbus::names::OwnedInterfaceName;
+
+    use super::Access;
+
+    #[test]
+    fn a_granted_request_is_allowed() {
+        assert_eq!(Access::from(Ok(())), Access::Allowed);
+    }
+
+    #[test]
+    fn a_cancelled_request_is_refused() {
+        let cancelled = ashpd::Error::Response(ResponseError::Cancelled);
+
+        assert_eq!(Access::from(Err(cancelled)), Access::Refused);
+    }
+
+    #[test]
+    fn a_missing_portal_is_allowed() {
+        let no_camera = OwnedInterfaceName::try_from("org.freedesktop.portal.Camera").unwrap();
+
+        assert_eq!(
+            Access::from(Err(ashpd::Error::PortalNotFound(no_camera))),
+            Access::Allowed
+        );
+    }
+
+    #[test]
+    fn any_other_portal_error_keeps_its_text() {
+        let failed = ashpd::Error::Portal(PortalError::NotAllowed("no camera for this app".to_owned()));
+
+        match Access::from(Err(failed)) {
+            Access::NotAsked { text } => assert!(text.contains("no camera for this app"), "{text}"),
+            other => panic!("expected a portal that couldn't be asked, got {other:?}"),
+        }
     }
 }

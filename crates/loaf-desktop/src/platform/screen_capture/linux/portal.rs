@@ -9,12 +9,13 @@ use ashpd::desktop::screencast::{
     CursorMode, OpenPipeWireRemoteOptions, Screencast, SelectSourcesOptions, SourceType, StartCastOptions, Stream,
 };
 use ashpd::desktop::{CreateSessionOptions, PersistMode, ResponseError, Session};
-use ashpd::zbus::{self, fdo};
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
 use loaf_core::calls::{PortalStep, ShareError};
 use tokio::select;
 use tokio::sync::oneshot;
+
+use crate::platform::portal;
 
 /// What the person picked, being captured by the desktop.
 pub(super) struct Picked<Session = PortalSession> {
@@ -173,11 +174,9 @@ async fn close(session: &Session<Screencast>) {
 
 /// Why nothing was picked, from the portal's `error` at `step`.
 fn not_picked(step: PortalStep, error: &ashpd::Error) -> NotPicked {
-    let is_missing = matches!(error, ashpd::Error::PortalNotFound(_))
-        || matches!(error, ashpd::Error::Zbus(bus) if is_missing_portal(bus));
     if matches!(error, ashpd::Error::Response(ResponseError::Cancelled)) {
         NotPicked::Cancelled
-    } else if is_missing {
+    } else if portal::is_missing(error) {
         NotPicked::Failed(ShareError::NoPortal)
     } else {
         NotPicked::Failed(ShareError::Portal {
@@ -187,36 +186,11 @@ fn not_picked(step: PortalStep, error: &ashpd::Error) -> NotPicked {
     }
 }
 
-/// The names the bus gives the errors that say nothing answers as the
-/// portal.
-const MISSING: [&str; 4] = [
-    "org.freedesktop.DBus.Error.ServiceUnknown",
-    "org.freedesktop.DBus.Error.NameHasNoOwner",
-    "org.freedesktop.DBus.Error.UnknownInterface",
-    "org.freedesktop.DBus.Error.UnknownObject",
-];
-
-/// Whether `error` is the bus saying that nothing answers as the portal.
-fn is_missing_portal(error: &zbus::Error) -> bool {
-    if let zbus::Error::FDO(named) = error {
-        matches!(
-            **named,
-            fdo::Error::ServiceUnknown(_)
-                | fdo::Error::NameHasNoOwner(_)
-                | fdo::Error::UnknownInterface(_)
-                | fdo::Error::UnknownObject(_)
-        )
-    } else if let zbus::Error::MethodError(name, _, _) = error {
-        MISSING.contains(&name.as_str())
-    } else {
-        matches!(error, zbus::Error::InterfaceNotFound)
-    }
-}
-
 #[cfg(test)]
 mod unit_tests {
     use ashpd::PortalError;
     use ashpd::zbus::names::OwnedInterfaceName;
+    use ashpd::zbus::{self, fdo};
 
     use super::*;
 
