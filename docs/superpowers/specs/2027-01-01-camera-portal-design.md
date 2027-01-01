@@ -1,0 +1,170 @@
+# The Linux camera through the camera portal
+
+Status: proposed, 2027-01-01. Card:
+https://app.basecamp.com/6302925/buckets/49261264/card_tables/cards/10638002041
+
+## Why
+
+Flatpak is Loaf's primary Linux distribution. The Linux camera opens
+`/dev/video*` through the `v4l` crate, which a Flatpak sandbox can't reach
+without `--device=all`. The desktop's camera portal
+(`org.freedesktop.portal.Camera`) is the sandboxed route: it asks the
+person, then hands over a connection to PipeWire that shows only cameras.
+
+## Goals
+
+- The camera in a call works inside the Flatpak with no device permission.
+- One camera path on Linux, in and out of the sandbox, on Wayland and X11.
+- Nothing changes after a frame is captured: it is the same packed NV12
+  picture `loaf-codecs` encodes and the self view draws.
+- No copy or conversion per frame beyond today's one pass.
+
+## Not in this change
+
+- MJPEG and rates above 30 (card 10639003824, Not now). The formats the
+  stream offers a camera are one list, where MJPEG is added later.
+- A Flatpak manifest. The camera portal needs nothing in it.
+- Any change to the UI, the core's camera states, or macOS.
+
+## Decided by Chris
+
+- `v4l` is removed, not kept as a fallback (2027-01-01: "Then yeet"). A
+  desktop with no camera portal or no PipeWire has no camera in Loaf, and
+  says so. The camera portal doesn't depend on Wayland, so X11 desktops
+  with `xdg-desktop-portal` and PipeWire are served.
+
+## Proposed, for Chris's yes or no
+
+1. **The dialog appears when the camera is first turned on.** That is
+   where the app already asks (`GuardedDevice::Camera.access()` in
+   `start_camera`), as on macOS. Until access is granted the portal lists
+   no cameras, so the camera select shows the system default alone when
+   the portal says a camera is present (`IsCameraPresent`, readable
+   without access), and its no-camera text when it says there is none.
+2. **Copy** (all in `messages.rs`, Linux only):
+   - denied, under "camera blocked": "The desktop portal denied loaf
+     access to the camera."
+   - no portal, under "camera didn't start": "This desktop has no camera
+     portal (org.freedesktop.portal.Camera)."
+   - the portal failed otherwise: "The desktop's portal couldn't be asked
+     for the camera: <its text>."
+   - PipeWire failed: "<camera> couldn't be opened: <PipeWire's text>."
+     before frames, "<camera> stopped: <PipeWire's text>." after.
+
+The portal remembers a refusal: later requests are refused with no
+dialog until the person changes it in the desktop's settings. The
+"camera blocked" banner stays without a settings button on Linux, as
+today: there is no one settings page to open across desktops.
+
+## Approaches
+
+1. **Portal, then session 11's `NodeVideo`** (chosen). `ashpd`'s `camera`
+   feature for access and the PipeWire connection; `kodecs-pipewire`'s
+   registry for the list; `platform/pipewire_video.rs` for frames, with
+   camera formats added to what it offers. No new dependency, no build
+   package, no language but Rust.
+2. `ashpd`'s `pipewire` feature for the list. It pulls freedesktop's
+   `pipewire` 0.9 beside `kodecs-pipewire`, needs `libpipewire-0.3-dev`
+   on CI, and panics on a failed sync. Dropped.
+3. WebRTC's own PipeWire camera capturer in the LiveKit fork. It means
+   C++ of ours and frames that skip `loaf-codecs`. Dropped.
+
+## Design
+
+### Access (`platform/device_access.rs`)
+
+`GuardedDevice::Camera.access()` on Linux asks the camera portal
+(`Camera::request_access`). The microphone still asks nothing.
+
+| The portal answers | `Access` | The person sees |
+|---|---|---|
+| granted | `Allowed` | the camera starts |
+| `ResponseError::Cancelled` | `Refused` | "camera blocked" |
+| nothing answers as the portal | new `Access::NoPortal` | "camera didn't start", the no-portal line |
+| any other error | `NotAsked { text }` | "camera didn't start", the portal's text |
+
+An app outside a sandbox is granted without a dialog; that is the
+portal's behaviour, not ours.
+
+### The cameras (`platform/camera/linux.rs` and `linux/`)
+
+- `linux/portal.rs`: `OpenPipeWireRemote` (fails until access was
+  granted) and `IsCameraPresent`. The test for "nothing answers as the
+  portal" is the one `screen_capture/linux/portal.rs` has; it moves to a
+  place both use.
+- `linux/nodes.rs`: the camera nodes on that connection, read once
+  through `kodecs-pipewire`'s registry (the nodes whose `media.role` is
+  `Camera`, each with its id and `node.description`), ending on the
+  connection's `done`.
+- `list()`: the nodes as `Cameras`, each known by its name, the first the
+  default, as today. No state of ours says whether access was granted:
+  a connection the portal refuses gives the list before access (above).
+- `Capture::start(choice, on_event)`: opens the connection, reads the
+  nodes, picks `choice`'s (the first when it is gone), and starts
+  `NodeVideo` on it at 30 frames a second. No nodes is `NoCamera`.
+  Dropping the capture drops the `NodeVideo`, which disconnects.
+
+### Frames (`platform/pipewire_video.rs`)
+
+The module takes what kind of pictures to ask a node for: the packed RGB
+it offers today (screen share), or a camera's, which are NV12 then YUY2,
+in memory. `NodeFrame` gains the two camera layouts, lent for the call as
+the RGB frame is. GPU buffers are not asked of a camera (PR 56 measured a
+kernel bug with them).
+
+The camera turns each into the packed `Nv12Picture` it makes today:
+
+| The camera gives | Per frame |
+|---|---|
+| NV12 | one copy of its two planes, rows packed |
+| YUY2 | one conversion (`yuy2_to_nv12`, as today) |
+
+The picture states its `Colour` from what the node's format says (matrix
+and range), and BT.601 limited where it says nothing, as the `v4l` path
+defaults today.
+
+### Errors (`loaf-core`, `CameraError`)
+
+- Kept and now also produced on Linux: `AccessRefused`, `AccessNotAsked`,
+  `NoCamera`, `Disconnected` (the node went away: `NodeEnd::Finished`),
+  `CaptureLost`, `NotEncoded`.
+- New: `NoPortal`; `PipeWire { camera, step, text }` with the
+  `PipeWireStep` the share has (`PipeWireError` and `NodeEnd::Failed`
+  arrive whole).
+- Removed with `v4l`, having no producer left: `NotPermitted`,
+  `UnusableFrameSize`, `ShortFrame`, `ThreadNotStarted`, and
+  `CameraStep`/`Failed` if macOS doesn't produce them (checked at build
+  time; a variant macOS produces stays).
+- A camera that offers neither NV12 nor YUY2 fails to connect with
+  PipeWire's own text. (My call: naming its formats would mean reading
+  the node's format list for a case MJPEG support removes.)
+
+### Dependencies and CI
+
+- `ashpd` gains the feature `camera` (no new crates). `v4l` is removed.
+- No new system package; the workflow doesn't change.
+
+## Tests
+
+In CI (Linux runner, no camera, no portal), as unit tests:
+
+- each portal answer becomes its `Access`, a missing portal included;
+- registry entries become the camera list: only `media.role = Camera`,
+  named by description, first is default, a chosen camera that is gone
+  falls to the first, none is `NoCamera`;
+- the camera offer names NV12 and YUY2 in memory and no GPU buffers;
+- an NV12 buffer and a YUY2 buffer become frames of their size; a buffer
+  shorter than its picture gives none;
+- NV12 with padded rows becomes a packed picture; YUY2 converts as today;
+- a node that goes away is `Disconnected`; a PipeWire failure keeps its
+  step and text.
+
+Hands-on, on the AMD machine, by Chris at the end: camera on and off,
+two cameras and switching, unplugging while on. The dialog and the
+denied state need the app in a Flatpak, which has no manifest yet.
+
+## Other specs
+
+`2026-12-24-voice-video-design.md` (Linux capture, errors, copy) and the
+copies table of `2026-12-27-hardware-video-codecs-design.md` are brought
+in line in the same change.
