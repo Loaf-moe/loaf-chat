@@ -267,7 +267,11 @@ audio thread.
 
 Chris, 2027-01-01: "A banner", over ending the call or only logging it.
 
-- A device that goes away is followed to the system default, as today.
+- The two rules, in Chris's words (2027-01-01): "If our device isn't
+  available we fallback to the default device. If we're on the default
+  and the default changes, we switch to the new default." They hold for
+  the input and the output, at the join and during the call, and when a
+  stopped stream is opened again.
 - Capture that stops for another reason is the event core has:
   `MediaEvent::MicrophoneNotSent`, with the system's reason.
 - Playback that stops for another reason is first opened again, once,
