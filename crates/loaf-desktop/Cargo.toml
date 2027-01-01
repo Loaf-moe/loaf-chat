@@ -82,8 +82,9 @@ secret-service = { version = "5.2", default-features = false }
 zbus = { version = "5.19", default-features = false }
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "settings"], optional = true }
 zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-async-io-crypto-rust"] }
-# Camera capture through Video4Linux. Pinned: version 0.14.0 was read.
-v4l = "=0.14.0"
+# Camera capture through Video4Linux: kodecs' fork of `v4l`, whose wait
+# for a frame that runs out leaves the capture going.
+kodecs-v4l = { git = "https://github.com/Loaf-moe/kodecs", rev = "d4d250de367606152f8ce0b7ee942583eea0883d" }
 # Names the system's error numbers the camera's failures are told apart by.
 libc = "0.2"
 # The call's audio, captured and played through PipeWire, the microphone

@@ -1,8 +1,10 @@
-//! The machine's cameras and their capture through `Video4Linux`, by the
-//! `v4l` crate. A camera is asked for YUYV, which is converted once into
-//! the NV12 that is both encoded and drawn.
+//! The machine's cameras and their capture through `Video4Linux`, by
+//! kodecs' fork of the `v4l` crate. A camera is asked for YUYV, or UYVY
+//! when it gives no YUYV, which is converted once into the NV12 that is
+//! both encoded and drawn.
 
 use alloc::sync::Arc;
+use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, Ordering};
 use core::time::Duration;
 use std::io;
@@ -10,27 +12,28 @@ use std::path::{Path, PathBuf};
 use std::thread::{self, JoinHandle};
 
 use gpui::{SurfaceSource, VideoRotation, VideoStream, YuvMatrix, YuvRange};
-use livekit::webrtc::native::yuv_helper::yuy2_to_nv12;
+use kodecs_v4l::capability::Flags;
+use kodecs_v4l::context::{self, Node as DeviceNode};
+use kodecs_v4l::io::mmap::Stream;
+use kodecs_v4l::parameters::Parameters;
+use kodecs_v4l::{Device, Format, FourCC, Fraction};
+use livekit::webrtc::native::yuv_helper::{uyvy_to_nv12, yuy2_to_nv12};
 use loaf_codecs::{CapturedPicture, Nv12Picture, Size};
 use loaf_core::calls::{Camera, CameraChoice, CameraError, CameraId, CameraStep, Cameras};
-use v4l::buffer::{Flags as BufferFlags, Type};
-use v4l::capability::Flags;
-use v4l::context::{self, Node as DeviceNode};
-use v4l::io::mmap::Stream;
-use v4l::io::traits::CaptureStream as _;
-use v4l::video::Capture as _;
-use v4l::video::capture::Parameters;
-use v4l::{Device, Format, FourCC};
 
 use super::{CAPTURE_HEIGHT, CAPTURE_WIDTH, Captured};
 use crate::platform::pixels::Nv12Pixels;
 
 /// The frames a second a camera is asked for.
 const FRAMES_A_SECOND: u32 = 30;
-/// The packed 4:2:2 format a camera is asked for.
+/// The packed 4:2:2 format a camera is asked for: Y0 U Y1 V for each two
+/// pixels.
 const YUYV: [u8; 4] = *b"YUYV";
+/// The packed 4:2:2 format a camera that gives no YUYV is asked for: U Y0
+/// V Y1 for each two pixels.
+const UYVY: [u8; 4] = *b"UYVY";
 /// How many of the driver's buffers the capture maps.
-const BUFFERS: u32 = 4;
+const BUFFERS: NonZeroU32 = NonZeroU32::MIN.saturating_add(3);
 /// How long the capture waits for a frame before it looks whether it was
 /// stopped: stopping a camera takes at most this long.
 const FRAME_WAIT: Duration = Duration::from_millis(50);
@@ -118,7 +121,35 @@ pub fn list() -> Cameras {
     Nodes::read().listed()
 }
 
-/// How a camera lays out the YUYV frames it gives.
+/// The order of the samples in a packed 4:2:2 frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Packing {
+    /// Y0 U Y1 V.
+    Yuyv,
+    /// U Y0 V Y1.
+    Uyvy,
+}
+
+impl Packing {
+    /// The packing of frames in `fourcc`; `None` for any other format.
+    fn of(fourcc: FourCC) -> Option<Self> {
+        match fourcc.repr {
+            YUYV => Some(Self::Yuyv),
+            UYVY => Some(Self::Uyvy),
+            _ => None,
+        }
+    }
+
+    /// The format a camera that offers `offered` is asked for: YUYV when it
+    /// offers it, else UYVY when it offers that. A camera that offers
+    /// neither is asked for YUYV and settles on a format of its own.
+    fn asked(offered: &[FourCC]) -> FourCC {
+        let offers = |packing: &[u8; 4]| offered.iter().any(|fourcc| fourcc.repr == *packing);
+        FourCC::new(if !offers(&YUYV) && offers(&UYVY) { &UYVY } else { &YUYV })
+    }
+}
+
+/// How a camera lays out the packed 4:2:2 frames it gives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Layout {
     /// A frame's width in pixels.
@@ -129,12 +160,15 @@ struct Layout {
     stride: u32,
     /// How many bytes a whole frame takes.
     bytes: usize,
+    /// The order of each frame's samples.
+    packing: Packing,
 }
 
 impl Layout {
-    /// A frame `width` by `height` whose rows are `stride` bytes apart;
-    /// `None` for a size no frame has, or rows closer than their pixels.
-    fn new(width: u32, height: u32, stride: u32) -> Option<Self> {
+    /// A frame `width` by `height` whose rows are `stride` bytes apart, its
+    /// samples in `packing`'s order; `None` for a size no frame has, or rows
+    /// closer than their pixels.
+    fn new(width: u32, height: u32, stride: u32, packing: Packing) -> Option<Self> {
         let row = usize::try_from(width.div_ceil(2).checked_mul(4)?).ok()?;
         let rows_before_last = usize::try_from(height.checked_sub(1)?).ok()?;
         let apart = usize::try_from(stride).ok()?;
@@ -144,6 +178,7 @@ impl Layout {
             height,
             stride,
             bytes,
+            packing,
         })
     }
 
@@ -152,16 +187,14 @@ impl Layout {
     ///
     /// # Errors
     ///
-    /// [`CameraError::WrongFormat`] for a format that isn't YUYV, and
-    /// [`CameraError::UnusableFrameSize`] for a size no frame has.
+    /// [`CameraError::WrongFormat`] for a format that is neither YUYV nor
+    /// UYVY, and [`CameraError::UnusableFrameSize`] for a size no frame has.
     fn of(format: &Format, camera: &str) -> Result<Self, CameraError> {
-        if format.fourcc.repr != YUYV {
-            return Err(CameraError::WrongFormat {
-                camera: camera.to_owned(),
-                format: format.fourcc.to_string(),
-            });
-        }
-        Self::new(format.width, format.height, format.stride).ok_or_else(|| CameraError::UnusableFrameSize {
+        let packing = Packing::of(format.fourcc).ok_or_else(|| CameraError::WrongFormat {
+            camera: camera.to_owned(),
+            format: format.fourcc.to_string(),
+        })?;
+        Self::new(format.width, format.height, format.stride, packing).ok_or_else(|| CameraError::UnusableFrameSize {
             camera: camera.to_owned(),
             width: format.width,
             height: format.height,
@@ -169,12 +202,12 @@ impl Layout {
         })
     }
 
-    /// The NV12 picture of `yuyv`, a frame of this layout; `None` when
-    /// `yuyv` is shorter than a whole frame. libyuv converts it in one
+    /// The NV12 picture of `frame`, a frame of this layout; `None` when
+    /// `frame` is shorter than a whole frame. libyuv converts it in one
     /// pass: each pair of rows gives one row of chroma, the mean of the
     /// two rows' samples. The picture's rows are packed in one piece of
     /// memory, as a GPU's encoder takes them.
-    fn convert(self, yuyv: &[u8]) -> Option<Nv12Picture> {
+    fn convert(self, frame: &[u8]) -> Option<Nv12Picture> {
         let size = Size::new(self.width, self.height)?;
         let luma_bytes = usize::try_from(u64::from(self.width).checked_mul(u64::from(self.height))?).ok()?;
         // A row of chroma holds one pair for every two pixels.
@@ -183,8 +216,12 @@ impl Layout {
             usize::try_from(u64::from(chroma_stride).checked_mul(u64::from(self.height.div_ceil(2)))?).ok()?;
         let mut packed = vec![0; luma_bytes.checked_add(chroma_bytes)?];
         let (luma, chroma) = packed.split_at_mut(luma_bytes);
-        yuy2_to_nv12(
-            yuyv.get(..self.bytes)?,
+        let to_nv12 = match self.packing {
+            Packing::Yuyv => yuy2_to_nv12,
+            Packing::Uyvy => uyvy_to_nv12,
+        };
+        to_nv12(
+            frame.get(..self.bytes)?,
             self.stride,
             luma,
             self.width,
@@ -243,7 +280,8 @@ impl Capture {
     /// # Errors
     ///
     /// [`CameraError::NoCamera`] when the machine has no camera, and
-    /// otherwise why the camera couldn't be opened or gives no YUYV.
+    /// otherwise why the camera couldn't be opened or gives neither YUYV nor
+    /// UYVY.
     pub fn start(
         choice: &CameraChoice,
         on_event: impl Fn(Captured) + Send + Sync + 'static,
@@ -260,17 +298,20 @@ impl Capture {
         };
 
         let device = Device::with_path(&node.path).map_err(failed_to(CameraStep::Open))?;
+        let offered = device
+            .formats()
+            .map(|described| described.map(|described| described.fourcc))
+            .collect::<io::Result<Vec<FourCC>>>()
+            .map_err(failed_to(CameraStep::Configure))?;
         let format = device
-            .set_format(&Format::new(CAPTURE_WIDTH, CAPTURE_HEIGHT, FourCC::new(&YUYV)))
+            .set_format(&Format::new(CAPTURE_WIDTH, CAPTURE_HEIGHT, Packing::asked(&offered)))
             .map_err(failed_to(CameraStep::Configure))?;
         let layout = Layout::of(&format, &node.name)?;
         // A camera that can't change its rate keeps its own.
-        if let Err(error) = device.set_params(&Parameters::with_fps(FRAMES_A_SECOND)) {
+        if let Err(error) = device.set_params(&Parameters::new(Fraction::new(1, FRAMES_A_SECOND))) {
             tracing::debug!(%error, "the camera keeps its own frame rate");
         }
-        let mut frames =
-            Stream::with_buffers(&device, Type::VideoCapture, BUFFERS).map_err(failed_to(CameraStep::Configure))?;
-        frames.set_timeout(FRAME_WAIT);
+        let mut frames = Stream::new(&device, BUFFERS, Some(FRAME_WAIT)).map_err(failed_to(CameraStep::Configure))?;
 
         let stopped = Arc::new(AtomicBool::new(false));
         let (is_stopped, stream) = (Arc::clone(&stopped), Arc::new(VideoStream::new()));
@@ -281,10 +322,8 @@ impl Capture {
                 // Held so that the node stays open while its frames are read.
                 let _device = device;
                 while !is_stopped.load(Ordering::Relaxed) {
-                    let stop = match frames.next() {
-                        // A frame the driver marks as damaged is skipped.
-                        Ok((_, about)) if about.flags.contains(BufferFlags::ERROR) => None,
-                        Ok((yuyv, _)) => match layout.convert(yuyv) {
+                    let stop = match frames.next_frame() {
+                        Ok((frame, _)) => match layout.convert(frame) {
                             Some(picture) => {
                                 on_event(Captured::Frame(CameraFrame {
                                     picture,
@@ -294,7 +333,7 @@ impl Capture {
                             }
                             None => Some(CameraError::ShortFrame {
                                 camera: name.clone(),
-                                bytes: yuyv.len(),
+                                bytes: frame.len(),
                                 whole: layout.bytes,
                             }),
                         },
@@ -417,7 +456,19 @@ mod unit_tests {
         // Two rows of two pixels, each row padded to six bytes.
         let yuyv = [10, 100, 20, 200, 0, 0, 30, 110, 40, 210];
 
-        let picture = Layout::new(2, 2, 6).unwrap().convert(&yuyv).unwrap();
+        let picture = Layout::new(2, 2, 6, Packing::Yuyv).unwrap().convert(&yuyv).unwrap();
+
+        assert_eq!((picture.size().width(), picture.size().height()), (2, 2));
+        assert_eq!(picture.luma().bytes(), [10, 20, 30, 40]);
+        assert_eq!(picture.chroma().bytes(), [105, 205]);
+    }
+
+    #[test]
+    fn uyvy_becomes_nv12_of_its_size() {
+        // The pixels of the YUYV case, U Y0 V Y1, each row padded to six bytes.
+        let uyvy = [100, 10, 200, 20, 0, 0, 110, 30, 210, 40];
+
+        let picture = Layout::new(2, 2, 6, Packing::Uyvy).unwrap().convert(&uyvy).unwrap();
 
         assert_eq!((picture.size().width(), picture.size().height()), (2, 2));
         assert_eq!(picture.luma().bytes(), [10, 20, 30, 40]);
@@ -434,7 +485,7 @@ mod unit_tests {
         ]
         .concat();
 
-        let picture = Layout::new(3, 3, 8).unwrap().convert(&yuyv).unwrap();
+        let picture = Layout::new(3, 3, 8, Packing::Yuyv).unwrap().convert(&yuyv).unwrap();
 
         assert_eq!(picture.luma().bytes(), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
         assert_eq!(picture.chroma().bytes(), [105, 205, 85, 185, 120, 220, 70, 170]);
@@ -444,21 +495,25 @@ mod unit_tests {
     fn a_converted_picture_is_packed_for_a_gpu_encoder() {
         let yuyv = [10, 100, 20, 200, 0, 0, 30, 110, 40, 210];
 
-        let picture = Layout::new(2, 2, 6).unwrap().convert(&yuyv).unwrap();
+        let picture = Layout::new(2, 2, 6, Packing::Yuyv).unwrap().convert(&yuyv).unwrap();
 
         assert_eq!(picture.packed(), Some([10, 20, 30, 40, 105, 205].as_slice()));
     }
 
     #[test]
     fn a_frame_cut_short_is_no_picture() {
-        assert!(Layout::new(2, 2, 6).unwrap().convert(&[0; 9]).is_none());
+        assert!(Layout::new(2, 2, 6, Packing::Yuyv).unwrap().convert(&[0; 9]).is_none());
     }
 
     #[test]
     fn a_size_no_frame_has_is_no_layout() {
-        assert_eq!(Layout::new(2, 2, 3), None, "rows closer than their pixels");
-        assert_eq!(Layout::new(0, 0, 0), None);
-        assert_eq!(Layout::new(2, 0, 4), None);
+        assert_eq!(
+            Layout::new(2, 2, 3, Packing::Yuyv),
+            None,
+            "rows closer than their pixels"
+        );
+        assert_eq!(Layout::new(0, 0, 0, Packing::Yuyv), None);
+        assert_eq!(Layout::new(2, 0, 4, Packing::Yuyv), None);
     }
 
     #[test]
@@ -497,7 +552,7 @@ mod unit_tests {
     }
 
     #[test]
-    fn a_camera_that_gives_no_yuyv_is_named_with_its_format() {
+    fn a_camera_that_gives_neither_yuyv_nor_uyvy_is_named_with_its_format() {
         let mut motion_jpeg = Format::new(1280, 720, FourCC::new(b"MJPG"));
         motion_jpeg.stride = 0;
 
@@ -538,8 +593,47 @@ mod unit_tests {
                 height: 480,
                 stride: 1280,
                 bytes: 614_400,
+                packing: Packing::Yuyv,
             })
         );
+    }
+
+    #[test]
+    fn a_uyvy_format_is_laid_out_as_the_camera_gives_it() {
+        let mut uyvy = Format::new(640, 480, FourCC::new(&UYVY));
+        uyvy.stride = 1280;
+
+        assert_eq!(
+            Layout::of(&uyvy, "Elgato Facecam"),
+            Ok(Layout {
+                width: 640,
+                height: 480,
+                stride: 1280,
+                bytes: 614_400,
+                packing: Packing::Uyvy,
+            })
+        );
+    }
+
+    #[test]
+    fn yuyv_is_asked_for_when_the_camera_offers_it_even_after_uyvy() {
+        let offered = [FourCC::new(&UYVY), FourCC::new(&YUYV)];
+
+        assert_eq!(Packing::asked(&offered), FourCC::new(&YUYV));
+    }
+
+    #[test]
+    fn uyvy_is_asked_for_when_the_camera_offers_it_and_no_yuyv() {
+        let offered = [FourCC::new(&UYVY), FourCC::new(b"MJPG")];
+
+        assert_eq!(Packing::asked(&offered), FourCC::new(&UYVY));
+    }
+
+    #[test]
+    fn yuyv_is_asked_for_when_the_camera_offers_neither() {
+        let offered = [FourCC::new(b"MJPG")];
+
+        assert_eq!(Packing::asked(&offered), FourCC::new(&YUYV));
     }
 
     #[test]

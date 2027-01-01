@@ -96,8 +96,8 @@ opt-level = 1
 # (livekit/rust-sdks pull request 1515, without H.265, with each frame's
 # rotation), and a loader for libwebrtc's own copies of PipeWire's
 # functions. Loaf's commits sit on livekit/rust-sdks.
-libwebrtc = { git = "https://github.com/Loaf-moe/rust-sdks", rev = "b755d1b086e98f8c267d406b11ee9b3977e77e90" }
-webrtc-sys = { git = "https://github.com/Loaf-moe/rust-sdks", rev = "b755d1b086e98f8c267d406b11ee9b3977e77e90" }
+libwebrtc = { git = "https://github.com/Loaf-moe/rust-sdks", rev = "52841ee5b8d2c690e0ef6844f9a07258e79e4a93" }
+webrtc-sys = { git = "https://github.com/Loaf-moe/rust-sdks", rev = "52841ee5b8d2c690e0ef6844f9a07258e79e4a93" }
 # libvpx's bindings generated with bindgen 0.72: the release's 0.68 emits
 # the structs without their fields under clang 23, and `vpx-rs` then
 # doesn't compile.

@@ -488,7 +488,7 @@ format.
 | Own camera to the encoder, macOS | none: VideoToolbox reads the camera's pixel buffer |
 | Own camera to the software encoder, macOS | one copy of the pixel buffer's planes into memory, one pass splitting the chroma pairs into the two planes OpenH264 takes |
 | Own camera to the screen, macOS | none: the same pixel buffer is drawn |
-| Own camera to the encoder, Linux, VA-API | one conversion (YUYV to NV12 by libyuv's `YUY2ToNV12`, with its rows packed as the encoder takes them; 0.054 ms a frame at 720p, measured there 2026-12-27), one copy into the encoder's GPU surface |
+| Own camera to the encoder, Linux, VA-API | one conversion (YUYV or UYVY to NV12 by libyuv's `YUY2ToNV12` or `UYVYToNV12`, with its rows packed as the encoder takes them; 0.054 ms a frame at 720p, measured there 2026-12-27), one copy into the encoder's GPU surface |
 | Own camera to the encoder, Linux, NVENC | the same conversion, one upload to the GPU |
 | Own camera to the software encoder, Linux | the same conversion, one pass splitting the chroma pairs into the two planes OpenH264 takes |
 | Own camera to the screen, Linux | one upload of the same NV12 picture |
@@ -607,7 +607,7 @@ line naming the backend is what a field report will carry.
 
 ## Follow-ups (not this PR)
 
-- **The Linux camera reads YUYV only.** A Logitech C920 gives 10 frames a
+- **The Linux camera reads YUYV and UYVY only.** A Logitech C920 gives 10 frames a
   second at 720p in YUYV and 30 in MJPEG (measured). Until the camera
   reads MJPEG, that camera sends 10 frames a second however it is encoded.
   This belongs with the Linux camera session.
