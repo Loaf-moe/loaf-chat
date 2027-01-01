@@ -32,7 +32,7 @@ docker run --rm -v "$PWD":/work -w /work -v loaf-lx-target:/target -e CARGO_TARG
 1. A camera unplugged between listing and starting: the chosen node is gone, and the first camera is captured, as a chosen camera the machine lacks is today. Test in Task 3.
 2. NV12 arriving as one buffer holding both planes, and as two buffers: both become frames. Test in Task 1.
 3. A node that reports an odd width or height: the chroma plane's size rounds up, and the picture is built or refused, never read past its buffer. Test in Task 1.
-4. The portal present but PipeWire's library missing: `CameraError::PipeWire` at `Connect` with its text, not `NoPortal`. Test in Task 4.
+4. The portal present but PipeWire's library missing: `CameraError::PipeWire` at `Connect` with its text. No portal and PipeWire not connecting: `CameraError::NoPortalNorPipeWire` with PipeWire's text. Tests in Task 4.
 5. The camera list read before access was granted: the portal refuses the connection, and the list is the system default alone (camera present) or empty (none), never an error shown. Test in Task 3.
 
 ---
@@ -52,6 +52,15 @@ pub(crate) enum Asked {
     Camera,
 }
 // NodeVideo::start's make_on_event: impl FnOnce() -> (Asked, OnEvent)
+
+/// Where `PipeWire` is reached.
+pub(crate) enum Remote {
+    /// On a connection handed over, as a portal's is.
+    Handed(OwnedFd),
+    /// The session's own.
+    Session,
+}
+// NodeVideo::start(remote: Remote, ..)
 
 pub(crate) enum NodeFrame<'buffer> {
     Gpu(GpuPicture),
@@ -91,19 +100,13 @@ pub(crate) enum NodeFrame<'buffer> {
 pub(crate) fn is_missing(error: &ashpd::Error) -> bool;   // PortalNotFound, or the bus's four names
 
 // device_access.rs
-pub enum Access { Allowed, Refused, Unanswered, NotAsked { text: String }, NoPortal }
-impl From<Result<(), ashpd::Error>> for Access            // Linux: the camera portal's answer
-
-// loaf-core CameraError
-#[error("the desktop has no camera portal")]
-NoPortal,
+impl From<Result<(), ashpd::Error>> for Access            // Linux: the camera portal's answer; a missing portal is Allowed
 ```
 
 - `GuardedDevice::Camera.access()` on Linux: `Camera::new()`, `request_access(Default::default())`, `.response()`; the microphone returns `Allowed` as now. The `expect(dead_code)` on `Access` goes.
-- `start_camera`: `Access::NoPortal => CameraError::NoPortal`.
-- Copy, Linux `cfg` beside the macOS lines: `CAMERA_REFUSED` = "The desktop portal denied loaf access to the camera."; `AccessNotAsked` = "The desktop's portal couldn't be asked for the camera: {text}."; `NoPortal` = "This desktop has no camera portal (org.freedesktop.portal.Camera)." under "camera didn't start".
+- Copy, Linux `cfg` beside the macOS lines: `CAMERA_REFUSED` = "The desktop portal denied loaf access to the camera."; `AccessNotAsked` = "The desktop's portal couldn't be asked for the camera: {text}.".
 
-- [ ] **Step 1: failing tests**: in `portal.rs`, `a_missing_service_interface_or_portal_is_missing` and `any_other_error_is_not_missing` (moved from the share's tests, asserting on `is_missing`); in `device_access.rs` (Linux): `a_granted_request_is_allowed`, `a_cancelled_request_is_refused` (`ashpd::Error::Response(ResponseError::Cancelled)`), `a_missing_portal_is_no_portal`, `any_other_portal_error_keeps_its_text` (`PortalError::NotAllowed("x")` gives `NotAsked` whose text contains "x").
+- [ ] **Step 1: failing tests**: in `portal.rs`, `a_missing_service_interface_or_portal_is_missing` and `any_other_error_is_not_missing` (moved from the share's tests, asserting on `is_missing`); in `device_access.rs` (Linux): `a_granted_request_is_allowed`, `a_cancelled_request_is_refused` (`ashpd::Error::Response(ResponseError::Cancelled)`), `a_missing_portal_is_allowed`, `any_other_portal_error_keeps_its_text` (`PortalError::NotAllowed("x")` gives `NotAsked` whose text contains "x").
 - [ ] **Step 2:** Docker, filters `portal` and `device_access`: fail.
 - [ ] **Step 3:** implement.
 - [ ] **Step 4:** Docker, same filters plus `screen_capture`: pass. On the Mac: `mise exec -- cargo nextest run --workspace --locked`: pass.
@@ -118,14 +121,14 @@ NoPortal,
 ```rust
 // linux/portal.rs
 /// What the portal says of cameras to an app it hasn't let in, or has.
-pub(super) enum Remote { Open(OwnedFd), Closed { has_camera: bool } }
-pub(super) fn remote() -> Result<Remote, CameraError>;   // blocks on the portal; NoPortal, AccessNotAsked
+pub(super) enum Reach { Open(pipewire_video::Remote), Closed { has_camera: bool } }
+pub(super) fn reach() -> Reach;   // blocks on the portal; no portal is Open(Remote::Session)
 
 // linux/nodes.rs
 pub(super) struct Node { pub id: u32, pub name: String }
 pub(super) struct Nodes(Vec<Node>);
 impl Nodes {
-    pub(super) fn read(remote: OwnedFd) -> Result<Self, PipeWireError>;   // registry, until `done`
+    pub(super) fn read(remote: &Remote) -> Result<Self, PipeWireError>;   // registry, until `done`; a handed fd is cloned
     fn of(globals: impl IntoIterator<Item = (u32, Vec<(String, String)>)>) -> Self;
     pub(super) fn listed(&self) -> Cameras;
     pub(super) fn chosen(&self, choice: &CameraChoice) -> Result<&Node, CameraError>;   // NoCamera when empty
@@ -133,7 +136,7 @@ impl Nodes {
 ```
 
 - A node is a camera when `media.role` is `Camera`. Its name is `node.description`, else `node.nick`, else `node.name`. An id seen twice is one camera.
-- `Remote::Closed` is any refusal of `OpenPipeWireRemote` that isn't a missing portal; `has_camera` is `IsCameraPresent` (false when it can't be read).
+- `Reach::Closed` is any refusal of `OpenPipeWireRemote` that isn't a missing portal; `has_camera` is `IsCameraPresent` (false when it can't be read).
 - `list()`: `Open` gives `Nodes::read(..).listed()`; `Closed { has_camera: true }` gives `Cameras::default()` with the select's system default row; `false` or any error gives `Cameras::default()` (errors logged at debug). Check what the select shows for an empty `Cameras` in `call_settings_panel.rs`; if it can't tell "a camera, unnamed" from "none", add that to `Cameras` in core with its own constructor and a core test.
 - `read` blocks on the portal with the runtime `screen_capture/linux.rs` uses for `ashpd`.
 
@@ -160,13 +163,14 @@ pub struct Capture;      impl Capture { pub fn start(choice: &CameraChoice, on_e
 PipeWire { camera: String, step: PipeWireStep, text: String },
 ```
 
-- `Capture` holds the `NodeVideo`. `start`: `remote()`; `Closed` is `AccessRefused` (with a camera) or `NoCamera`; `Nodes::read` on a clone of the fd; `chosen`; `NodeVideo::start(fd, node.id, 30, || (Asked::Camera, handler))`.
+- `Capture` holds the `NodeVideo`. `start`: `reach()`; `Closed` is `AccessRefused` (with a camera) or `NoCamera`; `Nodes::read`; `chosen`; `NodeVideo::start(remote, node.id, 30, || (Asked::Camera { size: 1280 by 720 }, handler))`.
+- On `Remote::Session`, a `PipeWireError::NotLoaded` or `NotConnected` is `CameraError::NoPortalNorPipeWire { text }`; copy: "This desktop has no camera portal (org.freedesktop.portal.Camera), and PipeWire didn't connect: {text}." under "camera didn't start".
 - The handler: `Nv12` copies both planes row by row into one packed buffer and builds `Nv12Picture::from_packed`; `Yuy2` converts with `yuy2_to_nv12` as today; `Ended(Finished)` is `Captured::Stopped(Disconnected { camera })`; `Ended(Failed(e))` is `CameraError::PipeWire { step: Capture, .. }`. A frame whose picture can't be built is skipped and logged once for a run.
 - `impl From<(camera name, PipeWireError)>`-shaped conversion via a small struct, as `Failure` is today: `NotLoaded` and `NotConnected` at `Connect`, `Stream` at `Capture`.
 - Removed from `CameraError` with their copy and match arms: `NotPermitted`, `UnusableFrameSize`, `ShortFrame`, `ThreadNotStarted`. `WrongFormat`, `Failed`, `CameraStep`, `InUse`, `Disconnected`, `SessionRefused`, `StoppedWithoutError` stay (macOS produces them).
 - Copy: `PipeWire` at `Connect` = "{camera} couldn't be opened: {text}."; at `Capture` = "{camera} stopped: {text}.".
 
-- [ ] **Step 1: failing tests** in `linux.rs`: `nv12_with_padded_rows_becomes_a_packed_picture` (4 by 2, stride 8: packed bytes are the 8 luma then 4 chroma bytes, colour kept), `yuy2_becomes_nv12_of_its_size` (kept from today), `a_picture_of_odd_size_keeps_its_last_row_and_column` (kept), `a_node_that_goes_away_is_a_disconnected_camera`, `a_pipewire_failure_keeps_its_step_and_text` (`NotLoaded("x")` gives `PipeWire { step: Connect, text: "x" }`; `Stream("y")` gives `Capture`), `a_closed_remote_is_refused_or_no_camera`.
+- [ ] **Step 1: failing tests** in `linux.rs`: `nv12_with_padded_rows_becomes_a_packed_picture` (4 by 2, stride 8: packed bytes are the 8 luma then 4 chroma bytes, colour kept), `yuy2_becomes_nv12_of_its_size` (kept from today), `a_picture_of_odd_size_keeps_its_last_row_and_column` (kept), `a_node_that_goes_away_is_a_disconnected_camera`, `a_pipewire_failure_keeps_its_step_and_text` (`NotLoaded("x")` gives `PipeWire { step: Connect, text: "x" }`; `Stream("y")` gives `Capture`), `a_closed_remote_is_refused_or_no_camera`, `with_no_portal_a_pipewire_that_doesnt_connect_names_both`.
 - [ ] **Step 2:** Docker, filter `camera`: fail.
 - [ ] **Step 3:** implement; delete the `v4l` code and its tests; remove the `v4l` line from `Cargo.toml`, run `mise exec -- cargo metadata --format-version 1 > /dev/null` to rewrite the lock, and confirm with `git diff Cargo.lock` that only `v4l` and crates only it used left.
 - [ ] **Step 4:** Docker: `cargo nextest run --workspace --locked --build-jobs 1` and `cargo clippy --workspace --all-targets --locked -- -D warnings`: pass. Mac: full suite and `mise run lint`: pass.

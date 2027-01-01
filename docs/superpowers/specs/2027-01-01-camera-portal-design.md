@@ -23,15 +23,21 @@ person, then hands over a connection to PipeWire that shows only cameras.
 
 - MJPEG and rates above 30 (card 10639003824, Not now). The formats the
   stream offers a camera are one list, where MJPEG is added later.
+- UYVY cameras (card 10651044069, Not now; Chris, 2027-01-01: "Add
+  another card"). It needs libyuv's `UYVYToNV12` bound in the LiveKit fork.
 - A Flatpak manifest. The camera portal needs nothing in it.
 - Any change to the UI, the core's camera states, or macOS.
 
 ## Decided by Chris
 
-- `v4l` is removed, not kept as a fallback (2027-01-01: "Then yeet"). A
-  desktop with no camera portal or no PipeWire has no camera in Loaf, and
-  says so. The camera portal doesn't depend on Wayland, so X11 desktops
-  with `xdg-desktop-portal` and PipeWire are served.
+- `v4l` is removed, not kept as a fallback (2027-01-01: "Then yeet"). The
+  camera portal doesn't depend on Wayland, so X11 desktops are served.
+- A desktop with no camera portal is served by connecting to the
+  session's PipeWire directly (2027-01-01: "Portal -> PipeWire fallback").
+  A person in the loaf.moe room runs no portal and does run PipeWire.
+  Outside a sandbox PipeWire shows its cameras to any app that connects;
+  the Flatpak always has the portal. A desktop with neither has no camera
+  in Loaf, and says so.
 
 ## Proposed and approved (Chris, 2027-01-01)
 
@@ -44,8 +50,9 @@ person, then hands over a connection to PipeWire that shows only cameras.
 2. **Copy** (all in `messages.rs`, Linux only):
    - denied, under "camera blocked": "The desktop portal denied loaf
      access to the camera."
-   - no portal, under "camera didn't start": "This desktop has no camera
-     portal (org.freedesktop.portal.Camera)."
+   - no portal and no PipeWire, under "camera didn't start": "This
+     desktop has no camera portal (org.freedesktop.portal.Camera), and
+     PipeWire didn't connect: <PipeWire's text>."
    - the portal failed otherwise: "The desktop's portal couldn't be asked
      for the camera: <its text>."
    - PipeWire failed: "<camera> couldn't be opened: <PipeWire's text>."
@@ -80,7 +87,7 @@ today: there is no one settings page to open across desktops.
 |---|---|---|
 | granted | `Allowed` | the camera starts |
 | `ResponseError::Cancelled` | `Refused` | "camera blocked" |
-| nothing answers as the portal | new `Access::NoPortal` | "camera didn't start", the no-portal line |
+| nothing answers as the portal | `Allowed`: nothing guards the camera, and PipeWire is asked directly | the camera starts |
 | any other error | `NotAsked { text }` | "camera didn't start", the portal's text |
 
 An app outside a sandbox is granted without a dialog; that is the
@@ -88,8 +95,11 @@ portal's behaviour, not ours.
 
 ### The cameras (`platform/camera/linux.rs` and `linux/`)
 
-- `linux/portal.rs`: `OpenPipeWireRemote` (fails until access was
-  granted) and `IsCameraPresent`. The test for "nothing answers as the
+- `linux/portal.rs`: where the cameras are reached. With a portal,
+  `OpenPipeWireRemote` (fails until access was granted) and
+  `IsCameraPresent`; with none, the session's own PipeWire
+  (`pipewire_video::Remote::Session`, which `NodeVideo` and the node list
+  connect to with no descriptor). The test for "nothing answers as the
   portal" is the one `screen_capture/linux/portal.rs` has; it moves to a
   place both use.
 - `linux/nodes.rs`: the camera nodes on that connection, read once
@@ -128,7 +138,9 @@ defaults today.
 - Kept and now also produced on Linux: `AccessRefused`, `AccessNotAsked`,
   `NoCamera`, `Disconnected` (the node went away: `NodeEnd::Finished`),
   `CaptureLost`, `NotEncoded`.
-- New: `NoPortal`; `PipeWire { camera, step, text }` with the
+- New: `NoPortalNorPipeWire { text }` (no portal answers and the
+  session's PipeWire didn't connect, with PipeWire's text);
+  `PipeWire { camera, step, text }` with the
   `PipeWireStep` the share has (`PipeWireError` and `NodeEnd::Failed`
   arrive whole).
 - Removed with `v4l`, having no producer left: `NotPermitted`,
