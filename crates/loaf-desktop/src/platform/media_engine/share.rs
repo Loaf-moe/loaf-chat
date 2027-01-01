@@ -16,21 +16,11 @@ use loaf_core::calls::ShareQuality;
 use loaf_core::ports::media_engine::ShareUnsent;
 use tokio::sync::{oneshot, watch};
 
-/// The share's picture on Linux: encoded here, and sent as H.264.
-#[cfg(target_os = "linux")]
-mod linux;
-/// The share's picture on macOS: encoded by `LiveKit`.
-#[cfg(target_os = "macos")]
-mod macos;
+/// The share's picture: encoded here, and sent as H.264.
+mod picture;
 
-#[cfg(target_os = "linux")]
-use self::linux::Picture;
-#[cfg(target_os = "linux")]
-pub(super) use self::linux::start_share;
-#[cfg(target_os = "macos")]
-use self::macos::Picture;
-#[cfg(target_os = "macos")]
-pub(super) use self::macos::start_share;
+use self::picture::Picture;
+pub(super) use self::picture::start_share;
 use super::is_unanswered;
 use crate::platform::screen_capture::{CaptureEnd, SOUND_CHANNELS, SOUND_RATE, ScreenCapture};
 use crate::ui::video::VideoFeed;
@@ -129,6 +119,15 @@ pub(super) enum ShareStart {
     StoppedMeanwhile,
 }
 
+/// Whether a share's sound is sent.
+#[derive(Clone, Copy)]
+enum SoundSent {
+    /// It has a track of its own.
+    Track,
+    /// The capture has no sound, so the share has no sound track.
+    None,
+}
+
 /// A share that is captured and sent.
 pub(super) struct StartedShare {
     /// The capture; stopping it stops the share.
@@ -137,8 +136,9 @@ pub(super) struct StartedShare {
     feed: VideoFeed,
     /// The picture on its way out.
     picture: Picture,
-    /// Keeps the picture published with the encoder that takes it, and
-    /// resolves with why the share is over; `None` once it has.
+    /// Whether the share's sound is sent.
+    sound: SoundSent,
+    /// Resolves with why the share is over; `None` once it has.
     sending: Option<BoxFuture<'static, ShareOver>>,
     /// Ends `sending` once the picture is no longer being published.
     stop: oneshot::Sender<()>,
@@ -157,21 +157,22 @@ impl StartedShare {
         self.capture.pick_again();
     }
 
-    /// Captures at `quality` from here on.
+    /// Captures and encodes at `quality` from here on.
     pub(super) fn set_quality(&self, quality: ShareQuality) {
         self.capture.set_quality(quality);
-        #[cfg(target_os = "linux")]
         self.picture.encode_at(quality);
     }
 
-    /// Whether the backend is meant to have the share's picture: `false`
-    /// while it is published again with another encoder.
-    pub(super) fn has_picture_published(&self) -> bool {
-        self.picture.is_published()
+    /// The sources of the tracks the share has published: its picture's,
+    /// and its sound's where the capture has sound.
+    pub(super) const fn sources(&self) -> &'static [TrackSource] {
+        match self.sound {
+            SoundSent::Track => &SHARE_SOURCES,
+            SoundSent::None => &[TrackSource::Screenshare],
+        }
     }
 
-    /// Resolves with why the share is over, once it is. Polling it is what
-    /// keeps the picture published with the encoder that takes it.
+    /// Resolves with why the share is over, once it is.
     pub(super) fn poll_over(&mut self, cx: &mut Context<'_>) -> Poll<ShareOver> {
         let Some(sending) = &mut self.sending else {
             return Poll::Pending;
@@ -189,7 +190,6 @@ impl StartedShare {
         let _already_over = self.stop.send(());
         tokio::spawn(async move {
             if let Some(sending) = self.sending {
-                // A picture being published again is taken away once it is.
                 sending.await;
             }
             unpublish(&self.participant, &SHARE_SOURCES).await;

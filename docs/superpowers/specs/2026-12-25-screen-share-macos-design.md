@@ -173,28 +173,30 @@ Which encoder:
    encode per frame, and not enough for the larger sizes at 60 frames a
    second.
 
-"Source" is the content's own size, never scaled (Chris, 2026-12-25:
-"Source means source. If you can't display source don't offer it. If the
-limitation is hardware encoder, just fall back to software."):
+Changed 2027-01-01: the share is encoded by `loaf-codecs`, as every
+picture Loaf sends is, and no longer by libwebrtc (Chris: "I want a
+unified encode and playback system"). What follows replaces the VP8
+path this doc first had for pictures past 4096 pixels.
 
+- Each frame's pixel buffer goes to `loaf_codecs::Encoder`, which opens
+  VideoToolbox for it, and LiveKit sends the H.264 as it is. The
+  pipeline is the one the Linux share has
+  (`media_engine/share/picture.rs`).
 - Measured 2026-12-25 on an M2 Max under macOS 27: VideoToolbox makes a
   hardware H.264 encoder for a picture up to 4096 pixels on each side
   (4096 by 2560 and 2304 by 4096 are taken; 4098 by 1000, 4112 by 2580
-  and 5120 by 2880 get no encoder). The software H.264 in the build
-  (OpenH264) stops at the same level, so it is no fallback.
-- A picture longer than 4096 pixels on a side is sent as VP8 in software,
-  at its own size: libvpx at its realtime setting encoded 5120 by 2880
-  at about 80 frames a second on the same machine. It costs a conversion
-  to I420 and a software encode for each frame.
-- The encoder follows the frames' size. The first frame decides how the
-  picture is published; when a new pick or a new resolution moves the
-  size across 4096, the picture is unpublished and published again with
-  the other encoder, and the others see the share end and start. The
-  sound's track stays.
-- VP8 takes up to 16383 pixels a side, more than any screen, so "source"
-  is always offered.
-- That the backend and Element Call take a share in each codec is checked
-  in the real call.
+  and 5120 by 2880 get no encoder).
+- The capture is kept within that: content with a side longer than 4096
+  pixels is scaled by the system, on the GPU, to fit 4096 with its shape
+  kept (`CaptureLimits::max_side`, from
+  `loaf_codecs::HARDWARE_ENCODED_SIDE`), so every share is encoded in
+  hardware. "Source" is the content's own size up to there: a 5120 by
+  2880 screen is shared at 4096 by 2304. This replaces "fall back to
+  software" (Chris, 2026-12-25) under "hardware codecs are the standard".
+- The encoder follows each picture's size by itself, so a new pick or
+  another resolution publishes nothing again.
+- A frame whose pixel buffer isn't NV12 or names no matrix ends the
+  share with `ShareError::NotEncoded` and why.
 
 Bitrates beyond LiveKit's presets are ours to set: this doc's numbers are
 1.5 Mbit/s for 720p, 3 for 1080p, 5 for 1440p and 8 for source at 30
@@ -205,7 +207,7 @@ frames a second, 0.6 times that at 15 and 1.5 times at 60.
 | Path | Copies and conversions |
 |---|---|
 | The share to the encoder | none: the system scales the content to the size asked for on the GPU, and VideoToolbox encodes the pixel buffer as it is |
-| A share longer than 4096 pixels on a side | one conversion to I420 and a software VP8 encode for each frame |
+| A share longer than 4096 pixels on a side | none: the system scales it to fit 4096 on the GPU, as above |
 | The share to the sharer's own screen | none: the same pixel buffer is drawn |
 | The share's sound | one pass per buffer, read where the system put it: 32-bit float in two planes to interleaved 16-bit, the only form `NativeAudioSource` takes, into a buffer the capture keeps. No allocation per buffer and no queue of ours: each 10 ms goes to the track from the capture's queue, and WebRTC copies it once |
 | A screen that isn't changing | nothing: the system sends no frame |
@@ -457,25 +459,18 @@ reported.
 - The share's tracks are taken away by what the backend has published
   now, not by the names they were published under: a reconnect that
   restarts the connection publishes them again under new names.
-- The newest frame is kept and sent again once the picture is published
-  (and published again): the system takes no new frame until the content
-  changes, and a frame sent before the track existed reached no one.
-- A frame is sent only while the picture is published with the encoder
-  that takes its size; otherwise it is kept as the newest and sent once
-  the picture is published again, so no encoder is handed a frame it
-  refuses.
+- The newest picture is kept by the share's encoder, and encoded again
+  as a keyframe when the fork reports that one is wanted: the system
+  takes no new frame until the content changes.
 - While the connection is closed for leaving, the picker and the capture
   are dropped first.
 - The connection holds one share state: off, starting (with whether it
-  is still wanted) or on. A share that is on owns the task that keeps
-  its picture published with the encoder that takes it; stopping lets a
-  publish in flight finish, then takes the tracks away.
+  is still wanted) or on. A share that is on owns the task that
+  resolves with why it is over.
 - The share's sound track has no queue: the capture hands over 10 ms at
   a time as it is heard, and the track takes it on the capture's queue.
-- Changing the content keeps the tracks; the picture's size may change.
-  A size that moves across 4096 pixels on a side publishes the picture
-  again with the other encoder (see "Source" under Approaches); if the
-  backend doesn't take it again the share ends with why.
+- Changing the content keeps the tracks; the picture's size may change,
+  and the encoder follows it.
 - `ShareError::Unavailable` is a system whose screen isn't captured: the
   control is disabled there, and a start that reaches the adapter anyway
   ends with it. No system Loaf runs on is one since Linux shares.
@@ -485,8 +480,8 @@ reported.
 - While a connection reconnects the share's state is kept and capture
   goes on; when the room is connected again the adapter reads whether
   both tracks are still published and reports `ShareNotSentAgain` if not,
-  as it does for the camera. A picture that is being published again
-  with the other encoder at that moment is not counted as missing.
+  as it does for the camera. A share whose capture has no sound has no
+  sound track, and none is counted as missing.
 - How the share is published (codec, bitrate) and how a change of
   resolution or frame rate reaches a running share: see "Resolution and
   frame rate" under Approaches.
@@ -543,8 +538,8 @@ again and stopped.
   source and gives its surface; `CaptureEnd` and the fork's failure become
   `ShareError` or "the person ended it" through `From`.
 - `platform/media_engine/share.rs`: the share's two tracks and its
-  switch. Frames go to the track's `NativeVideoSource` and to the share's
-  `VideoFeed`; sound goes to a `NativeAudioSource` (48 kHz, 2 channels).
+  switch. Frames go to the share's encoder (`share/picture.rs`) and to
+  the share's `VideoFeed`; sound goes to a `NativeAudioSource` (48 kHz, 2 channels).
   The share is in `Pictures` as this device's screen while it is on.
 - On Linux `screen_sharing()` was `Unavailable` until
   [Linux shared](2026-12-27-screen-share-linux-design.md).

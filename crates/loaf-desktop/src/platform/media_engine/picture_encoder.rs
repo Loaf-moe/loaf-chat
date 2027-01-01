@@ -249,10 +249,6 @@ impl PictureEncoder {
     /// Has the newest picture encoded as a keyframe, again when no other
     /// waits, for a track whose pictures stop coming while nothing in them
     /// changes. Nothing is encoded when no picture was yet.
-    #[cfg_attr(
-        not(any(target_os = "linux", test)),
-        expect(dead_code, reason = "only the Linux screen share stops getting pictures")
-    )]
     pub(super) fn encode_newest_as_keyframe(&self) {
         self.shared.change(|waiting| waiting.is_keyframe_wanted = true);
     }
@@ -260,10 +256,6 @@ impl PictureEncoder {
     /// Encodes as `config` says from here on, with an encoder opened for
     /// it on the same thread once the picture being encoded is done. It
     /// starts with the newest picture, as a keyframe.
-    #[cfg_attr(
-        not(any(target_os = "linux", test)),
-        expect(dead_code, reason = "only the Linux screen share changes how it is encoded")
-    )]
     pub(super) fn encode_as(&self, config: impl Fn(Size, Colour) -> EncoderConfig + Send + 'static) {
         self.shared.change(|waiting| waiting.config = Some(Box::new(config)));
     }

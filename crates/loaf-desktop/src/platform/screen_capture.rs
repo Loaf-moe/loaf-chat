@@ -21,8 +21,8 @@ pub enum CaptureEvent<'sound> {
     /// reported once the first pick is captured, and again once a new pick
     /// or another quality has been taken.
     #[cfg_attr(
-        all(target_os = "linux", not(test)),
-        expect(dead_code, reason = "the Linux share's encoder reads each picture's own size")
+        any(target_os = "macos", not(test)),
+        expect(dead_code, reason = "the share's encoder reads each picture's own size")
     )]
     Sized {
         /// The width.
@@ -37,7 +37,10 @@ pub enum CaptureEvent<'sound> {
     Sound(&'sound [i16]),
     /// The content's sound isn't captured, so the share has none:
     /// reported before the first [`CaptureEvent::Sized`].
-    #[cfg(target_os = "linux")]
+    #[cfg_attr(
+        all(target_os = "macos", not(test)),
+        expect(dead_code, reason = "ScreenCaptureKit captures the content's sound with it")
+    )]
     NoSound,
     /// The capture is over. Reported once.
     Ended(CaptureEnd),

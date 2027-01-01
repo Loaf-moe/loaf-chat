@@ -45,7 +45,6 @@ core interface and the UI the macOS share already has.
 - A picker Loaf draws; patches to desktops' portals.
 - The camera through the camera portal: its own session.
 - A Flatpak manifest: this repository has none yet.
-- Moving the macOS share's encoder (PR 56's spec, "The screen share").
 - Any new screen, control or wire.
 
 ## Anti-goals
@@ -145,7 +144,7 @@ hardware can.
 1. **`loaf-codecs`, pre-encoded (Chris's rule, 2026-12-27: hardware encode
    and decode by default, software where the machine can't).** The
    encoder is VA-API on Intel and AMD and NVENC on NVIDIA.
-2. **libwebrtc's encoders**, as the macOS share. Rejected: the Linux build
+2. **libwebrtc's encoders**, as the macOS share had then. Rejected: the Linux build
    of libwebrtc has no hardware encoder, so every share would be encoded
    in software.
 
@@ -195,9 +194,8 @@ app that a keyframe is wanted only as a frame goes through it
 (`take_keyframe_request`, read once per frame by the camera's adapter). So
 someone who joins while the shared screen is still, or who lost the last
 frame, asks for a keyframe and nothing answers until the content changes.
-On macOS libwebrtc's own encoder answers. On Linux the share keeps its
-newest picture (the converted NV12, one GPU buffer or one picture in
-memory) to encode again as a keyframe, and the fork reports when one is
+The share keeps its newest picture (on Linux the converted NV12, one
+GPU buffer or one picture in memory; on macOS the pixel buffer) to encode again as a keyframe, and the fork reports when one is
 wanted (Chris, 2026-12-27: "Yes, C++ in the fork"; chosen over a timer of
 ours and over a keyframe only when someone subscribes).
 
@@ -379,11 +377,12 @@ system with no capture at all, which Linux no longer is.
   linked; `module-loopback`, a filter-chain sink and `module-echo-cancel`
   are not; EasyEffects makes no playback node of its own.) Sound is handed
   on 10 ms at a time, as the macOS capture hands it. A capture with no
-  sound says so (`CaptureEvent::NoSound`, Linux only) before it says it
+  sound says so (`CaptureEvent::NoSound`) before it says it
   is captured, and the share then publishes no sound track.
 - `media_engine/share.rs`: the sound's track, the switch, the started
-  share and its stop stay shared. The picture is sent by platform:
-  `share/macos.rs` as before; `share/linux.rs` pre-encoded through
+  share and its stop stay shared. The picture is sent by
+  `share/picture.rs` on both systems (since 2027-01-01, when the macOS
+  share moved onto it): pre-encoded through
   `loaf_codecs::Encoder` on a thread of its own, by the adapter the
   camera uses (`picture_encoder.rs`, renamed from `camera_encoder.rs`).
   The encoder follows each picture's size by itself, so a new pick or

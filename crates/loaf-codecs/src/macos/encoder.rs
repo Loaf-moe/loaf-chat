@@ -19,6 +19,12 @@ use crate::picture::{Bitrate, CapturedPicture};
 /// any call, so a keyframe is sent only when a viewer needs one.
 const FRAMES_BETWEEN_KEYFRAMES: i32 = i32::MAX;
 
+/// The longest side, in pixels, `VideoToolbox` encodes as H.264 in
+/// hardware: on an M2 Max under macOS 27 it takes 4096 by 2560 and 2304
+/// by 4096 and makes no encoder for 4098 by 1000. A capture is kept
+/// within it, so that its pictures are encoded in hardware.
+pub const HARDWARE_ENCODED_SIDE: u32 = 4096;
+
 /// An H.264 encoder in VideoToolbox.
 pub(crate) struct VideoToolboxEncoder {
     /// VideoToolbox's session.
@@ -179,6 +185,30 @@ mod unit_tests {
     /// The kinds of the units in `stream`.
     fn kinds(stream: &[u8]) -> Vec<Option<UnitKind>> {
         annex_b::units(stream).map(UnitKind::of).collect()
+    }
+
+    /// An encoder of `width` by `height`, when `VideoToolbox` makes one.
+    fn encoder_of(width: u32, height: u32) -> Result<VideoToolboxEncoder, BackendError> {
+        let size = Size::new(width, height).unwrap();
+        let rate = FrameRate::new(30).unwrap();
+        VideoToolboxEncoder::open(&EncoderConfig::new(size, BT709, rate, Bitrate::new(8_000_000).unwrap()))
+    }
+
+    #[test]
+    fn a_picture_as_long_as_the_hardware_takes_is_encoded() {
+        for (width, height) in [(HARDWARE_ENCODED_SIDE, 2304), (2304, HARDWARE_ENCODED_SIDE)] {
+            let mut encoder = encoder_of(width, height).unwrap();
+            let picture = PixelBuffer::patterned(Size::new(width, height).unwrap(), 1);
+
+            let frame = encoder.encode(&CapturedPicture::PixelBuffer(picture), Keyframe::Forced);
+
+            assert!(frame.unwrap().is_some(), "{width} by {height}");
+        }
+    }
+
+    #[test]
+    fn a_picture_longer_than_the_hardware_takes_gets_no_encoder() {
+        assert!(encoder_of(HARDWARE_ENCODED_SIDE + 2, 1000).is_err());
     }
 
     #[test]

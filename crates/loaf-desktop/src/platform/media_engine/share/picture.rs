@@ -1,6 +1,6 @@
-//! The share's picture on Linux: each captured picture is encoded here as
-//! H.264, in hardware where the machine has it, and `LiveKit` sends the
-//! encoded frames as they are.
+//! The share's picture on its way out: each captured picture is encoded
+//! here as H.264, in hardware where the machine has it, and `LiveKit`
+//! sends the encoded frames as they are.
 
 use alloc::sync::{Arc, Weak};
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -20,7 +20,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
 
 use super::{
-    FIRST_SIZE, SHARE_ENCODING, SHARE_SOURCES, SHARE_TRACK, ShareOver, ShareSound, ShareStart, ShareSwitch,
+    FIRST_SIZE, SHARE_ENCODING, SHARE_SOURCES, SHARE_TRACK, ShareOver, ShareSound, ShareStart, ShareSwitch, SoundSent,
     StartedShare, make_sound, share_unsent, sound_options, unpublish,
 };
 use crate::platform::media_engine::picture_encoder::{NotEncoded, PictureEncoder};
@@ -162,16 +162,6 @@ impl Picture {
         }
     }
 
-    /// Whether the backend is meant to have the picture: always, once the
-    /// share has started.
-    #[expect(
-        clippy::unused_self,
-        reason = "the macOS picture's answer changes while it is published again"
-    )]
-    pub(super) const fn is_published(&self) -> bool {
-        true
-    }
-
     /// The picture's track, and how it is published: as the one H.264
     /// stream the encoder makes, up to the largest choice.
     fn track(&self) -> (LocalVideoTrack, TrackPublishOptions) {
@@ -264,6 +254,11 @@ pub(in crate::platform::media_engine) async fn start_share(
         capture,
         feed,
         picture,
+        sound: if is_silent.load(Ordering::Relaxed) {
+            SoundSent::None
+        } else {
+            SoundSent::Track
+        },
         sending: Some(sending.boxed()),
         stop,
         participant,

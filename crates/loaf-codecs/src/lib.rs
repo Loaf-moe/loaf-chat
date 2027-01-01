@@ -38,6 +38,8 @@ pub use linux::gpu_picture::{DrmFormat, GpuNv12Picture, GpuPicture, GpuPlane};
 pub use linux::vaapi_converter::GpuConverter;
 #[cfg(target_os = "macos")]
 pub use macos::bridge::PixelBuffer;
+#[cfg(target_os = "macos")]
+pub use macos::encoder::HARDWARE_ENCODED_SIDE;
 pub use picture::{
     Bitrate, CapturedPicture, Codec, DecodedPicture, FrameRate, I420Picture, Nv12Picture, Plane, Size, Timestamp,
 };

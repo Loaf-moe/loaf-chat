@@ -921,15 +921,14 @@ impl LiveKitConnection {
         }
     }
 
-    /// Whether the backend lacks a track of a share that is sent. A
-    /// picture being published again isn't counted: it reports its own
-    /// failure.
+    /// Whether the backend lacks a track of a share that is sent: its
+    /// picture's, or its sound's where the share has sound.
     fn has_lost_share(&mut self) -> bool {
         let Share::On(shared) = &mut self.share else {
             return false;
         };
-        let has_picture = shared.get_mut().has_picture_published();
-        (has_picture && !self.publishes(TrackSource::Screenshare)) || !self.publishes(TrackSource::ScreenshareAudio)
+        let sources = shared.get_mut().sources();
+        sources.iter().any(|source| !self.publishes(*source))
     }
 
     /// Queues the pictures when they differ from the ones reported last.

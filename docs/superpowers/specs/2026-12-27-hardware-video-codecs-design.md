@@ -193,11 +193,15 @@ side. Loaf uses both.
 
 ### The screen share
 
-Screen share on macOS keeps the encoder it has: H.264 through the fork's
-VideoToolbox encoder, VP8 in software past the 4096 pixels the hardware
-takes. That is hardware first with a software fallback, through
-libwebrtc, which meets Chris's rule. Receiving a screen share goes
-through `loaf-codecs` like any video.
+A screen share is sent the way the camera is, on every system: its
+pictures go to `loaf_codecs::Encoder` on a thread of the share's, and
+LiveKit sends the H.264 as it is (Chris, 2027-01-01: "I want a unified
+encode and playback system... Loaf codec's job is to own the process").
+There is one pipeline, `media_engine/share/picture.rs`; a system differs
+only in how its capture hands over a picture (a pixel buffer on macOS, a
+GPU buffer or NV12 in memory on Linux). libwebrtc encodes no video of
+Loaf's. Receiving a screen share goes through `loaf-codecs` like any
+video.
 
 ## The crate
 
