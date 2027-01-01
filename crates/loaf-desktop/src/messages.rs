@@ -373,6 +373,17 @@ pub const DEV_MODE: &str = "dev mode";
 pub const DEV_MODE_HINT: &str = "Shows tools for looking inside Loaf, like a message's source.";
 /// The menu row that shows a message's event as the server sent it.
 pub const VIEW_SOURCE: &str = "View source";
+/// The action, and the message menu's row, that starts a reply to a
+/// message.
+pub const REPLY: &str = "Reply";
+/// What leads the name of the person a reply is to, over the box.
+pub const REPLYING_TO: &str = "Replying to ";
+/// The switch over the box while a reply mentions its author.
+pub const PING_ON: &str = "@ ON";
+/// The switch over the box while a reply leaves its author unmentioned.
+pub const PING_OFF: &str = "@ OFF";
+/// The button that stops writing a reply, keeping what was typed.
+pub const CANCEL_REPLY: &str = "Cancel reply";
 /// Over a message's event in its source.
 pub const EVENT_SOURCE: &str = "Source";
 /// Over the latest edit of a message in its source.
@@ -973,12 +984,6 @@ pub fn written_date(day: Date) -> String {
     NaiveDate::from(day).format("%b %-d, %Y").to_string()
 }
 
-/// An emote's line: the person's name, then what they did.
-#[must_use]
-pub fn emote(name: &str, action: &str) -> String {
-    format!("{name} {action}")
-}
-
 /// Why `server` didn't hand over a channel's newest messages.
 #[must_use]
 pub fn couldnt_load_messages(server: &str, error: &LoadError) -> String {
@@ -991,6 +996,33 @@ pub fn couldnt_load_older_messages(server: &str, error: &LoadError) -> String {
     format!("Couldn't load older messages: {}.", request_cause(server, error))
 }
 
+/// What the line above a reply says while the message it answers loads.
+pub const REPLY_LOADING: &str = "Loading the message this replies to…";
+/// What the line above a reply says when the message it answers was
+/// deleted.
+pub const REPLY_DELETED: &str = "Replying to a deleted message";
+/// What a reply's line shows for an image it answers.
+pub const REPLY_IMAGE: &str = "image";
+/// What a reply's line shows for a message it can't glimpse.
+pub const REPLY_OTHER: &str = "a message";
+
+/// Why `server` didn't hand over the message a reply answers.
+#[must_use]
+pub fn couldnt_load_replied_to(server: &str, error: &LoadError) -> String {
+    format!(
+        "Couldn't load the message this replies to: {}.",
+        request_cause(server, error)
+    )
+}
+
+/// What a reply's line shows for an emote it answers: `name`'s `action`.
+#[must_use]
+pub fn replied_emote(name: &str, action: &str) -> String {
+    format!("* {name} {action}")
+}
+
+/// The button that takes a message list back to its newest message.
+pub const JUMP_TO_LATEST: &str = "Jump to latest";
 /// The send button's label.
 pub const SEND: &str = "Send";
 /// The button that takes a failed message out of the queue.

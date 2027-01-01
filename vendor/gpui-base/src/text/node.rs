@@ -830,6 +830,14 @@ pub struct TextMark {
     pub link: Option<LinkMark>,
     /// A spoiler (`<span data-mx-spoiler>`): a block covers the text.
     pub spoiler: bool,
+    /// A mention (`<span data-mention>`): drawn as a pill.
+    pub mention: bool,
+    /// A mention of you (`<span data-mention="you">`): drawn as a pill in
+    /// its own style.
+    pub own_mention: bool,
+    /// A name (`<span data-name>`): a link inside draws in the style's
+    /// foreground.
+    pub name: bool,
 }
 
 impl TextMark {
@@ -875,6 +883,25 @@ impl TextMark {
         self
     }
 
+    /// Mark the text as a mention, drawn as a pill.
+    pub fn mention(mut self) -> Self {
+        self.mention = true;
+        self
+    }
+
+    /// Mark the text as a name, whose link draws in the style's foreground.
+    pub fn name(mut self) -> Self {
+        self.name = true;
+        self
+    }
+
+    /// Mark the text as a mention of you, drawn as a pill in its own style.
+    pub fn own_mention(mut self) -> Self {
+        self.mention = true;
+        self.own_mention = true;
+        self
+    }
+
     pub fn merge(&mut self, other: TextMark) {
         self.bold |= other.bold;
         self.italic |= other.italic;
@@ -882,6 +909,9 @@ impl TextMark {
         self.underline |= other.underline;
         self.code |= other.code;
         self.spoiler |= other.spoiler;
+        self.mention |= other.mention;
+        self.own_mention |= other.own_mention;
+        self.name |= other.name;
         if other.highlight.is_some() {
             self.highlight = other.highlight;
         }
@@ -1814,7 +1844,9 @@ impl Paragraph {
             text.push_str(&inline_node.text);
             let mut node_highlights = vec![];
             let mut spoilers: Vec<Range<usize>> = vec![];
+            let mut mentions: Vec<(Range<usize>, StyleRefinement)> = vec![];
             for (range, style) in &inline_node.marks {
+                let style = &uncovered(style, range, &inline_node.marks);
                 let inner_range = (offset + range.start)..(offset + range.end);
                 let mut highlight = mark_highlight(style, node_cx, cx);
                 if let Some(link_mark) = style.link.clone() {
@@ -1829,9 +1861,13 @@ impl Paragraph {
                 if style.spoiler {
                     spoilers.push(inner_range.clone());
                 }
+                if let Some(drawn) = plain_style(style, node_cx) {
+                    mentions.push((inner_range.clone(), drawn));
+                }
                 node_highlights.push((inner_range, highlight));
             }
             let node_highlights = cover_spoilers(node_highlights, &spoilers, node_cx.style.spoiler());
+            let node_highlights = style_mentions(node_highlights, &mentions);
             append_node_highlights(&mut highlights, node_highlights);
             offset += text_len;
         }
@@ -3020,12 +3056,84 @@ fn mark_highlight(mark: &TextMark, node_cx: &NodeContext, cx: &App) -> InlineHig
             highlight.color = Some(mark_text_color(color, cx.theme().tokens.colors.background));
         }
     }
+    if mark.mention && !mark.code {
+        let style = mention_style(mark, node_cx);
+        highlight.color = style.text.color.or(highlight.color);
+        return InlineHighlight {
+            style: highlight,
+            font_family,
+            font_size_scale: Some(1.),
+            code_style: Some(style),
+        };
+    }
     InlineHighlight {
         style: highlight,
         font_family,
         font_size_scale: mark.code.then_some(0.875),
         code_style: mark.code.then(|| node_cx.style.inline_code_style().clone()),
     }
+}
+
+/// `mark` over `range` among a node's `marks`, its mention dropped when a
+/// spoiler holds it: a covered mention draws as covered text, not a pill.
+fn uncovered(
+    mark: &TextMark,
+    range: &Range<usize>,
+    marks: &[(Range<usize>, TextMark)],
+) -> TextMark {
+    let mut mark = mark.clone();
+    let covered = marks.iter().any(|(spoiler, other)| {
+        other.spoiler && spoiler.start <= range.start && range.end <= spoiler.end
+    });
+    mark.mention &= !covered;
+    mark.own_mention &= !covered;
+    mark
+}
+
+/// The style a mention `mark` draws in: a mention of you's own, or any
+/// mention's.
+fn mention_style(mark: &TextMark, node_cx: &NodeContext) -> StyleRefinement {
+    if mark.own_mention {
+        node_cx.style.own_mention_style()
+    } else {
+        node_cx.style.mention_style().clone()
+    }
+}
+
+/// The style a link inside `mark` draws in instead of a link's: a
+/// mention's, or a name's, which is the style's foreground.
+fn plain_style(mark: &TextMark, node_cx: &NodeContext) -> Option<StyleRefinement> {
+    if mark.mention {
+        Some(mention_style(mark, node_cx))
+    } else if mark.name {
+        Some(StyleRefinement::default().text_color(node_cx.style.foreground()))
+    } else {
+        None
+    }
+}
+
+/// Gives each mention or name range in `highlights` the color of its
+/// style, with no underline: applied after the marks combine, so a link
+/// around or inside one keeps its hitbox but not its color or underline.
+fn style_mentions(
+    highlights: Vec<(Range<usize>, InlineHighlight)>,
+    mentions: &[(Range<usize>, StyleRefinement)],
+) -> Vec<(Range<usize>, InlineHighlight)> {
+    if mentions.is_empty() {
+        return highlights;
+    }
+    let mut highlights = combine_highlights(
+        highlights,
+        mentions.iter().map(|(range, _)| (range.clone(), InlineHighlight::default())),
+    );
+    for (range, highlight) in &mut highlights {
+        let style = mentions.iter().find(|(mention, _)| mention.contains(&range.start));
+        if let Some((_, style)) = style {
+            highlight.style.color = style.text.color.or(highlight.style.color);
+            highlight.style.underline = None;
+        }
+    }
+    highlights
 }
 
 /// Covers each spoiler range in `highlights` with a block of `cover`: its
@@ -3212,7 +3320,9 @@ impl Paragraph {
             } else {
                 let mut node_highlights = vec![];
                 let mut spoilers: Vec<Range<usize>> = vec![];
+                let mut mentions: Vec<(Range<usize>, StyleRefinement)> = vec![];
                 for (range, style) in &inline_node.marks {
+                    let style = &uncovered(style, range, &inline_node.marks);
                     let inner_range = (offset + range.start)..(offset + range.end);
                     let mut highlight = mark_highlight(style, node_cx, cx);
 
@@ -3226,12 +3336,16 @@ impl Paragraph {
                     if style.spoiler {
                         spoilers.push(inner_range.clone());
                     }
+                    if let Some(drawn) = plain_style(style, node_cx) {
+                        mentions.push((inner_range.clone(), drawn));
+                    }
 
                     node_highlights.push((inner_range, highlight));
                 }
 
                 let node_highlights =
                     cover_spoilers(node_highlights, &spoilers, node_cx.style.spoiler());
+                let node_highlights = style_mentions(node_highlights, &mentions);
                 append_node_highlights(&mut highlights, node_highlights);
                 offset += text_len;
             }
@@ -3315,7 +3429,7 @@ impl Paragraph {
             || self
                 .children
                 .iter()
-                .any(|child| child.marks.iter().any(|(_, mark)| mark.code))
+                .any(|child| child.marks.iter().any(|(_, mark)| mark.code || mark.mention))
     }
 
     /// The items an inline flow lays out for this paragraph. The text comes
@@ -3489,7 +3603,9 @@ impl Paragraph {
 
             let mut node_highlights = vec![];
             let mut spoilers: Vec<Range<usize>> = vec![];
+            let mut mentions: Vec<(Range<usize>, StyleRefinement)> = vec![];
             for (range, style) in &inline_node.marks {
+                let style = &uncovered(style, range, &inline_node.marks);
                 let inner_range = (offset + range.start)..(offset + range.end);
                 let mut highlight = mark_highlight(style, node_cx, cx);
                 if let Some(link_mark) = &style.link {
@@ -3504,9 +3620,13 @@ impl Paragraph {
                 if style.spoiler {
                     spoilers.push(inner_range.clone());
                 }
+                if let Some(drawn) = plain_style(style, node_cx) {
+                    mentions.push((inner_range.clone(), drawn));
+                }
                 node_highlights.push((inner_range, highlight));
             }
             let node_highlights = cover_spoilers(node_highlights, &spoilers, node_cx.style.spoiler());
+            let node_highlights = style_mentions(node_highlights, &mentions);
             append_node_highlights(&mut highlights, node_highlights);
             offset += inline_node.text.len();
         }

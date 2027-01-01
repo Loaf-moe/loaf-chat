@@ -28,7 +28,7 @@ use crate::session::{Account, Ended, Seam};
 use serde_json::{Map, Value, json};
 use tokio::sync::Notify;
 use wiremock::matchers::{body_partial_json, method, path, path_regex};
-use wiremock::{Mock, MockBuilder, MockServer, Request, Respond, ResponseTemplate};
+use wiremock::{Match as _, Mock, MockBuilder, MockServer, Request, Respond, ResponseTemplate};
 
 /// Where clients send Simplified Sliding Sync (MSC4186) requests.
 pub const SLIDING_SYNC_PATH: &str = "/_matrix/client/unstable/org.matrix.simplified_msc3575/sync";
@@ -1020,6 +1020,35 @@ pub async fn mount_room_state(server: &MatrixMockServer, room: &str, events: &[S
         .await;
 }
 
+/// Mounts `answer` to every request for the event `id` of `room`.
+pub async fn mount_event(server: &MatrixMockServer, room: &str, id: &str, answer: ResponseTemplate) {
+    Mock::given(method("GET"))
+        .and(path_regex(event_path(room, id)))
+        .respond_with(answer)
+        .mount(server.server())
+        .await;
+}
+
+/// How many requests for the event `id` of `room` the mock homeserver
+/// has had.
+pub async fn event_requests(server: &MatrixMockServer, room: &str, id: &str) -> usize {
+    let (get, wanted) = (method("GET"), path_regex(event_path(room, id)));
+    server
+        .server()
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .filter(|request| get.matches(request) && wanted.matches(request))
+        .count()
+}
+
+/// The path of a request for the event `id` of `room`.
+fn event_path(room: &str, id: &str) -> String {
+    let id = id.replace('$', "(?:\\$|%24)");
+    format!("^/_matrix/client/v3/rooms/{}/event/{id}$", room_id_pattern(room))
+}
+
 /// What the mock homeserver answers a room's `/messages` with, which a
 /// test changes while the client runs.
 #[derive(Clone)]
@@ -1126,8 +1155,8 @@ pub async fn mount_messages(
 pub struct SendAnswer {
     /// The answer every request gets now.
     answer: Arc<Mutex<ResponseTemplate>>,
-    /// The body of each message the server was sent, oldest first.
-    bodies: Arc<Mutex<Vec<String>>>,
+    /// The content of each message the server was sent, oldest first.
+    contents: Arc<Mutex<Vec<Value>>>,
 }
 
 impl SendAnswer {
@@ -1151,7 +1180,23 @@ impl SendAnswer {
     /// message sent again included each time.
     #[must_use]
     pub fn bodies(&self) -> Vec<String> {
-        self.bodies.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        self.contents()
+            .iter()
+            .map(|content| {
+                content
+                    .get("body")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned()
+            })
+            .collect()
+    }
+
+    /// The content of each message the server was sent, oldest first, a
+    /// message sent again included each time.
+    #[must_use]
+    pub fn contents(&self) -> Vec<Value> {
+        self.contents.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// Answers every later message with `answer`.
@@ -1162,12 +1207,11 @@ impl SendAnswer {
 
 impl Respond for SendAnswer {
     fn respond(&self, request: &Request) -> ResponseTemplate {
-        let body = request
-            .body_json::<Value>()
-            .ok()
-            .and_then(|content| content.get("body").and_then(Value::as_str).map(str::to_owned))
-            .unwrap_or_default();
-        self.bodies.lock().unwrap_or_else(PoisonError::into_inner).push(body);
+        let content = request.body_json::<Value>().unwrap_or_default();
+        self.contents
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(content);
         self.answer.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 }
@@ -1186,7 +1230,7 @@ pub fn send_requests(room: &str) -> MockBuilder {
 pub async fn mount_sends(server: &MatrixMockServer, room: &str, event_id: &str) -> SendAnswer {
     let answer = SendAnswer {
         answer: Arc::new(Mutex::new(ResponseTemplate::new(200))),
-        bodies: Arc::default(),
+        contents: Arc::default(),
     };
     answer.accept(event_id);
     send_requests(room)

@@ -26,15 +26,14 @@ room's messages, so the desktop app can be read with.
 
 ## Non-goals
 
-- Sending, editing or deleting messages.
-- Reactions, replies and threads as features: no reaction pills, no quoted
-  reply, no thread view.
+- Editing or deleting messages.
+- Reactions and threads as features: no reaction pills, no thread view.
 - Images, files, audio, video, stickers, polls and locations as anything
   but raw JSON.
 - Rendering a message's HTML copy. Links are not clickable.
 - Avatar pictures. Avatars are initials, as in the channel list.
 - Read receipts, the read marker, unread counts, typing notices.
-- A jump-to-latest button, a right-click menu, search.
+- Search.
 - Time and date formats other than the ones in "What the user sees".
 - The iOS app.
 
@@ -146,8 +145,78 @@ All of this is drawn on the wires' Messages page, light and dark.
   block the width of their words, after their reason in italics when the
   sender gave one. A click on the block shows that spoiler alone, for as
   long as Loaf runs, the room left and opened again included; an edit
-  covers it again. A link inside a covered spoiler is only its words
-  until it shows.
+  covers it again; someone it mentions being renamed doesn't. A link
+  inside a covered spoiler is only its words until it shows.
+- **Mentions** (a matrix.to link or `matrix:` URI to a person) draw as a
+  pill: `accent-strong` on `accent-soft`, rounded, reading "@" and the
+  name the person goes by in the room now, from the room's state and the
+  renames, joins and leaves since, or the link's own words when Loaf
+  knows no name, or their id when the link has none. A mention inside a
+  spoiler is only its words. A mention of you is solid `accent` with
+  `on-accent` text.
+- **Sent mentions**: a message Loaf sends links each person it mentions
+  (`https://matrix.to/#/@user`, reading their name) and names them in
+  `m.mentions`. Every sent message carries `m.mentions`, empty when it
+  mentions nobody, so a name in plain words pings no one. An `@` that
+  starts the text or follows what is no letter or digit, followed by
+  someone's id, name or username (case ignored, longest wins, ending at
+  the end or what is no letter or digit), is a mention of them, whether
+  picked from the suggestions or typed.
+- **Suggestions**: typing `@` in the message box shows a Menu of up to 8
+  people `space-1` over the box: those who spoke in the loaded messages,
+  latest first, then the room's other members by name, you included, each
+  matched on the start of a word of their name or their username. Up and
+  down move the highlight, Enter or Tab or a click puts `@Name ` in the
+  box, Escape puts them away until another `@`. A nameless person goes in
+  as their id.
+- **Click to mention**: a click on a sender's name or avatar, a mention
+  pill, or the name in an emote puts `@Name ` in the message box at its
+  cursor, with a space before it unless the cursor starts a word, and
+  focuses the box. A press that moves more than 4px before its release
+  selects instead. A pill links to `https://matrix.to/#/` and its
+  person's id, and an emote's name is a `<span data-name>` link the same
+  way, so both draw as before.
+- **Replies** (`m.in_reply_to`) lead a run of their own, under a line
+  naming what they answer: a hairline connector curving from the avatar
+  below, the replied-to sender's 16px avatar, their name in `accent`
+  Label, and one line of what they said in `ink-muted` Body Sm, cut with
+  "…". The line reads a text's or notice's words with every whitespace
+  run one space, a spoiler as its reason in brackets or `[spoiler]`
+  (never its words), a mention as `@Name`; an emote as "* Name waves",
+  an image as "image", anything else as "a message". A replied-to
+  message the timeline doesn't hold is fetched once; meanwhile the line
+  reads "Loading the message this replies to…", then "Replying to a
+  deleted message", or "Couldn't load the message this replies to:"
+  and the server's cause. A click on a line that shows the message (not
+  a drag) scrolls it to the top of the list and tints it `accent-soft`
+  for 1.5s, loading older pages until it shows or the room's start.
+- **Replying**: while the pointer is on a message the server holds, a
+  bar on `surface` with a hairline `border`, `radius-md` and `shadow-sm`
+  sits over its top edge, `space-4` in from the right, holding a Sm
+  ghost "Reply" icon button; a right-click opens the message's menu,
+  "Reply" and, in Dev Mode, "View source". Starting a reply focuses the
+  box, over which a bar reads "Replying to" and the author's name
+  (semibold `ink`), with an "@ ON" / "@ OFF" switch (`accent` / `ink-muted`
+  Label) and a "Cancel reply" close button; Escape in the box cancels
+  too, once no mention suggestions show. "@ ON" mentions the author, so
+  they're notified; the switch keeps its last setting for every room
+  while Loaf runs, starting on, and a reply to the account's own message
+  has none. The reply goes with `m.in_reply_to`; one the server can't
+  give the replied-to message of isn't queued, and says so under the box.
+  A reply being written stays with its room's draft, and comes back with
+  its text when sending fails.
+- **Jump to latest**: once more than the list's height of rows is below
+  what it shows, a Secondary Sm button, "Jump to latest" with a down
+  arrow and `shadow-md`, floats `space-3` over the list's bottom edge and
+  `space-4` in from its right, rising 8px and fading in over
+  `duration-base`. A click puts the list a screen above its end and
+  glides it down the last screen over `duration-base` (`ease-out`), then
+  follows new rows again; the wheel stops a glide where it is. Under
+  reduced motion the click lands at the end at once.
+- **Messages that mention you** (a message or emote your notification
+  rules highlight: `m.mentions` naming you, your name in an older
+  client's message, `@room`, your keywords) sit on `accent-soft` with a
+  2px `accent` bar at the row's left edge, under the pointer too.
 - **Emotes** (`m.emote`) stand on their own line: the sender's name then
   the action, "Mika waves", in Lora italic and `ink-muted`, with no avatar,
   name header or time, lined up with the message text. An action in Matrix
@@ -609,8 +678,8 @@ Marked so Chris can overrule them:
 
 - Poll responses, poll ends, live-location updates and call declines
   have no row, since the SDK's timeline gives them none.
-- A reply shows as an ordinary message, and a message in a thread shows in
-  the channel in its place, since neither feature is drawn.
+- A message in a thread shows in the channel in its place, since threads
+  are not drawn.
 - An edited message shows no "edited" mark.
 - The day label does not change at midnight while a channel stays open; it
   is right the next time the pane draws.

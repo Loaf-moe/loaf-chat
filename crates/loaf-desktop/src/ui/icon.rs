@@ -34,6 +34,7 @@ macro_rules! icon_names {
 }
 
 icon_names! {
+    ArrowDown => "arrow-down",
     ArrowLeft => "arrow-left",
     Check => "check",
     ChevronsUpDown => "chevrons-up-down",
@@ -52,6 +53,7 @@ icon_names! {
     MonitorUp => "monitor-up",
     PhoneOff => "phone-off",
     Plus => "plus",
+    Reply => "reply",
     Send => "send",
     Settings => "settings",
     SlidersHorizontal => "sliders-horizontal",

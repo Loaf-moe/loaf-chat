@@ -1,27 +1,29 @@
 //! The open room: its header, its messages under it, newest at the
 //! bottom, and the box a message is written in. Older messages load as
-//! the list nears its top.
+//! the list nears its top. A message can be answered with a reply.
 
 mod pictures;
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::sync::Arc;
+use core::time::Duration;
 
 use gpui::{
-    AnchoredPositionMode, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Global,
-    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render,
-    SharedString, Styled as _, Subscription, Task, WeakEntity, Window, anchored, deferred, div,
-    prelude::FluentBuilder as _, px,
+    AnchoredPositionMode, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Global, IntoElement,
+    ParentElement, Pixels, Point, Render, SharedString, Styled as _, Subscription, Task, WeakEntity, Window, anchored,
+    deferred, div, prelude::FluentBuilder as _, px,
 };
 
 use super::room::Room;
 use gpui_component::input::TextareaState;
 use loaf_core::links::LoneLink;
 use loaf_core::rooms::RoomId;
+use loaf_core::session::UserId;
 use loaf_core::settings::DevMode;
 use loaf_core::timeline::{
-    Date, Delivery, EventId, Formatted, Image, ImageWanted, Load, MessageContent, Network, OlderLoad, PixelSize,
-    QueueError, RunPlace, SendError, Sender, Timeline, TimelineRow, TimelineState, Unsent,
+    Date, Delivery, Draft, EventId, Excerpt, Formatted, Image, ImageWanted, Load, MessageContent, Network, OlderLoad,
+    Person, Ping, PixelSize, QueueError, Quoted, Reply, RunPlace, SendError, Sender, Timeline, TimelineRow,
+    TimelineState, Unsent,
 };
 use pictures::{Changed, LinkShown, Pictures, load, pixels_of, release};
 
@@ -31,19 +33,23 @@ use crate::ui::lightbox::Lightbox;
 use crate::ui::link_card::LinkCard;
 use crate::ui::list_row::Lead;
 use crate::ui::menu::Menu;
-use crate::ui::message::{DayLabel, EmoteRow, LinkPreview, LoadNotice, MessageBody, MessageRow, Remedy};
-use crate::ui::message_box::MessageBox;
+use crate::ui::message::{
+    DayLabel, EmoteRow, LinkPreview, LoadNotice, MessageActions, MessageBody, MessageRow, Quote, Remedy, ReplyLine,
+};
+use crate::ui::message_box::{MessageBox, ReplyBar, Suggestion};
 use crate::ui::message_list::{ListChange, MessageList, MessageListState};
 use crate::ui::pane_header::PaneHeader;
 use crate::ui::picture::{LARGEST, Picture, PictureState, fit};
 use crate::ui::popover::Popover;
-use crate::ui::rich_text::Spoilers;
+use crate::ui::rich_text::{OnPerson, Spoilers};
 use crate::ui::source_view::{SourceState, SourceView};
 use crate::ui::text::{Text, TextStyle, Tone};
 use crate::ui::theme::SPACE_4;
 
 /// How wide a message's menu is.
 const MENU_WIDTH: f32 = 200.0;
+/// How long a message jumped to stays tinted.
+const FLASH: Duration = Duration::from_millis(1500);
 
 /// One room's messages, beside the column its row was picked in.
 pub struct Conversation {
@@ -57,6 +63,12 @@ pub struct Conversation {
     list: Entity<MessageListState>,
     /// The message being written.
     message_box: Entity<TextareaState>,
+    /// The message the one being written replies to, when it is a reply.
+    replying: Option<Answered>,
+    /// The account, which a reply to its own message can't mention.
+    you: UserId,
+    /// Where the people to mention suggested over the box stand.
+    suggesting: Suggesting,
     /// The room's name in what the empty box reads.
     name_in_placeholder: SharedString,
     /// Why the room's queue didn't take the last thing asked of it.
@@ -71,16 +83,59 @@ pub struct Conversation {
     menu: Option<MessageMenu>,
     /// A message's source shown over the window.
     source: Option<ShowingSource>,
+    /// The message a reply's line was clicked to jump to, while older
+    /// pages load to find it.
+    jumping: Option<EventId>,
+    /// The message just jumped to, tinted for a moment.
+    flash: Option<Flash>,
     /// The app's settings, which say whether dev mode is on.
     _settings: Entity<ObservedSettings>,
     /// Follows dev mode as the settings change.
     _dev_mode: Subscription,
     /// Applies the rows' changes to the list, loads older messages as the
-    /// rows, the load state and the scroll change, and measures a row
-    /// again when its image arrives.
-    _following: [Subscription; 4],
+    /// rows, the load state and the scroll change, measures a row again
+    /// when its image arrives, and redraws as the box's text and cursor
+    /// move.
+    _following: [Subscription; 5],
     /// Frees the whole file shown full size once the room closes.
     _release: Subscription,
+}
+
+/// Where the people suggested over the box stand, across frames.
+#[derive(Default)]
+struct Suggesting {
+    /// Where the `@` being completed is in the box's text.
+    at: Option<usize>,
+    /// The suggested row the up and down keys are at.
+    highlighted: usize,
+    /// The `@` whose suggestions Escape put away, until it is no longer
+    /// the one being completed.
+    closed: Option<usize>,
+}
+
+/// The people to mention that what is typed before the cursor asks for.
+struct Suggested {
+    /// Where its `@` is in the box's text.
+    at: usize,
+    /// Where the cursor is.
+    cursor: usize,
+    /// Whom it suggests, best first.
+    people: Vec<Person>,
+}
+
+/// How many people a suggestion lists.
+const SUGGESTED: usize = 8;
+
+/// Where the `@` being typed before `cursor` in `text` is, and what
+/// follows it: an `@` that starts the text or follows what is no letter
+/// or digit, with no space between it and the cursor.
+fn asking(text: &str, cursor: usize) -> Option<(usize, &str)> {
+    let before = text.get(..cursor)?;
+    let at = before.rfind('@')?;
+    let (head, typed) = before.split_at_checked(at)?;
+    let typed = typed.get(1..)?;
+    let starts = head.chars().last().is_none_or(|last| !last.is_alphanumeric());
+    (starts && !typed.contains(char::is_whitespace)).then_some((at, typed))
 }
 
 /// An image shown full size.
@@ -103,14 +158,74 @@ struct Viewing {
     loading: Option<Task<()>>,
 }
 
+/// What a room's box holds that wasn't sent: its words, and the message
+/// they reply to, if any.
+#[derive(Clone, Default)]
+pub struct Typed {
+    /// The words.
+    pub text: String,
+    /// The message they reply to.
+    pub replying: Option<Answered>,
+}
+
+impl Typed {
+    /// Whether nothing was typed and no reply begun.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty() && self.replying.is_none()
+    }
+}
+
+/// A message the server holds, as a reply to it needs it.
+#[derive(Clone)]
+pub struct Answered {
+    /// Its event.
+    to: EventId,
+    /// Who sent it.
+    author: UserId,
+    /// The name they show by.
+    name: SharedString,
+}
+
+/// Whether replies mention the author of the message they answer: one
+/// switch for every room, kept while Loaf runs.
+struct ReplyPing(bool);
+
+impl Default for ReplyPing {
+    fn default() -> Self {
+        Self(true)
+    }
+}
+
+impl Global for ReplyPing {}
+
 /// The menu of a message, open where it was right-clicked.
 struct MessageMenu {
-    /// The message's event.
-    event: EventId,
+    /// The message.
+    message: Answered,
     /// What names its row.
     id: SharedString,
     /// Where in the window the pointer was.
     at: Point<Pixels>,
+}
+
+/// What a message's menu offers.
+#[derive(Clone, Copy)]
+enum MenuAction {
+    /// Start a reply to it.
+    Reply,
+    /// Show its source; in dev mode.
+    ViewSource,
+}
+
+impl MenuAction {
+    /// The row's words.
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Reply => messages::REPLY,
+            Self::ViewSource => messages::VIEW_SOURCE,
+        }
+    }
 }
 
 /// A message's source, shown over the window.
@@ -127,8 +242,8 @@ struct ShowingSource {
 
 /// What the room's queue is asked to do with a message.
 enum Ask {
-    /// Take the message with this text.
-    Send(SharedString),
+    /// Take the message with this text, replying to this message.
+    Send(SharedString, Option<Answered>),
     /// Try a failed message again.
     SendAgain,
     /// Drop a failed message.
@@ -136,13 +251,14 @@ enum Ask {
 }
 
 impl Conversation {
-    /// The messages `timeline` holds of `room`, on `server`. Its box holds
-    /// `draft` and has the focus.
+    /// The messages `timeline` holds of `room`, on `server`, as `you`
+    /// reads them. Its box holds `draft` and has the focus.
     pub fn new(
         room: Room,
         timeline: Timeline,
         server: SharedString,
-        draft: String,
+        you: UserId,
+        draft: Typed,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -150,7 +266,7 @@ impl Conversation {
         let message_box = cx.new(|cx| {
             let mut state = MessageBox::state(room.placeholder(), window, cx);
             // Typing goes on after the draft.
-            state.insert(draft, window, cx);
+            state.insert(draft.text, window, cx);
             state.focus(window, cx);
             state
         });
@@ -172,15 +288,18 @@ impl Conversation {
                     }
                 });
                 this.load_older_when_due(cx);
+                this.go_on_jumping(cx);
                 cx.notify();
             }),
             cx.observe(&timeline, |this, _, cx| {
                 // What is over the first row follows the load state.
                 this.list.update(cx, MessageListState::redraw_above);
                 this.load_older_when_due(cx);
+                this.go_on_jumping(cx);
                 cx.notify();
             }),
             cx.observe(&list, |this, _, cx| this.load_older_when_due(cx)),
+            cx.observe(&message_box, |_, _, cx| cx.notify()),
             cx.subscribe(&pictures, |this, _, Changed(id), cx| {
                 let index = this
                     .timeline
@@ -202,17 +321,19 @@ impl Conversation {
             timeline,
             list,
             message_box,
+            replying: draft.replying,
+            you,
+            suggesting: Suggesting::default(),
             queue_error: None,
             pictures,
             viewing: None,
             dev_mode,
             menu: None,
             source: None,
+            jumping: None,
+            flash: None,
             _dev_mode: cx.observe(&settings, |this, settings, cx| {
                 this.dev_mode = settings.read(cx).settings().dev_mode();
-                if this.dev_mode == DevMode::Off {
-                    this.menu = None;
-                }
                 cx.notify();
             }),
             _settings: settings,
@@ -237,8 +358,11 @@ impl Conversation {
     }
 
     /// What is written in the box and not sent.
-    pub fn draft(&self, cx: &App) -> String {
-        self.message_box.read(cx).value().into()
+    pub fn draft(&self, cx: &App) -> Typed {
+        Typed {
+            text: self.message_box.read(cx).value().into(),
+            replying: self.replying.clone(),
+        }
     }
 
     /// Sends what the box holds, empties the box and shows the newest
@@ -248,8 +372,121 @@ impl Conversation {
         self.message_box.update(cx, |state, cx| state.set_value("", window, cx));
         self.list.update(cx, MessageListState::scroll_to_end);
         self.show_queue_error(None, cx);
-        let sending = self.timeline.read(cx).send(&text, cx);
-        Self::show_queue_failure(Ask::Send(text), sending, window, cx);
+        let replying = self.replying.take();
+        let ping = cx.default_global::<ReplyPing>().0;
+        let timeline = self.timeline.read(cx);
+        let mut draft = Draft::typed(&text, &timeline.people());
+        if let Some(answered) = &replying {
+            let ping = if ping && answered.author != self.you {
+                Ping::Author
+            } else {
+                Ping::Quiet
+            };
+            draft = draft.in_reply_to(answered.to.clone(), ping);
+        }
+        let sending = timeline.send(&draft, cx);
+        Self::show_queue_failure(Ask::Send(text, replying), sending, window, cx);
+    }
+
+    /// The people to mention that what is typed before the box's cursor
+    /// asks for, Escape or not.
+    fn asked_for(&self, cx: &App) -> Option<Suggested> {
+        let state = self.message_box.read(cx);
+        let (text, cursor) = (state.value(), state.cursor());
+        let (at, typed) = asking(&text, cursor)?;
+        let people: Vec<Person> = self
+            .timeline
+            .read(cx)
+            .people()
+            .into_iter()
+            .filter(|person| person.matches(typed))
+            .take(SUGGESTED)
+            .collect();
+        (!people.is_empty()).then_some(Suggested { at, cursor, people })
+    }
+
+    /// The people suggested over the box: those asked for, unless Escape
+    /// put them away.
+    fn suggested(&self, cx: &App) -> Option<Suggested> {
+        self.asked_for(cx)
+            .filter(|suggested| self.suggesting.closed != Some(suggested.at))
+    }
+
+    /// Does what `asked` asks of the suggestions over the box.
+    fn suggestion(&mut self, asked: Suggestion, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(suggested) = self.suggested(cx) else {
+            return;
+        };
+        let last = suggested.people.len().saturating_sub(1);
+        match asked {
+            Suggestion::Up => self.suggesting.highlighted = self.suggesting.highlighted.checked_sub(1).unwrap_or(last),
+            Suggestion::Down => {
+                self.suggesting.highlighted = if self.suggesting.highlighted >= last {
+                    0
+                } else {
+                    self.suggesting.highlighted.saturating_add(1)
+                };
+            }
+            Suggestion::Close => self.suggesting.closed = Some(suggested.at),
+            Suggestion::Pick(place) => {
+                if let Some(person) = suggested.people.get(place) {
+                    let mention = format!("{} ", person.typed());
+                    self.message_box.update(cx, |state, cx| {
+                        state.set_selected_range(suggested.at..suggested.cursor, cx);
+                        state.replace(mention, window, cx);
+                    });
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Puts a mention of `person` in the message box at its cursor, with a
+    /// space before it unless the cursor is at the start or after
+    /// whitespace, and focuses the box. The mention reads `@` and the
+    /// name `person` goes by among the room's people, else their id.
+    fn mention(&mut self, person: &UserId, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self
+            .timeline
+            .read(cx)
+            .people()
+            .into_iter()
+            .find(|known| known.user == *person)
+            .map_or_else(|| person.as_str().to_owned(), |known| known.typed());
+        self.message_box.update(cx, |state, cx| {
+            let text = state.value();
+            let before = text.get(..state.cursor()).and_then(|before| before.chars().last());
+            let lead = if before.is_none_or(char::is_whitespace) {
+                ""
+            } else {
+                " "
+            };
+            state.insert(format!("{lead}{typed} "), window, cx);
+            state.focus(window, cx);
+        });
+    }
+
+    /// Starts a reply to `answered`, and focuses the box.
+    fn reply_to(&mut self, answered: Answered, window: &mut Window, cx: &mut Context<Self>) {
+        self.replying = Some(answered);
+        self.menu = None;
+        self.message_box.update(cx, |state, cx| state.focus(window, cx));
+        cx.notify();
+    }
+
+    /// Stops writing a reply; what was typed stays, and the box has the
+    /// focus.
+    fn cancel_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.replying = None;
+        self.message_box.update(cx, |state, cx| state.focus(window, cx));
+        cx.notify();
+    }
+
+    /// Flips whether replies mention their author, in every room.
+    fn flip_ping(cx: &mut App) {
+        let ping = cx.default_global::<ReplyPing>();
+        ping.0 = !ping.0;
+        cx.refresh_windows();
     }
 
     /// Tries the failed message `unsent` again.
@@ -275,11 +512,15 @@ impl Conversation {
             let message = match outcome.await {
                 Ok(()) | Err(QueueError::Ended | QueueError::Gone) => return,
                 Err(QueueError::Sdk { message }) => message,
+                Err(error @ QueueError::Replied { message: _ }) => error.to_string(),
             };
             drop(this.update_in(cx, |this, window, cx| {
                 let sentence = match ask {
-                    Ask::Send(text) => {
+                    Ask::Send(text, replying) => {
                         this.put_back(&text, window, cx);
+                        if this.replying.is_none() {
+                            this.replying = replying;
+                        }
                         messages::couldnt_queue(&message)
                     }
                     Ask::SendAgain => messages::couldnt_queue(&message),
@@ -299,7 +540,7 @@ impl Conversation {
             formatted: formatted.clone(),
             spoilers: BTreeSet::new(),
         });
-        if shown.formatted != *formatted {
+        if !shown.formatted.reads_as(formatted) {
             *shown = Revealed {
                 formatted: formatted.clone(),
                 spoilers: BTreeSet::new(),
@@ -414,9 +655,9 @@ impl Conversation {
         ))
     }
 
-    /// Opens the menu of message `id`, event `event`, at `at`.
-    fn open_menu(&mut self, event: EventId, id: SharedString, at: Point<Pixels>, cx: &mut Context<Self>) {
-        self.menu = Some(MessageMenu { event, id, at });
+    /// Opens the menu of `message`, whose row `id` names, at `at`.
+    fn open_menu(&mut self, message: Answered, id: SharedString, at: Point<Pixels>, cx: &mut Context<Self>) {
+        self.menu = Some(MessageMenu { message, id, at });
         cx.notify();
     }
 
@@ -432,7 +673,7 @@ impl Conversation {
         let Some(menu) = self.menu.take() else {
             return;
         };
-        let fetching = self.timeline.read(cx).source(&menu.event, cx);
+        let fetching = self.timeline.read(cx).source(&menu.message.to, cx);
         let named = menu.id.clone();
         let loading = cx.spawn(async move |this, cx| {
             let state = match fetching.await {
@@ -468,12 +709,36 @@ impl Conversation {
         cx.notify();
     }
 
+    /// The bar over the box while a reply is written.
+    fn reply_bar(&self, cx: &mut Context<Self>) -> Option<ReplyBar> {
+        let answered = self.replying.as_ref()?;
+        let cancel = cx.weak_entity();
+        let bar = ReplyBar::new(answered.name.clone(), move |window, cx| {
+            drop(cancel.update(cx, |conversation, cx| conversation.cancel_reply(window, cx)));
+        });
+        Some(if answered.author == self.you {
+            bar
+        } else {
+            bar.ping(cx.default_global::<ReplyPing>().0, |_, cx| Self::flip_ping(cx))
+        })
+    }
+
     /// The open message menu, floating where it was opened.
     fn draw_menu(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let menu = self.menu.as_ref()?;
         let (close, pick) = (cx.weak_entity(), cx.weak_entity());
-        let rows = Menu::new("message", vec![messages::VIEW_SOURCE.into()], None).on_pick(move |_, window, cx| {
-            drop(pick.update(cx, |conversation, cx| conversation.view_source(window, cx)));
+        let mut actions = vec![MenuAction::Reply];
+        if self.dev_mode == DevMode::On {
+            actions.push(MenuAction::ViewSource);
+        }
+        let rows = actions.iter().map(|action| action.label().into()).collect();
+        let answered = menu.message.clone();
+        let rows = Menu::new("message", rows, None).on_pick(move |place, window, cx| {
+            drop(pick.update(cx, |conversation, cx| match actions.get(place) {
+                Some(MenuAction::Reply) => conversation.reply_to(answered.clone(), window, cx),
+                Some(MenuAction::ViewSource) => conversation.view_source(window, cx),
+                None => {}
+            }));
         });
         let popover = Popover::menu(format!("message {}", menu.id), div(), px(MENU_WIDTH))
             .open(true)
@@ -522,6 +787,50 @@ impl Conversation {
         cx.notify();
     }
 
+    /// Scrolls to the message `to` and tints it for a moment; loads older
+    /// pages until it is found when it isn't held yet.
+    fn jump_to(&mut self, to: EventId, cx: &mut Context<Self>) {
+        self.jumping = Some(to);
+        self.go_on_jumping(cx);
+    }
+
+    /// Takes the jump a step on: scrolls to the message once a row shows
+    /// it, else asks for an older page while there may be more. Reaching
+    /// the room's start ends it.
+    fn go_on_jumping(&mut self, cx: &mut Context<Self>) {
+        let Some(to) = self.jumping.clone() else {
+            return;
+        };
+        let timeline = self.timeline.read(cx);
+        if let Some(index) = timeline.rows().iter().position(|row| row.event() == Some(&to)) {
+            self.jumping = None;
+            self.list.update(cx, |list, cx| list.scroll_to_row(index, cx));
+            self.flash = Some(Flash {
+                event: to,
+                _ending: cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(FLASH).await;
+                    drop(this.update(cx, |this, cx| {
+                        this.flash = None;
+                        cx.notify();
+                    }));
+                }),
+            });
+            cx.notify();
+            return;
+        }
+        match timeline.state().older {
+            OlderLoad::Start => {
+                tracing::warn!(
+                    event = to.as_str(),
+                    "the room's start came before the message a reply answers"
+                );
+                self.jumping = None;
+            }
+            OlderLoad::More => timeline.load_older(),
+            OlderLoad::Loading | OlderLoad::Failed(_) => {}
+        }
+    }
+
     /// Asks for a page of older messages when the list is near its top,
     /// or shows no row at all: a room whose held events all fold into
     /// other messages. The timeline takes the ask only when there may be
@@ -542,8 +851,10 @@ impl Conversation {
         let pictures = self.pictures.clone();
         let server = self.server.clone();
         let above = self.server.clone();
-        let today = Date::today();
-        let dev_mode = self.dev_mode == DevMode::On;
+        let now = ListNow {
+            today: Date::today(),
+            flashed: self.flash.as_ref().map(|flash| flash.event.clone()),
+        };
         MessageList::new(
             "messages",
             &self.list,
@@ -551,12 +862,8 @@ impl Conversation {
                 rows.read(cx).rows().get(index).cloned().map_or_else(
                     || div().into_any_element(),
                     |row| {
-                        let drawn = row.draw(today, &server, &conversation, &pictures, window, cx);
-                        if dev_mode {
-                            row.offering_menu(drawn, &conversation)
-                        } else {
-                            drawn
-                        }
+                        let drawn = row.draw(&now, &server, &conversation, &pictures, window, cx);
+                        row.offering_actions(drawn, &conversation)
                     },
                 )
             },
@@ -682,7 +989,7 @@ struct RevealedSpoilers(BTreeMap<SharedString, Revealed>);
 impl Global for RevealedSpoilers {}
 
 /// A message's spoilers shown: their numbers, while it reads `formatted`;
-/// an edit covers them again.
+/// an edit covers them again, a rename of someone it mentions doesn't.
 struct Revealed {
     /// What the message read when they were shown.
     formatted: Formatted,
@@ -701,7 +1008,7 @@ fn spoilers_of(
     let revealed = cx
         .try_global::<RevealedSpoilers>()
         .and_then(|revealed| revealed.0.get(id))
-        .filter(|shown| shown.formatted == *formatted)
+        .filter(|shown| shown.formatted.reads_as(formatted))
         .map_or_else(BTreeSet::new, |shown| shown.spoilers.clone());
     let (named, reading, conversation) = (id.clone(), formatted.clone(), conversation.clone());
     let on_reveal = Arc::new(move |spoiler, cx: &mut App| {
@@ -710,6 +1017,73 @@ fn spoilers_of(
         }));
     });
     Spoilers::new(revealed, on_reveal)
+}
+
+/// What the list's rows draw against this frame.
+struct ListNow {
+    /// The day it is, which a day's label reads against.
+    today: Date,
+    /// The message just jumped to, tinted for a moment.
+    flashed: Option<EventId>,
+}
+
+impl ListNow {
+    /// Whether `row` is the message tinted as jumped to.
+    fn tints(&self, row: &ShownRow) -> bool {
+        self.flashed.is_some() && row.event() == self.flashed.as_ref()
+    }
+}
+
+/// A message just jumped to, tinted until its moment is up.
+struct Flash {
+    /// The message.
+    event: EventId,
+    /// Takes the tint off once the moment is up.
+    _ending: Task<()>,
+}
+
+/// The line above a reply answering `reply`, a click on which has
+/// `conversation` jump to the message it answers once it is known. A
+/// failure names `server`.
+fn reply_line(reply: &Reply, server: &str, conversation: &WeakEntity<Conversation>) -> ReplyLine {
+    let quote = match &reply.quoted {
+        Quoted::Loading => Quote::Note(messages::REPLY_LOADING.into()),
+        Quoted::Deleted => Quote::Note(messages::REPLY_DELETED.into()),
+        Quoted::Failed(error) => Quote::Note(messages::couldnt_load_replied_to(server, error).into()),
+        Quoted::Message { sender, excerpt } => {
+            let name = shown_name(sender);
+            let excerpt = match excerpt {
+                Excerpt::Words(words) => words.clone(),
+                Excerpt::Emote(action) => messages::replied_emote(name, action),
+                Excerpt::Image => messages::REPLY_IMAGE.to_owned(),
+                Excerpt::Other => messages::REPLY_OTHER.to_owned(),
+            };
+            Quote::Message {
+                person: sender.id.clone(),
+                name: name.to_owned().into(),
+                excerpt: excerpt.into(),
+            }
+        }
+    };
+    let line = ReplyLine::new(quote);
+    match reply.quoted {
+        Quoted::Message { sender: _, excerpt: _ } => {
+            let (to, conversation) = (reply.to.clone(), conversation.clone());
+            line.on_jump(move |_, cx| {
+                drop(conversation.update(cx, |conversation, cx| conversation.jump_to(to.clone(), cx)));
+            })
+        }
+        Quoted::Loading | Quoted::Deleted | Quoted::Failed(_) => line,
+    }
+}
+
+/// What a click on a person's name, avatar or mention does: mention them
+/// in `conversation`'s message box.
+fn mentioning(conversation: &WeakEntity<Conversation>) -> OnPerson {
+    let conversation = conversation.clone();
+    Arc::new(move |person, window, cx| {
+        drop(conversation.update(cx, |conversation, cx| conversation.mention(&person, window, cx)));
+    })
 }
 
 /// What a shown message holds.
@@ -748,8 +1122,8 @@ enum ShownRow {
         /// The event's id, or the queue's name for an unsent message,
         /// which names the row.
         id: SharedString,
-        /// The sender's user id.
-        person: SharedString,
+        /// The sender.
+        person: UserId,
         /// The name the sender shows by.
         name: SharedString,
         /// When it was sent, on the clock.
@@ -760,31 +1134,43 @@ enum ShownRow {
         body: ShownBody,
         /// How it stands with the server.
         delivery: ShownDelivery,
+        /// Whether it mentions the account.
+        mentions_you: bool,
+        /// The message it replies to, when it is a reply.
+        reply: Option<Box<Reply>>,
     },
     /// A message under another from the same sender.
     Continued {
         /// The event's id, or the queue's name for an unsent message,
         /// which names the row.
         id: SharedString,
+        /// The sender.
+        person: UserId,
+        /// The name the sender shows by.
+        name: SharedString,
         /// What it says.
         body: ShownBody,
         /// How it stands with the server.
         delivery: ShownDelivery,
+        /// Whether it mentions the account.
+        mentions_you: bool,
     },
     /// An action someone sent.
     Emote {
         /// The event's id, which names the row.
         id: SharedString,
-        /// The sender's name, then the action.
-        line: SharedString,
+        /// The sender.
+        person: UserId,
         /// The sender's name, as the line leads with it.
         name: SharedString,
-        /// The action with its formatting, when it has any.
-        formatted: Option<Formatted>,
+        /// The action, with its formatting when it has any.
+        action: Formatted,
         /// The network a bridge brought the sender in from.
         network: Option<Network>,
         /// The event.
         event: EventId,
+        /// Whether it mentions the account.
+        mentions_you: bool,
     },
 }
 
@@ -821,23 +1207,36 @@ impl From<&TimelineRow> for ShownRow {
                 match message.place {
                     RunPlace::Lead => Self::Lead {
                         id,
-                        person: message.sender.id.as_str().to_owned().into(),
+                        person: message.sender.id.clone(),
                         name: shown_name(&message.sender).to_owned().into(),
                         time: messages::clock_time(message.sent).into(),
                         network: message.sender.network,
                         body,
                         delivery,
+                        mentions_you: message.mentions_you,
+                        reply: message.reply.clone(),
                     },
-                    RunPlace::Continued => Self::Continued { id, body, delivery },
+                    RunPlace::Continued => Self::Continued {
+                        id,
+                        person: message.sender.id.clone(),
+                        name: shown_name(&message.sender).to_owned().into(),
+                        body,
+                        delivery,
+                        mentions_you: message.mentions_you,
+                    },
                 }
             }
             TimelineRow::Emote(emote) => Self::Emote {
                 id: emote.id.as_str().to_owned().into(),
-                line: messages::emote(shown_name(&emote.sender), &emote.action).into(),
+                person: emote.sender.id.clone(),
                 name: shown_name(&emote.sender).to_owned().into(),
-                formatted: emote.formatted.clone(),
+                action: emote
+                    .formatted
+                    .clone()
+                    .unwrap_or_else(|| Formatted::plain(&emote.action)),
                 network: emote.sender.network,
                 event: emote.id.clone(),
+                mentions_you: emote.mentions_you,
             },
         }
     }
@@ -942,19 +1341,25 @@ impl ShownRow {
                 network: _,
                 body: _,
                 delivery: _,
+                mentions_you: _,
+                reply: _,
             }
             | Self::Continued {
                 id,
+                person: _,
+                name: _,
                 body: _,
                 delivery: _,
+                mentions_you: _,
             }
             | Self::Emote {
                 id,
-                line: _,
+                person: _,
                 name: _,
-                formatted: _,
+                action: _,
                 network: _,
                 event: _,
+                mentions_you: _,
             } => Some(id),
         }
     }
@@ -971,32 +1376,39 @@ impl ShownRow {
                 network: _,
                 body: _,
                 delivery,
+                mentions_you: _,
+                reply: _,
             }
             | Self::Continued {
                 id: _,
+                person: _,
+                name: _,
                 body: _,
                 delivery,
+                mentions_you: _,
             } => match delivery {
                 ShownDelivery::Sent(event) => Some(event),
                 ShownDelivery::Sending | ShownDelivery::Failed { unsent: _, error: _ } => None,
             },
             Self::Emote {
                 id: _,
-                line: _,
+                person: _,
                 name: _,
-                formatted: _,
+                action: _,
                 network: _,
                 event,
+                mentions_you: _,
             } => Some(event),
         }
     }
 
-    /// The row as it draws; a day's label reads against `today`, a failed
-    /// message names `server`, its buttons act on `conversation`, and an
-    /// image is as `pictures` has it.
+    /// The row as it draws; a day's label reads against `now`'s day, the
+    /// message `now` tints is tinted, a failed message names `server`, its
+    /// buttons act on `conversation`, and an image is as `pictures` has
+    /// it.
     fn draw(
         &self,
-        today: Date,
+        now: &ListNow,
         server: &str,
         conversation: &WeakEntity<Conversation>,
         pictures: &Entity<Pictures>,
@@ -1006,7 +1418,7 @@ impl ShownRow {
         match self {
             Self::Day { day, written } => {
                 let label =
-                    messages::near_day_label(*day, today).map_or_else(|| written.clone(), SharedString::new_static);
+                    messages::near_day_label(*day, now.today).map_or_else(|| written.clone(), SharedString::new_static);
                 DayLabel::new(label).into_any_element()
             }
             Self::Lead {
@@ -1017,60 +1429,112 @@ impl ShownRow {
                 network,
                 body,
                 delivery,
+                mentions_you,
+                reply,
             } => {
                 let body = body.draw(id, conversation, pictures, window, cx);
-                let row =
-                    MessageRow::lead(id.clone(), person.clone(), name.clone(), time.clone(), body).network(*network);
+                let mut row = MessageRow::lead(id.clone(), person.clone(), name.clone(), time.clone(), body)
+                    .network(*network)
+                    .mentions_you(*mentions_you)
+                    .flashed(now.tints(self))
+                    .on_person(mentioning(conversation));
+                if let Some(reply) = reply {
+                    row = row.reply(reply_line(reply, server, conversation));
+                }
                 delivery.show_on(row, server, conversation).into_any_element()
             }
-            Self::Continued { id, body, delivery } => {
+            Self::Continued {
+                id,
+                person: _,
+                name: _,
+                body,
+                delivery,
+                mentions_you,
+            } => {
                 let body = body.draw(id, conversation, pictures, window, cx);
-                delivery
-                    .show_on(MessageRow::continued(id.clone(), body), server, conversation)
-                    .into_any_element()
+                let row = MessageRow::continued(id.clone(), body)
+                    .mentions_you(*mentions_you)
+                    .flashed(now.tints(self))
+                    .on_person(mentioning(conversation));
+                delivery.show_on(row, server, conversation).into_any_element()
             }
             Self::Emote {
                 id,
-                line,
+                person,
                 name,
-                formatted,
+                action,
                 network,
                 event: _,
-            } => formatted
-                .as_ref()
-                .map_or_else(
-                    || EmoteRow::new(id.clone(), line.clone()),
-                    |formatted| {
-                        EmoteRow::formatted(
-                            id.clone(),
-                            formatted.led_by(name),
-                            spoilers_of(id, formatted, conversation, cx),
-                        )
-                    },
-                )
-                .network(*network)
-                .into_any_element(),
+                mentions_you,
+            } => EmoteRow::new(
+                id.clone(),
+                action.led_by(name, person),
+                spoilers_of(id, action, conversation, cx),
+            )
+            .network(*network)
+            .mentions_you(*mentions_you)
+            .flashed(now.tints(self))
+            .on_person(mentioning(conversation))
+            .into_any_element(),
         }
     }
 
-    /// `row`, as drawn, opening its menu on a right-click when the server
+    /// `row`, as drawn, offering a reply and its menu when the server
     /// holds its message.
-    fn offering_menu(&self, row: AnyElement, conversation: &WeakEntity<Conversation>) -> AnyElement {
-        match (self.event(), self.id()) {
-            (Some(event), Some(id)) => {
-                let (event, id, conversation) = (event.clone(), id.clone(), conversation.clone());
-                div()
-                    .on_mouse_down(MouseButton::Right, move |down: &MouseDownEvent, _, cx| {
-                        let (event, id) = (event.clone(), id.clone());
-                        drop(conversation.update(cx, |conversation, cx| {
-                            conversation.open_menu(event, id, down.position, cx);
-                        }));
-                    })
-                    .child(row)
-                    .into_any_element()
+    fn offering_actions(&self, row: AnyElement, conversation: &WeakEntity<Conversation>) -> AnyElement {
+        let (Some(answered), Some(id)) = (self.answered(), self.id()) else {
+            return row;
+        };
+        let (replying, menu) = (conversation.clone(), conversation.clone());
+        let (named, reply) = (id.clone(), answered.clone());
+        MessageActions::new(id.clone(), row)
+            .on_reply(move |window, cx| {
+                drop(replying.update(cx, |conversation, cx| conversation.reply_to(reply.clone(), window, cx)));
+            })
+            .on_menu(move |at, _, cx| {
+                drop(menu.update(cx, |conversation, cx| {
+                    conversation.open_menu(answered.clone(), named.clone(), at, cx);
+                }));
+            })
+            .into_any_element()
+    }
+
+    /// The row's message as a reply to it needs it, once the server holds
+    /// it.
+    fn answered(&self) -> Option<Answered> {
+        let to = self.event()?.clone();
+        let (author, name) = match self {
+            Self::Day { day: _, written: _ } => return None,
+            Self::Lead {
+                id: _,
+                person,
+                name,
+                time: _,
+                network: _,
+                body: _,
+                delivery: _,
+                mentions_you: _,
+                reply: _,
             }
-            (None, _) | (Some(_), None) => row,
-        }
+            | Self::Continued {
+                id: _,
+                person,
+                name,
+                body: _,
+                delivery: _,
+                mentions_you: _,
+            }
+            | Self::Emote {
+                id: _,
+                person,
+                name,
+                action: _,
+                network: _,
+                event: _,
+                mentions_you: _,
+            } => (person.clone(), name.clone()),
+        };
+        Some(Answered { to, author, name })
     }
 }
 
@@ -1089,8 +1553,28 @@ impl Render for Conversation {
             self.list(cx).into_any_element()
         };
         let conversation = cx.weak_entity();
+        let at = self.asked_for(cx).map(|suggested| suggested.at);
+        if self.suggesting.at != at {
+            self.suggesting = Suggesting {
+                at,
+                highlighted: 0,
+                closed: None,
+            };
+        }
+        let suggested = self.suggested(cx);
+        let rows: Vec<SharedString> = suggested
+            .iter()
+            .flat_map(|suggested| &suggested.people)
+            .map(|person| SharedString::from(person.shown().to_owned()))
+            .collect();
+        let suggests = conversation.clone();
+        let bar = self.reply_bar(cx);
         let message_box = MessageBox::new(&self.message_box)
+            .replying(bar)
             .error(self.queue_error.clone())
+            .suggestions(rows, self.suggesting.highlighted, move |asked, window, cx| {
+                drop(suggests.update(cx, |conversation, cx| conversation.suggestion(asked, window, cx)));
+            })
             .on_send(move |window, cx| {
                 drop(conversation.update(cx, |conversation, cx| conversation.send(window, cx)));
             });

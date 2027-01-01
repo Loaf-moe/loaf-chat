@@ -57,7 +57,9 @@ pub mod window_chrome;
 /// The UI kit renders in both appearances, and buttons honour `disabled`.
 #[cfg(test)]
 mod unit_tests {
+    use alloc::collections::BTreeSet;
     use alloc::rc::Rc;
+    use alloc::sync::Arc;
     use core::cell::Cell;
 
     use gpui::{
@@ -67,6 +69,8 @@ mod unit_tests {
 
     use gpui::{AppContext as _, Entity};
     use gpui_component::input::InputState;
+    use loaf_core::session::UserId;
+    use loaf_core::timeline::Formatted;
 
     use super::avatar::Avatar;
     use super::brand_panel::BrandPanel;
@@ -79,6 +83,7 @@ mod unit_tests {
     use super::list_row::{Lead, ListRow, ListSection, RowState};
     use super::message::{DayLabel, EmoteRow, LoadNotice, MessageBody, MessageRow};
     use super::progress::Progress;
+    use super::rich_text::Spoilers;
     use super::row_list::{ListEntry, RowList, RowListState, RowSpec};
     use super::space_rail::{RailItem, SpaceRail};
     use super::surface::Surface;
@@ -226,13 +231,17 @@ mod unit_tests {
             .child(DayLabel::new("Today"))
             .child(MessageRow::lead(
                 "lead",
-                "@mika:x",
+                UserId::try_from("@mika:x").unwrap(),
                 "Mika",
                 "9:12 AM",
                 MessageBody::Text("morning".into()),
             ))
             .child(MessageRow::continued("raw", MessageBody::RawJson("{}".into())))
-            .child(EmoteRow::new("emote", "Mika waves"))
+            .child(EmoteRow::new(
+                "emote",
+                Formatted::plain("waves").led_by("Mika", &UserId::try_from("@mika:x").unwrap()),
+                Spoilers::new(BTreeSet::new(), Arc::new(|_, _| {})),
+            ))
             .child(LoadNotice::loading_older("older", "loading older messages"))
             .child(LoadNotice::failed_older(
                 "failed",

@@ -9,7 +9,8 @@ use core::time::Duration;
 use std::io::Cursor;
 
 use gpui::{
-    Background, Bounds, Modifiers, Pixels, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px,
+    Background, Bounds, Modifiers, MouseButton, Pixels, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
+    point, px,
 };
 use image::codecs::gif::GifEncoder;
 use loaf_core::ports::settings_store::SettingsStore as _;
@@ -19,8 +20,8 @@ use loaf_core::session::{Account, Refusal, Unreachable};
 use loaf_core::settings::{AppSettings, DevMode, LinkPreviews};
 use loaf_core::test_support::{
     HeldResponse, MessagesAnswer, RoomListAnswer, SendAnswer, SyncedEvent, SyncedRoom, break_sends, break_timelines,
-    mend_sends, mend_timelines, messages_answer, messages_requests, mount_hierarchy, mount_messages, mount_room_state,
-    mount_sends,
+    mend_sends, mend_timelines, messages_answer, messages_requests, mount_event, mount_hierarchy, mount_messages,
+    mount_room_state, mount_sends,
 };
 use loaf_core::timeline::{Date, Delivery, LoadError, MediaError, SendError, TimelineRow, Timestamp};
 use loaf_desktop::ui::theme::Scheme;
@@ -447,7 +448,7 @@ fn an_emote_reads_name_then_action(cx: &mut TestAppContext) {
     );
 
     pick(cx, "general");
-    wait_for(cx, &text(&messages::emote("Mika", "waves")));
+    wait_for(cx, &emote_line("$1", "Mika", "waves"));
 }
 
 #[gpui::test]
@@ -1370,12 +1371,13 @@ fn morning_source(cx: &mut VisualTestContext, ports: &Ports) -> String {
 }
 
 #[gpui::test]
-fn with_dev_mode_off_a_right_click_on_a_message_offers_nothing(cx: &mut TestAppContext) {
+fn with_dev_mode_off_a_messages_menu_offers_a_reply_and_no_source(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let cx = open_morning(cx, &ports, false);
 
     right_click(cx, &text("morning"));
 
+    wait_for(cx, &menu_reply());
     assert!(!is_shown(cx, &view_source()));
 }
 
@@ -1526,6 +1528,14 @@ fn formatted(id: &str, html: &str, body: &str) -> SyncedEvent {
 /// How the formatted text of message `id` is named.
 fn rich_text(id: &str) -> String {
     format!("rich-text {id}")
+}
+
+/// The debug label of Mika's emote `id`, her name shown as `name`,
+/// reading `action`.
+fn emote_line(id: &str, name: &str, action: &str) -> String {
+    format!(
+        r#"rich-text {id}: <span data-name><a href="https://matrix.to/#/@mika:example.org">{name}</a></span> {action}"#
+    )
 }
 
 #[gpui::test]
@@ -1799,7 +1809,7 @@ fn a_revealed_spoiler_in_an_emote_stays_revealed_when_the_sender_is_renamed(cx: 
         .with_events(&events);
     chat.synced
         .set(&[renamed, SyncedRoom::space("!loaf:example.org", "Loaf")], 2);
-    wait_for(cx, &text(&messages::emote("Miko", "naps")));
+    wait_for(cx, &emote_line("$2", "Miko", "naps"));
 
     assert_eq!(covers(cx, "$1"), []);
 }
@@ -1828,7 +1838,7 @@ fn a_formatted_emote_paints_in_a_plain_emotes_type() {
     let (cx, _chat) = Chat::open(&mut cx, &ports, &[room("general", &[plain, formatted])]);
     pick(cx, "general");
     wait_for(cx, &rich_text("$2"));
-    let plain = bounds(cx, &text(&messages::emote("Mika", "waves")));
+    let plain = bounds(cx, &rich_text("$1"));
     let formatted = bounds(cx, &rich_text("$2"));
 
     let sizes = |lines: Vec<Vec<Bounds<Pixels>>>| -> Vec<_> {
@@ -1973,4 +1983,814 @@ fn an_action_from_discord_carries_the_discord_mark(cx: &mut TestAppContext) {
     let cx = open_bridged(cx, &ports, &[said("$1", "_ooye_juno", "m.emote", "waves")]);
 
     wait_for(cx, &discord_mark("$1"));
+}
+
+/// `user` joined to `general` as `name`, renamed from `before` when given.
+fn member(id: &str, user: &str, name: &str, before: Option<&str>) -> SyncedEvent {
+    let mut event = json!({
+        "type": "m.room.member",
+        "event_id": id,
+        "sender": user,
+        "state_key": user,
+        "origin_server_ts": SENT,
+        "content": { "membership": "join", "displayname": name },
+    });
+    if let Some(before) = before {
+        event["unsigned"] = json!({ "prev_content": { "membership": "join", "displayname": before } });
+    }
+    SyncedEvent::raw(event)
+}
+
+/// A notice asking `user`, mentioned by a link.
+fn asking(id: &str, user: &str, more: &str) -> SyncedEvent {
+    formatted(
+        id,
+        &format!(r#"{more}ask <a href="https://matrix.to/#/{user}">them</a>"#),
+        &format!("{more}ask them"),
+    )
+}
+
+#[test]
+fn a_mention_paints_an_accent_pill_with_the_name_its_person_goes_by() {
+    let mut cx = real_text();
+    let ports = Ports::new();
+    let events = [asking("$1", "@juno:example.org", "")];
+    let (cx, _chat) = Chat::open_before(&mut cx, &ports, &[room("general", &events)], async |server| {
+        mount_room_state(
+            &server.mock,
+            GENERAL,
+            &[member("$0", "@juno:example.org", "Juno Park", None)],
+        )
+        .await;
+    });
+    pick(cx, "general");
+    wait_for(cx, &rich_text("$1"));
+    let shown = bounds(cx, &rich_text("$1"));
+
+    let (pills, inked) = cx.update(|window, cx| {
+        let scheme = *cx.global::<Scheme>();
+        let scale = window.scale_factor();
+        let inside = |drawn: Bounds<gpui::ScaledPixels>| {
+            let drawn = Bounds::new(
+                point(px(drawn.origin.x.0 / scale), px(drawn.origin.y.0 / scale)),
+                gpui::size(px(drawn.size.width.0 / scale), px(drawn.size.height.0 / scale)),
+            );
+            shown.contains(&drawn.center()).then_some(drawn)
+        };
+        let mut pills: Vec<Bounds<Pixels>> = window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| quad.background == Background::from(scheme.accent_soft))
+            .filter_map(|quad| inside(quad.bounds))
+            .collect();
+        pills.dedup();
+        let inked: Vec<Bounds<Pixels>> = window
+            .painted_sprites()
+            .into_iter()
+            .filter(|sprite| sprite.color == scheme.accent_strong)
+            .filter_map(|sprite| inside(sprite.bounds))
+            .collect();
+        (pills, inked)
+    });
+
+    assert_eq!(pills.len(), 1, "{pills:?}");
+    assert_eq!(inked.len(), "@JunoPark".len());
+    assert!(inked.iter().all(|glyph| pills[0].contains(&glyph.center())));
+}
+
+#[gpui::test]
+fn a_revealed_spoiler_stays_revealed_when_someone_its_message_mentions_is_renamed(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let events = [
+        asking("$1", "@mika:example.org", "<span data-mx-spoiler>twist</span> "),
+        said("$2", "mika", "m.emote", "naps"),
+    ];
+    let (cx, chat) = Chat::open(cx, &ports, &[room("general", &events)]);
+    pick(cx, "general");
+    wait_for(cx, &rich_text("$1"));
+    let cover = covers(cx, "$1")[0];
+    cx.simulate_click(cover.center(), Modifiers::none());
+    cx.run_until_parked();
+
+    let renamed = SyncedRoom::room(GENERAL, "general")
+        .with_members(&[("@mika:example.org", "Miko")])
+        .with_events(&[
+            events[0].clone(),
+            events[1].clone(),
+            member("$3", "@mika:example.org", "Miko", Some("Mika")),
+        ]);
+    chat.synced
+        .set(&[renamed, SyncedRoom::space("!loaf:example.org", "Loaf")], 2);
+    wait_for(cx, &emote_line("$2", "Miko", "naps"));
+
+    assert_eq!(covers(cx, "$1"), []);
+}
+
+/// [`room`], with the account, Alice, among its members, which the SDK
+/// needs to tell what mentions her.
+fn room_with_you(name: &str, events: &[SyncedEvent]) -> SyncedRoom {
+    SyncedRoom::room(&format!("!{name}:example.org"), name)
+        .with_members(&[("@mika:example.org", "Mika"), ("@alice:example.org", "Alice")])
+        .with_events(events)
+}
+
+/// A message of `msgtype` from Mika whose `m.mentions` names `user`.
+fn naming(id: &str, msgtype: &str, user: &str) -> SyncedEvent {
+    SyncedEvent::raw(json!({
+        "type": "m.room.message",
+        "event_id": id,
+        "sender": "@mika:example.org",
+        "origin_server_ts": SENT,
+        "content": { "msgtype": msgtype, "body": format!("hey {id}"), "m.mentions": { "user_ids": [user] } },
+    }))
+}
+
+/// The boxes the window last painted in `color` whose centre lies in
+/// `within`, each once.
+#[expect(clippy::float_arithmetic, reason = "scaled pixels back to window pixels")]
+fn fills(cx: &mut VisualTestContext, color: gpui::Hsla, within: Bounds<Pixels>) -> Vec<Bounds<Pixels>> {
+    let mut fills: Vec<Bounds<Pixels>> = cx.update(|window, _| {
+        let scale = window.scale_factor();
+        window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| quad.background == Background::from(color))
+            .map(|quad| {
+                let drawn = quad.bounds;
+                Bounds::new(
+                    point(px(drawn.origin.x.0 / scale), px(drawn.origin.y.0 / scale)),
+                    gpui::size(px(drawn.size.width.0 / scale), px(drawn.size.height.0 / scale)),
+                )
+            })
+            .filter(|fill| within.contains(&fill.center()))
+            .collect()
+    });
+    fills.dedup();
+    fills
+}
+
+#[gpui::test]
+fn a_message_that_mentions_you_stands_out(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let events = [
+        naming("$1", "m.text", "@alice:example.org"),
+        naming("$2", "m.text", "@juno:example.org"),
+    ];
+    let (cx, _chat) = Chat::open(cx, &ports, &[room_with_you("general", &events)]);
+    pick(cx, "general");
+    wait_for(cx, &text("hey $2"));
+    let scheme = cx.update(|_, cx| *cx.global::<Scheme>());
+    let (mentioning, other) = (bounds(cx, "message-row $1"), bounds(cx, "message-row $2"));
+
+    let tint = fills(cx, scheme.accent_soft, mentioning);
+    let bar = fills(cx, scheme.accent, mentioning);
+    let (text_mentioning, text_other) = (bounds(cx, &text("hey $1")), bounds(cx, &text("hey $2")));
+
+    assert_eq!(tint, [mentioning]);
+    assert_eq!(bar.len(), 1, "{bar:?}");
+    assert_eq!(bar[0].origin.x, mentioning.origin.x);
+    assert_eq!(bar[0].size.height, mentioning.size.height);
+    assert_eq!(fills(cx, scheme.accent_soft, other), []);
+    assert_eq!(fills(cx, scheme.accent, other), []);
+    assert_eq!(text_mentioning.origin.x, text_other.origin.x, "the words stay in line");
+}
+
+#[gpui::test]
+fn an_emote_that_mentions_you_stands_out(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let events = [naming("$1", "m.emote", "@alice:example.org")];
+    let (cx, _chat) = Chat::open(cx, &ports, &[room_with_you("general", &events)]);
+    pick(cx, "general");
+    wait_for(cx, &emote_line("$1", "Mika", "hey $1"));
+    let scheme = cx.update(|_, cx| *cx.global::<Scheme>());
+    let row = bounds(cx, "emote-row $1");
+
+    assert_eq!(fills(cx, scheme.accent_soft, row), [row]);
+}
+
+#[test]
+fn a_mention_of_you_paints_an_accent_pill() {
+    let mut cx = real_text();
+    let ports = Ports::new();
+    let events = [asking("$1", "@alice:example.org", "")];
+    let (cx, _chat) = Chat::open(&mut cx, &ports, &[room_with_you("general", &events)]);
+    pick(cx, "general");
+    wait_for(cx, &rich_text("$1"));
+    let scheme = cx.update(|_, cx| *cx.global::<Scheme>());
+    let shown = bounds(cx, &rich_text("$1"));
+
+    let pills = fills(cx, scheme.accent, shown);
+    let inked: Vec<Bounds<Pixels>> = cx.update(|window, _| {
+        let scale = window.scale_factor();
+        window
+            .painted_sprites()
+            .into_iter()
+            .filter(|sprite| sprite.color == scheme.on_accent)
+            .map(|sprite| {
+                let drawn = sprite.bounds;
+                Bounds::new(
+                    point(px(drawn.origin.x.0 / scale), px(drawn.origin.y.0 / scale)),
+                    gpui::size(px(drawn.size.width.0 / scale), px(drawn.size.height.0 / scale)),
+                )
+            })
+            .filter(|glyph| shown.contains(&glyph.center()))
+            .collect()
+    });
+
+    assert_eq!(pills.len(), 1, "{pills:?}");
+    assert_eq!(inked.len(), "@them".len());
+    assert!(inked.iter().all(|glyph| pills[0].contains(&glyph.center())));
+}
+
+/// The debug label of the suggested row reading `words`.
+fn suggested(words: &str) -> String {
+    format!("menu-row {words}")
+}
+
+#[gpui::test]
+fn typing_an_at_suggests_the_people_it_leads_to(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _sends, _chat) = open_general(cx, &ports);
+
+    type_message(cx, "hi @mi");
+
+    wait_for(cx, &suggested("Mika"));
+    assert!(!is_shown(cx, &suggested("@nameless:example.org")));
+}
+
+#[gpui::test]
+fn enter_takes_the_highlighted_person_without_sending(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, sends, _chat) = open_general(cx, &ports);
+    type_message(cx, "hi @mi");
+    wait_for(cx, &suggested("Mika"));
+
+    cx.simulate_keystrokes("down enter");
+
+    wait_for(cx, &box_holding("hi @Mika "));
+    assert!(!is_shown(cx, &suggested("Mika")));
+    cx.run_until_parked();
+    assert_eq!(sends.bodies(), Vec::<String>::new());
+}
+
+#[gpui::test]
+fn a_click_takes_a_suggested_person(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _sends, _chat) = open_general(cx, &ports);
+    type_message(cx, "@");
+    wait_for(cx, &suggested("Mika"));
+
+    click(cx, &suggested("Mika"));
+
+    wait_for(cx, &box_holding("@Mika "));
+}
+
+#[gpui::test]
+fn escape_puts_the_suggestions_away(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _sends, _chat) = open_general(cx, &ports);
+    type_message(cx, "@mi");
+    wait_for(cx, &suggested("Mika"));
+
+    cx.simulate_keystrokes("escape");
+
+    wait_until(cx, |cx| !is_shown(cx, &suggested("Mika")));
+    assert!(is_shown(cx, &box_holding("@mi")));
+}
+
+#[gpui::test]
+fn a_typed_name_after_an_at_goes_as_a_mention(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, sends, _chat) = open_general(cx, &ports);
+
+    type_message(cx, "hi @Mika");
+    cx.simulate_keystrokes("escape enter");
+
+    wait_until(cx, |_| sends.contents().len() == 1);
+    let sent = &sends.contents()[0];
+    assert_eq!(
+        sent["formatted_body"],
+        r#"hi <a href="https://matrix.to/#/@mika:example.org">@Mika</a>"#
+    );
+    assert_eq!(sent["m.mentions"], json!({ "user_ids": ["@mika:example.org"] }));
+}
+
+#[gpui::test]
+fn suggestions_put_away_come_back_with_another_at(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _sends, _chat) = open_general(cx, &ports);
+    type_message(cx, "@mi");
+    wait_for(cx, &suggested("Mika"));
+    cx.simulate_keystrokes("escape");
+    wait_until(cx, |cx| !is_shown(cx, &suggested("Mika")));
+
+    cx.simulate_keystrokes("backspace backspace backspace");
+    cx.simulate_input("@m");
+
+    wait_for(cx, &suggested("Mika"));
+}
+
+#[gpui::test]
+fn a_click_on_a_senders_name_mentions_them(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _sends, _chat) = open_general(cx, &ports);
+
+    click(cx, &text("Mika"));
+
+    wait_for(cx, &box_holding("@Mika "));
+}
+
+#[gpui::test]
+fn a_click_on_a_senders_avatar_mentions_them(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _sends, _chat) = open_general(cx, &ports);
+
+    click(cx, "message-avatar $1");
+
+    wait_for(cx, &box_holding("@Mika "));
+}
+
+#[gpui::test]
+fn a_mention_goes_after_what_is_typed_with_a_space(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _sends, _chat) = open_general(cx, &ports);
+    type_message(cx, "hi");
+
+    click(cx, &text("Mika"));
+
+    wait_for(cx, &box_holding("hi @Mika "));
+}
+
+#[gpui::test]
+#[expect(clippy::arithmetic_side_effects, reason = "window positions are small")]
+fn dragging_across_a_senders_name_mentions_nobody(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _sends, _chat) = open_general(cx, &ports);
+    let name = bounds(cx, &text("Mika"));
+    let (from, to) = (
+        point(name.left() + px(1.0), name.center().y),
+        point(name.right() - px(1.0), name.center().y),
+    );
+
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+
+    assert!(is_shown(cx, &box_holding("")));
+}
+
+#[test]
+fn a_click_on_a_mention_mentions_its_person() {
+    let mut cx = real_text();
+    let ports = Ports::new();
+    let events = [asking("$1", "@mika:example.org", "")];
+    let (cx, _chat) = Chat::open(&mut cx, &ports, &[room("general", &events)]);
+    pick(cx, "general");
+    wait_for(cx, &rich_text("$1"));
+    let scheme = cx.update(|_, cx| *cx.global::<Scheme>());
+    let shown = bounds(cx, &rich_text("$1"));
+    let pill = fills(cx, scheme.accent_soft, shown)[0];
+
+    cx.simulate_click(pill.center(), Modifiers::none());
+
+    wait_for(cx, &box_holding("@Mika "));
+}
+
+#[test]
+fn a_click_on_the_name_in_an_emote_mentions_its_sender() {
+    let mut cx = real_text();
+    let ports = Ports::new();
+    let events = [said("$1", "mika", "m.emote", "waves")];
+    let (cx, _chat) = Chat::open(&mut cx, &ports, &[room("general", &events)]);
+    pick(cx, "general");
+    wait_for(cx, &rich_text("$1"));
+    let shown = bounds(cx, &rich_text("$1"));
+    let first = glyph_lines(cx, shown)[0][0];
+
+    cx.simulate_click(first.center(), Modifiers::none());
+
+    wait_for(cx, &box_holding("@Mika "));
+}
+
+#[test]
+fn a_click_on_a_mention_of_you_mentions_you() {
+    let mut cx = real_text();
+    let ports = Ports::new();
+    let sends = RefCell::new(None);
+    let general = room_with_you("general", &[asking("$1", "@alice:example.org", "")]);
+    let (cx, _chat) = Chat::open_before(&mut cx, &ports, &[general], async |server| {
+        *sends.borrow_mut() = Some(mount_sends(&server.mock, GENERAL, "$sent").await);
+        mount_room_state(
+            &server.mock,
+            GENERAL,
+            &[member("$0", "@alice:example.org", "Alice", None)],
+        )
+        .await;
+    });
+    let sends = sends.into_inner().unwrap();
+    pick(cx, "general");
+    wait_for(cx, &rich_text("$1"));
+    let scheme = cx.update(|_, cx| *cx.global::<Scheme>());
+    let shown = bounds(cx, &rich_text("$1"));
+    let pill = fills(cx, scheme.accent, shown)[0];
+
+    cx.simulate_click(pill.center(), Modifiers::none());
+    wait_for(cx, &box_holding("@Alice "));
+    cx.simulate_keystrokes("enter");
+
+    wait_until(cx, |_| sends.contents().len() == 1);
+    assert_eq!(
+        sends.contents()[0]["m.mentions"],
+        json!({ "user_ids": ["@alice:example.org"] })
+    );
+}
+
+/// Mika's text `body`, replying to `to`.
+fn replying(id: &str, to: &str, body: &str) -> SyncedEvent {
+    SyncedEvent::raw(json!({
+        "type": "m.room.message",
+        "event_id": id,
+        "sender": "@mika:example.org",
+        "origin_server_ts": SENT + 1,
+        "content": {
+            "msgtype": "m.text",
+            "body": body,
+            "m.relates_to": { "m.in_reply_to": { "event_id": to } },
+        },
+    }))
+}
+
+/// The debug label of the line above the reply `id`.
+fn reply_line(id: &str) -> String {
+    format!("reply {id}")
+}
+
+/// Whether the row of message `id` is tinted as one jumped to.
+fn tinted(cx: &mut VisualTestContext, id: &str) -> bool {
+    let label = format!("message-row {id}");
+    if !is_shown(cx, &label) {
+        return false;
+    }
+    let scheme = cx.update(|_, cx| *cx.global::<Scheme>());
+    let row = bounds(cx, &label);
+    !fills(cx, scheme.accent_soft, row).is_empty()
+}
+
+/// Whether `label` is drawn inside the line above the reply `id`.
+fn in_reply_line(cx: &mut VisualTestContext, id: &str, label: &str) -> bool {
+    is_shown(cx, label) && bounds(cx, &reply_line(id)).contains(&bounds(cx, label).center())
+}
+
+/// Opens `general` holding `events`, and the server holding `held`, an
+/// event the room's rows don't; waits for its rows.
+fn open_replies<'app>(
+    cx: &'app mut TestAppContext,
+    ports: &Ports,
+    events: &[SyncedEvent],
+    held: Option<(&str, ResponseTemplate)>,
+) -> &'app mut VisualTestContext {
+    let (cx, _chat) = Chat::open_before(cx, ports, &[room("general", events)], async |server| {
+        if let Some((id, answer)) = held {
+            mount_event(&server.mock, GENERAL, id, answer).await;
+        }
+    });
+    pick(cx, "general");
+    cx
+}
+
+#[gpui::test]
+fn a_reply_shows_who_it_answers_and_what_they_said(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let events = [
+        wrote("$1", "nameless", "Hey can we fork OOYE"),
+        replying("$2", "$1", "Why lol?"),
+    ];
+    let cx = open_replies(cx, &ports, &events, None);
+    wait_for(cx, &reply_line("$2"));
+
+    assert!(in_reply_line(cx, "$2", &text("Hey can we fork OOYE")));
+    assert!(in_reply_line(cx, "$2", &text("nameless")));
+}
+
+#[gpui::test]
+fn a_replys_line_covers_a_spoiler(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let spoiled = SyncedEvent::raw(json!({
+        "type": "m.room.message",
+        "event_id": "$1",
+        "sender": "@nameless:example.org",
+        "origin_server_ts": SENT,
+        "content": {
+            "msgtype": "m.text",
+            "body": "she lives",
+            "format": "org.matrix.custom.html",
+            "formatted_body": "the end: <span data-mx-spoiler>she lives</span>",
+        },
+    }));
+    let cx = open_replies(cx, &ports, &[spoiled, replying("$2", "$1", "noo")], None);
+    wait_for(cx, &reply_line("$2"));
+
+    assert!(in_reply_line(cx, "$2", &text("the end: [spoiler]")));
+}
+
+#[gpui::test]
+fn a_reply_to_a_message_not_held_shows_it_once_fetched(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let earlier = SyncedEvent::message("$0", "@nameless:example.org", SENT - 1000, "m.text", "from long ago");
+    let answer = ResponseTemplate::new(200).set_body_json(earlier.to_json());
+    let cx = open_replies(cx, &ports, &[replying("$2", "$0", "what")], Some(("$0", answer)));
+
+    wait_until(cx, |cx| in_reply_line(cx, "$2", &text("from long ago")));
+}
+
+#[gpui::test]
+fn a_reply_says_so_while_what_it_answers_loads(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (held, responder) = HeldResponse::new(ResponseTemplate::new(200).set_body_json(json!({})));
+    let (cx, _chat) = Chat::open_before(
+        cx,
+        &ports,
+        &[room("general", &[replying("$2", "$0", "what")])],
+        async |server| {
+            Mock::given(method("GET"))
+                .and(path_regex("/event/"))
+                .respond_with(responder)
+                .mount(server.mock.server())
+                .await;
+        },
+    );
+    pick(cx, "general");
+
+    wait_until(cx, |cx| in_reply_line(cx, "$2", &text(messages::REPLY_LOADING)));
+    held.release();
+}
+
+#[gpui::test]
+fn a_reply_to_a_message_the_server_refuses_says_why(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let refused = matrix_error(403, "M_FORBIDDEN", json!({ "error": "You can't see this" }));
+    let cx = open_replies(cx, &ports, &[replying("$2", "$0", "what")], Some(("$0", refused)));
+
+    let why = messages::couldnt_load_replied_to(
+        SERVER,
+        &LoadError::Refused(Refusal {
+            code: "M_FORBIDDEN".to_owned(),
+            message: "You can't see this".to_owned(),
+        }),
+    );
+    wait_until(cx, |cx| in_reply_line(cx, "$2", &text(&why)));
+}
+
+#[gpui::test]
+fn a_reply_to_a_deleted_message_says_so(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let deletion = SyncedEvent::raw(json!({
+        "type": "m.room.redaction",
+        "event_id": "$r",
+        "sender": "@nameless:example.org",
+        "origin_server_ts": SENT,
+        "redacts": "$1",
+        "content": { "redacts": "$1" },
+    }));
+    let events = [
+        wrote("$1", "nameless", "oops"),
+        deletion,
+        replying("$2", "$1", "what was that"),
+    ];
+    let cx = open_replies(cx, &ports, &events, None);
+
+    wait_until(cx, |cx| in_reply_line(cx, "$2", &text(messages::REPLY_DELETED)));
+}
+
+#[gpui::test]
+fn a_click_on_a_replys_line_tints_what_it_answers(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let events = [
+        wrote("$1", "nameless", "Hey can we fork OOYE"),
+        replying("$2", "$1", "Why lol?"),
+    ];
+    let cx = open_replies(cx, &ports, &events, None);
+    wait_for(cx, &reply_line("$2"));
+
+    click(cx, &reply_line("$2"));
+
+    wait_until(cx, |cx| tinted(cx, "$1"));
+}
+
+#[gpui::test]
+#[expect(clippy::arithmetic_side_effects, reason = "window positions are small")]
+fn dragging_across_a_replys_line_jumps_nowhere(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let events = [
+        wrote("$1", "nameless", "Hey can we fork OOYE"),
+        replying("$2", "$1", "Why lol?"),
+    ];
+    let cx = open_replies(cx, &ports, &events, None);
+    wait_for(cx, &reply_line("$2"));
+    let line = bounds(cx, &reply_line("$2"));
+    let (from, to) = (
+        point(line.right() - px(40.0), line.center().y),
+        point(line.right() - px(4.0), line.center().y),
+    );
+
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+
+    assert!(!tinted(cx, "$1"));
+}
+
+#[gpui::test]
+fn a_click_on_a_reply_to_a_message_pages_back_loads_back_to_it(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let mut events = talk("new", SENT);
+    events.push(replying("$r", "$old5", "remember this?"));
+    let earlier = SyncedEvent::message("$old5", "@mika:example.org", SENT - 1995, "m.text", "old 5");
+    let mut later = None;
+    let (cx, chat) = Chat::open_before(cx, &ports, &[room("general", &events)], async |server| {
+        mount_event(
+            &server.mock,
+            GENERAL,
+            "$old5",
+            ResponseTemplate::new(200).set_body_json(earlier.to_json()),
+        )
+        .await;
+        later = Some(hold_older(server, &talk("mid", SENT - 1000), Some("before mid")).await);
+    });
+    later.unwrap().release();
+    chat.older.set(&talk("old", SENT - 2000), None);
+    pick(cx, "general");
+    wait_until(cx, |cx| in_reply_line(cx, "$r", &text("old 5")));
+
+    click(cx, &reply_line("$r"));
+
+    wait_until(cx, |cx| tinted(cx, "$old5"));
+}
+
+#[gpui::test]
+fn the_jump_button_takes_a_room_back_to_its_newest_message(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let general = room("general", &talk("new", SENT));
+    let (cx, _chat) = Chat::open(cx, &ports, &[general]);
+    pick(cx, "general");
+    wait_for(cx, &text("new 39"));
+    scroll_up_to(cx, &text("new 0"));
+    wait_for(cx, &button(messages::JUMP_TO_LATEST));
+
+    click(cx, &button(messages::JUMP_TO_LATEST));
+
+    wait_until(cx, |cx| {
+        cx.executor().advance_clock(Duration::from_millis(20));
+        cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+        });
+        is_shown(cx, &text("new 39")) && !is_shown(cx, &button(messages::JUMP_TO_LATEST))
+    });
+}
+
+/// The menu row that starts a reply.
+fn menu_reply() -> String {
+    format!("menu-row {}", messages::REPLY)
+}
+
+/// The bar over the box while a reply to `name` is written.
+fn reply_bar(name: &str) -> String {
+    format!("reply bar {name}")
+}
+
+/// Puts the pointer on the element labelled `label`.
+fn hover(cx: &mut VisualTestContext, label: &str) {
+    let middle = bounds(cx, label).center();
+    cx.simulate_mouse_move(middle, None, Modifiers::none());
+    cx.run_until_parked();
+}
+
+/// Starts a reply to the message `id` with its reply button, once it
+/// shows.
+fn reply_to(cx: &mut VisualTestContext, id: &str) {
+    let actions = format!("message actions of {id}");
+    wait_for(cx, &actions);
+    hover(cx, &actions);
+    click(cx, &actions);
+    cx.run_until_parked();
+}
+
+/// Sends `words` from the box.
+fn send(cx: &mut VisualTestContext, words: &str) {
+    type_message(cx, words);
+    cx.simulate_keystrokes("enter");
+}
+
+#[gpui::test]
+fn a_messages_reply_button_starts_a_reply_to_it(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _sends, _chat) = open_general(cx, &ports);
+
+    reply_to(cx, "$1");
+
+    wait_for(cx, &reply_bar("Mika"));
+    assert!(is_shown(cx, "message box glow"));
+}
+
+#[gpui::test]
+fn a_messages_menu_starts_a_reply_to_it(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_morning(cx, &ports, false);
+    right_click(cx, &text("morning"));
+    wait_for(cx, &menu_reply());
+
+    click(cx, &menu_reply());
+
+    wait_for(cx, &reply_bar("Mika"));
+}
+
+#[gpui::test]
+fn a_reply_goes_as_a_reply_mentioning_its_author(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, sends, _chat) = open_general(cx, &ports);
+    reply_to(cx, "$1");
+
+    send(cx, "same to you");
+
+    wait_until(cx, |_| sends.bodies() == ["same to you"]);
+    let sent = &sends.contents()[0];
+    assert_eq!(sent["m.relates_to"]["m.in_reply_to"]["event_id"], "$1");
+    assert_eq!(sent["m.mentions"], json!({ "user_ids": ["@mika:example.org"] }));
+    assert!(!is_shown(cx, &reply_bar("Mika")));
+}
+
+#[gpui::test]
+fn a_cancelled_reply_goes_as_a_plain_message(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, sends, _chat) = open_general(cx, &ports);
+    reply_to(cx, "$1");
+    wait_for(cx, &reply_bar("Mika"));
+
+    click(cx, &icon_button(messages::CANCEL_REPLY));
+    send(cx, "hello");
+
+    wait_until(cx, |_| sends.bodies() == ["hello"]);
+    assert_eq!(sends.contents()[0].get("m.relates_to"), None);
+    assert!(!is_shown(cx, &reply_bar("Mika")));
+}
+
+#[gpui::test]
+fn a_reply_switched_to_not_mention_stays_so_for_the_next(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, sends, _chat) = open_general(cx, &ports);
+    reply_to(cx, "$1");
+    wait_for(cx, &format!("reply ping {}", messages::PING_ON));
+
+    click(cx, &format!("reply ping {}", messages::PING_ON));
+    send(cx, "quiet");
+    wait_until(cx, |_| sends.bodies() == ["quiet"]);
+    reply_to(cx, "$1");
+
+    wait_for(cx, &format!("reply ping {}", messages::PING_OFF));
+    assert_eq!(sends.contents()[0]["m.mentions"], json!({}));
+}
+
+#[gpui::test]
+fn a_reply_to_the_accounts_own_message_offers_no_mention(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _chat) = Chat::open(cx, &ports, &[room("general", &[wrote("$1", "alice", "mine")])]);
+    pick(cx, "general");
+    wait_for(cx, &text("mine"));
+
+    reply_to(cx, "$1");
+
+    wait_for(cx, &reply_bar("alice"));
+    assert!(!is_shown(cx, &format!("reply ping {}", messages::PING_ON)));
+    assert!(!is_shown(cx, &format!("reply ping {}", messages::PING_OFF)));
+}
+
+#[gpui::test]
+fn a_reply_being_written_is_kept_with_its_rooms_draft(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _sends, _chat) = open_general(cx, &ports);
+    reply_to(cx, "$1");
+    wait_for(cx, &reply_bar("Mika"));
+
+    pick(cx, "kitchen");
+    wait_for(cx, &header("kitchen"));
+    assert!(!is_shown(cx, &reply_bar("Mika")));
+    pick(cx, "general");
+
+    wait_for(cx, &reply_bar("Mika"));
+}
+
+#[gpui::test]
+fn a_reply_the_queue_cant_store_stays_a_reply(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _sends, chat) = open_general(cx, &ports);
+    ports.block_on(break_sends(&chat.account)).unwrap();
+    reply_to(cx, "$1");
+
+    send(cx, "hello");
+
+    wait_for(cx, &error(&messages::couldnt_queue(STORE_REFUSED)));
+    assert!(is_shown(cx, &box_holding("hello")));
+    assert!(is_shown(cx, &reply_bar("Mika")));
 }

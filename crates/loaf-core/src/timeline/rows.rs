@@ -10,6 +10,7 @@ use crate::rooms::Keyed;
 use crate::session::UserId;
 
 use super::formatted::Formatted;
+use super::load::LoadError;
 use super::sdk::ImageMedia;
 use super::send::{Delivery, SendError, Unsent};
 
@@ -65,6 +66,51 @@ pub struct Message {
     pub place: RunPlace,
     /// What it shows.
     pub content: MessageContent,
+    /// Whether it mentions the account, by the account's notification
+    /// rules.
+    pub mentions_you: bool,
+    /// The message it replies to, when it is a reply.
+    pub reply: Option<Box<Reply>>,
+}
+
+/// The message a reply answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reply {
+    /// The replied-to event.
+    pub to: EventId,
+    /// What is known of it.
+    pub quoted: Quoted,
+}
+
+/// What is known of the message a reply answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Quoted {
+    /// It isn't in the timeline yet; the core is fetching it.
+    Loading,
+    /// It, by who sent it and a glimpse of what it says.
+    Message {
+        /// Who sent it.
+        sender: Sender,
+        /// What it says, in brief.
+        excerpt: Excerpt,
+    },
+    /// It was deleted.
+    Deleted,
+    /// Fetching it failed; the core doesn't try again.
+    Failed(LoadError),
+}
+
+/// A glimpse of what a message says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Excerpt {
+    /// Its words on one line, spoilers covered.
+    Words(String),
+    /// An emote's action, its words on one line.
+    Emote(String),
+    /// An image.
+    Image,
+    /// Anything else.
+    Other,
 }
 
 impl Message {
@@ -230,6 +276,9 @@ pub struct Emote {
     pub action: String,
     /// The action with its formatting, when it has any that shows.
     pub formatted: Option<Formatted>,
+    /// Whether it mentions the account, by the account's notification
+    /// rules.
+    pub mentions_you: bool,
 }
 
 /// A chat network a bridge brings people in from.
@@ -355,6 +404,8 @@ pub(crate) struct UnsentText {
     pub sent: Timestamp,
     /// What it says.
     pub body: String,
+    /// What it says, with its formatting, when it has any that shows.
+    pub formatted: Option<Formatted>,
     /// What became of the last try at sending it.
     pub attempt: Attempt,
 }
@@ -379,6 +430,10 @@ pub(crate) struct Event {
     pub sent: Timestamp,
     /// What it holds.
     pub content: Content,
+    /// Whether it mentions the account.
+    pub mentions_you: bool,
+    /// The message it replies to, when it is a reply.
+    pub reply: Option<Box<Reply>>,
 }
 
 /// What an event holds.
@@ -417,9 +472,14 @@ pub(crate) fn rows_of(items: Vec<Item>) -> Vec<TimelineRow> {
 }
 
 impl Event {
-    /// This event as the row under `above`.
+    /// This event as the row under `above`. A reply leads a run of its
+    /// own, so the line naming what it answers sits by its sender's name.
     fn into_row(self, above: Option<&TimelineRow>) -> TimelineRow {
-        let place = place_under(&self.sender, above);
+        let place = if self.reply.is_some() {
+            RunPlace::Lead
+        } else {
+            place_under(&self.sender, above)
+        };
         match self.content {
             Content::Emote { action, formatted } => TimelineRow::Emote(Emote {
                 id: self.id,
@@ -427,6 +487,7 @@ impl Event {
                 sent: self.sent,
                 action,
                 formatted,
+                mentions_you: self.mentions_you,
             }),
             Content::Message(content) => TimelineRow::Message(Message {
                 delivery: Delivery::Sent(self.id),
@@ -434,6 +495,8 @@ impl Event {
                 sent: self.sent,
                 place,
                 content,
+                mentions_you: self.mentions_you,
+                reply: self.reply,
             }),
         }
     }
@@ -453,8 +516,10 @@ impl UnsentText {
             place,
             content: MessageContent::Text(Text {
                 body: self.body,
-                formatted: None,
+                formatted: self.formatted,
             }),
+            mentions_you: false,
+            reply: None,
         }
     }
 }
@@ -486,6 +551,8 @@ mod unit_tests {
             sender: sender(user),
             sent: Timestamp::from_millis(0),
             content,
+            mentions_you: false,
+            reply: None,
         })
     }
 
@@ -517,6 +584,19 @@ mod unit_tests {
                 },
             })
             .collect()
+    }
+
+    #[test]
+    fn a_reply_leads_a_run_of_its_own() {
+        let mut reply = text("$2", "@mika:x.org");
+        if let Item::Event(event) = &mut reply {
+            event.reply = Some(Box::new(Reply {
+                to: EventId::new("$0"),
+                quoted: Quoted::Loading,
+            }));
+        }
+        let rows = rows_of(vec![text("$1", "@mika:x.org"), reply, text("$3", "@mika:x.org")]);
+        assert_eq!(shape(&rows), ["lead", "lead", "continued"]);
     }
 
     #[test]

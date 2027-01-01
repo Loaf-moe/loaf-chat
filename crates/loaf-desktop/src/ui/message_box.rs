@@ -1,23 +1,28 @@
 //! The design system's Message box: where a person types a message, under
 //! the messages of the open room. One line tall at rest, it grows with
 //! its lines to eight and then scrolls inside itself. Text editing is
-//! gpui-component's.
+//! gpui-component's. Over it, a Menu of suggestions can show, which the
+//! up and down keys move through while the cursor stays in the box.
+//! Over it too, while a reply is written, a bar names whom it replies
+//! to, whether they are mentioned, and cancels the reply.
 
 use alloc::rc::Rc;
 
 use gpui::{
-    App, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce,
-    SharedString, Styled as _, Window, div, px,
+    App, Context, Div, Entity, Focusable as _, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
 };
-use gpui_component::input::{Enter, Textarea, TextareaState};
+use gpui_component::input::{Enter, Escape, IndentInline, MoveDown, MoveUp, Textarea, TextareaState};
 use gpui_component::{Colorize as _, Sizable as _, Size as EditorSize};
 
-use crate::messages::SEND;
+use crate::messages::{self, SEND};
 use crate::ui::icon::IconName;
 use crate::ui::icon_button::{IconButton, IconVariant, Size};
 use crate::ui::input::{EDITOR_PAD, EDITOR_SIZE, FieldFocus, Validity, field_error};
+use crate::ui::menu::Menu;
 use crate::ui::text::TextStyle;
-use crate::ui::theme::{CONTROL_MD, LINE_CONTROL, SPACE_2, Scheme};
+use crate::ui::theme::{CONTROL_MD, LINE_CONTROL, LINE_HAIRLINE, RADIUS_LG, SPACE_1, SPACE_2, Scheme};
 
 /// How many lines the box grows to before its text scrolls.
 const MAX_LINES: usize = 8;
@@ -35,8 +40,73 @@ const LINE: Pixels = TextStyle::Body.face().line_height;
 /// editor adds itself, makes one line as tall as the send button.
 const TEXT_PAD: Pixels = px(3.0);
 
+/// How wide the suggestions are.
+const SUGGESTIONS_WIDTH: Pixels = px(288.0);
+
 /// What pressing send runs.
 type OnSend = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// What a click on the reply bar runs.
+type OnBar = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// What a key or click in the suggestions runs.
+type OnSuggestion = Rc<dyn Fn(Suggestion, &mut Window, &mut App)>;
+
+/// What was asked of the suggestions over the box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Suggestion {
+    /// The up key: highlight the row above.
+    Up,
+    /// The down key: highlight the row below.
+    Down,
+    /// Enter, Tab or a click: take the row at this place.
+    Pick(usize),
+    /// Escape: put the suggestions away.
+    Close,
+}
+
+/// The rows suggested over the box, one highlighted.
+struct Suggestions {
+    /// Each row's words.
+    rows: Vec<SharedString>,
+    /// The row the up and down keys are at.
+    highlighted: usize,
+    /// What the keys and clicks run.
+    on_suggestion: OnSuggestion,
+}
+
+/// The bar over the box while a reply is written: whom it replies to,
+/// whether it mentions them, and a way out.
+pub struct ReplyBar {
+    /// The name of the person replied to.
+    name: SharedString,
+    /// Whether the reply mentions them, and what flips it; `None` when it
+    /// can't, as for the account's own message.
+    ping: Option<(bool, OnBar)>,
+    /// What cancelling the reply runs: the close button, or Escape in
+    /// the box while no suggestions show.
+    on_cancel: OnBar,
+}
+
+impl ReplyBar {
+    /// The bar of a reply to `name`, cancelled by `on_cancel`.
+    #[must_use]
+    pub fn new(name: impl Into<SharedString>, on_cancel: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        Self {
+            name: name.into(),
+            ping: None,
+            on_cancel: Rc::new(on_cancel),
+        }
+    }
+
+    /// Shows whether the reply mentions the person, `on` or not, flipped
+    /// by `on_ping`.
+    #[must_use]
+    pub fn ping(mut self, on: bool, on_ping: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.ping = Some((on, Rc::new(on_ping)));
+        self
+    }
+}
 
 /// The box a message is typed in, over a text state the view owns.
 #[derive(IntoElement)]
@@ -47,6 +117,10 @@ pub struct MessageBox {
     error: Option<SharedString>,
     /// What the send button runs.
     on_send: Option<OnSend>,
+    /// The rows suggested over it, when any are.
+    suggestions: Option<Suggestions>,
+    /// The reply being written, when one is.
+    replying: Option<ReplyBar>,
 }
 
 impl MessageBox {
@@ -71,7 +145,35 @@ impl MessageBox {
             state: state.clone(),
             error: None,
             on_send: None,
+            suggestions: None,
+            replying: None,
         }
+    }
+
+    /// Shows `rows` over the box, the one at `highlighted` highlighted.
+    /// While they show, up and down, Enter and Tab, and Escape go to
+    /// `on_suggestion` rather than to the text, as does a click on a row.
+    /// No rows show nothing.
+    #[must_use]
+    pub fn suggestions(
+        mut self,
+        rows: Vec<SharedString>,
+        highlighted: usize,
+        on_suggestion: impl Fn(Suggestion, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.suggestions = (!rows.is_empty()).then(|| Suggestions {
+            rows,
+            highlighted,
+            on_suggestion: Rc::new(on_suggestion),
+        });
+        self
+    }
+
+    /// Shows `bar` over the box, as the message is a reply.
+    #[must_use]
+    pub fn replying(mut self, bar: Option<ReplyBar>) -> Self {
+        self.replying = bar;
+        self
     }
 
     /// Shows `error` under the box and edges the box in `danger`.
@@ -115,16 +217,37 @@ impl RenderOnce for MessageBox {
         let below = self
             .error
             .map(|error| field_error(self.state.entity_id(), error, &scheme));
+        let keys = self
+            .suggestions
+            .as_ref()
+            .map(|shown| (Rc::clone(&shown.on_suggestion), shown.highlighted));
+        let over = self.suggestions.map(|shown| draw_suggestions(shown, &scheme));
+        let cancel = self
+            .replying
+            .as_ref()
+            .filter(|_| keys.is_none())
+            .map(|bar| Rc::clone(&bar.on_cancel));
+        let bar = self.replying.map(|bar| draw_reply_bar(bar, &scheme));
 
         div()
             .w_full()
+            .relative()
             .flex()
             .flex_col()
             .gap(SPACE_2)
+            .children(over)
+            .children(bar)
             .child(
                 TextStyle::Body
                     .apply(div())
                     .debug_selector(|| "message box".into())
+                    .when_some(keys, |field, (on, highlighted)| capture_keys(field, &on, highlighted))
+                    .when_some(cancel, |field, cancel| {
+                        field.capture_action(move |_: &Escape, window, cx| {
+                            cancel(window, cx);
+                            cx.stop_propagation();
+                        })
+                    })
                     // The editor hands on an Enter that adds no line.
                     .on_action(move |_: &Enter, window, cx| {
                         if let Some(on_enter) = &on_enter
@@ -172,6 +295,102 @@ impl RenderOnce for MessageBox {
             )
             .children(below)
     }
+}
+
+/// `field` with up and down, Enter and Tab, and Escape going to `on` as
+/// asks of suggestions whose row at `highlighted` is highlighted, never
+/// reaching the text.
+fn capture_keys(field: Div, on: &OnSuggestion, highlighted: usize) -> Div {
+    let key = |asked: Suggestion| {
+        let on = Rc::clone(on);
+        move |window: &mut Window, cx: &mut App| {
+            on(asked, window, cx);
+            cx.stop_propagation();
+        }
+    };
+    let (up, down, enter, tab, escape) = (
+        key(Suggestion::Up),
+        key(Suggestion::Down),
+        key(Suggestion::Pick(highlighted)),
+        key(Suggestion::Pick(highlighted)),
+        key(Suggestion::Close),
+    );
+    field
+        .capture_action(move |_: &MoveUp, window, cx| up(window, cx))
+        .capture_action(move |_: &MoveDown, window, cx| down(window, cx))
+        .capture_action(move |_: &Enter, window, cx| enter(window, cx))
+        .capture_action(move |_: &IndentInline, window, cx| tab(window, cx))
+        .capture_action(move |_: &Escape, window, cx| escape(window, cx))
+}
+
+/// The reply bar: "Replying to" and the name on the left, in line with
+/// the typed text, the mention switch and the close button on the right.
+fn draw_reply_bar(bar: ReplyBar, scheme: &Scheme) -> impl IntoElement {
+    let name = bar.name.clone();
+    let ping = bar.ping.map(|(on, on_ping)| {
+        let words = if on { messages::PING_ON } else { messages::PING_OFF };
+        TextStyle::Label
+            .apply(div())
+            .id("reply ping")
+            .debug_selector(move || format!("reply ping {words}"))
+            .cursor_pointer()
+            .text_color(if on { scheme.accent } else { scheme.ink_muted })
+            .on_click(move |_, window, cx| on_ping(window, cx))
+            .child(words)
+    });
+    let on_cancel = bar.on_cancel;
+    div()
+        .debug_selector(move || format!("reply bar {name}"))
+        .flex()
+        .items_center()
+        .gap(SPACE_2)
+        .pl(PAD_LEFT)
+        .pr(PAD)
+        .child(
+            TextStyle::BodySm
+                .apply(div())
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(scheme.ink_muted)
+                .child(messages::REPLYING_TO)
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(scheme.ink)
+                        .child(bar.name),
+                ),
+        )
+        .children(ping)
+        .child(
+            IconButton::new("cancel reply", IconName::Close, messages::CANCEL_REPLY)
+                .size(Size::Sm)
+                .on_click(move |_, window, cx| on_cancel(window, cx)),
+        )
+}
+
+/// The suggestions as a Menu on a menu's ground, `space-1` over the box's
+/// left edge.
+fn draw_suggestions(shown: Suggestions, scheme: &Scheme) -> impl IntoElement {
+    let on = shown.on_suggestion;
+    div()
+        .debug_selector(|| "message box suggestions".into())
+        .absolute()
+        .bottom_full()
+        .left_0()
+        .mb(SPACE_1)
+        .w(SUGGESTIONS_WIDTH)
+        .bg(scheme.surface)
+        .border(LINE_HAIRLINE)
+        .border_color(scheme.border)
+        .shadow(vec![scheme.shadow_md.into()])
+        .rounded(RADIUS_LG)
+        .p(SPACE_1)
+        .child(
+            Menu::new("suggestions", shown.rows, None)
+                .highlighted(Some(shown.highlighted))
+                .on_pick(move |place, window, cx| on(Suggestion::Pick(place), window, cx)),
+        )
 }
 
 #[cfg(test)]
@@ -386,5 +605,130 @@ mod unit_tests {
         let danger = Theme::matcha().light.danger.to_hex();
         let edge: &'static str = Box::leak(format!("message box edge {danger}").into_boxed_str());
         assert!(cx.debug_bounds(edge).is_some());
+    }
+
+    /// A box writing a reply to Mika, counting what its bar asks.
+    struct Replying {
+        state: Entity<TextareaState>,
+        ping: Option<bool>,
+        suggesting: bool,
+        pings: Rc<Cell<u32>>,
+        cancels: Rc<Cell<u32>>,
+        closes: Rc<Cell<u32>>,
+    }
+
+    impl Render for Replying {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let (pings, cancels, closes) = (
+                Rc::clone(&self.pings),
+                Rc::clone(&self.cancels),
+                Rc::clone(&self.closes),
+            );
+            let mut bar = ReplyBar::new("Mika", move |_, _| cancels.set(cancels.get() + 1));
+            if let Some(on) = self.ping {
+                bar = bar.ping(on, move |_, _| pings.set(pings.get() + 1));
+            }
+            let rows = if self.suggesting {
+                vec!["Mika".into()]
+            } else {
+                Vec::new()
+            };
+            div()
+                .w(px(480.0))
+                .child(
+                    MessageBox::new(&self.state)
+                        .replying(Some(bar))
+                        .suggestions(rows, 0, move |asked, _, _| {
+                            if asked == Suggestion::Close {
+                                closes.set(closes.get() + 1);
+                            }
+                        }),
+                )
+        }
+    }
+
+    /// Opens a box replying to Mika, its bar showing `ping`.
+    fn replying(
+        cx: &mut TestAppContext,
+        ping: Option<bool>,
+        suggesting: bool,
+    ) -> (Entity<Replying>, &mut VisualTestContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (view, cx) = themed_window(cx, WindowAppearance::Light, move |window, cx| Replying {
+            state: cx.new(|cx| MessageBox::state("write to #general", window, cx)),
+            ping,
+            suggesting,
+            pings: Rc::new(Cell::new(0)),
+            cancels: Rc::new(Cell::new(0)),
+            closes: Rc::new(Cell::new(0)),
+        });
+        cx.update(|window, cx| {
+            let state = view.read(cx).state.clone();
+            state.update(cx, |state, cx| state.focus(window, cx));
+        });
+        cx.run_until_parked();
+        (view, cx)
+    }
+
+    /// How many times the bar asked to flip the mention, to cancel, and
+    /// the suggestions to close.
+    fn asked(view: &Entity<Replying>, cx: &mut VisualTestContext) -> (u32, u32, u32) {
+        view.read_with(cx, |view, _| (view.pings.get(), view.cancels.get(), view.closes.get()))
+    }
+
+    #[gpui::test]
+    fn a_reply_bar_names_whom_it_replies_to_over_the_box(cx: &mut TestAppContext) {
+        let (_, cx) = replying(cx, None, false);
+        let bar = cx.debug_bounds("reply bar Mika").unwrap();
+        let field = cx.debug_bounds("message box").unwrap();
+        assert!(bar.bottom() <= field.top(), "{bar:?} {field:?}");
+    }
+
+    #[gpui::test]
+    fn a_reply_bar_shows_whether_it_mentions_and_flips_it(cx: &mut TestAppContext) {
+        let (view, cx) = replying(cx, Some(true), false);
+        assert!(cx.debug_bounds("reply ping @ OFF").is_none());
+        let ping = cx.debug_bounds("reply ping @ ON").unwrap().center();
+
+        cx.simulate_click(ping, Modifiers::none());
+
+        assert_eq!(asked(&view, cx), (1, 0, 0));
+    }
+
+    #[gpui::test]
+    fn a_reply_bar_shows_a_mention_off(cx: &mut TestAppContext) {
+        let (_, cx) = replying(cx, Some(false), false);
+        assert!(cx.debug_bounds("reply ping @ OFF").is_some());
+    }
+
+    #[gpui::test]
+    fn a_reply_that_cant_mention_shows_no_switch(cx: &mut TestAppContext) {
+        let (_, cx) = replying(cx, None, false);
+        assert!(cx.debug_bounds("reply ping @ ON").is_none());
+        assert!(cx.debug_bounds("reply ping @ OFF").is_none());
+    }
+
+    #[gpui::test]
+    fn the_close_button_cancels_a_reply(cx: &mut TestAppContext) {
+        let (view, cx) = replying(cx, Some(true), false);
+        let close = cx.debug_bounds("icon-button Cancel reply").unwrap().center();
+
+        cx.simulate_click(close, Modifiers::none());
+
+        assert_eq!(asked(&view, cx), (0, 1, 0));
+    }
+
+    #[gpui::test]
+    fn escape_in_the_box_cancels_a_reply(cx: &mut TestAppContext) {
+        let (view, cx) = replying(cx, Some(true), false);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(asked(&view, cx), (0, 1, 0));
+    }
+
+    #[gpui::test]
+    fn escape_puts_suggestions_away_before_cancelling_a_reply(cx: &mut TestAppContext) {
+        let (view, cx) = replying(cx, Some(true), true);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(asked(&view, cx), (0, 0, 1));
     }
 }
