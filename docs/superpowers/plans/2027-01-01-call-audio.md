@@ -355,7 +355,7 @@ impl TrackReader {
 **Files:**
 - Modify: `crates/loaf-core/src/ports/media_engine.rs` (or where `MediaEvent` is defined), `crates/loaf-core/src/calls/connections.rs`, `calls/link.rs`, `calls.rs`, `crates/loaf-desktop/src/platform/media_engine/audio.rs`, `messages.rs`, and the call's banner in `features/shell/`
 
-**Interfaces, produced:** `MediaEvent::PlaybackStopped { output: DeviceName, reason: String }`; on `Call`, what the app reads to show it, on the pattern `MicrophoneNotSent` already follows there (read `connections.rs:743` and mirror it); cleared by the next `DeviceFellBack`, chosen output or `OutputsChanged` that plays again.
+**Interfaces, produced:** `MediaEvent::PlaybackStopped { output: DeviceName, reason: String }`; on `Call`, what the app reads to show it, on the pattern `MicrophoneNotSent` already follows there (read `connections.rs:743` and mirror it); cleared when the output plays again: the next `DeviceFellBack` for the output, or an output chosen that opens.
 
 - [ ] **Step 1: Ask Chris** who draws the banner and its final words (proposed: `{output} stopped playing: {reason}`). Build the core half while waiting; do not draw.
 - [ ] **Step 2: Write the failing core tests:** `playback_that_stopped_keeps_the_call_and_reaches_the_app`, `an_output_picked_afterwards_clears_it`.
