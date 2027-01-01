@@ -1,7 +1,8 @@
 # A call's audio, captured and played by Loaf
 
 Date: 2027-01-01
-Status: draft, awaiting Chris's approval
+Status: approved by Chris 2027-01-01
+Plan: [call audio](../plans/2027-01-01-call-audio.md)
 Stacked on: `claude/screenshare-wayland-f48c65` (PR 64, #11); rebased onto
 #12 (`claude/musing-morse-cc0c35`) when that is finished. This is #13.
 Card: https://app.basecamp.com/6302925/buckets/49261264/card_tables/cards/10651024201
@@ -233,8 +234,11 @@ back (`media_engine/devices.rs`), now fed by this crate's watch.
 - The cleaning step is WebRTC's audio processing module from the fork's
   `libwebrtc` crate (`AudioProcessingModule`): echo cancelling with the
   played mix as the far end, high-pass, noise suppression, gain control,
-  all on, as today's call has them. `loaf-codecs` takes `libwebrtc` as a
-  Linux dependency for this. No RNNoise.
+  all on, as today's call has them. No RNNoise.
+- `loaf-codecs` depends on none of LiveKit, GPUI or Matrix, the rule the
+  hardware codecs work set. So the crate defines the cleaning step as a
+  trait, called once per 10 ms frame with what was played, and
+  `loaf-desktop` supplies the one that runs WebRTC's module.
 - The share's sound on Linux leaves out Loaf's own playback by Loaf's
   process (`screen_capture/linux/sound.rs`). The call's playback stream
   is Loaf's process too, so a share must still not carry the call.
@@ -357,19 +361,20 @@ carries an app's sound and not the call.
 
 ## Order of the work
 
-Each step builds and passes on both platforms.
+The [plan](../plans/2027-01-01-call-audio.md) has it task by task.
 
-1. The `audio` module's shape, the mix and the frame handling, with
+1. The `audio` module's types, the mix and the frame handling, with
    their tests.
-2. The macOS backend.
-3. `loaf-desktop` on the crate for macOS; `PlatformAudio` gone there.
-4. The Linux backend and its cleaning step.
-5. `loaf-desktop` on the crate for Linux; `PlatformAudio` gone.
+2. The voice-processing unit proved alone on the headset.
+3. macOS: the devices and their watch, then the call's audio.
+4. Linux: the same through PipeWire, then WebRTC's cleaning step.
+5. `loaf-desktop` on the crate, on both platforms at once;
+   `PlatformAudio` gone. The crate's example program is how each backend
+   is heard before this.
 6. Core's event for playback that stopped, and its banner once its look
    is settled.
-7. The voice audio doc's "Known defect" section and its statements that
-   WebRTC's device module captures and plays, corrected in the same
-   change.
+7. The voice audio doc's statements that WebRTC's device module captures
+   and plays, corrected in the same change.
 
 ## Left to the builder
 
@@ -386,8 +391,11 @@ Each step builds and passes on both platforms.
 Marked so Chris can overrule them:
 
 - The voice-processing audio unit, not `AVAudioEngine`, on macOS.
-- `loaf-codecs` depends on the fork's `libwebrtc` crate on Linux, for
-  WebRTC's audio processing.
+- On Linux the cleaning step is a trait of the crate's that
+  `loaf-desktop` implements with WebRTC's processing, so `loaf-codecs`
+  takes no LiveKit dependency. (The draft Chris approved had the crate
+  depend on `libwebrtc`; changed while planning, to keep the earlier
+  rule.)
 - Linux has no RNNoise: today's Linux call has none.
 - A person's volume is applied in Loaf's mix, no longer by
   `RtcAudioTrack::set_volume`.
