@@ -173,10 +173,13 @@ Names are the builder's; the shape is this.
   - the mix: push a track's samples, set a track's gain, remove a track;
   - moving to another input or output while open;
   - a report when a stream stops for good, with the system's own reason.
-- **Following the device.** When the device in use changes format, or
-  the system default changes while the default is what was chosen, the
-  backend re-opens on the new format itself. What crosses the crate's
-  edge is always 48000 Hz.
+- **Following the device**, unseen (Chris, 2027-01-01: "We should
+  transparently handle output changes."). When the device in use changes
+  format, or the system default changes while the default is what was
+  chosen, the backend re-opens on it itself. No event leaves the crate
+  and nothing is shown: the call goes on, on the output as it now is.
+  The same holds for the input. What crosses the crate's edge is always
+  48000 Hz.
 
 `loaf-desktop` keeps what it has for choosing: which device was picked,
 falling back to the default when a device goes and returning when it is
@@ -267,9 +270,12 @@ Chris, 2027-01-01: "A banner", over ending the call or only logging it.
 - A device that goes away is followed to the system default, as today.
 - Capture that stops for another reason is the event core has:
   `MediaEvent::MicrophoneNotSent`, with the system's reason.
-- Playback that stops for another reason is new. `MediaEvent` gains an
-  event carrying the output's name and the system's reason whole. Core
-  keeps the call up and offers it to the app as it does the microphone's.
+- Playback that stops for another reason is first opened again, once,
+  on the output as it is chosen now, by the backend itself and unseen.
+  Only when the system refuses that open is it reported. That is new:
+  `MediaEvent` gains an event carrying the output's name and the
+  system's reason whole. Core keeps the call up and offers it to the app
+  as it does the microphone's.
 - The app shows a banner that names the output and the reason. Proposed
   sentence, on the pattern of the microphone's: "AirPods Pro stopped
   playing: {the system's text}". Its look and final words are the design
@@ -382,3 +388,7 @@ Marked so Chris can overrule them:
   fails is today.
 - The two proposed sentences: the stopped-playback banner's, and the
   one for a machine without PipeWire.
+- "Transparently" is read as: a change of format or of the system
+  default shows nothing, and a stopped stream is opened again once
+  before any banner. A chosen device that disappears still shows the
+  fallback notice the voice audio doc decided.
