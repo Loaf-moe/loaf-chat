@@ -1,0 +1,10 @@
+{
+  "appimage": {
+    "sha256": "2cfd58cf9a83c211a4acf554be9187888f0ce78e42c21b76cd30fca70ef0cfb9",
+    "signature": "mAjeAgzhQq9qN9mgvR4qaUGcit9PGpKR96IVfAqtJNxSYhr2W8rbRPxvW+hufJNrDGogDppy+JsO/CD6vVptAw==",
+    "size": 65649144,
+    "url": "https://github.com/Loaf-moe/loaf-chat/releases/download/v0.2.1/Loaf-Chat-0.2.1-x86_64.AppImage"
+  },
+  "build": 1030,
+  "version": "0.2.1"
+}

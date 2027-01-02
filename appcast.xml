@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+  <channel>
+    <title>Loaf Chat</title>
+    <link>https://get.loaf.moe</link>
+    <item>
+      <pubDate>Sat, 02 Jan 2027 07:35:41 +0000</pubDate>
+      <sparkle:version>1030</sparkle:version>
+      <sparkle:shortVersionString>0.2.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+      <enclosure url="https://github.com/Loaf-moe/loaf-chat/releases/download/v0.2.1/Loaf-Chat-0.2.1.dmg" length="54960220" type="application/x-apple-diskimage" sparkle:edSignature="SLJ1+zoypH/BJhsUgSbwNECTmTD3nwctpCxUM7HVa6ORrCYoYuqHfTr+8ETu487CQTwXfF1GxRWjg8uQhFtTBA=="/>
+    </item>
+    <item>
+      <pubDate>Sat, 02 Jan 2027 07:35:41 +0000</pubDate>
+      <sparkle:version>1030</sparkle:version>
+      <sparkle:shortVersionString>0.2.1</sparkle:shortVersionString>
+      <enclosure url="https://github.com/Loaf-moe/loaf-chat/releases/download/v0.2.1/Loaf-Chat-0.2.1-x86_64.AppImage" length="65649144" type="application/octet-stream" sparkle:os="linux" sparkle:edSignature="KkAefZSIZYVh5ScGZ9DYxNWbkdyTDI7EntXL807w2WEZdHSf5LVssofHaEPTvBCy2sRx9Xnuor+8j4Cp7JLpDQ=="/>
+    </item>
+  </channel>
+</rss>
