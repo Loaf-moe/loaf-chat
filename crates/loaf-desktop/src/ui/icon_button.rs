@@ -5,7 +5,6 @@ use gpui::{
     RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Transformation, Window, div,
     prelude::FluentBuilder as _, size,
 };
-use gpui_component::tooltip::Tooltip;
 use gpui_component::{Colorize as _, Icon};
 use gpui_kit_assets::IconName;
 
@@ -14,6 +13,7 @@ use crate::ui::focus_ring::focus_ring;
 use crate::ui::motion::feel::{Frame, use_feel};
 use crate::ui::motion::rise::RiseFill;
 use crate::ui::theme::{ICON_LG, ICON_MD, ICON_SM, LINE_CONTROL, OPACITY_DISABLED, RADIUS_FULL, Scheme, Shadow};
+use crate::ui::tooltip::build_tooltip;
 
 /// What a click runs.
 type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -222,7 +222,7 @@ impl RenderOnce for IconButton {
                 button.border(LINE_CONTROL).border_color(edge)
             })
             .when(!live, |button| button.opacity(OPACITY_DISABLED))
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .tooltip(move |window, cx| build_tooltip(tip.clone(), window, cx))
             .when(live, |button| {
                 button
                     .tab_stop(true)
