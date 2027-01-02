@@ -101,7 +101,10 @@ pub fn list_devices() -> Result<AudioDevices, AudioError> {
 }
 
 /// The Core Audio id of the device named `name` that goes in `direction`.
-#[expect(dead_code, reason = "used by the call's audio, which the next change adds")]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "used by the call's audio, which the next change adds")
+)]
 pub(super) fn device_id(name: &str, direction: Direction) -> Option<u32> {
     devices()
         .ok()?
@@ -232,13 +235,19 @@ impl DeviceWatch {
 }
 
 /// One device's format in one direction, watched until this is dropped.
-#[expect(dead_code, reason = "used by the call's audio, which the next change adds")]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "used by the call's audio, which the next change adds")
+)]
 pub(super) struct FormatWatch {
     /// The device's rate and its channels.
     _watches: [PropertyWatch; 2],
 }
 
-#[expect(dead_code, reason = "used by the call's audio, which the next change adds")]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "used by the call's audio, which the next change adds")
+)]
 impl FormatWatch {
     /// Has `changed` called, on a thread of the system's, each time the
     /// rate or the channels of the device with the Core Audio id `device`
