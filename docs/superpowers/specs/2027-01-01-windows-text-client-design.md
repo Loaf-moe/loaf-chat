@@ -52,6 +52,13 @@ Windows users run what it builds.
   changed: its renderer fills in `GpuSpecs::imports_gpu_buffers`, a field
   the fork added, as `false`. Crates.io's copy doesn't compile against the
   fork's `gpui-pre` without it. Chris approved vendoring it (2027-01-01).
+- Windows refuses to delete a file that is open, and matrix-sdk closes a
+  store's last SQLite connection a moment after it reports the store
+  closed. So on Windows the core tries a store's delete up to 20 times,
+  50 ms apart (`delete_store` in `loaf-core`'s `session/lifecycle.rs`).
+  The first run on the runner showed it: a failed sign-in left its store.
+- `windows:test` runs past a failing test, so one cold run shows every
+  failure.
 - The Windows exe links Microsoft's C runtime statically (`+crt-static`
   for the Windows target in `.cargo/config.toml`), so it opens on a PC
   without the Visual C++ redistributable. Chris's call (2027-01-02).
@@ -296,7 +303,7 @@ whole workspace does not build on Windows (`loaf-codecs` links `dav1d` and
 |---|---|
 | `windows:lint` | `cargo clippy -p loaf-core -p loaf-desktop --all-targets --locked -- -D warnings` |
 | `windows:build` | `cargo build -p loaf-desktop --release --locked` |
-| `windows:test` | `cargo nextest run -p loaf-core -p loaf-desktop --locked` |
+| `windows:test` | `cargo nextest run -p loaf-core -p loaf-desktop --locked --no-fail-fast` |
 | `windows:test:keychain` | The round trip through the real Credential Manager, which is an ignored test everywhere |
 | `windows:check` | The lint, cross-compiled from macOS or Linux with `cargo xwin clippy --target x86_64-pc-windows-msvc` |
 
@@ -313,7 +320,7 @@ request and every push to `rust`:
 ```yaml
 windows:
   runs-on: windows-latest
-  timeout-minutes: 60
+  timeout-minutes: 90
   env:
     AWS_LC_SYS_PREBUILT_NASM: 1
   steps:

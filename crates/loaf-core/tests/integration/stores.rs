@@ -248,3 +248,36 @@ async fn an_accepted_sign_in_after_a_session_without_its_store_leaves_none_of_it
     assert_ne!(device.store_dirs(), ["matrix"]);
     assert_eq!(device.secret(PASSPHRASE_KEY).await, None);
 }
+
+/// Windows refuses to delete a file that is open, and matrix-sdk closes a
+/// store's last connection a moment after it says the store is closed.
+#[cfg(target_os = "windows")]
+#[tokio::test]
+async fn a_store_whose_file_is_still_open_is_deleted_once_it_closes() {
+    use core::time::Duration;
+    use std::fs::{OpenOptions, create_dir_all};
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use std::thread;
+
+    let device = TestDevice::new();
+    let store = device.store_dir().with_file_name("matrix-left");
+    create_dir_all(&store).unwrap();
+    // Opened sharing nothing, as SQLite holds its files: no delete gets past it.
+    let held = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .open(store.join("held.sqlite3"))
+        .unwrap();
+    let closing = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(200));
+        drop(held);
+    });
+
+    // A launch with no session stored deletes every store.
+    let core = device.launch().await;
+
+    closing.join().unwrap();
+    assert!(device.store_dirs().is_empty(), "{:?}", device.store_dirs());
+    quit(core).await;
+}

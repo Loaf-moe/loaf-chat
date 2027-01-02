@@ -43,8 +43,9 @@ jobs:
 
   windows:
     runs-on: windows-latest
-    # No cache is saved until this lands on rust, so every run is cold.
-    timeout-minutes: 60
+    # No cache is saved until this lands on rust, so every run is cold: lint
+    # 6 minutes, the release build 19, and over 22 for the tests.
+    timeout-minutes: 90
     env:
       # AWS-LC's assembly comes assembled, so the runner needs no NASM.
       AWS_LC_SYS_PREBUILT_NASM: 1
