@@ -32,9 +32,7 @@ impl SettingsStore for SettingsFile {
         let path = self.path.clone();
         spawn_blocking(move || read(&path))
             .await
-            .map_err(|stopped| SettingsReadError {
-                cause: stopped.to_string(),
-            })?
+            .map_err(SettingsReadError::new)?
     }
 
     async fn write(&self, settings: AppSettings) -> Result<(), SettingsWriteError> {
@@ -43,9 +41,7 @@ impl SettingsStore for SettingsFile {
             .await
             .map_err(io::Error::other)
             .flatten()
-            .map_err(|error| SettingsWriteError {
-                cause: error.to_string(),
-            })
+            .map_err(SettingsWriteError::new)
     }
 }
 
@@ -55,14 +51,10 @@ fn read(path: &Path) -> Result<Option<AppSettings>, SettingsReadError> {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => {
-            return Err(SettingsReadError {
-                cause: error.to_string(),
-            });
+            return Err(SettingsReadError::new(error));
         }
     };
-    let kept: Kept = serde_json::from_slice(&bytes).map_err(|error| SettingsReadError {
-        cause: error.to_string(),
-    })?;
+    let kept: Kept = serde_json::from_slice(&bytes).map_err(SettingsReadError::new)?;
     Ok(Some(kept.into()))
 }
 

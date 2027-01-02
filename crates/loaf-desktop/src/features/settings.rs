@@ -14,6 +14,7 @@ use gpui::{
 
 use appearance::AppearanceSection;
 use loaf_core::session::UserId;
+use loaf_core::settings::Settings;
 use updates::UpdatesSection;
 
 use crate::app::Root;
@@ -53,7 +54,7 @@ const HEADER_HEIGHT: Pixels = px(64.0);
 /// has the focus.
 pub fn bind_shortcut(cx: &mut App) {
     cx.on_action(|_: &OpenSettings, cx| {
-        let Some(window) = cx.windows().first().copied() else {
+        let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) else {
             return;
         };
         // The key arrives while the window is in use: it is free once this
@@ -110,6 +111,8 @@ pub struct SettingsDialog {
     user: UserId,
     /// The account's profile, for the name over the sections.
     profile: Entity<ObservedProfile>,
+    /// The app's settings, which a choice goes to.
+    kept: Arc<Settings>,
     /// The settings chosen, and what went wrong keeping them.
     settings: Entity<ObservedSettings>,
     /// Redraws it when the settings, the profile or the updater change.
@@ -131,6 +134,7 @@ impl SettingsDialog {
                 cx.observe_global::<Updates>(|_, cx| cx.notify()),
             ],
             profile,
+            kept,
             settings,
         }
     }
@@ -258,8 +262,8 @@ impl Render for SettingsDialog {
         let section = match (self.section, cx.try_global::<Updates>()) {
             (Section::Updates, Some(updates)) => UpdatesSection::new(updates, cx).into_any_element(),
             (Section::Appearance | Section::Updates, _) => {
-                let kept = Arc::clone(cx.global::<Bridge>().core().settings());
-                AppearanceSection::new(self.settings.read(cx).state().clone(), kept).into_any_element()
+                AppearanceSection::new(self.settings.read(cx).state().clone(), Arc::clone(&self.kept))
+                    .into_any_element()
             }
         };
         let content = div().flex_1().min_w_0().h_full().flex().flex_col().child(header).child(

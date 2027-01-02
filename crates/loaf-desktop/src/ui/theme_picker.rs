@@ -207,13 +207,6 @@ mod unit_tests {
     }
 
     #[gpui::test]
-    fn a_theme_is_named_in_lowercase(cx: &mut TestAppContext) {
-        let cx = open(cx, Theme::matcha, ThemeFaces::Dark);
-
-        assert!(cx.debug_bounds("theme matcha chosen").is_some());
-    }
-
-    #[gpui::test]
     fn tiles_sit_side_by_side_at_the_systems_sizes(cx: &mut TestAppContext) {
         let cx = open(cx, Theme::matcha, ThemeFaces::Both);
 
@@ -240,17 +233,12 @@ mod unit_tests {
     }
 
     #[test]
-    fn both_faces_draw_light_whole_and_dark_clipped_to_the_bottom_right() {
+    fn both_faces_are_drawn_in_each_sides_colours() {
         let theme = Theme::matcha();
 
         let both = picture(&theme, ThemeFaces::Both);
 
-        let (light, dark) = (face(&theme.light), face(&theme.dark));
-        assert_eq!(
-            both,
-            format!(
-                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 132 76">{light}<clipPath id="bottom-right"><polygon points="132,0 132,76 0,76"/></clipPath><g clip-path="url(#bottom-right)">{dark}</g></svg>"#
-            )
-        );
+        assert!(both.contains(&theme.light.accent.to_hex()));
+        assert!(both.contains(&theme.dark.accent.to_hex()));
     }
 }

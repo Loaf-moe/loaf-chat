@@ -133,7 +133,11 @@ impl Settings {
                 if let Some(error) = &failure {
                     tracing::warn!(%error, "the choice is in use but not kept");
                 }
-                state.update(|state| state.failure = failure);
+                // Published only where it changes, so one choice that is
+                // kept is one change to follow.
+                let mut kept = state.get();
+                kept.failure = failure;
+                state.set_if_not_eq(kept);
             })
             .await;
     }

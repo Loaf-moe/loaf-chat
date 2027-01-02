@@ -26,7 +26,8 @@ pub fn system_reduces_motion(cx: &App) -> Task<bool> {
                 false
             }
             Err(error) => {
-                tracing::warn!(%error, "couldn't read reduced motion from the settings portal");
+                // Read at every return to the window, so not worth a warning each time.
+                tracing::debug!(%error, "couldn't read reduced motion from the settings portal");
                 false
             }
         }

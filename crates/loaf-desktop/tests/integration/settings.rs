@@ -73,6 +73,23 @@ fn a_chosen_motion_changes_the_apps_motion_at_once(cx: &mut TestAppContext) {
     wait_until(cx, |cx| !cx.read(App::reduce_motion));
 }
 
+/// Choosing motion system after another motion takes the Mac's own setting.
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn motion_system_takes_the_systems_reduced_motion(cx: &mut TestAppContext) {
+    let system = objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
+    let ports = Ports::new();
+    let cx = open_app(cx, &ports, NOWHERE.to_owned());
+    let settings = settings(cx);
+    let against = if system { Motion::Full } else { Motion::Reduced };
+    ports.block_on(settings.set_motion(against));
+    wait_until(cx, |cx| cx.read(App::reduce_motion) != system);
+
+    ports.block_on(settings.set_motion(Motion::System));
+
+    wait_until(cx, |cx| cx.read(App::reduce_motion) == system);
+}
+
 /// A server, and a session stored in `ports` that has already synced with
 /// it: the next launch opens the shell.
 fn store_synced_session(ports: &Ports) -> Homeserver {

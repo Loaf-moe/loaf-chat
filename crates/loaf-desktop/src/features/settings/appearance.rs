@@ -56,12 +56,14 @@ impl AppearanceSection {
     }
 }
 
-/// The faces a theme's picture shows in `mode`.
-const fn faces(mode: Mode) -> ThemeFaces {
-    match mode {
-        Mode::Light => ThemeFaces::Light,
-        Mode::Dark => ThemeFaces::Dark,
-        Mode::System => ThemeFaces::Both,
+/// The faces a theme's picture shows in a mode: system shows both.
+impl From<Mode> for ThemeFaces {
+    fn from(mode: Mode) -> Self {
+        match mode {
+            Mode::Light => Self::Light,
+            Mode::Dark => Self::Dark,
+            Mode::System => Self::Both,
+        }
     }
 }
 
@@ -124,7 +126,7 @@ impl RenderOnce for AppearanceSection {
                         "theme",
                         [Theme::matcha()],
                         &theme,
-                        faces(chosen.mode),
+                        chosen.mode.into(),
                     ))),
             )
             .child(Self::draw_setting(messages::MOTION, messages::MOTION_LINE, motion))

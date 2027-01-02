@@ -1,5 +1,7 @@
 //! Where the app's own settings are kept, apart from any account.
 
+use core::fmt;
+
 use async_trait::async_trait;
 
 use crate::settings::AppSettings;
@@ -24,10 +26,28 @@ pub struct SettingsReadError {
     pub cause: String,
 }
 
+impl SettingsReadError {
+    /// The read that failed because of `cause`.
+    pub fn new(cause: impl fmt::Display) -> Self {
+        Self {
+            cause: cause.to_string(),
+        }
+    }
+}
+
 /// The settings couldn't be kept.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("couldn't save the settings: {cause}")]
 pub struct SettingsWriteError {
     /// Why, in the words of whatever failed.
     pub cause: String,
+}
+
+impl SettingsWriteError {
+    /// The write that failed because of `cause`.
+    pub fn new(cause: impl fmt::Display) -> Self {
+        Self {
+            cause: cause.to_string(),
+        }
+    }
 }
