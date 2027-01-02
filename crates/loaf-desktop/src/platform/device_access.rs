@@ -48,6 +48,27 @@ impl GuardedDevice {
         }
     }
 
+    /// Whether this app may use the device as things are, with nobody
+    /// asked: macOS has the person's yes already.
+    #[cfg(target_os = "macos")]
+    pub fn is_allowed_already(self) -> bool {
+        use macos_privacy::{AuthorizationStatus, Permission, status};
+
+        let permission = match self {
+            Self::Microphone => Permission::Microphone,
+            Self::Camera => Permission::Camera,
+        };
+        status(permission).known() == Some(AuthorizationStatus::Authorized)
+    }
+
+    /// Whether this app may use the device as things are, with nobody
+    /// asked: nothing guards the microphone, and the camera's portal is
+    /// always asked.
+    #[cfg(target_os = "linux")]
+    pub const fn is_allowed_already(self) -> bool {
+        matches!(self, Self::Microphone)
+    }
+
     /// Whether this app may use the device. macOS asks the person first
     /// when it hasn't yet, and this resolves with their answer.
     #[cfg(target_os = "macos")]

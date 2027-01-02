@@ -1,10 +1,12 @@
-//! Loaf's video encoders and decoders. Each is opened on the machine's
-//! hardware where it has any for the codec, and in software where it has
-//! none. Nothing here knows of a call, a window or a network.
+//! Loaf's video encoders and decoders, and a call's audio devices. Each
+//! encoder and decoder is opened on the machine's hardware where it has any
+//! for the codec, and in software where it has none. Nothing here knows of
+//! a call, a window or a network.
 
 extern crate alloc;
 
 mod annex_b;
+pub mod audio;
 mod av1_header;
 #[cfg(target_os = "macos")]
 mod avcc;

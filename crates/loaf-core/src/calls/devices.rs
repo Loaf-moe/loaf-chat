@@ -1,6 +1,6 @@
 //! The audio devices a call uses, where they aren't the ones chosen.
 
-use super::audio::{AudioDirection, DeviceChoice};
+use super::audio::{AudioDirection, DeviceChoice, DeviceName};
 use super::reports::Reports;
 use crate::ports::media_engine::MediaEngine;
 
@@ -14,6 +14,17 @@ pub struct DeviceFallback {
     pub gone: String,
     /// The name of the device in use now.
     pub now: String,
+}
+
+/// A call's sound stopped playing and couldn't be started again. The call
+/// goes on, unheard on this device, until its sound plays again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlaybackStopped {
+    /// The device it was playing on; `None` when the machine had none
+    /// left to play on.
+    pub output: Option<DeviceName>,
+    /// Why, in the media engine's own text.
+    pub reason: String,
 }
 
 /// Each device that falls back during the account's calls, as it happens.

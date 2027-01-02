@@ -7,7 +7,7 @@ use core::time::Duration;
 use loaf_core::calls::{
     AudioDevices, AudioDevicesError, Call, CallConnection, CallError, CallSettings, CallStage, CallStatus,
     CallStatuses, Calls, CameraChoice, DeviceChoice, DeviceName, Level, NotHeard, PersonVolume, PersonVolumes,
-    PlayedVolume, ShareQuality, Voice, Volume,
+    PlaybackStopped, PlayedVolume, ShareQuality, Voice, Volume,
 };
 use loaf_core::core::Core;
 use loaf_core::fakes::{FakeConnection, FakeMediaEngine};
@@ -226,6 +226,26 @@ impl Fixture {
             match next(&mut statuses).await.unwrap() {
                 CallStatus::Active(call) if call.connection == CallConnection::Connected && call.unheard == unheard => {
                     return;
+                }
+                CallStatus::Ended {
+                    room: _,
+                    error,
+                    during: _,
+                } => panic!("the call ended: {error}"),
+                CallStatus::None | CallStatus::Active(_) => {}
+            }
+        }
+    }
+
+    /// Reads the statuses until a connected call's playback is `stopped`.
+    async fn wait_for_playback(&self, stopped: Option<&PlaybackStopped>) -> Call {
+        let mut statuses = self.calls().status().unwrap();
+        loop {
+            match next(&mut statuses).await.unwrap() {
+                CallStatus::Active(call)
+                    if call.connection == CallConnection::Connected && call.playback_stopped.as_ref() == stopped =>
+                {
+                    return call;
                 }
                 CallStatus::Ended {
                     room: _,
@@ -2098,6 +2118,40 @@ async fn a_microphone_that_cant_be_sent_leaves_the_call_listening() {
         assert_eq!(call.unheard, []);
         assert_eq!(fixture.own_connection().published, [false; 0]);
     }
+}
+
+/// The headphones, which stopped playing.
+fn stopped_headphones() -> PlaybackStopped {
+    PlaybackStopped {
+        output: Some(DeviceName::from("AirPods")),
+        reason: "the system refused to start the stream (-10875)".to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn playback_that_stopped_keeps_the_call_and_reaches_the_app() {
+    let fixture = account_in_lounge().await;
+    fixture.join_lounge().await;
+    fixture.wait_for_published(&[false]).await;
+
+    fixture.emit(&fixture.tokens, MediaEvent::PlaybackStopped(stopped_headphones()));
+
+    let call = fixture.wait_for_playback(Some(&stopped_headphones())).await;
+    assert_eq!(call.unsent, []);
+    assert_eq!(call.unheard, []);
+}
+
+#[tokio::test]
+async fn playback_that_resumes_clears_what_stopped() {
+    let fixture = account_in_lounge().await;
+    fixture.join_lounge().await;
+    fixture.wait_for_published(&[false]).await;
+    fixture.emit(&fixture.tokens, MediaEvent::PlaybackStopped(stopped_headphones()));
+    fixture.wait_for_playback(Some(&stopped_headphones())).await;
+
+    fixture.emit(&fixture.tokens, MediaEvent::PlaybackResumed);
+
+    fixture.wait_for_playback(None).await;
 }
 
 #[tokio::test]

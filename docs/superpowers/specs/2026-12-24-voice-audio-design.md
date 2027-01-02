@@ -17,6 +17,19 @@ system (https://claude.ai/artifact/VLqWvdRRxLSKTmU7Gy7Bkx), version
 Card: https://app.basecamp.com/6302925/buckets/49261264/card_tables/cards/10635663313
 Builds on: [joining a voice channel's call](2026-12-23-voice-join-design.md)
 
+## Changed since: who captures and plays
+
+Since 2027-01-01 the call's sound is captured and played by Loaf, not by
+WebRTC's audio device module: see
+[a call's audio, captured and played by Loaf](2027-01-01-call-audio-design.md). Where
+this document says `PlatformAudio`, the audio device module,
+`switch_*_device` or the fork's `set_volume`, that document is what is
+built: the microphone is pushed through a `NativeAudioSource`, each
+person's track is read and mixed by Loaf at their volume, devices are
+listed and followed by `loaf-codecs`, and the microphone's volume is a
+gain applied to each frame. What the person sees, and core's interface,
+are as written here.
+
 ## Why
 
 A call on the desktop app is listen-only: the device publishes nothing and
@@ -649,6 +662,40 @@ Then core against the fake engine, the
 adapter, and a real call with the microphone before the controls are
 drawn. The components and the controls come last, from the published
 wires.
+
+## Known defect: a Bluetooth headset on macOS plays others low and slow
+
+Found 2027-01-01 in a call with AirPods Pro as input and output, and the
+microphone was sent at the wrong rate too (Chris: "Sample rate mismatch
+extends to microphone input."). Closed by Loaf capturing and playing the
+call itself: see [a call's audio, captured and played by
+Loaf](2027-01-01-call-audio-design.md) (Chris, 2027-01-01: "We will own
+audio.").
+
+- **Cause, playback.** libwebrtc's macOS audio device
+  (`modules/audio_device/mac/audio_device_mac.cc`, `m150_release`,
+  `HandleStreamFormatChange`) checks the channel count of every
+  stream-format change against the recording channel count
+  (`streamFormat.mChannelsPerFrame != _recChannels`), whichever device
+  the change is on. The recording count is 1 with a mono microphone, so a
+  change on a 2-channel output is refused with `Changing channels not
+  supported (mChannelsPerFrame = 2)` before the playout converter is
+  rebuilt. Playout goes on converting for the sample rate it read in
+  `InitPlayout`, and the device plays those samples at its new rate.
+- **Measured** (2027-01-01, AirPods Pro 3, macOS 27.0.1). The headset's
+  output was seen at 48000 Hz and at 24000 Hz, both 2 channels: the
+  refused change, and half-speed playback. Its input reports 24000 Hz
+  idle and flaps 24000, 48000, 24000, 48000 Hz within 300 ms of opening.
+- **Cause, microphone.** Capture converts from the format read in
+  `InitRecording`, which falls inside that flapping, and swaps its
+  converter on a later change under the capture thread with no lock (the
+  source's own TODO). Which of the two the call hit is not in the logs:
+  a change that is followed logs nothing above verbose.
+- **Evidence.** The app logs from 2026-12-24 to 2027-01-01 hold 29 joins.
+  The two with the headset connected each log the refusal 1.3 to 3.4 s
+  after playout is enabled; the 27 on built-in devices never log it.
+- **Why it isn't patched in place.** The libwebrtc binary is LiveKit's
+  prebuilt release, so a fix in that file means Loaf building libwebrtc.
 
 ## Left to the builder
 

@@ -133,7 +133,9 @@ the shared notes folder.
   reason); frame encryption with per-sender keys (`KeyProvider::set_key`);
   playing remote audio through WebRTC's own audio device module
   (`PlatformAudio`: CoreAudio, PulseAudio/ALSA), an output stream of its
-  own.
+  own. Since 2027-01-01 Loaf plays the call itself and `PlatformAudio`
+  is not created: see
+  [a call's audio, captured and played by Loaf](2027-01-01-call-audio-design.md).
 - No dependency joins a MatrixRTC call. Ours is the gap: the membership and
   its delayed leave, the token exchange, handing keys to LiveKit, and the
   call's state.
@@ -530,8 +532,9 @@ with the call or the session.
 ## Desktop
 
 - `platform/`: `LiveKitEngine`, the `MediaEngine` over `livekit`. It
-  creates `PlatformAudio` for playout before the first connection is dialled
-  and releases it as the last starts to disconnect; ends the connect with
+  opens the call's audio (`loaf-codecs`' `CallAudio`, which took
+  `PlatformAudio`'s place on 2027-01-01) before the first connection is dialled
+  and closes it as the last starts to disconnect; ends the connect with
   `NoAudioOutput`, nothing dialled, when that fails or lists no output
   device; takes a room LiveKit has already closed as closed; maps
   `RoomEvent::Reconnecting`, `Reconnected` and `Disconnected { reason }`,
