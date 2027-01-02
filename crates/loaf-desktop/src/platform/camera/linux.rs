@@ -30,7 +30,7 @@ const FRAMES_A_SECOND: u32 = 30;
 /// has one.
 #[must_use]
 pub fn list() -> Cameras {
-    match portal::reach() {
+    match portal::find_cameras() {
         Reach::Open(remote) => match Nodes::read(&remote) {
             Ok(nodes) => nodes.listed(),
             Err(error) => {
@@ -39,6 +39,10 @@ pub fn list() -> Cameras {
             }
         },
         Reach::Closed { has_camera } => NotLetIn { has_camera }.into(),
+        Reach::Failed { text } => {
+            tracing::warn!(error = text, "the camera portal failed: no camera is listed");
+            Cameras::default()
+        }
     }
 }
 
@@ -82,7 +86,8 @@ impl Capture {
     /// # Errors
     ///
     /// [`CameraError::AccessRefused`] behind a portal that hasn't let this
-    /// app in, [`CameraError::NoCamera`] when the machine has no camera,
+    /// app in, [`CameraError::AccessNotAsked`] when the portal failed,
+    /// [`CameraError::NoCamera`] when the machine has no camera,
     /// [`CameraError::NoPortalNorPipeWire`] on a desktop with no camera
     /// portal whose `PipeWire` didn't connect, and otherwise
     /// [`CameraError::PipeWire`] with why `PipeWire` gives no frames.
@@ -90,9 +95,10 @@ impl Capture {
         choice: &CameraChoice,
         on_event: impl Fn(Captured) + Send + Sync + 'static,
     ) -> Result<Self, CameraError> {
-        let remote = match portal::reach() {
+        let remote = match portal::find_cameras() {
             Reach::Open(remote) => remote,
             Reach::Closed { has_camera } => return Err(NotLetIn { has_camera }.into()),
+            Reach::Failed { text } => return Err(CameraError::AccessNotAsked { text }),
         };
         let nodes = Nodes::read(&remote).map_err(|error| Unread { remote: &remote, error })?;
         let node = nodes.chosen(choice)?;
@@ -112,7 +118,7 @@ impl Capture {
                                 stream: Arc::clone(&stream),
                             }));
                         } else {
-                            tracing::debug!(?frame, "a camera's frame that is no picture was skipped");
+                            tracing::debug!("a camera's frame that is no picture was skipped");
                         }
                     }
                     NodeEvent::Ended(end) => on_event(Captured::Stopped(Ended { camera: &camera, end }.into())),
@@ -139,7 +145,7 @@ impl From<NotLetIn> for Cameras {
     /// The cameras the app sees: unlisted ones, or none.
     fn from(portal: NotLetIn) -> Self {
         if portal.has_camera {
-            Self::unlisted()
+            Self::Unlisted
         } else {
             Self::default()
         }
@@ -510,7 +516,7 @@ mod unit_tests {
 
     #[test]
     fn a_closed_remote_with_a_camera_lists_the_default_alone() {
-        assert_eq!(Cameras::from(NotLetIn { has_camera: true }), Cameras::unlisted());
+        assert_eq!(Cameras::from(NotLetIn { has_camera: true }), Cameras::Unlisted);
     }
 
     #[test]

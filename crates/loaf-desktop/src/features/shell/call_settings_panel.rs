@@ -159,7 +159,7 @@ impl Choices<CameraId> {
     /// machine lacks reads as the machine called it. Cameras the system
     /// doesn't list yet are its default alone.
     fn of_cameras(cameras: &Cameras, choice: &CameraChoice) -> Self {
-        if cameras.unlisted {
+        if matches!(cameras, Cameras::Unlisted) {
             let system_default: SharedString = messages::system_default(None).into();
             let (chosen, label) = match choice {
                 CameraChoice::SystemDefault => (Some(0), system_default.clone()),
@@ -173,7 +173,7 @@ impl Choices<CameraId> {
             };
         }
         let listed: Vec<(CameraId, &str)> = cameras
-            .cameras
+            .listed()
             .iter()
             .map(|camera| (camera.id.clone(), camera.name.as_str()))
             .collect();
@@ -307,7 +307,7 @@ mod unit_tests {
 
     #[test]
     fn cameras_the_system_hasnt_listed_read_as_the_system_default_alone() {
-        let unlisted = Cameras::unlisted();
+        let unlisted = Cameras::Unlisted;
 
         let by_default = Choices::of_cameras(&unlisted, &CameraChoice::SystemDefault);
         let chosen_before = Choices::of_cameras(&unlisted, &CameraChoice::Camera(CameraId::from("HD Webcam")));

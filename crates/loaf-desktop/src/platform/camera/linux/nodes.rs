@@ -22,7 +22,11 @@ type Global = (u32, Vec<(String, String)>);
 pub(super) struct Node {
     /// The node's id on the connection it was read from.
     pub id: u32,
-    /// The camera's name.
+    /// What the camera is known by from one connection to the next: the
+    /// node's name, which `PipeWire` keeps apart for two cameras of one
+    /// description.
+    pub camera: CameraId,
+    /// The camera's name, for people.
     pub name: String,
 }
 
@@ -90,7 +94,8 @@ impl Nodes {
 
     /// The cameras among `globals`: the nodes whose role is a camera's,
     /// each once, named by its description, or its nick or name when it
-    /// has none.
+    /// has none, and known by its name, or by what it is named when it has
+    /// none.
     fn of(globals: impl IntoIterator<Item = Global>) -> Self {
         let mut nodes = Vec::<Node>::new();
         for (id, properties) in globals {
@@ -98,13 +103,15 @@ impl Nodes {
                 let found = properties.iter().find(|(name, _)| name == key);
                 found.map(|(_, value)| value.as_str())
             };
+            let node_name = property(&keys::NODE_NAME);
             let name = property(&keys::NODE_DESCRIPTION)
                 .or_else(|| property(&keys::NODE_NICK))
-                .or_else(|| property(&keys::NODE_NAME));
+                .or(node_name);
             let is_new = nodes.iter().all(|node| node.id != id);
             if let (Some(CAMERA_ROLE), Some(name), true) = (property(&keys::MEDIA_ROLE), name, is_new) {
                 nodes.push(Node {
                     id,
+                    camera: CameraId::from(node_name.unwrap_or(name)),
                     name: name.to_owned(),
                 });
             }
@@ -112,15 +119,15 @@ impl Nodes {
         Self(nodes)
     }
 
-    /// The nodes as the core lists them, each known by its name; the
-    /// first is the default, since `PipeWire` names none here.
+    /// The nodes as the core lists them; the first is the default, since
+    /// `PipeWire` names none here.
     pub(super) fn listed(&self) -> Cameras {
         Cameras::new(
             self.0
                 .iter()
-                .map(|node| Camera::new(node.name.as_str(), node.name.as_str()))
+                .map(|node| Camera::new(node.camera.clone(), node.name.as_str()))
                 .collect(),
-            self.0.first().map(|node| CameraId::from(node.name.as_str())),
+            self.0.first().map(|node| node.camera.clone()),
         )
     }
 
@@ -150,14 +157,29 @@ mod unit_tests {
         (id, properties.collect())
     }
 
-    /// A camera node's announcement, described as `description`.
-    fn camera(id: u32, description: &str) -> (u32, Vec<(String, String)>) {
-        global(id, &[("media.role", "Camera"), ("node.description", description)])
+    /// A camera node's announcement, called `name` and described as
+    /// `description`.
+    fn camera(id: u32, name: &str, description: &str) -> (u32, Vec<(String, String)>) {
+        global(
+            id,
+            &[
+                ("media.role", "Camera"),
+                ("node.name", name),
+                ("node.description", description),
+            ],
+        )
     }
 
     /// The ids and names of `nodes`.
     fn named(nodes: &Nodes) -> Vec<(u32, &str)> {
         nodes.0.iter().map(|node| (node.id, node.name.as_str())).collect()
+    }
+
+    /// The id of the node `nodes` captures the camera called `name` from.
+    fn chosen(nodes: &Nodes, name: &str) -> Result<u32, CameraError> {
+        nodes
+            .chosen(&CameraChoice::Camera(CameraId::from(name)))
+            .map(|node| node.id)
     }
 
     #[test]
@@ -167,7 +189,7 @@ mod unit_tests {
                 40,
                 &[("media.class", "Audio/Source"), ("node.description", "Microphone")],
             ),
-            camera(41, "Integrated Camera"),
+            camera(41, "v4l2_input.pci-1", "Integrated Camera"),
             global(42, &[("media.role", "Screen"), ("node.description", "A window")]),
         ]);
 
@@ -177,15 +199,7 @@ mod unit_tests {
     #[test]
     fn a_camera_is_named_by_its_description_then_nick_then_name() {
         let nodes = Nodes::of([
-            global(
-                1,
-                &[
-                    ("media.role", "Camera"),
-                    ("node.name", "v4l2_input.pci-0000"),
-                    ("node.nick", "C920"),
-                    ("node.description", "HD Pro Webcam C920"),
-                ],
-            ),
+            camera(1, "v4l2_input.pci-0000", "HD Pro Webcam C920"),
             global(
                 2,
                 &[
@@ -205,40 +219,62 @@ mod unit_tests {
 
     #[test]
     fn a_node_seen_twice_is_one_camera() {
-        let nodes = Nodes::of([camera(7, "HD Webcam"), camera(7, "HD Webcam")]);
+        let nodes = Nodes::of([
+            camera(7, "v4l2_input.usb-1", "HD Webcam"),
+            camera(7, "v4l2_input.usb-1", "HD Webcam"),
+        ]);
 
         assert_eq!(named(&nodes), [(7, "HD Webcam")]);
     }
 
     #[test]
-    fn the_first_camera_is_the_default() {
-        let nodes = Nodes::of([camera(1, "Integrated Camera"), camera(2, "HD Webcam")]);
+    fn a_camera_is_known_by_its_node_name_and_the_first_is_the_default() {
+        let nodes = Nodes::of([
+            camera(1, "v4l2_input.pci-1", "Integrated Camera"),
+            camera(2, "v4l2_input.usb-1", "HD Webcam"),
+        ]);
 
         assert_eq!(
             nodes.listed(),
             Cameras::new(
                 vec![
-                    Camera::new("Integrated Camera", "Integrated Camera"),
-                    Camera::new("HD Webcam", "HD Webcam"),
+                    Camera::new("v4l2_input.pci-1", "Integrated Camera"),
+                    Camera::new("v4l2_input.usb-1", "HD Webcam"),
                 ],
-                Some(CameraId::from("Integrated Camera")),
+                Some(CameraId::from("v4l2_input.pci-1")),
             )
         );
         assert_eq!(nodes.chosen(&CameraChoice::SystemDefault).map(|node| node.id), Ok(1));
-        assert_eq!(
-            nodes
-                .chosen(&CameraChoice::Camera(CameraId::from("HD Webcam")))
-                .map(|node| node.id),
-            Ok(2)
-        );
+        assert_eq!(chosen(&nodes, "v4l2_input.usb-1"), Ok(2));
+    }
+
+    #[test]
+    fn two_cameras_of_one_description_are_told_apart() {
+        let nodes = Nodes::of([
+            camera(1, "v4l2_input.usb-1", "HD Webcam"),
+            camera(2, "v4l2_input.usb-2", "HD Webcam"),
+        ]);
+
+        assert_eq!(chosen(&nodes, "v4l2_input.usb-1"), Ok(1));
+        assert_eq!(chosen(&nodes, "v4l2_input.usb-2"), Ok(2));
+    }
+
+    #[test]
+    fn a_camera_whose_node_has_no_name_is_known_by_its_description() {
+        let nodes = Nodes::of([global(
+            5,
+            &[("media.role", "Camera"), ("node.description", "HD Webcam")],
+        )]);
+
+        assert_eq!(chosen(&nodes, "HD Webcam"), Ok(5));
+        assert_eq!(nodes.listed().listed(), [Camera::new("HD Webcam", "HD Webcam")]);
     }
 
     #[test]
     fn a_chosen_camera_that_is_gone_falls_to_the_first() {
-        let nodes = Nodes::of([camera(1, "Integrated Camera")]);
-        let unplugged = CameraChoice::Camera(CameraId::from("HD Webcam"));
+        let nodes = Nodes::of([camera(1, "v4l2_input.pci-1", "Integrated Camera")]);
 
-        assert_eq!(nodes.chosen(&unplugged).map(|node| node.id), Ok(1));
+        assert_eq!(chosen(&nodes, "v4l2_input.usb-1"), Ok(1));
     }
 
     #[test]

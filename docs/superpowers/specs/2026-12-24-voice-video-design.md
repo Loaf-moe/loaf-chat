@@ -470,7 +470,10 @@ impl Calls {
 
 /// `From<Option<CameraId>>`: none is the system's default.
 pub enum CameraChoice { SystemDefault, Camera(CameraId) }
-pub struct Cameras { pub cameras: Vec<Camera>, pub default: Option<CameraId> }
+pub enum Cameras {
+    Listed { cameras: Vec<Camera>, default: Option<CameraId> },
+    Unlisted, // the machine has a camera the system doesn't list yet (Linux, before the portal lets the app in)
+}
 pub struct Camera { pub id: CameraId, pub name: String }
 
 /// This device's camera in the call.
@@ -673,14 +676,14 @@ started, stopped and chosen.
   desktop's camera portal opens, or on the session's own `PipeWire` on a
   desktop with no camera portal (`2027-01-01-camera-portal-design.md`). The
   cameras are the `PipeWire` nodes whose role is a camera's, each known
-  by its name, the first the default. A camera is asked for NV12, or
+  by its node's name and shown by its description, the first the default. A camera is asked for NV12, or
   YUY2 when it has none, at 1280 by 720 and 30 frames a second and gives
   the nearest it has; `platform/pipewire_video.rs`, which the screen
   share reads too, hands each buffer over on the stream's thread. NV12
   is copied once into a packed NV12 picture; YUY2 is converted once into
   one with libyuv's `YUY2ToNV12`, which the fork binds. That picture is
   both encoded and drawn. Behind a portal that hasn't let the app in,
-  the list is `Cameras::unlisted()` when the portal says the machine has
+  the list is `Cameras::Unlisted` when the portal says the machine has
   a camera, and a start is `AccessRefused`. A node that goes away is
   `Disconnected`; `PipeWire`'s own failures are `PipeWire` with the step
   and its text, and `NoPortalNorPipeWire` on a desktop with no camera

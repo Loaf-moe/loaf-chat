@@ -54,36 +54,41 @@ impl Camera {
 }
 
 /// The machine's cameras.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Cameras {
-    /// What can be captured from.
-    pub cameras: Vec<Camera>,
-    /// The camera the system uses by default; `None` when the machine has
-    /// no camera, or lists none.
-    pub default: Option<CameraId>,
-    /// Whether the machine has cameras the system doesn't list: a Linux
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Cameras {
+    /// The cameras the system lists.
+    Listed {
+        /// What can be captured from.
+        cameras: Vec<Camera>,
+        /// The camera the system uses by default; `None` when the machine
+        /// has no camera.
+        default: Option<CameraId>,
+    },
+    /// The machine has a camera and the system doesn't list any: a Linux
     /// desktop's portal names them only once it lets this app use them.
-    pub unlisted: bool,
+    Unlisted,
+}
+
+impl Default for Cameras {
+    /// A machine with no camera.
+    fn default() -> Self {
+        Self::new(Vec::new(), None)
+    }
 }
 
 impl Cameras {
     /// The machine's `cameras`, of which the system uses `default`.
     #[must_use]
     pub const fn new(cameras: Vec<Camera>, default: Option<CameraId>) -> Self {
-        Self {
-            cameras,
-            default,
-            unlisted: false,
-        }
+        Self::Listed { cameras, default }
     }
 
-    /// Cameras the system has and doesn't list yet.
+    /// The cameras the system lists; none when it lists none.
     #[must_use]
-    pub const fn unlisted() -> Self {
-        Self {
-            cameras: Vec::new(),
-            default: None,
-            unlisted: true,
+    pub fn listed(&self) -> &[Camera] {
+        match self {
+            Self::Listed { cameras, default: _ } => cameras,
+            Self::Unlisted => &[],
         }
     }
 
@@ -92,18 +97,21 @@ impl Cameras {
     /// otherwise; `None` when the machine has no camera.
     #[must_use]
     pub fn chosen_index(&self, choice: &CameraChoice) -> Option<usize> {
-        let index_of = |id: &CameraId| self.cameras.iter().position(|camera| camera.id == *id);
+        let Self::Listed { cameras, default } = self else {
+            return None;
+        };
+        let index_of = |id: &CameraId| cameras.iter().position(|camera| camera.id == *id);
         let chosen = match choice {
             CameraChoice::SystemDefault => None,
             CameraChoice::Camera(id) => index_of(id),
         };
-        chosen.or_else(|| index_of(self.default.as_ref()?))
+        chosen.or_else(|| index_of(default.as_ref()?))
     }
 
     /// The camera `choice` is captured from; see [`Self::chosen_index`].
     #[must_use]
     pub fn chosen(&self, choice: &CameraChoice) -> Option<&Camera> {
-        self.cameras.get(self.chosen_index(choice)?)
+        self.listed().get(self.chosen_index(choice)?)
     }
 }
 
@@ -335,5 +343,7 @@ mod unit_tests {
 
         assert_eq!(Cameras::default().chosen(&webcam), None);
         assert_eq!(Cameras::default().chosen(&CameraChoice::SystemDefault), None);
+        assert_eq!(Cameras::Unlisted.chosen(&webcam), None);
+        assert_eq!(Cameras::Unlisted.listed(), []);
     }
 }

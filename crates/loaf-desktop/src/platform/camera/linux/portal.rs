@@ -5,6 +5,7 @@
 use std::io;
 use std::thread;
 
+use ashpd::PortalError;
 use ashpd::desktop::camera::{Camera, OpenPipeWireRemoteOptions};
 use tokio::runtime::Builder;
 
@@ -22,59 +23,65 @@ pub(super) enum Reach {
         /// Whether it has one.
         has_camera: bool,
     },
+    /// The portal failed, or couldn't be asked.
+    Failed {
+        /// Its own error, whole.
+        text: String,
+    },
 }
 
 impl Reach {
     /// Where the cameras are when the portal answered a request for its
     /// connection with `error`, on a machine that has a camera or not as
-    /// `has_camera` says: a desktop with no camera portal has them on the
-    /// session's own `PipeWire`.
-    fn refused(error: &ashpd::Error, has_camera: bool) -> Self {
+    /// `has_camera` says. A desktop with no camera portal has them on the
+    /// session's own `PipeWire`; a portal that says the app isn't allowed
+    /// hasn't let it in; any other error is the portal's failure.
+    fn from_refusal(error: &ashpd::Error, has_camera: bool) -> Self {
         if is_missing(error) {
             Self::Open(Remote::Session)
-        } else {
+        } else if matches!(error, ashpd::Error::Portal(PortalError::NotAllowed(_))) {
             Self::Closed { has_camera }
+        } else {
+            Self::Failed {
+                text: error.to_string(),
+            }
         }
     }
 
-    /// Where the cameras are now, as the desktop's camera portal says.
-    async fn asked() -> Self {
+    /// Asks the desktop's camera portal where the cameras are now.
+    async fn ask() -> Self {
         let portal = match Camera::new().await {
             Ok(portal) => portal,
-            // Nothing to ask: no portal, or no bus to find one on.
-            Err(error) => {
-                tracing::debug!(%error, "the camera portal can't be asked: the session's PipeWire is used");
-                return Self::Open(Remote::Session);
-            }
+            Err(error) => return Self::from_refusal(&error, false),
         };
         match portal.open_pipe_wire_remote(OpenPipeWireRemoteOptions::default()).await {
             Ok(connection) => Self::Open(Remote::Handed(connection)),
             Err(error) => {
-                tracing::debug!(%error, "the camera portal opened no connection to PipeWire");
-                let has_camera = portal.is_present().await.unwrap_or(false);
-                Self::refused(&error, has_camera)
+                let has_camera = portal.is_present().await.unwrap_or_else(|error| {
+                    tracing::warn!(%error, "the camera portal didn't say whether there is a camera");
+                    false
+                });
+                Self::from_refusal(&error, has_camera)
             }
         }
     }
 }
 
-/// Where the cameras are now. It waits for the portal's answer on a thread
-/// of its own, so it is called from any thread that may wait.
-pub(super) fn reach() -> Reach {
+/// Finds where the cameras are now. It waits for the portal's answer on a
+/// thread of its own, so it is called from any thread that may wait.
+pub(super) fn find_cameras() -> Reach {
     let asked = thread::Builder::new().name("camera-portal".to_owned()).spawn(|| {
         let runtime = Builder::new_current_thread().build()?;
-        Ok::<_, io::Error>(runtime.block_on(Reach::asked()))
+        Ok::<_, io::Error>(runtime.block_on(Reach::ask()))
     });
     match asked.map(thread::JoinHandle::join) {
         Ok(Ok(Ok(reach))) => reach,
-        Ok(Ok(Err(error))) | Err(error) => {
-            tracing::warn!(%error, "the camera portal wasn't asked");
-            Reach::Closed { has_camera: false }
-        }
-        Ok(Err(_panicked)) => {
-            tracing::warn!("the thread that asks the camera portal panicked");
-            Reach::Closed { has_camera: false }
-        }
+        Ok(Ok(Err(error))) | Err(error) => Reach::Failed {
+            text: format!("the thread that asks the camera portal didn't start: {error}"),
+        },
+        Ok(Err(_panicked)) => Reach::Failed {
+            text: "the thread that asks the camera portal panicked".to_owned(),
+        },
     }
 }
 
@@ -89,7 +96,7 @@ mod unit_tests {
     fn with_no_portal_the_cameras_are_on_the_sessions_pipewire() {
         let no_camera = OwnedInterfaceName::try_from("org.freedesktop.portal.Camera").unwrap();
 
-        let reach = Reach::refused(&ashpd::Error::PortalNotFound(no_camera), true);
+        let reach = Reach::from_refusal(&ashpd::Error::PortalNotFound(no_camera), true);
 
         assert!(matches!(reach, Reach::Open(Remote::Session)), "{reach:?}");
     }
@@ -99,12 +106,24 @@ mod unit_tests {
         let not_allowed = ashpd::Error::Portal(PortalError::NotAllowed("not allowed".to_owned()));
 
         for has_camera in [true, false] {
-            let reach = Reach::refused(&not_allowed, has_camera);
+            let reach = Reach::from_refusal(&not_allowed, has_camera);
 
             assert!(
                 matches!(reach, Reach::Closed { has_camera: said } if said == has_camera),
                 "{reach:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_portal_that_fails_otherwise_keeps_its_text() {
+        let failed = ashpd::Error::Portal(PortalError::Failed("PipeWire isn't running".to_owned()));
+
+        let reach = Reach::from_refusal(&failed, true);
+
+        assert!(
+            matches!(&reach, Reach::Failed { text } if text.contains("PipeWire isn't running")),
+            "{reach:?}"
+        );
     }
 }

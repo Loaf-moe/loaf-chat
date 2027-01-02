@@ -99,8 +99,11 @@ portal's behaviour, not ours.
   `OpenPipeWireRemote` (fails until access was granted) and
   `IsCameraPresent`; with none, the session's own PipeWire
   (`pipewire_video::Remote::Session`, which `NodeVideo` and the node list
-  connect to with no descriptor); a session bus the portal can't be
-  looked for on counts as no portal. The test for "nothing answers as
+  connect to with no descriptor). A portal that says the app isn't
+  allowed (`NotAllowed`) hasn't let it in; any other failure of the
+  portal's, a session bus it can't be looked for on included, is
+  `AccessNotAsked` with its text when the camera is started, and no
+  cameras in the list. The test for "nothing answers as
   the portal" is `platform/portal.rs`'s `is_missing`, which the screen
   share uses too. The portal is asked on a thread of its own, since
   `list()` and `Capture::start` are called where nothing can be awaited.
@@ -108,10 +111,11 @@ portal's behaviour, not ours.
   through `kodecs-pipewire`'s registry (the nodes whose `media.role` is
   `Camera`, each with its id and `node.description`, or its `node.nick`
   or `node.name` when it has none), ending on the connection's `done`.
-- `list()`: the nodes as `Cameras`, each known by its name, the first the
-  default, as today. No state of ours says whether access was granted:
+- `list()`: the nodes as `Cameras`, each known by its `node.name` (which
+  PipeWire keeps apart for two cameras of one description) and shown by
+  its description, the first the default. No state of ours says whether access was granted:
   a connection the portal refuses gives the list before access (above),
-  which is `Cameras::unlisted()` in the core when the portal says the
+  which is `Cameras::Unlisted` in the core when the portal says the
   machine has a camera: the camera select shows "System default" alone
   for it.
 - `Capture::start(choice, on_event)`: opens the connection, reads the
