@@ -418,8 +418,8 @@ impl Engine {
 }
 
 impl Microphone {
-    /// Cuts `samples` into frames, cleans each against the samples that
-    /// were `played` with it, and hands it on.
+    /// Cuts `samples` into frames, cleans each against the latest samples
+    /// that were `played`, 10 ms for each frame, and hands it on.
     fn take(&mut self, samples: &[i16], played: &mut VecDeque<i16>) {
         let Self {
             cutter,
@@ -427,6 +427,10 @@ impl Microphone {
             sink,
             reference,
         } = self;
+        // What was played before the frames in `samples` were captured is
+        // older than any echo in them.
+        let goes_with = cutter.completes(samples.len()).saturating_mul(PLAYED_FRAME);
+        drop(played.drain(..played.len().saturating_sub(goes_with)));
         cutter.cut(samples, |frame| {
             reference.clear();
             reference.extend(played.drain(..PLAYED_FRAME.min(played.len())));
@@ -505,6 +509,20 @@ mod unit_tests {
         // with the second.
         assert_eq!(sent.try_recv().unwrap(), 20_000 - sixteen_bit(0.5));
         assert_eq!(sent.try_recv().unwrap(), 20_000);
+    }
+
+    #[test]
+    fn a_frame_is_cleaned_against_the_latest_that_was_played() {
+        let (mut microphone, sent) = microphone();
+        let mut played = VecDeque::new();
+        // Played while nothing was captured, then the 10 ms just played.
+        keep_played(&mut played, &vec![0.25; PLAYED_FRAME * 3]);
+        keep_played(&mut played, &vec![0.5; PLAYED_FRAME]);
+
+        microphone.take(&[20_000; FRAME_SAMPLES], &mut played);
+
+        assert_eq!(sent.try_recv().unwrap(), 20_000 - sixteen_bit(0.5));
+        assert!(played.is_empty());
     }
 
     #[test]

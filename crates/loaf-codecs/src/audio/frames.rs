@@ -25,6 +25,15 @@ impl Default for FrameCutter {
 }
 
 impl FrameCutter {
+    /// How many frames taking in `samples` more samples completes.
+    #[must_use]
+    pub fn completes(&self, samples: usize) -> usize {
+        self.filled
+            .saturating_add(samples)
+            .checked_div(FRAME_SAMPLES)
+            .unwrap_or(0)
+    }
+
     /// Takes `samples` in, calling `frame` with each frame they complete.
     pub fn cut(&mut self, mut samples: &[i16], mut frame: impl FnMut(&[i16; FRAME_SAMPLES])) {
         while !samples.is_empty() {
@@ -68,6 +77,17 @@ mod unit_tests {
     use alloc::vec::Vec;
 
     use super::*;
+
+    #[test]
+    fn a_buffer_completes_the_frames_it_fills_with_what_was_left() {
+        let mut cutter = FrameCutter::default();
+        assert_eq!(cutter.completes(479), 0);
+        cutter.cut(&[0; 479], |_| {});
+
+        assert_eq!(cutter.completes(1), 1);
+        assert_eq!(cutter.completes(480), 1);
+        assert_eq!(cutter.completes(481), 2);
+    }
 
     #[test]
     fn buffers_of_any_size_become_whole_frames() {
