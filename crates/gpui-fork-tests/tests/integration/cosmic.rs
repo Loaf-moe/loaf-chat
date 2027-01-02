@@ -347,13 +347,21 @@ fn field<'drawn>(drawn: &'drawn str, name: &str) -> &'drawn str {
 }
 
 /// The `drawn:` line `drawn_as_fontconfig_says` prints under a fontconfig
-/// file holding only `edits`: no system config, no font directories.
+/// file holding only `edits` as a rule for patterns: no system config, no
+/// font directories.
 #[cfg(target_os = "linux")]
 fn drawn_under(name: &str, edits: &str) -> String {
+    drawn_under_rule(name, "pattern", edits)
+}
+
+/// The `drawn:` line under a fontconfig file holding only `edits` as a rule
+/// for `target` ("pattern" or "font").
+#[cfg(target_os = "linux")]
+fn drawn_under_rule(name: &str, target: &str, edits: &str) -> String {
     let config = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.conf"));
     fs::write(
         &config,
-        format!(r#"<?xml version="1.0"?><fontconfig><match target="pattern">{edits}</match></fontconfig>"#),
+        format!(r#"<?xml version="1.0"?><fontconfig><match target="{target}">{edits}</match></fontconfig>"#),
     )
     .unwrap();
     let child = Command::new(env::current_exe().unwrap())
@@ -382,6 +390,14 @@ fn drawn_under(name: &str, edits: &str) -> String {
 #[cfg(target_os = "linux")]
 fn assigned(name: &str, value: &str) -> String {
     format!(r#"<edit name="{name}" mode="assign">{value}</edit>"#)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_rule_for_fonts_is_followed_as_one_for_patterns_is() {
+    let drawn = drawn_under_rule("font-rgba-rgb", "font", &assigned("rgba", "<const>rgb</const>"));
+
+    assert!(drawn.starts_with("mode=Subpixel "), "{drawn}");
 }
 
 #[cfg(target_os = "linux")]

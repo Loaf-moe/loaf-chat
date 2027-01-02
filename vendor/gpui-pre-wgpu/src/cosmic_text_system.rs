@@ -229,7 +229,7 @@ struct FontRendering {
 }
 
 impl FontRendering {
-    /// What GPUI draws with where the system names nothing.
+    /// What GPUI draws with where fontconfig's configuration can't be read.
     const GPUI: Self = Self {
         antialias: Antialias::Subpixel(SubpixelOrder::Rgb),
         hinting: true,
@@ -250,7 +250,9 @@ fn system_rendering() -> FontRendering {
     FontRendering::GPUI
 }
 
-/// How fontconfig's rules, applied to the default pattern, rasterise text.
+/// How fontconfig's rules, applied to the default pattern, rasterise text:
+/// the rules for patterns, then the rules for fonts, which is where desktop
+/// settings write the rendering they ask for.
 #[cfg(all(any(target_os = "linux", target_os = "freebsd"), feature = "font-kit"))]
 fn fontconfig_rendering() -> Result<FontRendering> {
     use fontconfig_sys::{self as fc, constants::*};
@@ -271,6 +273,7 @@ fn fontconfig_rendering() -> Result<FontRendering> {
         }
         fc::FcConfigSubstitute(config, pattern, fc::FcMatchPattern);
         fc::FcDefaultSubstitute(pattern);
+        fc::FcConfigSubstitute(config, pattern, fc::FcMatchFont);
         let boolean = |name: &CStr| {
             let mut value = 0;
             (fc::FcPatternGetBool(pattern, name.as_ptr(), 0, &mut value) == fc::FcResultMatch)
