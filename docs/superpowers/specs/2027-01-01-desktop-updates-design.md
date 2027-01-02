@@ -95,13 +95,15 @@ Everything here is the Updates page of the wires. Nothing new is drawn.
   refuses (a release that adds a permission). *(Confirmed by Chris.)*
 - **macOS has no percentage.** Sparkle does not report download progress,
   so on macOS the downloading popover shows an indeterminate progress bar.
-  *(Decided by Chris.)* Progress has no such state today; the design system
-  session was briefed on 2027-01-01 and specs and draws it. The Mac's
-  downloading state is built once that lands.
+  *(Decided by Chris.)* The design system's Progress has the indeterminate
+  form (a fill a third of the track wide that crosses it once every
+  `duration-proof`, holding in the middle under reduced motion), and the
+  UpdateDownloadingMac boards draw this state.
 - **Restart leaves the call first**, the way quitting does, then installs and
   relaunches. *(My call.)*
-- **A download of unknown size** shows "downloading" with no percentage and
-  no bar, until Progress has an indeterminate state.
+- **A download of unknown size** shows "downloading" with no percentage over
+  the indeterminate bar, on every backend: macOS throughout, and Linux
+  until the first progress arrives and while the update installs.
 - **Where the button sits.** It is the chrome's trailing control
   (`WindowChrome::trailing`), shown on the signed-in shell only. On Linux it
   sits in the title bar before a 1px divider and the window buttons, as the

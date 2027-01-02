@@ -170,7 +170,13 @@ mod unit_tests {
                                             .child(div().h_32().child(RowList::new(&self.rows))),
                                     )
                                     .child(Divider::Down)
-                                    .child(div().flex_1().child(Divider::Across).child(Progress::new(130, 310))),
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .child(Divider::Across)
+                                            .child(Progress::new(130, 310))
+                                            .child(Progress::indeterminate()),
+                                    ),
                             )),
                     )
                     .child(
