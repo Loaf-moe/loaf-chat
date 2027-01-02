@@ -28,6 +28,8 @@ mod startup;
 mod test_support;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub mod ui;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod updates;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use bridge::{Bridge, BridgeError, Latest, ObservedCall, ObservedProfile, ObservedRows, ObservedSync};

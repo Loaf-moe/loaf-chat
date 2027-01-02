@@ -42,6 +42,12 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 thiserror = "2.0.20"
 unicode-segmentation = "1.13.3"
 url = "2.5.8"
+# The updater: one entity the shell observes, over Sparkle on macOS, its own
+# engine for an AppImage, and our driver over the Flatpak portal. Pinned:
+# version 0.5.4 was read.
+gpui-updater = { package = "gpui-updater-pre", version = "=0.5.4" }
+# Versions of Loaf, as the updater compares them.
+semver = "1.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 apple-native-keyring-store = { version = "1.0.3", features = ["keychain"] }
@@ -52,12 +58,15 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std"
 # authorisation calls are `unsafe` in `objc2-av-foundation`; this wraps them).
 # Pinned: version 0.1.0 was read in full.
 macos-privacy = "=0.1.0"
+# Hands the macOS update to the Sparkle framework in the app bundle. Pinned:
+# version 0.5.4 was read.
+gpui-updater-sparkle = "=0.5.4"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["wayland", "x11"] }
 rand = "0.10.4"
 secret-service = { version = "5.2", default-features = false }
-ashpd = { version = "0.13", default-features = false, features = ["async-io", "camera", "screencast", "settings"] }
+ashpd = { version = "0.13", default-features = false, features = ["async-io", "camera", "flatpak", "screencast", "settings"] }
 # PipeWire's client, from Loaf's branch of moq-dev/kodecs, the commit
 # `loaf-codecs` takes its codecs from. It loads libpipewire when a screen
 # is first shared and needs nothing of PipeWire's to build.
