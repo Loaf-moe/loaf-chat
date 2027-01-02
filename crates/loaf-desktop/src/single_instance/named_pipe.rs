@@ -17,10 +17,6 @@ use crate::identity::BUNDLE_ID;
 /// (`ERROR_PIPE_BUSY`).
 const PIPE_BUSY: i32 = 231;
 
-/// The Windows error for a pipe whose launch connected and left before the
-/// holder waited for it (`ERROR_NO_DATA`).
-const NO_DATA: i32 = 232;
-
 /// The pipe of the running copy, and what its connections are awaited on.
 pub struct Instance {
     /// The pipe's name.
@@ -50,14 +46,22 @@ pub fn claim(name: &str) -> io::Result<Claim> {
     }
     match create_first(name) {
         Ok(instance) => Ok(Claim::First(instance)),
-        // Another launch created the pipe in between: that copy is the first.
-        Err(error) => {
-            if tell_running_copy(name)? {
-                Ok(Claim::Running)
-            } else {
-                Err(error)
-            }
-        }
+        Err(refusal) => tell_the_copy_that_created_first(name, refusal),
+    }
+}
+
+/// Tells the copy that created the pipe `name` between this launch's look
+/// and its own try about this launch.
+///
+/// # Errors
+///
+/// `refusal`, why this launch couldn't create the pipe, when nobody holds it
+/// after all.
+fn tell_the_copy_that_created_first(name: &str, refusal: io::Error) -> io::Result<Claim> {
+    if tell_running_copy(name)? {
+        Ok(Claim::Running)
+    } else {
+        Err(refusal)
     }
 }
 
@@ -102,12 +106,9 @@ impl Instance {
                 loop {
                     // The pipe the next launch connects to is there before
                     // this launch's is closed, so the name is never free.
-                    let connected = match server.connect().await {
-                        // A launch that left already was still a launch.
-                        Err(error) if error.raw_os_error() == Some(NO_DATA) => Ok(()),
-                        waited => waited,
-                    };
-                    let heard = connected.and_then(|()| ServerOptions::new().create(&name));
+                    // A launch that connected and left before this waited
+                    // for it counts as connected.
+                    let heard = server.connect().await.and_then(|()| ServerOptions::new().create(&name));
                     match heard {
                         Ok(next) => server = next,
                         Err(error) => {
@@ -132,11 +133,12 @@ impl Instance {
 mod unit_tests {
     use core::time::Duration;
     use std::fs::OpenOptions;
+    use std::io;
     use std::process;
 
     use tokio::time::timeout;
 
-    use super::{claim, create_first, pipe_name};
+    use super::{claim, create_first, pipe_name, tell_the_copy_that_created_first};
     use crate::single_instance::Claim;
 
     /// A pipe name no other test or process uses.
@@ -171,6 +173,26 @@ mod unit_tests {
         let name = own_name("creator");
         let _first = claim(&name).unwrap();
         assert!(create_first(&name).is_err());
+    }
+
+    #[test]
+    fn a_launch_that_lost_the_race_to_create_finds_the_winner_running() {
+        let name = own_name("lost");
+        let _first = claim(&name).unwrap();
+        let refusal = create_first(&name).err().unwrap();
+        assert!(matches!(
+            tell_the_copy_that_created_first(&name, refusal).unwrap(),
+            Claim::Running
+        ));
+    }
+
+    #[test]
+    fn a_refusal_with_nobody_holding_the_pipe_is_the_error() {
+        let refusal = io::Error::other("refused");
+        let error = tell_the_copy_that_created_first(&own_name("nobody"), refusal)
+            .err()
+            .unwrap();
+        assert_eq!(error.to_string(), "refused");
     }
 
     #[test]

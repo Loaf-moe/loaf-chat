@@ -6,7 +6,7 @@
 
 **Architecture:** The module gates and dependency tables that say "macOS or Linux" widen to include Windows. The call stack (LiveKit, `loaf-codecs`, camera, screen capture) stays behind "not Windows", and Windows gets a media engine that carries nothing. Each Windows port is a crate the design names; nothing is `unsafe` of ours. Logic that can be written as a plain function is compiled under `cfg(any(target_os = "windows", test))`, as `updates/flatpak.rs` is today, so its tests run on the Mac.
 
-**Tech Stack:** Rust 1.100, GPUI (`gpui-pre` 0.3.14, `gpui-pre-windows` from crates.io), gpui-component 0.11, `windows-native-keyring-store` 1.1.0, tokio named pipes, `windows` 0.62 (WinRT `UISettings`), `cargo-xwin`, mise, GitHub Actions.
+**Tech Stack:** Rust 1.100, GPUI (`gpui-pre` 0.3.14, `gpui-pre-windows` vendored), gpui-component 0.11, `windows-native-keyring-store` 1.1.0, tokio named pipes, `windows` 0.62 (WinRT `UISettings`), `cargo-xwin`, mise, GitHub Actions.
 
 **Spec:** `docs/superpowers/specs/2027-01-01-windows-text-client-design.md`
 
@@ -16,7 +16,7 @@
 - Windows 11, x64 only. No Windows 10 workarounds.
 - `unsafe_code = "forbid"` holds. No FFI of ours.
 - New dependencies, and no others: `windows-native-keyring-store = { version = "=1.1.0", default-features = false }`, `windows` at `0.62` with the feature `UI_ViewManagement`, tokio's `net` feature. A need for any other crate, a fork, or a dropped feature stops the work and goes to Chris.
-- `gpui-pre-windows` is not vendored and not patched.
+- `gpui-pre-windows` is vendored in `vendor/gpui-pre-windows` with one line changed (it fills in `GpuSpecs::imports_gpu_buffers`).
 - Nothing changes in what macOS or Linux do. `release.yml` is not touched. The Linux CI job's steps are not touched.
 - Copy, exactly: "couldn't open Credential Manager"; "Credential Manager failed: {message}."; "Calls aren't on Windows yet."; "Credential Manager has no store for this Windows session."; "Couldn't save your sign-in: Credential Manager has no store for this Windows session."
 - Every runnable step is a mise task; tools run through `mise exec --`.

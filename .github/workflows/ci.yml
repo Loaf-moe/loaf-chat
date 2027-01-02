@@ -50,7 +50,8 @@ jobs:
       AWS_LC_SYS_PREBUILT_NASM: 1
     steps:
       - uses: actions/checkout@v4
-      - uses: jdx/mise-action@v2
+      # v2 unpacks mise with unzip, which the Windows runner doesn't have.
+      - uses: jdx/mise-action@v5
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/rust' }}
@@ -60,6 +61,8 @@ jobs:
         run: mise run windows:build
       - if: ${{ !cancelled() }}
         run: mise run windows:test
+      - if: ${{ !cancelled() }}
+        run: mise run windows:test:keychain
       # The build the Windows testers run.
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4

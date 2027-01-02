@@ -85,6 +85,10 @@ run = "cargo build -p loaf-desktop --release --locked"
 description = "Run the tests of the crates Windows builds (on Windows)"
 run = "cargo nextest run -p loaf-core -p loaf-desktop --locked"
 
+[tasks."windows:test:keychain"]
+description = "Keep, read and delete a secret in the real Credential Manager (on Windows)"
+run = "cargo nextest run -p loaf-desktop --locked --run-ignored ignored-only -E 'test(round_trip_in_login_keychain)'"
+
 [tasks."windows:check"]
 description = "Run the Windows lint from macOS or Linux, cross-compiled; needs LLVM's clang-cl, lld-link and llvm-rc"
 # AWS-LC's assembly comes assembled, so the machine needs no NASM.

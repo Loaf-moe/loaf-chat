@@ -264,8 +264,8 @@ fails, motion stays as it is and the reason is logged.
 
 ### Copy
 
-New lines, Windows only. Chris approved the first three; the last two
-are new with this doc and need his yes or his words.
+New lines, Windows only. Chris approved the first three when asked, and
+the last two with this doc.
 
 | Where | macOS and Linux | Windows |
 |---|---|---|
@@ -294,6 +294,7 @@ whole workspace does not build on Windows (`loaf-codecs` links `dav1d` and
 | `windows:lint` | `cargo clippy -p loaf-core -p loaf-desktop --all-targets --locked -- -D warnings` |
 | `windows:build` | `cargo build -p loaf-desktop --release --locked` |
 | `windows:test` | `cargo nextest run -p loaf-core -p loaf-desktop --locked` |
+| `windows:test:keychain` | The round trip through the real Credential Manager, which is an ignored test everywhere |
 | `windows:check` | The lint, cross-compiled from macOS or Linux with `cargo xwin clippy --target x86_64-pc-windows-msvc` |
 
 `cargo-xwin` is a mise tool (`github:rust-cross/cargo-xwin`), installed as
@@ -314,7 +315,7 @@ windows:
     AWS_LC_SYS_PREBUILT_NASM: 1
   steps:
     - uses: actions/checkout@v4
-    - uses: jdx/mise-action@v2
+    - uses: jdx/mise-action@v5   # v2 unpacks mise with unzip, which the runner lacks
     - uses: Swatinem/rust-cache@v2
       with:
         save-if: ${{ github.ref == 'refs/heads/rust' }}
@@ -324,6 +325,8 @@ windows:
       run: mise run windows:build
     - if: ${{ !cancelled() }}
       run: mise run windows:test
+    - if: ${{ !cancelled() }}
+      run: mise run windows:test:keychain
     - if: ${{ !cancelled() }}
       uses: actions/upload-artifact@v4
       with:

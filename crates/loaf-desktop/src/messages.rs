@@ -102,11 +102,11 @@ const SIGN_IN_NOT_SAVED_UNAVAILABLE: &str =
 /// What keeps the session's secrets, as a sentence that says it failed
 /// starts.
 #[cfg(not(target_os = "windows"))]
-const KEYCHAIN_FAILED: &str = "Your keychain";
+const SECRET_STORE_NAME: &str = "Your keychain";
 /// What keeps the session's secrets, as a sentence that says it failed
 /// starts.
 #[cfg(target_os = "windows")]
-const KEYCHAIN_FAILED: &str = "Credential Manager";
+const SECRET_STORE_NAME: &str = "Credential Manager";
 /// The heading when the app's runtime couldn't start.
 pub const LOAF_COULDNT_START: &str = "loaf couldn't start";
 
@@ -328,7 +328,7 @@ fn restore_cause(error: &RestoreError) -> String {
         RestoreError::SecretStore(SecretStoreError::Unavailable) => KEYCHAIN_UNAVAILABLE.to_owned(),
         RestoreError::SecretStore(SecretStoreError::Denied) => "Keychain access was denied.".to_owned(),
         RestoreError::SecretStore(SecretStoreError::Other { message }) => {
-            format!("{KEYCHAIN_FAILED} failed: {message}.")
+            format!("{SECRET_STORE_NAME} failed: {message}.")
         }
         RestoreError::SyncSetup(_) | RestoreError::SessionRefused { message: _ } => sentence(&error.to_string()),
         RestoreError::Unreadable(cause) => format!("The saved session is unreadable: {cause}."),

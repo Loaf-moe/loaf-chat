@@ -1,5 +1,6 @@
-//! The session's secrets in the OS keychain: the macOS Keychain, or the
-//! Secret Service (GNOME Keyring, `KWallet`) on Linux.
+//! The session's secrets in the OS keychain: the macOS Keychain, the
+//! Secret Service (GNOME Keyring, `KWallet`) on Linux, or Credential Manager
+//! on Windows.
 
 use alloc::sync::Arc;
 use core::error::Error as StdError;
@@ -25,7 +26,7 @@ use crate::identity::BUNDLE_ID;
 const SERVICE: &str = BUNDLE_ID;
 
 /// Generic passwords in the login keychain (or the default Secret Service
-/// collection), one per key, under one service.
+/// collection, or Credential Manager), one per key, under one service.
 pub struct Keychain {
     /// The OS keychain.
     store: Arc<CredentialStore>,
