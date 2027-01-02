@@ -3,6 +3,32 @@
 //! in the window title and the app menu is `identity::APP_NAME`. Labels and
 //! headers are lowercase; sentences are capitalised and punctuated.
 
+/// The wording that is macOS's own.
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos::{CAMERA_ASKED_OF, CAPTURING_SYSTEM};
+#[cfg(target_os = "macos")]
+pub use macos::{CAMERA_REFUSED, COULDNT_OPEN_SECRET_STORE, NO_CAMERA_HERE, NO_INPUT_DEVICE_HERE, secret_store_cause};
+
+/// The wording that is Linux's own.
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux::{CAMERA_ASKED_OF, CAPTURING_SYSTEM};
+#[cfg(target_os = "linux")]
+pub use linux::{CAMERA_REFUSED, COULDNT_OPEN_SECRET_STORE, NO_CAMERA_HERE, NO_INPUT_DEVICE_HERE, secret_store_cause};
+
+/// The wording that is Windows's own.
+#[cfg(target_os = "windows")]
+mod windows;
+#[cfg(target_os = "windows")]
+use windows::{CAMERA_ASKED_OF, CAPTURING_SYSTEM};
+#[cfg(target_os = "windows")]
+pub use windows::{
+    CAMERA_REFUSED, COULDNT_OPEN_SECRET_STORE, NO_CAMERA_HERE, NO_INPUT_DEVICE_HERE, secret_store_cause,
+};
+
 use core::time::Duration;
 use std::path::Path;
 
@@ -10,7 +36,6 @@ use chrono::{NaiveDate, Timelike as _};
 use loaf_core::calls::{
     AudioDirection, CallError, CameraError, CameraStep, PipeWireStep, PortalStep, SessionPart, ShareError, ShareStep,
 };
-use loaf_core::ports::secret_store::SecretStoreError;
 use loaf_core::rooms::RequiredFeature;
 use loaf_core::session::{
     AccountError, BrowserError, DiscoverError, EmptyFields, FinishError, NotStarted, PasswordError, Refusal,
@@ -75,15 +100,6 @@ pub fn couldnt_create_data_folder(folder: &Path) -> String {
     format!("couldn't create the data folder at {}", folder.display())
 }
 
-/// The heading when the Secret Service couldn't be reached.
-#[cfg(target_os = "linux")]
-pub const COULDNT_OPEN_SECRET_STORE: &str = "couldn't reach the Secret Service";
-/// The heading when the keychain couldn't be opened.
-#[cfg(target_os = "macos")]
-pub const COULDNT_OPEN_SECRET_STORE: &str = "couldn't open your keychain";
-/// The heading when Credential Manager couldn't be opened.
-#[cfg(target_os = "windows")]
-pub const COULDNT_OPEN_SECRET_STORE: &str = "couldn't open Credential Manager";
 /// The heading when the app's runtime couldn't start.
 pub const LOAF_COULDNT_START: &str = "loaf couldn't start";
 
@@ -327,49 +343,6 @@ fn finish_error(error: &FinishError) -> String {
     }
 }
 
-/// Why the Secret Service couldn't be used, as a clause a sentence takes.
-#[cfg(target_os = "linux")]
-#[must_use]
-pub fn secret_store_cause(error: &SecretStoreError) -> String {
-    match error {
-        SecretStoreError::NotRunning => "no Secret Service is running (org.freedesktop.secrets)".to_owned(),
-        SecretStoreError::NoDefault => "the Secret Service has no default collection".to_owned(),
-        SecretStoreError::Locked => "the Secret Service's default collection is locked".to_owned(),
-        SecretStoreError::Denied => "the Secret Service's unlock prompt was dismissed".to_owned(),
-        SecretStoreError::PromptFailed => "the Secret Service's unlock prompt closed before it was answered".to_owned(),
-        SecretStoreError::Other { message } => format!("the Secret Service failed: {message}"),
-    }
-}
-
-/// Why Credential Manager couldn't be used, as a clause a sentence takes.
-/// Its errors all arrive as `Other`, with Windows's own words.
-#[cfg(target_os = "windows")]
-#[must_use]
-pub fn secret_store_cause(error: &SecretStoreError) -> String {
-    match error {
-        SecretStoreError::Other { message } => format!("Credential Manager failed: {message}"),
-        SecretStoreError::NotRunning
-        | SecretStoreError::NoDefault
-        | SecretStoreError::Locked
-        | SecretStoreError::Denied
-        | SecretStoreError::PromptFailed => format!("Credential Manager failed: {error}"),
-    }
-}
-
-/// Why the keychain couldn't be used, as a clause a sentence takes.
-#[cfg(target_os = "macos")]
-#[must_use]
-pub fn secret_store_cause(error: &SecretStoreError) -> String {
-    match error {
-        SecretStoreError::NotRunning => "no keychain is available".to_owned(),
-        SecretStoreError::NoDefault => "there's no default keychain".to_owned(),
-        SecretStoreError::Locked => "your keychain is locked".to_owned(),
-        SecretStoreError::Denied => "keychain access was denied".to_owned(),
-        SecretStoreError::PromptFailed => "the keychain's unlock prompt closed before it was answered".to_owned(),
-        SecretStoreError::Other { message } => format!("your keychain failed: {message}"),
-    }
-}
-
 // First sync.
 
 /// The heading's words before its emphasis.
@@ -491,12 +464,6 @@ pub const MICROPHONE_REFUSED: &str = "macOS denied loaf access to the microphone
 pub const OPEN_SETTINGS: &str = "open settings";
 /// The banner's title when the machine has no microphone to capture from.
 pub const NO_MICROPHONE: &str = "no microphone";
-/// The line under [`NO_MICROPHONE`].
-#[cfg(target_os = "macos")]
-pub const NO_INPUT_DEVICE_HERE: &str = "This Mac has no input device.";
-/// The line under [`NO_MICROPHONE`].
-#[cfg(not(target_os = "macos"))]
-pub const NO_INPUT_DEVICE_HERE: &str = "This computer has no input device.";
 /// The banner's title when the microphone isn't sent and the call goes on.
 pub const CANT_BE_HEARD: &str = "you can't be heard";
 /// The banner's title when the call's key didn't reach some people's
@@ -506,28 +473,8 @@ pub const NOT_EVERYONE_HEARS: &str = "not everyone can hear you";
 pub const COULDNT_LIST_DEVICES: &str = "couldn't list audio devices";
 /// The banner's title when the operating system refused the camera.
 pub const CAMERA_BLOCKED: &str = "camera blocked";
-/// The line under [`CAMERA_BLOCKED`].
-#[cfg(target_os = "macos")]
-pub const CAMERA_REFUSED: &str = "macOS denied loaf access to the camera.";
-/// The line under [`CAMERA_BLOCKED`].
-#[cfg(not(target_os = "macos"))]
-pub const CAMERA_REFUSED: &str = "The desktop portal denied loaf access to the camera.";
-/// What is asked for the camera, as a sentence that says it couldn't be
-/// asked starts.
-#[cfg(target_os = "macos")]
-const CAMERA_ASKED_OF: &str = "macOS";
-/// What is asked for the camera, as a sentence that says it couldn't be
-/// asked starts.
-#[cfg(not(target_os = "macos"))]
-const CAMERA_ASKED_OF: &str = "The desktop's portal";
 /// The banner's title when the machine has no camera.
 pub const NO_CAMERA: &str = "no camera";
-/// The line under [`NO_CAMERA`].
-#[cfg(target_os = "macos")]
-pub const NO_CAMERA_HERE: &str = "This Mac has no camera.";
-/// The line under [`NO_CAMERA`].
-#[cfg(not(target_os = "macos"))]
-pub const NO_CAMERA_HERE: &str = "This computer has no camera.";
 /// The banner's title when the camera couldn't be opened or sent.
 pub const CAMERA_DIDNT_START: &str = "camera didn't start";
 
@@ -663,13 +610,6 @@ pub fn share_error(error: &ShareError) -> String {
         ShareError::CaptureLost => format!("The screen capture stopped, and {CAPTURING_SYSTEM} gave no error."),
     }
 }
-
-/// What captures the screen on this system, as a sentence names it.
-#[cfg(target_os = "macos")]
-const CAPTURING_SYSTEM: &str = "macOS";
-/// What captures the screen on this system, as a sentence names it.
-#[cfg(not(target_os = "macos"))]
-const CAPTURING_SYSTEM: &str = "the desktop";
 
 /// The line under [`SHARE_DIDNT_START`] for a share the call backend at
 /// `host` didn't take, in the media engine's own `text`.
