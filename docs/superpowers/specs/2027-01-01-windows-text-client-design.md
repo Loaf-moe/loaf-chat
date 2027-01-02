@@ -52,6 +52,9 @@ Windows users run what it builds.
   changed: its renderer fills in `GpuSpecs::imports_gpu_buffers`, a field
   the fork added, as `false`. Crates.io's copy doesn't compile against the
   fork's `gpui-pre` without it. Chris approved vendoring it (2027-01-01).
+- The Windows exe links Microsoft's C runtime statically (`+crt-static`
+  for the Windows target in `.cargo/config.toml`), so it opens on a PC
+  without the Visual C++ redistributable. Chris's call (2027-01-02).
 - A release build compiles GPUI's shaders with `fxc.exe` from the Windows
   SDK, so it needs a Windows host. The runner has one.
 
