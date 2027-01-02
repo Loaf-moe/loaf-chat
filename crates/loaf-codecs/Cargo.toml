@@ -29,7 +29,13 @@ cudarc = { version = "0.19", default-features = false, features = ["driver", "fa
 # NVENC encode and the NVIDIA decoder, from Loaf's branch: VP8 and VP9 are
 # among the codecs it decodes.
 kodecs-nvenc = { git = "https://github.com/Loaf-moe/kodecs", rev = "d4d250de367606152f8ce0b7ee942583eea0883d" }
+# PipeWire's client for a call's audio, from Loaf's branch of
+# moq-dev/kodecs: it loads libpipewire at run time and needs nothing of
+# PipeWire's to build.
+kodecs-pipewire = { git = "https://github.com/Loaf-moe/kodecs", rev = "d4d250de367606152f8ce0b7ee942583eea0883d" }
 libva = { package = "cros-libva", version = "=0.0.12" }
+# Reads the node named in PipeWire's default-device metadata.
+serde_json = "1.0.151"
 kodecs-vaapi = { git = "https://github.com/Loaf-moe/kodecs", rev = "d4d250de367606152f8ce0b7ee942583eea0883d" }
 
 [target.'cfg(target_os = "macos")'.dependencies]

@@ -244,10 +244,25 @@ back (`media_engine/devices.rs`), now fed by this crate's watch.
 - The share's sound on Linux leaves out Loaf's own playback by Loaf's
   process (`screen_capture/linux/sound.rs`). The call's playback stream
   is Loaf's process too, so a share must still not carry the call.
-- libwebrtc links its own copies of PipeWire's functions; PR 54 needed a
-  fork commit that loads them (`loaf/pipewire`, `0f04696`). This stack
-  already uses PipeWire beside libwebrtc for the share, so it may not be
-  needed. If it is, the builder stops and asks Chris before the pin moves.
+- As built: the crate talks to PipeWire through `kodecs-pipewire`,
+  Loaf's client that loads `libpipewire-0.3.so.0` at run time, the one
+  the share already uses. Nothing of PipeWire's is needed to build, and
+  libwebrtc's own copies of PipeWire's functions are never involved, so
+  the fork's loader commit (`0f04696`) is not needed and the pin stays.
+- As built: both streams run on one thread, `loaf-audio`, on one
+  PipeWire loop. The playback callback fills from the mix and keeps the
+  last 100 ms it played; the capture callback cuts 10 ms frames, hands
+  each to the cleaner with the 10 ms played beside it, then to the sink.
+  Each stream asks PipeWire for 10 ms at a time (`node.latency`).
+- As built: a stream on "system default" names no target, and PipeWire
+  moves it when the default changes. A named device is targeted by its
+  node's name (`target.object`); one the machine doesn't have opens on
+  the default. Devices are listed by `node.description`, and the defaults
+  come from the `default` metadata, or the node PipeWire prefers most
+  while none is set.
+- As built: a stream PipeWire stops with an error is opened again once
+  when sound had flowed through it, and reported otherwise. A lost
+  connection to PipeWire reports both directions stopped.
 
 ### Errors
 
@@ -317,10 +332,13 @@ Chris, 2027-01-01: "A banner", over ending the call or only logging it.
 ## Linux without PipeWire
 
 Chris, 2027-01-01: "PipeWire only". A machine without PipeWire can't
-join a call: `connect` fails with `MediaError::NoAudioOutput`, and the
-person reads "can't play the call: PipeWire isn't running on this
-computer". libwebrtc's PulseAudio and ALSA module is not kept as a
-fallback.
+join a call: `connect` fails with `MediaError::NoAudioOutput`.
+libwebrtc's PulseAudio and ALSA module is not kept as a fallback.
+
+As built, the person reads the sentence every output that doesn't open
+has, with the crate's error as its cause: "Couldn't open the audio
+output: PipeWire isn't running on this computer: {PipeWire's own
+words}." The proposed "can't play the call: …" wording is not used.
 
 ## Desktop
 
@@ -404,11 +422,12 @@ The [plan](../plans/2027-01-01-call-audio.md) has it task by task.
 ## Decided while building
 
 - macOS, device list: while a voice-processing unit is open in this
-  process, Core Audio lists a private aggregate device and gives the
-  output device an input stream (the echo reference). The crate lists
-  only devices that can be a system default, and remembers whether the
-  call's output captured before the unit opened, so the list is the same
-  with a call open as without.
+  process, Core Audio lists a private aggregate device and gives
+  outputs an input stream (the echo reference): the call's output, and
+  with a headset as the call's devices the Mac's own speakers too. The
+  crate lists only devices that can be a system default, and remembers
+  which devices only played before the unit opened, so the list is the
+  same with a call open as without.
 - macOS, format changes: the unit is opened again only when the device's
   nominal rate differs from the rate read when it was opened, so a
   headset that announces its format repeatedly doesn't re-open in a loop.
@@ -426,6 +445,10 @@ The [plan](../plans/2027-01-01-call-audio.md) has it task by task.
   fallback, moves) are tested on a fake machine.
 - A remote track's name in the mix is its connection's number and a
   count of the tracks that connection has played.
+
+- The cleaner is given the played samples to work in (`&mut`), because
+  WebRTC's processing takes its far end that way; nothing reads them
+  afterwards.
 
 ## Calls made while writing this
 

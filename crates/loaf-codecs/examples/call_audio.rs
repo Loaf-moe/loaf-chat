@@ -32,6 +32,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use std::{env, fs, thread};
 
+#[cfg(target_os = "linux")]
+use loaf_codecs::audio::Cleaner;
 use loaf_codecs::audio::{
     CallAudio, CallAudioSinks, DeviceChoice, DeviceWatch, SAMPLE_RATE, Stopped, TrackId, list_devices,
 };
@@ -69,6 +71,15 @@ fn wav(samples: &[i16]) -> Vec<u8> {
     file
 }
 
+/// A cleaner that leaves the microphone as captured.
+#[cfg(target_os = "linux")]
+struct Untouched;
+
+#[cfg(target_os = "linux")]
+impl Cleaner for Untouched {
+    fn clean(&mut self, _microphone: &mut [i16; 480], _played: &mut [i16]) {}
+}
+
 fn main() {
     let seconds: u64 = argument("--seconds")
         .and_then(|seconds| seconds.parse().ok())
@@ -96,6 +107,8 @@ fn main() {
     };
     #[cfg(target_os = "macos")]
     let audio = CallAudio::open(input, choice("--out"), sinks).expect("the call's audio opens");
+    #[cfg(target_os = "linux")]
+    let audio = CallAudio::open(input, choice("--out"), Box::new(Untouched), sinks).expect("the call's audio opens");
     let _watch = DeviceWatch::start(|| println!("the devices changed")).expect("a watch starts");
 
     // A 440 Hz tone, pushed as 10 ms of stereo for every 10 ms that passed.

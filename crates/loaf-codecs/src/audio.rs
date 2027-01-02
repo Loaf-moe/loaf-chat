@@ -5,9 +5,11 @@
 mod cleaner;
 mod devices;
 mod error;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(target_os = "macos")]
 mod following;
 mod frames;
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 mod mix;
@@ -18,6 +20,8 @@ pub use cleaner::Cleaner;
 pub use devices::{AudioDevices, DeviceChoice, resolve};
 pub use error::{AudioError, AudioOperation};
 pub use frames::{FrameCutter, first_channel};
+#[cfg(target_os = "linux")]
+pub use linux::{CallAudio, DeviceWatch, list_devices};
 #[cfg(target_os = "macos")]
 pub use macos::{CallAudio, DeviceWatch, list_devices};
 pub use mix::{Mix, TrackId};
