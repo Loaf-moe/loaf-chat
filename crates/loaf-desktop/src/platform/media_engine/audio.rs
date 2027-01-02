@@ -25,6 +25,9 @@ use super::devices::{DeviceChange, InUse, Listed};
 use super::voices::capture_gain;
 use crate::messages;
 
+/// The Linux microphone's cleaning.
+#[cfg(target_os = "linux")]
+mod cleaner;
 pub(super) mod reader;
 
 /// How many reports of the call's audio wait for a connection that is
@@ -82,7 +85,12 @@ impl Backend for SystemAudio {
         output: codecs::DeviceChoice,
         sinks: CallAudioSinks,
     ) -> Result<CallAudio, AudioError> {
-        CallAudio::open(input, output, sinks)
+        // macOS cleans the microphone in its own voice processing.
+        #[cfg(target_os = "macos")]
+        let open = CallAudio::open(input, output, sinks);
+        #[cfg(target_os = "linux")]
+        let open = CallAudio::open(input, output, Box::new(cleaner::WebRtcCleaner::new()), sinks);
+        open
     }
 
     fn watch(&self, changed: Box<dyn Fn() + Send + Sync>) -> Result<DeviceWatch, AudioError> {
