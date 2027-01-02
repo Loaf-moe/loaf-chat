@@ -333,7 +333,7 @@ a `cargo:` tool in `mise.toml` would be compiled by every CI run.
 | GitHub Release `v0.2.0` | `Loaf-Chat-0.2.0.dmg`, `Loaf-Chat-0.2.0-x86_64.AppImage` |
 | `get.loaf.moe/appcast.xml` | One feed, signed with the Sparkle key: the DMG for macOS, marked `sparkle:hardwareRequirements` `arm64` and `sparkle:minimumSystemVersion`, and the AppImage marked `sparkle:os="linux"`, which Sparkle skips |
 | `get.loaf.moe/latest.json` | For Dart AppImage installs only: the version, the build and the Rust AppImage, signed the way the Dart app checks |
-| `get.loaf.moe/repo/`, `loaf-chat.flatpakref`, the download page, `CNAME` | As today, without the Windows link |
+| `get.loaf.moe/repo/`, `loaf-chat.flatpakref`, the download page, `CNAME` | As today. The page's Windows link points at the last Dart build (0.1.33) until the Rust app has a Windows build |
 
 Order, as on `main`: assets to a draft Release, the Release made public, then
 gh-pages. A feed never names a file that is not there.

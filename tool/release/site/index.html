@@ -83,7 +83,8 @@
 
     .downloads { display: flex; flex-direction: column; gap: 16px; }
     /* Your own computer goes first; the script below sets data-os. */
-    [data-os="linux"] .platform-linux { order: -1; }
+    [data-os="linux"] .platform-linux,
+    [data-os="windows"] .platform-windows { order: -1; }
 
     .platform { background: var(--card); border: 1px solid var(--border); border-radius: 16px;
                 padding: 24px; box-shadow: var(--shadow-sm); }
@@ -135,6 +136,8 @@
       var ua = navigator.userAgent || '';
       if (/linux/i.test(p + ' ' + ua) && !/android/i.test(ua)) {
         document.documentElement.setAttribute('data-os', 'linux');
+      } else if (/win/i.test(p + ' ' + ua) && !/darwin|mac/i.test(p + ' ' + ua)) {
+        document.documentElement.setAttribute('data-os', 'windows');
       }
     })();
   </script>
@@ -175,6 +178,19 @@
           <button class="button button-secondary copy" type="button" data-copy="flatpak-command" hidden>copy</button>
         </div>
         <p class="note">Keep the AppImage somewhere you can write to, like ~/Applications, so it can update itself.</p>
+      </section>
+
+      <!-- The last build there is for Windows, until the new app has one. -->
+      <section class="platform platform-windows" aria-labelledby="windows">
+        <h2 id="windows">Windows</h2>
+        <p>Windows 10 or 11, 64-bit Intel or AMD. Version 0.1.33: the new build isn't on Windows yet.</p>
+        <div class="actions">
+          <a class="button button-primary" href="https://github.com/Loaf-moe/loaf-chat/releases/download/v0.1.33/Loaf-Chat-0.1.33-Setup.exe">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3"/><path d="m7 10 5 5 5-5"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/></svg>
+            download for windows
+          </a>
+        </div>
+        <p class="note">This early build isn't signed, so Windows warns about it. Choose More info, then Run anyway. It installs just for you and never asks for admin. If Smart App Control blocks it outright, it can't run on that PC yet.</p>
       </section>
     </div>
 
