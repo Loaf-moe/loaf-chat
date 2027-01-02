@@ -332,11 +332,21 @@ windows:
     AWS_LC_SYS_PREBUILT_NASM: 1
   steps:
     - uses: actions/checkout@v4
+    - uses: samypr100/setup-dev-drive@v4
+      with:
+        drive-size: 4GB
+        env-mapping: |
+          TMP,{{ DEV_DRIVE }}
+          TEMP,{{ DEV_DRIVE }}
     - uses: jdx/mise-action@v5   # v2 unpacks mise with unzip, which the runner lacks
+    - run: mise run vendor:backdate
+      shell: bash
     - uses: Swatinem/rust-cache@v2
       with:
         save-if: ${{ github.ref == 'refs/heads/rust' }}
-    - run: mise run dependencies
+        cache-on-failure: true
+        cache-workspace-crates: true
+        key: vendor-${{ hashFiles('vendor/**') }}
     - run: mise run windows:lint
     - if: ${{ !cancelled() }}
       run: mise run windows:build
@@ -356,6 +366,20 @@ windows:
   measured on the first run and written into the job's comment with the
   timeout it justifies; the cached time can only be measured after the
   stack lands, against the five-minute budget.
+- The vendored GPUI comes from the cache. Cargo rebuilds a crate in the
+  repo when its files are newer than the cached build, and a checkout makes
+  every file new, so `vendor:backdate` dates the vendored files 2000. The
+  cache's key carries the vendored files' hash, so a build is only reused
+  with the files it was built from. Without this the vendored GPUI and the
+  five crates built on it recompiled in every run, three minutes each for
+  the release build and the tests' build.
+- The job doesn't fetch every crate first: Cargo fetches what Windows
+  needs as it builds, and the cache holds those.
+- A failing test keeps the cache: a cold run is an hour of building.
+- The tests' temp folder is on a Dev Drive. The runner's own drives are
+  slow at many small writes (actions/runner-images#7320), so a test that
+  creates a Matrix store took 2 to 7 seconds there, and the whole run ten
+  minutes against Linux's one.
 - The upload is the build the two users run: a zip holding
   `loaf-desktop.exe`, kept for GitHub's default 90 days. It is unsigned,
   so SmartScreen warns and they choose "More info", then "Run anyway".
