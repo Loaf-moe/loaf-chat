@@ -1,8 +1,12 @@
 [tools]
-rust = { version = "1.100.0", components = "clippy,rustfmt" }
+# The Windows target is for `windows:check`, which cross-compiles from macOS and Linux.
+rust = { version = "1.100.0", components = "clippy,rustfmt", targets = "x86_64-pc-windows-msvc" }
 cargo-nextest = "0.9.152"
 shellcheck = "0.11.0"
 shfmt = "3.14.1"
+# Cross-compiles for Windows with Microsoft's CRT and SDK headers, which it
+# downloads under Microsoft's licence; a prebuilt binary.
+"github:rust-cross/cargo-xwin" = "0.25.0"
 
 # `mise install` fetches every crate once the toolchain is in, and catches up
 # after a pull.
@@ -65,6 +69,27 @@ run = "cargo nextest run -p loaf-codecs --locked --test-threads 1 --run-ignored 
 [tasks."test:integration"]
 description = "Run the integration tests: each crate's tests/integration, through its public API"
 run = "cargo nextest run --workspace --locked --test integration"
+
+# Windows builds the core and the desktop app: the rest of the workspace
+# links libraries it has no Windows build of.
+
+[tasks."windows:lint"]
+description = "Run clippy with warnings as errors over the crates Windows builds (on Windows)"
+run = "cargo clippy -p loaf-core -p loaf-desktop --all-targets --locked -- -D warnings"
+
+[tasks."windows:build"]
+description = "Build the desktop app for release (on Windows)"
+run = "cargo build -p loaf-desktop --release --locked"
+
+[tasks."windows:test"]
+description = "Run the tests of the crates Windows builds (on Windows)"
+run = "cargo nextest run -p loaf-core -p loaf-desktop --locked"
+
+[tasks."windows:check"]
+description = "Run the Windows lint from macOS or Linux, cross-compiled; needs LLVM's clang-cl, lld-link and llvm-rc"
+# AWS-LC's assembly comes assembled, so the machine needs no NASM.
+env = { AWS_LC_SYS_PREBUILT_NASM = "1" }
+run = "cargo xwin clippy -p loaf-core -p loaf-desktop --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings"
 
 [tasks.fmt]
 description = "Format the workspace, the hooks and the release scripts"

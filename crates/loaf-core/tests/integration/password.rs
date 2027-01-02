@@ -151,8 +151,10 @@ async fn password_error_for(response: ResponseTemplate) -> PasswordError {
         .respond_with(response)
         .mount(&homeserver.mock)
         .await;
-    let (_core, password) = launch_and_discover_password(&homeserver, &device).await;
-    password.sign_in("alice", PASSWORD).await.unwrap_err()
+    // Launching and signing in are large futures; boxed, they stay out of
+    // every test's own.
+    let (_core, password) = Box::pin(launch_and_discover_password(&homeserver, &device)).await;
+    Box::pin(password.sign_in("alice", PASSWORD)).await.unwrap_err()
 }
 
 #[tokio::test]
