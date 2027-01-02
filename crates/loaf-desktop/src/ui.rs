@@ -43,6 +43,7 @@ pub mod switch;
 pub mod tabs;
 pub mod text;
 pub mod theme;
+pub mod theme_picker;
 pub mod tooltip;
 pub mod video;
 pub mod video_grid;
