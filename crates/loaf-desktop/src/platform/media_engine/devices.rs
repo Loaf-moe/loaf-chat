@@ -1,29 +1,18 @@
-//! The machine's audio devices as `WebRTC` lists them, which of them a call
-//! uses, and what to do when the list changes.
+//! The machine's audio devices for one direction, which of them a call
+//! uses, and what to do when they change.
 
-use loaf_core::calls::{DeviceChoice, DeviceName};
+use loaf_codecs::audio as codecs;
+use loaf_core::calls::{AudioDirection, DeviceChoice};
 
-/// The inputs or the outputs `WebRTC` lists. Its first entry stands for
-/// the system's default and names the device behind it; the devices
-/// themselves follow. A device is known by its name here: the ids `WebRTC`
-/// gives change when a device is plugged in again. Devices that share a
-/// name are one device here, the first of them in the list.
+/// The machine's inputs or its outputs. A device is known by its name
+/// here.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Listed {
     /// The name of the device the system uses by default; `None` when the
     /// machine has none.
     default: Option<String>,
-    /// The devices' names, in the list's order after its default entry.
+    /// The devices' names.
     names: Vec<String>,
-}
-
-/// A device picked from a list.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Selected {
-    /// Its place in `WebRTC`'s list.
-    pub index: usize,
-    /// What it is, once it is in use.
-    pub in_use: InUse,
 }
 
 /// The device a call captures from or plays on.
@@ -53,13 +42,17 @@ pub(super) enum DeviceChange {
 }
 
 impl Listed {
-    /// The list whose entries are named `names`, as `WebRTC` gives them.
-    pub(super) fn read(names: impl IntoIterator<Item = String>) -> Self {
-        let mut names = names.into_iter();
-        let default = names.next().map(|entry| default_device_name(&entry).to_owned());
-        Self {
-            default,
-            names: names.collect(),
+    /// The inputs or the outputs among `devices`, as `direction` says.
+    pub(super) fn of(devices: &codecs::AudioDevices, direction: AudioDirection) -> Self {
+        match direction {
+            AudioDirection::Input => Self {
+                default: devices.default_input.clone(),
+                names: devices.inputs.clone(),
+            },
+            AudioDirection::Output => Self {
+                default: devices.default_output.clone(),
+                names: devices.outputs.clone(),
+            },
         }
     }
 
@@ -68,42 +61,19 @@ impl Listed {
         self.default.as_deref()
     }
 
-    /// The devices, each known by its name and listed once.
-    pub(super) fn devices(&self) -> Vec<DeviceName> {
-        let mut devices: Vec<DeviceName> = Vec::new();
-        for name in &self.names {
-            let device = DeviceName::from(name.as_str());
-            if !devices.contains(&device) {
-                devices.push(device);
-            }
-        }
-        devices
-    }
-
     /// The device to use for `choice`: the system's default when `choice`
     /// is a device the machine doesn't have. `None` when the machine has no
     /// device at all.
-    pub(super) fn select(&self, choice: &DeviceChoice) -> Option<Selected> {
+    pub(super) fn select(&self, choice: &DeviceChoice) -> Option<InUse> {
         let default = self.default.as_ref()?;
-        let chosen = match choice {
-            DeviceChoice::SystemDefault => None,
-            DeviceChoice::Device(id) => self.names.iter().position(|name| name == id.as_str()),
-        };
-        Some(match (chosen, choice) {
-            // The devices follow the default's entry.
-            (Some(position), DeviceChoice::Device(id)) => Selected {
-                index: position.saturating_add(1),
-                in_use: InUse {
-                    choice: choice.clone(),
-                    name: id.as_str().to_owned(),
-                },
+        Some(match choice {
+            DeviceChoice::Device(name) if self.has(name.as_str()) => InUse {
+                choice: choice.clone(),
+                name: name.as_str().to_owned(),
             },
-            (_, DeviceChoice::SystemDefault | DeviceChoice::Device(_)) => Selected {
-                index: 0,
-                in_use: InUse {
-                    choice: DeviceChoice::SystemDefault,
-                    name: default.clone(),
-                },
+            DeviceChoice::SystemDefault | DeviceChoice::Device(_) => InUse {
+                choice: DeviceChoice::SystemDefault,
+                name: default.clone(),
             },
         })
     }
@@ -133,27 +103,21 @@ impl InUse {
     }
 }
 
-/// The device's name in `entry`, the list's entry for the system's default:
-/// "default (Built-in)" on macOS, "default: Built-in" with `PulseAudio`.
-fn default_device_name(entry: &str) -> &str {
-    entry
-        .strip_prefix("default (")
-        .and_then(|name| name.strip_suffix(')'))
-        .or_else(|| entry.strip_prefix("default: "))
-        .unwrap_or(entry)
-}
-
 #[cfg(test)]
 mod unit_tests {
-    use loaf_core::calls::{DeviceChoice, DeviceName};
+    use loaf_core::calls::{AudioDirection, DeviceChoice, DeviceName};
 
     use super::*;
 
-    /// The list `WebRTC` gives for a machine with `names`, the first being
-    /// the system's default.
+    /// A machine's outputs named `names`, the first being the system's
+    /// default.
     fn listed(names: &[&str]) -> Listed {
-        let default = names.first().map(|name| format!("default ({name})"));
-        Listed::read(default.into_iter().chain(names.iter().map(|&name| name.to_owned())))
+        let devices = codecs::AudioDevices {
+            outputs: names.iter().map(|&name| name.to_owned()).collect(),
+            default_output: names.first().map(|&name| name.to_owned()),
+            ..codecs::AudioDevices::default()
+        };
+        Listed::of(&devices, AudioDirection::Output)
     }
 
     /// The device named `name`.
@@ -162,56 +126,42 @@ mod unit_tests {
     }
 
     #[test]
-    fn a_device_list_names_each_device() {
-        let list = listed(&["MacBook Pro Microphone", "Yeti Nano"]);
+    fn a_direction_lists_its_own_devices() {
+        let devices = codecs::AudioDevices {
+            inputs: vec!["Yeti Nano".to_owned()],
+            default_input: Some("Yeti Nano".to_owned()),
+            outputs: vec!["Speakers".to_owned()],
+            default_output: Some("Speakers".to_owned()),
+        };
 
-        assert_eq!(list.default_name(), Some("MacBook Pro Microphone"));
+        let inputs = Listed::of(&devices, AudioDirection::Input);
+
+        assert_eq!(inputs.default_name(), Some("Yeti Nano"));
         assert_eq!(
-            list.devices(),
-            vec![
-                DeviceName::from("MacBook Pro Microphone"),
-                DeviceName::from("Yeti Nano")
-            ]
+            inputs.select(&device("Speakers")).unwrap().choice,
+            DeviceChoice::SystemDefault
         );
     }
 
     #[test]
-    fn devices_that_share_a_name_are_listed_once_and_the_first_is_selected() {
-        let list = listed(&["Built-in", "USB Audio", "USB Audio"]);
-
-        assert_eq!(
-            list.devices(),
-            vec![DeviceName::from("Built-in"), DeviceName::from("USB Audio")]
-        );
-        assert_eq!(list.select(&device("USB Audio")).unwrap().index, 2);
-    }
-
-    #[test]
-    fn pulseaudios_default_entry_is_read_too() {
-        let list = Listed::read(["default: Built-in Audio".to_owned(), "Built-in Audio".to_owned()]);
-
-        assert_eq!(list.default_name(), Some("Built-in Audio"));
-        assert_eq!(list.devices().len(), 1);
-    }
-
-    #[test]
-    fn a_machine_with_no_device_lists_none() {
-        let list = Listed::read([]);
+    fn a_machine_with_no_device_selects_none() {
+        let list = listed(&[]);
 
         assert_eq!(list.default_name(), None);
-        assert_eq!(list.devices(), vec![]);
         assert_eq!(list.select(&DeviceChoice::SystemDefault), None);
     }
 
     #[test]
-    fn a_choice_selects_its_place_in_the_list() {
+    fn a_choice_selects_the_device_it_names() {
         let list = listed(&["Built-in", "Yeti Nano"]);
 
         let default = list.select(&DeviceChoice::SystemDefault).unwrap();
-        assert_eq!((default.index, default.in_use.name.as_str()), (0, "Built-in"));
-        assert_eq!(default.in_use.choice, DeviceChoice::SystemDefault);
+        assert_eq!(
+            (default.name.as_str(), &default.choice),
+            ("Built-in", &DeviceChoice::SystemDefault)
+        );
         let yeti = list.select(&device("Yeti Nano")).unwrap();
-        assert_eq!((yeti.index, yeti.in_use.name.as_str()), (2, "Yeti Nano"));
+        assert_eq!((yeti.name.as_str(), &yeti.choice), ("Yeti Nano", &device("Yeti Nano")));
     }
 
     #[test]
@@ -220,16 +170,13 @@ mod unit_tests {
 
         let selected = list.select(&device("Yeti Nano")).unwrap();
 
-        assert_eq!(selected.index, 0);
-        assert_eq!(selected.in_use.choice, DeviceChoice::SystemDefault);
+        assert_eq!(selected.name, "Built-in");
+        assert_eq!(selected.choice, DeviceChoice::SystemDefault);
     }
 
     #[test]
     fn a_chosen_device_that_went_away_falls_back_to_the_default() {
-        let in_use = listed(&["Built-in", "Yeti Nano"])
-            .select(&device("Yeti Nano"))
-            .unwrap()
-            .in_use;
+        let in_use = listed(&["Built-in", "Yeti Nano"]).select(&device("Yeti Nano")).unwrap();
 
         let change = in_use.after(&listed(&["Built-in"]));
 
@@ -244,10 +191,7 @@ mod unit_tests {
 
     #[test]
     fn a_chosen_device_that_is_still_there_stays() {
-        let in_use = listed(&["Built-in", "Yeti Nano"])
-            .select(&device("Yeti Nano"))
-            .unwrap()
-            .in_use;
+        let in_use = listed(&["Built-in", "Yeti Nano"]).select(&device("Yeti Nano")).unwrap();
 
         assert_eq!(in_use.after(&listed(&["Yeti Nano", "Built-in"])), DeviceChange::None);
     }
@@ -256,8 +200,7 @@ mod unit_tests {
     fn the_default_going_away_falls_back_to_the_new_default() {
         let in_use = listed(&["AirPods", "Built-in"])
             .select(&DeviceChoice::SystemDefault)
-            .unwrap()
-            .in_use;
+            .unwrap();
 
         let change = in_use.after(&listed(&["Built-in"]));
 
@@ -272,21 +215,15 @@ mod unit_tests {
 
     #[test]
     fn a_new_default_is_followed_without_a_word() {
-        let in_use = listed(&["Built-in"])
-            .select(&DeviceChoice::SystemDefault)
-            .unwrap()
-            .in_use;
+        let in_use = listed(&["Built-in"]).select(&DeviceChoice::SystemDefault).unwrap();
 
         assert_eq!(in_use.after(&listed(&["AirPods", "Built-in"])), DeviceChange::Followed);
     }
 
     #[test]
     fn the_last_device_going_away_changes_nothing() {
-        let in_use = listed(&["Built-in"])
-            .select(&DeviceChoice::SystemDefault)
-            .unwrap()
-            .in_use;
+        let in_use = listed(&["Built-in"]).select(&DeviceChoice::SystemDefault).unwrap();
 
-        assert_eq!(in_use.after(&Listed::read([])), DeviceChange::None);
+        assert_eq!(in_use.after(&listed(&[])), DeviceChange::None);
     }
 }
