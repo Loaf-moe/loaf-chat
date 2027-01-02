@@ -42,11 +42,13 @@ pub enum InstallStep {
 }
 
 /// The errors the portal gives when the system does not let the app install
-/// its own update: the new version asks for more permissions, or the person
-/// said no.
-const REFUSALS: [&str; 2] = [
+/// its own update: the new version asks for more permissions, the desktop
+/// has nothing that draws Flatpak's "Update loaf?" dialog, the person said
+/// no, or the desktop service Flatpak asked to draw the dialog can't.
+const REFUSALS: [&str; 3] = [
     "org.freedesktop.DBus.Error.NotSupported",
     "org.freedesktop.DBus.Error.AccessDenied",
+    "org.freedesktop.DBus.Error.ServiceUnknown",
 ];
 
 impl InstallStep {
@@ -455,6 +457,19 @@ mod unit_tests {
         ] {
             assert_eq!(InstallStep::from_portal_error(name, "no"), InstallStep::Refused);
         }
+    }
+
+    #[test]
+    fn an_install_flatpak_cannot_ask_about_is_refused() {
+        // What the portal reports on a desktop whose portal backend can't
+        // draw Flatpak's "Update loaf?" dialog.
+        assert_eq!(
+            InstallStep::from_portal_error(
+                "org.freedesktop.DBus.Error.ServiceUnknown",
+                "The name is not activatable"
+            ),
+            InstallStep::Refused
+        );
     }
 
     #[test]
