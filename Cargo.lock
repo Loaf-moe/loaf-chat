@@ -2468,6 +2468,7 @@ version = "2.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "635a2c55660028df17abb43c09bcf7b7e04cad40f7cd4c6faf2f5edc8b0b7843"
 dependencies = [
+ "ct-codecs",
  "getrandom 0.4.3",
 ]
 
@@ -5675,6 +5676,20 @@ dependencies = [
 [[package]]
 name = "loaf-ffi"
 version = "0.1.0"
+
+[[package]]
+name = "loaf-release"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "ed25519-compact",
+ "gpui-updater-core",
+ "gpui-updater-release",
+ "semver",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "lock_api"
