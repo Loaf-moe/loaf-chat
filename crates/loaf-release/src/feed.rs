@@ -1,6 +1,7 @@
 //! `appcast.xml`, which Sparkle on macOS and the AppImage's updater read,
 //! and `latest.json`, which the AppImages of the Dart app read.
 
+use core::str::FromStr;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -33,14 +34,15 @@ pub enum FeedError {
     /// A signing key's environment variable is not set.
     #[error("{0} is not set")]
     KeyMissing(&'static str),
-    /// A signing key's environment variable does not hold a key.
-    #[error("{name} can't be read as a key: {cause}")]
-    KeyUnreadable {
-        /// The environment variable.
-        name: &'static str,
-        /// Why, in the key reader's words.
-        cause: String,
-    },
+    /// `SPARKLE_PRIVATE_KEY` does not hold a key.
+    #[error("{SPARKLE_PRIVATE_KEY} can't be read as a key: {0}")]
+    SparkleKeyUnreadable(#[source] gpui_updater_release::Error),
+    /// `APPIMAGE_PRIVATE_KEY` does not hold a key.
+    #[error("{APPIMAGE_PRIVATE_KEY} can't be read as a key: {0}")]
+    AppImageKeyUnreadable(#[source] ed25519_compact::Error),
+    /// The oldest macOS the disk image runs on is not a version.
+    #[error("{0:?} is not a macOS version like 15.0")]
+    NotAMacosVersion(String),
     /// A signing key is not the one the installed apps check against.
     #[error("{name} is not the key releases are signed with: its public half is {found}, and {published} is published")]
     WrongKey {
@@ -68,6 +70,26 @@ pub enum FeedError {
     Appcast(#[from] gpui_updater_release::Error),
 }
 
+/// A macOS version: numbers separated by dots, as `LSMinimumSystemVersion`
+/// and the appcast write it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MacosVersion(String);
+
+impl FromStr for MacosVersion {
+    type Err = FeedError;
+
+    fn from_str(text: &str) -> Result<Self, FeedError> {
+        let numbered = text
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()));
+        if numbered {
+            Ok(Self(text.to_owned()))
+        } else {
+            Err(FeedError::NotAMacosVersion(text.to_owned()))
+        }
+    }
+}
+
 /// The files of one release, and where they are downloaded from.
 #[derive(Debug, Clone)]
 pub struct ReleaseFiles {
@@ -77,6 +99,8 @@ pub struct ReleaseFiles {
     build: u64,
     /// The macOS disk image.
     dmg: PathBuf,
+    /// The oldest macOS the disk image's app runs on.
+    minimum_macos: MacosVersion,
     /// The Linux AppImage.
     appimage: PathBuf,
     /// The address the files are served under.
@@ -85,14 +109,16 @@ pub struct ReleaseFiles {
 
 impl ReleaseFiles {
     /// The files of release `version`, build `build`, served as the assets
-    /// of its GitHub release.
+    /// of its GitHub release. `minimum_macos` is the oldest macOS the app in
+    /// `dmg` runs on.
     #[must_use]
-    pub fn new(version: Version, build: u64, dmg: PathBuf, appimage: PathBuf) -> Self {
+    pub fn new(version: Version, build: u64, dmg: PathBuf, minimum_macos: MacosVersion, appimage: PathBuf) -> Self {
         let downloads = format!("{RELEASES}/v{version}");
         Self {
             version,
             build,
             dmg,
+            minimum_macos,
             appimage,
             downloads,
         }
@@ -127,10 +153,7 @@ impl AppImageKey {
     pub fn from_pem(pem: &str) -> Result<Self, FeedError> {
         KeyPair::from_pem(pem)
             .map(Self)
-            .map_err(|error| FeedError::KeyUnreadable {
-                name: APPIMAGE_PRIVATE_KEY,
-                cause: error.to_string(),
-            })
+            .map_err(FeedError::AppImageKeyUnreadable)
     }
 
     /// The key's public half, in base64.
@@ -163,20 +186,17 @@ impl Keys {
     pub fn read(var: impl Fn(&'static str) -> Option<String>) -> Result<Self, FeedError> {
         let sparkle = var(SPARKLE_PRIVATE_KEY).ok_or(FeedError::KeyMissing(SPARKLE_PRIVATE_KEY))?;
         let appimage = var(APPIMAGE_PRIVATE_KEY).ok_or(FeedError::KeyMissing(APPIMAGE_PRIVATE_KEY))?;
-        let sparkle = SparkleKey::from_base64(&sparkle).map_err(|error| FeedError::KeyUnreadable {
-            name: SPARKLE_PRIVATE_KEY,
-            cause: error.to_string(),
-        })?;
+        let sparkle = SparkleKey::from_base64(&sparkle).map_err(FeedError::SparkleKeyUnreadable)?;
         let appimage = AppImageKey::from_pem(&appimage)?;
-        published(SPARKLE_PRIVATE_KEY, sparkle.public_key_base64(), SPARKLE_PUBLIC_KEY)?;
-        published(APPIMAGE_PRIVATE_KEY, appimage.public_key_base64(), APPIMAGE_PUBLIC_KEY)?;
+        check_published(SPARKLE_PRIVATE_KEY, sparkle.public_key_base64(), SPARKLE_PUBLIC_KEY)?;
+        check_published(APPIMAGE_PRIVATE_KEY, appimage.public_key_base64(), APPIMAGE_PUBLIC_KEY)?;
         Ok(Self { sparkle, appimage })
     }
 }
 
 /// Checks that the key in `name` has the `published` public half: a release
 /// signed with any other key is one no installed app accepts.
-fn published(name: &'static str, found: String, published: &'static str) -> Result<(), FeedError> {
+fn check_published(name: &'static str, found: String, published: &'static str) -> Result<(), FeedError> {
     if found == published {
         Ok(())
     } else {
@@ -199,7 +219,9 @@ pub fn appcast(release: &ReleaseFiles, key: &SparkleKey) -> Result<String, FeedE
         .item(
             AppcastItem::new(build.clone(), dmg)
                 .short_version(version.clone())
-                .hardware_requirements("arm64"),
+                .hardware_requirements("arm64")
+                // Sparkle leaves a Mac on an older macOS where it is.
+                .minimum_system_version(release.minimum_macos.0.clone()),
         )
         .item(AppcastItem::new(build, appimage).short_version(version));
     appcast.validate()?;
@@ -248,7 +270,7 @@ mod unit_tests {
     use serde_json::Value;
     use tempfile::TempDir;
 
-    use super::{AppImageKey, FeedError, Keys, ReleaseFiles, appcast, latest_json};
+    use super::{AppImageKey, FeedError, Keys, MacosVersion, ReleaseFiles, appcast, latest_json};
 
     /// The files of release 0.2.0, build 1431, in a folder of their own.
     fn release(dir: &Path) -> ReleaseFiles {
@@ -256,7 +278,7 @@ mod unit_tests {
         let appimage = dir.join("Loaf-Chat-0.2.0-x86_64.AppImage");
         fs::write(&dmg, b"a disk image").unwrap();
         fs::write(&appimage, b"an AppImage").unwrap();
-        ReleaseFiles::new("0.2.0".parse().unwrap(), 1431, dmg, appimage)
+        ReleaseFiles::new("0.2.0".parse().unwrap(), 1431, dmg, "15.0".parse().unwrap(), appimage)
     }
 
     /// The `<item>` of `xml` that holds `marker`.
@@ -299,6 +321,29 @@ mod unit_tests {
             attribute(item, "sparkle:edSignature"),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn the_mac_item_names_the_oldest_macos_that_runs_it() {
+        let dir = TempDir::new().unwrap();
+        let xml = appcast(&release(dir.path()), &SparkleKey::generate()).unwrap();
+        assert!(
+            item_with(&xml, ".dmg").contains("<sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>"),
+            "{xml}"
+        );
+        assert!(!item_with(&xml, ".AppImage").contains("minimumSystemVersion"), "{xml}");
+    }
+
+    #[test]
+    fn a_macos_version_is_numbers_and_dots() {
+        "26.0".parse::<MacosVersion>().unwrap();
+        "15.6.1".parse::<MacosVersion>().unwrap();
+        for text in ["", "sequoia", "15.", ".15", "15..0", "15.0\n26.0"] {
+            assert!(
+                matches!(text.parse::<MacosVersion>(), Err(FeedError::NotAMacosVersion(_))),
+                "{text:?}"
+            );
+        }
     }
 
     #[test]
@@ -395,10 +440,7 @@ mod unit_tests {
     fn a_key_that_cannot_be_read_is_named() {
         assert!(matches!(
             AppImageKey::from_pem("not a key"),
-            Err(FeedError::KeyUnreadable {
-                name: "APPIMAGE_PRIVATE_KEY",
-                cause: _
-            })
+            Err(FeedError::AppImageKeyUnreadable(_))
         ));
     }
 }
