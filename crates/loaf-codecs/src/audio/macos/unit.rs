@@ -2,8 +2,6 @@
 //! voice-processing unit when the microphone is captured, the plain output
 //! unit when the call is only played.
 
-use alloc::string::ToString as _;
-
 use coreaudio::audio_unit::audio_format::LinearPcmFlags;
 use coreaudio::audio_unit::render_callback::{Args, data::Interleaved};
 use coreaudio::audio_unit::{AudioUnit, Element, IOType, SampleFormat, Scope, StreamFormat};
@@ -13,6 +11,7 @@ use objc2_audio_toolbox::{
     kAudioOutputUnitProperty_CurrentDevice, kAudioUnitErr_InvalidProperty,
 };
 
+use super::refused;
 use crate::audio::{AudioError, AudioOperation, PLAYED_CHANNELS, SAMPLE_RATE};
 
 /// Which unit is opened.
@@ -133,15 +132,6 @@ fn lower_other_sound_least(unit: &mut AudioUnit) -> Result<(), AudioError> {
     ) {
         Err(error) if error.as_os_status() == kAudioUnitErr_InvalidProperty => Ok(()),
         set => set.map_err(refused(AudioOperation::SetDucking)),
-    }
-}
-
-/// Core Audio's refusal of `operation`, with its code and text.
-fn refused(operation: AudioOperation) -> impl FnOnce(coreaudio::Error) -> AudioError {
-    move |error| AudioError::Refused {
-        operation,
-        code: Some(error.as_os_status()),
-        text: error.to_string(),
     }
 }
 

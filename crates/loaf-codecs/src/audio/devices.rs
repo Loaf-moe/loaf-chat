@@ -12,6 +12,15 @@ pub enum DeviceChoice {
     Named(String),
 }
 
+/// Which way sound goes through a device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::audio) enum Direction {
+    /// Captured from it.
+    Input,
+    /// Played on it.
+    Output,
+}
+
 /// The machine's audio devices by name.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AudioDevices {

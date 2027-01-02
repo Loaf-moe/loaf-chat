@@ -14,6 +14,8 @@ pub use cleaner::Cleaner;
 pub use devices::{AudioDevices, DeviceChoice, resolve};
 pub use error::{AudioError, AudioOperation};
 pub use frames::{FrameCutter, first_channel};
+#[cfg(target_os = "macos")]
+pub use macos::{DeviceWatch, list_devices};
 pub use mix::{Mix, TrackId};
 
 /// The rate of every sample that crosses this module's edge, in hertz.
