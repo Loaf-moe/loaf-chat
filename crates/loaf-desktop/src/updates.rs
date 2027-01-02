@@ -2,8 +2,11 @@
 //! a newer one.
 
 // The engine installs an AppImage only on Linux.
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
+#[cfg(target_os = "linux")]
 mod feed_tests;
+// The portal is a Linux one; its driver is tested wherever the tests run.
+#[cfg(any(target_os = "linux", test))]
 pub mod flatpak;
 pub mod notice;
 
@@ -12,27 +15,146 @@ use core::time::Duration;
 use std::env;
 use std::path::{Path, PathBuf};
 
-use gpui::{App, AppContext as _, Entity, Global};
+use gpui::{App, AppContext as _, BorrowAppContext as _, Entity, Global, Subscription};
 use gpui_updater::{AppcastSource, EngineConfig, UpdateStatus, Updater, Verification};
 use semver::Version;
+
+use self::notice::{FailedStep, UpdateFailure, UpdateNotice};
+use crate::quit;
 
 /// The feed every release is listed in.
 pub const FEED_URL: &str = "https://get.loaf.moe/appcast.xml";
 /// The public half of the key every release is signed with.
 pub const SPARKLE_PUBLIC_KEY: &str = include_str!("../../../tool/release/keys/sparkle.pub").trim_ascii();
 /// How long an AppImage waits between looks at the feed.
-const CHECK_EVERY: Duration = Duration::from_secs(60 * 60);
+const CHECK_EVERY: Duration = Duration::from_hours(1);
 
-/// The app's updater, and how this build updates. Set only in a build that
-/// can update itself.
+/// The app's updater, how this build updates, and what the shell shows of
+/// it. Set only in a build that can update itself.
 pub struct Updates {
     /// The updater.
-    pub updater: Entity<Updater>,
+    updater: Entity<Updater>,
     /// How this build updates.
-    pub backend: UpdateBackend,
+    backend: UpdateBackend,
+    /// The newest release the updater has named.
+    version: Option<Version>,
+    /// The step a failure would be in.
+    step: FailedStep,
+    /// The failure on show, and the release it is of.
+    failure: Option<(UpdateFailure, Version)>,
+    /// The release whose failure the person dismissed.
+    dismissed: Option<Version>,
+    /// Follows the updater for as long as the app runs.
+    _following: Subscription,
 }
 
 impl Global for Updates {}
+
+impl Updates {
+    /// Keeps `updater` as the app's, for a build that updates through
+    /// `backend`, and follows what it does.
+    pub fn follow(updater: Entity<Updater>, backend: UpdateBackend, cx: &mut App) {
+        let following = cx.observe(&updater, |_, cx| {
+            // Every change of the updater is a change of this global, so
+            // what draws from it observes one thing.
+            cx.update_global(|updates: &mut Self, cx| updates.read_updater(cx));
+        });
+        cx.set_global(Self {
+            updater,
+            backend,
+            version: None,
+            step: FailedStep::Downloading,
+            failure: None,
+            dismissed: None,
+            _following: following,
+        });
+        cx.update_global(|updates: &mut Self, cx| updates.read_updater(cx));
+    }
+
+    /// Takes in what the updater now says.
+    fn read_updater(&mut self, cx: &App) {
+        let updater = self.updater.read(cx);
+        let status = updater.status();
+        let named = match status {
+            UpdateStatus::Available(version) | UpdateStatus::Staged(version) => Some(version),
+            UpdateStatus::Idle
+            | UpdateStatus::Checking
+            | UpdateStatus::UpToDate
+            | UpdateStatus::Downloading {
+                downloaded: _,
+                total: _,
+            }
+            | UpdateStatus::Installing
+            | UpdateStatus::Errored(_)
+            | _ => updater.available().map(|release| &release.version),
+        };
+        if let Some(version) = named {
+            self.version = Some(version.clone());
+        }
+        match status {
+            UpdateStatus::Errored(_) => {
+                let failure = UpdateFailure::of(&self.backend, status, self.step);
+                if let (Some(failure), Some(version)) = (failure, self.version.clone())
+                    && self.dismissed.as_ref() != Some(&version)
+                {
+                    self.failure = Some((failure, version));
+                }
+            }
+            // In place, or nothing newer: what failed no longer matters.
+            UpdateStatus::Staged(_) | UpdateStatus::UpToDate => self.failure = None,
+            UpdateStatus::Idle
+            | UpdateStatus::Checking
+            | UpdateStatus::Available(_)
+            | UpdateStatus::Downloading {
+                downloaded: _,
+                total: _,
+            }
+            | UpdateStatus::Installing
+            | _ => {}
+        }
+        if !matches!(*status, UpdateStatus::Staged(_) | UpdateStatus::Errored(_)) {
+            self.step = FailedStep::Downloading;
+        }
+    }
+
+    /// What the title bar's update button shows; `None` draws no button.
+    #[must_use]
+    pub fn notice(&self, cx: &App) -> Option<UpdateNotice> {
+        let updater = self.updater.read(cx);
+        UpdateNotice::of(&self.backend, updater.status(), self.version.as_ref())
+    }
+
+    /// The failure the person should know of, and the release it is of.
+    #[must_use]
+    pub const fn failure(&self) -> Option<&(UpdateFailure, Version)> {
+        self.failure.as_ref()
+    }
+
+    /// Takes the failure on show away, for good for its release.
+    pub fn dismiss_failure(cx: &mut App) {
+        if !cx.has_global::<Self>() {
+            return;
+        }
+        cx.update_global(|updates: &mut Self, _| {
+            if let Some((_, version)) = updates.failure.take() {
+                updates.dismissed = Some(version);
+            }
+        });
+    }
+
+    /// Leaves the call, if any, then installs the update in place and
+    /// starts the app again. A failure from here on is one of the restart.
+    pub fn restart(cx: &mut App) {
+        if !cx.has_global::<Self>() {
+            return;
+        }
+        cx.update_global(|updates: &mut Self, _| updates.step = FailedStep::Restarting);
+        quit::leave_call_then(cx, |cx| {
+            let updater = cx.global::<Self>().updater.clone();
+            updater.update(cx, Updater::restart);
+        });
+    }
+}
 
 /// Starts the updater this build has, if it has one.
 pub fn install(cx: &mut App) {
@@ -42,13 +164,13 @@ pub fn install(cx: &mut App) {
     match backend {
         UpdateBackend::Sparkle => {
             if let Some(updater) = sparkle_updater(cx) {
-                cx.set_global(Updates { updater, backend });
+                Updates::follow(updater, backend, cx);
             }
         }
         UpdateBackend::Flatpak => start_flatpak_updater(release, cx),
-        UpdateBackend::AppImage { ref file } => {
-            let updater = engine_updater(FEED_URL, SPARKLE_PUBLIC_KEY, &release, file, cx);
-            cx.set_global(Updates { updater, backend });
+        UpdateBackend::AppImage { file } => {
+            let updater = engine_updater(FEED_URL, SPARKLE_PUBLIC_KEY, &release, &file, cx);
+            Updates::follow(updater, UpdateBackend::AppImage { file }, cx);
         }
     }
 }
@@ -75,7 +197,7 @@ pub fn engine_updater(feed: &str, key: &str, current: &ReleaseVersion, file: &Pa
     let updater = cx.new(|cx| Updater::new(linux_feed(feed), config, cx));
     cx.observe(&updater, |updater, cx| {
         if matches!(*updater.read(cx).status(), UpdateStatus::Available(_)) {
-            updater.update(cx, |updater, cx| updater.download_and_install_on_quit(cx));
+            updater.update(cx, Updater::download_and_install_on_quit);
         }
     })
     .detach();
@@ -123,7 +245,7 @@ fn sparkle_updater(_: &mut App) -> Option<Entity<Updater>> {
 /// Starts the updater over the Flatpak portal, once the portal answers.
 #[cfg(target_os = "linux")]
 fn start_flatpak_updater(release: ReleaseVersion, cx: &mut App) {
-    use std::sync::Arc;
+    use alloc::sync::Arc;
 
     use futures_util::FutureExt as _;
     use gpui_updater::UpdateEngine;
@@ -156,13 +278,15 @@ fn start_flatpak_updater(release: ReleaseVersion, cx: &mut App) {
                 .boxed()
         };
         let (quit, mut quits) = unbounded_channel();
-        let driver = FlatpakDriver::new(portal, read_version, move || drop(quit.send(())), executor);
+        let quit_app = move || {
+            if quit.send(()).is_err() {
+                tracing::debug!("the app was already quitting when the update's relaunch asked it to");
+            }
+        };
+        let driver = FlatpakDriver::new(portal, read_version, quit_app, executor);
         cx.update(|cx| {
             let updater = cx.new(|cx| Updater::with_driver(driver, cx));
-            cx.set_global(Updates {
-                updater,
-                backend: UpdateBackend::Flatpak,
-            });
+            Updates::follow(updater, UpdateBackend::Flatpak, cx);
         });
         // The portal has started the new app: this one makes way for it.
         if quits.recv().await.is_some() {
@@ -225,7 +349,9 @@ impl Surroundings {
             release: ReleaseVersion::stamped(),
             sparkle_embedded: sparkle_framework().is_some_and(|framework| framework.exists()),
             flatpak_id: env::var("FLATPAK_ID").ok().filter(|id| !id.is_empty()),
-            appimage: env::var_os("APPIMAGE").filter(|file| !file.is_empty()).map(PathBuf::from),
+            appimage: env::var_os("APPIMAGE")
+                .filter(|file| !file.is_empty())
+                .map(PathBuf::from),
         }
     }
 }
@@ -355,6 +481,6 @@ mod unit_tests {
 
     #[test]
     fn a_stamp_that_is_no_version_is_refused() {
-        assert!("0.2".parse::<ReleaseVersion>().is_err());
+        "0.2".parse::<ReleaseVersion>().unwrap_err();
     }
 }

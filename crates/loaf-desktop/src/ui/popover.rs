@@ -60,6 +60,8 @@ pub enum Alignment {
     Start,
     /// Their centres meet.
     Centre,
+    /// Their right edges meet.
+    End,
 }
 
 /// What a popover is drawn as.
@@ -212,8 +214,10 @@ impl Popover {
         match (self.side, self.alignment) {
             (Side::Below, Alignment::Start) => Anchor::TopLeft,
             (Side::Below, Alignment::Centre) => Anchor::TopCenter,
+            (Side::Below, Alignment::End) => Anchor::TopRight,
             (Side::Above, Alignment::Start) => Anchor::BottomLeft,
             (Side::Above, Alignment::Centre) => Anchor::BottomCenter,
+            (Side::Above, Alignment::End) => Anchor::BottomRight,
         }
     }
 }

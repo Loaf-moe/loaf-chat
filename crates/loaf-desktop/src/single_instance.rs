@@ -104,6 +104,7 @@ mod unit_tests {
     use std::fs::{Permissions, set_permissions};
     use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
     use std::os::unix::net::UnixStream;
+    use std::thread;
 
     use tempfile::TempDir;
     use tokio::time::timeout;
@@ -121,8 +122,8 @@ mod unit_tests {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("sock");
         let first = claim(&path).unwrap();
-        let leaving = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(150));
+        let leaving = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(150));
             drop(first);
         });
         assert!(matches!(

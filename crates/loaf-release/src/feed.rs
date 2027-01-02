@@ -72,13 +72,13 @@ pub enum FeedError {
 #[derive(Debug, Clone)]
 pub struct ReleaseFiles {
     /// The release's version, as its tag names it.
-    pub version: Version,
+    version: Version,
     /// The release's build number.
-    pub build: u64,
+    build: u64,
     /// The macOS disk image.
-    pub dmg: PathBuf,
+    dmg: PathBuf,
     /// The Linux AppImage.
-    pub appimage: PathBuf,
+    appimage: PathBuf,
     /// The address the files are served under.
     downloads: String,
 }
@@ -213,12 +213,7 @@ pub fn appcast(release: &ReleaseFiles, key: &SparkleKey) -> Result<String, FeedE
 ///
 /// The AppImage could not be read, or has no name.
 pub fn latest_json(release: &ReleaseFiles, key: &AppImageKey) -> Result<String, FeedError> {
-    let ReleaseFiles {
-        ref version,
-        build,
-        ref appimage,
-        ..
-    } = *release;
+    let (version, build, appimage) = (&release.version, release.build, &release.appimage);
     let sha256 = sha256_file(appimage)?;
     let size = fs::metadata(appimage)
         .map_err(|source| FeedError::Read {
@@ -245,9 +240,9 @@ mod unit_tests {
     use std::fs;
     use std::path::Path;
 
-    use ed25519_compact::{KeyPair, PublicKey, Seed, Signature};
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
+    use ed25519_compact::{KeyPair, PublicKey, Seed, Signature};
     use gpui_updater_core::verify::verify_ed25519;
     use gpui_updater_release::SparkleKey;
     use serde_json::Value;
@@ -274,8 +269,8 @@ mod unit_tests {
 
     /// The value of `name="..."` in `xml`.
     fn attribute<'xml>(xml: &'xml str, name: &str) -> &'xml str {
-        let start = xml.find(&format!("{name}=\"")).unwrap() + name.len() + 2;
-        &xml[start..start + xml[start..].find('"').unwrap()]
+        let (_, after) = xml.split_once(&format!("{name}=\"")).unwrap();
+        after.split_once('"').unwrap().0
     }
 
     #[test]
@@ -298,7 +293,12 @@ mod unit_tests {
             attribute(item, "url"),
             "https://github.com/Loaf-moe/loaf-chat/releases/download/v0.2.0/Loaf-Chat-0.2.0.dmg"
         );
-        verify_ed25519(&files.dmg, &key.public_key_base64(), attribute(item, "sparkle:edSignature")).unwrap();
+        verify_ed25519(
+            &files.dmg,
+            &key.public_key_base64(),
+            attribute(item, "sparkle:edSignature"),
+        )
+        .unwrap();
     }
 
     #[test]
@@ -333,16 +333,18 @@ mod unit_tests {
         let json: Value = serde_json::from_str(&latest_json(&files, &key).unwrap()).unwrap();
 
         assert_eq!(json["version"], "0.2.0");
-        assert_eq!(json["build"], 1431);
+        assert_eq!(json["build"], 1431_u64);
         assert_eq!(
             json["appimage"]["url"],
             "https://github.com/Loaf-moe/loaf-chat/releases/download/v0.2.0/Loaf-Chat-0.2.0-x86_64.AppImage"
         );
-        assert_eq!(json["appimage"]["size"], 11);
+        assert_eq!(json["appimage"]["size"], 11_u64);
         let sha256 = json["appimage"]["sha256"].as_str().unwrap();
         assert_eq!(sha256, gpui_updater_release::sha256_file(&files.appimage).unwrap());
         let signed = format!("loaf-chat-appimage\n0.2.0\n1431\n{sha256}");
-        let signature = STANDARD.decode(json["appimage"]["signature"].as_str().unwrap()).unwrap();
+        let signature = STANDARD
+            .decode(json["appimage"]["signature"].as_str().unwrap())
+            .unwrap();
         PublicKey::from_slice(pair.pk.as_ref())
             .unwrap()
             .verify(signed, &Signature::from_slice(&signature).unwrap())
@@ -352,9 +354,17 @@ mod unit_tests {
     #[test]
     fn a_missing_key_is_named() {
         let keys = Keys::read(|name| (name == "SPARKLE_PRIVATE_KEY").then(|| SparkleKey::generate().to_base64()));
-        assert!(matches!(keys, Err(FeedError::KeyMissing("APPIMAGE_PRIVATE_KEY"))), "{:?}", keys.err());
+        assert!(
+            matches!(keys, Err(FeedError::KeyMissing("APPIMAGE_PRIVATE_KEY"))),
+            "{:?}",
+            keys.err()
+        );
         let keys = Keys::read(|_| None);
-        assert!(matches!(keys, Err(FeedError::KeyMissing("SPARKLE_PRIVATE_KEY"))), "{:?}", keys.err());
+        assert!(
+            matches!(keys, Err(FeedError::KeyMissing("SPARKLE_PRIVATE_KEY"))),
+            "{:?}",
+            keys.err()
+        );
     }
 
     #[test]
@@ -368,7 +378,14 @@ mod unit_tests {
             })
         });
         assert!(
-            matches!(keys, Err(FeedError::WrongKey { name: "SPARKLE_PRIVATE_KEY", .. })),
+            matches!(
+                keys,
+                Err(FeedError::WrongKey {
+                    name: "SPARKLE_PRIVATE_KEY",
+                    found: _,
+                    published: _
+                })
+            ),
             "{:?}",
             keys.err()
         );
@@ -378,7 +395,10 @@ mod unit_tests {
     fn a_key_that_cannot_be_read_is_named() {
         assert!(matches!(
             AppImageKey::from_pem("not a key"),
-            Err(FeedError::KeyUnreadable { name: "APPIMAGE_PRIVATE_KEY", .. })
+            Err(FeedError::KeyUnreadable {
+                name: "APPIMAGE_PRIVATE_KEY",
+                cause: _
+            })
         ));
     }
 }

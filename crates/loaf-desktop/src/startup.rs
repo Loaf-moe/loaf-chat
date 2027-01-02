@@ -1,5 +1,7 @@
 //! Startup: logging, the core, the window.
 
+#[cfg(target_os = "linux")]
+use core::time::Duration;
 use std::env::home_dir;
 #[cfg(target_os = "linux")]
 use std::env::var_os;
@@ -92,7 +94,7 @@ fn socket_path(runtime_dir: Option<OsString>, flatpak_id: Option<OsString>, data
 /// How long the app the Flatpak portal starts after an update waits for the
 /// copy it replaces to quit.
 #[cfg(target_os = "linux")]
-const RELAUNCH_PATIENCE: core::time::Duration = core::time::Duration::from_secs(10);
+const RELAUNCH_PATIENCE: Duration = Duration::from_secs(10);
 
 /// Opens the platform ports and starts the core on them.
 ///
@@ -377,7 +379,10 @@ mod unit_tests {
             Some("moe.loaf.chat".into()),
             Path::new("/data"),
         );
-        assert_eq!(path, PathBuf::from("/run/user/1000/app/moe.loaf.chat/moe.loaf.chat.sock"));
+        assert_eq!(
+            path,
+            PathBuf::from("/run/user/1000/app/moe.loaf.chat/moe.loaf.chat.sock")
+        );
     }
 
     #[cfg(target_os = "linux")]

@@ -1,7 +1,7 @@
 //! Updates for a Flatpak: the Flatpak portal says when a newer commit of the
 //! app exists, installs it, and starts the new one.
 
-use std::sync::Arc;
+use alloc::sync::Arc;
 
 use futures_util::StreamExt as _;
 use futures_util::future::BoxFuture;
@@ -94,6 +94,7 @@ pub trait UpdatePortal: Send + Sync + 'static {
 
 /// The environment variable the portal sets on the app it starts after an
 /// update, while the app it replaces is still quitting.
+#[cfg(target_os = "linux")]
 pub const RELAUNCHED: &str = "LOAF_RELAUNCHED";
 
 /// Reads the newest release's version, which the portal's commits do not
@@ -169,6 +170,9 @@ impl UpdateDriver for FlatpakDriver {
             }
         }));
     }
+
+    /// Nothing: the portal's install, once asked for, cannot be stopped.
+    fn cancel(&mut self) {}
 }
 
 /// Follows the portal's signals and installs what they report.
@@ -259,9 +263,10 @@ impl Follower {
 
 #[cfg(test)]
 mod unit_tests {
+    use alloc::collections::VecDeque;
+    use alloc::sync::Arc;
     use core::sync::atomic::{AtomicUsize, Ordering};
-    use std::collections::VecDeque;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
 
     use futures_util::future::BoxFuture;
     use futures_util::stream::{self, BoxStream};
@@ -360,7 +365,10 @@ mod unit_tests {
                         assert_eq!(error.kind(), ErrorKind::Install);
                         format!("Failed({})", error.message())
                     }
-                    other => format!("{other:?}"),
+                    DriverEvent::Checking => String::from("Checking"),
+                    DriverEvent::UpToDate => String::from("UpToDate"),
+                    DriverEvent::Installing => String::from("Installing"),
+                    DriverEvent::Settled | _ => String::from("Settled"),
                 });
             }));
             Self {
@@ -391,7 +399,10 @@ mod unit_tests {
 
     #[test]
     fn an_install_the_system_does_not_allow_is_refused() {
-        for name in ["org.freedesktop.DBus.Error.NotSupported", "org.freedesktop.DBus.Error.AccessDenied"] {
+        for name in [
+            "org.freedesktop.DBus.Error.NotSupported",
+            "org.freedesktop.DBus.Error.AccessDenied",
+        ] {
             assert_eq!(InstallStep::from_portal_error(name, "no"), InstallStep::Refused);
         }
     }
@@ -418,10 +429,17 @@ mod unit_tests {
 
     #[gpui::test]
     fn a_newer_remote_is_installed_and_then_ready(cx: &mut TestAppContext) {
-        let rig = Rig::start(cx, vec![vec![InstallStep::Running { percent: 40 }, InstallStep::Done]], false);
+        let rig = Rig::start(
+            cx,
+            vec![vec![InstallStep::Running { percent: 40 }, InstallStep::Done]],
+            false,
+        );
         rig.signal("a", "a", "b");
         cx.run_until_parked();
-        assert_eq!(rig.events(), ["Found(0.2.1)", "Downloading(40, Some(100))", "Ready(0.2.1)"]);
+        assert_eq!(
+            rig.events(),
+            ["Found(0.2.1)", "Downloading(40, Some(100))", "Ready(0.2.1)"]
+        );
     }
 
     #[gpui::test]
@@ -468,12 +486,19 @@ mod unit_tests {
 
     #[gpui::test]
     fn a_second_signal_mid_install_starts_nothing(cx: &mut TestAppContext) {
-        let rig = Rig::start(cx, vec![vec![InstallStep::Running { percent: 40 }, InstallStep::Done]], false);
+        let rig = Rig::start(
+            cx,
+            vec![vec![InstallStep::Running { percent: 40 }, InstallStep::Done]],
+            false,
+        );
         rig.signal("a", "a", "b");
         rig.signal("a", "a", "b");
         cx.run_until_parked();
         assert_eq!(rig.install_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(rig.events(), ["Found(0.2.1)", "Downloading(40, Some(100))", "Ready(0.2.1)"]);
+        assert_eq!(
+            rig.events(),
+            ["Found(0.2.1)", "Downloading(40, Some(100))", "Ready(0.2.1)"]
+        );
     }
 
     #[gpui::test]

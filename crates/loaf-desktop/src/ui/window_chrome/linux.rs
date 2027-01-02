@@ -5,12 +5,16 @@ use std::env::var_os;
 use std::ffi::OsStr;
 
 use gpui::{
-    App, Decorations, Empty, Global, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Styled as _,
-    Subscription, Tiling, Window, div, px,
+    AnyElement, App, Decorations, Empty, Global, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
+    Styled as _, Subscription, Tiling, Window, WindowButtonLayout, div, px,
 };
 use gpui_component::TitleBar;
 
-use super::{HEIGHT, SELECTOR, WindowChrome};
+use super::{HEIGHT, SELECTOR, WindowChrome, trailing_alone, trailing_control};
+use crate::ui::theme::{SPACE_2, Scheme};
+
+/// How tall the line between Loaf's controls and the window buttons is.
+const DIVIDER_HEIGHT: f32 = 20.0;
 
 /// The window managers on which Loaf draws no title bar: tilers, and ones
 /// that draw their own. As they name themselves in the desktop variables
@@ -60,15 +64,52 @@ impl RenderOnce for WindowChrome {
         });
         let state = WindowState::of(window);
         let desktop = Desktop::current(cx);
-        match Chrome::for_window(state, desktop) {
-            Chrome::TitleBar => title_bar().into_any_element(),
-            Chrome::Nothing => Empty.into_any_element(),
+        match (Chrome::for_window(state, desktop), self.trailing) {
+            (Chrome::TitleBar, trailing) => title_bar(trailing, cx).into_any_element(),
+            (Chrome::Nothing, Some(control)) => trailing_alone(control).into_any_element(),
+            (Chrome::Nothing, None) => Empty.into_any_element(),
         }
     }
 }
 
-/// gpui-component's title bar, unpainted and borderless, across the top.
-fn title_bar() -> impl IntoElement {
+/// Whether the desktop puts window buttons at the title bar's right end.
+fn has_buttons_at_the_end(cx: &App) -> bool {
+    cx.button_layout()
+        .unwrap_or_else(WindowButtonLayout::linux_default)
+        .right
+        .iter()
+        .any(Option::is_some)
+}
+
+/// `control` at the end of the title bar's own row: before a line and the
+/// window buttons where the desktop puts them there, else `space-2` in from
+/// the window's edge.
+fn trailing_in_bar(control: AnyElement, cx: &App) -> impl IntoElement {
+    let scheme = *cx.global::<Scheme>();
+    let row = div()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_end()
+        .child(trailing_control(control));
+    if has_buttons_at_the_end(cx) {
+        row.child(
+            div()
+                .flex_none()
+                .w(px(1.0))
+                .h(px(DIVIDER_HEIGHT))
+                .mx(SPACE_2)
+                .bg(scheme.border),
+        )
+    } else {
+        row.pr(SPACE_2)
+    }
+}
+
+/// gpui-component's title bar, unpainted and borderless, across the top,
+/// with `trailing` at its end.
+fn title_bar(trailing: Option<AnyElement>, cx: &App) -> impl IntoElement {
+    let trailing = trailing.map(|control| trailing_in_bar(control, cx));
     div()
         .debug_selector(|| SELECTOR.to_owned())
         .absolute()
@@ -78,7 +119,13 @@ fn title_bar() -> impl IntoElement {
         // A column stretches the title bar across the window.
         .flex()
         .flex_col()
-        .child(TitleBar::new().h(px(HEIGHT)).bg(gpui::transparent_black()).border_0())
+        .child(
+            TitleBar::new()
+                .h(px(HEIGHT))
+                .bg(gpui::transparent_black())
+                .border_0()
+                .children(trailing),
+        )
 }
 
 /// The kind of desktop this session runs, as far as the chrome cares. Read
@@ -180,12 +227,14 @@ mod unit_tests {
     use std::ffi::OsStr;
 
     use gpui::{
-        Decorations, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, Tiling, WindowAppearance,
-        div,
+        Decorations, InteractiveElement as _, IntoElement, Modifiers, ParentElement as _, Render,
+        StatefulInteractiveElement as _, Styled as _, TestAppContext, Tiling, VisualTestContext, WindowAppearance, div,
+        px,
     };
 
     use super::{Chrome, Desktop, SELECTOR, WindowChrome, WindowState, has_tiler_name};
-    use crate::test_support::themed_window;
+    use crate::test_support::{bounds, themed_window};
+    use crate::ui::theme::SPACE_2;
 
     /// A window with `decorations`, neither maximised nor fullscreen.
     const fn window(decorations: Decorations) -> WindowState {
@@ -206,8 +255,68 @@ mod unit_tests {
 
     impl Render for Chromed {
         fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-            div().relative().size_full().child(WindowChrome)
+            div().relative().size_full().child(WindowChrome::default())
         }
+    }
+
+    /// A page whose chrome holds a control that counts its clicks.
+    #[derive(Default)]
+    struct WithControl {
+        /// How many times the control was clicked.
+        clicks: usize,
+    }
+
+    impl Render for WithControl {
+        fn render(&mut self, _: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+            let control = div()
+                .id("control")
+                .debug_selector(|| "control".to_owned())
+                .size(px(32.0))
+                .on_click(cx.listener(|this, _, _, _| this.clicks = this.clicks.saturating_add(1)));
+            div()
+                .relative()
+                .size_full()
+                .child(WindowChrome::default().trailing(control))
+        }
+    }
+
+    /// Has the compositor leave the decorations of `cx`'s window to Loaf.
+    fn decorate_as_client(cx: &mut VisualTestContext) {
+        let window = cx.update(|window, _| window.window_handle());
+        let decorations = Decorations::Client {
+            tiling: Tiling::default(),
+        };
+        cx.simulate_window_decorations_change(window, decorations);
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    #[expect(clippy::arithmetic_side_effects, reason = "pixel positions are small")]
+    fn with_no_title_bar_the_trailing_control_sits_at_the_windows_edge(cx: &mut TestAppContext) {
+        let (page, cx) = themed_window(cx, WindowAppearance::Light, |_, _| WithControl::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds(SELECTOR).is_none());
+        let control = bounds(cx, "control");
+        let window = cx.update(|window, _| window.viewport_size());
+        assert_eq!(control.right(), window.width - SPACE_2);
+        assert!(control.bottom() <= px(super::HEIGHT));
+        cx.simulate_click(control.center(), Modifiers::none());
+        assert_eq!(page.read_with(cx, |page, _| page.clicks), 1);
+    }
+
+    #[gpui::test]
+    #[expect(clippy::arithmetic_side_effects, reason = "pixel positions are small")]
+    fn in_the_title_bar_the_trailing_control_takes_its_clicks(cx: &mut TestAppContext) {
+        let (page, cx) = themed_window(cx, WindowAppearance::Light, |_, _| WithControl::default());
+        decorate_as_client(cx);
+        assert!(cx.debug_bounds(SELECTOR).is_some());
+        let control = bounds(cx, "control");
+        let window = cx.update(|window, _| window.viewport_size());
+        // The window buttons, or `space-2`, come after it.
+        assert!(control.right() <= window.width - SPACE_2);
+        assert!(control.bottom() <= px(super::HEIGHT));
+        cx.simulate_click(control.center(), Modifiers::none());
+        assert_eq!(page.read_with(cx, |page, _| page.clicks), 1);
     }
 
     /// The one test that reads this machine's desktop; what it reads isn't

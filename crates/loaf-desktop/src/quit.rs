@@ -43,13 +43,19 @@ pub fn install(cx: &mut App, quit: impl Fn(&mut App) + 'static) {
 /// Leaves the call, if any, and runs `quit` once the homeserver has
 /// answered the leave or matrix-sdk has given up reaching it.
 fn leave_call_and_quit(quit: Rc<dyn Fn(&mut App)>, cx: &mut App) {
+    leave_call_then(cx, move |cx| quit(cx));
+}
+
+/// Leaves the call, if any, and runs `then` once the homeserver has
+/// answered the leave or matrix-sdk has given up reaching it.
+pub fn leave_call_then(cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
     // There is no bridge while the core is starting or couldn't start.
     let left = cx.try_global::<Bridge>().map(Bridge::leave_call);
     cx.spawn(async move |cx| {
         if let Some(left) = left {
             left.await;
         }
-        cx.update(|cx| quit(cx));
+        cx.update(then);
     })
     .detach();
 }

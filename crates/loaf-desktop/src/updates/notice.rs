@@ -56,8 +56,8 @@ impl UpdateNotice {
     /// updater found, which a download in progress does not carry itself.
     #[must_use]
     pub fn of(backend: &UpdateBackend, status: &UpdateStatus, available: Option<&Version>) -> Option<Self> {
-        match *status {
-            UpdateStatus::Downloading { downloaded, total } => Some(Self::Downloading {
+        match status {
+            &UpdateStatus::Downloading { downloaded, total } => Some(Self::Downloading {
                 version: available?.clone(),
                 progress: DownloadProgress::of(downloaded, total),
             }),
@@ -65,15 +65,20 @@ impl UpdateNotice {
                 version: available?.clone(),
                 progress: DownloadProgress::Unknown,
             }),
-            UpdateStatus::Staged(ref version) => Some(Self::Ready {
+            UpdateStatus::Staged(version) => Some(Self::Ready {
                 version: version.clone(),
             }),
             // Flatpak refused to install it for the app. Every other backend
             // starts the download as soon as it finds a release.
-            UpdateStatus::Available(ref version) if *backend == UpdateBackend::Flatpak => Some(Self::ThroughFlatpak {
+            UpdateStatus::Available(version) if *backend == UpdateBackend::Flatpak => Some(Self::ThroughFlatpak {
                 version: version.clone(),
             }),
-            _ => None,
+            UpdateStatus::Idle
+            | UpdateStatus::Checking
+            | UpdateStatus::UpToDate
+            | UpdateStatus::Available(_)
+            | UpdateStatus::Errored(_)
+            | _ => None,
         }
     }
 }
@@ -106,7 +111,7 @@ impl UpdateFailure {
     /// `step`.
     #[must_use]
     pub fn of(backend: &UpdateBackend, status: &UpdateStatus, step: FailedStep) -> Option<Self> {
-        let UpdateStatus::Errored(ref error) = *status else {
+        let UpdateStatus::Errored(error) = status else {
             return None;
         };
         match (error.kind(), backend, step) {
@@ -116,9 +121,11 @@ impl UpdateFailure {
                 Some(Self::FlatpakFailed)
             }
             (_, _, FailedStep::Restarting) => Some(Self::NotInstalled),
-            (ErrorKind::Permission | ErrorKind::Location, &UpdateBackend::AppImage { .. }, FailedStep::Downloading) => {
-                Some(Self::FolderNotWritable)
-            }
+            (
+                ErrorKind::Permission | ErrorKind::Location,
+                &UpdateBackend::AppImage { file: _ },
+                FailedStep::Downloading,
+            ) => Some(Self::FolderNotWritable),
             (_, _, FailedStep::Downloading) => None,
         }
     }
@@ -272,14 +279,23 @@ mod unit_tests {
 
     #[test]
     fn a_failure_with_no_row_is_silent_while_downloading() {
-        for kind in [ErrorKind::Metadata, ErrorKind::Unsupported, ErrorKind::Cancelled, ErrorKind::Other] {
+        for kind in [
+            ErrorKind::Metadata,
+            ErrorKind::Unsupported,
+            ErrorKind::Cancelled,
+            ErrorKind::Other,
+        ] {
             assert_eq!(
                 UpdateFailure::of(&appimage(), &errored(kind), FailedStep::Downloading),
                 None
             );
         }
         assert_eq!(
-            UpdateFailure::of(&UpdateBackend::Sparkle, &errored(ErrorKind::Permission), FailedStep::Downloading),
+            UpdateFailure::of(
+                &UpdateBackend::Sparkle,
+                &errored(ErrorKind::Permission),
+                FailedStep::Downloading
+            ),
             None
         );
     }

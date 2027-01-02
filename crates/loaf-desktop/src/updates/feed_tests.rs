@@ -85,7 +85,7 @@ impl Feed {
                 cx,
             )
         });
-        for _ in 0..50 {
+        for _ in 0_u8..50 {
             cx.run_until_parked();
             if !updater.read_with(cx, |updater, _| updater.status().is_busy()) {
                 break;
@@ -120,7 +120,7 @@ fn a_signed_newer_release_is_downloaded_for_the_next_start(cx: &mut TestAppConte
 fn restarting_replaces_the_appimage(cx: &mut TestAppContext) {
     let feed = Feed::serving("0.2.1", None);
     let updater = feed.updater(cx);
-    updater.update(cx, |updater, cx| updater.restart(cx));
+    updater.update(cx, Updater::restart);
     assert_eq!(fs::read(feed.installed()).unwrap(), NEW);
 }
 
@@ -151,7 +151,7 @@ fn the_running_release_downloads_nothing(cx: &mut TestAppContext) {
 fn a_staged_release_is_not_fetched_again_an_hour_later(cx: &mut TestAppContext) {
     let feed = Feed::serving("0.2.1", None);
     let updater = feed.updater(cx);
-    cx.executor().advance_clock(Duration::from_secs(2 * 60 * 60));
+    cx.executor().advance_clock(Duration::from_hours(2));
     cx.run_until_parked();
     assert_eq!(
         updater.read_with(cx, |updater, _| updater.status().clone()),
@@ -173,7 +173,7 @@ fn a_release_that_comes_out_later_is_found_within_the_hour(cx: &mut TestAppConte
             .count()
     };
     assert_eq!(appcasts(&feed), 1);
-    cx.executor().advance_clock(Duration::from_secs(61 * 60));
+    cx.executor().advance_clock(Duration::from_mins(61));
     cx.run_until_parked();
     assert_eq!(appcasts(&feed), 2);
     drop(updater);

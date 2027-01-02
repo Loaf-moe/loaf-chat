@@ -1,10 +1,10 @@
 //! The Flatpak portal (`org.freedesktop.portal.Flatpak`), through `ashpd`.
 
+use alloc::sync::Arc;
 use core::future::Future;
 use core::pin::pin;
 use std::collections::HashMap;
 use std::os::fd::OwnedFd;
-use std::sync::Arc;
 
 use ashpd::flatpak::update_monitor::{UpdateInfo, UpdateMonitor, UpdateOptions, UpdateProgress, UpdateStatus};
 use ashpd::flatpak::{CreateUpdateMonitorOptions, Flatpak, SpawnFlags, SpawnOptions};
@@ -35,10 +35,7 @@ pub struct AshpdPortal {
 /// answers as the portal, or it is older than version 2, which has no
 /// monitors.
 pub async fn connect(executor: BackgroundExecutor) -> Option<AshpdPortal> {
-    let flatpak = Flatpak::new()
-        .await
-        .inspect_err(|error| report("reach", error))
-        .ok()?;
+    let flatpak = Flatpak::new().await.inspect_err(|error| report("reach", error)).ok()?;
     let monitor = flatpak
         .create_update_monitor(CreateUpdateMonitorOptions::default())
         .await
@@ -83,12 +80,10 @@ impl From<&UpdateInfo> for Commits {
 /// The step an `Update` call's own error stands for: the bus's name for it
 /// tells a refusal from a failure.
 fn step_of_call_error(error: ashpd::Error) -> InstallStep {
-    match error {
-        ashpd::Error::Zbus(zbus::Error::MethodError(ref name, ref message, _)) => {
-            InstallStep::from_portal_error(name.as_str(), message.as_deref().unwrap_or_default())
-        }
-        other => InstallStep::Failed(("Update", other).into()),
+    if let ashpd::Error::Zbus(zbus::Error::MethodError(name, message, _)) = &error {
+        return InstallStep::from_portal_error(name.as_str(), message.as_deref().unwrap_or_default());
     }
+    InstallStep::Failed(("Update", error).into())
 }
 
 /// The step a progress signal stands for, if it is one the driver follows.
@@ -167,7 +162,7 @@ impl UpdatePortal for AshpdPortal {
                     }
                     continue;
                 };
-                let ended = !matches!(step, InstallStep::Running { .. });
+                let ended = !matches!(step, InstallStep::Running { percent: _ });
                 if send.send(step).is_err() || ended {
                     return;
                 }
