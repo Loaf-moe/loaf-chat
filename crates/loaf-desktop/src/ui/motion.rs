@@ -5,7 +5,6 @@
 
 pub mod arrive;
 pub mod feel;
-mod reduced;
 pub mod rise;
 
 use core::time::Duration;
@@ -14,8 +13,6 @@ use std::time::Instant;
 use alloc::sync::Arc;
 
 use gpui::{App, ElementId, Hsla, Pixels, Rgba, SharedString, Window, px};
-
-pub use reduced::follow_reduced_motion;
 
 /// `duration-quick`: presses, edge colour changes, cross-fades.
 pub const DURATION_QUICK: Duration = Duration::from_millis(120);

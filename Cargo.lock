@@ -5659,6 +5659,7 @@ dependencies = [
  "secret-service",
  "security-framework",
  "semver",
+ "serde",
  "serde_json",
  "sync_wrapper",
  "tempfile",

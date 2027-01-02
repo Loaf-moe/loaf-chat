@@ -22,6 +22,56 @@ use crate::ports::media_engine::{
     MicrophoneError, ShareUnsent,
 };
 use crate::ports::secret_store::{SecretStore, SecretStoreError};
+use crate::ports::settings_store::{SettingsReadError, SettingsStore, SettingsWriteError};
+use crate::settings::AppSettings;
+
+/// A `SettingsStore` in memory that fails when a test says so.
+#[derive(Default)]
+pub struct FakeSettingsStore {
+    /// What is kept; `None` until something is written.
+    kept: Mutex<Option<AppSettings>>,
+    /// The error the next `read` fails with; `None` when it reads.
+    next_read_error: Mutex<Option<SettingsReadError>>,
+    /// The error the next `write` fails with; `None` when it keeps.
+    next_write_error: Mutex<Option<SettingsWriteError>>,
+}
+
+impl FakeSettingsStore {
+    /// An empty store that fails nothing.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The next `read` fails with `error`; later ones read.
+    pub fn fail_next_read_with(&self, error: SettingsReadError) {
+        *lock(&self.next_read_error) = Some(error);
+    }
+
+    /// The next `write` fails with `error` and keeps nothing; later ones
+    /// keep.
+    pub fn fail_next_write_with(&self, error: SettingsWriteError) {
+        *lock(&self.next_write_error) = Some(error);
+    }
+}
+
+#[async_trait]
+impl SettingsStore for FakeSettingsStore {
+    async fn read(&self) -> Result<Option<AppSettings>, SettingsReadError> {
+        match lock(&self.next_read_error).take() {
+            Some(error) => Err(error),
+            None => Ok(*lock(&self.kept)),
+        }
+    }
+
+    async fn write(&self, settings: AppSettings) -> Result<(), SettingsWriteError> {
+        if let Some(error) = lock(&self.next_write_error).take() {
+            return Err(error);
+        }
+        *lock(&self.kept) = Some(settings);
+        Ok(())
+    }
+}
 
 /// A `SecretStore` in memory that fails when a test says so.
 #[derive(Default)]

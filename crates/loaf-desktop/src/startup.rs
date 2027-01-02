@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "linux")]
 use gpui::WindowDecorations;
-use gpui::{App, AppContext as _, Bounds, TitlebarOptions, Window, WindowBounds, WindowOptions, px, size};
+use gpui::{App, AppContext as _, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 use loaf_core::core::{CoreConfig, StartError};
 #[cfg(target_os = "linux")]
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -34,8 +34,8 @@ use crate::messages;
 #[cfg(target_os = "linux")]
 use crate::single_instance::{self, Claim};
 use crate::ui::assets::Assets;
+use crate::ui::fonts;
 use crate::ui::theme::Theme;
-use crate::ui::{fonts, motion};
 use crate::{platform, quit, updates};
 
 /// The OS in the name the session's device gets on the homeserver.
@@ -102,9 +102,10 @@ const RELAUNCH_PATIENCE: Duration = Duration::from_secs(10);
 ///
 /// What stopped it, worded for the window.
 pub async fn start() -> Result<Bridge, Failure> {
-    let (platform, frames) = platform::ports().map_err(BridgeError::from)?;
+    let data_dir = data_dir();
+    let (platform, frames) = platform::ports(&data_dir).map_err(BridgeError::from)?;
     let config = CoreConfig {
-        data_dir: data_dir(),
+        data_dir,
         device_name: format!("{APP_NAME} on {OS_NAME}"),
         platform,
     };
@@ -317,11 +318,18 @@ pub fn open_window(started: Result<Bridge, Failure>, home: String, cx: &mut App)
         ..WindowOptions::default()
     };
     let opened = cx.open_window(options, |window, cx| {
-        apply_appearance(window, cx);
-        // The window lives as long as the app, and the observer with it.
-        window.observe_window_appearance(apply_appearance).detach();
         let view = cx.new(|cx| {
-            motion::follow_reduced_motion(window, cx);
+            // The system's light or dark changes with the window's
+            // appearance. Its reduced motion is changed in the system's
+            // settings, which takes the window's focus away. The window
+            // lives as long as the app, and the observers with it.
+            cx.observe_window_appearance(window, Root::wear_settings).detach();
+            cx.observe_window_activation(window, |root, window, cx| {
+                if window.is_window_active() {
+                    root.wear_settings(window, cx);
+                }
+            })
+            .detach();
             Root::new(started, window, cx)
         });
         cx.new(|cx| gpui_component::Root::new(view, window, cx))
@@ -329,12 +337,6 @@ pub fn open_window(started: Result<Bridge, Failure>, home: String, cx: &mut App)
     if let Err(error) = opened {
         tracing::error!(%error, "couldn't open the window");
     }
-}
-
-/// Sets Loaf's tokens, and Loaf's theme registered with gpui-component, for
-/// the window's appearance, so both follow the system's light and dark.
-fn apply_appearance(window: &mut Window, cx: &mut App) {
-    Theme::apply(window.appearance(), cx);
 }
 
 #[cfg(test)]

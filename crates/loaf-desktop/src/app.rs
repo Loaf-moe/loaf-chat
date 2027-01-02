@@ -2,24 +2,26 @@
 
 use alloc::sync::Arc;
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, Global, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, Styled as _, Subscription, Task, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, Global, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, Styled as _, Subscription, Task, Window, WindowAppearance, div, px,
 };
 
 use loaf_core::core::AppState;
 use loaf_core::session::{Account, Ended, SessionState};
+use loaf_core::settings::{AppSettings, Mode, Motion};
 
-use crate::bridge::{Bridge, ObservedSession, ObservedSync};
+use crate::bridge::{Bridge, ObservedSession, ObservedSettings, ObservedSync};
 use crate::features::first_sync::FirstSync;
 use crate::features::shell::Shell;
 use crate::features::sign_in::SignInScreen;
 use crate::messages::TRY_AGAIN;
+use crate::platform::reduced_motion::system_reduces_motion;
 use crate::startup::{self, Failure};
 use crate::ui::button::Button;
 use crate::ui::selectable_text::SelectableText;
 use crate::ui::surface::Surface;
 use crate::ui::text::{Text, TextStyle, Tone};
-use crate::ui::theme::{SPACE_2, SPACE_3, SPACE_8};
+use crate::ui::theme::{SPACE_2, SPACE_3, SPACE_8, Theme};
 use crate::ui::window_chrome::WindowChrome;
 
 /// The server the sign-in screen discovers on open and goes back to.
@@ -31,12 +33,14 @@ impl Global for Home {}
 pub enum Root {
     /// The core is running; the page follows its session.
     Started {
+        /// The settings chosen, which the window wears.
+        settings: Entity<ObservedSettings>,
         /// The session's state.
         session: Entity<ObservedSession>,
         /// The page for that state.
         page: Page,
-        /// Follows the session.
-        _observing: Subscription,
+        /// Follow the session and the settings.
+        _observing: [Subscription; 2],
     },
     /// The app couldn't start; its button retries.
     Failed(Failure),
@@ -86,21 +90,25 @@ impl Render for Root {
         let content: AnyElement = match self {
             Self::Started {
                 page: Page::SignIn(screen),
+                settings: _,
                 session: _,
                 _observing: _,
             } => screen.clone().into_any_element(),
             Self::Started {
                 page: Page::FirstSync { page, _following: _ },
+                settings: _,
                 session: _,
                 _observing: _,
             } => page.clone().into_any_element(),
             Self::Started {
                 page: Page::Shell(shell),
+                settings: _,
                 session: _,
                 _observing: _,
             } => shell.clone().into_any_element(),
             Self::Started {
                 page: Page::Ending,
+                settings: _,
                 session: _,
                 _observing: _,
             }
@@ -139,6 +147,7 @@ impl Render for Root {
         // title bar's clicks.
         let update_button = if let Self::Started {
             page: Page::Shell(shell),
+            settings: _,
             session: _,
             _observing: _,
         } = self
@@ -159,20 +168,73 @@ impl Render for Root {
 impl Root {
     /// The root for how startup went.
     pub fn new(started: Result<Bridge, Failure>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        match started {
+        let mut root = match started {
             Ok(bridge) => Self::from_bridge(bridge, window, cx),
             Err(failure) => Self::Failed(failure),
+        };
+        root.wear_settings(window, cx);
+        root
+    }
+
+    /// The settings chosen; every one follows the system while the core
+    /// isn't running.
+    fn chosen_settings(&self, cx: &App) -> AppSettings {
+        match self {
+            Self::Started {
+                settings,
+                session: _,
+                page: _,
+                _observing: _,
+            } => settings.read(cx).state().chosen,
+            Self::Failed(_) | Self::Starting { _task: _ } => AppSettings::default(),
+        }
+    }
+
+    /// Wears the chosen mode and motion: Loaf's tokens and its theme in
+    /// gpui-component for light or dark, and the app's reduced motion.
+    /// Mode and motion `system` take the window's appearance and the
+    /// system's reduced motion as they are now.
+    pub fn wear_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = self.chosen_settings(cx);
+        let appearance = match chosen.mode {
+            Mode::Light => WindowAppearance::Light,
+            Mode::Dark => WindowAppearance::Dark,
+            Mode::System => window.appearance(),
+        };
+        Theme::apply(appearance, cx);
+        match chosen.motion {
+            Motion::Full => cx.set_reduce_motion(false),
+            Motion::Reduced => cx.set_reduce_motion(true),
+            Motion::System => {
+                let system = system_reduces_motion(cx);
+                cx.spawn(async move |root, cx| {
+                    let reduces = system.await;
+                    // Another motion may have been chosen while the system's was read.
+                    drop(root.update(cx, |root, cx| {
+                        if root.chosen_settings(cx).motion == Motion::System {
+                            cx.set_reduce_motion(reduces);
+                        }
+                    }));
+                })
+                .detach();
+            }
         }
     }
 
     /// Keeps the bridge for the app and follows its session.
     fn from_bridge(bridge: Bridge, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let session = bridge.observe_session(cx);
+        let settings = bridge.observe_settings(cx);
         cx.set_global(bridge);
         let page = Self::build_page(&session, window, cx);
-        let observing = cx.observe_in(&session, window, |this, _, window, cx| {
-            this.show_page_for_session(window, cx);
-        });
+        let observing = [
+            cx.observe_in(&session, window, |this, _, window, cx| {
+                this.show_page_for_session(window, cx);
+            }),
+            cx.observe_in(&settings, window, |this, _, window, cx| {
+                this.wear_settings(window, cx);
+            }),
+        ];
         // The core closes its store when told the app is going away.
         cx.on_app_quit(|_, cx| {
             let session = Arc::clone(cx.global::<Bridge>().core().session());
@@ -181,6 +243,7 @@ impl Root {
         })
         .detach();
         Self::Started {
+            settings,
             session,
             page,
             _observing: observing,
@@ -238,11 +301,13 @@ impl Root {
         match self {
             Self::Started {
                 page: Page::FirstSync { page, _following: _ },
+                settings: _,
                 session: _,
                 _observing: _,
             } => Some(page),
             Self::Started {
                 page: Page::SignIn(_) | Page::Shell(_) | Page::Ending,
+                settings: _,
                 session: _,
                 _observing: _,
             }
@@ -256,6 +321,7 @@ impl Root {
     fn show(&mut self, page: Page, cx: &mut Context<Self>) {
         if let Self::Started {
             page: shown,
+            settings: _,
             session: _,
             _observing: _,
         } = self
@@ -283,6 +349,7 @@ impl Root {
     /// showing its state stays.
     fn show_page_for_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Self::Started {
+            settings: _,
             session,
             page,
             _observing: _,
