@@ -99,19 +99,26 @@ portal's behaviour, not ours.
   `OpenPipeWireRemote` (fails until access was granted) and
   `IsCameraPresent`; with none, the session's own PipeWire
   (`pipewire_video::Remote::Session`, which `NodeVideo` and the node list
-  connect to with no descriptor). The test for "nothing answers as the
-  portal" is the one `screen_capture/linux/portal.rs` has; it moves to a
-  place both use.
+  connect to with no descriptor); a session bus the portal can't be
+  looked for on counts as no portal. The test for "nothing answers as
+  the portal" is `platform/portal.rs`'s `is_missing`, which the screen
+  share uses too. The portal is asked on a thread of its own, since
+  `list()` and `Capture::start` are called where nothing can be awaited.
 - `linux/nodes.rs`: the camera nodes on that connection, read once
   through `kodecs-pipewire`'s registry (the nodes whose `media.role` is
-  `Camera`, each with its id and `node.description`), ending on the
-  connection's `done`.
+  `Camera`, each with its id and `node.description`, or its `node.nick`
+  or `node.name` when it has none), ending on the connection's `done`.
 - `list()`: the nodes as `Cameras`, each known by its name, the first the
   default, as today. No state of ours says whether access was granted:
-  a connection the portal refuses gives the list before access (above).
+  a connection the portal refuses gives the list before access (above),
+  which is `Cameras::unlisted()` in the core when the portal says the
+  machine has a camera: the camera select shows "System default" alone
+  for it.
 - `Capture::start(choice, on_event)`: opens the connection, reads the
   nodes, picks `choice`'s (the first when it is gone), and starts
-  `NodeVideo` on it at 30 frames a second. No nodes is `NoCamera`.
+  `NodeVideo` on it at 30 frames a second. No nodes is `NoCamera`. A
+  connection the portal refuses is `AccessRefused` when it says the
+  machine has a camera, and `NoCamera` when it says it has none.
   Dropping the capture drops the `NodeVideo`, which disconnects.
 
 ### Frames (`platform/pipewire_video.rs`)
@@ -142,11 +149,12 @@ defaults today.
   session's PipeWire didn't connect, with PipeWire's text);
   `PipeWire { camera, step, text }` with the
   `PipeWireStep` the share has (`PipeWireError` and `NodeEnd::Failed`
-  arrive whole).
+  arrive whole). `camera` is `None` when PipeWire failed before it listed
+  the cameras, and the sentence then starts "The camera".
 - Removed with `v4l`, having no producer left: `NotPermitted`,
-  `UnusableFrameSize`, `ShortFrame`, `ThreadNotStarted`, and
-  `CameraStep`/`Failed` if macOS doesn't produce them (checked at build
-  time; a variant macOS produces stays).
+  `UnusableFrameSize`, `ShortFrame`, `ThreadNotStarted`. `CameraStep` and
+  `Failed` stay: macOS produces them. A frame shorter than its picture is
+  skipped.
 - A camera that offers neither NV12 nor YUY2 fails to connect with
   PipeWire's own text. (My call: naming its formats would mean reading
   the node's format list for a case MJPEG support removes.)
