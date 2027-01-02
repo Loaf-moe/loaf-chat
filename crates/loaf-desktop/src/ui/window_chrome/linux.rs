@@ -6,7 +6,7 @@ use std::ffi::OsStr;
 
 use gpui::{App, Decorations, Empty, Global, IntoElement, RenderOnce, Subscription, Tiling, Window};
 
-use super::titled::title_bar;
+use super::title_bar::TitleBar;
 use super::{WindowChrome, trailing_alone};
 
 /// The window managers on which Loaf draws no title bar: tilers, and ones
@@ -58,7 +58,7 @@ impl RenderOnce for WindowChrome {
         let state = WindowState::of(window);
         let desktop = Desktop::current(cx);
         match (Chrome::for_window(state, desktop), self.trailing) {
-            (Chrome::TitleBar, trailing) => title_bar(trailing, cx).into_any_element(),
+            (Chrome::TitleBar, trailing) => TitleBar::new(trailing).into_any_element(),
             (Chrome::Nothing, Some(control)) => trailing_alone(control).into_any_element(),
             (Chrome::Nothing, None) => Empty.into_any_element(),
         }

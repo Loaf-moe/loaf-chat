@@ -11,6 +11,12 @@ Before UI work or a review loop, read `docs/agent-lessons.md`.
 - **Types construct themselves.** A type builds itself from its inputs (`new`, `from_*`, `TryFrom`) rather than being assembled field by field by its callers.
 - **Conversions go through `From`.** Mapping one type into another (an SDK error into a core error, a port error into a sign-in error) is a `From`/`TryFrom` impl, so `?` and `.into()` do the work.
 
+### Names
+
+- **Things are nouns.** A type, a component, and the module or file that holds it are named with the noun for the thing: `TitleBar` in `title_bar.rs`. Never a verb or a participle (`titled`, `Listed`).
+- **Functions are verbs.** A function is named for what it does (`tell_running_copy`), never for the event that calls it (`password_answered`).
+- **Our types get the plain name.** A Loaf type is named for what it is even when a dependency has a type of that name; the dependency's is written by its path (`gpui_component::TitleBar`, `matrix_sdk::Room`).
+
 ### Layers
 
 - **Core** (`loaf-core`) holds the interfaces that report state and talk to Matrix. Its API is rich, so the UIs can build custom features on it without re-deriving Matrix rules.

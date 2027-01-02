@@ -3,13 +3,13 @@
 
 use gpui::{App, Empty, IntoElement, RenderOnce, Window};
 
-use super::titled::title_bar;
+use super::title_bar::TitleBar;
 use super::{WindowChrome, trailing_alone};
 
 impl RenderOnce for WindowChrome {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
         match (window.is_fullscreen(), self.trailing) {
-            (false, trailing) => title_bar(trailing, cx).into_any_element(),
+            (false, trailing) => TitleBar::new(trailing).into_any_element(),
             (true, Some(control)) => trailing_alone(control).into_any_element(),
             (true, None) => Empty.into_any_element(),
         }

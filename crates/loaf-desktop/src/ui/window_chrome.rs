@@ -7,7 +7,7 @@ mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
-mod titled;
+mod title_bar;
 #[cfg(target_os = "windows")]
 mod windows;
 
