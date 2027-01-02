@@ -492,7 +492,7 @@ impl Shell {
                 }),
             ];
             let call_shown = call.read(cx).status().clone();
-            let settings = cx.new(SettingsDialog::new);
+            let settings = cx.new(|cx| SettingsDialog::new(account.user().clone(), profile.clone(), cx));
             let mut shell = Self {
                 account,
                 rooms,

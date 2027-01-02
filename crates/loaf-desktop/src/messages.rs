@@ -3,6 +3,7 @@
 //! in the window title and the app menu is `identity::APP_NAME`. Labels and
 //! headers are lowercase; sentences are capitalised and punctuated.
 
+use core::time::Duration;
 use std::path::Path;
 
 use chrono::{NaiveDate, Timelike as _};
@@ -19,7 +20,7 @@ use loaf_core::settings::SettingsFailure;
 use loaf_core::timeline::{Date, LoadError, SendError, Timestamp};
 use semver::Version;
 
-use crate::updates::notice::UpdateFailure;
+use crate::updates::notice::{DownloadProgress, UpdateFailure};
 
 // Everywhere.
 
@@ -1070,6 +1071,37 @@ pub const FLATPAK_UPDATE_BEFORE: &str = "loaf is installed with Flatpak. Use ";
 /// The Flatpak popover's line, after the command.
 pub const FLATPAK_UPDATE_AFTER: &str = " to update it.";
 
+/// The updates section of Settings, in its list and over its content.
+pub const UPDATES: &str = "updates";
+/// The button that looks for a newer release.
+pub const CHECK_NOW: &str = "check now";
+
+/// The line under this build's name when nothing newer was found,
+/// `since` ago.
+#[must_use]
+pub fn up_to_date(since: Duration) -> String {
+    let minutes = since.as_secs().div_euclid(60);
+    let hours = minutes.div_euclid(60);
+    let checked = match (hours, minutes) {
+        (0, 0) => "just now".to_owned(),
+        (0, 1) => "1 minute ago".to_owned(),
+        (0, minutes) => format!("{minutes} minutes ago"),
+        (1, _) => "1 hour ago".to_owned(),
+        (hours, _) => format!("{hours} hours ago"),
+    };
+    format!("Up to date. Checked {checked}.")
+}
+
+/// Beside a downloading update's name in Settings: the word, and how much
+/// has arrived where the download says how big it is.
+#[must_use]
+pub fn update_download(progress: DownloadProgress) -> String {
+    match progress {
+        DownloadProgress::Known { percent } => format!("{DOWNLOADING} · {}", update_share(percent)),
+        DownloadProgress::Unknown => DOWNLOADING.to_owned(),
+    }
+}
+
 /// The update popover's title while `version` downloads.
 #[must_use]
 pub fn update_name(version: &Version) -> String {
@@ -1145,6 +1177,16 @@ mod unit_tests {
             failed_to(CameraStep::Capture),
             "FaceTime HD Camera stopped: Input/output error (os error 5)."
         );
+    }
+
+    #[test]
+    fn a_check_is_dated_in_minutes_then_hours() {
+        let ago = |seconds| up_to_date(Duration::from_secs(seconds));
+        assert_eq!(ago(59), "Up to date. Checked just now.");
+        assert_eq!(ago(60), "Up to date. Checked 1 minute ago.");
+        assert_eq!(ago(5 * 60), "Up to date. Checked 5 minutes ago.");
+        assert_eq!(ago(60 * 60), "Up to date. Checked 1 hour ago.");
+        assert_eq!(ago(3 * 60 * 60), "Up to date. Checked 3 hours ago.");
     }
 
     #[test]

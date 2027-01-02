@@ -3,27 +3,32 @@
 //! sections listed down its side.
 
 mod appearance;
+mod updates;
 
 use alloc::sync::Arc;
 
 use gpui::{
-    App, Context, Entity, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Pixels, Render, Size,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, actions, div, px, size,
+    App, Context, Entity, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Pixels, Render,
+    SharedString, Size, StatefulInteractiveElement as _, Styled as _, Subscription, Window, actions, div, px, size,
 };
 
 use appearance::AppearanceSection;
+use loaf_core::session::UserId;
+use updates::UpdatesSection;
 
 use crate::app::Root;
-use crate::bridge::{Bridge, ObservedSettings};
+use crate::bridge::{Bridge, ObservedProfile, ObservedSettings};
 use crate::messages;
+use crate::ui::avatar::{Avatar, AvatarSize};
 use crate::ui::button;
 use crate::ui::dialog::Dialog;
 use crate::ui::icon::IconName;
 use crate::ui::icon_button::IconButton;
 use crate::ui::list_row::{Lead, ListRow, RowState};
-use crate::ui::text::{Text, TextStyle};
-use crate::ui::theme::{LINE_HAIRLINE, RADIUS_XL, SPACE_1, SPACE_2, SPACE_3, SPACE_6, Scheme};
+use crate::ui::text::{Text, TextStyle, Tone};
+use crate::ui::theme::{LINE_HAIRLINE, RADIUS_XL, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_6, Scheme};
 use crate::ui::window_chrome;
+use crate::updates::Updates;
 
 actions!(loaf, [OpenSettings]);
 
@@ -68,24 +73,64 @@ pub fn bind_shortcut(cx: &mut App) {
     cx.bind_keys([KeyBinding::new(SETTINGS_KEYSTROKE, OpenSettings, None)]);
 }
 
+/// A section of Settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Section {
+    /// The mode, the theme and the motion.
+    Appearance,
+    /// The release this build is, and the updater.
+    Updates,
+}
+
+impl Section {
+    /// Its name, in the list and over its content.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Appearance => messages::APPEARANCE,
+            Self::Updates => messages::UPDATES,
+        }
+    }
+
+    /// Its icon in the list.
+    const fn icon(self) -> IconName {
+        match self {
+            Self::Appearance => IconName::Palette,
+            Self::Updates => IconName::Download,
+        }
+    }
+}
+
 /// The Settings dialog, closed until asked for.
 pub struct SettingsDialog {
     /// Whether it is open.
     open: bool,
+    /// The section on show.
+    section: Section,
+    /// Whose settings these are.
+    user: UserId,
+    /// The account's profile, for the name over the sections.
+    profile: Entity<ObservedProfile>,
     /// The settings chosen, and what went wrong keeping them.
     settings: Entity<ObservedSettings>,
-    /// Redraws it when the settings change.
-    _observing: Subscription,
+    /// Redraws it when the settings, the profile or the updater change.
+    _observing: [Subscription; 3],
 }
 
 impl SettingsDialog {
-    /// The dialog, closed, following the app's settings.
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    /// The dialog for `user`, closed, following the app's settings.
+    pub fn new(user: UserId, profile: Entity<ObservedProfile>, cx: &mut Context<Self>) -> Self {
         let kept = Arc::clone(cx.global::<Bridge>().core().settings());
         let settings = Bridge::observe_settings(&kept, cx);
         Self {
             open: false,
-            _observing: cx.observe(&settings, |_, _, cx| cx.notify()),
+            section: Section::Appearance,
+            user,
+            _observing: [
+                cx.observe(&settings, |_, _, cx| cx.notify()),
+                cx.observe(&profile, |_, _, cx| cx.notify()),
+                cx.observe_global::<Updates>(|_, cx| cx.notify()),
+            ],
+            profile,
             settings,
         }
     }
@@ -112,31 +157,88 @@ impl SettingsDialog {
         self.open = !self.open;
         cx.notify();
     }
-}
 
-impl Render for SettingsDialog {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let scheme = *cx.global::<Scheme>();
-        let sections = div()
+    /// The sections this build has: updates only where it updates itself.
+    fn sections(cx: &App) -> impl Iterator<Item = Section> {
+        [Section::Appearance]
+            .into_iter()
+            .chain(cx.has_global::<Updates>().then_some(Section::Updates))
+    }
+
+    /// Whose settings these are: the avatar beside the name and the user id.
+    fn draw_profile(&self, scheme: &Scheme, cx: &App) -> impl IntoElement + use<> {
+        let user: SharedString = self.user.as_str().to_owned().into();
+        let name: SharedString = self.profile.read(cx).profile().shown_name(&self.user).to_owned().into();
+        div()
             .flex_none()
-            .w(SECTIONS_WIDTH)
-            .h_full()
+            .h(HEADER_HEIGHT)
+            .flex()
+            .items_center()
+            .gap(SPACE_3)
+            .pl(SPACE_4)
+            .pr(SPACE_2)
+            .border_b(LINE_HAIRLINE)
+            .border_color(scheme.border)
+            .child(Avatar::person(user.clone(), name.clone()).size(AvatarSize::Sm))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().min_w_0().truncate().child(Text::new(TextStyle::TitleSm, name)))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(Text::new(TextStyle::Code, user).tone(Tone::Muted)),
+                    ),
+            )
+    }
+
+    /// The list of sections, the one on show selected.
+    fn draw_sections(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let shown = self.section;
+        let rows = Self::sections(cx).map(|section| {
+            ListRow::new(section.name(), section.name())
+                .lead(Lead::Icon(section.icon()))
+                .state(if section == shown {
+                    RowState::Selected
+                } else {
+                    RowState::Plain
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.section = section;
+                    cx.notify();
+                }))
+        });
+        div()
             .flex()
             .flex_col()
             .gap(SPACE_1)
             .px(SPACE_2)
             .py(SPACE_3)
+            .children(rows.collect::<Vec<_>>())
+    }
+}
+
+impl Render for SettingsDialog {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let scheme = *cx.global::<Scheme>();
+        let side = div()
+            .flex_none()
+            .w(SECTIONS_WIDTH)
+            .h_full()
+            .flex()
+            .flex_col()
             .bg(scheme.bg)
             // The dialog's corners, which its ground doesn't clip to.
             .rounded_tl(RADIUS_XL)
             .rounded_bl(RADIUS_XL)
             .border_r(LINE_HAIRLINE)
             .border_color(scheme.border)
-            .child(
-                ListRow::new("appearance", messages::APPEARANCE)
-                    .lead(Lead::Icon(IconName::Palette))
-                    .state(RowState::Selected),
-            );
+            .child(self.draw_profile(&scheme, cx))
+            .child(self.draw_sections(cx));
         let header = div()
             .flex_none()
             .h(HEADER_HEIGHT)
@@ -147,18 +249,19 @@ impl Render for SettingsDialog {
             .pr(SPACE_3)
             .border_b(LINE_HAIRLINE)
             .border_color(scheme.border)
-            .child(
-                div()
-                    .flex_1()
-                    .child(Text::new(TextStyle::TitleMd, messages::APPEARANCE)),
-            )
+            .child(div().flex_1().child(Text::new(TextStyle::TitleMd, self.section.name())))
             .child(
                 IconButton::new("close settings", IconName::Close, messages::CLOSE_SETTINGS)
                     .size(button::Size::Sm)
                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             );
-        let kept = Arc::clone(cx.global::<Bridge>().core().settings());
-        let section = AppearanceSection::new(self.settings.read(cx).state().clone(), kept);
+        let section = match (self.section, cx.try_global::<Updates>()) {
+            (Section::Updates, Some(updates)) => UpdatesSection::new(updates, cx).into_any_element(),
+            (Section::Appearance | Section::Updates, _) => {
+                let kept = Arc::clone(cx.global::<Bridge>().core().settings());
+                AppearanceSection::new(self.settings.read(cx).state().clone(), kept).into_any_element()
+            }
+        };
         let content = div().flex_1().min_w_0().h_full().flex().flex_col().child(header).child(
             div()
                 .id("settings section")
@@ -172,7 +275,7 @@ impl Render for SettingsDialog {
             "settings",
             messages::SETTINGS,
             SIZE,
-            div().size_full().flex().child(sections).child(content),
+            div().size_full().flex().child(side).child(content),
         )
         .open(self.open)
         .below(window_chrome::HEIGHT)

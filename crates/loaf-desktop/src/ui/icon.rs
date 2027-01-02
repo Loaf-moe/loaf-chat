@@ -39,6 +39,7 @@ icon_names! {
     CircleAlert => "circle-alert",
     CircleCheck => "circle-check",
     Close => "close",
+    Download => "download",
     Hash => "hash",
     House => "house",
     Info => "info",

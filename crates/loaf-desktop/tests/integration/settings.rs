@@ -4,16 +4,18 @@
 use alloc::sync::Arc;
 
 use gpui::{App, TestAppContext, VisualTestContext, WindowAppearance};
+use gpui_updater::{DriverEvent, ErrorKind};
 use loaf_core::ports::settings_store::{SettingsReadError, SettingsStore as _, SettingsWriteError};
 use loaf_core::settings::{AppSettings, Mode, Motion, Settings};
 use loaf_desktop::Bridge;
 use loaf_desktop::SETTINGS_KEYSTROKE;
+use loaf_desktop::UpdateBackend;
 use loaf_desktop::messages;
 use loaf_desktop::ui::theme::{Scheme, Theme};
 
 use crate::support::{
-    Homeserver, Ports, button, click, error_banner, icon_button, is_shown, open_app, text, wait_for, wait_until,
-    wait_until_gone,
+    Homeserver, Ports, RUNNING_RELEASE, ScriptedUpdates, button, click, error_banner, icon_button, is_shown, list_row,
+    open_app, text, wait_for, wait_until, wait_until_gone,
 };
 
 /// A server address no test reaches: these tests stay on the sign-in page.
@@ -331,4 +333,187 @@ fn a_failure_is_still_named_when_settings_opens_again(cx: &mut TestAppContext) {
     click(cx, &icon_button(messages::SETTINGS));
 
     wait_for(cx, &failure);
+}
+
+/// The debug label of the Settings dialog's ground.
+const DIALOG: &str = "dialog Settings";
+
+/// Whether what is labelled `label` is drawn inside the Settings dialog.
+fn is_in_settings(cx: &mut VisualTestContext, label: &str) -> bool {
+    let within = cx.debug_bounds(DIALOG);
+    let found = cx.debug_bounds(Box::leak(label.to_owned().into_boxed_str()));
+    within
+        .zip(found)
+        .is_some_and(|(within, found)| within.contains(&found.center()))
+}
+
+/// Settings open on its updates section, in an app whose updater a test
+/// scripts for a build that updates through `backend`.
+fn open_updates<'app>(
+    cx: &'app mut TestAppContext,
+    ports: &Ports,
+    backend: UpdateBackend,
+) -> (&'app mut VisualTestContext, ScriptedUpdates) {
+    let server = store_synced_session(ports);
+    let cx = open_shell(cx, ports, &server);
+    let updates = ScriptedUpdates::give_the_app(cx, backend);
+    click(cx, &icon_button(messages::SETTINGS));
+    wait_for(cx, &list_row(messages::UPDATES));
+    click(cx, &list_row(messages::UPDATES));
+    wait_for(cx, &text(&format!("loaf {RUNNING_RELEASE}")));
+    (cx, updates)
+}
+
+#[gpui::test]
+fn settings_names_whose_they_are(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_settings(cx, &ports);
+
+    assert!(is_in_settings(cx, &text("@alice:example.org")));
+    assert!(is_in_settings(cx, &text("alice")));
+}
+
+#[gpui::test]
+fn a_build_that_cant_update_itself_lists_no_updates(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let cx = open_settings(cx, &ports);
+
+    assert!(is_shown(cx, &list_row(messages::APPEARANCE)));
+    assert!(!is_shown(cx, &list_row(messages::UPDATES)));
+}
+
+#[gpui::test]
+fn the_appearance_row_goes_back_to_appearance(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _updates) = open_updates(cx, &ports, UpdateBackend::Sparkle);
+    assert!(!is_shown(cx, &option(messages::MODE, messages::DARK)));
+
+    click(cx, &list_row(messages::APPEARANCE));
+
+    wait_for(cx, &option(messages::MODE, messages::DARK));
+    assert!(!is_shown(cx, &button(messages::CHECK_NOW)));
+}
+
+#[gpui::test]
+fn check_now_asks_the_updater_to_look(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, updates) = open_updates(cx, &ports, UpdateBackend::Sparkle);
+    assert_eq!(updates.checks(), 0);
+
+    click(cx, &button(messages::CHECK_NOW));
+    cx.run_until_parked();
+
+    assert_eq!(updates.checks(), 1);
+}
+
+#[gpui::test]
+fn a_check_under_way_takes_no_second_asking(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, updates) = open_updates(cx, &ports, UpdateBackend::Sparkle);
+    updates.emit(cx, DriverEvent::Checking);
+
+    click(cx, &button(messages::CHECK_NOW));
+    cx.run_until_parked();
+
+    assert_eq!(updates.checks(), 0);
+}
+
+#[gpui::test]
+fn nothing_newer_says_up_to_date_and_when_it_looked(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, updates) = open_updates(cx, &ports, UpdateBackend::Sparkle);
+    assert!(!is_shown(cx, &text("Up to date. Checked just now.")));
+
+    updates.emit(cx, DriverEvent::UpToDate);
+
+    wait_for(cx, &text("Up to date. Checked just now."));
+    assert!(is_shown(cx, &button(messages::CHECK_NOW)));
+}
+
+#[gpui::test]
+fn a_flatpak_offers_no_check(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, _updates) = open_updates(cx, &ports, UpdateBackend::Flatpak);
+
+    assert!(!is_shown(cx, &button(messages::CHECK_NOW)));
+}
+
+#[gpui::test]
+fn a_download_shows_its_release_and_its_share(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, updates) = open_updates(cx, &ports, UpdateBackend::Sparkle);
+    updates.find(cx, "0.2.1");
+
+    updates.emit(
+        cx,
+        DriverEvent::Downloading {
+            downloaded: 42,
+            total: Some(100),
+        },
+    );
+
+    wait_for(cx, &text("downloading · 42%"));
+    assert!(is_in_settings(cx, &text("loaf 0.2.1")));
+    assert!(is_in_settings(cx, "progress 42"));
+    assert!(!is_shown(cx, &button(messages::CHECK_NOW)));
+}
+
+#[gpui::test]
+fn a_download_of_unknown_size_shows_no_share(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, updates) = open_updates(cx, &ports, UpdateBackend::Sparkle);
+    updates.find(cx, "0.2.1");
+
+    updates.emit(
+        cx,
+        DriverEvent::Downloading {
+            downloaded: 0,
+            total: None,
+        },
+    );
+
+    wait_for(cx, &text("downloading"));
+    assert!(is_in_settings(cx, "progress indeterminate"));
+}
+
+#[gpui::test]
+fn an_update_in_place_offers_the_restart(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, updates) = open_updates(cx, &ports, UpdateBackend::Sparkle);
+    updates.find(cx, "0.2.1");
+
+    updates.emit(cx, DriverEvent::ReadyToRelaunch("0.2.1".parse().unwrap()));
+    wait_for(cx, &text("loaf 0.2.1 is ready"));
+    click(cx, &button(messages::RESTART_TO_UPDATE));
+    cx.run_until_parked();
+
+    assert_eq!(updates.relaunches(), 1);
+}
+
+#[gpui::test]
+fn an_update_flatpak_holds_back_names_flatpak_update(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, updates) = open_updates(cx, &ports, UpdateBackend::Flatpak);
+
+    updates.find(cx, "0.2.1");
+
+    wait_for(cx, &text("loaf 0.2.1 is available"));
+    assert!(is_in_settings(cx, "code flatpak update"));
+    assert!(!is_shown(cx, &button(messages::RESTART_TO_UPDATE)));
+}
+
+#[gpui::test]
+fn a_failed_update_is_named_in_settings(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, updates) = open_updates(cx, &ports, UpdateBackend::Sparkle);
+    updates.find(cx, "0.2.1");
+
+    updates.fail(cx, ErrorKind::Verification);
+
+    let banner = error_banner(
+        "couldn't verify loaf 0.2.1",
+        "The download didn't match its signature, so loaf didn't install it.",
+    );
+    wait_until(cx, |cx| is_in_settings(cx, &banner));
+    assert!(!is_shown(cx, &button(messages::CHECK_NOW)));
 }

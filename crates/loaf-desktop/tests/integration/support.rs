@@ -688,12 +688,17 @@ pub fn type_into(cx: &mut VisualTestContext, field: &str, text: &str) {
 /// What a test runs when the app asks the driver to relaunch.
 type AtRelaunch = Box<dyn Fn()>;
 
+/// The release the app under test runs as.
+pub const RUNNING_RELEASE: &str = "0.2.0";
+
 /// An updater whose driver does what a test says: the test emits the
 /// driver's events and reads what the app asked of it.
 #[derive(Clone, Default)]
 pub struct ScriptedUpdates {
     /// Where the driver's events go, once the updater has started it.
     events: Rc<RefCell<Option<DriverEvents>>>,
+    /// How many times the app asked the driver to check.
+    checks: Rc<Cell<usize>>,
     /// How many times the app asked the driver to relaunch.
     relaunches: Rc<Cell<usize>>,
     /// Run at each relaunch.
@@ -705,7 +710,9 @@ impl UpdateDriver for ScriptedUpdates {
         *self.events.borrow_mut() = Some(events);
     }
 
-    fn check(&mut self) {}
+    fn check(&mut self) {
+        self.checks.set(self.checks.get().saturating_add(1));
+    }
 
     fn install(&mut self) {}
 
@@ -726,7 +733,7 @@ impl ScriptedUpdates {
         let driver = script.clone();
         cx.update(|_, cx| {
             let updater = cx.new(|cx| Updater::with_driver(driver, cx));
-            Updates::follow(updater, backend, cx);
+            Updates::follow(updater, backend, &RUNNING_RELEASE.parse().unwrap(), cx);
         });
         cx.run_until_parked();
         script
@@ -747,6 +754,11 @@ impl ScriptedUpdates {
     /// Has the driver fail with an error of `kind`.
     pub fn fail(&self, cx: &mut VisualTestContext, kind: ErrorKind) {
         self.emit(cx, DriverEvent::Failed(UpdateError::new(kind, "scripted")));
+    }
+
+    /// How many times the app asked the driver to check.
+    pub fn checks(&self) -> usize {
+        self.checks.get()
     }
 
     /// How many times the app asked the driver to relaunch.
