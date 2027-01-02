@@ -316,7 +316,7 @@ homeserver, brought in by this feature.
   out, which shows sign-in. A shell whose account is signed out as a space
   or Home is picked keeps what it shows.
 - **`bridge.rs`** turns `rooms.sync()` and `account.profile()` into
-  entities like `SessionModel`: all three are one `Latest<T>`, holding the
+  entities like `ObservedSession`: all three are one `Latest<T>`, holding the
   value the core published last. Each live list becomes an entity holding a
   `Vec` it applies diffs to.
   The sync's and the profile's entities are `Err(Ended)` for an account

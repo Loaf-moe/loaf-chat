@@ -8,7 +8,7 @@ use gpui::{
 use loaf_core::rooms::{Progress as RoomsProgress, RequiredFeature, SyncState};
 use loaf_core::session::Account;
 
-use crate::bridge::SyncModel;
+use crate::bridge::ObservedSync;
 use crate::messages;
 use crate::ui::banner::{Banner, BannerTone};
 use crate::ui::button::{Button, Size, Variant};
@@ -36,7 +36,7 @@ pub struct FirstSync {
     /// Who is signed in; signs out.
     account: Account,
     /// The sync state the page shows.
-    sync: Entity<SyncModel>,
+    sync: Entity<ObservedSync>,
     /// The sign-out in flight; it can't be stopped, so the button stays
     /// disabled until the core reports signed out.
     signing_out: Option<Task<()>>,
@@ -105,7 +105,7 @@ impl TryFrom<&SyncState> for FirstSyncContent {
 impl FirstSync {
     /// The page for `account`, showing `sync`. Made for a sync that is
     /// ready, it shows a first sync with nothing counted.
-    pub fn new(account: Account, sync: Entity<SyncModel>, cx: &mut Context<Self>) -> Self {
+    pub fn new(account: Account, sync: Entity<ObservedSync>, cx: &mut Context<Self>) -> Self {
         let observing = cx.observe(&sync, |this, _, cx| this.show_sync(cx));
         let shown = FirstSyncContent::try_from(sync.read(cx).state()).unwrap_or(FirstSyncContent::CONNECTING);
         Self {
@@ -123,7 +123,7 @@ impl FirstSync {
     }
 
     /// The sync state the page shows.
-    pub const fn sync(&self) -> &Entity<SyncModel> {
+    pub const fn sync(&self) -> &Entity<ObservedSync> {
         &self.sync
     }
 

@@ -9,7 +9,7 @@ use gpui::{
 use loaf_core::core::AppState;
 use loaf_core::session::{Account, Ended, SessionState};
 
-use crate::bridge::{Bridge, SessionModel, SyncModel};
+use crate::bridge::{Bridge, ObservedSession, ObservedSync};
 use crate::features::first_sync::FirstSync;
 use crate::features::shell::Shell;
 use crate::features::sign_in::SignInScreen;
@@ -32,7 +32,7 @@ pub enum Root {
     /// The core is running; the page follows its session.
     Started {
         /// The session's state.
-        session: Entity<SessionModel>,
+        session: Entity<ObservedSession>,
         /// The page for that state.
         page: Page,
         /// Follows the session.
@@ -150,7 +150,7 @@ impl Root {
 
     /// Keeps the bridge for the app and follows its session.
     fn from_bridge(bridge: Bridge, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let session = bridge.session_model(cx);
+        let session = bridge.observe_session(cx);
         cx.set_global(bridge);
         let page = Self::build_page(&session, window, cx);
         let observing = cx.observe_in(&session, window, |this, _, window, cx| {
@@ -171,13 +171,13 @@ impl Root {
     }
 
     /// The page for the state `session` holds.
-    fn build_page(session: &Entity<SessionModel>, window: &mut Window, cx: &mut Context<Self>) -> Page {
+    fn build_page(session: &Entity<ObservedSession>, window: &mut Window, cx: &mut Context<Self>) -> Page {
         match session.read(cx).state().clone() {
             SessionState::SignedOut(signed_out) => {
                 let home = cx.global::<Home>().0.clone();
                 Page::SignIn(cx.new(|cx| SignInScreen::new(home, signed_out, session, cx)))
             }
-            SessionState::SignedIn(account) => Bridge::sync_model(&account.rooms(), cx)
+            SessionState::SignedIn(account) => Bridge::observe_sync(&account.rooms(), cx)
                 .and_then(|sync| Self::build_signed_in_page(account, sync, window, cx))
                 .unwrap_or(Page::Ending),
         }
@@ -191,7 +191,7 @@ impl Root {
     /// [`Ended`] when the account has already been signed out.
     fn build_signed_in_page(
         account: Account,
-        sync: Entity<SyncModel>,
+        sync: Entity<ObservedSync>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Page, Ended> {

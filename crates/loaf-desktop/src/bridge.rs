@@ -2,12 +2,17 @@
 //! and any executor can await them, so views await them on GPUI's.
 
 use alloc::sync::Arc;
+use core::pin::pin;
 
-use gpui::{App, AppContext as _, Context, Entity, Global, Task};
+use futures_util::future::{Either, select};
+use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
 use loaf_core::core::{Core, CoreConfig, StartError};
 use loaf_core::ports::secret_store::SecretStoreError;
-use loaf_core::rooms::{LiveList, Rooms, SyncState};
+use loaf_core::rooms::{LiveList, Rooms, SyncState, VectorDiff};
 use loaf_core::session::{Account, Ended, Profile, SessionState};
+use loaf_core::timeline::{Timeline, TimelineRow, TimelineState};
+
+use crate::ui::message_list::ListChange;
 
 /// The running core.
 pub struct Bridge {
@@ -41,7 +46,7 @@ impl Bridge {
     }
 
     /// The session's state as an entity, updated as the core publishes it.
-    pub fn session_model(&self, cx: &mut App) -> Entity<SessionModel> {
+    pub fn observe_session(&self, cx: &mut App) -> Entity<ObservedSession> {
         let mut states = self.core.session().state();
         Latest::follow(states.get(), async move || states.next().await, cx)
     }
@@ -52,7 +57,7 @@ impl Bridge {
     /// # Errors
     ///
     /// [`Ended`] when the account has already been signed out.
-    pub fn sync_model(rooms: &Rooms, cx: &mut App) -> Result<Entity<SyncModel>, Ended> {
+    pub fn observe_sync(rooms: &Rooms, cx: &mut App) -> Result<Entity<ObservedSync>, Ended> {
         let mut states = rooms.sync()?;
         Ok(Latest::follow(states.get(), async move || states.next().await, cx))
     }
@@ -60,12 +65,12 @@ impl Bridge {
     /// `list` as an entity holding its rows, updated with each batch of
     /// changes. Holds the list, so the core keeps it current, until the
     /// entity is dropped or the list ends.
-    pub fn list_model<T>(mut list: LiveList<T>, cx: &mut App) -> Entity<ListModel<T>>
+    pub fn observe_rows<T>(mut list: LiveList<T>, cx: &mut App) -> Entity<ObservedRows<T>>
     where
         T: Clone + Send + Sync + 'static,
     {
         let rows = list.rows().to_vec();
-        cx.new(|cx| ListModel {
+        cx.new(|cx| ObservedRows {
             rows,
             // A batch of changes is applied to the list, then its rows are
             // read whole.
@@ -75,8 +80,61 @@ impl Bridge {
                     list.next().await?;
                     Some(list.rows().to_vec())
                 },
-                |model: &mut ListModel<T>, rows| model.rows = rows,
+                |observed: &mut ObservedRows<T>, rows| observed.rows = rows,
             ),
+        })
+    }
+
+    /// `timeline` as an entity holding its load state and its rows, each
+    /// converted to an `R` once, as it arrives. Each batch of changes to
+    /// the rows is emitted as a [`TimelineChange`] once the rows hold
+    /// it, and observers are notified of each new load state. Rows and a
+    /// state that are both waiting arrive rows first, as the core
+    /// publishes a page. Holds the timeline, so the core keeps it
+    /// current, until the entity is dropped.
+    pub fn observe_timeline<R>(timeline: Timeline, cx: &mut App) -> Entity<ObservedTimeline<R>>
+    where
+        R: for<'row> From<&'row TimelineRow> + 'static,
+    {
+        let mut list = timeline.rows();
+        let mut states = timeline.states();
+        let rows = list.rows().iter().map(R::from).collect();
+        let state = states.get();
+        cx.new(|cx| ObservedTimeline {
+            timeline,
+            rows,
+            state,
+            _listen: cx.spawn(async move |observed, cx| {
+                loop {
+                    let arrived = match select(pin!(list.next()), pin!(states.next())).await {
+                        Either::Left((batch, _)) => batch.map(Either::Left),
+                        Either::Right((state, _)) => state.map(Either::Right),
+                    };
+                    let Some(arrived) = arrived else {
+                        break;
+                    };
+                    let updated = observed.update(cx, |observed: &mut ObservedTimeline<R>, cx| match arrived {
+                        Either::Left(batch) => {
+                            let changes = TimelineChange::apply(batch, &mut observed.rows).unwrap_or_else(|| {
+                                // A kind of change the core doesn't
+                                // send: the rows are taken whole.
+                                observed.rows = list.rows().iter().map(R::from).collect();
+                                TimelineChange(vec![ListChange::Reset {
+                                    count: observed.rows.len(),
+                                }])
+                            });
+                            cx.emit(changes);
+                        }
+                        Either::Right(state) => {
+                            observed.state = state;
+                            cx.notify();
+                        }
+                    });
+                    if updated.is_err() {
+                        break;
+                    }
+                }
+            }),
         })
     }
 
@@ -86,7 +144,7 @@ impl Bridge {
     /// # Errors
     ///
     /// [`Ended`] when the account has already been signed out.
-    pub fn profile_model(account: &Account, cx: &mut App) -> Result<Entity<ProfileModel>, Ended> {
+    pub fn observe_profile(account: &Account, cx: &mut App) -> Result<Entity<ObservedProfile>, Ended> {
         let mut profiles = account.profile()?;
         Ok(Latest::follow(profiles.get(), async move || profiles.next().await, cx))
     }
@@ -107,11 +165,11 @@ pub struct Latest<T> {
 }
 
 /// The session's latest state.
-pub type SessionModel = Latest<SessionState>;
+pub type ObservedSession = Latest<SessionState>;
 /// An account's latest sync state.
-pub type SyncModel = Latest<SyncState>;
+pub type ObservedSync = Latest<SyncState>;
 /// The account's latest profile.
-pub type ProfileModel = Latest<Profile>;
+pub type ObservedProfile = Latest<Profile>;
 
 impl<T: 'static> Latest<T> {
     /// An entity holding `first`, then each value `next` yields, until it
@@ -154,8 +212,8 @@ impl Latest<Profile> {
     }
 }
 
-/// Spawns the task that keeps `model` current: it awaits each value `next`
-/// yields, hands it to `apply` and notifies the model's observers. Ends when
+/// Spawns the task that keeps `observed` current: it awaits each value `next`
+/// yields, hands it to `apply` and notifies its observers. Ends when
 /// `next` yields `None` or the entity is dropped.
 fn keep_current<M, V>(
     cx: &mut Context<M>,
@@ -166,10 +224,10 @@ where
     M: 'static,
     V: 'static,
 {
-    cx.spawn(async move |model, cx| {
+    cx.spawn(async move |observed, cx| {
         while let Some(value) = next().await {
-            let updated = model.update(cx, |model, cx| {
-                apply(model, value);
+            let updated = observed.update(cx, |observed, cx| {
+                apply(observed, value);
                 cx.notify();
             });
             if updated.is_err() {
@@ -180,17 +238,203 @@ where
 }
 
 /// A live list's rows, for views to observe.
-pub struct ListModel<T> {
+pub struct ObservedRows<T> {
     /// The rows after the latest batch of changes.
     rows: Vec<T>,
     /// Holds the list and applies its changes to this entity.
     _listen: Task<()>,
 }
 
-impl<T> ListModel<T> {
+impl<T> ObservedRows<T> {
     /// The rows after the latest batch of changes.
     #[must_use]
     pub fn rows(&self) -> &[T] {
         &self.rows
+    }
+}
+
+/// A room's rows, each as an `R`, and how far they have loaded, for
+/// views to observe.
+pub struct ObservedTimeline<R> {
+    /// The room's timeline: held so the core keeps it current.
+    timeline: Timeline,
+    /// The rows after the latest batch of changes.
+    rows: Vec<R>,
+    /// What the core last published.
+    state: TimelineState,
+    /// Apply the core's rows and states to this entity.
+    _listen: Task<()>,
+}
+
+impl<R> ObservedTimeline<R> {
+    /// The rows after the latest batch of changes, oldest first.
+    #[must_use]
+    pub fn rows(&self) -> &[R] {
+        &self.rows
+    }
+
+    /// How far the messages have loaded.
+    #[must_use]
+    pub const fn state(&self) -> &TimelineState {
+        &self.state
+    }
+
+    /// Asks the core for a page of older messages; see
+    /// [`Timeline::load_older`] for when it does nothing.
+    pub fn load_older(&self) {
+        self.timeline.load_older();
+    }
+}
+
+impl<R: 'static> EventEmitter<TimelineChange> for ObservedTimeline<R> {}
+
+/// One batch of changes to a timeline's rows, in the order they apply.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TimelineChange(Vec<ListChange>);
+
+impl TimelineChange {
+    /// The changes, in the order they apply.
+    #[must_use]
+    pub fn changes(&self) -> &[ListChange] {
+        &self.0
+    }
+
+    /// Makes each change of `batch` to `rows`, in order, and gives them
+    /// as a list's changes, rows that arrive one under the other as one
+    /// change. `None` at a change that isn't an insert, a remove or a
+    /// set inside `rows`, which the core doesn't send; `rows` then holds
+    /// the changes before it.
+    fn apply<R>(batch: Vec<VectorDiff<TimelineRow>>, rows: &mut Vec<R>) -> Option<Self>
+    where
+        R: for<'row> From<&'row TimelineRow>,
+    {
+        let mut changes: Vec<ListChange> = Vec::with_capacity(batch.len());
+        for diff in batch {
+            let change = apply_diff(diff, rows)?;
+            match (changes.last_mut(), change) {
+                (
+                    Some(ListChange::Insert { index, count }),
+                    ListChange::Insert {
+                        index: next,
+                        count: more,
+                    },
+                ) if index.checked_add(*count) == Some(next) => {
+                    *count = count.saturating_add(more);
+                }
+                (_, change) => changes.push(change),
+            }
+        }
+        Some(Self(changes))
+    }
+}
+
+/// Makes the change `diff` to `rows` and gives it as a list's change;
+/// `None` for a kind the core doesn't send or a place `rows` doesn't have.
+fn apply_diff<R>(diff: VectorDiff<TimelineRow>, rows: &mut Vec<R>) -> Option<ListChange>
+where
+    R: for<'row> From<&'row TimelineRow>,
+{
+    if let VectorDiff::Insert { index, value } = diff {
+        (index <= rows.len()).then(|| {
+            rows.insert(index, R::from(&value));
+            ListChange::Insert { index, count: 1 }
+        })
+    } else if let VectorDiff::Remove { index } = diff {
+        (index < rows.len()).then(|| {
+            rows.remove(index);
+            ListChange::Remove { index }
+        })
+    } else if let VectorDiff::Set { index, value } = diff {
+        let row = rows.get_mut(index)?;
+        *row = R::from(&value);
+        Some(ListChange::Set { index })
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use chrono::NaiveDate;
+
+    use super::*;
+
+    /// A core row, as a list holds it in these tests.
+    #[derive(Debug, PartialEq, Eq)]
+    struct Held(TimelineRow);
+
+    impl From<&TimelineRow> for Held {
+        fn from(row: &TimelineRow) -> Self {
+            Self(row.clone())
+        }
+    }
+
+    /// The day label's row for the `day`th of January 2026.
+    fn day(day: u32) -> TimelineRow {
+        TimelineRow::Day(NaiveDate::from_ymd_opt(2026, 1, day).unwrap().into())
+    }
+
+    /// `days` of January 2026 as the rows a list holds.
+    fn held(days: &[u32]) -> Vec<Held> {
+        days.iter().map(|&number| Held(day(number))).collect()
+    }
+
+    #[test]
+    fn a_batch_changes_the_rows_in_order() {
+        let mut rows = held(&[1, 2]);
+        let batch = vec![
+            VectorDiff::Insert {
+                index: 1,
+                value: day(5),
+            },
+            VectorDiff::Set {
+                index: 0,
+                value: day(7),
+            },
+            VectorDiff::Remove { index: 2 },
+        ];
+
+        let changes = TimelineChange::apply(batch, &mut rows);
+
+        assert_eq!(rows, held(&[7, 5]));
+        assert_eq!(
+            changes,
+            Some(TimelineChange(vec![
+                ListChange::Insert { index: 1, count: 1 },
+                ListChange::Set { index: 0 },
+                ListChange::Remove { index: 2 },
+            ]))
+        );
+    }
+
+    #[test]
+    fn rows_arriving_one_under_the_other_are_one_change() {
+        let mut rows = held(&[9]);
+        let insert = |index, number| VectorDiff::Insert {
+            index,
+            value: day(number),
+        };
+        let batch = vec![insert(0, 1), insert(1, 2), insert(2, 3), insert(0, 4)];
+
+        let changes = TimelineChange::apply(batch, &mut rows);
+
+        assert_eq!(rows, held(&[4, 1, 2, 3, 9]));
+        assert_eq!(
+            changes,
+            Some(TimelineChange(vec![
+                ListChange::Insert { index: 0, count: 3 },
+                ListChange::Insert { index: 0, count: 1 },
+            ]))
+        );
+    }
+
+    #[test]
+    fn a_change_the_core_doesnt_send_is_no_list_change() {
+        let mut rows = held(&[1]);
+        assert_eq!(TimelineChange::apply(vec![VectorDiff::Clear], &mut rows), None);
+        assert_eq!(
+            TimelineChange::apply(vec![VectorDiff::Remove { index: 4 }], &mut rows),
+            None
+        );
     }
 }

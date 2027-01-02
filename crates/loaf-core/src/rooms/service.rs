@@ -24,6 +24,7 @@ use super::{Channel, DirectRow, Keyed, RoomId, Space, SpaceRow};
 use crate::core::CoreRuntime;
 use crate::retry::next_retry;
 use crate::session::{AccountProfile, MatrixClient, UserId};
+use crate::timeline::Timeline;
 
 /// A list the service keeps current, shared with the task that does.
 type SharedList<T> = Arc<Mutex<ObservableVector<T>>>;
@@ -125,7 +126,7 @@ impl SpaceRows {
 }
 
 /// Stops a task when dropped.
-struct AbortOnDrop(AbortHandle);
+pub(crate) struct AbortOnDrop(AbortHandle);
 
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
@@ -402,6 +403,14 @@ impl RoomsService {
                 reconcile(&mut lock(&rows), shown);
             }
         }))
+    }
+
+    /// The messages of `room`, kept current in a task the service stops
+    /// when it goes and the timeline stops when it is dropped. `None`
+    /// when `room` isn't a room the account has joined.
+    pub(crate) fn timeline(&self, room: &RoomId) -> Option<Timeline> {
+        let room = self.sync.joined_room(room)?;
+        Some(Timeline::following(room, |work| AbortOnDrop(self.spawn(work))))
     }
 
     /// Starts the warm-up in a task when it is due: once per start of the

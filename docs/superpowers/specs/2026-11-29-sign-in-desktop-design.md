@@ -141,7 +141,7 @@ The only code that calls Core.
   (`cx.background_executor().spawn(..)`); the screen state owns the task,
   so dropping it drops the Core future (how "cancel" and leaving a screen
   work, as Core's spec says dropping a `sign_in` cancels it).
-- The session observable becomes an entity, `SessionModel`, holding the
+- The session observable becomes an entity, `ObservedSession`, holding the
   latest `SessionState`; a GPUI task awaits each new value, updates the
   entity and calls `cx.notify()`. The root view observes it.
 
@@ -212,7 +212,7 @@ The states are the approved mockups 1–7; the signed-in placeholder is 8.
   the form column, above the page's title, on every page (discovering,
   choose, browser, password, server entry, unreachable, no way in). It
   stands outside the page fade, so changing page doesn't fade it again,
-  and it has no dismiss button. The screen observes `SessionModel` and keeps
+  and it has no dismiss button. The screen observes `ObservedSession` and keeps
   the restore error the session last reported. It goes once a sign-in
   attempt starts, password or browser: core clears the restore error as the
   attempt starts and publishes `SignedOut` again, and the screen, seeing

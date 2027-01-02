@@ -3,6 +3,7 @@
 //! floating at the bottom left.
 
 mod channel_column;
+mod conversation;
 mod profile_card;
 
 use alloc::rc::Rc;
@@ -11,20 +12,21 @@ use gpui::{
     App, AppContext as _, Bounds, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
     Render, SharedString, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
-use loaf_core::rooms::{Channel, DirectRow, LiveList, Rooms, Space, SpaceRow, SyncState};
+use loaf_core::rooms::{Channel, DirectRow, LiveList, RoomId, Rooms, Space, SpaceRow, SyncState};
 use loaf_core::session::{Account, Ended};
 
-use crate::bridge::{Bridge, ListModel, ProfileModel, SyncModel};
+use crate::bridge::{Bridge, ObservedProfile, ObservedRows, ObservedSync};
 use crate::messages;
 use crate::ui::banner::{Banner, BannerTone};
 use crate::ui::inset_panel::{Divider, InsetPanel};
-use crate::ui::row_list::{ListEntry, RowListState};
+use crate::ui::row_list::{ListEntry, RowListState, RowSpec};
 use crate::ui::space_rail::{self, RailItem, SpaceRail};
 use crate::ui::surface::Surface;
 use crate::ui::text::{Text, TextStyle, Tone};
 use crate::ui::theme::SPACE_2;
 use crate::ui::window_chrome::TitleBarRow;
-use channel_column::{ChannelColumn, home_entries, space_entries};
+use channel_column::{ChannelColumn, home_entries, home_room, space_entries, space_room};
+use conversation::Conversation;
 use profile_card::ProfileCard;
 
 /// How far the foot (the profile card and the problem banner) sits in from
@@ -47,11 +49,11 @@ pub struct Shell {
     /// The account's spaces, channels and conversations.
     rooms: Rooms,
     /// The sync state: the problem banner shows while it can't reach.
-    sync: Entity<SyncModel>,
+    sync: Entity<ObservedSync>,
     /// The account's profile, for the card.
-    profile: Entity<ProfileModel>,
+    profile: Entity<ObservedProfile>,
     /// The rail's spaces.
-    spaces: Entity<ListModel<Space>>,
+    spaces: Entity<ObservedRows<Space>>,
     /// The rail's tiles, one per space in `spaces`, made again as they
     /// change.
     rail_items: Rc<[RailItem]>,
@@ -59,13 +61,17 @@ pub struct Shell {
     content: ColumnContent,
     /// The column's rows and the selected one.
     column: Entity<RowListState>,
+    /// The room whose row is selected, by that row's key, and its
+    /// messages.
+    conversation: Option<(SharedString, Entity<Conversation>)>,
     /// The room both lists leave under their last row, so it scrolls clear
     /// of the foot: the foot's height as last drawn, its inset and air.
     /// `None` until the foot is first drawn, while each list keeps its own.
     room_below: Option<Pixels>,
-    /// Redraws the shell as the sync, the profile and the spaces change, and
-    /// goes Home when the open space leaves the rail.
-    _observing: [Subscription; 3],
+    /// Redraws the shell as the sync, the profile and the spaces change,
+    /// goes Home when the open space leaves the rail, and opens the room
+    /// whose row is selected.
+    _observing: [Subscription; 4],
 }
 
 /// What the column lists, with the lists that keep it current.
@@ -73,9 +79,9 @@ enum ColumnContent {
     /// Home: direct messages, then rooms outside every space.
     Home {
         /// The direct messages.
-        direct: Entity<ListModel<DirectRow>>,
+        direct: Entity<ObservedRows<DirectRow>>,
         /// The rooms outside every space.
-        rooms: Entity<ListModel<Channel>>,
+        rooms: Entity<ObservedRows<Channel>>,
         /// Shows the column again as either list changes.
         _observing: [Subscription; 2],
     },
@@ -84,7 +90,7 @@ enum ColumnContent {
         /// The space's id, as the rail names it.
         id: SharedString,
         /// Its rows.
-        rows: Entity<ListModel<SpaceRow>>,
+        rows: Entity<ObservedRows<SpaceRow>>,
         /// Shows the column again as the rows change.
         _observing: Subscription,
     },
@@ -94,8 +100,8 @@ impl ColumnContent {
     /// Home, listing `direct` and `rooms` and showing the shell's column
     /// again as either changes.
     fn home(direct: LiveList<DirectRow>, rooms: LiveList<Channel>, cx: &mut Context<Shell>) -> Self {
-        let direct = Bridge::list_model(direct, cx);
-        let rooms = Bridge::list_model(rooms, cx);
+        let direct = Bridge::observe_rows(direct, cx);
+        let rooms = Bridge::observe_rows(rooms, cx);
         let observing = [
             cx.observe(&direct, |shell, _, cx| shell.show_rows(cx)),
             cx.observe(&rooms, |shell, _, cx| shell.show_rows(cx)),
@@ -110,7 +116,7 @@ impl ColumnContent {
     /// The space the rail names `id`, listing `rows` and showing the
     /// shell's column again as they change.
     fn space_rows(id: SharedString, rows: LiveList<SpaceRow>, cx: &mut Context<Shell>) -> Self {
-        let rows = Bridge::list_model(rows, cx);
+        let rows = Bridge::observe_rows(rows, cx);
         let observing = cx.observe(&rows, |shell, _, cx| shell.show_rows(cx));
         Self::Space {
             id,
@@ -151,6 +157,22 @@ impl ColumnContent {
         }
     }
 
+    /// The room the row keyed `key` opens.
+    fn room(&self, key: &str, cx: &App) -> Option<RoomId> {
+        match self {
+            Self::Home {
+                direct,
+                rooms,
+                _observing: _,
+            } => home_room(direct.read(cx).rows(), rooms.read(cx).rows(), key),
+            Self::Space {
+                id: _,
+                rows,
+                _observing: _,
+            } => space_room(rows.read(cx).rows(), key),
+        }
+    }
+
     /// What the content beside the column says: pick a channel in a space,
     /// a conversation on Home.
     const fn prompt(&self) -> &'static str {
@@ -179,18 +201,33 @@ impl From<&Space> for RailItem {
     }
 }
 
+/// The row keyed `key` among `entries`.
+fn row_keyed<'entries>(entries: &'entries [ListEntry], key: &str) -> Option<&'entries RowSpec> {
+    entries.iter().find_map(|entry| match entry {
+        ListEntry::Row(row) if row.key() == key => Some(row),
+        ListEntry::Row(_)
+        | ListEntry::Section(_)
+        | ListEntry::Label {
+            key: _,
+            name: _,
+            lead: _,
+        } => None,
+    })
+}
+
 impl Shell {
     /// The app for `account`, whose sync is `sync`, open on Home.
     ///
     /// # Errors
     ///
     /// [`Ended`] when the account has already been signed out.
-    pub fn open(account: Account, sync: Entity<SyncModel>, cx: &mut App) -> Result<Entity<Self>, Ended> {
+    pub fn open(account: Account, sync: Entity<ObservedSync>, cx: &mut App) -> Result<Entity<Self>, Ended> {
         let rooms = account.rooms();
-        let profile = Bridge::profile_model(&account, cx)?;
-        let spaces = Bridge::list_model(rooms.spaces()?, cx);
+        let profile = Bridge::observe_profile(&account, cx)?;
+        let spaces = Bridge::observe_rows(rooms.spaces()?, cx);
         let (direct, home_rooms) = Self::home_lists(&rooms)?;
         Ok(cx.new(|cx: &mut Context<Self>| {
+            let column = cx.new(RowListState::new);
             let observing = [
                 cx.observe(&sync, |_, _, cx| cx.notify()),
                 cx.observe(&profile, |_, _, cx| cx.notify()),
@@ -199,6 +236,7 @@ impl Shell {
                     this.close_gone_space(cx);
                     cx.notify();
                 }),
+                cx.observe(&column, |this, _, cx| this.open_selected_room(cx)),
             ];
             let mut shell = Self {
                 account,
@@ -208,7 +246,8 @@ impl Shell {
                 rail_items: Self::rail_items(&spaces, cx),
                 spaces,
                 content: ColumnContent::home(direct, home_rooms, cx),
-                column: cx.new(RowListState::new),
+                column,
+                conversation: None,
                 room_below: None,
                 _observing: observing,
             };
@@ -260,10 +299,39 @@ impl Shell {
         }
     }
 
-    /// Lists the open lists' rows in the column.
+    /// Lists the open lists' rows in the column, and shows the open room
+    /// under the name and lead its row has now.
     fn show_rows(&mut self, cx: &mut Context<Self>) {
         let entries = self.content.entries(cx);
+        if let Some((key, conversation)) = &self.conversation
+            && let Some(row) = row_keyed(&entries, key)
+        {
+            let (name, lead) = (row.name().clone(), row.leading().clone());
+            conversation.update(cx, |conversation, cx| conversation.show_as(name, lead, cx));
+        }
         self.column.update(cx, |column, cx| column.show(entries, cx));
+    }
+
+    /// Opens the room whose row is selected, beside the column; with
+    /// nothing selected, a row that opens no room, or an account that has
+    /// been signed out, nothing is open. The room already open stays as it
+    /// is.
+    fn open_selected_room(&mut self, cx: &mut Context<Self>) {
+        let selected = self.column.read(cx).selection().cloned();
+        if selected.as_ref() == self.conversation.as_ref().map(|(key, _)| key) {
+            return;
+        }
+        self.conversation = selected.and_then(|key| {
+            let room = self.content.room(&key, cx)?;
+            let timeline = self.rooms.timeline(&room).ok().flatten()?;
+            let entries = self.content.entries(cx);
+            let row = row_keyed(&entries, &key)?;
+            let (name, lead) = (row.name().clone(), row.leading().clone());
+            let server: SharedString = self.account.user().server_name().to_owned().into();
+            let conversation = cx.new(|cx| Conversation::new(timeline, name, lead, server, cx));
+            Some((key, conversation))
+        });
+        cx.notify();
     }
 
     /// Leaves room under both lists for a foot `height` tall, redrawing
@@ -295,7 +363,7 @@ impl Shell {
     }
 
     /// The rail's tiles, one per space `spaces` lists.
-    fn rail_items(spaces: &Entity<ListModel<Space>>, cx: &App) -> Rc<[RailItem]> {
+    fn rail_items(spaces: &Entity<ObservedRows<Space>>, cx: &App) -> Rc<[RailItem]> {
         spaces.read(cx).rows().iter().map(RailItem::from).collect()
     }
 
@@ -348,15 +416,18 @@ impl Render for Shell {
                             .size_full()
                             .child(ChannelColumn::new(self.title(), &self.column))
                             .child(Divider::Down)
-                            .child(
-                                div()
+                            .child(match &self.conversation {
+                                Some((_, conversation)) => {
+                                    div().flex_1().min_w_0().h_full().child(conversation.clone())
+                                }
+                                None => div()
                                     .flex_1()
                                     .min_w_0()
                                     .flex()
                                     .items_center()
                                     .justify_center()
                                     .child(Text::new(TextStyle::Body, self.content.prompt()).tone(Tone::Muted)),
-                            ),
+                            }),
                     )),
                 )
                 .child(

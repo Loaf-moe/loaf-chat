@@ -64,6 +64,8 @@ pub struct Scheme {
     pub surface: Hsla,
     /// Wells and tracks: tab bars, code, disabled fields.
     pub surface_sunken: Hsla,
+    /// Hover fill of a row on `surface`: a message.
+    pub surface_hover: Hsla,
     /// Bold inverse panels and the secondary button.
     pub surface_ink: Hsla,
     /// Hover and pressed fill of anything on `surface_ink`.
@@ -164,6 +166,7 @@ impl Theme {
                 bg: color(0x00f7_f5ea),
                 surface: color(0x00ff_ffff),
                 surface_sunken: color(0x00ec_ead9),
+                surface_hover: color(0x00f7_f5ea),
                 surface_ink: color(0x001f_3a2d),
                 surface_ink_hover: color(0x0014_2a20),
                 neutral_soft: color(0x00dd_e5dc),
@@ -202,6 +205,7 @@ impl Theme {
                 bg: color(0x000f_1f18),
                 surface: color(0x0018_3026),
                 surface_sunken: color(0x000a_1611),
+                surface_hover: color(0x000f_1f18),
                 surface_ink: color(0x0023_4235),
                 surface_ink_hover: color(0x002d_5243),
                 neutral_soft: color(0x0023_4235),
@@ -397,6 +401,7 @@ mod unit_tests {
             "bg" => scheme.bg,
             "surface" => scheme.surface,
             "surface-sunken" => scheme.surface_sunken,
+            "surface-hover" => scheme.surface_hover,
             "surface-ink" => scheme.surface_ink,
             "surface-ink-hover" => scheme.surface_ink_hover,
             "neutral-soft" => scheme.neutral_soft,
