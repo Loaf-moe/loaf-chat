@@ -43,8 +43,8 @@ jobs:
 
   windows:
     runs-on: windows-latest
-    # No cache is saved until this lands on rust, so every run is cold: lint
-    # 6 minutes, the release build 19, and over 22 for the tests.
+    # With no cache: lint 6 minutes, the release build 19, the tests' build
+    # 23, and the tests 9.
     timeout-minutes: 90
     env:
       # AWS-LC's assembly comes assembled, so the runner needs no NASM.
@@ -62,12 +62,21 @@ jobs:
             TEMP,{{ DEV_DRIVE }}
       # v2 unpacks mise with unzip, which the Windows runner doesn't have.
       - uses: jdx/mise-action@v5
+      # Cargo rebuilds a crate in this repo when its files are newer than the
+      # cached build, and a checkout makes every file new. The vendored GPUI
+      # gets an old date, so it and the crates built on it come from the cache.
+      - run: mise run vendor:backdate
+        shell: bash
       - uses: Swatinem/rust-cache@v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/rust' }}
+          # TEMPORARY, to measure on this PR: back to rust only before merge.
+          save-if: true
           # A cold run is an hour of building: a failing test keeps the cache.
           cache-on-failure: true
-      - run: mise run dependencies
+          # Keeps the vendored GPUI's build, which is only right for the
+          # vendored files it was built from.
+          cache-workspace-crates: true
+          key: vendor-${{ hashFiles('vendor/**') }}
       - run: mise run windows:lint
       - if: ${{ !cancelled() }}
         run: mise run windows:build

@@ -21,6 +21,10 @@ run = "git config core.hooksPath .hooks"
 description = "Fetch every crate in the workspace"
 run = "cargo fetch --locked"
 
+[tasks."vendor:backdate"]
+description = "Date the vendored crates' files 2000, so a fresh checkout doesn't make Cargo rebuild them (CI)"
+run = "git ls-files -z vendor | xargs -0 touch -d 2000-01-01T00:00:00"
+
 [tasks.linux-deps]
 description = "Install the system libraries GPUI, LiveKit and the video codecs link, and the fontconfig tools the tests run, on Linux (Ubuntu, as CI runs)"
 # clang 21 comes from apt.llvm.org: LiveKit's prebuilt libwebrtc and its C++
