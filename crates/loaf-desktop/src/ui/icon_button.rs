@@ -1,12 +1,12 @@
 //! Round, icon-only buttons for toolbars, composers and rows.
 
+use crate::ui::icon::IconName;
 use gpui::{
     App, ClickEvent, ElementId, Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels,
     RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Transformation, Window, div,
     prelude::FluentBuilder as _, size,
 };
 use gpui_component::{Colorize as _, Icon};
-use gpui_kit_assets::IconName;
 
 pub use crate::ui::button::Size;
 use crate::ui::focus_ring::focus_ring;
@@ -134,10 +134,10 @@ pub struct IconButton {
 
 impl IconButton {
     /// A medium ghost button showing `icon`, labelled `label`.
-    pub fn new(id: impl Into<ElementId>, icon: impl Into<IconName>, label: impl Into<SharedString>) -> Self {
+    pub fn new(id: impl Into<ElementId>, icon: IconName, label: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
-            icon: icon.into(),
+            icon,
             label: label.into(),
             variant: IconVariant::Ghost,
             size: Size::Md,
@@ -278,8 +278,8 @@ impl RenderOnce for IconButton {
 
 #[cfg(test)]
 mod unit_tests {
+    use crate::ui::icon::IconName;
     use gpui::{Context, IntoElement, Render, TestAppContext, VisualTestContext, Window, WindowAppearance, div};
-    use gpui_component::IconName;
 
     use super::*;
     use crate::test_support::themed_window;

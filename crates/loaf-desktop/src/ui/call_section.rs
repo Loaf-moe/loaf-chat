@@ -1,12 +1,12 @@
 //! The design system's Call section: the call the person is in, as the top
 //! row of the profile card.
 
+use crate::ui::icon::IconName;
 use gpui::{
     App, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString, Styled as _,
     Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::Icon;
-use gpui_kit_assets::IconName;
 
 use crate::messages;
 use crate::ui::icon_button::{IconButton, IconVariant, Size};
@@ -27,7 +27,7 @@ pub enum CallStage {
 }
 
 /// What pressing a control runs.
-type OnPress = Box<dyn Fn(&mut Window, &mut App)>;
+pub type OnPress = Box<dyn Fn(&mut Window, &mut App)>;
 
 /// How the microphone stands, as the mute control shows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,9 +40,22 @@ pub enum MicrophoneControl {
     Unusable,
 }
 
-/// How the audio panel stands, as the audio settings control shows it.
+/// How the camera stands, as the camera control shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CameraControl {
+    /// Off: the control turns it on.
+    Off,
+    /// Being started, waiting on the operating system or the camera: the
+    /// control is disabled.
+    Starting,
+    /// On: the control turns it off.
+    On,
+}
+
+/// How the call settings panel stands, as the call settings control shows
+/// it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum AudioControl {
+pub enum SettingsControl {
     /// The panel is closed: the control opens it.
     #[default]
     PanelClosed,
@@ -50,39 +63,45 @@ pub enum AudioControl {
     PanelOpen,
 }
 
-/// The call's three controls: mute, audio settings and leave.
+/// The call's four controls: mute, camera, call settings and leave.
 #[derive(IntoElement)]
 pub struct CallControls {
     /// How the microphone stands.
     microphone: MicrophoneControl,
-    /// How the audio panel stands.
-    audio: AudioControl,
+    /// How the camera stands.
+    camera: CameraControl,
+    /// How the call settings panel stands.
+    settings: SettingsControl,
     /// What mutes or unmutes.
     on_mute: Option<OnPress>,
-    /// What opens or closes the audio panel.
-    on_audio: Option<OnPress>,
+    /// What turns the camera on or off.
+    on_camera: Option<OnPress>,
+    /// What opens or closes the call settings panel.
+    on_settings: Option<OnPress>,
     /// What leaves the call.
     on_leave: Option<OnPress>,
 }
 
 impl CallControls {
-    /// The controls of a call whose microphone stands as `microphone`
-    /// says, with the audio panel closed.
+    /// The controls of a call whose microphone and camera stand as
+    /// `microphone` and `camera` say, with the call settings panel closed.
     #[must_use]
-    pub const fn new(microphone: MicrophoneControl) -> Self {
+    pub const fn new(microphone: MicrophoneControl, camera: CameraControl) -> Self {
         Self {
             microphone,
-            audio: AudioControl::PanelClosed,
+            camera,
+            settings: SettingsControl::PanelClosed,
             on_mute: None,
-            on_audio: None,
+            on_camera: None,
+            on_settings: None,
             on_leave: None,
         }
     }
 
-    /// Shows the audio settings control as `audio` says the panel stands.
+    /// Shows the call settings control as `settings` says the panel stands.
     #[must_use]
-    pub const fn audio(mut self, audio: AudioControl) -> Self {
-        self.audio = audio;
+    pub const fn settings(mut self, settings: SettingsControl) -> Self {
+        self.settings = settings;
         self
     }
 
@@ -93,10 +112,17 @@ impl CallControls {
         self
     }
 
-    /// Runs `handler` when the audio settings control is pressed.
+    /// Runs `handler` when the camera control is pressed.
     #[must_use]
-    pub fn on_audio(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        self.on_audio = Some(Box::new(handler));
+    pub fn on_camera(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_camera = Some(Box::new(handler));
+        self
+    }
+
+    /// Runs `handler` when the call settings control is pressed.
+    #[must_use]
+    pub fn on_settings(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_settings = Some(Box::new(handler));
         self
     }
 
@@ -122,24 +148,41 @@ impl CallControls {
             }
         })
     }
+
+    /// The camera control.
+    fn draw_camera(camera: CameraControl, turn_camera: Option<OnPress>) -> IconButton {
+        let control = match camera {
+            CameraControl::Off => IconButton::new("camera", IconName::VideoOff, messages::TURN_CAMERA_ON),
+            CameraControl::On => IconButton::new("camera", IconName::Video, messages::TURN_CAMERA_OFF).active(true),
+            CameraControl::Starting => {
+                IconButton::new("camera", IconName::Video, messages::TURN_CAMERA_OFF).disabled(true)
+            }
+        };
+        control.size(Size::Sm).on_click(move |_, window, cx| {
+            if let Some(turn_camera) = &turn_camera {
+                turn_camera(window, cx);
+            }
+        })
+    }
 }
 
 impl RenderOnce for CallControls {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let (audio, leave) = (self.on_audio, self.on_leave);
+        let (on_settings, leave) = (self.on_settings, self.on_leave);
         div()
             .flex()
             .flex_none()
             .items_center()
             .gap(SPACE_2)
             .child(Self::draw_mute(self.microphone, self.on_mute))
+            .child(Self::draw_camera(self.camera, self.on_camera))
             .child(
-                IconButton::new("audio settings", IconName::SlidersHorizontal, messages::AUDIO_SETTINGS)
+                IconButton::new("call settings", IconName::SlidersHorizontal, messages::CALL_SETTINGS)
                     .size(Size::Sm)
-                    .active(self.audio == AudioControl::PanelOpen)
+                    .active(self.settings == SettingsControl::PanelOpen)
                     .on_click(move |_, window, cx| {
-                        if let Some(audio) = &audio {
-                            audio(window, cx);
+                        if let Some(open_settings) = &on_settings {
+                            open_settings(window, cx);
                         }
                     }),
             )
@@ -262,8 +305,10 @@ mod unit_tests {
     struct Presses {
         /// Mute.
         mute: Cell<u32>,
-        /// Audio settings.
-        audio: Cell<u32>,
+        /// Camera.
+        camera: Cell<u32>,
+        /// Call settings.
+        settings: Cell<u32>,
         /// Leave.
         leave: Cell<u32>,
     }
@@ -287,18 +332,21 @@ mod unit_tests {
         encrypted: bool,
         /// How the microphone stands.
         microphone: MicrophoneControl,
-        /// How the audio panel stands.
-        audio: AudioControl,
+        /// How the camera stands.
+        camera: CameraControl,
+        /// How the call settings panel stands.
+        settings: SettingsControl,
         /// How many times each control was pressed.
         presses: Rc<Presses>,
     }
 
     impl Render for Section {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-            let controls = CallControls::new(self.microphone)
-                .audio(self.audio)
+            let controls = CallControls::new(self.microphone, self.camera)
+                .settings(self.settings)
                 .on_mute(counting(&self.presses, |presses| &presses.mute))
-                .on_audio(counting(&self.presses, |presses| &presses.audio))
+                .on_camera(counting(&self.presses, |presses| &presses.camera))
+                .on_settings(counting(&self.presses, |presses| &presses.settings))
                 .on_leave(counting(&self.presses, |presses| &presses.leave));
             div()
                 .w(px(306.0))
@@ -321,7 +369,8 @@ mod unit_tests {
             stage,
             encrypted,
             microphone: MicrophoneControl::Live,
-            audio: AudioControl::PanelClosed,
+            camera: CameraControl::Off,
+            settings: SettingsControl::PanelClosed,
             presses: Rc::default(),
         }
     }
@@ -344,29 +393,80 @@ mod unit_tests {
 
     #[gpui::test]
     #[expect(clippy::arithmetic_side_effects, reason = "pixel positions are small")]
-    fn the_call_section_has_mute_audio_and_leave_in_order(cx: &mut TestAppContext) {
+    fn the_call_section_has_mute_camera_settings_and_leave_in_order(cx: &mut TestAppContext) {
         for stage in [CallStage::Joining, CallStage::Joined] {
             let (_, cx) = open(cx, "hangout", stage, false);
             let mute = bounds(cx, "icon-button mute");
-            let audio = bounds(cx, "icon-button audio settings");
+            let camera = bounds(cx, "icon-button turn camera on");
+            let settings = bounds(cx, "icon-button call settings");
             let leave = bounds(cx, "icon-button leave call");
-            assert_eq!(audio.left() - mute.right(), SPACE_2, "{stage:?}");
-            assert_eq!(leave.left() - audio.right(), SPACE_2, "{stage:?}");
-            assert_eq!((mute.size.width, audio.size.width), (px(32.0), px(32.0)));
+            assert_eq!(camera.left() - mute.right(), SPACE_2, "{stage:?}");
+            assert_eq!(settings.left() - camera.right(), SPACE_2, "{stage:?}");
+            assert_eq!(leave.left() - settings.right(), SPACE_2, "{stage:?}");
+            assert_eq!((mute.size.width, settings.size.width), (px(32.0), px(32.0)));
         }
     }
 
     #[gpui::test]
     fn each_control_runs_its_own_action(cx: &mut TestAppContext) {
         let (presses, cx) = open(cx, "hangout", CallStage::Joined, false);
-        let tally = |counts: &Presses| (counts.mute.get(), counts.audio.get(), counts.leave.get());
+        let tally = |counts: &Presses| (counts.mute.get(), counts.settings.get(), counts.leave.get());
 
         let point = bounds(cx, "icon-button mute").center();
         cx.simulate_click(point, Modifiers::none());
         assert_eq!(tally(&presses), (1, 0, 0));
-        let point = bounds(cx, "icon-button audio settings").center();
+        let point = bounds(cx, "icon-button call settings").center();
         cx.simulate_click(point, Modifiers::none());
         assert_eq!(tally(&presses), (1, 1, 0));
+        assert_eq!(presses.camera.get(), 0);
+    }
+
+    #[gpui::test]
+    fn a_camera_that_is_off_is_turned_on_by_its_control(cx: &mut TestAppContext) {
+        let (presses, cx) = open(cx, "hangout", CallStage::Joined, false);
+
+        let clear = Hsla::transparent_black().to_hex();
+        let rise = Theme::matcha().light.neutral_soft.to_hex();
+        assert!(shown(
+            cx,
+            format!("icon-button turn camera on fill {clear} rise {rise}")
+        ));
+        let point = bounds(cx, "icon-button turn camera on").center();
+        cx.simulate_click(point, Modifiers::none());
+        assert_eq!(presses.camera.get(), 1);
+    }
+
+    #[gpui::test]
+    fn a_camera_that_is_on_reads_turn_off_on_its_held_fill(cx: &mut TestAppContext) {
+        let on = Section {
+            camera: CameraControl::On,
+            ..section("hangout", CallStage::Joined, false)
+        };
+        let (presses, cx) = open_section(cx, on);
+
+        let fill = Theme::matcha().light.neutral_soft.to_hex();
+        assert!(shown(
+            cx,
+            format!("icon-button turn camera off fill {fill} rise {fill}")
+        ));
+        assert!(cx.debug_bounds("icon-button turn camera on").is_none());
+        let point = bounds(cx, "icon-button turn camera off").center();
+        cx.simulate_click(point, Modifiers::none());
+        assert_eq!(presses.camera.get(), 1);
+    }
+
+    #[gpui::test]
+    fn a_camera_that_is_starting_cant_be_pressed(cx: &mut TestAppContext) {
+        let starting = Section {
+            camera: CameraControl::Starting,
+            ..section("hangout", CallStage::Joined, false)
+        };
+        let (presses, cx) = open_section(cx, starting);
+
+        let point = bounds(cx, "icon-button turn camera off").center();
+        cx.simulate_click(point, Modifiers::none());
+
+        assert_eq!(presses.camera.get(), 0);
     }
 
     #[gpui::test]
@@ -403,15 +503,15 @@ mod unit_tests {
     }
 
     #[gpui::test]
-    fn the_audio_control_rests_on_its_fill_while_the_panel_is_open(cx: &mut TestAppContext) {
+    fn the_settings_control_rests_on_its_fill_while_the_panel_is_open(cx: &mut TestAppContext) {
         let open_panel = Section {
-            audio: AudioControl::PanelOpen,
+            settings: SettingsControl::PanelOpen,
             ..section("hangout", CallStage::Joined, false)
         };
         let (_, cx) = open_section(cx, open_panel);
 
         let fill = Theme::matcha().light.neutral_soft.to_hex();
-        assert!(shown(cx, format!("icon-button audio settings fill {fill} rise {fill}")));
+        assert!(shown(cx, format!("icon-button call settings fill {fill} rise {fill}")));
     }
 
     #[gpui::test]

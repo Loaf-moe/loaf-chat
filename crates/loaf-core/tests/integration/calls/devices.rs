@@ -57,7 +57,7 @@ async fn a_device_that_falls_back_mid_call_is_reported() {
         })
     );
     // The choice is kept for the next call.
-    assert_eq!(audio_of(&fixture.calls()).await.output, device_named("Headset"));
+    assert_eq!(settings_of(&fixture.calls()).await.output, device_named("Headset"));
 }
 
 #[tokio::test]
@@ -98,7 +98,7 @@ async fn a_device_the_engine_cant_move_to_stays_chosen() {
 
     fixture.calls().choose_input(device_named("Headset"));
 
-    assert_eq!(audio_of(&fixture.calls()).await.input, device_named("Headset"));
+    assert_eq!(settings_of(&fixture.calls()).await.input, device_named("Headset"));
     assert_eq!(fixture.device.media.chosen().0, DeviceChoice::SystemDefault);
 }
 

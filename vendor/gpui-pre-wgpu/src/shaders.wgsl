@@ -1461,23 +1461,30 @@ fn fs_poly_sprite(input: PolySpriteVarying) -> @location(0) vec4<f32> {
 }
 
 // --- surfaces --- //
+// An I420 video frame: Y at full size, U and V at half, each an R8 texture.
+// `yuv_to_rgb_*` are the rows of a 3x4 matrix that applies the frame's range
+// and colour matrix in one step (`VideoFrame::rgb_from_yuv`). `bounds` is the
+// part of the picture that shows, with rounded corners; the whole picture lies
+// over `picture_bounds`, and `texture_u` and `texture_v` take a point of it to
+// the frame's texture, turned and flipped (`VideoRotation::texture_rows`).
 
 struct SurfaceParams {
     bounds: Bounds,
     content_mask: Bounds,
+    picture_bounds: Bounds,
+    corner_radii: Corners,
+    texture_u: vec4<f32>,
+    texture_v: vec4<f32>,
+    yuv_to_rgb_r: vec4<f32>,
+    yuv_to_rgb_g: vec4<f32>,
+    yuv_to_rgb_b: vec4<f32>,
 }
 
 @group(1) @binding(0) var<uniform> surface_locals: SurfaceParams;
 @group(1) @binding(1) var t_y: texture_2d<f32>;
-@group(1) @binding(2) var t_cb_cr: texture_2d<f32>;
-@group(1) @binding(3) var s_surface: sampler;
-
-const ycbcr_to_RGB = mat4x4<f32>(
-    vec4<f32>( 1.0000f,  1.0000f,  1.0000f, 0.0),
-    vec4<f32>( 0.0000f, -0.3441f,  1.7720f, 0.0),
-    vec4<f32>( 1.4020f, -0.7141f,  0.0000f, 0.0),
-    vec4<f32>(-0.7010f,  0.5291f, -0.8860f, 1.0),
-);
+@group(1) @binding(2) var t_u: texture_2d<f32>;
+@group(1) @binding(3) var t_v: texture_2d<f32>;
+@group(1) @binding(4) var s_surface: sampler;
 
 struct SurfaceVarying {
     @builtin(position) position: vec4<f32>,
@@ -1491,17 +1498,26 @@ fn vs_surface(@builtin(vertex_index) vertex_id: u32) -> SurfaceVarying {
     var out = SurfaceVarying();
     let clipped = clip_to_mask(unit_vertex, surface_locals.bounds, surface_locals.content_mask);
     out.position = to_device_position_impl(clipped.position);
-    // The whole texture is copied, so sample at the vertex's position within the unclipped bounds.
-    out.texture_position = clipped.unit_vertex;
+    let picture = surface_locals.picture_bounds;
+    let within_picture = vec3<f32>((clipped.position - picture.origin) / picture.size, 1.0);
+    out.texture_position = vec2<f32>(
+        dot(surface_locals.texture_u.xyz, within_picture),
+        dot(surface_locals.texture_v.xyz, within_picture));
     return out;
 }
 
 @fragment
 fn fs_surface(input: SurfaceVarying) -> @location(0) vec4<f32> {
-    let y_cb_cr = vec4<f32>(
+    let yuv = vec4<f32>(
         textureSampleLevel(t_y, s_surface, input.texture_position, 0.0).r,
-        textureSampleLevel(t_cb_cr, s_surface, input.texture_position, 0.0).rg,
+        textureSampleLevel(t_u, s_surface, input.texture_position, 0.0).r,
+        textureSampleLevel(t_v, s_surface, input.texture_position, 0.0).r,
         1.0);
 
-    return ycbcr_to_RGB * y_cb_cr;
+    let rgb = vec3<f32>(
+        dot(surface_locals.yuv_to_rgb_r, yuv),
+        dot(surface_locals.yuv_to_rgb_g, yuv),
+        dot(surface_locals.yuv_to_rgb_b, yuv));
+    let distance = quad_sdf(input.position.xy, surface_locals.bounds, surface_locals.corner_radii);
+    return blend_color(vec4<f32>(saturate(rgb), 1.0), saturate(0.5 - distance));
 }

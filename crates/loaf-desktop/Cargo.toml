@@ -58,6 +58,10 @@ rand = "0.10.4"
 secret-service = { version = "5.2", default-features = false }
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "settings"] }
 zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-async-io-crypto-rust"] }
+# Camera capture through Video4Linux. Pinned: version 0.14.0 was read.
+v4l = "=0.14.0"
+# Names the system's error numbers the camera's failures are told apart by.
+libc = "0.2"
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dev-dependencies]
 # Builds the HTTP status a LiveKit signal error carries, in the adapter's tests.
