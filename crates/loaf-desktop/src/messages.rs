@@ -15,6 +15,7 @@ use loaf_core::session::{
     AccountError, BrowserError, DiscoverError, EmptyFields, FinishError, NotStarted, PasswordError, Refusal,
     RestoreError, Unreachable,
 };
+use loaf_core::settings::SettingsFailure;
 use loaf_core::timeline::{Date, LoadError, SendError, Timestamp};
 use semver::Version;
 
@@ -1003,6 +1004,49 @@ fn request_cause<'error>(server: &str, cause: impl Into<RequestCause<'error>>) -
             refusal.message.trim_end_matches('.')
         ),
         RequestCause::Sdk(message) => message.trim_end_matches('.').to_owned(),
+    }
+}
+
+// Settings.
+
+/// The title bar's button that opens and closes Settings, and the dialog's
+/// name.
+pub const SETTINGS: &str = "Settings";
+/// The button that closes Settings.
+pub const CLOSE_SETTINGS: &str = "Close settings";
+/// The appearance section, in the list and as its header.
+pub const APPEARANCE: &str = "appearance";
+/// The choice of light or dark.
+pub const MODE: &str = "mode";
+/// Mode light.
+pub const LIGHT: &str = "light";
+/// Mode dark.
+pub const DARK: &str = "dark";
+/// The mode and the motion that follow the desktop.
+pub const SYSTEM: &str = "system";
+/// The line under "mode".
+pub const MODE_LINE: &str = "System follows your desktop.";
+/// The choice of theme.
+pub const THEME: &str = "theme";
+/// The choice of how much moves.
+pub const MOTION: &str = "motion";
+/// Motion full.
+pub const FULL: &str = "full";
+/// Motion reduced.
+pub const REDUCED: &str = "reduced";
+/// The line under "motion".
+pub const MOTION_LINE: &str = "Reduced shows changes at once, without movement.";
+/// The banner's title when settings.json couldn't be read.
+pub const COULDNT_READ_SETTINGS: &str = "couldn't read settings.json";
+/// The banner's title when settings.json couldn't be saved.
+pub const COULDNT_SAVE_SETTINGS: &str = "couldn't save settings.json";
+
+/// The banner for `failure`: its title, and the cause as a sentence.
+#[must_use]
+pub fn settings_failure(failure: &SettingsFailure) -> (&'static str, String) {
+    match failure {
+        SettingsFailure::Read(error) => (COULDNT_READ_SETTINGS, sentence(&error.cause)),
+        SettingsFailure::Write(error) => (COULDNT_SAVE_SETTINGS, sentence(&error.cause)),
     }
 }
 

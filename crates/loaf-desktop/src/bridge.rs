@@ -16,7 +16,7 @@ use loaf_core::core::{Core, CoreConfig, StartError};
 use loaf_core::ports::secret_store::SecretStoreError;
 use loaf_core::rooms::{LiveList, RoomId, Rooms, SyncState, VectorDiff};
 use loaf_core::session::{Account, Ended, Profile, SessionState, UserId};
-use loaf_core::settings::SettingsState;
+use loaf_core::settings::{Settings, SettingsState};
 use loaf_core::timeline::{QueueError, Timeline, TimelineRow, TimelineState, Unsent};
 
 use crate::platform::media_engine::PictureFrames;
@@ -71,8 +71,8 @@ impl Bridge {
     }
 
     /// The app's settings as an entity, updated as the core publishes them.
-    pub fn observe_settings(&self, cx: &mut App) -> Entity<ObservedSettings> {
-        let mut states = self.core.settings().state();
+    pub fn observe_settings(settings: &Settings, cx: &mut App) -> Entity<ObservedSettings> {
+        let mut states = settings.state();
         Latest::follow(states.get(), async move || states.next().await, cx)
     }
 

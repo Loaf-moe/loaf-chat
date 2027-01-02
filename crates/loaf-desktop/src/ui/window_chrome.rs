@@ -8,7 +8,7 @@ mod linux;
 mod macos;
 
 use gpui::{
-    AnyElement, App, Div, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, RenderOnce,
+    AnyElement, App, Div, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, RenderOnce,
     Styled as _, Window, div, px,
 };
 
@@ -20,7 +20,7 @@ use crate::ui::theme::SPACE_2;
 pub use linux::Desktop;
 
 /// How tall the chrome is, and the title bar row under it.
-const HEIGHT: f32 = 44.0;
+pub const HEIGHT: Pixels = px(44.0);
 
 /// What tests find the chrome by.
 pub const SELECTOR: &str = "window chrome";
@@ -68,7 +68,7 @@ fn trailing_alone(control: AnyElement) -> Div {
         .absolute()
         .top_0()
         .right_0()
-        .h(px(HEIGHT))
+        .h(HEIGHT)
         .flex()
         .items_center()
         .pr(SPACE_2)
@@ -86,6 +86,6 @@ impl RenderOnce for TitleBarRow {
             .debug_selector(|| "title-bar-row".to_owned())
             .flex_none()
             .w_full()
-            .h(px(HEIGHT))
+            .h(HEIGHT)
     }
 }

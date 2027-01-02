@@ -121,7 +121,7 @@ fn title_bar(trailing: Option<AnyElement>, cx: &App) -> impl IntoElement {
         .flex_col()
         .child(
             TitleBar::new()
-                .h(px(HEIGHT))
+                .h(HEIGHT)
                 .bg(gpui::transparent_black())
                 .border_0()
                 .children(trailing),
@@ -299,7 +299,7 @@ mod unit_tests {
         let control = bounds(cx, "control");
         let window = cx.update(|window, _| window.viewport_size());
         assert_eq!(control.right(), window.width - SPACE_2);
-        assert!(control.bottom() <= px(super::HEIGHT));
+        assert!(control.bottom() <= super::HEIGHT);
         cx.simulate_click(control.center(), Modifiers::none());
         assert_eq!(page.read_with(cx, |page, _| page.clicks), 1);
     }
@@ -314,7 +314,7 @@ mod unit_tests {
         let window = cx.update(|window, _| window.viewport_size());
         // The window buttons, or `space-2`, come after it.
         assert!(control.right() <= window.width - SPACE_2);
-        assert!(control.bottom() <= px(super::HEIGHT));
+        assert!(control.bottom() <= super::HEIGHT);
         cx.simulate_click(control.center(), Modifiers::none());
         assert_eq!(page.read_with(cx, |page, _| page.clicks), 1);
     }

@@ -36,6 +36,7 @@ pub use bridge::{
     Bridge, BridgeError, Latest, ObservedCall, ObservedProfile, ObservedRows, ObservedSettings, ObservedSync,
 };
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+pub use features::settings::SETTINGS_KEYSTROKE;
 pub use features::sign_in::LOAF_MOE;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use platform::media_engine::{PictureFrames, PictureSubscription, Wanted};

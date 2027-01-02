@@ -35,6 +35,7 @@ use loaf_core::rooms::{Channel, DirectRow, LiveList, Participant, RoomId, Rooms,
 use loaf_core::session::{Account, Ended, UserId};
 
 use crate::bridge::{Bridge, ObservedCall, ObservedProfile, ObservedRows, ObservedSync, VoicesChange};
+use crate::features::settings::{SettingsButton, SettingsDialog};
 use crate::messages;
 use crate::ui::banner::{Banner, BannerTone};
 use crate::ui::call_section::{CallSection, SettingsControl};
@@ -44,7 +45,7 @@ use crate::ui::row_list::{LabelSecondaryClick, ListEntry, RowListState, RowOpeni
 use crate::ui::space_rail::{self, RailItem, SpaceRail};
 use crate::ui::surface::Surface;
 use crate::ui::text::{Text, TextStyle, Tone};
-use crate::ui::theme::SPACE_2;
+use crate::ui::theme::{SPACE_1, SPACE_2};
 use crate::ui::video::Fit;
 use crate::ui::window_chrome::TitleBarRow;
 use crate::updates::Updates;
@@ -102,6 +103,10 @@ pub struct Shell {
     toasts: Entity<Toasts>,
     /// The title bar's update button, which the window's chrome draws.
     update_button: Entity<UpdateButton>,
+    /// Settings, drawn over the shell while open.
+    settings: Entity<SettingsDialog>,
+    /// The title bar's gear, which the window's chrome draws.
+    settings_button: Entity<SettingsButton>,
     /// The panel over the profile card: the call settings or the share
     /// settings, and whether it is open.
     foot_panel: FootPanel,
@@ -487,6 +492,7 @@ impl Shell {
                 }),
             ];
             let call_shown = call.read(cx).status().clone();
+            let settings = cx.new(SettingsDialog::new);
             let mut shell = Self {
                 account,
                 rooms,
@@ -497,6 +503,8 @@ impl Shell {
                 call_channels: HashMap::new(),
                 toasts: cx.new(|_| Toasts::default()),
                 update_button: cx.new(UpdateButton::new),
+                settings_button: cx.new(|cx| SettingsButton::new(settings.clone(), cx)),
+                settings,
                 foot_panel: FootPanel::Unopened,
                 reading_devices: None,
                 volume: VolumeShown::None,
@@ -519,9 +527,20 @@ impl Shell {
         }))
     }
 
-    /// The title bar's update button, for the window's chrome to draw.
-    pub const fn update_button(&self) -> &Entity<UpdateButton> {
-        &self.update_button
+    /// The title bar's controls, for the window's chrome to draw: the
+    /// update button, then the gear.
+    pub fn draw_title_bar_controls(&self) -> impl IntoElement + use<> {
+        div()
+            .flex()
+            .items_center()
+            .gap(SPACE_1)
+            .child(self.update_button.clone())
+            .child(self.settings_button.clone())
+    }
+
+    /// Opens Settings.
+    pub fn open_settings(&self, cx: &mut App) {
+        self.settings.update(cx, SettingsDialog::open);
     }
 
     /// Shows the update's failure the person should know of, until they
@@ -1420,7 +1439,8 @@ impl Render for Shell {
                                 drop(measured.update(cx, |shell, cx| shell.fit_foot(height, cx)));
                             });
                         }),
-                ),
+                )
+                .child(self.settings.clone()),
         )
     }
 }

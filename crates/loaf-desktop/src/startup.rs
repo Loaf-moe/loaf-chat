@@ -28,6 +28,7 @@ use tracing_subscriber::{EnvFilter, fmt};
 
 use crate::app::{Home, Root};
 use crate::bridge::{Bridge, BridgeError};
+use crate::features::settings;
 use crate::features::sign_in::LOAF_MOE;
 use crate::identity::{APP_NAME, BUNDLE_ID};
 use crate::messages;
@@ -291,6 +292,7 @@ fn titlebar() -> TitlebarOptions {
 pub fn init(cx: &mut App) {
     gpui_component::init(cx);
     Theme::register(cx);
+    settings::bind_shortcut(cx);
     if let Err(error) = fonts::register(cx) {
         tracing::error!(%error, "fonts");
     }

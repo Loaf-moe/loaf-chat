@@ -143,22 +143,22 @@ impl Render for Root {
                 .into_any_element()
             }
         };
-        // The shell's update button sits in the chrome, which takes the
+        // The shell's title bar controls sit in the chrome, which takes the
         // title bar's clicks.
-        let update_button = if let Self::Started {
+        let controls = if let Self::Started {
             page: Page::Shell(shell),
             settings: _,
             session: _,
             _observing: _,
         } = self
         {
-            Some(shell.read(cx).update_button().clone())
+            Some(shell.read(cx).draw_title_bar_controls())
         } else {
             None
         };
         let chrome = WindowChrome::default();
-        let chrome = match update_button {
-            Some(button) => chrome.trailing(button),
+        let chrome = match controls {
+            Some(controls) => chrome.trailing(controls),
             None => chrome,
         };
         div().relative().size_full().child(content).child(chrome)
@@ -224,7 +224,7 @@ impl Root {
     /// Keeps the bridge for the app and follows its session.
     fn from_bridge(bridge: Bridge, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let session = bridge.observe_session(cx);
-        let settings = bridge.observe_settings(cx);
+        let settings = Bridge::observe_settings(bridge.core().settings(), cx);
         cx.set_global(bridge);
         let page = Self::build_page(&session, window, cx);
         let observing = [
@@ -294,6 +294,19 @@ impl Root {
             (first_sync.account().clone(), first_sync.sync().clone())
         };
         Self::build_signed_in_page(account, sync, window, cx).unwrap_or(Page::Ending)
+    }
+
+    /// Opens Settings, which is there once the shell is.
+    pub fn open_settings(&self, cx: &mut App) {
+        if let Self::Started {
+            page: Page::Shell(shell),
+            settings: _,
+            session: _,
+            _observing: _,
+        } = self
+        {
+            shell.update(cx, |shell, cx| shell.open_settings(cx));
+        }
     }
 
     /// The first-sync page; `None` while another page, or none, is shown.

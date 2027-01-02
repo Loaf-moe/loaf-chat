@@ -617,11 +617,13 @@ pub fn wait_for(cx: &mut VisualTestContext, label: &str) {
 }
 
 /// Runs the app until it no longer shows `label`, letting the app's own
-/// timers run too, so what fades out can go; fails when it still shows it.
+/// timers run and drawing each frame, which the test window doesn't ask
+/// for, so what fades out can go; fails when it still shows it.
 #[track_caller]
 pub fn wait_until_gone(cx: &mut VisualTestContext, label: &str) {
     let gone = holds_in_time(cx, |cx| {
         cx.executor().advance_clock(Duration::from_millis(20));
+        cx.update(|window, _| window.refresh());
         cx.run_until_parked();
         !is_shown(cx, label)
     });
