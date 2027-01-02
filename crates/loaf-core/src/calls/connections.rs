@@ -775,14 +775,7 @@ impl Connections {
             }
             // Every connection of the call shares its sound, and each
             // says so.
-            MediaEvent::PlaybackStopped(stopped) => {
-                tracing::error!(
-                    output = ?stopped.output,
-                    reason = stopped.reason,
-                    "the call's sound stopped playing"
-                );
-                self.playback_stopped = Some(stopped);
-            }
+            MediaEvent::PlaybackStopped(stopped) => self.keep_playback_stop(stopped),
             MediaEvent::PlaybackResumed => self.playback_stopped = None,
             MediaEvent::InputsChanged => {
                 if matches!(
@@ -805,6 +798,16 @@ impl Connections {
             | MediaEvent::ShareEnded
             | MediaEvent::Pictures(_) => {}
         }
+    }
+
+    /// Keeps that the call's sound `stopped` playing, for the app to show.
+    fn keep_playback_stop(&mut self, stopped: PlaybackStopped) {
+        tracing::error!(
+            output = ?stopped.output,
+            reason = stopped.reason,
+            "the call's sound stopped playing"
+        );
+        self.playback_stopped = Some(stopped);
     }
 
     /// Gives up on every try under way, stops taking keys and turns the
