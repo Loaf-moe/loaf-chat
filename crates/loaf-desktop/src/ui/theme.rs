@@ -98,6 +98,8 @@ pub struct Scheme {
     pub on_accent: Hsla,
     /// The emphasised heading word on `surface_ink`.
     pub accent_on_ink: Hsla,
+    /// The dim layer over the window behind a dialog.
+    pub scrim: Hsla,
     /// Selected text's highlight.
     pub selection: Hsla,
     /// Selected text.
@@ -198,6 +200,7 @@ impl Theme {
                 accent_soft: color(0x00f9_e0d8),
                 on_accent: color(0x00ff_ffff),
                 accent_on_ink: color(0x00f0_876b),
+                scrim: rgba(0x0f1f_1866).into(),
                 selection: color(0x00f0_bfae),
                 on_selection: color(0x001f_3a2d),
                 success: color(0x0017_6b61),
@@ -237,6 +240,7 @@ impl Theme {
                 accent_soft: color(0x004a_2014),
                 on_accent: color(0x0026_0c04),
                 accent_on_ink: color(0x00f4_a38c),
+                scrim: rgba(0x0000_008c).into(),
                 selection: color(0x008a_3a24),
                 on_selection: color(0x00f7_f5ea),
                 success: color(0x005c_c4b3),
@@ -398,9 +402,22 @@ mod unit_tests {
         serde_json::from_str(include_str!("../../design/tokens.json")).unwrap()
     }
 
-    /// `#rrggbb` as a colour.
+    /// `#rrggbb`, or `rgba(r, g, b, a)` with its alpha to the nearest step
+    /// in 255, as a colour.
+    #[expect(clippy::float_arithmetic, reason = "CSS channels are out of 255")]
     fn hex(text: &str) -> Hsla {
-        Rgba::try_from(text).unwrap().into()
+        let Some(parts) = text.strip_prefix("rgba(").and_then(|rest| rest.strip_suffix(')')) else {
+            return Rgba::try_from(text).unwrap().into();
+        };
+        let parts: Vec<f32> = parts.split(',').map(|part| part.trim().parse().unwrap()).collect();
+        let alpha = (parts[3] * 255.0).round();
+        Rgba {
+            r: parts[0] / 255.0,
+            g: parts[1] / 255.0,
+            b: parts[2] / 255.0,
+            a: alpha / 255.0,
+        }
+        .into()
     }
 
     /// `color` as it comes out of a gpui-component theme config.
@@ -435,6 +452,7 @@ mod unit_tests {
             "accent-soft" => scheme.accent_soft,
             "on-accent" => scheme.on_accent,
             "accent-on-ink" => scheme.accent_on_ink,
+            "scrim" => scheme.scrim,
             "selection" => scheme.selection,
             "on-selection" => scheme.on_selection,
             "success" => scheme.success,
