@@ -57,7 +57,13 @@ impl PanePicture {
     fn tile(&self, person: &GridPerson, on_secondary_click: Option<&OnTileSecondaryClick>) -> VideoTile {
         let (name, voice) = match self.picture.kind {
             PictureKind::Camera => (person.name.clone(), person.voice),
-            PictureKind::Screen => (messages::screen_of(&person.name).into(), VoiceMark::Quiet),
+            PictureKind::Screen => {
+                let name = match self.picture.sender {
+                    PictureSender::ThisDevice => messages::YOUR_SCREEN.into(),
+                    PictureSender::AnotherDevice => messages::screen_of(&person.name).into(),
+                };
+                (name, VoiceMark::Quiet)
+            }
         };
         // A picture with no frames stays on its avatar.
         let feed = self.feed.clone().unwrap_or_default();

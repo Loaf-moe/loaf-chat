@@ -1,13 +1,13 @@
 //! The call section of the account's call, as the profile card carries it.
 
-use gpui::{App, Entity, SharedString, Window};
-use loaf_core::calls::{Call, CallConnection, CallSettings, CallStatus, CameraState};
+use gpui::{App, Entity, SharedString};
+use loaf_core::calls::{Call, CallConnection, CallSettings, CallStatus, CameraState, ScreenSharing, ShareState};
 use loaf_core::ports::media_engine::MediaEncryption;
 
 use super::call_toasts::MicrophoneTrouble;
 use crate::bridge::ObservedCall;
 use crate::ui::call_section::{
-    CallControls, CallSection, CallStage, CameraControl, MicrophoneControl, SettingsControl,
+    CallControls, CallSection, CallStage, CameraControl, MicrophoneControl, OnPress, SettingsControl, ShareControl,
 };
 
 impl From<&CameraState> for CameraControl {
@@ -17,6 +17,19 @@ impl From<&CameraState> for CameraControl {
             CameraState::Off { unseen: _ } => Self::Off,
             CameraState::Starting => Self::Starting,
             CameraState::On => Self::On,
+        }
+    }
+}
+
+impl ShareControl {
+    /// The share control of a share that stands as `share` says, on a
+    /// machine whose screen can or can't be shared, as `sharing` says.
+    const fn new(share: &ShareState, sharing: ScreenSharing) -> Self {
+        match (sharing, share) {
+            (ScreenSharing::Unavailable, _) => Self::Unavailable,
+            (ScreenSharing::Available, ShareState::Off { unshared: _ }) => Self::Off,
+            (ScreenSharing::Available, ShareState::Starting) => Self::Starting,
+            (ScreenSharing::Available, ShareState::On) => Self::Sharing,
         }
     }
 }
@@ -44,23 +57,40 @@ pub fn microphone_control(status: &CallStatus, settings: &CallSettings) -> Micro
     }
 }
 
+/// The panels a call section's controls open.
+pub struct SectionPanels {
+    /// How the call settings panel stands.
+    pub settings: SettingsControl,
+    /// Opens or closes the call settings panel.
+    pub on_settings: OnPress,
+    /// Opens or closes the share settings panel.
+    pub on_share_settings: OnPress,
+}
+
 /// The section for `call`, in the voice channel named `channel`, whose
 /// microphone stands as `microphone` says. Its mute mutes or unmutes
 /// through `calls`, its camera control turns the camera on or off through
-/// it, and its leave leaves the call through it, or abandons the join; its
-/// call settings control runs `on_settings`, and shows the panel as
-/// `settings` says.
+/// it, its share control shares the screen through it, and its leave
+/// leaves the call through it, or abandons the join. Its call settings
+/// control and, while the screen is shared, its share control open what
+/// `panels` says.
 pub fn draw_call_section(
     call: &Call,
     channel: SharedString,
     microphone: MicrophoneControl,
     calls: Entity<ObservedCall>,
-    settings: SettingsControl,
-    on_settings: impl Fn(&mut Window, &mut App) + 'static,
+    panels: SectionPanels,
+    cx: &App,
 ) -> CallSection {
-    let (in_call, with_camera) = (calls.clone(), calls.clone());
+    let SectionPanels {
+        settings,
+        on_settings,
+        on_share_settings,
+    } = panels;
+    let (in_call, with_camera, with_share) = (calls.clone(), calls.clone(), calls.clone());
     let camera = CameraControl::from(&call.camera);
-    let controls = CallControls::new(microphone, camera)
+    let share = ShareControl::new(&call.share, calls.read(cx).screen_sharing());
+    let controls = CallControls::new(microphone, camera, share)
         .settings(settings)
         .on_mute(move |_, cx| {
             let calls = calls.read(cx);
@@ -74,6 +104,12 @@ pub fn draw_call_section(
                 // Its control is disabled.
                 CameraControl::Starting => {}
             }
+        })
+        .on_share(move |window, cx| match share {
+            ShareControl::Off => with_share.read(cx).share_screen(),
+            ShareControl::Sharing => on_share_settings(window, cx),
+            // Its control is disabled.
+            ShareControl::Starting | ShareControl::Unavailable => {}
         })
         .on_settings(on_settings)
         .on_leave(move |_, cx| {
