@@ -220,8 +220,10 @@ An `UpdateDriver` over `ashpd::flatpak`:
 
 - `features/shell`: an update button in the window chrome and its popover,
   drawn with `ui/` components only (`IconButton`, `Popover`, `Progress`,
-  `Button`, `Banner`, `CodeSentence`). The Lucide `rotate-cw` icon, the one
-  the wire draws, joins the icon set.
+  `Button`, `Banner`, `CodeSentence`). The button's icon follows its
+  state, as the wires draw it: Lucide `download` while an update downloads
+  or waits on Flatpak, and `rotate-cw`, the restart, once one is in place.
+  `download` is also the icon of Settings › updates.
 - The app's `Updates` global follows the updater and holds what the UI
   reads: the notice, the failure to show, and which version's banner was
   dismissed. The UI observes the global only.

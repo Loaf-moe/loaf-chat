@@ -56,6 +56,19 @@ impl UpdateButton {
         }
     }
 
+    /// The button's icon for `notice`: the download while an update
+    /// arrives or waits on Flatpak, the restart once one is in place.
+    const fn icon(notice: &UpdateNotice) -> IconName {
+        match notice {
+            UpdateNotice::Downloading {
+                version: _,
+                progress: _,
+            }
+            | UpdateNotice::ThroughFlatpak { version: _ } => IconName::Download,
+            UpdateNotice::Ready { version: _ } => IconName::RotateCw,
+        }
+    }
+
     /// The popover's title for `notice`.
     fn title(notice: &UpdateNotice) -> String {
         match notice {
@@ -92,7 +105,7 @@ impl Render for UpdateButton {
                 progress: _
             }
         );
-        let button = IconButton::new("update", IconName::RotateCw, Self::label(&notice))
+        let button = IconButton::new("update", Self::icon(&notice), Self::label(&notice))
             .size(Size::Sm)
             .variant(if downloading {
                 IconVariant::Ghost
