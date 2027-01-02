@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 use dav1d::{PixelLayout, PlanarImageComponent, Settings};
 
 use crate::backend::{DecodeFailure, DecoderBackend};
+use crate::colour::StreamColour;
 use crate::error::BackendError;
 use crate::picture::{DecodedPicture, I420Picture, Plane, Size, Timestamp};
 use crate::software::frame_threads;
@@ -54,7 +55,12 @@ impl Av1Decoder {
 }
 
 impl DecoderBackend for Av1Decoder {
-    fn decode(&mut self, access_unit: &[u8], at: Timestamp) -> Result<Option<DecodedPicture>, DecodeFailure> {
+    fn decode(
+        &mut self,
+        access_unit: &[u8],
+        at: Timestamp,
+        colour: StreamColour,
+    ) -> Result<Option<DecodedPicture>, DecodeFailure> {
         // dav1d keeps the bytes until it has decoded them.
         let frame: Vec<u8> = access_unit.to_vec();
         // dav1d takes a frame in parts when it holds more pictures than
@@ -90,6 +96,7 @@ impl DecoderBackend for Av1Decoder {
             .and_then(|size| {
                 I420Picture::new(
                     size,
+                    colour.of_pictures(size),
                     plane(PlanarImageComponent::Y),
                     plane(PlanarImageComponent::U),
                     plane(PlanarImageComponent::V),
@@ -113,7 +120,11 @@ mod unit_tests {
 
         let pictures: Vec<_> = samples::frames(samples::AV1)
             .into_iter()
-            .filter_map(|frame| decoder.decode(frame, Timestamp::from_micros(0)).unwrap())
+            .filter_map(|frame| {
+                decoder
+                    .decode(frame, Timestamp::from_micros(0), StreamColour::UNSTATED)
+                    .unwrap()
+            })
             .collect();
 
         assert_eq!(pictures.len(), samples::FRAMES);
@@ -132,14 +143,18 @@ mod unit_tests {
         let mut alone = Av1Decoder::open().unwrap();
         let wanted: Vec<_> = frames[..2]
             .iter()
-            .filter_map(|frame| alone.decode(frame, Timestamp::from_micros(0)).unwrap())
+            .filter_map(|frame| {
+                alone
+                    .decode(frame, Timestamp::from_micros(0), StreamColour::UNSTATED)
+                    .unwrap()
+            })
             .collect();
         let Some(DecodedPicture::I420(second)) = wanted.get(1) else {
             panic!("expected two I420 pictures, got {wanted:?}");
         };
         let mut decoder = Av1Decoder::open().unwrap();
 
-        let both = decoder.decode(&frames[..2].concat(), Timestamp::from_micros(0));
+        let both = decoder.decode(&frames[..2].concat(), Timestamp::from_micros(0), StreamColour::UNSTATED);
 
         let Ok(Some(DecodedPicture::I420(picture))) = both else {
             panic!("expected an I420 picture, got {both:?}");
@@ -149,14 +164,19 @@ mod unit_tests {
             "the picture isn't the second one"
         );
         // The decoder is left ready for the frames that follow.
-        assert!(decoder.decode(frames[2], Timestamp::from_micros(0)).unwrap().is_some());
+        assert!(
+            decoder
+                .decode(frames[2], Timestamp::from_micros(0), StreamColour::UNSTATED)
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[test]
     fn av1_garbage_is_malformed() {
         let mut decoder = Av1Decoder::open().unwrap();
 
-        let outcome = decoder.decode(&[0xA5; 64], Timestamp::from_micros(0));
+        let outcome = decoder.decode(&[0xA5; 64], Timestamp::from_micros(0), StreamColour::UNSTATED);
 
         assert!(matches!(outcome, Err(DecodeFailure::Malformed)), "{outcome:?}");
     }

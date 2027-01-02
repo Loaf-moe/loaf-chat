@@ -193,11 +193,15 @@ side. Loaf uses both.
 
 ### The screen share
 
-Screen share on macOS keeps the encoder it has: H.264 through the fork's
-VideoToolbox encoder, VP8 in software past the 4096 pixels the hardware
-takes. That is hardware first with a software fallback, through
-libwebrtc, which meets Chris's rule. Receiving a screen share goes
-through `loaf-codecs` like any video.
+A screen share is sent the way the camera is, on every system: its
+pictures go to `loaf_codecs::Encoder` on a thread of the share's, and
+LiveKit sends the H.264 as it is (Chris, 2027-01-01: "I want a unified
+encode and playback system... Loaf codec's job is to own the process").
+There is one pipeline, `media_engine/share/picture.rs`; a system differs
+only in how its capture hands over a picture (a pixel buffer on macOS, a
+GPU buffer or NV12 in memory on Linux). libwebrtc encodes no video of
+Loaf's. Receiving a screen share goes through `loaf-codecs` like any
+video.
 
 ## The crate
 
@@ -208,8 +212,8 @@ crates above and nothing of LiveKit, GPUI or Matrix.
 
 - `Codec`: `H264`, `Vp8`, `Vp9`, `Av1`.
 - `Encoder::open(EncoderConfig) -> Result<Encoder, EncoderError>`, with
-  `EncoderConfig::new(size, frame_rate, bitrate)`. H.264 only: it is the
-  only codec Loaf sends.
+  `EncoderConfig::new(size, colour, frame_rate, bitrate)`. H.264 only: it
+  is the only codec Loaf sends.
   - `encode(&CapturedPicture, Keyframe) -> Result<EncodedFrame, EncoderError>`
   - `set_bitrate(Bitrate)`
   - `EncodedFrame`: Annex B bytes with 4-byte start codes, and whether it
@@ -226,6 +230,52 @@ crates above and nothing of LiveKit, GPUI or Matrix.
   - I420 planes in memory, from the software decoders
 - `Keyframe` is an enum (`Forced`, `AsNeeded`), not a bool.
 - Names here are working names; the plan fixes them.
+
+### Colour
+
+Added 2026-12-30 with the Linux screen share. No part of the pipeline
+picks a colour for a picture: what makes a picture says how its samples
+stand for colours, and that travels with it to the stream and to the draw.
+
+- `Colour { matrix, range }`, with `Matrix` one of `Bt601`, `Bt709`,
+  `Bt2020`, `Smpte240m` and `Range` one of `Limited`, `Full`. Neither has
+  a default.
+- Every picture type has one and can't be built without it:
+  `Nv12Picture::new(size, colour, ..)`, `I420Picture::new(size, colour, ..)`,
+  `GpuPicture::of_yuv(.., colour)` (`of_rgb` for RGB, which has no matrix).
+  A macOS `PixelBuffer` is built with `TryFrom<CVPixelBuffer>`, which reads
+  the range from the pixel format and the matrix from the buffer's
+  `CVImageBufferYCbCrMatrix` attachment, and fails with
+  `PixelBufferError::{NotNv12, NoMatrix, MatrixNotDrawn}`.
+- An encoder is opened for one colour and writes it into the stream (the
+  H.264 VUI). A picture of another colour is refused with
+  `EncoderError::OtherColour { opened, given }`; the desktop's encoder
+  thread opens a new encoder when the size or the colour changes. A
+  backend that can't write a matrix fails to open with
+  `BackendError::MatrixNotWritten` and the next backend is tried.
+- A decoder reads the colour its stream states (the H.264 SPS VUI, the VP9
+  frame header, the AV1 sequence header; VP8 is BT.601 limited by RFC
+  6386) and every decoded picture carries it. A stream that names a matrix
+  Loaf doesn't draw is refused with `DecoderError::MatrixNotDrawn { codec,
+  matrix }`.
+- **The one rule.** A received stream may state no matrix or no range.
+  What it leaves out is taken in one function,
+  `Colour::of_an_unlabelled_stream`: BT.601 up to 576 rows and BT.709
+  above, limited range. This is the convention H.273 names for unlabelled
+  video, and it is the only place a colour is not read from its source.
+- Pictures carry the matrix and the range, not primaries or transfer. The
+  software encoder writes those two as unspecified; VA-API and NVENC write
+  the matrix's own standard.
+- The draw reads the picture's colour. GPUI's `YuvMatrix` has the same four
+  variants and, like `YuvRange`, no default, and a macOS pixel buffer is
+  drawn with the matrix its `SurfaceSource::Surface` carries.
+- Captures: the Linux camera's colour is what V4L2 says of its format
+  (`colorspace` and `quantization`, each by the kernel's default mapping
+  where the driver leaves it at the default). The `v4l` crate doesn't
+  expose `ycbcr_enc`, so a driver that sets a matrix other than its colour
+  space's default isn't seen. The macOS camera and screen capture read the
+  buffer's attachment; a camera whose buffers name no matrix is reported
+  as `CameraError::WrongFormat`.
 
 ### Which backend runs
 
@@ -428,8 +478,9 @@ toolchain that ships with Xcode.
 
 ### macOS
 
-Unchanged. VideoToolbox decodes into a pixel buffer, which the Metal
-renderer already draws with no copy. Software-decoded I420 is uploaded as
+VideoToolbox decodes into a pixel buffer, which the Metal renderer draws
+with no copy, with the matrix the stream states (it drew every pixel
+buffer as BT.601 before 2026-12-30). Software-decoded I420 is uploaded as
 today.
 
 ### Linux

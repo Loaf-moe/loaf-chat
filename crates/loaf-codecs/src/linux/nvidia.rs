@@ -12,6 +12,7 @@ use kodecs_nvenc::decode;
 use kodecs_nvenc::encode::{self, Color, Force, Framerate, Profile, Rate};
 
 use crate::backend::{DecodeFailure, DecoderBackend, EncoderBackend};
+use crate::colour::{Colour, Matrix, Range, StreamColour};
 use crate::encoder::{EncodedFrame, EncoderConfig, FrameKind, Keyframe};
 use crate::error::BackendError;
 use crate::linux::packed::packed_of;
@@ -57,7 +58,7 @@ impl NvidiaEncoder {
                 bitrate,
                 buffer: bitrate.div_ceil(BUFFER_AS_A_FRACTION_OF_A_SECOND),
             },
-            Color::BT709,
+            stream_colour_of(config.colour())?,
         );
         Ok(Self {
             encoder: encode::Encoder::open(&card, &settings)?,
@@ -134,8 +135,33 @@ impl NvidiaDecoder {
     }
 }
 
+/// `colour` as NVENC states it in its stream, with the primaries and the
+/// transfer curve of the matrix's own standard: NVENC states all three or
+/// none.
+fn stream_colour_of(colour: Colour) -> Result<Color, BackendError> {
+    let limited = match colour.matrix {
+        Matrix::Bt601 => Color::BT601,
+        Matrix::Bt709 => Color::BT709,
+        Matrix::Bt2020 => Color {
+            matrix: encode::Matrix::Bt2020,
+            primaries: encode::Primaries::Bt2020,
+            ..Color::BT709
+        },
+        Matrix::Smpte240m => return Err(BackendError::MatrixNotWritten { matrix: colour.matrix }),
+    };
+    Ok(Color {
+        full_range: colour.range == Range::Full,
+        ..limited
+    })
+}
+
 impl DecoderBackend for NvidiaDecoder {
-    fn decode(&mut self, access_unit: &[u8], at: Timestamp) -> Result<Option<DecodedPicture>, DecodeFailure> {
+    fn decode(
+        &mut self,
+        access_unit: &[u8],
+        at: Timestamp,
+        colour: StreamColour,
+    ) -> Result<Option<DecodedPicture>, DecodeFailure> {
         let shown_at = u64::try_from(at.micros()).unwrap_or(0);
         self.decoder
             .decode(access_unit, shown_at)
@@ -154,7 +180,7 @@ impl DecoderBackend for NvidiaDecoder {
             .buffer
             .download(&mut bytes)
             .map_err(|error| DecodeFailure::Backend(error.into()))?;
-        Nv12Picture::from_packed(bytes, size)
+        Nv12Picture::from_packed(bytes, size, colour.of_pictures(size))
             .ok_or(BackendError::NotEightBit420)
             .map(|in_memory| Some(DecodedPicture::Nv12(in_memory)))
             .map_err(DecodeFailure::Backend)
@@ -164,6 +190,7 @@ impl DecoderBackend for NvidiaDecoder {
 #[cfg(test)]
 mod unit_tests {
     use super::*;
+    use crate::colour::StreamColour;
     use crate::picture::{I420Picture, Nv12Picture};
     use crate::samples::{self, assert_close, config, gradient, software_stream};
     use crate::software::av1::Av1Decoder;
@@ -177,12 +204,15 @@ mod unit_tests {
     ) -> Vec<Nv12Picture> {
         frames
             .into_iter()
-            .filter_map(
-                |frame| match decoder.decode(frame, Timestamp::from_micros(0)).unwrap() {
+            .filter_map(|frame| {
+                match decoder
+                    .decode(frame, Timestamp::from_micros(0), StreamColour::UNSTATED)
+                    .unwrap()
+                {
                     Some(DecodedPicture::Nv12(picture)) => Some(picture),
                     _ => None,
-                },
-            )
+                }
+            })
             .collect()
     }
 
@@ -190,12 +220,15 @@ mod unit_tests {
     fn software_pictures(mut decoder: Box<dyn DecoderBackend>, sample: &[u8]) -> Vec<I420Picture> {
         samples::frames(sample)
             .into_iter()
-            .filter_map(
-                |frame| match decoder.decode(frame, Timestamp::from_micros(0)).unwrap() {
+            .filter_map(|frame| {
+                match decoder
+                    .decode(frame, Timestamp::from_micros(0), StreamColour::UNSTATED)
+                    .unwrap()
+                {
                     Some(DecodedPicture::I420(picture)) => Some(picture),
                     _ => None,
-                },
-            )
+                }
+            })
             .collect()
     }
 
@@ -210,7 +243,9 @@ mod unit_tests {
             let source = gradient(size, frame);
             let output = encoder.encode(&source, Keyframe::AsNeeded).unwrap().unwrap();
             assert_eq!(output.kind == FrameKind::Key, frame == 0, "frame {frame}");
-            let Some(DecodedPicture::I420(picture)) = decoder.decode(&output.data, Timestamp::from_micros(0)).unwrap()
+            let Some(DecodedPicture::I420(picture)) = decoder
+                .decode(&output.data, Timestamp::from_micros(0), StreamColour::UNSTATED)
+                .unwrap()
             else {
                 panic!("frame {frame} gave no picture");
             };

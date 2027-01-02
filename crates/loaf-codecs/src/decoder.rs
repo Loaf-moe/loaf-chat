@@ -4,9 +4,11 @@ use alloc::boxed::Box;
 use alloc::vec::{IntoIter, Vec};
 
 use crate::backend::{self, BackendName, DecodeFailure, DecoderBackend, DecoderOpener};
+use crate::colour::{MatrixNotDrawn, StreamColour};
 use crate::encoder::FrameKind;
 use crate::error::{BackendFailure, DecoderError};
 use crate::picture::{Codec, DecodedPicture, Timestamp};
+use crate::stream_colour;
 
 /// What came of decoding one frame.
 #[derive(Debug)]
@@ -35,6 +37,8 @@ pub struct Decoder {
     /// Whether the frames so far lead back to a keyframe the open decoder
     /// was given.
     chain: Chain,
+    /// What the stream's last keyframe said of its pictures' colour.
+    colour: StreamColour,
 }
 
 /// Whether a decoder can decode a frame that builds on the ones before.
@@ -67,6 +71,7 @@ impl Decoder {
                 current,
                 untried,
                 chain: Chain::Broken,
+                colour: StreamColour::UNSTATED,
             }),
             None => Err(DecoderError::NoDecoder { codec, tried }),
         }
@@ -84,13 +89,25 @@ impl Decoder {
     ///
     /// # Errors
     /// [`DecoderError::Malformed`] for bytes that are no frame of the
-    /// codec, and [`DecoderError::Failed`] when the backend fails and no
-    /// other opens.
+    /// codec, [`DecoderError::MatrixNotDrawn`] for a stream whose colour
+    /// matrix nothing here draws, and [`DecoderError::Failed`] when the
+    /// backend fails and no other opens.
     pub fn decode(&mut self, frame: &[u8], kind: FrameKind, at: Timestamp) -> Result<Decoded, DecoderError> {
         if self.chain == Chain::Broken && kind == FrameKind::Delta {
             return Ok(Decoded::NeedsKeyframe);
         }
-        match self.current.decode(frame, at) {
+        match stream_colour::stated_by(self.codec, frame) {
+            Ok(Some(stated)) => self.colour = stated,
+            Ok(None) => {}
+            Err(MatrixNotDrawn { code }) => {
+                self.chain = Chain::Broken;
+                return Err(DecoderError::MatrixNotDrawn {
+                    codec: self.codec,
+                    matrix: code,
+                });
+            }
+        }
+        match self.current.decode(frame, at, self.colour) {
             Ok(picture) => {
                 self.chain = Chain::Whole;
                 Ok(picture.map_or(Decoded::Pending, Decoded::Picture))
@@ -152,9 +169,14 @@ mod unit_tests {
     use std::io;
 
     use super::*;
-    use crate::backend::{DecodeFailure, DecoderBackend, DecoderOpener};
+    use crate::backend::{DecodeFailure, DecoderBackend, DecoderOpener, EncoderBackend as _};
+    use crate::colour::{Colour, Matrix, Range};
+    use crate::encoder::{EncoderConfig, Keyframe};
     use crate::error::BackendError;
     use crate::picture::unit_tests::grey_i420;
+    use crate::picture::{Bitrate, FrameRate, Size};
+    use crate::samples;
+    use crate::software::h264::SoftwareEncoder;
 
     /// How a fake decoder answers every frame.
     #[derive(Clone, Copy)]
@@ -170,7 +192,7 @@ mod unit_tests {
     }
 
     impl DecoderBackend for FakeDecoder {
-        fn decode(&mut self, _: &[u8], _: Timestamp) -> Result<Option<DecodedPicture>, DecodeFailure> {
+        fn decode(&mut self, _: &[u8], _: Timestamp, _: StreamColour) -> Result<Option<DecodedPicture>, DecodeFailure> {
             self.count.set(self.count.get().saturating_add(1));
             match self.answer {
                 Answer::Picture => Ok(Some(DecodedPicture::I420(grey_i420()))),
@@ -307,5 +329,85 @@ mod unit_tests {
         );
         assert_eq!(decoder.backend(), BackendName::VaApi);
         assert!(matches!(next, Decoded::NeedsKeyframe), "the chain of frames is broken");
+    }
+
+    /// A decoder of `codec` on the processor alone.
+    fn software(codec: Codec) -> Decoder {
+        let mut openers = backend::decoders(codec);
+        Decoder::open_among(codec, openers.split_off(openers.len().saturating_sub(1))).unwrap()
+    }
+
+    /// The colour of the picture `decoder` gives for the keyframe `frame`.
+    fn colour_decoded(decoder: &mut Decoder, frame: &[u8]) -> Colour {
+        match decoder.decode(frame, FrameKind::Key, AT).unwrap() {
+            Decoded::Picture(picture) => picture.colour(),
+            other @ (Decoded::Pending | Decoded::NeedsKeyframe) => panic!("expected a picture, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_decoded_picture_has_the_colour_its_stream_states() {
+        let size = Size::new(64, 48).unwrap();
+        let stated = Colour::new(Matrix::Bt2020, Range::Full);
+        let config = EncoderConfig::new(
+            size,
+            stated,
+            FrameRate::new(30).unwrap(),
+            Bitrate::new(500_000).unwrap(),
+        );
+        let h264 = SoftwareEncoder::open(&config)
+            .unwrap()
+            .encode(&samples::gradient_of(size, stated, 0), Keyframe::Forced)
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(colour_decoded(&mut software(Codec::H264), &h264.data), stated);
+        assert_eq!(
+            colour_decoded(&mut software(Codec::Vp9), samples::frames(samples::VP9_BT709_FULL)[0]),
+            Colour::new(Matrix::Bt709, Range::Full)
+        );
+        assert_eq!(
+            colour_decoded(&mut software(Codec::Av1), samples::frames(samples::AV1_BT2020_FULL)[0]),
+            Colour::new(Matrix::Bt2020, Range::Full)
+        );
+        // VP8 is BT.601 by its specification.
+        assert_eq!(
+            colour_decoded(&mut software(Codec::Vp8), samples::frames(samples::VP8)[0]),
+            Colour::new(Matrix::Bt601, Range::Limited)
+        );
+    }
+
+    #[test]
+    fn a_picture_of_a_stream_that_names_no_matrix_is_taken_by_its_rows() {
+        // 72 rows, and no colour space written.
+        let mut decoder = software(Codec::Vp9);
+        let frames = samples::frames(samples::VP9);
+
+        let key = colour_decoded(&mut decoder, frames[0]);
+        let Decoded::Picture(delta) = decoder.decode(frames[1], FrameKind::Delta, AT).unwrap() else {
+            panic!("expected a picture");
+        };
+
+        assert_eq!(key, Colour::new(Matrix::Bt601, Range::Limited));
+        assert_eq!(delta.colour(), key, "a delta frame's picture has its keyframe's colour");
+    }
+
+    #[test]
+    fn a_stream_whose_matrix_nothing_draws_is_refused_by_name() {
+        // A VP9 keyframe that says its samples are sRGB.
+        let srgb = [0x82, 0x49, 0x83, 0x42, 0xE0, 0, 0, 0, 0];
+
+        let error = software(Codec::Vp9).decode(&srgb, FrameKind::Key, AT).unwrap_err();
+
+        assert!(
+            matches!(
+                error,
+                DecoderError::MatrixNotDrawn {
+                    codec: Codec::Vp9,
+                    matrix: 0
+                }
+            ),
+            "{error}"
+        );
     }
 }

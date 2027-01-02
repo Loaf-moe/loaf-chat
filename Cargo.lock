@@ -5050,6 +5050,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "kodecs-pipewire"
+version = "0.3.1"
+source = "git+https://github.com/Loaf-moe/kodecs?rev=d4d250de367606152f8ce0b7ee942583eea0883d#d4d250de367606152f8ce0b7ee942583eea0883d"
+dependencies = [
+ "bitflags 2.13.2",
+ "libc",
+ "libloading 0.9.1",
+]
+
+[[package]]
 name = "kodecs-vaapi"
 version = "0.8.2"
 source = "git+https://github.com/Loaf-moe/kodecs?rev=d4d250de367606152f8ce0b7ee942583eea0883d#d4d250de367606152f8ce0b7ee942583eea0883d"
@@ -5205,7 +5215,7 @@ dependencies = [
 [[package]]
 name = "libwebrtc"
 version = "0.5.2"
-source = "git+https://github.com/Loaf-moe/rust-sdks?rev=5cf22d1ef378a4b980d7aef4c2f0a5945a74dab0#5cf22d1ef378a4b980d7aef4c2f0a5945a74dab0"
+source = "git+https://github.com/Loaf-moe/rust-sdks?rev=d7850e5c90330733ca86f23ce12f66371fe96b2a#d7850e5c90330733ca86f23ce12f66371fe96b2a"
 dependencies = [
  "block2 0.6.2",
  "cxx",
@@ -5524,6 +5534,7 @@ dependencies = [
  "gpui-pre-platform",
  "http",
  "keyring-core",
+ "kodecs-pipewire",
  "libc",
  "livekit",
  "livekit-signaling",
@@ -5549,6 +5560,7 @@ dependencies = [
  "url",
  "v4l",
  "wiremock",
+ "yuv",
  "zbus-secret-service-keyring-store",
 ]
 
@@ -11302,7 +11314,7 @@ dependencies = [
 [[package]]
 name = "webrtc-sys"
 version = "0.4.2"
-source = "git+https://github.com/Loaf-moe/rust-sdks?rev=5cf22d1ef378a4b980d7aef4c2f0a5945a74dab0#5cf22d1ef378a4b980d7aef4c2f0a5945a74dab0"
+source = "git+https://github.com/Loaf-moe/rust-sdks?rev=d7850e5c90330733ca86f23ce12f66371fe96b2a#d7850e5c90330733ca86f23ce12f66371fe96b2a"
 dependencies = [
  "cc",
  "cxx",
@@ -11316,7 +11328,7 @@ dependencies = [
 [[package]]
 name = "webrtc-sys-build"
 version = "0.3.22"
-source = "git+https://github.com/Loaf-moe/rust-sdks?rev=5cf22d1ef378a4b980d7aef4c2f0a5945a74dab0#5cf22d1ef378a4b980d7aef4c2f0a5945a74dab0"
+source = "git+https://github.com/Loaf-moe/rust-sdks?rev=d7850e5c90330733ca86f23ce12f66371fe96b2a#d7850e5c90330733ca86f23ce12f66371fe96b2a"
 dependencies = [
  "anyhow",
  "fs2",
@@ -12541,6 +12553,15 @@ dependencies = [
  "quote",
  "syn 3.0.10",
  "synstructure",
+]
+
+[[package]]
+name = "yuv"
+version = "0.8.24"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2e26498f3b7af1165e444bc9e96dd1878218e8803852c845d9db6ece517efcdd"
+dependencies = [
+ "num-traits",
 ]
 
 [[package]]

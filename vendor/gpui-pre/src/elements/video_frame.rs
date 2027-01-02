@@ -88,22 +88,25 @@ impl VideoPixels {
     }
 }
 
-/// Which YUV→RGB matrix a frame was encoded with.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+/// Which YUV→RGB matrix a frame was encoded with. There is no default:
+/// what makes a frame says which.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum YuvMatrix {
     /// ITU-R BT.601, standard definition.
     Bt601,
-    /// ITU-R BT.709, high definition. What WebRTC sends unless told otherwise.
-    #[default]
+    /// ITU-R BT.709, high definition.
     Bt709,
+    /// ITU-R BT.2020 with non-constant luminance.
+    Bt2020,
+    /// SMPTE 240M.
+    Smpte240m,
 }
 
 /// Whether a frame uses the full 0–255 range or video range (16–235 luma,
-/// 16–240 chroma).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+/// 16–240 chroma). There is no default: what makes a frame says which.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum YuvRange {
-    /// Video range, as decoders produce by default.
-    #[default]
+    /// Video range.
     Limited,
     /// Full range.
     Full,
@@ -431,6 +434,8 @@ pub fn rgb_from_yuv(matrix: YuvMatrix, range: YuvRange) -> [[f32; 4]; 3] {
     let (kr, kb) = match matrix {
         YuvMatrix::Bt601 => (0.299_f32, 0.114_f32),
         YuvMatrix::Bt709 => (0.2126, 0.0722),
+        YuvMatrix::Bt2020 => (0.2627, 0.0593),
+        YuvMatrix::Smpte240m => (0.212, 0.087),
     };
     let kg = 1.0 - kr - kb;
     let (y_scale, y_offset, c_scale) = match range {

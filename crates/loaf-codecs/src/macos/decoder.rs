@@ -7,11 +7,13 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use apple_cf::cf::{CFDictionary, CFNumber, CFString};
 use apple_cf::cm::CMFormatDescription;
+use apple_cf::cv::CVPixelBuffer as AppleCfPixelBuffer;
 use videotoolbox::{DecodedFrame, DecompressionSession};
 
 use crate::annex_b::{self, UnitKind};
 use crate::avcc;
 use crate::backend::{DecodeFailure, DecoderBackend};
+use crate::colour::StreamColour;
 use crate::error::BackendError;
 use crate::macos::bridge::{self, FULL_RANGE_NV12, FourCc, PixelBuffer, VP9};
 use crate::macos::{av1, vp9};
@@ -105,8 +107,8 @@ impl Stream {
     }
 }
 
-/// What VideoToolbox gave for a frame: its picture, or its status.
-type Output = Result<PixelBuffer, i32>;
+/// What VideoToolbox gave for a frame: its pixel buffer, or its status.
+type Output = Result<AppleCfPixelBuffer, i32>;
 
 /// One VideoToolbox session, and where its pictures arrive.
 struct Session {
@@ -147,13 +149,24 @@ impl Session {
         })
     }
 
-    /// Decodes `sample`, shown at `at`. VideoToolbox gives the picture
-    /// before its decode call returns.
-    fn decode(&self, sample: &[u8], at: Timestamp) -> Result<Option<DecodedPicture>, DecodeFailure> {
+    /// Decodes `sample`, shown at `at`, of a stream that says `colour` of
+    /// its pictures. VideoToolbox gives the picture before its decode call
+    /// returns: with the stream's matrix, and in the range of the pixel
+    /// format the session was opened for.
+    fn decode(
+        &self,
+        sample: &[u8],
+        at: Timestamp,
+        colour: StreamColour,
+    ) -> Result<Option<DecodedPicture>, DecodeFailure> {
         let buffer = bridge::sample_buffer(sample, &self.format, at).map_err(DecodeFailure::Backend)?;
         let taken = self.decompression.decode(&buffer);
         match (taken, locked(&self.output).take()) {
-            (_, Some(Ok(picture))) => Ok(Some(DecodedPicture::PixelBuffer(picture))),
+            (_, Some(Ok(buffer))) => picture_in(&buffer, colour)
+                .map(|picture| Some(DecodedPicture::PixelBuffer(picture)))
+                .ok_or(DecodeFailure::Backend(BackendError::NotNv12 {
+                    format: buffer.pixel_format(),
+                })),
             (Err(error), _) => Err(failure_of(error.status(), error.into())),
             (Ok(()), Some(Err(status))) => Err(failure_of(
                 Some(status),
@@ -170,9 +183,20 @@ impl Session {
 /// The picture or the status in what VideoToolbox called back with.
 fn output_of(frame: &DecodedFrame) -> Output {
     match &frame.image_buffer {
-        Some(buffer) if frame.status == 0 => PixelBuffer::sharing(buffer).ok_or(frame.status),
+        Some(buffer) if frame.status == 0 => Ok(buffer.clone()),
         _ => Err(frame.status),
     }
+}
+
+/// The picture VideoToolbox decoded into `buffer` from a stream that says
+/// `colour` of its pictures; `None` for a buffer with an empty side or of
+/// another pixel format than was asked for.
+fn picture_in(buffer: &AppleCfPixelBuffer, colour: StreamColour) -> Option<PixelBuffer> {
+    let size = Size::new(
+        u32::try_from(buffer.width()).ok()?,
+        u32::try_from(buffer.height()).ok()?,
+    )?;
+    PixelBuffer::sharing(buffer, colour.of_pictures(size).matrix)
 }
 
 /// What is behind `mutex`, whether or not a thread stopped while holding
@@ -227,7 +251,12 @@ impl VideoToolboxDecoder {
 }
 
 impl DecoderBackend for VideoToolboxDecoder {
-    fn decode(&mut self, access_unit: &[u8], at: Timestamp) -> Result<Option<DecodedPicture>, DecodeFailure> {
+    fn decode(
+        &mut self,
+        access_unit: &[u8],
+        at: Timestamp,
+        colour: StreamColour,
+    ) -> Result<Option<DecodedPicture>, DecodeFailure> {
         let (configuration, sample) = self.stream.parts_of(access_unit)?;
         if let Some(configuration) = configuration
             && self
@@ -243,7 +272,7 @@ impl DecoderBackend for VideoToolboxDecoder {
         if sample.is_empty() {
             return Ok(None);
         }
-        session.decode(&sample, at)
+        session.decode(&sample, at, colour)
     }
 }
 
@@ -256,8 +285,11 @@ mod unit_tests {
 
     use super::*;
     use crate::backend::{DecodeFailure, EncoderBackend as _};
+    use crate::colour::StreamColour;
+    use crate::colour::{Colour, Matrix, Range};
     use crate::encoder::{EncoderConfig, Keyframe};
     use crate::macos::bridge::{self, PixelBuffer};
+    use crate::picture::unit_tests::BT709;
     use crate::picture::{
         Bitrate, CapturedPicture, Codec, DecodedPicture, FrameRate, Nv12Picture, Plane, Size, Timestamp,
     };
@@ -274,12 +306,12 @@ mod unit_tests {
 
     /// Two frames of flat grey at `size`, from the software encoder.
     fn software_frames(size: Size) -> Vec<Vec<u8>> {
-        let config = EncoderConfig::new(size, FrameRate::new(30).unwrap(), Bitrate::new(500_000).unwrap());
+        let config = EncoderConfig::new(size, BT709, FrameRate::new(30).unwrap(), Bitrate::new(500_000).unwrap());
         let mut encoder = SoftwareEncoder::open(&config).unwrap();
         let samples = usize::try_from(size.width().saturating_mul(size.height())).unwrap();
         let luma = Plane::new(Arc::from(vec![128_u8; samples]), size.width());
         let chroma = Plane::new(Arc::from(vec![128_u8; samples.div_ceil(2)]), size.width());
-        let picture = CapturedPicture::Nv12(Nv12Picture::new(size, luma, chroma).unwrap());
+        let picture = CapturedPicture::Nv12(Nv12Picture::new(size, BT709, luma, chroma).unwrap());
         iter::repeat_with(|| encoder.encode(&picture, Keyframe::AsNeeded).unwrap().unwrap().data)
             .take(2)
             .collect()
@@ -292,7 +324,13 @@ mod unit_tests {
 
         let pictures: Vec<_> = software_frames(size)
             .iter()
-            .map(|frame| pixel_buffer(decoder.decode(frame, Timestamp::from_micros(0)).unwrap()))
+            .map(|frame| {
+                pixel_buffer(
+                    decoder
+                        .decode(frame, Timestamp::from_micros(0), StreamColour::UNSTATED)
+                        .unwrap(),
+                )
+            })
             .collect();
 
         assert_eq!(pictures.len(), 2);
@@ -307,9 +345,46 @@ mod unit_tests {
         let mut decoder = VideoToolboxDecoder::open(Codec::H264).unwrap();
         let frames = software_frames(Size::new(320, 240).unwrap());
 
-        let picture = pixel_buffer(decoder.decode(&frames[0], Timestamp::from_micros(0)).unwrap());
+        let picture = pixel_buffer(
+            decoder
+                .decode(&frames[0], Timestamp::from_micros(0), StreamColour::UNSTATED)
+                .unwrap(),
+        );
 
         assert!(picture.is_full_range_nv12_on_a_surface());
+    }
+
+    #[test]
+    fn a_decoded_picture_keeps_its_streams_matrix_whatever_the_stream_names() {
+        // The same samples sent as BT.601 and as BT.709: VideoToolbox
+        // changes neither, so the picture's matrix is the stream's.
+        let size = Size::new(320, 240).unwrap();
+        let chroma_of = |matrix| {
+            let colour = Colour::new(matrix, Range::Limited);
+            let config = EncoderConfig::new(
+                size,
+                colour,
+                FrameRate::new(30).unwrap(),
+                Bitrate::new(2_000_000).unwrap(),
+            );
+            let source = PixelBuffer::patterned_as(size, matrix, 5).copied_to_memory().unwrap();
+            let limited = Nv12Picture::new(size, colour, source.luma().clone(), source.chroma().clone()).unwrap();
+            let frame = SoftwareEncoder::open(&config)
+                .unwrap()
+                .encode(&CapturedPicture::Nv12(limited), Keyframe::Forced)
+                .unwrap()
+                .unwrap();
+            let mut decoder = VideoToolboxDecoder::open(Codec::H264).unwrap();
+            let shown = pixel_buffer(
+                decoder
+                    .decode(&frame.data, Timestamp::from_micros(0), colour.into())
+                    .unwrap(),
+            );
+            assert_eq!(shown.colour(), Colour::new(matrix, Range::Full));
+            shown.copied_to_memory().unwrap().chroma().bytes().to_vec()
+        };
+
+        assert_eq!(chroma_of(Matrix::Bt601), chroma_of(Matrix::Bt709));
     }
 
     #[test]
@@ -317,7 +392,7 @@ mod unit_tests {
         let mut decoder = VideoToolboxDecoder::open(Codec::H264).unwrap();
         let frames = software_frames(Size::new(320, 240).unwrap());
 
-        let outcome = decoder.decode(&frames[1], Timestamp::from_micros(0));
+        let outcome = decoder.decode(&frames[1], Timestamp::from_micros(0), StreamColour::UNSTATED);
 
         assert!(matches!(outcome, Err(DecodeFailure::Malformed)), "{outcome:?}");
     }
@@ -327,7 +402,7 @@ mod unit_tests {
         for codec in [Codec::H264, Codec::Vp9] {
             let mut decoder = VideoToolboxDecoder::open(codec).unwrap();
 
-            let outcome = decoder.decode(&[0xA5; 64], Timestamp::from_micros(0));
+            let outcome = decoder.decode(&[0xA5; 64], Timestamp::from_micros(0), StreamColour::UNSTATED);
 
             assert!(matches!(outcome, Err(DecodeFailure::Malformed)), "{codec}: {outcome:?}");
         }
@@ -340,7 +415,13 @@ mod unit_tests {
 
         let pictures: Vec<_> = samples::frames(samples::VP9)
             .into_iter()
-            .map(|frame| pixel_buffer(decoder.decode(frame, Timestamp::from_micros(0)).unwrap()))
+            .map(|frame| {
+                pixel_buffer(
+                    decoder
+                        .decode(frame, Timestamp::from_micros(0), StreamColour::UNSTATED)
+                        .unwrap(),
+                )
+            })
             .collect();
 
         assert_eq!(pictures.len(), samples::FRAMES);
@@ -358,7 +439,11 @@ mod unit_tests {
         if let Ok(mut decoder) = opened {
             let pictures = samples::frames(samples::AV1)
                 .into_iter()
-                .filter_map(|unit| decoder.decode(unit, Timestamp::from_micros(0)).unwrap())
+                .filter_map(|unit| {
+                    decoder
+                        .decode(unit, Timestamp::from_micros(0), StreamColour::UNSTATED)
+                        .unwrap()
+                })
                 .count();
             assert_eq!(pictures, samples::FRAMES);
         }

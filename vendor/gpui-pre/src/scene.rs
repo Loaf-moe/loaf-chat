@@ -1187,7 +1187,7 @@ impl PaintSurface {
         let rotation = match &self.source {
             crate::SurfaceSource::Frame(frame) => frame.rotation(),
             #[cfg(any(target_os = "macos", target_os = "ios"))]
-            crate::SurfaceSource::Surface(_, rotation) => *rotation,
+            crate::SurfaceSource::Surface(_, _, rotation) => *rotation,
         };
         rotation.texture_rows(self.mirrored)
     }

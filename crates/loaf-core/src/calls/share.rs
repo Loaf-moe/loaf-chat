@@ -120,6 +120,24 @@ pub enum ShareStep {
     Capture,
 }
 
+/// What a desktop's screen share portal was asked for when it failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PortalStep {
+    /// Asking the person what to share.
+    Pick,
+    /// Starting to capture what was picked.
+    Start,
+}
+
+/// What `PipeWire` was doing when it failed a capture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PipeWireStep {
+    /// Being loaded, or connected to.
+    Connect,
+    /// Carrying the capture, after it had started.
+    Capture,
+}
+
 /// Why a screen isn't captured.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ShareError {
@@ -133,6 +151,31 @@ pub enum ShareError {
         /// The system's code for the error, in that domain.
         code: i64,
         /// The system's own text.
+        text: String,
+    },
+    /// The desktop has no screen share portal to ask.
+    #[error("the desktop has no screen share portal")]
+    NoPortal,
+    /// The desktop's screen share portal failed at `step`.
+    #[error("the desktop's screen share portal failed: {text}")]
+    Portal {
+        /// What the portal was asked for.
+        step: PortalStep,
+        /// The portal's own error, whole.
+        text: String,
+    },
+    /// `PipeWire`, which carries a Linux desktop's capture, failed at `step`.
+    #[error("PipeWire failed the screen capture: {text}")]
+    PipeWire {
+        /// What `PipeWire` was doing.
+        step: PipeWireStep,
+        /// `PipeWire`'s own error, whole.
+        text: String,
+    },
+    /// No encoder took the share's picture.
+    #[error("the screen share's video can't be encoded: {text}")]
+    NotEncoded {
+        /// The encoders' own errors, whole.
         text: String,
     },
     /// What carries the call's media doesn't capture this system's screen.

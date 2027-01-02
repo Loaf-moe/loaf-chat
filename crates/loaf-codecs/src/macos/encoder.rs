@@ -12,11 +12,18 @@ use crate::avcc;
 use crate::backend::EncoderBackend;
 use crate::encoder::{EncodedFrame, EncoderConfig, FrameKind, Keyframe};
 use crate::error::BackendError;
+use crate::macos::bridge;
 use crate::picture::{Bitrate, CapturedPicture};
 
 /// How many frames may pass between keyframes nobody asked for: none in
 /// any call, so a keyframe is sent only when a viewer needs one.
 const FRAMES_BETWEEN_KEYFRAMES: i32 = i32::MAX;
+
+/// The longest side, in pixels, `VideoToolbox` encodes as H.264 in
+/// hardware: on an M2 Max under macOS 27 it takes 4096 by 2560 and 2304
+/// by 4096 and makes no encoder for 4098 by 1000. A capture is kept
+/// within it, so that its pictures are encoded in hardware.
+pub const HARDWARE_ENCODED_SIDE: u32 = 4096;
 
 /// An H.264 encoder in VideoToolbox.
 pub(crate) struct VideoToolboxEncoder {
@@ -50,6 +57,13 @@ impl VideoToolboxEncoder {
         .with_max_keyframe_interval(FRAMES_BETWEEN_KEYFRAMES)
         .with_profile_level(ProfileLevel::H264ConstrainedBaselineAutoLevel)
         .build()?;
+        // The stream states the matrix of the pictures it is opened for.
+        // Their range it takes from each buffer's pixel format.
+        let matrix = CFDictionary::from_pairs(&[(
+            &CFString::new("YCbCrMatrix"),
+            &CFString::new(bridge::name_of(config.colour().matrix)),
+        )]);
+        session.set_properties(&matrix)?;
         Ok(Self {
             session,
             pictures: 0,
@@ -118,12 +132,39 @@ mod unit_tests {
     use super::*;
     use crate::annex_b::{self, UnitKind};
     use crate::backend::DecoderBackend as _;
+    use crate::colour::StreamColour;
+    use crate::colour::{Colour, Matrix, Range};
     use crate::encoder::{EncoderConfig, FrameKind, Keyframe};
     use crate::macos::bridge::PixelBuffer;
+    use crate::picture::Codec;
+    use crate::picture::unit_tests::BT709;
     use crate::picture::unit_tests::grey_nv12;
     use crate::picture::{Bitrate, CapturedPicture, DecodedPicture, FrameRate, Size, Timestamp};
     use crate::samples;
     use crate::software::h264::SoftwareDecoder;
+    use crate::stream_colour;
+
+    #[test]
+    fn the_stream_states_its_pictures_colour() {
+        for matrix in [Matrix::Bt601, Matrix::Bt709, Matrix::Bt2020, Matrix::Smpte240m] {
+            let picture = CapturedPicture::PixelBuffer(PixelBuffer::patterned_as(size(), matrix, 1));
+            let config = EncoderConfig::new(
+                size(),
+                picture.colour(),
+                FrameRate::new(30).unwrap(),
+                Bitrate::new(500_000).unwrap(),
+            );
+            let mut encoder = VideoToolboxEncoder::open(&config).unwrap();
+
+            let keyframe = encoder.encode(&picture, Keyframe::Forced).unwrap().unwrap();
+
+            assert_eq!(
+                stream_colour::stated_by(Codec::H264, &keyframe.data),
+                Ok(Some(Colour::new(matrix, Range::Full).into())),
+                "{matrix}"
+            );
+        }
+    }
 
     /// The size the tests encode at.
     fn size() -> Size {
@@ -132,7 +173,7 @@ mod unit_tests {
 
     /// An encoder of 640 by 360 at 30 frames a second.
     fn encoder(bits: u32) -> VideoToolboxEncoder {
-        let config = EncoderConfig::new(size(), FrameRate::new(30).unwrap(), Bitrate::new(bits).unwrap());
+        let config = EncoderConfig::new(size(), BT709, FrameRate::new(30).unwrap(), Bitrate::new(bits).unwrap());
         VideoToolboxEncoder::open(&config).unwrap()
     }
 
@@ -146,6 +187,30 @@ mod unit_tests {
         annex_b::units(stream).map(UnitKind::of).collect()
     }
 
+    /// An encoder of `width` by `height`, when `VideoToolbox` makes one.
+    fn encoder_of(width: u32, height: u32) -> Result<VideoToolboxEncoder, BackendError> {
+        let size = Size::new(width, height).unwrap();
+        let rate = FrameRate::new(30).unwrap();
+        VideoToolboxEncoder::open(&EncoderConfig::new(size, BT709, rate, Bitrate::new(8_000_000).unwrap()))
+    }
+
+    #[test]
+    fn a_picture_as_long_as_the_hardware_takes_is_encoded() {
+        for (width, height) in [(HARDWARE_ENCODED_SIDE, 2304), (2304, HARDWARE_ENCODED_SIDE)] {
+            let mut encoder = encoder_of(width, height).unwrap();
+            let picture = PixelBuffer::patterned(Size::new(width, height).unwrap(), 1);
+
+            let frame = encoder.encode(&CapturedPicture::PixelBuffer(picture), Keyframe::Forced);
+
+            assert!(frame.unwrap().is_some(), "{width} by {height}");
+        }
+    }
+
+    #[test]
+    fn a_picture_longer_than_the_hardware_takes_gets_no_encoder() {
+        assert!(encoder_of(HARDWARE_ENCODED_SIDE + 2, 1000).is_err());
+    }
+
     #[test]
     fn videotoolbox_encodes_what_software_decodes() {
         let mut encoder = encoder(1_700_000);
@@ -157,7 +222,9 @@ mod unit_tests {
             .encode(&CapturedPicture::PixelBuffer(source), Keyframe::AsNeeded)
             .unwrap()
             .unwrap();
-        let shown = decoder.decode(&frame.data, Timestamp::from_micros(0)).unwrap();
+        let shown = decoder
+            .decode(&frame.data, Timestamp::from_micros(0), StreamColour::UNSTATED)
+            .unwrap();
 
         let Some(DecodedPicture::I420(shown)) = shown else {
             panic!("expected an I420 picture, got {shown:?}");

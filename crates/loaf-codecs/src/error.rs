@@ -17,6 +17,7 @@ use kodecs_vaapi::Error as VaApiEncodeError;
 use kodecs_vaapi::decode::DecodeError as VaApiDecodeError;
 
 use crate::backend::BackendName;
+use crate::colour::{Colour, Matrix};
 use crate::picture::Codec;
 
 /// A backend's own error, kept whole.
@@ -78,6 +79,10 @@ pub enum BackendError {
     #[cfg(target_os = "linux")]
     #[error("{0:#}")]
     VaApiEncode(#[from] VaApiEncodeError),
+    /// VA-API's video processor did not convert a picture.
+    #[cfg(target_os = "linux")]
+    #[error("{0:#}")]
+    VaApiConvert(VaApiEncodeError),
     /// VA-API's decoder failed on a frame.
     #[cfg(target_os = "linux")]
     #[error("{0:#}")]
@@ -105,9 +110,36 @@ pub enum BackendError {
         /// How many planes the picture has.
         planes: usize,
     },
+    /// The backend's encoder has no way to state the matrix in its stream.
+    #[error("it cannot state {matrix} in its stream")]
+    MatrixNotWritten {
+        /// The matrix.
+        matrix: Matrix,
+    },
     /// The stream's pictures are not 8-bit 4:2:0, the one layout drawn.
     #[error("the pictures are not 8-bit 4:2:0")]
     NotEightBit420,
+}
+
+/// Why a pixel buffer is no picture that can be encoded or drawn.
+#[cfg(target_os = "macos")]
+#[derive(Debug, thiserror::Error)]
+pub enum PixelBufferError {
+    /// The pixel buffer is not NV12.
+    #[error("the pixel buffer's format {format:#010x} is not NV12")]
+    NotNv12 {
+        /// The buffer's format, as its four characters.
+        format: u32,
+    },
+    /// The buffer names no matrix for its luma and chroma.
+    #[error("the pixel buffer names no colour matrix")]
+    NoMatrix,
+    /// The buffer names a matrix that nothing here draws.
+    #[error("the pixel buffer's colour matrix {name} is not one that is drawn")]
+    MatrixNotDrawn {
+        /// The matrix, as CoreVideo describes it.
+        name: String,
+    },
 }
 
 /// A backend that failed, and how.
@@ -133,6 +165,14 @@ pub enum EncoderError {
     /// The encoder failed and no other backend took its place.
     #[error(transparent)]
     Failed(BackendFailure),
+    /// The picture's colour is not the one the encoder's stream states.
+    #[error("the picture is {given}, and the encoder was opened for {opened}")]
+    OtherColour {
+        /// The colour the encoder was opened for.
+        opened: Colour,
+        /// The picture's colour.
+        given: Colour,
+    },
 }
 
 /// Why nothing was decoded.
@@ -154,6 +194,14 @@ pub enum DecoderError {
     Malformed {
         /// The codec the frame was said to be.
         codec: Codec,
+    },
+    /// The stream names a colour matrix that nothing here draws.
+    #[error("the {codec} stream's colour matrix, number {matrix} in ITU-T H.273, is not one that is drawn")]
+    MatrixNotDrawn {
+        /// The codec.
+        codec: Codec,
+        /// The matrix's `MatrixCoefficients` number.
+        matrix: u8,
     },
 }
 

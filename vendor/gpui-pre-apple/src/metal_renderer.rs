@@ -4,7 +4,7 @@ use anyhow::{Context as _, Result};
 use block2::RcBlock;
 use gpui::{
     AtlasTextureId, Bounds, ContentMask, Corners, DevicePixels, PaintSurface, PaintedPath,
-    PrimitiveBatch, ScaledPixels, Scene, Size, YuvMatrix, YuvRange, quad_depth, quad_depth_scale,
+    PrimitiveBatch, ScaledPixels, Scene, Size, YuvRange, quad_depth, quad_depth_scale,
     rgb_from_yuv, size,
 };
 #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
@@ -1282,7 +1282,7 @@ impl MetalRenderer {
 
         for (index, surface) in surfaces.iter().enumerate() {
             match &surface.source {
-                gpui::SurfaceSource::Surface(image_buffer, _) => {
+                gpui::SurfaceSource::Surface(image_buffer, _, _) => {
                     self.bind_pixel_buffer(image_buffer, command_encoder, surface_textures)?
                 }
                 gpui::SurfaceSource::Frame(frame) => {
@@ -1780,8 +1780,8 @@ impl SurfaceInstance {
         let [texture_u, texture_v] = surface.texture_rows();
         let [rgb_from_yuv_r, rgb_from_yuv_g, rgb_from_yuv_b] = match &surface.source {
             gpui::SurfaceSource::Frame(frame) => frame.rgb_from_yuv(),
-            // The one pixel format `bind_pixel_buffer` draws.
-            gpui::SurfaceSource::Surface(..) => rgb_from_yuv(YuvMatrix::Bt601, YuvRange::Full),
+            // Full range is the one pixel format `bind_pixel_buffer` draws.
+            gpui::SurfaceSource::Surface(_, matrix, _) => rgb_from_yuv(*matrix, YuvRange::Full),
         };
         Self {
             bounds: surface.bounds,
@@ -1946,7 +1946,11 @@ mod tests {
             order: 0,
             bounds,
             content_mask: ContentMask { bounds },
-            source: gpui::SurfaceSource::Surface(image_buffer.clone(), gpui::VideoRotation::None),
+            source: gpui::SurfaceSource::Surface(
+                image_buffer.clone(),
+                gpui::YuvMatrix::Bt709,
+                gpui::VideoRotation::None,
+            ),
             picture_bounds: bounds,
             corner_radii: Corners::default(),
             mirrored: false,

@@ -40,6 +40,7 @@ impl<'header> Bits<'header> {
 }
 
 /// The lowest eight bits of `value`.
+#[cfg(target_os = "macos")]
 pub(crate) fn low_byte(value: u32) -> u8 {
     u8::try_from(value & 0xFF).unwrap_or(u8::MAX)
 }

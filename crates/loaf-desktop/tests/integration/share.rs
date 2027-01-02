@@ -4,7 +4,10 @@
 use core::time::Duration;
 
 use gpui::{TestAppContext, VisualTestContext};
-use loaf_core::calls::{PictureId, PictureKind, ShareError, ShareFrameRate, ShareQuality, ShareResolution, ShareStep};
+use loaf_core::calls::{
+    PictureId, PictureKind, PipeWireStep, PortalStep, ShareError, ShareFrameRate, ShareQuality, ShareResolution,
+    ShareStep,
+};
 use loaf_core::fakes::ShareCall;
 use loaf_core::ports::media_engine::{MediaEvent, MediaPicture, ShareUnsent};
 use loaf_desktop::messages;
@@ -219,6 +222,37 @@ fn a_share_macos_stops_says_it_stopped_and_why(cx: &mut TestAppContext) {
 
     wait_for(cx, &error_banner(messages::SHARE_STOPPED, CAPTURE_FAILED));
     wait_for(cx, &icon_button(messages::SHARE_SCREEN));
+}
+
+#[gpui::test]
+fn a_share_a_linux_desktop_fails_says_which_part_failed_and_why(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let not_started = ShareError::Portal {
+        step: PortalStep::Start,
+        text: "Failed to start the screencast.".to_owned(),
+    };
+    let stopped = ShareError::PipeWire {
+        step: PipeWireStep::Capture,
+        text: "stream error: no more input formats".to_owned(),
+    };
+    ports.media.refuse_share(not_started.clone());
+    let (cx, _voice) = open_in_call(cx, &ports);
+
+    click(cx, &icon_button(messages::SHARE_SCREEN));
+    wait_for(
+        cx,
+        &error_banner(messages::SHARE_DIDNT_START, &messages::share_error(&not_started)),
+    );
+
+    ports.media.allow_share();
+    share_screen(cx);
+    ports
+        .media
+        .emit("sfu.", MediaEvent::ShareNotSent(stopped.clone().into()));
+    wait_for(
+        cx,
+        &error_banner(messages::SHARE_STOPPED, &messages::share_error(&stopped)),
+    );
 }
 
 #[gpui::test]

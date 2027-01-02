@@ -18,7 +18,7 @@ use sync_wrapper::SyncWrapper;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::task::spawn_blocking;
 
-use super::camera_encoder::CameraEncoder;
+use super::picture_encoder::PictureEncoder;
 use super::{Mutable, is_unanswered};
 use crate::platform::camera::{CAPTURE_HEIGHT, CAPTURE_WIDTH, Capture, Captured};
 use crate::platform::device_access::{Access, GuardedDevice};
@@ -237,7 +237,7 @@ async fn start_camera(
     // Opening a camera takes about a second.
     let capture = spawn_blocking(move || {
         // The connection may be gone by the time the encoder stops.
-        let encoder = CameraEncoder::start(source, move |error| drop(report_unencoded.send(error.into())))?;
+        let encoder = PictureEncoder::start_for_camera(source, move |error| drop(report_unencoded.send(error.into())))?;
         Capture::start(&captured_choice, move |event| match event {
             Captured::Frame(frame) => {
                 encoder.send(frame.picture());

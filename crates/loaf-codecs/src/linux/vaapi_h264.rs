@@ -1,7 +1,8 @@
-//! H.264 through VA-API: encode from pictures in memory, decode into
+//! H.264 through VA-API: encode from pictures in memory or in a GPU buffer, decode into
 //! pictures that stay on the GPU.
 
 use alloc::boxed::Box;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::num::NonZeroU32;
 use std::path::PathBuf;
@@ -11,11 +12,12 @@ use kodecs_vaapi::decode::{self, DecodeErrorKind};
 use kodecs_vaapi::encode::{self, H264Profile};
 
 use crate::backend::{DecodeFailure, DecoderBackend, EncoderBackend};
+use crate::colour::StreamColour;
 use crate::encoder::{EncodedFrame, EncoderConfig, FrameKind, Keyframe};
 use crate::error::BackendError;
 use crate::linux::gpu_picture::GpuNv12Picture;
 use crate::linux::packed::packed_of;
-use crate::picture::{Bitrate, CapturedPicture, DecodedPicture, Timestamp};
+use crate::picture::{Bitrate, CapturedPicture, DecodedPicture, Size, Timestamp};
 
 /// How many frames may pass between keyframes nobody asked for: none in
 /// any call, so a keyframe is sent only when a viewer needs one.
@@ -50,11 +52,20 @@ impl VaApiH264Encoder {
             FRAMES_BETWEEN_KEYFRAMES,
         );
         settings.h264_profile = H264Profile::ConstrainedBaseline;
+        settings.color = config.colour().try_into()?;
         settings.device = device;
         Ok(Self {
             encoder: encode::Encoder::new(settings)?,
             packed: Vec::new(),
         })
+    }
+
+    /// Hands the encoder `picture` from memory, copied there first when it
+    /// is in a GPU buffer.
+    fn submit_from_memory(&mut self, picture: &CapturedPicture, is_forced: bool) -> Result<(), BackendError> {
+        let in_memory = picture.in_memory()?;
+        let rows = packed_of(&in_memory, &mut self.packed);
+        Ok(self.encoder.submit_nv12(rows, is_forced)?)
     }
 
     /// Opens an encoder as a backend.
@@ -65,9 +76,21 @@ impl VaApiH264Encoder {
 
 impl EncoderBackend for VaApiH264Encoder {
     fn encode(&mut self, picture: &CapturedPicture, keyframe: Keyframe) -> Result<Option<EncodedFrame>, BackendError> {
-        let in_memory = picture.in_memory()?;
-        let rows = packed_of(&in_memory, &mut self.packed);
-        self.encoder.submit_nv12(rows, keyframe == Keyframe::Forced)?;
+        let is_forced = keyframe == Keyframe::Forced;
+        match picture {
+            // The caller holds the picture until this returns, which is
+            // after the GPU has read its buffer.
+            CapturedPicture::GpuNv12(on_gpu) => {
+                match self.encoder.submit_dmabuf(Arc::new(on_gpu.to_dma_buf()?), is_forced) {
+                    Ok(()) => {}
+                    // The driver doesn't take the buffer as it is; nothing
+                    // was encoded, and the same picture goes from memory.
+                    Err(kodecs_vaapi::Error::Refused(_)) => self.submit_from_memory(picture, is_forced)?,
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            CapturedPicture::Nv12(_) => self.submit_from_memory(picture, is_forced)?,
+        }
         let mut data = Vec::new();
         let Some(encoded) = self.encoder.receive(&mut data)? else {
             return Ok(None);
@@ -117,12 +140,20 @@ impl VaApiH264Decoder {
 }
 
 impl DecoderBackend for VaApiH264Decoder {
-    fn decode(&mut self, access_unit: &[u8], at: Timestamp) -> Result<Option<DecodedPicture>, DecodeFailure> {
+    fn decode(
+        &mut self,
+        access_unit: &[u8],
+        at: Timestamp,
+        colour: StreamColour,
+    ) -> Result<Option<DecodedPicture>, DecodeFailure> {
         let shown_at = u64::try_from(at.micros()).unwrap_or(0);
         self.decoder.submit(access_unit, shown_at).map_err(failure_of)?;
         let mut latest = None;
         while let Some(frame) = self.decoder.receive_exported().map_err(failure_of)? {
-            latest = Some(GpuNv12Picture::from_exported(frame).map_err(DecodeFailure::Backend)?);
+            let size =
+                Size::new(frame.width, frame.height).ok_or(DecodeFailure::Backend(BackendError::NotEightBit420))?;
+            latest =
+                Some(GpuNv12Picture::from_exported(frame, colour.of_pictures(size)).map_err(DecodeFailure::Backend)?);
         }
         Ok(latest.map(DecodedPicture::Gpu))
     }
@@ -150,6 +181,7 @@ mod unit_tests {
     use std::path::PathBuf;
 
     use super::*;
+    use crate::colour::StreamColour;
     use crate::encoder::{EncodedFrame, FrameKind, Keyframe};
     use crate::picture::{DecodedPicture, Size, Timestamp};
     use crate::samples::{assert_close, config, gradient, software_stream};
@@ -157,7 +189,10 @@ mod unit_tests {
 
     /// The picture the decoder gives for `frame`, which stays on the GPU.
     fn on_the_gpu(decoder: &mut VaApiH264Decoder, frame: &EncodedFrame) -> GpuNv12Picture {
-        match decoder.decode(&frame.data, Timestamp::from_micros(0)).unwrap() {
+        match decoder
+            .decode(&frame.data, Timestamp::from_micros(0), StreamColour::UNSTATED)
+            .unwrap()
+        {
             Some(DecodedPicture::Gpu(picture)) => picture,
             other => panic!("expected a picture on the GPU, got {other:?}"),
         }
@@ -174,7 +209,9 @@ mod unit_tests {
             let source = gradient(size, frame);
             let output = encoder.encode(&source, Keyframe::AsNeeded).unwrap().unwrap();
             assert_eq!(output.kind == FrameKind::Key, frame == 0, "frame {frame}");
-            let Some(DecodedPicture::I420(picture)) = decoder.decode(&output.data, Timestamp::from_micros(0)).unwrap()
+            let Some(DecodedPicture::I420(picture)) = decoder
+                .decode(&output.data, Timestamp::from_micros(0), StreamColour::UNSTATED)
+                .unwrap()
             else {
                 panic!("frame {frame} gave no picture");
             };
