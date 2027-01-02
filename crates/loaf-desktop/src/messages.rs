@@ -390,6 +390,9 @@ pub fn join_unavailable(name: &str) -> String {
 /// A voice channel's pane with nobody in its call.
 pub const NOBODY_IN_CALL: &str = "Nobody is in this call.";
 
+/// A voice channel's pane in a build that carries no calls.
+pub const CALLS_NOT_ON_WINDOWS: &str = "Calls aren't on Windows yet.";
+
 /// Under the first people in a voice channel's call: how many more are in
 /// it.
 #[must_use]

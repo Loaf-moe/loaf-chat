@@ -15,6 +15,8 @@ use crate::ui::list_row::Lead;
 use crate::ui::pane_header::PaneHeader;
 use crate::ui::people_grid::{GridPerson, PeopleGrid};
 use crate::ui::popover::Anchoring;
+use crate::ui::text::{Text, TextStyle, Tone};
+use crate::ui::theme::{SPACE_2, SPACE_4};
 use crate::ui::video::{Fit, VideoFeed};
 use crate::ui::video_grid::{ColumnEntry, VideoGrid, VideoTile};
 
@@ -174,6 +176,8 @@ pub struct VoicePane {
     on_column_secondary_click: Option<OnColumnSecondaryClick>,
     /// What floats over the pane.
     floating: Option<Floating>,
+    /// A line under the header, over the people.
+    note: Option<SharedString>,
 }
 
 impl VoicePane {
@@ -190,7 +194,15 @@ impl VoicePane {
             on_tile_secondary_click: None,
             on_column_secondary_click: None,
             floating: None,
+            note: None,
         })
+    }
+
+    /// Says `words` in a line under the header, over the people.
+    #[must_use]
+    pub fn note(mut self, words: impl Into<SharedString>) -> Self {
+        self.note = Some(words.into());
+        self
     }
 
     /// Shows who is speaking and who is muted, as `voices` has it.
@@ -304,6 +316,71 @@ impl RenderOnce for VoicePane {
             .flex()
             .flex_col()
             .child(PaneHeader::new(self.name).lead(Lead::Icon(IconName::Volume2)))
+            .children(self.note.map(|note| {
+                // Inset as the header's name is.
+                div()
+                    .flex_none()
+                    .px(SPACE_4)
+                    .pb(SPACE_2)
+                    .child(Text::new(TextStyle::Caption, note).tone(Tone::Muted))
+            }))
             .child(div().flex_1().min_h_0().child(people))
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use gpui::{Context, IntoElement, Render, TestAppContext, VisualTestContext, Window, WindowAppearance, div};
+
+    use super::VoicePane;
+    use crate::messages;
+    use crate::test_support::{bounds, themed_window};
+
+    /// An empty voice channel's pane, with the note it is given.
+    struct Shown(Option<&'static str>);
+
+    impl Render for Shown {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            use gpui::{ParentElement as _, Styled as _};
+
+            let pane = VoicePane {
+                name: "lounge".into(),
+                people: Vec::new(),
+                users: Vec::new(),
+                on_secondary_click: None,
+                pictures: Vec::new(),
+                on_tile_secondary_click: None,
+                on_column_secondary_click: None,
+                floating: None,
+                note: None,
+            };
+            div().size_full().child(match self.0 {
+                Some(note) => pane.note(note),
+                None => pane,
+            })
+        }
+    }
+
+    fn open<'cx>(cx: &'cx mut TestAppContext, note: Option<&'static str>) -> &'cx mut VisualTestContext {
+        let (_, cx) = themed_window(cx, WindowAppearance::Light, |_, _| Shown(note));
+        cx.run_until_parked();
+        cx
+    }
+
+    #[gpui::test]
+    fn a_note_is_drawn_between_the_header_and_the_people(cx: &mut TestAppContext) {
+        let cx = open(cx, Some("no calls here"));
+        let header = bounds(cx, "pane-header lounge");
+        let note = bounds(cx, "text no calls here");
+        let people = bounds(cx, &format!("text {}", messages::NOBODY_IN_CALL));
+        assert!(note.top() >= header.bottom());
+        assert!(people.top() >= note.bottom());
+    }
+
+    #[gpui::test]
+    fn a_pane_without_a_note_draws_none(cx: &mut TestAppContext) {
+        let cx = open(cx, None);
+        assert!(cx.debug_bounds("text no calls here").is_none());
+        bounds(cx, "pane-header lounge");
     }
 }
