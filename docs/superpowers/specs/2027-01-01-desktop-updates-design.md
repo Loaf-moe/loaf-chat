@@ -198,9 +198,15 @@ An `UpdateDriver` over `ashpd::flatpak`:
     follow `Progress` (running: downloading with the portal's percentage;
     done: ready; failed: failed; ended with nothing to install: up to
     date).
-  - `Update()` refused with `org.freedesktop.DBus.Error.NotSupported` (the
-    release asks for a new permission): stay at "available", which the UI
-    draws as the `flatpak update` popover.
+  - `Update()` refused: stay at "available", which the UI draws as the
+    `flatpak update` popover, with no failure shown. The portal's errors
+    that count as refused are `org.freedesktop.DBus.Error.NotSupported`
+    (the release asks for a new permission, or the desktop has no Access
+    portal), `AccessDenied` (the person said no to Flatpak's "Update loaf?"
+    dialog) and `ServiceUnknown` (the desktop service Flatpak asked to draw
+    that dialog can't, as on a desktop Flatpak doesn't know that has the
+    GNOME portal backend installed). *(Decided by Chris: a desktop that
+    can't ask is configuration, not an error.)*
 - `relaunch`: the portal's `Spawn` with the latest-version flag, then quit.
 - `check`: nothing. The portal keeps its own schedule.
 - **The version** comes from the feed, because the portal speaks in commits.
