@@ -17,7 +17,7 @@ use self::devices::{FormatWatch, RestartWatch, VoiceOutput, device_id, nominal_r
 use self::unit::{Unit, UnitKind};
 use super::devices::{Direction, resolve};
 use super::following::{Following, Step, Told};
-use super::sinks::{CallAudioSinks, Stopped, StoppedSink};
+use super::sinks::{CallAudioSinks, OpenedSink, Stopped, StoppedSink};
 use super::{AudioDevices, AudioError, AudioOperation, DeviceChoice, Mix};
 
 mod capture;
@@ -69,6 +69,7 @@ impl CallAudio {
     pub fn open(input: Option<DeviceChoice>, output: DeviceChoice, sinks: CallAudioSinks) -> Result<Self, AudioError> {
         let CallAudioSinks {
             microphone,
+            playback_opened,
             playback_stopped,
             capture_stopped,
         } = sinks;
@@ -84,6 +85,7 @@ impl CallAudio {
             mix: mix.clone(),
             captured,
             flowed: Arc::new(AtomicBool::new(false)),
+            playback_opened,
             playback_stopped,
             capture_stopped,
             messages: messages.clone(),
@@ -230,6 +232,8 @@ struct Worker {
     captured: Arc<Captured>,
     /// Whether the open unit was asked for sound yet.
     flowed: Arc<AtomicBool>,
+    /// Told each device playback opens on.
+    playback_opened: OpenedSink,
     /// Told when playback stopped for good.
     playback_stopped: StoppedSink,
     /// Told when capture stopped for good.
@@ -383,6 +387,7 @@ impl Worker {
                 Ok(open) => {
                     self.open = Some(open);
                     self.capturing.opened(input_name);
+                    (self.playback_opened)(output_name);
                     self.playing.opened(output_name);
                     return Ok(());
                 }
@@ -401,6 +406,7 @@ impl Worker {
         match self.open_unit(UnitKind::Output, output) {
             Ok(open) => {
                 self.open = Some(open);
+                (self.playback_opened)(output_name);
                 self.playing.opened(output_name);
                 Ok(())
             }
@@ -493,6 +499,7 @@ mod unit_tests {
             microphone: Box::new(move |frame| {
                 let _sent = frames.send(frame.len());
             }),
+            playback_opened: Box::new(|_| {}),
             playback_stopped: Box::new(|_| {}),
             capture_stopped: Box::new(|_| {}),
         };

@@ -467,6 +467,7 @@ impl CallReport {
             call.connection,
             &call.unheard,
             &call.unsent,
+            &call.playback_stopped,
             &call.camera,
             &call.share,
             &call.share_volumes,
@@ -475,6 +476,7 @@ impl CallReport {
             health.connection,
             &health.unheard,
             &health.unsent,
+            &health.playback_stopped,
             &health.camera,
             &health.share,
             &health.share_volumes,
@@ -485,6 +487,7 @@ impl CallReport {
         self.call.connection = health.connection;
         self.call.unheard = health.unheard;
         self.call.unsent = health.unsent;
+        self.call.playback_stopped = health.playback_stopped;
         self.call.camera = health.camera;
         self.call.share = health.share;
         self.call.share_volumes = health.share_volumes;
@@ -816,6 +819,7 @@ mod unit_tests {
                 connection: CallConnection::Connected,
                 unheard: Vec::new(),
                 unsent: Vec::new(),
+                playback_stopped: None,
                 camera: CameraState::Off { unseen: None },
                 share: ShareState::Off { unshared: None },
                 share_volumes: PersonVolumes::none(),

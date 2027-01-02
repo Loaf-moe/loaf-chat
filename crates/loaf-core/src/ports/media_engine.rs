@@ -4,7 +4,7 @@ use async_trait::async_trait;
 
 use crate::calls::{
     AudioDevices, AudioDevicesError, AudioDirection, CameraChoice, CameraError, Cameras, DeviceChoice, Level,
-    PictureId, PictureKind, PlayedVolume, ScreenSharing, ShareError, ShareQuality, Volume,
+    PictureId, PictureKind, PlaybackStopped, PlayedVolume, ScreenSharing, ShareError, ShareQuality, Volume,
 };
 
 /// Carries a call's media: connects to a call backend and plays what the
@@ -153,6 +153,10 @@ pub enum MediaEvent {
     },
     /// The machine's audio inputs changed.
     InputsChanged,
+    /// The call's sound stopped playing and couldn't be started again.
+    PlaybackStopped(PlaybackStopped),
+    /// The call's sound plays again after it had stopped.
+    PlaybackResumed,
     /// This device's camera is captured and sent.
     CameraSent,
     /// This device's camera isn't sent, or stopped being sent.

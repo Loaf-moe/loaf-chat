@@ -22,7 +22,7 @@ pub use frames::{FrameCutter, first_channel};
 pub use macos::{CallAudio, DeviceWatch, list_devices};
 pub use mix::{Mix, TrackId};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-pub use sinks::{CallAudioSinks, MicrophoneSink, Stopped, StoppedSink};
+pub use sinks::{CallAudioSinks, MicrophoneSink, OpenedSink, Stopped, StoppedSink};
 
 /// The rate of every sample that crosses this module's edge, in hertz.
 pub const SAMPLE_RATE: u32 = 48_000;

@@ -173,7 +173,9 @@ Names are the builder's; the shape is this.
   - the microphone's cleaned frames, as they are captured;
   - the mix: push a track's samples, set a track's gain, remove a track;
   - moving to another input or output while open;
-  - a report when a stream stops for good, with the system's own reason.
+  - a report when a stream stops for good, with the system's own reason;
+  - a report each time playback opens on a device, which is how the
+    desktop knows a stopped call plays again.
 - **Following the device**, unseen (Chris, 2027-01-01: "We should
   transparently handle output changes."). When the device in use changes
   format, or the system default changes while the default is what was
@@ -249,11 +251,15 @@ back (`media_engine/devices.rs`), now fed by this crate's watch.
 
 ### Errors
 
-One typed error for the audio side, a variant for each outcome a caller
-handles differently: the machine has no input, no output, the named
-device isn't there, access to the microphone was refused, and the
-system refused an operation, which keeps what was refused and the
-system's code and text whole (an `OSStatus`, PipeWire's words).
+One typed error for the audio side, `AudioError`, a variant for each
+outcome a caller handles differently: the machine has no input
+(`NoInput`), no output (`NoOutput`), PipeWire isn't running
+(`NoPipeWire`), and the system refused an operation (`Refused`), which
+keeps what was refused and the system's code and text whole (an
+`OSStatus`, PipeWire's words). A named device that isn't there is no
+error: the choice resolves to the default. Access to the microphone is
+asked by the desktop's `device_access` before capture is opened, so the
+crate has no variant for it.
 `loaf-desktop` maps them to core's `MediaError`, `MicrophoneError`,
 `DeviceNotUsed` and `AudioDevicesError` with `From`. What the person
 reads names the device and the cause, as those errors do today.
@@ -264,8 +270,10 @@ The system calls the backend on its own audio thread. There the backend
 only copies samples through a wait-free single-producer ring or fills
 from the mix under a lock that is never held across anything but a copy.
 Cleaning on Linux runs on the capture stream's thread, 10 ms at a time.
-Frames reach `loaf-desktop` over a channel; nothing is awaited on an
-audio thread.
+On macOS the captured samples cross a ring to a thread of the crate's,
+which cuts them into frames and calls the desktop's sink with each; the
+sink gives the frame straight to each connection's `NativeAudioSource`,
+which queues nothing. Nothing is awaited on an audio thread.
 
 ## When the call's sound stops
 
@@ -298,6 +306,13 @@ Chris, 2027-01-01: "A banner", over ending the call or only logging it.
   system session's, with Chris; the builder asks before drawing it.
 - Playback starts again when the person picks an output or the devices
   change, through the paths that exist. Nothing retries by itself.
+- As built: the events are `MediaEvent::PlaybackStopped(PlaybackStopped)`
+  and `MediaEvent::PlaybackResumed`. `PlaybackStopped` holds the output's
+  name (`None` when the machine had no output left) and the system's
+  reason. Core keeps it on the call as `Call::playback_stopped` until the
+  engine says the sound plays again, which it does the first time
+  playback opens after a stop. Every connection of the call reports it;
+  the call holds one.
 
 ## Linux without PipeWire
 
@@ -385,6 +400,32 @@ The [plan](../plans/2027-01-01-call-audio.md) has it task by task.
   than the system's own.
 - Whether the fork's PipeWire loader commit is needed (ask before the
   pin moves).
+
+## Decided while building
+
+- macOS, device list: while a voice-processing unit is open in this
+  process, Core Audio lists a private aggregate device and gives the
+  output device an input stream (the echo reference). The crate lists
+  only devices that can be a system default, and remembers whether the
+  call's output captured before the unit opened, so the list is the same
+  with a call open as without.
+- macOS, format changes: the unit is opened again only when the device's
+  nominal rate differs from the rate read when it was opened, so a
+  headset that announces its format repeatedly doesn't re-open in a loop.
+- A stream that stops after sound had flowed is opened again once; one
+  that stops before any sound flowed is reported.
+- A named device that comes back is followed by the crate. The desktop
+  keeps the call on the fallback by passing "system default" after a
+  device went away, and reports the fallback as before.
+- A microphone that can't be opened leaves the call playing: the crate
+  says capture stopped and opens playback alone.
+- The microphone's volume is a gain the desktop applies to each frame,
+  held within 16 bits. WebRTC's capture gain went with its processing.
+- The desktop's audio is written against a small trait over the crate
+  (`Backend`), so its rules (one call's audio shared by the connections,
+  fallback, moves) are tested on a fake machine.
+- A remote track's name in the mix is its connection's number and a
+  count of the tracks that connection has played.
 
 ## Calls made while writing this
 

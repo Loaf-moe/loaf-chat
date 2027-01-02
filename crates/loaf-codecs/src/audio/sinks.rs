@@ -20,11 +20,17 @@ pub type MicrophoneSink = Box<dyn FnMut(&[i16; FRAME_SAMPLES]) + Send>;
 /// Told of a direction that stopped.
 pub type StoppedSink = Box<dyn Fn(Stopped) + Send>;
 
+/// Told the name of the device playback opened on.
+pub type OpenedSink = Box<dyn Fn(&str) + Send>;
+
 /// What a call's audio calls as it runs.
 pub struct CallAudioSinks {
     /// Called on a thread of this crate's, never on the system's audio
     /// thread.
     pub microphone: MicrophoneSink,
+    /// Playback opened on a device: at first, after a move, and each time
+    /// it is opened again.
+    pub playback_opened: OpenedSink,
     /// Playback stopped and could not be opened again.
     pub playback_stopped: StoppedSink,
     /// Capture stopped and could not be opened again. The call still

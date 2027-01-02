@@ -390,6 +390,8 @@ impl BackendConnection {
                     now: _,
                 }
                 | MediaEvent::InputsChanged
+                | MediaEvent::PlaybackStopped(_)
+                | MediaEvent::PlaybackResumed
                 | MediaEvent::CameraSent
                 | MediaEvent::CameraNotSent(_)
                 | MediaEvent::ShareSent

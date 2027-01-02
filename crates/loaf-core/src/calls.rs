@@ -53,7 +53,7 @@ pub use audio::{
 pub use camera::{
     Camera, CameraChoice, CameraError, CameraFailures, CameraId, CameraState, CameraStep, Cameras, NotSeen, SessionPart,
 };
-pub use devices::{DeviceFallback, DeviceFallbacks};
+pub use devices::{DeviceFallback, DeviceFallbacks, PlaybackStopped};
 pub use pictures::{Picture, PictureId, PictureKind, PictureSender, Pictures};
 pub use reports::Reports;
 #[cfg(any(test, feature = "test-support"))]
@@ -344,6 +344,10 @@ impl CallStatuses {
 
 /// The call the account is in, if any.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a call is what a status mostly holds, so its size is the size in use"
+)]
 pub enum CallStatus {
     /// The account is in no call.
     None,
@@ -395,6 +399,8 @@ pub struct Call {
     pub unheard: Vec<CallError>,
     /// Why this device isn't heard by someone, while the call goes on.
     pub unsent: Vec<NotHeard>,
+    /// The call's sound that stopped playing; `None` while it plays.
+    pub playback_stopped: Option<PlaybackStopped>,
     /// This device's camera.
     pub camera: CameraState,
     /// This device's screen share.
@@ -412,6 +418,7 @@ impl Call {
             connection: CallConnection::Joining,
             unheard: Vec::new(),
             unsent: Vec::new(),
+            playback_stopped: None,
             camera: CameraState::Off { unseen: None },
             share: ShareState::Off { unshared: None },
             share_volumes: PersonVolumes::none(),

@@ -5,6 +5,7 @@
 
 use alloc::borrow::Cow;
 use alloc::sync::Arc;
+use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use futures_util::FutureExt as _;
@@ -14,7 +15,9 @@ use loaf_codecs::audio::{
     self as codecs, AudioError, CallAudio, CallAudioSinks, DeviceWatch, FRAME_SAMPLES, Mix, SAMPLE_RATE, Stopped,
     TrackId,
 };
-use loaf_core::calls::{AudioDevices, AudioDevicesError, AudioDirection, DeviceChoice, DeviceName, Volume};
+use loaf_core::calls::{
+    AudioDevices, AudioDevicesError, AudioDirection, DeviceChoice, DeviceName, PlaybackStopped, Volume,
+};
 use loaf_core::ports::media_engine::{DeviceNotUsed, MediaError, MediaEvent, MicrophoneError};
 use tokio::sync::{broadcast, watch};
 
@@ -24,9 +27,9 @@ use crate::messages;
 
 pub(super) mod reader;
 
-/// How many notices of a stopped direction wait for a connection that is
+/// How many reports of the call's audio wait for a connection that is
 /// busy; one that falls further behind misses the oldest.
-const STOPPED_NOTICES: usize = 8;
+const WAITING_REPORTS: usize = 8;
 
 /// The system's audio as the engine uses it. Tests run the engine's audio
 /// on a machine of their own.
@@ -115,8 +118,8 @@ pub(super) struct EngineAudio<B: Backend = SystemAudio> {
     microphone: Arc<Microphone>,
     /// Marked as changed each time the machine's devices change.
     devices_changed: watch::Sender<()>,
-    /// Tells each connection of a direction that stopped.
-    stopped: broadcast::Sender<AudioStopped>,
+    /// Tells each connection what the call's audio says.
+    reports: broadcast::Sender<AudioReport>,
 }
 
 /// The call's audio while a connection is open.
@@ -162,11 +165,15 @@ impl AudioState {
     }
 }
 
-/// A direction of the call's audio that stopped and wasn't opened again.
+/// What the call's audio says to every connection as it runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum AudioStopped {
-    /// The microphone is no longer captured.
-    Capture(DeviceUnusable),
+pub(super) enum AudioReport {
+    /// The microphone is no longer captured, and wasn't opened again.
+    CaptureStopped(DeviceUnusable),
+    /// The call's sound stopped playing, and wasn't opened again.
+    PlaybackStopped(PlaybackStopped),
+    /// The call's sound plays again after it had stopped.
+    PlaybackResumed,
 }
 
 /// Why a device of the machine can't be captured from or played on.
@@ -249,9 +256,9 @@ impl<B: Backend> OpenConnection<B> {
         self.id
     }
 
-    /// Each direction that stops from now on.
-    pub(super) fn stopped(&self) -> broadcast::Receiver<AudioStopped> {
-        self.audio.stopped.subscribe()
+    /// What the call's audio says from now on.
+    pub(super) fn reports(&self) -> broadcast::Receiver<AudioReport> {
+        self.audio.reports.subscribe()
     }
 }
 
@@ -287,7 +294,7 @@ impl<B: Backend> EngineAudio<B> {
             call: Mutex::new(None),
             microphone: Arc::default(),
             devices_changed: watch::Sender::default(),
-            stopped: broadcast::Sender::new(STOPPED_NOTICES),
+            reports: broadcast::Sender::new(WAITING_REPORTS),
         }
     }
 
@@ -383,16 +390,30 @@ impl<B: Backend> EngineAudio<B> {
     /// What the call's audio calls as it runs.
     fn sinks(&self) -> CallAudioSinks {
         let microphone = Arc::clone(&self.microphone);
-        let capture_stopped = self.stopped.clone();
+        let reports = self.reports.clone();
+        let (opened, stopped) = (reports.clone(), reports.clone());
+        // Whether playback stopped and hasn't opened since. A report no
+        // connection listens for has nobody left to tell.
+        let is_stopped = Arc::new(AtomicBool::new(false));
+        let was_stopped = Arc::clone(&is_stopped);
         CallAudioSinks {
             microphone: Box::new(move |frame| microphone.send(frame)),
-            playback_stopped: Box::new(|stopped: Stopped| {
-                tracing::error!(output = stopped.device, error = %stopped.error, "the call's playback stopped");
+            playback_opened: Box::new(move |_output| {
+                if was_stopped.swap(false, Ordering::Relaxed) {
+                    let _told = opened.send(AudioReport::PlaybackResumed);
+                }
             }),
-            capture_stopped: Box::new(move |stopped: Stopped| {
-                tracing::warn!(input = stopped.device, error = %stopped.error, "the microphone's capture stopped");
-                // No connection listening means none is left to tell.
-                let _told = capture_stopped.send(AudioStopped::Capture(stopped.error.into()));
+            playback_stopped: Box::new(move |playback: Stopped| {
+                tracing::error!(output = playback.device, error = %playback.error, "the call's playback stopped");
+                is_stopped.store(true, Ordering::Relaxed);
+                let _told = stopped.send(AudioReport::PlaybackStopped(PlaybackStopped {
+                    output: (!playback.device.is_empty()).then(|| DeviceName::from(playback.device)),
+                    reason: playback.error.to_string(),
+                }));
+            }),
+            capture_stopped: Box::new(move |capture: Stopped| {
+                tracing::warn!(input = capture.device, error = %capture.error, "the microphone's capture stopped");
+                let _told = reports.send(AudioReport::CaptureStopped(capture.error.into()));
             }),
         }
     }
@@ -411,14 +432,14 @@ impl<B: Backend> EngineAudio<B> {
     pub(super) fn capture(&self) -> Result<(), DeviceUnusable> {
         // The call's audio keeps playing when its input doesn't open, and
         // says so before the move is answered.
-        let mut stopped = self.stopped.subscribe();
+        let mut stopped = self.reports.subscribe();
         self.use_chosen(AudioDirection::Input)?;
         match stopped.try_recv() {
-            Ok(AudioStopped::Capture(unusable)) => {
+            Ok(AudioReport::CaptureStopped(unusable)) => {
                 self.state().input_in_use = None;
                 Err(unusable)
             }
-            Err(_) => Ok(()),
+            Ok(AudioReport::PlaybackStopped(_) | AudioReport::PlaybackResumed) | Err(_) => Ok(()),
         }
     }
 
@@ -592,7 +613,10 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[cfg(test)]
 mod unit_tests {
-    use loaf_codecs::audio::{self as codecs, AudioError, AudioOperation, CallAudioSinks, Mix, Stopped, StoppedSink};
+    use loaf_codecs::audio::{
+        self as codecs, AudioError, AudioOperation, CallAudioSinks, Mix, OpenedSink, Stopped, StoppedSink,
+    };
+    use loaf_core::calls::PlaybackStopped;
     use loaf_core::calls::{AudioDirection, DeviceChoice, DeviceName, Volume};
     use loaf_core::ports::media_engine::{MediaError, MediaEvent, MicrophoneError};
 
@@ -620,6 +644,10 @@ mod unit_tests {
         moves: Vec<Move>,
         /// What the open one says a stopped capture to.
         capture_stopped: Option<StoppedSink>,
+        /// What the open one says a stopped playback to.
+        playback_stopped: Option<StoppedSink>,
+        /// What the open one says each opened playback to.
+        playback_opened: Option<OpenedSink>,
         /// Whether its input can't be opened.
         refuses_input: bool,
     }
@@ -680,6 +708,9 @@ mod unit_tests {
             machine.open = machine.open.saturating_add(1);
             machine.opened.push((input, output));
             machine.capture_stopped = Some(sinks.capture_stopped);
+            machine.playback_stopped = Some(sinks.playback_stopped);
+            (sinks.playback_opened)("Speakers");
+            machine.playback_opened = Some(sinks.playback_opened);
             Ok(FakeCall {
                 machine: Arc::clone(&self.0),
                 mix: Mix::default(),
@@ -928,7 +959,7 @@ mod unit_tests {
         let fake = Fake::with_speakers_and_microphone();
         let audio = audio_on(&fake);
         let connection = audio.open().unwrap();
-        let mut stopped = connection.stopped();
+        let mut stopped = connection.reports();
 
         let say = lock(&fake.0).capture_stopped.take().unwrap();
         say(Stopped {
@@ -938,8 +969,60 @@ mod unit_tests {
 
         assert_eq!(
             stopped.try_recv().ok(),
-            Some(AudioStopped::Capture(DeviceUnusable::NoDevice))
+            Some(AudioReport::CaptureStopped(DeviceUnusable::NoDevice))
         );
+    }
+
+    #[test]
+    fn playback_that_stopped_reaches_each_connection_with_its_device_and_reason() {
+        let fake = Fake::with_speakers_and_microphone();
+        let audio = audio_on(&fake);
+        let connection = audio.open().unwrap();
+        let mut reports = connection.reports();
+
+        let say = lock(&fake.0).playback_stopped.take().unwrap();
+        say(Stopped {
+            device: "Speakers".to_owned(),
+            error: AudioError::NoOutput,
+        });
+
+        let stopped = PlaybackStopped {
+            output: Some(DeviceName::from("Speakers")),
+            reason: AudioError::NoOutput.to_string(),
+        };
+        assert_eq!(reports.try_recv().ok(), Some(AudioReport::PlaybackStopped(stopped)));
+    }
+
+    #[test]
+    fn playback_that_opens_after_it_stopped_has_resumed() {
+        let fake = Fake::with_speakers_and_microphone();
+        let audio = audio_on(&fake);
+        let connection = audio.open().unwrap();
+        let mut reports = connection.reports();
+        let (stopped, opened) = {
+            let mut machine = lock(&fake.0);
+            (
+                machine.playback_stopped.take().unwrap(),
+                machine.playback_opened.take().unwrap(),
+            )
+        };
+
+        // Opening at first, or again while it plays, is nothing to say.
+        opened("Speakers");
+        assert_eq!(reports.try_recv().ok(), None);
+
+        stopped(Stopped {
+            device: String::new(),
+            error: AudioError::NoOutput,
+        });
+        opened("Speakers");
+
+        let gone = PlaybackStopped {
+            output: None,
+            reason: AudioError::NoOutput.to_string(),
+        };
+        assert_eq!(reports.try_recv().ok(), Some(AudioReport::PlaybackStopped(gone)));
+        assert_eq!(reports.try_recv().ok(), Some(AudioReport::PlaybackResumed));
     }
 
     #[test]

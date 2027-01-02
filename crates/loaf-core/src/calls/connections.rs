@@ -15,7 +15,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::{Notify, broadcast, watch};
 
 use super::backends::{Backend, backends_to_connect};
-use super::devices::DeviceFallback;
+use super::devices::{DeviceFallback, PlaybackStopped};
 use super::identity::MediaIdentity;
 use super::keys::{KeyRing, MediaKey};
 use super::link::{BackendConnection, Connector, Link, LinkChange, advance_first};
@@ -45,6 +45,8 @@ pub(crate) struct Connections {
     settings: CallSettings,
     /// How far sending the microphone is.
     microphone: Microphone,
+    /// The call's sound that stopped playing; `None` while it plays.
+    playback_stopped: Option<PlaybackStopped>,
     /// How far sending the camera is.
     camera: Outgoing<NotSeen>,
     /// How far sending the screen share is.
@@ -175,6 +177,8 @@ pub(crate) struct MediaHealth {
     pub unheard: Vec<CallError>,
     /// Why this device isn't heard.
     pub unsent: Vec<NotHeard>,
+    /// The call's sound that stopped playing; `None` while it plays.
+    pub playback_stopped: Option<PlaybackStopped>,
     /// This device's camera.
     pub camera: CameraState,
     /// This device's screen share.
@@ -346,6 +350,7 @@ impl Connections {
             context,
             settings,
             microphone: Microphone::Unpublished,
+            playback_stopped: None,
             camera: Outgoing::off(),
             share: Outgoing::off(),
             share_volumes: PersonVolumes::default(),
@@ -768,6 +773,17 @@ impl Connections {
                 // Nobody may be listening.
                 drop(self.context.fallbacks.send(DeviceFallback { direction, gone, now }));
             }
+            // Every connection of the call shares its sound, and each
+            // says so.
+            MediaEvent::PlaybackStopped(stopped) => {
+                tracing::error!(
+                    output = ?stopped.output,
+                    reason = stopped.reason,
+                    "the call's sound stopped playing"
+                );
+                self.playback_stopped = Some(stopped);
+            }
+            MediaEvent::PlaybackResumed => self.playback_stopped = None,
             MediaEvent::InputsChanged => {
                 if matches!(
                     self.microphone,
@@ -988,6 +1004,7 @@ impl CallMedia for Connections {
                 .cloned()
                 .collect(),
             unsent: self.unsent(),
+            playback_stopped: self.playback_stopped.clone(),
             camera: CameraState::from(&self.camera),
             share: ShareState::from(&self.share),
             share_volumes: self.share_volumes.clone(),

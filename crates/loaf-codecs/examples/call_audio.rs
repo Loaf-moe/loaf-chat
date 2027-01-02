@@ -90,6 +90,7 @@ fn main() {
             counted.fetch_add(frame.len(), Ordering::Relaxed);
             recording.lock().unwrap().extend(frame);
         }),
+        playback_opened: Box::new(|device| println!("playing on {device}")),
         playback_stopped: said("playback"),
         capture_stopped: said("capture"),
     };

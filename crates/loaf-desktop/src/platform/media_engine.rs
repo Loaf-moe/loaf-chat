@@ -59,7 +59,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::{broadcast, watch};
 
 use self::audio::reader::TrackReader;
-use self::audio::{AudioStopped, ConnectionId, EngineAudio, OpenConnection};
+use self::audio::{AudioReport, ConnectionId, EngineAudio, OpenConnection};
 use self::camera::{Camera, CameraStart, CameraTrack, begin_camera};
 pub use self::picture_decoder::Wanted;
 use self::pictures::ConnectionPictures;
@@ -126,7 +126,7 @@ impl MediaEngine for LiveKitEngine {
             events,
             keys,
             devices_changed: self.audio.devices_changed(),
-            audio_stopped: open.stopped(),
+            audio_reports: open.reports(),
             open,
             readers: BTreeMap::new(),
             tracks_read: 0,
@@ -265,8 +265,8 @@ struct LiveKitConnection {
     keys: Option<KeyProvider>,
     /// Marked as changed each time the machine's devices change.
     devices_changed: watch::Receiver<()>,
-    /// Each direction of the call's audio that stops.
-    audio_stopped: broadcast::Receiver<AudioStopped>,
+    /// What the call's audio says as it runs.
+    audio_reports: broadcast::Receiver<AudioReport>,
     /// Counts the connection as open, and holds the audio it shares.
     open: OpenConnection,
     /// The subscribed audio tracks being played, by their track's id.
@@ -328,8 +328,8 @@ enum Next {
     Room(Option<Box<RoomEvent>>),
     /// The machine's devices changed.
     Devices,
-    /// A direction of the call's audio stopped.
-    AudioStopped(AudioStopped),
+    /// The call's audio said something.
+    Audio(AudioReport),
     /// The microphone was published, or couldn't be.
     Published(Result<(), MicrophoneError>),
     /// The camera's start ended.
@@ -444,9 +444,11 @@ impl MediaConnection for LiveKitConnection {
                     self.pending.extend(fell_back);
                     self.pending.push_back(MediaEvent::InputsChanged);
                 }
-                Next::AudioStopped(AudioStopped::Capture(unusable)) => {
-                    self.pending.push_back(MediaEvent::MicrophoneNotSent(unusable.into()));
-                }
+                Next::Audio(report) => self.pending.push_back(match report {
+                    AudioReport::CaptureStopped(unusable) => MediaEvent::MicrophoneNotSent(unusable.into()),
+                    AudioReport::PlaybackStopped(stopped) => MediaEvent::PlaybackStopped(stopped),
+                    AudioReport::PlaybackResumed => MediaEvent::PlaybackResumed,
+                }),
                 Next::Published(published) => {
                     self.publishing = None;
                     self.pending.push_back(match published {
@@ -542,7 +544,7 @@ impl LiveKitConnection {
     async fn wait(&mut self) -> Next {
         let mut room = pin!(self.events.recv());
         let mut devices = pin!(self.devices_changed.changed());
-        let mut stopped = pin!(next_stopped(&mut self.audio_stopped).fuse());
+        let mut reports = pin!(next_report(&mut self.audio_reports).fuse());
         // Fused: the engine, and with it the choice's changes, may be gone.
         let mut chosen = pin!(self.camera_choice.changed().fuse());
         let publishing = &mut self.publishing;
@@ -557,8 +559,8 @@ impl LiveKitConnection {
             if devices.as_mut().poll(cx).is_ready() {
                 return Poll::Ready(Next::Devices);
             }
-            if let Poll::Ready(Some(stopped)) = stopped.as_mut().poll(cx) {
-                return Poll::Ready(Next::AudioStopped(stopped));
+            if let Poll::Ready(Some(report)) = reports.as_mut().poll(cx) {
+                return Poll::Ready(Next::Audio(report));
             }
             if let Some(publishing) = publishing
                 && let Poll::Ready(published) = publishing.get_mut().as_mut().poll(cx)
@@ -1035,12 +1037,12 @@ fn track_gain(volume: PlayedVolume) -> f32 {
     track_volume(volume) as f32
 }
 
-/// The next direction of the call's audio to stop; `None` once nothing
-/// can say so. Notices missed while the connection was busy are skipped.
-async fn next_stopped(stopped: &mut broadcast::Receiver<AudioStopped>) -> Option<AudioStopped> {
+/// What the call's audio says next; `None` once nothing can say
+/// anything. Reports missed while the connection was busy are skipped.
+async fn next_report(reports: &mut broadcast::Receiver<AudioReport>) -> Option<AudioReport> {
     loop {
-        match stopped.recv().await {
-            Ok(stopped) => return Some(stopped),
+        match reports.recv().await {
+            Ok(report) => return Some(report),
             Err(broadcast::error::RecvError::Lagged(_)) => {}
             Err(broadcast::error::RecvError::Closed) => return None,
         }
