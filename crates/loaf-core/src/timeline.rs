@@ -32,7 +32,7 @@ use tokio::time::{sleep, timeout};
 
 use crate::retry::next_retry;
 use crate::rooms::{AbortOnDrop, LiveList, reconcile};
-use rows::{Item, rows_of};
+use rows::{Item, Origin, rows_of};
 use sdk::LiveTimeline;
 
 /// How long a page that loaded waits for its rows before its state is
@@ -59,6 +59,8 @@ struct Shared {
     older_wanted: Notify,
     /// The oldest event the rows show.
     oldest_shown: watch::Sender<Option<EventId>>,
+    /// Whether the rows show an event that sync brought.
+    shows_synced: watch::Sender<bool>,
     /// What the timeline was asked to do with the account's messages,
     /// for the task to do once the room's timeline is built.
     asked: mpsc::UnboundedSender<Ask>,
@@ -93,6 +95,7 @@ impl Timeline {
             state: SharedObservable::new(TimelineState::opening()),
             older_wanted: Notify::new(),
             oldest_shown: watch::Sender::new(None),
+            shows_synced: watch::Sender::new(false),
             asked,
         });
         let held = Arc::downgrade(&shared);
@@ -272,7 +275,11 @@ impl Shared {
             Item::Event(event) => Some(event.id.clone()),
             Item::Day(_) | Item::Unsent(_) => None,
         });
+        let synced = items
+            .iter()
+            .any(|item| matches!(item, Item::Event(event) if event.origin == Origin::Sync));
         reconcile(&mut lock(&self.rows), rows_of(items));
+        self.shows_synced.send_replace(synced);
         self.oldest_shown.send_if_modified(|shown| {
             let changed = *shown != oldest;
             *shown = oldest;
@@ -282,12 +289,13 @@ impl Shared {
 
     /// Loads the newest messages of a room that holds no event: they
     /// have loaded once a page has, or once sync brings an event, which
-    /// ends the tries of that page. A page that fails is tried again
-    /// until it loads.
+    /// ends the tries of that page. The page's own events show before the
+    /// SDK answers for it, and leave it to say whether it reached the
+    /// start. A page that fails is tried again until it loads.
     async fn load_newest(&self, timeline: &LiveTimeline) {
-        let mut oldest_shown = self.oldest_shown.subscribe();
+        let mut shows_synced = self.shows_synced.subscribe();
         let page = self.load_page(timeline, |error| self.set_newest(Load::Failed(error)));
-        let synced = async { drop(oldest_shown.wait_for(Option::is_some).await) };
+        let synced = async { drop(shows_synced.wait_for(|synced| *synced).await) };
         pin_mut!(page, synced);
         let older = match future::select(page, synced).await {
             Either::Left((older, _synced)) => older,

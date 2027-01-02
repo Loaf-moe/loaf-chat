@@ -313,8 +313,10 @@ pub enum OlderLoad { More, Loading, Failed(LoadError), Start }
   page of back-pagination. Events the store already holds show at once,
   offline too. An event that sync brings while that first page is loading
   or failing makes the room `Loaded` with `older` at `More`, and the page
-  is tried no further. A timeline that builds after failing to is
-  `Loading` again until then.
+  is tried no further. The page's own events can show before the SDK
+  answers for the page; core tells them from sync's by the origin the SDK
+  gives each event, and waits for the answer. A timeline that builds
+  after failing to is `Loading` again until then.
 - `older` is `More` until `load_older` runs, `Loading` while a page is in
   flight, `Start` once the room's first event has been reached.
 - `Start` returns to `More` when the SDK's pagination status goes idle
