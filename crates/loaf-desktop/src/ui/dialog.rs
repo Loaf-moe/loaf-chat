@@ -22,8 +22,8 @@ use crate::ui::theme::{LINE_HAIRLINE, RADIUS_XL, SPACE_4, Scheme};
 /// What closing runs.
 type OnClose = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// What a dialog remembers across frames.
-struct Held {
+/// A dialog's focus across frames.
+struct DialogFocus {
     /// The dialog's own focus, which Tab stays inside.
     focus: FocusHandle,
     /// What had the focus when it opened, and gets it back.
@@ -32,7 +32,16 @@ struct Held {
     open: bool,
 }
 
-impl Held {
+impl DialogFocus {
+    /// The focus of a dialog that hasn't opened yet.
+    fn new(cx: &mut App) -> Self {
+        Self {
+            focus: cx.focus_handle(),
+            returns_to: None,
+            open: false,
+        }
+    }
+
     /// Takes the focus as the dialog opens, and gives it back as it closes.
     fn move_focus(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         if open == self.open {
@@ -115,13 +124,9 @@ impl RenderOnce for Dialog {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = *cx.global::<Scheme>();
         let open = self.open;
-        let held = window.use_keyed_state(part_key(&self.id, "focus"), cx, |_, cx| Held {
-            focus: cx.focus_handle(),
-            returns_to: None,
-            open: false,
-        });
-        held.update(cx, |held, cx| held.move_focus(open, window, cx));
-        let focus = held.read(cx).focus.clone();
+        let kept_focus = window.use_keyed_state(part_key(&self.id, "focus"), cx, |_, cx| DialogFocus::new(cx));
+        kept_focus.update(cx, |kept_focus, cx| kept_focus.move_focus(open, window, cx));
+        let focus = kept_focus.read(cx).focus.clone();
         // It fades in while rising `space-4`, and fades out where it is.
         let arrival = use_toggle(
             part_key(&self.id, "arrival"),

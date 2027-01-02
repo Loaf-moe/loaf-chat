@@ -23,11 +23,11 @@ pub struct UpdatesSection {
     /// The release this build is.
     current: Version,
     /// What the updater has to say.
-    standing: Standing,
+    state: UpdaterState,
 }
 
 /// What the updater has to say.
-enum Standing {
+enum UpdaterState {
     /// No update and no failure.
     Quiet {
         /// When it last found nothing newer, if that still holds.
@@ -53,7 +53,7 @@ enum Check {
     Running,
 }
 
-impl Standing {
+impl UpdaterState {
     /// How `updates` stands now.
     fn new(updates: &Updates, cx: &App) -> Self {
         let (failure, notice) = (updates.failure().cloned(), updates.notice(cx));
@@ -79,7 +79,7 @@ impl UpdatesSection {
     pub fn new(updates: &Updates, cx: &App) -> Self {
         Self {
             current: updates.current().clone(),
-            standing: Standing::new(updates, cx),
+            state: UpdaterState::new(updates, cx),
         }
     }
 
@@ -171,9 +171,9 @@ impl RenderOnce for UpdatesSection {
         let scheme = *cx.global::<Scheme>();
         let name = messages::update_name(&self.current);
         let section = div().flex().flex_col().gap(SPACE_6).p(SPACE_6);
-        match self.standing {
-            Standing::Quiet { checked, check } => section.child(Self::draw_quiet(name, checked, check)),
-            Standing::Update { failure, notice } => section
+        match self.state {
+            UpdaterState::Quiet { checked, check } => section.child(Self::draw_quiet(name, checked, check)),
+            UpdaterState::Update { failure, notice } => section
                 .child(Text::new(TextStyle::TitleSm, name))
                 .children(failure.map(|(failure, version)| {
                     Banner::new(BannerTone::Danger, messages::update_failure_title(failure, &version))

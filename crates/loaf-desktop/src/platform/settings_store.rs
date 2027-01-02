@@ -54,14 +54,14 @@ fn read(path: &Path) -> Result<Option<AppSettings>, SettingsReadError> {
             return Err(SettingsReadError::new(error));
         }
     };
-    let kept: Kept = serde_json::from_slice(&bytes).map_err(SettingsReadError::new)?;
-    Ok(Some(kept.into()))
+    let file: FileSettings = serde_json::from_slice(&bytes).map_err(SettingsReadError::new)?;
+    Ok(Some(file.into()))
 }
 
 /// Replaces the file at `path` with `settings`, whole: a finished file
 /// beside it is renamed over it.
 fn write(path: &Path, settings: AppSettings) -> io::Result<()> {
-    let json = serde_json::to_vec_pretty(&Kept::from(settings))?;
+    let json = serde_json::to_vec_pretty(&FileSettings::from(settings))?;
     let finished = path.with_extension("json.new");
     let written = File::create(&finished).and_then(|mut file| {
         file.write_all(&json)?;
@@ -76,19 +76,19 @@ fn write(path: &Path, settings: AppSettings) -> io::Result<()> {
 /// The file's shape. A setting the file leaves out follows the system, and
 /// fields a later version adds are skipped.
 #[derive(Serialize, Deserialize)]
-struct Kept {
+struct FileSettings {
     /// Light or dark.
     #[serde(default)]
-    mode: KeptMode,
+    mode: FileMode,
     /// Whether changes move.
     #[serde(default)]
-    motion: KeptMotion,
+    motion: FileMotion,
 }
 
 /// A mode, as the file names it.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum KeptMode {
+enum FileMode {
     /// `"light"`.
     Light,
     /// `"dark"`.
@@ -101,7 +101,7 @@ enum KeptMode {
 /// A motion, as the file names it.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum KeptMotion {
+enum FileMotion {
     /// `"full"`.
     Full,
     /// `"reduced"`.
@@ -111,35 +111,35 @@ enum KeptMotion {
     System,
 }
 
-impl From<AppSettings> for Kept {
+impl From<AppSettings> for FileSettings {
     fn from(settings: AppSettings) -> Self {
         Self {
             mode: match settings.mode {
-                Mode::Light => KeptMode::Light,
-                Mode::Dark => KeptMode::Dark,
-                Mode::System => KeptMode::System,
+                Mode::Light => FileMode::Light,
+                Mode::Dark => FileMode::Dark,
+                Mode::System => FileMode::System,
             },
             motion: match settings.motion {
-                Motion::Full => KeptMotion::Full,
-                Motion::Reduced => KeptMotion::Reduced,
-                Motion::System => KeptMotion::System,
+                Motion::Full => FileMotion::Full,
+                Motion::Reduced => FileMotion::Reduced,
+                Motion::System => FileMotion::System,
             },
         }
     }
 }
 
-impl From<Kept> for AppSettings {
-    fn from(kept: Kept) -> Self {
+impl From<FileSettings> for AppSettings {
+    fn from(file: FileSettings) -> Self {
         Self {
-            mode: match kept.mode {
-                KeptMode::Light => Mode::Light,
-                KeptMode::Dark => Mode::Dark,
-                KeptMode::System => Mode::System,
+            mode: match file.mode {
+                FileMode::Light => Mode::Light,
+                FileMode::Dark => Mode::Dark,
+                FileMode::System => Mode::System,
             },
-            motion: match kept.motion {
-                KeptMotion::Full => Motion::Full,
-                KeptMotion::Reduced => Motion::Reduced,
-                KeptMotion::System => Motion::System,
+            motion: match file.motion {
+                FileMotion::Full => Motion::Full,
+                FileMotion::Reduced => Motion::Reduced,
+                FileMotion::System => Motion::System,
             },
         }
     }
