@@ -1,6 +1,7 @@
 //! The desktop's implementations of the core's platform ports.
 
 use alloc::sync::Arc;
+use std::path::Path;
 
 use frust_auth_session::{AuthSessionError, AuthSessionOutcome};
 use loaf_core::core::Platform;
@@ -22,16 +23,18 @@ mod pipewire_video;
 mod pixels;
 #[cfg(target_os = "linux")]
 pub(crate) mod portal;
+pub mod reduced_motion;
 pub mod screen_capture;
 pub mod secret_store;
+pub mod settings_store;
 
-/// The ports for this platform, and the frames of the pictures its media
-/// engine's calls carry.
+/// The ports for this platform, its settings kept in `data_dir`, and the
+/// frames of the pictures its media engine's calls carry.
 ///
 /// # Errors
 ///
-/// The keychain couldn't be opened.
-pub fn ports() -> Result<(Platform, PictureFrames), SecretStoreError> {
+/// The secret store couldn't be opened.
+pub fn ports(data_dir: &Path) -> Result<(Platform, PictureFrames), SecretStoreError> {
     let media = media_engine::LiveKitEngine::default();
     let frames = media.picture_frames();
     let platform = Platform {
@@ -41,6 +44,7 @@ pub fn ports() -> Result<(Platform, PictureFrames), SecretStoreError> {
         #[cfg(target_os = "linux")]
         auth_browser: Arc::new(loopback::Loopback::default()),
         media: Arc::new(media),
+        settings: Arc::new(settings_store::SettingsFile::new(data_dir)),
     };
     Ok((platform, frames))
 }

@@ -2,7 +2,7 @@
 
 use gpui::{
     App, InteractiveElement as _, IntoElement, MouseButton, MouseMoveEvent, ParentElement as _, RenderOnce,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 
 use super::{HEIGHT, SELECTOR, WindowChrome, trailing_control};
@@ -24,7 +24,7 @@ impl RenderOnce for WindowChrome {
             .top_0()
             .left_0()
             .w_full()
-            .h(px(HEIGHT))
+            .h(HEIGHT)
             .flex()
             .items_center()
             .justify_end()

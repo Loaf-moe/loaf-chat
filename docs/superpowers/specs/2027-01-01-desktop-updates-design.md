@@ -21,7 +21,7 @@ Both slices are this one, and the port is dropped (see "No core port").
 | Mac sandbox | Unsandboxed: Developer ID, hardened runtime, notarised |
 | Linux outside Flatpak | An AppImage that replaces itself |
 | Linux under Flatpak | The Flatpak portal installs the update, then Loaf offers the restart |
-| Settings › updates | Not in this slice. It arrives with the settings screen |
+| Settings › updates | The release the build is, "check now", and the update or failure the title bar and toast show, in Settings (`2027-01-01-appearance-settings-design.md`) |
 | How it is built | The `gpui-updater` crates (approach A below) |
 
 ## Goals
@@ -37,7 +37,6 @@ Both slices are this one, and the port is dropped (see "No core port").
 
 | Left out | Why |
 |---|---|
-| Settings › updates, and "check now" | No settings screen yet |
 | Windows | The Rust app has no Windows build. Dart installs on Windows stay on their last Dart build |
 | Intel Macs | Decided above. An Intel Mac on the Dart app is offered nothing newer |
 | Delta updates, channels, rollback, a forced minimum version | Nothing uses them |
@@ -221,8 +220,10 @@ An `UpdateDriver` over `ashpd::flatpak`:
 
 - `features/shell`: an update button in the window chrome and its popover,
   drawn with `ui/` components only (`IconButton`, `Popover`, `Progress`,
-  `Button`, `Banner`, `CodeSentence`). The Lucide `rotate-cw` icon, the one
-  the wire draws, joins the icon set.
+  `Button`, `Banner`, `CodeSentence`). The button's icon follows its
+  state, as the wires draw it: Lucide `download` while an update downloads
+  or waits on Flatpak, and `rotate-cw`, the restart, once one is in place.
+  `download` is also the icon of Settings › updates.
 - The app's `Updates` global follows the updater and holds what the UI
   reads: the notice, the failure to show, and which version's banner was
   dismissed. The UI observes the global only.

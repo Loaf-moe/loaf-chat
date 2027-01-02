@@ -18,7 +18,7 @@ use gpui::{
 };
 use gpui_updater::{Asset, DriverEvent, DriverEvents, ErrorKind, Release, UpdateDriver, UpdateError, Updater};
 use loaf_core::core::{AppState, CoreConfig, Platform};
-use loaf_core::fakes::{FakeMediaEngine, FakeSecretStore, ScriptedAuthBrowser};
+use loaf_core::fakes::{FakeMediaEngine, FakeSecretStore, FakeSettingsStore, ScriptedAuthBrowser};
 use loaf_core::ports::secret_store::SecretStore as _;
 use loaf_core::rooms::SyncState;
 use loaf_core::session::{Account, SessionState};
@@ -351,6 +351,8 @@ pub fn matrix_error(status: u16, errcode: &str, extra: Value) -> ResponseTemplat
 pub struct Ports {
     /// The keychain.
     pub secrets: Arc<FakeSecretStore>,
+    /// The app's settings, in memory.
+    pub settings: Arc<FakeSettingsStore>,
     /// The system browser.
     pub browser: Arc<ScriptedAuthBrowser>,
     /// Carries no media; records what the core asks of it.
@@ -367,6 +369,7 @@ impl Ports {
     pub fn new() -> Self {
         Self {
             secrets: Arc::new(FakeSecretStore::new()),
+            settings: Arc::new(FakeSettingsStore::new()),
             browser: ScriptedAuthBrowser::new(Url::parse(REDIRECT).unwrap()),
             media: FakeMediaEngine::new(),
             frames: PictureFrames::default(),
@@ -389,6 +392,7 @@ impl Ports {
                 secrets: Arc::<FakeSecretStore>::clone(&self.secrets),
                 auth_browser: Arc::<ScriptedAuthBrowser>::clone(&self.browser),
                 media: Arc::<FakeMediaEngine>::clone(&self.media),
+                settings: Arc::<FakeSettingsStore>::clone(&self.settings),
             },
         };
         self.block_on(Bridge::start(config, self.frames.clone())).unwrap()
@@ -613,11 +617,13 @@ pub fn wait_for(cx: &mut VisualTestContext, label: &str) {
 }
 
 /// Runs the app until it no longer shows `label`, letting the app's own
-/// timers run too, so what fades out can go; fails when it still shows it.
+/// timers run and drawing each frame, which the test window doesn't ask
+/// for, so what fades out can go; fails when it still shows it.
 #[track_caller]
 pub fn wait_until_gone(cx: &mut VisualTestContext, label: &str) {
     let gone = holds_in_time(cx, |cx| {
         cx.executor().advance_clock(Duration::from_millis(20));
+        cx.update(|window, _| window.refresh());
         cx.run_until_parked();
         !is_shown(cx, label)
     });
@@ -682,12 +688,17 @@ pub fn type_into(cx: &mut VisualTestContext, field: &str, text: &str) {
 /// What a test runs when the app asks the driver to relaunch.
 type AtRelaunch = Box<dyn Fn()>;
 
+/// The release the app under test runs as.
+pub const RUNNING_RELEASE: &str = "0.2.0";
+
 /// An updater whose driver does what a test says: the test emits the
 /// driver's events and reads what the app asked of it.
 #[derive(Clone, Default)]
 pub struct ScriptedUpdates {
     /// Where the driver's events go, once the updater has started it.
     events: Rc<RefCell<Option<DriverEvents>>>,
+    /// How many times the app asked the driver to check.
+    checks: Rc<Cell<usize>>,
     /// How many times the app asked the driver to relaunch.
     relaunches: Rc<Cell<usize>>,
     /// Run at each relaunch.
@@ -699,7 +710,9 @@ impl UpdateDriver for ScriptedUpdates {
         *self.events.borrow_mut() = Some(events);
     }
 
-    fn check(&mut self) {}
+    fn check(&mut self) {
+        self.checks.set(self.checks.get().saturating_add(1));
+    }
 
     fn install(&mut self) {}
 
@@ -720,7 +733,7 @@ impl ScriptedUpdates {
         let driver = script.clone();
         cx.update(|_, cx| {
             let updater = cx.new(|cx| Updater::with_driver(driver, cx));
-            Updates::follow(updater, backend, cx);
+            Updates::follow(updater, backend, &RUNNING_RELEASE.parse().unwrap(), cx);
         });
         cx.run_until_parked();
         script
@@ -741,6 +754,11 @@ impl ScriptedUpdates {
     /// Has the driver fail with an error of `kind`.
     pub fn fail(&self, cx: &mut VisualTestContext, kind: ErrorKind) {
         self.emit(cx, DriverEvent::Failed(UpdateError::new(kind, "scripted")));
+    }
+
+    /// How many times the app asked the driver to check.
+    pub fn checks(&self) -> usize {
+        self.checks.get()
     }
 
     /// How many times the app asked the driver to relaunch.

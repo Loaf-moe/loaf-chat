@@ -10,6 +10,7 @@ pub mod ports;
 mod retry;
 pub mod rooms;
 pub mod session;
+pub mod settings;
 pub mod timeline;
 
 #[cfg(any(test, feature = "test-support"))]

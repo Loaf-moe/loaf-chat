@@ -22,9 +22,10 @@ gpui_apple = { package = "gpui-pre-apple", version = "=0.3.14", features = ["fon
 gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.14", features = ["test-support"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-# A frame in a GPU buffer is drawn from a picture VA-API decoded, by the wgpu
-# renderer on Vulkan: on a machine with a GPU, which CI's runners are not.
-gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.14", features = ["test-support"] }
+# `font-kit` as GPUI's Linux platform builds the text system. A frame in a
+# GPU buffer is drawn from a picture VA-API decoded, by the wgpu renderer on
+# Vulkan: on a machine with a GPU, which CI's runners are not.
+gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.14", features = ["font-kit", "test-support"] }
 loaf-codecs = { path = "../loaf-codecs" }
 
 [[test]]
