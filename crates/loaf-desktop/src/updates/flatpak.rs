@@ -2,6 +2,7 @@
 //! app exists, installs it, and starts the new one.
 
 use alloc::sync::Arc;
+use core::fmt;
 
 use futures_util::StreamExt as _;
 use futures_util::future::BoxFuture;
@@ -56,22 +57,47 @@ impl InstallStep {
         if REFUSALS.contains(&name) {
             Self::Refused
         } else {
-            Self::Failed(PortalFailure {
-                step: "Update",
-                text: format!("{name}: {message}"),
-            })
+            Self::Failed(PortalFailure::new(PortalCall::Update, &format!("{name}: {message}")))
         }
+    }
+}
+
+/// A method of the Flatpak portal the app calls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortalCall {
+    /// `Update`, on the app's update monitor: installs the newest commit.
+    Update,
+    /// `Spawn`: starts the installed commit of the app.
+    Spawn,
+}
+
+impl fmt::Display for PortalCall {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match *self {
+            Self::Update => "Update",
+            Self::Spawn => "Spawn",
+        })
     }
 }
 
 /// A call to the Flatpak portal that failed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{step}: {text}")]
+#[error("{call}: {text}")]
 pub struct PortalFailure {
     /// The portal's method that failed.
-    pub step: &'static str,
+    pub call: PortalCall,
     /// The error, as the portal gave it.
     pub text: String,
+}
+
+impl PortalFailure {
+    /// `call` failed with `error`.
+    pub fn new(call: PortalCall, error: &impl ToString) -> Self {
+        Self {
+            call,
+            text: error.to_string(),
+        }
+    }
 }
 
 impl From<PortalFailure> for UpdateError {
@@ -147,7 +173,7 @@ impl UpdateDriver for FlatpakDriver {
             portal: Arc::clone(&self.portal),
             read_version: Arc::clone(&self.read_version),
             events: events.clone(),
-            settled: None,
+            asked: None,
         };
         self.following = Some(self.executor.spawn(follower.follow()));
         self.events = Some(events);
@@ -186,12 +212,12 @@ struct Follower {
     /// What became of the last remote commit the portal was asked to
     /// install, which a later signal for the same commit does not ask for
     /// again.
-    settled: Option<Settled>,
+    asked: Option<Asked>,
 }
 
 /// How an install the portal was asked for ended.
 #[derive(Debug, PartialEq, Eq)]
-enum Settled {
+enum Asked {
     /// This remote commit is installed.
     Installed(String),
     /// The system refused to install this remote commit for the app.
@@ -218,7 +244,7 @@ impl Follower {
     /// Installs the `remote` commit and reports how it went. Without a
     /// version to name, the install still runs and nothing is reported.
     async fn install(&mut self, remote: String) {
-        if self.settled == Some(Settled::Installed(remote.clone())) {
+        if self.asked == Some(Asked::Installed(remote.clone())) {
             return;
         }
         let version = (self.read_version)().await;
@@ -226,8 +252,16 @@ impl Follower {
             self.events
                 .emit(DriverEvent::Found(Release::new(found, Asset::new("", "", 0))));
         }
-        if self.settled == Some(Settled::Refused(remote.clone())) {
+        if self.asked == Some(Asked::Refused(remote.clone())) {
             return;
+        }
+        if version.is_some() {
+            // The portal's first progress can be a while coming, and until
+            // then the update is being fetched, not left for the person.
+            self.events.emit(DriverEvent::Downloading {
+                downloaded: 0,
+                total: None,
+            });
         }
         let mut steps = self.portal.install();
         while let Some(step) = steps.next().await {
@@ -241,14 +275,14 @@ impl Follower {
                     }
                 }
                 InstallStep::Done => {
-                    self.settled = Some(Settled::Installed(remote));
+                    self.asked = Some(Asked::Installed(remote));
                     if let Some(installed) = version {
                         self.events.emit(DriverEvent::ReadyToRelaunch(installed));
                     }
                     return;
                 }
                 InstallStep::Refused => {
-                    self.settled = Some(Settled::Refused(remote));
+                    self.asked = Some(Asked::Refused(remote));
                     self.events.emit(DriverEvent::Settled);
                     return;
                 }
@@ -257,6 +291,10 @@ impl Follower {
                     return;
                 }
             }
+        }
+        // The portal ended the install with nothing to install.
+        if version.is_some() {
+            self.events.emit(DriverEvent::UpToDate);
         }
     }
 }
@@ -274,14 +312,15 @@ mod unit_tests {
     use gpui::TestAppContext;
     use gpui_updater::{DriverEvent, DriverEvents, ErrorKind, UpdateDriver as _};
     use semver::Version;
-    use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+    use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-    use super::{Commits, FlatpakDriver, InstallStep, PortalFailure, UpdatePortal};
+    use super::{Commits, FlatpakDriver, InstallStep, PortalCall, PortalFailure, UpdatePortal};
 
     /// A portal whose signals a test sends and whose installs a test scripts.
     struct FakePortal {
         commits: Mutex<Option<BoxStream<'static, Commits>>>,
         installs: Mutex<VecDeque<Vec<InstallStep>>>,
+        pending_installs: Arc<Mutex<VecDeque<UnboundedReceiver<InstallStep>>>>,
         install_calls: Arc<AtomicUsize>,
         relaunch_calls: Arc<AtomicUsize>,
         relaunch_fails: bool,
@@ -294,6 +333,12 @@ mod unit_tests {
 
         fn install(&self) -> BoxStream<'static, InstallStep> {
             self.install_calls.fetch_add(1, Ordering::SeqCst);
+            if let Some(steps) = self.pending_installs.lock().unwrap().pop_front() {
+                return stream::unfold(steps, |mut steps| async move {
+                    steps.recv().await.map(|step| (step, steps))
+                })
+                .boxed();
+            }
             stream::iter(self.installs.lock().unwrap().pop_front().unwrap_or_default()).boxed()
         }
 
@@ -301,7 +346,7 @@ mod unit_tests {
             self.relaunch_calls.fetch_add(1, Ordering::SeqCst);
             let outcome = if self.relaunch_fails {
                 Err(PortalFailure {
-                    step: "Spawn",
+                    call: PortalCall::Spawn,
                     text: "no".to_owned(),
                 })
             } else {
@@ -317,6 +362,8 @@ mod unit_tests {
         signals: UnboundedSender<Commits>,
         events: Arc<Mutex<Vec<String>>>,
         version: Arc<Mutex<Option<Version>>>,
+        /// Installs whose steps a test sends by hand, used before `installs`.
+        pending_installs: Arc<Mutex<VecDeque<UnboundedReceiver<InstallStep>>>>,
         install_calls: Arc<AtomicUsize>,
         relaunch_calls: Arc<AtomicUsize>,
         relaunched: Arc<AtomicUsize>,
@@ -328,6 +375,7 @@ mod unit_tests {
             let install_calls = Arc::new(AtomicUsize::new(0));
             let relaunch_calls = Arc::new(AtomicUsize::new(0));
             let relaunched = Arc::new(AtomicUsize::new(0));
+            let pending_installs = Arc::new(Mutex::new(VecDeque::new()));
             let version = Arc::new(Mutex::new(Some(Version::new(0, 2, 1))));
             let portal = FakePortal {
                 commits: Mutex::new(Some(
@@ -337,6 +385,7 @@ mod unit_tests {
                     .boxed(),
                 )),
                 installs: Mutex::new(installs.into()),
+                pending_installs: Arc::clone(&pending_installs),
                 install_calls: Arc::clone(&install_calls),
                 relaunch_calls: Arc::clone(&relaunch_calls),
                 relaunch_fails,
@@ -376,6 +425,7 @@ mod unit_tests {
                 signals,
                 events,
                 version,
+                pending_installs,
                 install_calls,
                 relaunch_calls,
                 relaunched,
@@ -412,7 +462,7 @@ mod unit_tests {
         assert_eq!(
             InstallStep::from_portal_error("org.freedesktop.DBus.Error.Failed", "disk full"),
             InstallStep::Failed(PortalFailure {
-                step: "Update",
+                call: PortalCall::Update,
                 text: "org.freedesktop.DBus.Error.Failed: disk full".to_owned(),
             })
         );
@@ -438,7 +488,12 @@ mod unit_tests {
         cx.run_until_parked();
         assert_eq!(
             rig.events(),
-            ["Found(0.2.1)", "Downloading(40, Some(100))", "Ready(0.2.1)"]
+            [
+                "Found(0.2.1)",
+                "Downloading(0, None)",
+                "Downloading(40, Some(100))",
+                "Ready(0.2.1)"
+            ]
         );
     }
 
@@ -447,7 +502,26 @@ mod unit_tests {
         let rig = Rig::start(cx, vec![vec![InstallStep::Refused]], false);
         rig.signal("a", "a", "b");
         cx.run_until_parked();
-        assert_eq!(rig.events(), ["Found(0.2.1)", "Settled"]);
+        assert_eq!(rig.events(), ["Found(0.2.1)", "Downloading(0, None)", "Settled"]);
+    }
+
+    #[gpui::test]
+    fn an_install_reads_as_downloading_before_the_portal_reports_any_progress(cx: &mut TestAppContext) {
+        let (steps, rest) = unbounded_channel();
+        let rig = Rig::start(cx, vec![], false);
+        rig.pending_installs.lock().unwrap().push_back(rest);
+        rig.signal("a", "a", "b");
+        cx.run_until_parked();
+        assert_eq!(rig.events(), ["Found(0.2.1)", "Downloading(0, None)"]);
+        drop(steps);
+    }
+
+    #[gpui::test]
+    fn an_install_with_nothing_to_install_ends_up_to_date(cx: &mut TestAppContext) {
+        let rig = Rig::start(cx, vec![vec![]], false);
+        rig.signal("a", "a", "b");
+        cx.run_until_parked();
+        assert_eq!(rig.events(), ["Found(0.2.1)", "Downloading(0, None)", "UpToDate"]);
     }
 
     #[gpui::test]
@@ -475,13 +549,16 @@ mod unit_tests {
     #[gpui::test]
     fn a_failed_install_reports_flatpaks_error(cx: &mut TestAppContext) {
         let failure = PortalFailure {
-            step: "Update",
+            call: PortalCall::Update,
             text: "disk full".to_owned(),
         };
         let rig = Rig::start(cx, vec![vec![InstallStep::Failed(failure)]], false);
         rig.signal("a", "a", "b");
         cx.run_until_parked();
-        assert_eq!(rig.events(), ["Found(0.2.1)", "Failed(Update: disk full)"]);
+        assert_eq!(
+            rig.events(),
+            ["Found(0.2.1)", "Downloading(0, None)", "Failed(Update: disk full)"]
+        );
     }
 
     #[gpui::test]
@@ -497,7 +574,12 @@ mod unit_tests {
         assert_eq!(rig.install_calls.load(Ordering::SeqCst), 1);
         assert_eq!(
             rig.events(),
-            ["Found(0.2.1)", "Downloading(40, Some(100))", "Ready(0.2.1)"]
+            [
+                "Found(0.2.1)",
+                "Downloading(0, None)",
+                "Downloading(40, Some(100))",
+                "Ready(0.2.1)"
+            ]
         );
     }
 

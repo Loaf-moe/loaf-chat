@@ -132,6 +132,20 @@ fn a_ready_update_offers_the_restart(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_second_press_of_restart_asks_for_nothing_more(cx: &mut TestAppContext) {
+    let (cx, updates) = open(cx, appimage());
+    updates.find(cx, "0.2.1");
+    updates.emit(cx, DriverEvent::ReadyToRelaunch(version()));
+    click(cx, &icon_button(messages::UPDATE_READY));
+    cx.run_until_parked();
+    click(cx, &button("restart to update"));
+    cx.run_until_parked();
+    click(cx, &button("restart to update"));
+    cx.run_until_parked();
+    assert_eq!(updates.relaunches(), 1);
+}
+
+#[gpui::test]
 fn the_popover_closes_when_its_update_is_gone(cx: &mut TestAppContext) {
     let (cx, updates) = open(cx, appimage());
     updates.find(cx, "0.2.1");

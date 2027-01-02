@@ -15,7 +15,7 @@ use futures_util::{FutureExt as _, StreamExt as _};
 use gpui::BackgroundExecutor;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
-use super::{Commits, InstallStep, PortalFailure, RELAUNCHED, UpdatePortal};
+use super::{Commits, InstallStep, PortalCall, PortalFailure, RELAUNCHED, UpdatePortal};
 use crate::platform::portal::is_missing;
 
 /// The app's command inside its Flatpak.
@@ -58,15 +58,6 @@ fn report(action: &str, error: &ashpd::Error) {
     }
 }
 
-impl From<(&'static str, ashpd::Error)> for PortalFailure {
-    fn from((step, error): (&'static str, ashpd::Error)) -> Self {
-        Self {
-            step,
-            text: error.to_string(),
-        }
-    }
-}
-
 impl From<&UpdateInfo> for Commits {
     fn from(info: &UpdateInfo) -> Self {
         Self {
@@ -79,11 +70,11 @@ impl From<&UpdateInfo> for Commits {
 
 /// The step an `Update` call's own error stands for: the bus's name for it
 /// tells a refusal from a failure.
-fn step_of_call_error(error: ashpd::Error) -> InstallStep {
-    if let ashpd::Error::Zbus(zbus::Error::MethodError(name, message, _)) = &error {
+fn step_of_call_error(error: &ashpd::Error) -> InstallStep {
+    if let ashpd::Error::Zbus(zbus::Error::MethodError(name, message, _)) = error {
         return InstallStep::from_portal_error(name.as_str(), message.as_deref().unwrap_or_default());
     }
-    InstallStep::Failed(("Update", error).into())
+    InstallStep::Failed(PortalFailure::new(PortalCall::Update, error))
 }
 
 /// The step a progress signal stands for, if it is one the driver follows.
@@ -97,7 +88,7 @@ fn step_of_progress(progress: &UpdateProgress) -> Option<InstallStep> {
             progress.error().unwrap_or_default(),
             progress.error_message().unwrap_or_default(),
         )),
-        // Nothing to install: the stream ends and the update stays as found.
+        // Nothing to install: the stream ends with no step after this.
         UpdateStatus::Empty => None,
     }
 }
@@ -146,13 +137,13 @@ impl UpdatePortal for AshpdPortal {
             let progress = match monitor.receive_progress().await {
                 Ok(progress) => progress,
                 Err(error) => {
-                    drop(send.send(InstallStep::Failed(("Update", error).into())));
+                    drop(send.send(InstallStep::Failed(PortalFailure::new(PortalCall::Update, &error))));
                     return;
                 }
             };
             let mut progress = pin!(progress);
             if let Err(error) = monitor.update(None, UpdateOptions::default()).await {
-                drop(send.send(step_of_call_error(error)));
+                drop(send.send(step_of_call_error(&error)));
                 return;
             }
             while let Some(signal) = progress.next().await {
@@ -184,7 +175,7 @@ impl UpdatePortal for AshpdPortal {
                 )
                 .await
                 .map(drop)
-                .map_err(|error| ("Spawn", error).into())
+                .map_err(|error| PortalFailure::new(PortalCall::Spawn, &error))
         }
         .boxed()
     }

@@ -206,7 +206,7 @@ pub fn run() {
             refocus_on_launch(launches, cx);
         }
         quit::install(cx, |cx| cx.quit());
-        updates::install(cx);
+        updates::start(cx);
         // Restore is offline and quick; the window opens on the right screen.
         cx.spawn(async move |cx| {
             let started = start().await;

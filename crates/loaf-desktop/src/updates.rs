@@ -144,8 +144,12 @@ impl Updates {
 
     /// Leaves the call, if any, then installs the update in place and
     /// starts the app again. A failure from here on is one of the restart.
+    /// A restart already under way is not asked for again.
     pub fn restart(cx: &mut App) {
-        if !cx.has_global::<Self>() {
+        if cx
+            .try_global::<Self>()
+            .is_none_or(|known| known.step == FailedStep::Restarting)
+        {
             return;
         }
         cx.update_global(|updates: &mut Self, _| updates.step = FailedStep::Restarting);
@@ -157,7 +161,7 @@ impl Updates {
 }
 
 /// Starts the updater this build has, if it has one.
-pub fn install(cx: &mut App) {
+pub fn start(cx: &mut App) {
     let Some((release, backend)) = UpdateBackend::for_build(&Surroundings::read()) else {
         return;
     };
