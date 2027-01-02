@@ -272,9 +272,7 @@ impl<B: Backend> OpenConnection<B> {
 
 impl<B: Backend> Drop for OpenConnection<B> {
     fn drop(&mut self) {
-        lock(&self.audio.microphone.takers)
-            .sources
-            .retain(|(connection, _)| *connection != self.id);
+        self.audio.stop_sending_microphone_to(self.id);
         let mut call = lock(&self.audio.call);
         let mut state = self.audio.state();
         state.open = state.open.saturating_sub(1);
@@ -492,7 +490,17 @@ impl<B: Backend> EngineAudio<B> {
     /// Hands the microphone's frames to `source`, which `connection`
     /// publishes, from now until that connection closes.
     pub(super) fn send_microphone_to(&self, connection: ConnectionId, source: NativeAudioSource) {
-        lock(&self.microphone.takers).sources.push((connection, source));
+        let mut takers = lock(&self.microphone.takers);
+        takers.sources.retain(|(taker, _)| *taker != connection);
+        takers.sources.push((connection, source));
+    }
+
+    /// Stops handing the microphone's frames to `connection`, whose track
+    /// the backend didn't take.
+    pub(super) fn stop_sending_microphone_to(&self, connection: ConnectionId) {
+        lock(&self.microphone.takers)
+            .sources
+            .retain(|(taker, _)| *taker != connection);
     }
 
     /// Sends the microphone at `volume` from now.

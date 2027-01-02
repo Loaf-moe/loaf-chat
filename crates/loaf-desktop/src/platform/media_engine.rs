@@ -894,6 +894,7 @@ impl NewMicrophone {
     ///
     /// The operating system refuses the microphone, the machine has no
     /// input or it can't be opened, or the backend doesn't take the track.
+    /// A microphone published before only has its capture started again.
     async fn publish(self) -> Result<(), MicrophoneError> {
         match GuardedDevice::Microphone.access().await {
             Access::Allowed => {}
@@ -906,6 +907,10 @@ impl NewMicrophone {
         // Capture starts only now, so nothing is recorded before macOS
         // allows it.
         self.audio.capture()?;
+        if self.mute.has_track() {
+            // Published before: its capture had stopped, and runs again.
+            return Ok(());
+        }
         let source = NativeAudioSource::new(CLEANED_ALREADY, SAMPLE_RATE, MICROPHONE_CHANNELS, MICROPHONE_QUEUE_MS);
         let track = LocalAudioTrack::create_audio_track(MICROPHONE_TRACK, RtcAudioSource::Native(source.clone()));
         self.audio.send_microphone_to(self.connection, source);
@@ -916,12 +921,14 @@ impl NewMicrophone {
             source: TrackSource::Microphone,
             ..TrackPublishOptions::default()
         };
-        self.participant
-            .publish_track(LocalTrack::Audio(track), options)
-            .await
-            .map_err(|error| MicrophoneError::NotTaken {
+        let published = self.participant.publish_track(LocalTrack::Audio(track), options).await;
+        if let Err(error) = published {
+            self.mute.forget_track();
+            self.audio.stop_sending_microphone_to(self.connection);
+            return Err(MicrophoneError::NotTaken {
                 message: error.to_string(),
-            })?;
+            });
+        }
         // LiveKit has made the track's encryption by now, at index 0.
         if let Some(index) = *lock(&self.own_key_index) {
             encrypt_with_key_at(&self.e2ee, &self.participant.identity(), index);
@@ -994,6 +1001,17 @@ impl<Track: Mutable> MicrophoneMute<Track> {
         let mut state = lock(&self.state);
         track.set_muted(state.muted);
         state.track = Some(track);
+    }
+
+    /// Whether the microphone has its track. One that has is published
+    /// once, however often its capture stops and starts.
+    fn has_track(&self) -> bool {
+        lock(&self.state).track.is_some()
+    }
+
+    /// Lets go of the microphone's track, which the backend didn't take.
+    fn forget_track(&self) {
+        lock(&self.state).track = None;
     }
 }
 
@@ -1220,6 +1238,29 @@ mod unit_tests {
         mute.set_muted(true);
         assert_eq!(track.muted(), Some(true));
         mute.set_muted(false);
+        assert_eq!(track.muted(), Some(false));
+    }
+
+    #[test]
+    fn a_microphone_with_a_track_needs_no_second_one() {
+        let mute = MicrophoneMute::<FakeTrack>::default();
+        assert!(!mute.has_track());
+
+        mute.take_track(FakeTrack::default());
+
+        assert!(mute.has_track());
+    }
+
+    #[test]
+    fn a_track_the_backend_didnt_take_is_forgotten_and_no_longer_muted() {
+        let mute = MicrophoneMute::<FakeTrack>::default();
+        let track = FakeTrack::default();
+        mute.take_track(track.clone());
+
+        mute.forget_track();
+        mute.set_muted(true);
+
+        assert!(!mute.has_track());
         assert_eq!(track.muted(), Some(false));
     }
 
