@@ -41,6 +41,7 @@ objc2-audio-toolbox = { version = "0.3.2", default-features = false, features = 
 objc2-core-audio = { version = "0.3.2", default-features = false, features = ["std", "AudioHardware", "block2", "dispatch2"] }
 objc2-core-foundation = "0.3.2"
 objc2-core-video = "0.3.2"
+rtrb = "0.3.6"
 videotoolbox = "=0.23.0"
 
 # The workspace's lints, written out: `unsafe_code` is "forbid" there, which

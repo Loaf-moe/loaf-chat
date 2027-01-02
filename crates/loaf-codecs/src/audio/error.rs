@@ -45,9 +45,6 @@ pub enum AudioError {
     /// The machine has no device to play on.
     #[error("this computer has no audio output")]
     NoOutput,
-    /// The system doesn't let Loaf capture the microphone.
-    #[error("the system refused access to the microphone")]
-    MicrophoneAccessRefused,
     /// No PipeWire to connect to, with what connecting said.
     #[error("PipeWire isn't running on this computer: {text}")]
     NoPipeWire {

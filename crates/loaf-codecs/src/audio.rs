@@ -5,18 +5,24 @@
 mod cleaner;
 mod devices;
 mod error;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod following;
 mod frames;
 #[cfg(target_os = "macos")]
 mod macos;
 mod mix;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod sinks;
 
 pub use cleaner::Cleaner;
 pub use devices::{AudioDevices, DeviceChoice, resolve};
 pub use error::{AudioError, AudioOperation};
 pub use frames::{FrameCutter, first_channel};
 #[cfg(target_os = "macos")]
-pub use macos::{DeviceWatch, list_devices};
+pub use macos::{CallAudio, DeviceWatch, list_devices};
 pub use mix::{Mix, TrackId};
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub use sinks::{CallAudioSinks, MicrophoneSink, Stopped, StoppedSink};
 
 /// The rate of every sample that crosses this module's edge, in hertz.
 pub const SAMPLE_RATE: u32 = 48_000;

@@ -5464,6 +5464,7 @@ dependencies = [
  "objc2-core-audio",
  "objc2-core-foundation",
  "objc2-core-video",
+ "rtrb",
  "thiserror 2.0.21",
  "tracing",
  "videotoolbox",

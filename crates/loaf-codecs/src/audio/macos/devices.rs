@@ -4,7 +4,8 @@
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::ptr::NonNull;
+use core::ptr::{self, NonNull};
+use std::sync::{Mutex, PoisonError};
 
 use block2::RcBlock;
 use coreaudio::audio_unit::Scope;
@@ -13,9 +14,10 @@ use coreaudio::audio_unit::macos_helpers::{
 };
 use dispatch2::{DispatchQueue, DispatchQueueAttr, DispatchRetained};
 use objc2_core_audio::{
-    AudioObjectAddPropertyListenerBlock, AudioObjectPropertyAddress, AudioObjectRemovePropertyListenerBlock,
-    kAudioDevicePropertyNominalSampleRate, kAudioDevicePropertyStreamConfiguration,
-    kAudioHardwarePropertyDefaultInputDevice, kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyDevices,
+    AudioObjectAddPropertyListenerBlock, AudioObjectGetPropertyData, AudioObjectPropertyAddress,
+    AudioObjectRemovePropertyListenerBlock, kAudioDevicePropertyDeviceCanBeDefaultDevice,
+    kAudioDevicePropertyNominalSampleRate, kAudioHardwarePropertyDefaultInputDevice,
+    kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyDevices, kAudioHardwarePropertyServiceRestarted,
     kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeInput,
     kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject,
 };
@@ -43,8 +45,12 @@ impl Device {
         Some(Self {
             id,
             name: get_device_name(id).ok()?,
-            captures: get_audio_device_supports_scope(id, Scope::Input).unwrap_or(false),
-            plays: get_audio_device_supports_scope(id, Scope::Output).unwrap_or(false),
+            captures: VoiceOutput::captured(id).unwrap_or_else(|| {
+                get_audio_device_supports_scope(id, Scope::Input).unwrap_or(false)
+                    && can_be_default(id, kAudioObjectPropertyScopeInput)
+            }),
+            plays: get_audio_device_supports_scope(id, Scope::Output).unwrap_or(false)
+                && can_be_default(id, kAudioObjectPropertyScopeOutput),
         })
     }
 
@@ -54,6 +60,40 @@ impl Device {
             Direction::Input => self.captures,
             Direction::Output => self.plays,
         }
+    }
+}
+
+/// The output a voice-processing unit of this process plays on, and
+/// whether it captured before the unit opened.
+static VOICE_OUTPUT: Mutex<Option<(u32, bool)>> = Mutex::new(None);
+
+/// Marks the output Apple's voice processing plays on, until dropped.
+/// While the unit is open that device has an input stream of its own: the
+/// copy of what it plays, which the unit listens to. It is no microphone,
+/// and Core Audio shows it only to this process, so the device is listed
+/// as what it was before the unit opened.
+pub(super) struct VoiceOutput;
+
+impl VoiceOutput {
+    /// Marks the device with the Core Audio id `output`, which is about
+    /// to be opened for voice processing.
+    pub(super) fn mark(output: u32) -> Self {
+        let captured = Device::read(output).is_some_and(|device| device.captures);
+        *VOICE_OUTPUT.lock().unwrap_or_else(PoisonError::into_inner) = Some((output, captured));
+        Self
+    }
+
+    /// Whether the device `id` captured before it was marked; `None` when
+    /// it isn't the marked one.
+    fn captured(id: u32) -> Option<bool> {
+        let marked = *VOICE_OUTPUT.lock().unwrap_or_else(PoisonError::into_inner);
+        marked.filter(|&(output, _)| output == id).map(|(_, captured)| captured)
+    }
+}
+
+impl Drop for VoiceOutput {
+    fn drop(&mut self) {
+        *VOICE_OUTPUT.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 }
 
@@ -101,10 +141,6 @@ pub fn list_devices() -> Result<AudioDevices, AudioError> {
 }
 
 /// The Core Audio id of the device named `name` that goes in `direction`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by the call's audio, which the next change adds")
-)]
 pub(super) fn device_id(name: &str, direction: Direction) -> Option<u32> {
     devices()
         .ok()?
@@ -234,46 +270,104 @@ impl DeviceWatch {
     }
 }
 
-/// One device's format in one direction, watched until this is dropped.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by the call's audio, which the next change adds")
-)]
-pub(super) struct FormatWatch {
-    /// The device's rate and its channels.
-    _watches: [PropertyWatch; 2],
+/// The value of the property `selector` in `scope` of the Core Audio
+/// object `object`; `None` when the object has none of that size or went
+/// away.
+fn read<Value>(object: u32, selector: u32, scope: u32) -> Option<Value>
+where
+    Value: Copy + Default,
+{
+    let address = AudioObjectPropertyAddress {
+        mSelector: selector,
+        mScope: scope,
+        mElement: kAudioObjectPropertyElementMain,
+    };
+    let mut value = Value::default();
+    let wanted = u32::try_from(size_of::<Value>()).ok()?;
+    let mut size = wanted;
+    #[expect(unsafe_code, reason = "Core Audio's properties are read through its C API")]
+    // SAFETY: the address, the size and the value are live for the length
+    // of the call, and Core Audio writes at most `size` bytes, which is
+    // the size of the value.
+    let status = unsafe {
+        AudioObjectGetPropertyData(
+            object,
+            NonNull::from(&address),
+            0,
+            ptr::null(),
+            NonNull::from(&mut size),
+            NonNull::from(&mut value).cast(),
+        )
+    };
+    (status == 0 && size == wanted).then_some(value)
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by the call's audio, which the next change adds")
-)]
+/// The rate the device with the Core Audio id `device` runs at now, in
+/// hertz; `None` when it went away.
+pub(super) fn nominal_rate(device: u32) -> Option<u32> {
+    let rate: f64 = read(
+        device,
+        kAudioDevicePropertyNominalSampleRate,
+        kAudioObjectPropertyScopeGlobal,
+    )?;
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a sample rate is a small positive whole number of hertz"
+    )]
+    Some(rate.round() as u32)
+}
+
+/// Whether the system offers the device with the Core Audio id `device`
+/// as a default in the direction of `scope`. It doesn't for the devices
+/// it makes for its own use, like the one Apple's voice processing runs
+/// on.
+fn can_be_default(device: u32, scope: u32) -> bool {
+    read::<u32>(device, kAudioDevicePropertyDeviceCanBeDefaultDevice, scope).is_some_and(|can| can != 0)
+}
+
+/// One device's rate, watched until this is dropped.
+pub(super) struct FormatWatch {
+    /// The device's rate.
+    _watch: PropertyWatch,
+}
+
 impl FormatWatch {
     /// Has `changed` called, on a thread of the system's, each time the
-    /// rate or the channels of the device with the Core Audio id `device`
-    /// change in `direction`.
-    pub(super) fn start(
-        device: u32,
-        direction: Direction,
-        changed: impl Fn() + Send + Sync + 'static,
-    ) -> Result<Self, AudioError> {
-        let changed: Changed = Arc::new(changed);
-        let queue = queue("moe.loaf.chat.audio-format");
-        let scope = match direction {
-            Direction::Input => kAudioObjectPropertyScopeInput,
-            Direction::Output => kAudioObjectPropertyScopeOutput,
-        };
+    /// rate of the device with the Core Audio id `device` changes.
+    pub(super) fn start(device: u32, changed: impl Fn() + Send + Sync + 'static) -> Result<Self, AudioError> {
         Ok(Self {
-            _watches: [
-                PropertyWatch::start(
-                    device,
-                    kAudioDevicePropertyNominalSampleRate,
-                    kAudioObjectPropertyScopeGlobal,
-                    &queue,
-                    Arc::clone(&changed),
-                )?,
-                PropertyWatch::start(device, kAudioDevicePropertyStreamConfiguration, scope, &queue, changed)?,
-            ],
+            _watch: PropertyWatch::start(
+                device,
+                kAudioDevicePropertyNominalSampleRate,
+                kAudioObjectPropertyScopeGlobal,
+                &queue("moe.loaf.chat.audio-format"),
+                Arc::new(changed),
+            )?,
+        })
+    }
+}
+
+/// Core Audio's own restarts, watched until this is dropped. A restart
+/// stops every stream and forgets every other watch.
+pub(super) struct RestartWatch {
+    /// The system's restart notice.
+    _watch: PropertyWatch,
+}
+
+impl RestartWatch {
+    /// Has `restarted` called, on a thread of the system's, each time
+    /// Core Audio restarts.
+    pub(super) fn start(restarted: impl Fn() + Send + Sync + 'static) -> Result<Self, AudioError> {
+        Ok(Self {
+            _watch: PropertyWatch::start(
+                kAudioObjectSystemObject.unsigned_abs(),
+                kAudioHardwarePropertyServiceRestarted,
+                kAudioObjectPropertyScopeGlobal,
+                &queue("moe.loaf.chat.audio-restart"),
+                Arc::new(restarted),
+            )?,
         })
     }
 }
@@ -308,8 +402,10 @@ mod unit_tests {
     #[test]
     fn the_devices_and_a_devices_format_can_be_watched() {
         let _devices = DeviceWatch::start(|| {}).unwrap();
+        let _restarts = RestartWatch::start(|| {}).unwrap();
         if let Some(output) = default_id(Direction::Output) {
-            let _format = FormatWatch::start(output, Direction::Output, || {}).unwrap();
+            let _format = FormatWatch::start(output, || {}).unwrap();
+            assert!(nominal_rate(output).is_some_and(|rate| rate >= 8_000));
         }
     }
 }
