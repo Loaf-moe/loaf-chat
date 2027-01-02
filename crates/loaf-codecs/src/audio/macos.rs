@@ -13,7 +13,7 @@ use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::thread::{self, JoinHandle};
 
 use self::capture::{Captured, FrameThread};
-use self::devices::{FormatWatch, RestartWatch, VoiceOutput, device_id, nominal_rate};
+use self::devices::{FormatWatch, PlayOnly, RestartWatch, device_id, nominal_rate};
 use self::unit::{Unit, UnitKind};
 use super::devices::{Direction, resolve};
 use super::following::{Following, Step, Told};
@@ -174,9 +174,9 @@ enum Message {
 struct Open {
     /// The unit. Dropped, it stops.
     _unit: Unit,
-    /// Marks the output as the one voice processing plays on. Declared
-    /// after the unit, so it outlasts it.
-    _voice_output: Option<VoiceOutput>,
+    /// Marks the devices that only play while voice processing is open.
+    /// Declared after the unit, so it outlasts it.
+    _play_only: Option<PlayOnly>,
     /// The Core Audio id of the input it captures, when it captures.
     input: Option<u32>,
     /// The Core Audio id of the output it plays on.
@@ -427,7 +427,7 @@ impl Worker {
         let captured = Arc::clone(&self.captured);
         let mix = self.mix.clone();
         let flowed = Arc::clone(&self.flowed);
-        let voice_output = matches!(kind, UnitKind::VoiceProcessing { input: _ }).then(|| VoiceOutput::mark(output));
+        let play_only = matches!(kind, UnitKind::VoiceProcessing { input: _ }).then(PlayOnly::mark);
         let unit = Unit::open(
             kind,
             output,
@@ -454,7 +454,7 @@ impl Worker {
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Open {
             _unit: unit,
-            _voice_output: voice_output,
+            _play_only: play_only,
             input,
             output,
             rates: Rates::read(input, output),

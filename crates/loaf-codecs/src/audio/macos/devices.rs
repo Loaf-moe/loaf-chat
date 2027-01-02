@@ -1,6 +1,7 @@
 //! The Mac's audio devices, and being told when they or their formats
 //! change.
 
+use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -45,10 +46,9 @@ impl Device {
         Some(Self {
             id,
             name: get_device_name(id).ok()?,
-            captures: VoiceOutput::captured(id).unwrap_or_else(|| {
-                get_audio_device_supports_scope(id, Scope::Input).unwrap_or(false)
-                    && can_be_default(id, kAudioObjectPropertyScopeInput)
-            }),
+            captures: !PlayOnly::includes(id)
+                && get_audio_device_supports_scope(id, Scope::Input).unwrap_or(false)
+                && can_be_default(id, kAudioObjectPropertyScopeInput),
             plays: get_audio_device_supports_scope(id, Scope::Output).unwrap_or(false)
                 && can_be_default(id, kAudioObjectPropertyScopeOutput),
         })
@@ -63,37 +63,51 @@ impl Device {
     }
 }
 
-/// The output a voice-processing unit of this process plays on, and
-/// whether it captured before the unit opened.
-static VOICE_OUTPUT: Mutex<Option<(u32, bool)>> = Mutex::new(None);
+/// The Core Audio ids of the devices that played and didn't capture when
+/// a voice-processing unit of this process opened; `None` while none is
+/// open.
+static PLAY_ONLY: Mutex<Option<BTreeSet<u32>>> = Mutex::new(None);
 
-/// Marks the output Apple's voice processing plays on, until dropped.
-/// While the unit is open that device has an input stream of its own: the
-/// copy of what it plays, which the unit listens to. It is no microphone,
-/// and Core Audio shows it only to this process, so the device is listed
-/// as what it was before the unit opened.
-pub(super) struct VoiceOutput;
+/// Marks the devices that only play, from before Apple's voice processing
+/// opens until this is dropped. While the unit is open, outputs have an
+/// input stream of their own: the copy of what is played, which the unit
+/// listens to. With a headset as the call's devices the Mac's own
+/// speakers get one too. It is no microphone, and Core Audio shows it only
+/// to this process, so those devices are listed as what they were before
+/// the unit opened. A device plugged in afterwards is listed as it is.
+pub(super) struct PlayOnly;
 
-impl VoiceOutput {
-    /// Marks the device with the Core Audio id `output`, which is about
-    /// to be opened for voice processing.
-    pub(super) fn mark(output: u32) -> Self {
-        let captured = Device::read(output).is_some_and(|device| device.captures);
-        *VOICE_OUTPUT.lock().unwrap_or_else(PoisonError::into_inner) = Some((output, captured));
+impl PlayOnly {
+    /// Marks the devices that play and don't capture now, before a
+    /// voice-processing unit is opened.
+    pub(super) fn mark() -> Self {
+        let play_only = devices().map_or_else(
+            |_unlisted| BTreeSet::new(),
+            |devices| {
+                devices
+                    .into_iter()
+                    .filter(|device| device.plays && !device.captures)
+                    .map(|device| device.id)
+                    .collect()
+            },
+        );
+        *PLAY_ONLY.lock().unwrap_or_else(PoisonError::into_inner) = Some(play_only);
         Self
     }
 
-    /// Whether the device `id` captured before it was marked; `None` when
-    /// it isn't the marked one.
-    fn captured(id: u32) -> Option<bool> {
-        let marked = *VOICE_OUTPUT.lock().unwrap_or_else(PoisonError::into_inner);
-        marked.filter(|&(output, _)| output == id).map(|(_, captured)| captured)
+    /// Whether the device `id` was marked as one that only plays.
+    fn includes(id: u32) -> bool {
+        PLAY_ONLY
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|play_only| play_only.contains(&id))
     }
 }
 
-impl Drop for VoiceOutput {
+impl Drop for PlayOnly {
     fn drop(&mut self) {
-        *VOICE_OUTPUT.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        *PLAY_ONLY.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 }
 
