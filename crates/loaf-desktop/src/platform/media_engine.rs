@@ -2,18 +2,49 @@
 //! participants send through `WebRTC`'s own audio device, and decrypts with
 //! the keys the core hands over.
 
+/// The machine's audio devices and which a call uses.
+mod devices;
+/// Who is speaking and muted, and `WebRTC`'s volume scales.
+mod voices;
+
+use alloc::collections::VecDeque;
+use alloc::sync::Arc;
+use core::future::pending;
+use core::pin::pin;
+use std::collections::HashMap;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
 use async_trait::async_trait;
+use futures_util::FutureExt as _;
+use futures_util::future::{BoxFuture, Either, select};
 use livekit::e2ee::key_provider::{KeyProvider, KeyProviderOptions};
+use livekit::e2ee::manager::E2eeManager;
 use livekit::e2ee::{E2eeOptions, EncryptionType};
 use livekit::id::ParticipantIdentity;
+use livekit::options::TrackPublishOptions;
+use livekit::participant::{LocalParticipant, RemoteParticipant};
 use livekit::rtc_engine::EngineError;
+use livekit::rtc_engine::lk_runtime::LkRuntime;
+use livekit::track::{LocalAudioTrack, LocalTrack, RemoteTrack, TrackKind, TrackSource};
 use livekit::webrtc::native::frame_cryptor::KeyDerivationAlgorithm;
+use livekit::webrtc::peer_connection_factory::native::PeerConnectionFactoryExt as _;
 use livekit::{DisconnectReason, PlatformAudio, Room, RoomError, RoomEvent, RoomOptions};
 use livekit_signaling::SignalError;
-use loaf_core::ports::media_engine::{MediaConnection, MediaEncryption, MediaEnd, MediaEngine, MediaError, MediaEvent};
+use loaf_core::calls::{
+    AudioDevices, AudioDevicesError, AudioDirection, DeviceChoice, DeviceName, PlayedVolume, Volume,
+};
+use loaf_core::ports::media_engine::{
+    DeviceNotUsed, MediaConnection, MediaEncryption, MediaEnd, MediaEngine, MediaError, MediaEvent, MediaVoice,
+    MicrophoneError,
+};
 use rustls::crypto::aws_lc_rs;
+use sync_wrapper::SyncWrapper;
 use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::watch;
 
+use self::devices::{DeviceChange, InUse, Listed};
+use self::voices::{Participant, capture_gain, track_volume};
+use super::microphone_access::{MicrophoneAccess, microphone_access, request_microphone_access};
 use crate::messages;
 
 /// How many of a sender's ratcheted keys are tried for a frame; Element
@@ -23,8 +54,221 @@ const RATCHET_WINDOW: i32 = 10;
 /// How many keys a sender's ring holds: every index a media key can have.
 const KEY_RING_SIZE: i32 = 256;
 
+/// The name `LiveKit` knows the microphone's track by.
+const MICROPHONE_TRACK: &str = "microphone";
+
 /// The media engine over `LiveKit`'s Rust SDK.
-pub struct LiveKitEngine;
+#[derive(Default)]
+pub struct LiveKitEngine {
+    /// The audio its connections share.
+    audio: Arc<EngineAudio>,
+}
+
+/// The audio every connection shares: what was chosen, and what `WebRTC`'s
+/// one audio device uses while a connection is open.
+#[derive(Default)]
+struct EngineAudio {
+    /// What was chosen and what is in use.
+    state: Mutex<AudioState>,
+    /// Marked as changed each time the machine's devices change.
+    devices_changed: watch::Sender<()>,
+    /// Held while `WebRTC` is told who watches the machine's devices, which
+    /// it takes from one caller at a time.
+    watching: Mutex<()>,
+}
+
+/// What was chosen for a call's audio, and what is in use.
+#[derive(Default)]
+struct AudioState {
+    /// What to capture from.
+    input: DeviceChoice,
+    /// What to play on.
+    output: DeviceChoice,
+    /// How loud the microphone is sent.
+    microphone_volume: Volume,
+    /// What is captured from; `None` while nothing is.
+    input_in_use: Option<InUse>,
+    /// What is played on; `None` while no connection is open.
+    output_in_use: Option<InUse>,
+    /// How many connections are open.
+    open: usize,
+}
+
+impl AudioState {
+    /// What is in use for `direction`.
+    const fn in_use(&mut self, direction: AudioDirection) -> &mut Option<InUse> {
+        match direction {
+            AudioDirection::Input => &mut self.input_in_use,
+            AudioDirection::Output => &mut self.output_in_use,
+        }
+    }
+
+    /// What was chosen for `direction`.
+    const fn choice(&self, direction: AudioDirection) -> &DeviceChoice {
+        match direction {
+            AudioDirection::Input => &self.input,
+            AudioDirection::Output => &self.output,
+        }
+    }
+}
+
+/// A connection counted as open until this is dropped.
+struct OpenConnection(Arc<EngineAudio>);
+
+impl Drop for OpenConnection {
+    /// With the last connection closed, `WebRTC`'s audio device is off and
+    /// nothing is in use.
+    fn drop(&mut self) {
+        let mut state = self.0.state();
+        state.open = state.open.saturating_sub(1);
+        if state.open == 0 {
+            state.input_in_use = None;
+            state.output_in_use = None;
+        }
+    }
+}
+
+/// Why a device of the machine can't be captured from or played on.
+enum DeviceUnusable {
+    /// The machine has none for that direction.
+    NoDevice,
+    /// `WebRTC` couldn't switch to it, in its own words.
+    NotSwitched {
+        /// `WebRTC`'s own text.
+        message: String,
+    },
+}
+
+impl DeviceUnusable {
+    /// Why, in words, for a device that captures or plays as `direction`
+    /// says.
+    fn into_message(self, direction: AudioDirection) -> String {
+        match self {
+            Self::NoDevice => messages::no_device_found(direction).to_owned(),
+            Self::NotSwitched { message } => message,
+        }
+    }
+}
+
+impl From<DeviceUnusable> for MicrophoneError {
+    /// Why the microphone isn't published, when its input is what can't be
+    /// used.
+    fn from(unusable: DeviceUnusable) -> Self {
+        match unusable {
+            DeviceUnusable::NoDevice => Self::NoInputDevice,
+            DeviceUnusable::NotSwitched { message } => Self::InputNotOpened { message },
+        }
+    }
+}
+
+impl EngineAudio {
+    /// What was chosen and what is in use. A poisoned lock only means a
+    /// panic elsewhere; each value is assigned whole.
+    fn state(&self) -> MutexGuard<'_, AudioState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether a connection is open, and so `WebRTC`'s audio device on.
+    fn is_open(&self) -> bool {
+        self.state().open > 0
+    }
+
+    /// Counts one more connection as open, until what it returns is
+    /// dropped. A connection is counted before it takes a device into use:
+    /// the last one closing then leaves that device in use.
+    fn count_open(self: &Arc<Self>) -> OpenConnection {
+        let mut state = self.state();
+        state.open = state.open.saturating_add(1);
+        OpenConnection(Arc::clone(self))
+    }
+
+    /// Holds `device` as what `direction` uses, while a connection is open.
+    fn set_in_use(&self, direction: AudioDirection, device: InUse) {
+        let mut state = self.state();
+        if state.open > 0 {
+            *state.in_use(direction) = Some(device);
+        }
+    }
+
+    /// Captures from or plays on what was chosen for `direction`, or the
+    /// system's default when the machine doesn't have it. The machine is
+    /// asked with nothing locked, since it can take a while to answer.
+    ///
+    /// # Errors
+    ///
+    /// The machine has no such device, or `WebRTC` couldn't switch to it.
+    fn use_chosen(&self, audio: &PlatformAudio, direction: AudioDirection) -> Result<(), DeviceUnusable> {
+        let choice = self.state().choice(direction).clone();
+        let list = list_devices(audio, direction);
+        let selected = list.select(&choice).ok_or(DeviceUnusable::NoDevice)?;
+        switch_device(audio, direction, selected.index)?;
+        self.set_in_use(direction, selected.in_use);
+        Ok(())
+    }
+
+    /// Sends the microphone at the volume that was set.
+    fn apply_microphone_volume(&self) {
+        let gain = capture_gain(self.state().microphone_volume);
+        if !LkRuntime::instance().pc_factory().set_capture_gain(gain) {
+            tracing::warn!("WebRTC has no audio processing to set the microphone's volume with");
+        }
+    }
+
+    /// Takes in a change of the machine's devices: moves to the system's
+    /// default where the device in use went away or the default is another
+    /// now, and reports each device that went away. The machine is asked
+    /// with nothing locked.
+    fn follow_devices(&self, audio: &PlatformAudio) -> Vec<MediaEvent> {
+        let mut events = Vec::new();
+        for direction in [AudioDirection::Input, AudioDirection::Output] {
+            let Some(in_use) = self.state().in_use(direction).clone() else {
+                continue;
+            };
+            let list = list_devices(audio, direction);
+            let change = in_use.after(&list);
+            if change == DeviceChange::None {
+                continue;
+            }
+            let Some(default) = list.select(&DeviceChoice::SystemDefault) else {
+                continue;
+            };
+            if let Err(unusable) = switch_device(audio, direction, default.index) {
+                let error = unusable.into_message(direction);
+                tracing::warn!(error, ?direction, "couldn't move to the system's default device");
+                continue;
+            }
+            if let DeviceChange::FellBack { gone, now } = change {
+                events.push(MediaEvent::DeviceFellBack { direction, gone, now });
+            }
+            self.set_in_use(direction, default.in_use);
+        }
+        events
+    }
+}
+
+/// The inputs or the outputs `WebRTC` lists now.
+fn list_devices(audio: &PlatformAudio, direction: AudioDirection) -> Listed {
+    match direction {
+        AudioDirection::Input => Listed::read(audio.recording_devices().map(|device| device.name)),
+        AudioDirection::Output => Listed::read(audio.playout_devices().map(|device| device.name)),
+    }
+}
+
+/// Moves capture or playout to the device at `index` of `WebRTC`'s list,
+/// also while it is running.
+///
+/// # Errors
+///
+/// `WebRTC` couldn't switch to it.
+fn switch_device(audio: &PlatformAudio, direction: AudioDirection, index: usize) -> Result<(), DeviceUnusable> {
+    let switched = match direction {
+        AudioDirection::Input => audio.switch_recording_device_by_index(index),
+        AudioDirection::Output => audio.switch_playout_device_by_index(index),
+    };
+    switched.map_err(|error| DeviceUnusable::NotSwitched {
+        message: error.to_string(),
+    })
+}
 
 #[async_trait]
 impl MediaEngine for LiveKitEngine {
@@ -36,7 +280,8 @@ impl MediaEngine for LiveKitEngine {
     ) -> Result<Box<dyn MediaConnection>, MediaError> {
         // Before anything is dialled: a machine with nothing to play on
         // connects to nothing.
-        let audio = open_audio_output()?;
+        let open = self.audio.count_open();
+        let audio = self.open_audio_output()?;
         let keys = (encryption == MediaEncryption::PerSender).then(build_key_provider);
         let (room, events) = connect_room(url, token, room_options(keys.as_ref())).await?;
         Ok(Box::new(LiveKitConnection {
@@ -44,7 +289,100 @@ impl MediaEngine for LiveKitEngine {
             events,
             keys,
             audio,
+            devices_changed: self.audio.devices_changed.subscribe(),
+            open,
+            publishing: None,
+            mute: Arc::new(MicrophoneMute::default()),
+            volumes: Mutex::new(HashMap::new()),
+            own_key_index: Arc::new(Mutex::new(None)),
+            voices: Vec::new(),
+            pending: VecDeque::new(),
         }))
+    }
+
+    fn audio_devices(&self) -> Result<AudioDevices, AudioDevicesError> {
+        let audio = PlatformAudio::new().map_err(|error| AudioDevicesError {
+            text: error.to_string(),
+        })?;
+        let inputs = list_devices(&audio, AudioDirection::Input);
+        let outputs = list_devices(&audio, AudioDirection::Output);
+        Ok(AudioDevices {
+            inputs: inputs.devices(),
+            default_input: inputs.default_name().map(DeviceName::from),
+            outputs: outputs.devices(),
+            default_output: outputs.default_name().map(DeviceName::from),
+        })
+    }
+
+    fn choose_input(&self, choice: &DeviceChoice) -> Result<(), DeviceNotUsed> {
+        self.audio.state().input = choice.clone();
+        self.use_chosen_if_in_use(AudioDirection::Input)
+    }
+
+    fn choose_output(&self, choice: &DeviceChoice) -> Result<(), DeviceNotUsed> {
+        self.audio.state().output = choice.clone();
+        self.use_chosen_if_in_use(AudioDirection::Output)
+    }
+
+    fn set_microphone_volume(&self, volume: Volume) {
+        self.audio.state().microphone_volume = volume;
+        // With no connection open there is no audio processing to set it
+        // on; publishing the microphone sets it.
+        if self.audio.is_open() {
+            self.audio.apply_microphone_volume();
+        }
+    }
+}
+
+impl LiveKitEngine {
+    /// Turns `WebRTC`'s audio device on, which plays every subscribed track
+    /// on the chosen output; `LiveKit` turns it off with the last one
+    /// dropped. The machine's device changes are watched from here on.
+    ///
+    /// # Errors
+    ///
+    /// [`MediaError::NoAudioOutput`] when the device can't be initialised, or
+    /// lists no output.
+    fn open_audio_output(&self) -> Result<PlatformAudio, MediaError> {
+        let audio = PlatformAudio::new().map_err(|error| MediaError::NoAudioOutput {
+            message: error.to_string(),
+        })?;
+        self.audio
+            .use_chosen(&audio, AudioDirection::Output)
+            .map_err(|unusable| MediaError::NoAudioOutput {
+                message: unusable.into_message(AudioDirection::Output),
+            })?;
+        let devices_changed = self.audio.devices_changed.clone();
+        // LiveKit makes WebRTC anew once every connection has closed, so
+        // each connection sets the handler, one at a time.
+        let _one_at_a_time = lock(&self.audio.watching);
+        // Called on one of the system's audio threads, which must not be
+        // made to wait: the connections read the devices on their own.
+        LkRuntime::instance().pc_factory().set_devices_updated_handler(move || {
+            devices_changed.send_replace(());
+        });
+        Ok(audio)
+    }
+
+    /// Moves to what was chosen for `direction` when a device of that
+    /// direction is in use; one chosen while none is, is used from the next
+    /// call on.
+    ///
+    /// # Errors
+    ///
+    /// `WebRTC` couldn't switch to it.
+    fn use_chosen_if_in_use(&self, direction: AudioDirection) -> Result<(), DeviceNotUsed> {
+        if self.audio.state().in_use(direction).is_none() {
+            return Ok(());
+        }
+        let audio = PlatformAudio::new().map_err(|error| DeviceNotUsed {
+            message: error.to_string(),
+        })?;
+        self.audio
+            .use_chosen(&audio, direction)
+            .map_err(|unusable| DeviceNotUsed {
+                message: unusable.into_message(direction),
+            })
     }
 }
 
@@ -86,25 +424,6 @@ fn choose_tls_backend() {
     drop(aws_lc_rs::default_provider().install_default());
 }
 
-/// Turns `WebRTC`'s audio device on, which plays every subscribed track;
-/// `LiveKit` turns it off with the last one dropped.
-///
-/// # Errors
-///
-/// [`MediaError::NoAudioOutput`] when the device can't be initialised, or
-/// lists no output.
-fn open_audio_output() -> Result<PlatformAudio, MediaError> {
-    let audio = PlatformAudio::new().map_err(|error| MediaError::NoAudioOutput {
-        message: error.to_string(),
-    })?;
-    if audio.playout_devices().next().is_none() {
-        return Err(MediaError::NoAudioOutput {
-            message: messages::NO_OUTPUT_DEVICE.to_owned(),
-        });
-    }
-    Ok(audio)
-}
-
 /// Closes `room`; a room `LiveKit` has closed by itself, as it does when a
 /// call ends, is closed already.
 async fn close(room: &Room) {
@@ -125,7 +444,7 @@ fn build_key_provider() -> KeyProvider {
     })
 }
 
-/// A `LiveKit` room this device listens in.
+/// A `LiveKit` room this device listens and speaks in.
 struct LiveKitConnection {
     /// The room.
     room: Room,
@@ -135,28 +454,100 @@ struct LiveKitConnection {
     keys: Option<KeyProvider>,
     /// Keeps `WebRTC`'s audio device on until the connection is left.
     audio: PlatformAudio,
+    /// Marked as changed each time the machine's devices change.
+    devices_changed: watch::Receiver<()>,
+    /// Counts the connection as open, and holds the audio it shares.
+    open: OpenConnection,
+    /// The microphone being published; `None` while none is.
+    publishing: Option<SyncWrapper<BoxFuture<'static, Result<(), MicrophoneError>>>>,
+    /// Whether the microphone is muted, and its track once there is one.
+    mute: Arc<MicrophoneMute>,
+    /// What each identity is played at, when it was set.
+    volumes: Mutex<HashMap<String, PlayedVolume>>,
+    /// Which of this device's keys its frames are encrypted with, once one
+    /// was set.
+    own_key_index: Arc<Mutex<Option<u8>>>,
+    /// The voices as last reported.
+    voices: Vec<MediaVoice>,
+    /// The events yet to be reported, oldest first.
+    pending: VecDeque<MediaEvent>,
+}
+
+/// What a connection waits for next.
+enum Next {
+    /// Something happened to the room; `None` once it is gone.
+    Room(Option<Box<RoomEvent>>),
+    /// The machine's devices changed.
+    Devices,
+    /// The microphone was published, or couldn't be.
+    Published(Result<(), MicrophoneError>),
 }
 
 #[async_trait]
 impl MediaConnection for LiveKitConnection {
     fn set_key(&self, identity: &str, index: u8, key: Vec<u8>) {
-        if let Some(keys) = &self.keys {
-            let identity = ParticipantIdentity(identity.to_owned());
-            if !keys.set_key(&identity, i32::from(index), key) {
-                tracing::warn!(%identity, index, "LiveKit refused a media key");
-            }
+        let Some(keys) = &self.keys else {
+            return;
+        };
+        let identity = ParticipantIdentity(identity.to_owned());
+        if !keys.set_key(&identity, i32::from(index), key) {
+            tracing::warn!(%identity, index, "LiveKit refused a media key");
+        }
+        // LiveKit keeps encrypting with the index it started on; this
+        // device's frames move to the key just set.
+        if identity == self.room.local_participant().identity() {
+            *lock(&self.own_key_index) = Some(index);
+            encrypt_with_key_at(self.room.e2ee_manager(), &identity, index);
+        }
+    }
+
+    fn publish_microphone(&mut self, muted: bool) {
+        self.mute.set_muted(muted);
+        // One still being published is muted as asked from when its track
+        // is made.
+        if self.publishing.is_none() {
+            let publishing = NewMicrophone::of(self).publish();
+            self.publishing = Some(SyncWrapper::new(publishing.boxed()));
+        }
+    }
+
+    fn set_muted(&self, muted: bool) {
+        self.mute.set_muted(muted);
+    }
+
+    fn set_volume(&self, identity: &str, volume: PlayedVolume) {
+        lock(&self.volumes).insert(identity.to_owned(), volume);
+        let participants = self.room.remote_participants();
+        if let Some(participant) = participants.get(&ParticipantIdentity(identity.to_owned())) {
+            play_at(participant, volume);
         }
     }
 
     async fn next_event(&mut self) -> Option<MediaEvent> {
-        // Who is in the room and what they publish is passed over.
         loop {
-            let event = self.events.recv().await?;
-            if let RoomEvent::Disconnected { reason } = &event {
-                tracing::warn!(?reason, "LiveKit ended the room");
-            }
-            if let Some(event) = media_event(&event) {
+            if let Some(event) = self.pending.pop_front() {
                 return Some(event);
+            }
+            match self.wait().await {
+                Next::Room(event) => {
+                    let event = event?;
+                    if let RoomEvent::Disconnected { reason } = &*event {
+                        tracing::warn!(?reason, "LiveKit ended the room");
+                    }
+                    self.take_in(&event);
+                }
+                Next::Devices => {
+                    let fell_back = self.open.0.follow_devices(&self.audio);
+                    self.pending.extend(fell_back);
+                    self.pending.push_back(MediaEvent::InputsChanged);
+                }
+                Next::Published(published) => {
+                    self.publishing = None;
+                    self.pending.push_back(match published {
+                        Ok(()) => MediaEvent::MicrophoneSent,
+                        Err(error) => MediaEvent::MicrophoneNotSent(error),
+                    });
+                }
             }
         }
     }
@@ -181,6 +572,316 @@ fn media_event(event: &RoomEvent) -> Option<MediaEvent> {
         return Some(MediaEvent::Ended(media_end(*reason)));
     }
     None
+}
+
+impl LiveKitConnection {
+    /// Waits for the room's next event, the next change of the machine's
+    /// devices, or the microphone being published. Nothing is lost when
+    /// this stops being awaited.
+    async fn wait(&mut self) -> Next {
+        let room = pin!(self.events.recv());
+        let devices = pin!(self.devices_changed.changed());
+        let published = pin!(async {
+            match &mut self.publishing {
+                Some(publishing) => publishing.get_mut().await,
+                None => pending().await,
+            }
+        });
+        match select(select(room, devices), published).await {
+            Either::Left((Either::Left((event, _)), _)) => Next::Room(event.map(Box::new)),
+            // The engine, which the connection holds, keeps the sender.
+            Either::Left((Either::Right((_, _)), _)) => Next::Devices,
+            Either::Right((outcome, _)) => Next::Published(outcome),
+        }
+    }
+
+    /// Takes in something that happened to the room: queues what the core
+    /// is told of it, and plays a newly subscribed track at its sender's
+    /// volume.
+    fn take_in(&mut self, event: &RoomEvent) {
+        if let Some(event) = media_event(event) {
+            self.pending.push_back(event);
+        }
+        if let RoomEvent::TrackSubscribed {
+            track: _,
+            publication: _,
+            participant,
+        } = event
+        {
+            let volume = lock(&self.volumes).get(participant.identity().as_str()).copied();
+            if let Some(volume) = volume {
+                play_at(participant, volume);
+            }
+        }
+        if matches!(
+            event,
+            RoomEvent::LocalTrackRepublished {
+                previous_sid: _,
+                publication: _,
+                track: _,
+                participant: _
+            }
+        ) && let Some(index) = *lock(&self.own_key_index)
+        {
+            // LiveKit published the track anew after a full reconnect:
+            // moves its encryption to the key index set last.
+            let own = self.room.local_participant().identity();
+            encrypt_with_key_at(self.room.e2ee_manager(), &own, index);
+        }
+        if changes_voices(event) {
+            let voices = voices_in(&self.room);
+            if voices != self.voices {
+                self.voices.clone_from(&voices);
+                self.pending.push_back(MediaEvent::Voices(voices));
+            }
+        }
+    }
+}
+
+/// Whether `event` can change who is speaking or muted: someone came or
+/// went, a track was published, unpublished, muted or unmuted, or the
+/// speakers changed.
+const fn changes_voices(event: &RoomEvent) -> bool {
+    matches!(
+        event,
+        RoomEvent::ActiveSpeakersChanged { speakers: _ }
+            | RoomEvent::ParticipantConnected(_)
+            | RoomEvent::ParticipantDisconnected(_)
+            | RoomEvent::TrackPublished {
+                publication: _,
+                participant: _
+            }
+            | RoomEvent::TrackUnpublished {
+                publication: _,
+                participant: _
+            }
+            | RoomEvent::TrackMuted {
+                participant: _,
+                publication: _
+            }
+            | RoomEvent::TrackUnmuted {
+                participant: _,
+                publication: _
+            }
+            | RoomEvent::LocalTrackPublished {
+                publication: _,
+                track: _,
+                participant: _
+            }
+            | RoomEvent::LocalTrackUnpublished {
+                publication: _,
+                participant: _
+            }
+            | RoomEvent::LocalTrackRepublished {
+                previous_sid: _,
+                publication: _,
+                track: _,
+                participant: _
+            }
+    )
+}
+
+/// Encrypts the frames of `own`, this device, with its key at `index` on
+/// every track of its own that `e2ee` encrypts. `LiveKit` starts each
+/// track at index 0.
+fn encrypt_with_key_at(e2ee: &E2eeManager, own: &ParticipantIdentity, index: u8) {
+    e2ee.frame_cryptors()
+        .iter()
+        .filter(|((identity, _), _)| identity == own)
+        .for_each(|(_, cryptor)| cryptor.set_key_index(i32::from(index)));
+}
+
+/// This device's microphone, yet to be published on a connection.
+struct NewMicrophone {
+    /// Publishes it.
+    participant: LocalParticipant,
+    /// Encrypts its frames, in an encrypted call.
+    e2ee: E2eeManager,
+    /// Captures it.
+    audio: PlatformAudio,
+    /// The input chosen and the volume set.
+    engine: Arc<EngineAudio>,
+    /// Whether it is muted, and its track once made.
+    mute: Arc<MicrophoneMute>,
+    /// Which of this device's keys its frames are encrypted with.
+    own_key_index: Arc<Mutex<Option<u8>>>,
+}
+
+impl NewMicrophone {
+    /// The microphone `connection` is to publish.
+    fn of(connection: &LiveKitConnection) -> Self {
+        Self {
+            participant: connection.room.local_participant(),
+            e2ee: connection.room.e2ee_manager().clone(),
+            audio: connection.audio.clone(),
+            engine: Arc::clone(&connection.open.0),
+            mute: Arc::clone(&connection.mute),
+            own_key_index: Arc::clone(&connection.own_key_index),
+        }
+    }
+
+    /// Publishes it, muted as `mute` says when its track is made, captured
+    /// from the chosen input at the volume that was set, and encrypted with
+    /// the key index set last. macOS is asked for the microphone first when
+    /// it hasn't been, and this waits for the person's answer.
+    ///
+    /// # Errors
+    ///
+    /// The operating system refuses the microphone, the machine has no
+    /// input or it can't be opened, or the backend doesn't take the track.
+    async fn publish(self) -> Result<(), MicrophoneError> {
+        let access = match microphone_access() {
+            MicrophoneAccess::NotAsked => request_microphone_access().await,
+            known @ (MicrophoneAccess::Allowed
+            | MicrophoneAccess::Refused
+            | MicrophoneAccess::Unaskable { text: _ }) => known,
+        };
+        match access {
+            MicrophoneAccess::Allowed => {}
+            MicrophoneAccess::Refused | MicrophoneAccess::NotAsked => return Err(MicrophoneError::Refused),
+            MicrophoneAccess::Unaskable { text } => return Err(MicrophoneError::InputNotOpened { message: text }),
+        }
+        // Capture starts only now, so nothing is recorded before macOS
+        // allows it.
+        self.engine.use_chosen(&self.audio, AudioDirection::Input)?;
+        self.engine.apply_microphone_volume();
+        let track = LocalAudioTrack::create_audio_track(MICROPHONE_TRACK, self.audio.rtc_source());
+        // Muted as it is asked to be now, before it is published, so it is
+        // never live for a moment; a mute set from here on reaches it.
+        self.mute.take_track(track.clone());
+        let options = TrackPublishOptions {
+            source: TrackSource::Microphone,
+            ..TrackPublishOptions::default()
+        };
+        self.participant
+            .publish_track(LocalTrack::Audio(track), options)
+            .await
+            .map_err(|error| MicrophoneError::NotTaken {
+                message: error.to_string(),
+            })?;
+        // LiveKit has made the track's encryption by now, at index 0.
+        if let Some(index) = *lock(&self.own_key_index) {
+            encrypt_with_key_at(&self.e2ee, &self.participant.identity(), index);
+        }
+        Ok(())
+    }
+}
+
+/// What `value` holds. A poisoned lock only means a panic elsewhere; each
+/// value is assigned whole.
+fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
+    value.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A track that can stop and resume being sent.
+trait Mutable {
+    /// Stops or resumes sending it; capture goes on either way.
+    fn set_muted(&self, muted: bool);
+}
+
+impl Mutable for LocalAudioTrack {
+    fn set_muted(&self, muted: bool) {
+        if muted {
+            self.mute();
+        } else {
+            self.unmute();
+        }
+    }
+}
+
+/// Whether the microphone is muted, and its track from the moment it is
+/// made: the two change together, so the track is never in the other state.
+struct MicrophoneMute<Track = LocalAudioTrack> {
+    /// Whether it is muted, and the track that is muted with it.
+    state: Mutex<MuteState<Track>>,
+}
+
+/// What a [`MicrophoneMute`] holds.
+struct MuteState<Track> {
+    /// Whether the microphone is muted.
+    muted: bool,
+    /// The microphone's track, once it is made.
+    track: Option<Track>,
+}
+
+impl<Track> Default for MicrophoneMute<Track> {
+    fn default() -> Self {
+        Self {
+            state: Mutex::new(MuteState {
+                muted: false,
+                track: None,
+            }),
+        }
+    }
+}
+
+impl<Track: Mutable> MicrophoneMute<Track> {
+    /// Mutes or unmutes the microphone: its track now when there is one,
+    /// and one made later as it is made.
+    fn set_muted(&self, muted: bool) {
+        let mut state = lock(&self.state);
+        state.muted = muted;
+        if let Some(track) = &state.track {
+            track.set_muted(muted);
+        }
+    }
+
+    /// Makes `track` the microphone's, muted as the microphone is now.
+    fn take_track(&self, track: Track) {
+        let mut state = lock(&self.state);
+        track.set_muted(state.muted);
+        state.track = Some(track);
+    }
+}
+
+/// Plays every audio track of `participant` that is subscribed at `volume`.
+fn play_at(participant: &RemoteParticipant, volume: PlayedVolume) {
+    for publication in participant.track_publications().into_values() {
+        if let Some(RemoteTrack::Audio(track)) = publication.track() {
+            track.rtc_track().set_volume(track_volume(volume));
+        }
+    }
+}
+
+/// How everyone in `room` sounds, this device included, in the order of
+/// their identities.
+fn voices_in(room: &Room) -> Vec<MediaVoice> {
+    let local = room.local_participant();
+    let own = Participant {
+        identity: local.identity().0,
+        is_speaking: local.is_speaking(),
+        audio_level: local.audio_level(),
+        microphone_muted: microphone_muted(
+            local
+                .track_publications()
+                .into_values()
+                .map(|publication| (publication.kind(), publication.source(), publication.is_muted())),
+        ),
+    };
+    let others = room.remote_participants().into_values().map(|remote| Participant {
+        identity: remote.identity().0,
+        is_speaking: remote.is_speaking(),
+        audio_level: remote.audio_level(),
+        microphone_muted: microphone_muted(
+            remote
+                .track_publications()
+                .into_values()
+                .map(|publication| (publication.kind(), publication.source(), publication.is_muted())),
+        ),
+    });
+    let mut voices: Vec<MediaVoice> = others.chain([own]).map(MediaVoice::from).collect();
+    voices.sort_by(|one, other| one.identity.cmp(&other.identity));
+    voices
+}
+
+/// Whether the microphone among `publications` (each one's kind, source
+/// and whether it is muted) is muted; `None` when there is none. Shared
+/// screen audio is no microphone.
+fn microphone_muted(publications: impl IntoIterator<Item = (TrackKind, TrackSource, bool)>) -> Option<bool> {
+    publications
+        .into_iter()
+        .find(|&(kind, source, _)| kind == TrackKind::Audio && source != TrackSource::ScreenshareAudio)
+        .map(|(_, _, muted)| muted)
 }
 
 /// Why `LiveKit` says a room ended, as the core names it. (A function, since
@@ -230,13 +931,97 @@ fn media_error(error: &RoomError) -> MediaError {
 
 #[cfg(test)]
 mod unit_tests {
+    use alloc::sync::Arc;
+    use std::sync::Mutex;
+
     use livekit::rtc_engine::EngineError;
     use livekit::{DisconnectReason, RoomError, RoomEvent};
     use livekit_signaling::SignalError;
     use loaf_core::ports::media_engine::{MediaEnd, MediaError, MediaEvent};
     use tokio::net::TcpListener;
 
-    use super::{connect_room, media_end, media_error, media_event, room_options};
+    use loaf_core::calls::{AudioDirection, DeviceChoice};
+
+    use super::devices::InUse;
+    use super::{
+        EngineAudio, MicrophoneMute, Mutable, connect_room, lock, media_end, media_error, media_event, room_options,
+    };
+
+    /// The speakers, in use as the system's default.
+    fn speakers() -> InUse {
+        InUse {
+            choice: DeviceChoice::SystemDefault,
+            name: "Speakers".to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_connection_opened_as_the_last_closes_keeps_its_output_in_use() {
+        let audio = Arc::new(EngineAudio::default());
+        let leaving = audio.count_open();
+        audio.set_in_use(AudioDirection::Output, speakers());
+
+        // The next call's connection opens while the last of this one's
+        // closes.
+        let joining = audio.count_open();
+        audio.set_in_use(AudioDirection::Output, speakers());
+        drop(leaving);
+
+        assert_eq!(audio.state().output_in_use, Some(speakers()));
+        drop(joining);
+        assert_eq!(audio.state().output_in_use, None);
+    }
+
+    #[test]
+    fn a_device_isnt_in_use_with_no_connection_open() {
+        let audio = Arc::new(EngineAudio::default());
+
+        audio.set_in_use(AudioDirection::Input, speakers());
+
+        assert_eq!(audio.state().input_in_use, None);
+    }
+
+    /// A track that keeps whether it was muted last.
+    #[derive(Clone, Default)]
+    struct FakeTrack(Arc<Mutex<Option<bool>>>);
+
+    impl Mutable for FakeTrack {
+        fn set_muted(&self, muted: bool) {
+            *lock(&self.0) = Some(muted);
+        }
+    }
+
+    impl FakeTrack {
+        /// Whether it was muted last; `None` when it never was told.
+        fn muted(&self) -> Option<bool> {
+            *lock(&self.0)
+        }
+    }
+
+    #[test]
+    fn a_track_made_after_a_mute_starts_muted() {
+        let mute = MicrophoneMute::<FakeTrack>::default();
+        let track = FakeTrack::default();
+
+        // Muted while macOS still asks for the microphone.
+        mute.set_muted(true);
+        mute.take_track(track.clone());
+
+        assert_eq!(track.muted(), Some(true));
+    }
+
+    #[test]
+    fn a_mute_reaches_a_track_that_isnt_published_yet() {
+        let mute = MicrophoneMute::<FakeTrack>::default();
+        let track = FakeTrack::default();
+        mute.take_track(track.clone());
+        assert_eq!(track.muted(), Some(false));
+
+        mute.set_muted(true);
+        assert_eq!(track.muted(), Some(true));
+        mute.set_muted(false);
+        assert_eq!(track.muted(), Some(false));
+    }
 
     #[test]
     fn a_removal_a_closed_room_and_a_lost_signal_end_differently() {
