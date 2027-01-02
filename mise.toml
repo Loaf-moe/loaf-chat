@@ -58,6 +58,10 @@ run = "cargo nextest run -p loaf-codecs -p gpui-fork-tests -p loaf-desktop --loc
 description = "Run the codec tests that need an NVIDIA card, which CI has none of"
 run = "cargo nextest run -p loaf-codecs --locked --run-ignored ignored-only -E 'test(linux::nvidia) - test(without_the_driver)'"
 
+[tasks."test:audio"]
+description = "Run the call audio tests that need sound devices, which CI has none of: PipeWire with an output and a microphone on Linux, and on a Mac a tone played while the microphone records"
+run = "cargo nextest run -p loaf-codecs --locked --run-ignored ignored-only -E 'test(audio::linux) | test(audio::macos)'"
+
 [tasks."test:integration"]
 description = "Run the integration tests: each crate's tests/integration, through its public API"
 run = "cargo nextest run --workspace --locked --test integration"
