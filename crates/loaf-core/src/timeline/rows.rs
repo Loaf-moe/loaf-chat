@@ -266,6 +266,17 @@ pub(crate) struct Event {
     pub sent: Timestamp,
     /// What it holds.
     pub content: Content,
+    /// What brought it to the timeline.
+    pub origin: Origin,
+}
+
+/// What brought an event to a timeline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Origin {
+    /// Sync did.
+    Sync,
+    /// A page, the store, or this device sending it.
+    Elsewhere,
 }
 
 /// What an event holds.
@@ -363,6 +374,7 @@ mod unit_tests {
             sender: sender(user),
             sent: Timestamp::from_millis(0),
             content,
+            origin: Origin::Sync,
         })
     }
 

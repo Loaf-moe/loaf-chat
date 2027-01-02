@@ -14,13 +14,14 @@ use matrix_sdk::ruma::{self, MilliSecondsSinceUnixEpoch, TransactionId};
 use matrix_sdk::send_queue::{RoomSendQueueError, RoomSendQueueStorageError, SendHandle};
 use matrix_sdk_ui::room_list_service::RoomListService;
 use matrix_sdk_ui::timeline::{
-    self, EventSendState, EventTimelineItem, PaginationError, TimelineBuilder, TimelineDetails, TimelineFocus,
-    TimelineItem, TimelineItemKind, VirtualTimelineItem,
+    self, EventItemOrigin, EventSendState, EventTimelineItem, PaginationError, TimelineBuilder, TimelineDetails,
+    TimelineFocus, TimelineItem, TimelineItemKind, VirtualTimelineItem,
 };
 
 use super::load::{LoadError, OlderLoad};
 use super::rows::{
-    Attempt, Content, Date, Event, EventId, Item, MessageContent, Notice, Sender, Text, Timestamp, Unknown, UnsentText,
+    Attempt, Content, Date, Event, EventId, Item, MessageContent, Notice, Origin, Sender, Text, Timestamp, Unknown,
+    UnsentText,
 };
 use super::send::{QueueError, SendError, Unsent};
 use crate::rooms::RecentRooms;
@@ -395,7 +396,20 @@ impl Event {
             sender: Sender::from_sdk(item),
             sent: Timestamp::from(item.timestamp()),
             content,
+            origin: Origin::from(item.origin()),
         })
+    }
+}
+
+impl From<Option<EventItemOrigin>> for Origin {
+    /// The core's origin for the SDK's.
+    fn from(origin: Option<EventItemOrigin>) -> Self {
+        match origin {
+            Some(EventItemOrigin::Sync) => Self::Sync,
+            Some(EventItemOrigin::Local | EventItemOrigin::Pagination | EventItemOrigin::Cache) | None => {
+                Self::Elsewhere
+            }
+        }
     }
 }
 

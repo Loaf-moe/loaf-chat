@@ -707,6 +707,28 @@ async fn messages_from_sync_load_a_room_whose_first_page_fails() {
 }
 
 #[tokio::test]
+async fn a_sent_message_that_sync_brings_loads_a_room_whose_first_page_fails() {
+    let fixture = room_holding(&[]).await;
+    let page = mount_messages(&fixture.homeserver.mock, ROOM, &[], None).await;
+    page.refuse("M_FORBIDDEN", "You are not in this room");
+    mount_sends(&fixture.homeserver.mock, ROOM, "$sent").await;
+    let timeline = fixture.timeline();
+    let mut states = timeline.states();
+    let refused = TimelineState {
+        newest: Load::Failed(not_in_room()),
+        older: OlderLoad::More,
+    };
+    wait_for_state(&mut states, &refused).await;
+    timeline.send("hello").await.unwrap();
+    wait_for_deliveries(&mut timeline.rows(), &["sent $sent: hello"]).await;
+    assert_eq!(states.get(), refused);
+
+    fixture.sync(&[own_text("$sent", SENT, "hello")]);
+
+    wait_for_state(&mut states, &loaded(OlderLoad::More)).await;
+}
+
+#[tokio::test]
 async fn an_empty_room_that_opens_after_failing_is_loading() {
     let fixture = room_holding(&[]).await;
     let held = hold_messages(&fixture.homeserver, &[], None).await;
@@ -739,6 +761,32 @@ async fn a_room_whose_one_page_reaches_the_start_is_loaded_with_its_rows() {
 
     wait_for_state(&mut states, &loaded(OlderLoad::Start)).await;
 
+    assert_eq!(
+        lines(timeline.rows().rows()),
+        [day(SENT), "lead $1 Mika text: morning".to_owned()]
+    );
+}
+
+#[tokio::test]
+async fn a_pages_own_event_doesnt_end_the_load_of_the_page() {
+    let fixture = room_holding(&[]).await;
+    let page = mount_messages(&fixture.homeserver.mock, ROOM, &[], None).await;
+    page.refuse("M_FORBIDDEN", "You are not in this room");
+    let timeline = fixture.timeline();
+    let mut states = timeline.states();
+    let refused = TimelineState {
+        newest: Load::Failed(not_in_room()),
+        older: OlderLoad::More,
+    };
+    wait_for_state(&mut states, &refused).await;
+
+    // The timelines of a room share its pages: this one loads the page
+    // while the first waits to try again, so the first shows the page's
+    // event before its own try has answered.
+    page.set(&[text("$1", "mika", SENT, "morning")], None);
+    let _second = fixture.timeline();
+
+    wait_for_state(&mut states, &loaded(OlderLoad::Start)).await;
     assert_eq!(
         lines(timeline.rows().rows()),
         [day(SENT), "lead $1 Mika text: morning".to_owned()]
