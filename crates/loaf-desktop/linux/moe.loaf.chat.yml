@@ -1,0 +1,31 @@
+# Packages the app folder the release's Linux build made (tool/release/linux.sh);
+# nothing compiles in here.
+app-id: moe.loaf.chat
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+command: loaf-desktop
+# Declared once, up front: a release that adds a permission cannot install
+# through the app's own update.
+finish-args:
+  - --share=network
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # Calls: microphone, speakers and camera.
+  - --socket=pulseaudio
+  - --device=all
+  # The camera and screen sharing arrive over PipeWire.
+  - --filesystem=xdg-run/pipewire-0
+  # The session's sign-in is kept in the Secret Service.
+  - --talk-name=org.freedesktop.secrets
+modules:
+  - name: loaf-chat
+    buildsystem: simple
+    build-commands:
+      - cp -r app/. /app/
+    sources:
+      - type: dir
+        path: ../../../build/release/app
+        dest: app

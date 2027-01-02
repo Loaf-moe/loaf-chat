@@ -1,11 +1,12 @@
 //! macOS: an unpainted band that moves the window under the traffic lights.
 
 use gpui::{
-    App, InteractiveElement as _, IntoElement, MouseButton, MouseMoveEvent, RenderOnce,
+    App, InteractiveElement as _, IntoElement, MouseButton, MouseMoveEvent, ParentElement as _, RenderOnce,
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
-use super::{HEIGHT, SELECTOR, WindowChrome};
+use super::{HEIGHT, SELECTOR, WindowChrome, trailing_control};
+use crate::ui::theme::SPACE_2;
 
 /// Whether a press in the band is waiting to become a move.
 struct Press {
@@ -24,6 +25,11 @@ impl RenderOnce for WindowChrome {
             .left_0()
             .w_full()
             .h(px(HEIGHT))
+            .flex()
+            .items_center()
+            .justify_end()
+            .pr(SPACE_2)
+            .children(self.trailing.map(trailing_control))
             .on_click(|event, window, _| {
                 if event.click_count() == 2 {
                     window.titlebar_double_click();

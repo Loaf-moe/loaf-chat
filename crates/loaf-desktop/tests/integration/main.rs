@@ -28,6 +28,8 @@ mod sign_in;
 #[cfg(test)]
 mod support;
 #[cfg(test)]
+mod updates;
+#[cfg(test)]
 mod video;
 #[cfg(test)]
 mod voice;

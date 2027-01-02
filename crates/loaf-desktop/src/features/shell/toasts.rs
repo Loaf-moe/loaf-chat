@@ -26,6 +26,8 @@ pub enum ToastCause {
     Microphone,
     /// The system refuses the call its camera.
     Camera,
+    /// An update failed in a way the person should know of.
+    Update,
 }
 
 /// One toast.

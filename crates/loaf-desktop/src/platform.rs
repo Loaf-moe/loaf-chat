@@ -21,7 +21,7 @@ pub mod media_engine;
 mod pipewire_video;
 mod pixels;
 #[cfg(target_os = "linux")]
-mod portal;
+pub(crate) mod portal;
 pub mod screen_capture;
 pub mod secret_store;
 

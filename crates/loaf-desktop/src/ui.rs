@@ -12,6 +12,7 @@ pub mod button;
 pub mod call_section;
 pub mod card;
 pub mod checkbox;
+pub mod code;
 pub mod focus_ring;
 pub mod fonts;
 pub mod heading;

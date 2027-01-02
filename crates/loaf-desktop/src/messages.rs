@@ -16,6 +16,9 @@ use loaf_core::session::{
     RestoreError, Unreachable,
 };
 use loaf_core::timeline::{Date, LoadError, SendError, Timestamp};
+use semver::Version;
+
+use crate::updates::notice::UpdateFailure;
 
 // Everywhere.
 
@@ -978,6 +981,73 @@ fn request_cause<'error>(server: &str, cause: impl Into<RequestCause<'error>>) -
             refusal.message.trim_end_matches('.')
         ),
         RequestCause::Sdk(message) => message.trim_end_matches('.').to_owned(),
+    }
+}
+
+// Updates.
+
+/// The title bar button's label while an update downloads.
+pub const UPDATE_DOWNLOADING: &str = "update downloading";
+/// The title bar button's label once an update is in place.
+pub const UPDATE_READY: &str = "update ready";
+/// The title bar button's label for an update the app cannot install itself.
+pub const UPDATE_AVAILABLE: &str = "update available";
+/// The line under the update popover's title while it downloads.
+pub const DOWNLOADING: &str = "downloading";
+/// The button that restarts into an update.
+pub const RESTART_TO_UPDATE: &str = "restart to update";
+/// The command that updates a Flatpak, set as code between
+/// [`FLATPAK_UPDATE_BEFORE`] and [`FLATPAK_UPDATE_AFTER`].
+pub const FLATPAK_UPDATE_COMMAND: &str = "flatpak update";
+/// The Flatpak popover's line, up to the command.
+pub const FLATPAK_UPDATE_BEFORE: &str = "loaf is installed with Flatpak. Use ";
+/// The Flatpak popover's line, after the command.
+pub const FLATPAK_UPDATE_AFTER: &str = " to update it.";
+
+/// The update popover's title while `version` downloads.
+#[must_use]
+pub fn update_name(version: &Version) -> String {
+    format!("loaf {version}")
+}
+
+/// How much of an update has arrived, beside its progress bar.
+#[must_use]
+pub fn update_share(percent: u32) -> String {
+    format!("{percent}%")
+}
+
+/// The update popover's title once `version` is in place.
+#[must_use]
+pub fn update_is_ready(version: &Version) -> String {
+    format!("loaf {version} is ready")
+}
+
+/// The update popover's title for a `version` Flatpak has to install.
+#[must_use]
+pub fn update_is_available(version: &Version) -> String {
+    format!("loaf {version} is available")
+}
+
+/// The title of the banner for `failure` of the update to `version`.
+#[must_use]
+pub fn update_failure_title(failure: UpdateFailure, version: &Version) -> String {
+    match failure {
+        UpdateFailure::NotVerified => format!("couldn't verify loaf {version}"),
+        UpdateFailure::FolderNotWritable => format!("couldn't download loaf {version}"),
+        UpdateFailure::NotInstalled | UpdateFailure::FlatpakFailed => format!("couldn't install loaf {version}"),
+        UpdateFailure::NotRestarted => format!("couldn't restart into loaf {version}"),
+    }
+}
+
+/// The line under the title of the banner for `failure`.
+#[must_use]
+pub const fn update_failure_body(failure: UpdateFailure) -> &'static str {
+    match failure {
+        UpdateFailure::NotVerified => "The download didn't match its signature, so loaf didn't install it.",
+        UpdateFailure::FolderNotWritable => "loaf can't write to the folder its AppImage is in.",
+        UpdateFailure::NotInstalled => "loaf will try again the next time it quits.",
+        UpdateFailure::FlatpakFailed => "Flatpak reported an error installing it.",
+        UpdateFailure::NotRestarted => "Quit and reopen loaf to get the update.",
     }
 }
 

@@ -49,6 +49,7 @@ icon_names! {
     MonitorUp => "monitor-up",
     PhoneOff => "phone-off",
     Plus => "plus",
+    RotateCw => "rotate-cw",
     Send => "send",
     SlidersHorizontal => "sliders-horizontal",
     TriangleAlert => "triangle-alert",

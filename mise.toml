@@ -67,16 +67,16 @@ description = "Run the integration tests: each crate's tests/integration, throug
 run = "cargo nextest run --workspace --locked --test integration"
 
 [tasks.fmt]
-description = "Format the workspace and the hooks"
-run = ["cargo fmt --all", "shfmt -w .hooks"]
+description = "Format the workspace, the hooks and the release scripts"
+run = ["cargo fmt --all", "shfmt -w .hooks tool/release"]
 
 [tasks.lint]
-description = "Check formatting, run clippy with warnings as errors, lint the hooks"
+description = "Check formatting, run clippy with warnings as errors, lint the hooks and the release scripts"
 run = [
   "cargo fmt --all --check",
   "cargo clippy --workspace --all-targets --locked -- -D warnings",
-  "shellcheck .hooks/*",
-  "shfmt --diff .hooks",
+  "shellcheck .hooks/* tool/release/*.sh",
+  "shfmt --diff .hooks tool/release",
 ]
 
 [tasks.check]
@@ -124,3 +124,62 @@ else
   mise run install-desktop-entry && target/debug/loaf-desktop
 fi
 """
+
+# Pushing a tag like v1.2.3 on rust runs these in release.yml; each also runs
+# by hand. <version> is the tag without its v, <build> the number
+# `release:version` prints.
+
+[tasks.release]
+description = "Release origin/rust: tag it and push, which runs release.yml"
+usage = 'arg "[tag]" help="Like v1.2.3; the last release plus one patch when left out"'
+run = 'tool/release/tag.sh {{usage.tag}}'
+
+[tasks."release:version"]
+description = "Check a release tag; print its version name and build number"
+usage = 'arg "<tag>" help="Like v1.2.3, on rust"'
+run = 'tool/release/version.sh "{{usage.tag}}"'
+
+[tasks."release:macos"]
+description = "Build, sign and notarize the macOS release into dist/"
+usage = '''
+arg "<version>"
+arg "<build>"
+'''
+run = 'tool/release/macos.sh "{{usage.version}}" "{{usage.build}}" dist'
+
+[tasks."release:linux"]
+description = "Build the AppImage, and the app folder the Flatpak packs, into dist/"
+usage = '''
+arg "<version>"
+'''
+run = 'tool/release/linux.sh "{{usage.version}}" dist'
+
+[tasks."release:flatpak"]
+description = "Commit the Linux app folder to the signed Flatpak repo, as repo.tar"
+usage = '''
+arg "<version>"
+arg "<bundle>" help="bundle.tar from release:linux"
+'''
+run = [
+  # Installs packages and clones gh-pages: the signing key stays out of it.
+  'env -u FLATPAK_GPG_PRIVATE_KEY tool/release/flatpak-repo.sh "{{usage.bundle}}" repo',
+  'tool/release/flatpak.sh "{{usage.version}}" repo',
+  "tar -cf repo.tar repo",
+]
+
+[tasks."release:publish"]
+description = "Sign the feeds, publish the GitHub Release and point get.loaf.moe at it"
+usage = '''
+arg "<tag>"
+arg "<build>"
+arg "<artifacts>" help="One folder per job: macos, linux, flatpak"
+'''
+run = 'tool/release/publish.sh "{{usage.tag}}" "{{usage.build}}" "{{usage.artifacts}}"'
+
+[tasks."release:site"]
+description = "Lay out get.loaf.moe's download page, to preview it"
+usage = '''
+arg "<feed>" help="A latest.json"
+arg "<out>"
+'''
+run = 'tool/release/site.sh "{{usage.feed}}" "{{usage.out}}"'

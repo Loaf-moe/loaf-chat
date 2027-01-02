@@ -28,6 +28,8 @@ mod startup;
 mod test_support;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub mod ui;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod updates;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use bridge::{Bridge, BridgeError, Latest, ObservedCall, ObservedProfile, ObservedRows, ObservedSync};
@@ -39,3 +41,5 @@ pub use platform::media_engine::{PictureFrames, PictureSubscription, Wanted};
 pub use quit::{QUIT_KEYSTROKE, install as install_quit};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use startup::{Failure, init, open_window, refocus, run};
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub use updates::{UpdateBackend, Updates};

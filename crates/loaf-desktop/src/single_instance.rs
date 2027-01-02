@@ -1,11 +1,13 @@
 //! One copy of the app at a time on Linux, over a Unix socket. macOS gets
 //! this from its bundle.
 
+use core::time::Duration;
 use std::fs::{create_dir_all, remove_file};
 use std::io;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::thread;
+use std::time::Instant;
 
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
@@ -15,6 +17,26 @@ pub enum Claim {
     First(Instance),
     /// A copy is running, and has been told about this launch.
     Running,
+}
+
+/// How long a patient claim waits before it looks at the socket again.
+const LOOK_AGAIN: Duration = Duration::from_millis(100);
+
+/// Claims the socket at `path` as [`claim`] does, waiting up to `patience`
+/// for a copy that holds it to quit. The app that replaces a running copy
+/// after an update starts while that copy is still on its way out.
+///
+/// # Errors
+///
+/// No copy answered and the socket couldn't be bound.
+pub fn claim_once_free(path: &Path, patience: Duration) -> io::Result<Claim> {
+    let started = Instant::now();
+    loop {
+        match claim(path)? {
+            Claim::Running if started.elapsed() < patience => thread::sleep(LOOK_AGAIN),
+            settled @ (Claim::First(_) | Claim::Running) => return Ok(settled),
+        }
+    }
 }
 
 /// The bound socket of the running copy.
@@ -82,16 +104,44 @@ mod unit_tests {
     use std::fs::{Permissions, set_permissions};
     use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
     use std::os::unix::net::UnixStream;
+    use std::thread;
 
     use tempfile::TempDir;
     use tokio::time::timeout;
 
-    use super::{Claim, claim};
+    use super::{Claim, claim, claim_once_free};
 
     #[test]
     fn the_first_claim_binds() {
         let dir = TempDir::new().unwrap();
         assert!(matches!(claim(&dir.path().join("sock")).unwrap(), Claim::First(_)));
+    }
+
+    #[test]
+    fn a_patient_claim_waits_for_the_holder_to_leave() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("sock");
+        let first = claim(&path).unwrap();
+        let leaving = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(150));
+            drop(first);
+        });
+        assert!(matches!(
+            claim_once_free(&path, Duration::from_secs(5)).unwrap(),
+            Claim::First(_)
+        ));
+        leaving.join().unwrap();
+    }
+
+    #[test]
+    fn a_patient_claim_gives_up_on_a_holder_that_stays() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("sock");
+        let _first = claim(&path).unwrap();
+        assert!(matches!(
+            claim_once_free(&path, Duration::from_millis(200)).unwrap(),
+            Claim::Running
+        ));
     }
 
     #[test]

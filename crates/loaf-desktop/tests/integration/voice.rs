@@ -8,6 +8,7 @@ use core::cell::RefCell;
 use core::time::Duration;
 
 use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, size};
+use gpui_updater::{DriverEvent, Version};
 use loaf_core::calls::{AudioDevices, AudioDevicesError, AudioDirection, CallError, DeviceChoice, DeviceName, Level};
 use loaf_core::fakes::FakeConnection;
 use loaf_core::ports::media_engine::{MediaEnd, MediaEvent, MediaVoice, MicrophoneError};
@@ -15,12 +16,12 @@ use loaf_core::test_support::{
     CallDevice, CallHomeserver, RoomListAnswer, SyncedEvent, SyncedRoom, TokenService, mount_call_backend,
     mount_hierarchy, mount_messages, start_token_service,
 };
-use loaf_desktop::{QUIT_KEYSTROKE, install_quit, messages};
+use loaf_desktop::{QUIT_KEYSTROKE, UpdateBackend, install_quit, messages};
 use serde_json::{Value, json};
 
 use crate::support::{
-    Homeserver, Ports, banner, bounds, button, click, error_banner, icon_button, is_shown, list_row, open_app,
-    pane_header, person, scroll_to_end, sign_in, text, wait_for, wait_until, wait_until_gone,
+    Homeserver, Ports, ScriptedUpdates, banner, bounds, button, click, error_banner, icon_button, is_shown, list_row,
+    open_app, pane_header, person, scroll_to_end, sign_in, text, wait_for, wait_until, wait_until_gone,
 };
 
 /// The space the voice channels are in.
@@ -438,6 +439,39 @@ struct AtQuit {
     membership: Option<Value>,
     /// How many delayed leaves were cancelled.
     delay_cancels: usize,
+}
+
+#[gpui::test]
+fn restarting_to_update_in_a_call_leaves_it_first(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, voice) = Voice::open_joinable(cx, &ports);
+    let updates = ScriptedUpdates::give_the_app(cx, UpdateBackend::Sparkle);
+    let relaunches: Rc<RefCell<Vec<AtQuit>>> = Rc::default();
+    let recorded = Rc::clone(&relaunches);
+    let calls = voice.calls.clone();
+    updates.at_relaunch(move || {
+        recorded.borrow_mut().push(AtQuit {
+            membership: calls.memberships_sent(HANGOUT).last().cloned(),
+            delay_cancels: calls.delay_cancels(),
+        });
+    });
+    open_loaf(cx);
+    pick(cx, "hangout");
+    wait_until_in_call(cx, &ports, &voice, HANGOUT);
+
+    updates.find(cx, "0.2.1");
+    updates.emit(cx, DriverEvent::ReadyToRelaunch(Version::new(0, 2, 1)));
+    click(cx, &icon_button(messages::UPDATE_READY));
+    cx.run_until_parked();
+    click(cx, &button(messages::RESTART_TO_UPDATE));
+    wait_until(cx, |_| !relaunches.borrow().is_empty());
+    assert_eq!(
+        *relaunches.borrow(),
+        [AtQuit {
+            membership: Some(left()),
+            delay_cancels: 1
+        }]
+    );
 }
 
 #[gpui::test]

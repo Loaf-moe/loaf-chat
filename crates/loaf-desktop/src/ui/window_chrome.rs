@@ -7,7 +7,13 @@ mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 
-use gpui::{App, InteractiveElement as _, IntoElement, RenderOnce, Styled as _, Window, div, px};
+use gpui::{
+    AnyElement, App, Div, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, RenderOnce,
+    Styled as _, Window, div, px,
+};
+
+#[cfg(target_os = "linux")]
+use crate::ui::theme::SPACE_2;
 
 /// Tests set the desktop rather than read this machine's.
 #[cfg(all(test, target_os = "linux"))]
@@ -24,8 +30,50 @@ pub const SELECTOR: &str = "window chrome";
 /// double-click does what System Settings says a title bar's does. On Linux,
 /// gpui-component's title bar without its paint, which moves, maximises and
 /// closes the window; drawn only where the compositor and desktop draw none.
+/// A control it is given sits at its trailing end on every platform, with
+/// or without a title bar.
 #[derive(IntoElement, Default)]
-pub struct WindowChrome;
+pub struct WindowChrome {
+    /// The control at its trailing end.
+    trailing: Option<AnyElement>,
+}
+
+impl WindowChrome {
+    /// Puts `control` at the chrome's trailing end: `space-2` in from the
+    /// window's edge, or before the window buttons where Loaf draws them.
+    #[must_use]
+    pub fn trailing(mut self, control: impl IntoElement) -> Self {
+        self.trailing = Some(control.into_any_element());
+        self
+    }
+}
+
+/// `control` as it sits in the chrome: a press on it is its own, and never
+/// starts moving the window.
+fn trailing_control(control: AnyElement) -> Div {
+    div()
+        .debug_selector(|| "window chrome trailing".to_owned())
+        .flex_none()
+        .flex()
+        .items_center()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(control)
+}
+
+/// The chrome's trailing control at the end of a band across the top of the
+/// window, `space-2` in from its edge; the band itself takes no clicks.
+#[cfg(target_os = "linux")]
+fn trailing_alone(control: AnyElement) -> Div {
+    div()
+        .absolute()
+        .top_0()
+        .right_0()
+        .h(px(HEIGHT))
+        .flex()
+        .items_center()
+        .pr(SPACE_2)
+        .child(trailing_control(control))
+}
 
 /// The row across the top of a layout that the chrome sits over: as tall as
 /// the chrome, and empty.

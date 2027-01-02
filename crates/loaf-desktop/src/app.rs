@@ -135,7 +135,24 @@ impl Render for Root {
                 .into_any_element()
             }
         };
-        div().relative().size_full().child(content).child(WindowChrome)
+        // The shell's update button sits in the chrome, which takes the
+        // title bar's clicks.
+        let update_button = if let Self::Started {
+            page: Page::Shell(shell),
+            session: _,
+            _observing: _,
+        } = self
+        {
+            Some(shell.read(cx).update_button().clone())
+        } else {
+            None
+        };
+        let chrome = WindowChrome::default();
+        let chrome = match update_button {
+            Some(button) => chrome.trailing(button),
+            None => chrome,
+        };
+        div().relative().size_full().child(content).child(chrome)
     }
 }
 

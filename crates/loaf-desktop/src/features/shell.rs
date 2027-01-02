@@ -12,6 +12,7 @@ mod profile_card;
 mod room;
 mod share_settings_panel;
 mod toasts;
+mod update_button;
 mod video_tile_menu;
 mod voice_pane;
 
@@ -46,6 +47,7 @@ use crate::ui::text::{Text, TextStyle, Tone};
 use crate::ui::theme::SPACE_2;
 use crate::ui::video::Fit;
 use crate::ui::window_chrome::TitleBarRow;
+use crate::updates::Updates;
 use call_section::{SectionPanels, draw_call_section, microphone_control};
 use call_settings_panel::{CallDevices, CallSettingsPanel};
 use call_toasts::{
@@ -62,6 +64,7 @@ use profile_card::ProfileCard;
 use room::{Room, RoomKind};
 use share_settings_panel::ShareSettingsPanel;
 use toasts::{ToastCause, Toasts};
+use update_button::UpdateButton;
 use video_tile_menu::TileMenu;
 use voice_pane::{Floating, PanePicture, VoicePane, staged};
 
@@ -97,6 +100,8 @@ pub struct Shell {
     call_channels: HashMap<RoomId, SharedString>,
     /// What went wrong, above the profile card.
     toasts: Entity<Toasts>,
+    /// The title bar's update button, which the window's chrome draws.
+    update_button: Entity<UpdateButton>,
     /// The panel over the profile card: the call settings or the share
     /// settings, and whether it is open.
     foot_panel: FootPanel,
@@ -139,7 +144,7 @@ pub struct Shell {
     /// a person whose row is right-clicked, marks who speaks and who is
     /// muted, and tries the microphone again when the window becomes
     /// active.
-    _observing: [Subscription; 12],
+    _observing: [Subscription; 13],
 }
 
 /// The panel over the profile card, and whether it is open.
@@ -446,6 +451,7 @@ impl Shell {
             let column = cx.new(RowListState::new);
             let observing = [
                 cx.observe(&sync, |this, _, cx| this.show_reachability(cx)),
+                cx.observe_global::<Updates>(Self::show_update_failure),
                 cx.observe(&call, |this, _, cx| this.show_call_change(cx)),
                 cx.observe(&profile, |_, _, cx| cx.notify()),
                 cx.observe(&spaces, |this, _, cx| {
@@ -490,6 +496,7 @@ impl Shell {
                 call_shown,
                 call_channels: HashMap::new(),
                 toasts: cx.new(|_| Toasts::default()),
+                update_button: cx.new(UpdateButton::new),
                 foot_panel: FootPanel::Unopened,
                 reading_devices: None,
                 volume: VolumeShown::None,
@@ -507,8 +514,26 @@ impl Shell {
             };
             shell.show_rows(cx);
             shell.show_reachability(cx);
+            shell.show_update_failure(cx);
             shell
         }))
+    }
+
+    /// The title bar's update button, for the window's chrome to draw.
+    pub const fn update_button(&self) -> &Entity<UpdateButton> {
+        &self.update_button
+    }
+
+    /// Shows the update's failure the person should know of, until they
+    /// dismiss it or it no longer holds.
+    fn show_update_failure(&mut self, cx: &mut Context<Self>) {
+        let failure = cx.try_global::<Updates>().and_then(Updates::failure);
+        let banner = failure.map(|(failure, version)| {
+            Banner::new(BannerTone::Danger, messages::update_failure_title(*failure, version))
+                .body(messages::update_failure_body(*failure))
+                .on_dismiss(|_, _, cx| Updates::dismiss_failure(cx))
+        });
+        self.show_while(ToastCause::Update, banner, cx);
     }
 
     /// Home's direct messages and its rooms.

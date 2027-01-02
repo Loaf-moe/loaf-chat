@@ -1,0 +1,124 @@
+# Pushing a tag like v0.2.0, on rust, is the whole release. Each step is a
+# `release:*` mise task; `mise tasks` describes them.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency: release
+
+# mise install's postinstall hook fetches every dependency; the builds
+# fetch what each needs themselves.
+env:
+  MISE_NO_HOOKS: 1
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      name: ${{ steps.version.outputs.name }}
+      build: ${{ steps.version.outputs.build }}
+    # Only scripts run here: mise without its toolchains.
+    env:
+      MISE_TASK_RUN_AUTO_INSTALL: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: jdx/mise-action@v2
+        with:
+          install: false
+      - id: version
+        run: mise run release:version "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+
+  # The only job on a macOS runner, and only on a tag: ci.yml has none.
+  macos:
+    needs: version
+    runs-on: macos-latest
+    environment: release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+      - run: mise run macos-deps
+      # Builds, signs with Developer ID and notarizes.
+      - run: >
+          mise run release:macos
+          "${{ needs.version.outputs.name }}" "${{ needs.version.outputs.build }}"
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/
+
+  linux:
+    needs: version
+    # The build needs libraries Ubuntu 22.04 does not have, so the AppImage
+    # runs on glibc 2.39 or newer.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+      - run: mise run linux-deps
+      - run: mise run release:linux "${{ needs.version.outputs.name }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/
+
+  flatpak:
+    needs: [version, linux]
+    runs-on: ubuntu-latest
+    environment: release
+    container:
+      # freedesktop 26.08, matching the manifest's runtime.
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-26.08
+      options: --privileged
+    env:
+      MISE_TASK_RUN_AUTO_INSTALL: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+        with:
+          install: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux
+          path: dist
+      - run: mise run release:flatpak "${{ needs.version.outputs.name }}" dist/bundle.tar
+        env:
+          FLATPAK_GPG_PRIVATE_KEY: ${{ secrets.FLATPAK_GPG_PRIVATE_KEY }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flatpak
+          path: repo.tar
+
+  publish:
+    needs: [version, macos, linux, flatpak]
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      # The feed writer is built here, so this job has the Rust toolchain.
+      - uses: jdx/mise-action@v2
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      # The only step that reads the feeds' signing keys.
+      - run: >
+          mise run release:publish
+          "$GITHUB_REF_NAME" "${{ needs.version.outputs.build }}" artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+          APPIMAGE_PRIVATE_KEY: ${{ secrets.APPIMAGE_PRIVATE_KEY }}
