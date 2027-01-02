@@ -3,6 +3,7 @@
 use std::fs::{File, read_to_string};
 use std::sync::Mutex;
 
+use loaf_core::ports::secret_store::SecretStore as _;
 use serde_json::json;
 use tempfile::TempDir;
 use tracing::Level;
@@ -11,9 +12,9 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
 
 use crate::support::{
-    ACCESS, MockHomeserver, PASSPHRASE_KEY, PASSWORD, REFRESH, TestDevice, account, callback_from, empty_ok, is_alice,
-    is_signed_in, launch_and_discover_oauth, launch_and_discover_sso, launch_signed_in, login_ok, refreshed_tokens,
-    wait_until,
+    ACCESS, MockHomeserver, PASSPHRASE_KEY, PASSWORD, REFRESH, SESSION_KEY, TestDevice, account, callback_from,
+    empty_ok, is_alice, is_signed_in, launch_and_discover_oauth, launch_and_discover_sso, launch_signed_in, login_ok,
+    refreshed_tokens, restore_error, wait_until,
 };
 
 #[tokio::test]
@@ -89,6 +90,17 @@ async fn logs_of_every_sign_in_refresh_and_sign_out_carry_no_secrets() {
     assert!(is_signed_in(&oauth_core));
     let oauth_passphrase = oauth_device.secret(PASSPHRASE_KEY).await.unwrap();
 
+    // A stored session that won't read, with a token where its `auth`
+    // object belongs, so the parser's own text would quote it.
+    let unreadable_device = TestDevice::new();
+    unreadable_device
+        .secrets
+        .set(SESSION_KEY, r#"{"auth":"syt_unreadable_secret"}"#)
+        .await
+        .unwrap();
+    let unreadable_core = unreadable_device.launch().await;
+    assert!(restore_error(&unreadable_core).is_some());
+
     let logs = read_to_string(&log_path).unwrap();
     // The capture works: the SDK's per-request line is there.
     assert!(logs.contains("Sending request"));
@@ -98,6 +110,7 @@ async fn logs_of_every_sign_in_refresh_and_sign_out_carry_no_secrets() {
         PASSWORD,
         "syt_refreshed_secret",
         "syr_refreshed_secret",
+        "syt_unreadable_secret",
         &passphrase,
         "login_token_secret",
         "authorization_code_secret",

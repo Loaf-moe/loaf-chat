@@ -4,8 +4,10 @@
 
 use core::time::Duration;
 
+use super::stored::CorruptSession;
 use crate::ports::auth_browser::AuthBrowserError;
 use crate::ports::secret_store::SecretStoreError;
+use crate::rooms::SyncSetupError;
 
 /// Why `discover` found no server.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -121,6 +123,13 @@ pub enum ProfileError {
     Sdk { message: String },
 }
 
+/// A call was made on a handle whose sign-in has ended: the account was
+/// signed out, by the app or by the server, after the handle was handed
+/// out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("this account has been signed out")]
+pub struct Ended;
+
 /// Why a sign-in didn't start, the same for every way of signing in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum NotStarted {
@@ -228,6 +237,50 @@ pub enum FinishError {
     /// The platform's secret store wouldn't take the session.
     #[error("couldn't store the session: {0}")]
     Secrets(#[from] SecretStoreError),
+    /// The sync couldn't be set up in the session's store.
+    #[error(transparent)]
+    SyncSetup(#[from] SyncSetupError),
+}
+
+/// Why the session stored on this device didn't sign in when the core
+/// started.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum RestoreError {
+    /// The platform's secret store errored reading the session or its
+    /// passphrase.
+    #[error("couldn't read the stored session: {0}")]
+    SecretStore(#[from] SecretStoreError),
+    /// The stored session isn't one this version can read.
+    #[error("the stored session is unreadable: {0}")]
+    Unreadable(#[from] CorruptSession),
+    /// The session is stored, but the passphrase of its store isn't.
+    #[error("the stored session's store passphrase is missing")]
+    NoPassphrase,
+    /// The Matrix store wouldn't open, as with a passphrase that isn't
+    /// its own; `message` is matrix-sdk's own text.
+    #[error("the Matrix store wouldn't open: {message}")]
+    StoreWontOpen { message: String },
+    /// The Matrix store opened but wouldn't take the stored session;
+    /// `message` is matrix-sdk's own text.
+    #[error("the Matrix store wouldn't take the stored session: {message}")]
+    SessionRefused { message: String },
+    /// The Matrix store opened without the stored session's keys.
+    #[error("the Matrix store doesn't hold the stored session's keys")]
+    KeysMissing,
+    /// The sync couldn't be set up on the restored store.
+    #[error(transparent)]
+    SyncSetup(#[from] SyncSetupError),
+}
+
+impl RestoreError {
+    /// Whether this device's data was kept, so a later launch may restore
+    /// the session: true when the secret store errored, or when the sync
+    /// couldn't be set up on a Matrix store that opened. Any sign-in attempt
+    /// wipes that data.
+    #[must_use]
+    pub const fn keeps_local_data(&self) -> bool {
+        matches!(self, Self::SecretStore(_) | Self::SyncSetup(_))
+    }
 }
 
 #[cfg(test)]

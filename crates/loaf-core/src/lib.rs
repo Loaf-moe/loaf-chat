@@ -4,6 +4,9 @@ extern crate alloc;
 
 pub mod core;
 pub mod ports;
+/// The doubling wait between retries.
+mod retry;
+pub mod rooms;
 pub mod session;
 
 #[cfg(any(test, feature = "test-support"))]
