@@ -2,8 +2,7 @@
 //! capture in the `rust-sdks` fork, which captures at 1280 by 720.
 
 use livekit::webrtc::camera_capture::{self, CameraCapture, CameraInfo, CaptureError, CaptureEvent, CapturedFrame};
-use livekit::webrtc::video_frame::{VideoFrame, VideoRotation};
-use livekit::webrtc::video_source::native::NativeVideoSource;
+use loaf_codecs::CapturedPicture;
 use loaf_core::calls::{Camera, CameraChoice, CameraError, CameraId, CameraStep, Cameras, SessionPart};
 
 use super::Captured;
@@ -30,15 +29,10 @@ fn listed(cameras: &[CameraInfo]) -> Cameras {
 pub struct CameraFrame(CapturedFrame);
 
 impl CameraFrame {
-    /// Hands the frame to `source` to encode and send; the frame's pixels
-    /// are shared with it.
-    pub fn send_to(&self, source: &NativeVideoSource) {
-        source.capture_frame(&VideoFrame {
-            rotation: VideoRotation::VideoRotation0,
-            timestamp_us: self.0.timestamp_us(),
-            frame_metadata: None,
-            buffer: self.0.native_buffer(),
-        });
+    /// The frame as an encoder takes it, its pixels shared with it.
+    #[must_use]
+    pub fn picture(&self) -> CapturedPicture {
+        CapturedPicture::PixelBuffer(self.0.pixel_buffer().into())
     }
 
     /// The frame as GPUI draws it, its pixels shared with it; `None` for a

@@ -3,8 +3,14 @@
 //! a call's track or a played file is shown by writing into a
 //! [`VideoFeed`] and adding a [`Video`].
 
+#[cfg(target_os = "linux")]
+use alloc::sync::Arc;
+#[cfg(target_os = "linux")]
+use core::sync::atomic::AtomicBool;
 use core::sync::atomic::{AtomicU64, Ordering};
 
+#[cfg(target_os = "linux")]
+use gpui::GpuSpecs;
 use gpui::{
     App, Context, ElementId, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Pixels, RenderOnce,
     Styled as _, SurfaceSource, Task, Window, div, px, surface,
@@ -18,6 +24,42 @@ pub struct VideoFeed {
     id: u64,
     /// The newest frame; `None` until the first is shown.
     newest: watch::Sender<Option<SurfaceSource>>,
+    /// Whether the feed's pictures are drawn from GPU buffers.
+    #[cfg(target_os = "linux")]
+    gpu_buffers: GpuBuffers,
+}
+
+/// Whether a feed's pictures are drawn from the GPU buffers they were
+/// decoded into. Clones share the answer, between the feed and the
+/// pictures made for it.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Debug, Default)]
+pub(crate) struct GpuBuffers(Arc<GpuBufferUse>);
+
+/// What is known of a feed's renderer and GPU buffers.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Default)]
+struct GpuBufferUse {
+    /// Whether the renderer of the window the feed is drawn in draws
+    /// pictures from GPU buffers; false until the feed is drawn.
+    renderer_imports: AtomicBool,
+    /// Whether that renderer couldn't import a buffer of the feed's.
+    has_failed: AtomicBool,
+}
+
+#[cfg(target_os = "linux")]
+impl GpuBuffers {
+    /// Whether pictures in GPU buffers are drawn: the renderer draws
+    /// them, and has imported every one of the feed's so far.
+    fn are_drawn(&self) -> bool {
+        self.0.renderer_imports.load(Ordering::Relaxed) && !self.0.has_failed.load(Ordering::Relaxed)
+    }
+
+    /// Ends the feed's use of GPU buffers, after the renderer couldn't
+    /// import one: its pictures come from memory from now on.
+    pub(crate) fn mark_not_imported(&self) {
+        self.0.has_failed.store(true, Ordering::Relaxed);
+    }
 }
 
 impl Default for VideoFeed {
@@ -35,6 +77,8 @@ impl VideoFeed {
         Self {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             newest: watch::Sender::new(None),
+            #[cfg(target_os = "linux")]
+            gpu_buffers: GpuBuffers::default(),
         }
     }
 
@@ -61,6 +105,29 @@ impl VideoFeed {
     #[must_use]
     pub fn latest(&self) -> Option<SurfaceSource> {
         self.newest.borrow().clone()
+    }
+
+    /// Whether a frame that is a picture in a GPU buffer is drawn: the
+    /// feed is drawn in a window whose renderer imports such buffers.
+    /// What makes the feed's frames asks, from any thread.
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub fn is_drawn_from_gpu_buffers(&self) -> bool {
+        self.gpu_buffers.are_drawn()
+    }
+
+    /// The feed's use of GPU buffers, for the pictures made for it.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn gpu_buffers(&self) -> GpuBuffers {
+        self.gpu_buffers.clone()
+    }
+
+    /// Notes what the renderer that draws the feed draws pictures from:
+    /// `renderer` is what the feed's window says of its GPU.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn note_renderer(&self, renderer: Option<&GpuSpecs>) {
+        let imports = renderer.is_some_and(|specs| specs.imports_gpu_buffers);
+        self.gpu_buffers.0.renderer_imports.store(imports, Ordering::Relaxed);
     }
 }
 
@@ -136,9 +203,17 @@ impl RenderOnce for Video {
         // Kept while this element is drawn: redraws the view it is in when
         // the feed gets a frame.
         let feed = self.feed.clone();
-        window.use_keyed_state(ElementId::NamedInteger("video".into(), self.feed.id), cx, |_, cx| {
-            Redraw::new(&feed, cx)
-        });
+        window.use_keyed_state(
+            ElementId::NamedInteger("video".into(), self.feed.id),
+            cx,
+            |window, cx| {
+                #[cfg(target_os = "linux")]
+                feed.note_renderer(window.gpu_specs().as_ref());
+                #[cfg(not(target_os = "linux"))]
+                let _: &mut Window = window;
+                Redraw::new(&feed, cx)
+            },
+        );
         let picture = self.feed.latest().map(|frame| {
             let picture = surface(frame)
                 .object_fit(self.fit.into())

@@ -1,17 +1,25 @@
-//! Video surfaces for the wgpu renderer: I420 frames drawn straight from their
+//! Video surfaces for the wgpu renderer: frames drawn straight from their
 //! planes, converted to RGB in `fs_surface`.
 //!
-//! Each stream keeps three `R8Unorm` textures (Y at full size, U and V at half)
-//! for as long as it is painted every frame. A frame's planes are uploaded only
-//! when its generation is newer than the last one uploaded for the stream, so a
-//! window repainting at its refresh rate re-uploads a 30 fps stream 30 times a
-//! second, not 144. The decoder's stride goes to `write_texture` as it is; wgpu
-//! stages the rows into its own upload buffer, which is the only CPU copy
-//! between the decoder and the GPU.
+//! Each stream keeps its planes' textures for as long as it is painted every
+//! frame: three `R8Unorm` textures for I420 (Y at full size, U and V at half),
+//! an `R8Unorm` and an `Rg8Unorm` texture for NV12. A frame's planes are
+//! uploaded only when its generation is newer than the last one uploaded for
+//! the stream, so a window repainting at its refresh rate re-uploads a 30 fps
+//! stream 30 times a second, not 144. The decoder's stride goes to
+//! `write_texture` as it is; wgpu stages the rows into its own upload buffer,
+//! which is the only CPU copy between the decoder and the GPU.
+//!
+//! On Linux a frame in a GPU buffer is not copied at all: each of its planes
+//! is imported as a texture over the buffer's own memory.
 
 use collections::FxHashMap;
-use gpui::{PaintSurface, ScaledPixels, SurfaceSource, VideoFrame};
+#[cfg(target_os = "linux")]
+use gpui::GpuNv12;
+use gpui::{PaintSurface, ScaledPixels, SurfaceSource, VideoFrame, VideoPixels};
 use std::num::NonZeroU64;
+#[cfg(target_os = "linux")]
+use std::sync::Arc;
 
 /// `SurfaceParams` in `shaders.wgsl`.
 #[repr(C)]
@@ -25,17 +33,95 @@ pub(crate) struct SurfaceParams {
     texture: [[f32; 4]; 2],
     /// Rows of the 3×4 matrix taking `(y, u, v, 1)` to RGB.
     yuv_to_rgb: [[f32; 4]; 3],
+    /// First: 1 when the chroma texture holds Cb and Cr interleaved, 0 when
+    /// each has a texture of its own.
+    chroma: [f32; 4],
 }
 
 pub(crate) const SURFACE_PARAMS_SIZE: u64 = std::mem::size_of::<SurfaceParams>() as u64;
 
 const MIN_PARAM_SLOTS: u64 = 8;
 
+/// The textures holding one stream's frame.
+enum Planes {
+    /// Y, U and V, uploaded from an I420 frame.
+    Planar([wgpu::Texture; 3]),
+    /// Y, and Cb with Cr, uploaded from an NV12 frame.
+    Biplanar([wgpu::Texture; 2]),
+    /// Y, and Cb with Cr, over the memory of the GPU buffer `_picture`
+    /// keeps: it is held for as long as the textures can be drawn.
+    #[cfg(target_os = "linux")]
+    Imported {
+        textures: [wgpu::Texture; 2],
+        _picture: Arc<dyn GpuNv12>,
+    },
+}
+
+impl Planes {
+    /// Textures for a frame of `pixels`' layout, `width` by `height`, to
+    /// upload into; `None` for a GPU buffer, whose textures are imported
+    /// with each frame.
+    fn to_upload_into(
+        device: &wgpu::Device,
+        pixels: &VideoPixels,
+        width: u32,
+        height: u32,
+    ) -> Option<Self> {
+        let (chroma_width, chroma_height) = (width.div_ceil(2), height.div_ceil(2));
+        let luma = plane_texture(device, wgpu::TextureFormat::R8Unorm, width, height);
+        let chroma =
+            |format| plane_texture(device, format, chroma_width, chroma_height);
+        match pixels {
+            VideoPixels::I420(_) => Some(Self::Planar([
+                luma,
+                chroma(wgpu::TextureFormat::R8Unorm),
+                chroma(wgpu::TextureFormat::R8Unorm),
+            ])),
+            VideoPixels::Nv12(_) => {
+                Some(Self::Biplanar([luma, chroma(wgpu::TextureFormat::Rg8Unorm)]))
+            }
+            #[cfg(target_os = "linux")]
+            VideoPixels::Gpu(_) => None,
+        }
+    }
+
+    /// Whether these textures take an upload of a frame of `pixels`' layout.
+    fn takes(&self, pixels: &VideoPixels) -> bool {
+        matches!(
+            (self, pixels),
+            (Self::Planar(_), VideoPixels::I420(_)) | (Self::Biplanar(_), VideoPixels::Nv12(_))
+        )
+    }
+
+    /// The textures the shader samples Y, U and V from.
+    fn sampled(&self) -> [&wgpu::Texture; 3] {
+        match self {
+            Self::Planar([y, u, v]) => [y, u, v],
+            Self::Biplanar([y, chroma]) => [y, chroma, chroma],
+            #[cfg(target_os = "linux")]
+            Self::Imported {
+                textures: [y, chroma],
+                ..
+            } => [y, chroma, chroma],
+        }
+    }
+
+    /// `SurfaceParams::chroma` for these textures.
+    fn chroma(&self) -> [f32; 4] {
+        match self {
+            Self::Planar(_) => [0.0; 4],
+            Self::Biplanar(_) => [1.0, 0.0, 0.0, 0.0],
+            #[cfg(target_os = "linux")]
+            Self::Imported { .. } => [1.0, 0.0, 0.0, 0.0],
+        }
+    }
+}
+
 struct StreamTextures {
     width: u32,
     height: u32,
     uploaded_generation: u64,
-    planes: [wgpu::Texture; 3],
+    planes: Planes,
     bind_group: wgpu::BindGroup,
 }
 
@@ -46,6 +132,19 @@ pub(crate) struct VideoResources {
     param_slots: u64,
     param_stride: u64,
     streams: FxHashMap<u64, StreamTextures>,
+    /// Whether a GPU buffer that could not be imported has been logged, so a
+    /// stream of them is reported once.
+    #[cfg(target_os = "linux")]
+    import_failure_logged: bool,
+}
+
+/// Whether `device` draws a frame from a GPU buffer: Vulkan on Linux, with
+/// DMA-BUF import.
+pub(crate) fn imports_gpu_buffers(device: &wgpu::Device) -> bool {
+    cfg!(target_os = "linux")
+        && device
+            .features()
+            .contains(wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF)
 }
 
 impl VideoResources {
@@ -65,6 +164,8 @@ impl VideoResources {
             param_slots: MIN_PARAM_SLOTS,
             param_stride,
             streams: FxHashMap::default(),
+            #[cfg(target_os = "linux")]
+            import_failure_logged: false,
         }
     }
 
@@ -144,36 +245,50 @@ impl VideoResources {
                 continue;
             };
             let id = frame.stream().as_u64();
-            let (width, height) = (frame.width(), frame.height());
-            let stale = self
-                .streams
-                .get(&id)
-                .is_none_or(|t| t.width != width || t.height != height);
-            if stale {
-                let planes = [
-                    plane_texture(device, width, height),
-                    plane_texture(device, width.div_ceil(2), height.div_ceil(2)),
-                    plane_texture(device, width.div_ceil(2), height.div_ceil(2)),
-                ];
-                let bind_group = self.bind_group(device, layout, &planes);
-                self.streams.insert(
-                    id,
-                    StreamTextures {
-                        width,
-                        height,
-                        uploaded_generation: 0,
-                        planes,
-                        bind_group,
-                    },
-                );
+            let current = self.streams.get(&id).is_some_and(|textures| {
+                textures.uploaded_generation == frame.generation()
+            });
+            if !current {
+                match frame.pixels() {
+                    VideoPixels::I420(_) | VideoPixels::Nv12(_) => {
+                        self.upload(device, queue, layout, frame)
+                    }
+                    #[cfg(target_os = "linux")]
+                    VideoPixels::Gpu(picture) => {
+                        match import(device, picture) {
+                            Ok(planes) => {
+                                let bind_group = self.bind_group(device, layout, &planes);
+                                self.streams.insert(
+                                    id,
+                                    StreamTextures {
+                                        width: frame.width(),
+                                        height: frame.height(),
+                                        uploaded_generation: frame.generation(),
+                                        planes,
+                                        bind_group,
+                                    },
+                                );
+                            }
+                            Err(error) => {
+                                // The stream draws nothing, where the frame
+                                // before this one would be a stale picture,
+                                // until its maker sends one from memory.
+                                self.streams.remove(&id);
+                                picture.mark_not_imported();
+                                if !self.import_failure_logged {
+                                    self.import_failure_logged = true;
+                                    log::error!(
+                                        "a video frame's GPU buffer was not imported: {error:#}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            let Some(textures) = self.streams.get_mut(&id) else {
+            let Some(textures) = self.streams.get(&id) else {
                 continue;
             };
-            if textures.uploaded_generation != frame.generation() {
-                upload(queue, &textures.planes, frame);
-                textures.uploaded_generation = frame.generation();
-            }
 
             let params = SurfaceParams {
                 bounds: bounds(surface.bounds),
@@ -187,6 +302,7 @@ impl VideoResources {
                 ],
                 texture: surface.texture_rows(),
                 yuv_to_rgb: frame.rgb_from_yuv(),
+                chroma: textures.planes.chroma(),
             };
             queue.write_buffer(
                 &self.params,
@@ -213,13 +329,69 @@ impl VideoResources {
         pass.draw(0..4, 0..1);
     }
 
+    /// Copies `frame`'s planes into its stream's textures, made anew when
+    /// the stream has none of the frame's size and layout.
+    fn upload(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        layout: &wgpu::BindGroupLayout,
+        frame: &VideoFrame,
+    ) {
+        let id = frame.stream().as_u64();
+        let (width, height) = (frame.width(), frame.height());
+        let fits = self.streams.get(&id).is_some_and(|textures| {
+            textures.width == width
+                && textures.height == height
+                && textures.planes.takes(frame.pixels())
+        });
+        if !fits {
+            let Some(planes) = Planes::to_upload_into(device, frame.pixels(), width, height)
+            else {
+                return;
+            };
+            let bind_group = self.bind_group(device, layout, &planes);
+            self.streams.insert(
+                id,
+                StreamTextures {
+                    width,
+                    height,
+                    uploaded_generation: 0,
+                    planes,
+                    bind_group,
+                },
+            );
+        }
+        let Some(textures) = self.streams.get_mut(&id) else {
+            return;
+        };
+        match (&textures.planes, frame.pixels()) {
+            (Planes::Planar(planes), VideoPixels::I420(pixels)) => {
+                for (index, texture) in planes.iter().enumerate() {
+                    let (data, stride) = pixels.plane(index);
+                    write_plane(queue, texture, data, stride);
+                }
+            }
+            (Planes::Biplanar(planes), VideoPixels::Nv12(pixels)) => {
+                for (index, texture) in planes.iter().enumerate() {
+                    let (data, stride) = pixels.plane(index);
+                    write_plane(queue, texture, data, stride);
+                }
+            }
+            _ => return,
+        }
+        textures.uploaded_generation = frame.generation();
+    }
+
     fn bind_group(
         &self,
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
-        planes: &[wgpu::Texture; 3],
+        planes: &Planes,
     ) -> wgpu::BindGroup {
-        let views = planes.each_ref().map(|t| t.create_view(&Default::default()));
+        let views = planes
+            .sampled()
+            .map(|t| t.create_view(&Default::default()));
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("video_bind_group"),
             layout,
@@ -262,7 +434,12 @@ fn params_buffer(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
     })
 }
 
-fn plane_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture {
+fn plane_texture(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    width: u32,
+    height: u32,
+) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
         label: Some("video_plane"),
         size: wgpu::Extent3d {
@@ -273,34 +450,134 @@ fn plane_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Textur
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::R8Unorm,
+        format,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     })
 }
 
-fn upload(queue: &wgpu::Queue, planes: &[wgpu::Texture; 3], frame: &VideoFrame) {
-    for (index, texture) in planes.iter().enumerate() {
-        let (data, stride) = frame.plane(index);
-        let rows = texture.height();
-        // `VideoStream::frame` checked `data.len() >= stride * rows`.
-        let len = (stride as usize) * (rows as usize);
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &data[..len],
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(stride),
-                rows_per_image: Some(rows),
-            },
-            texture.size(),
-        );
+/// Copies the rows of one plane, `stride` bytes apart in `data`, into `texture`.
+fn write_plane(queue: &wgpu::Queue, texture: &wgpu::Texture, data: &[u8], stride: u32) {
+    let rows = texture.height();
+    // The frame's constructor checked `data.len() >= stride * rows` and that
+    // a row is no wider than `stride`.
+    let len = (stride as usize) * (rows as usize);
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        &data[..len],
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(stride),
+            rows_per_image: Some(rows),
+        },
+        texture.size(),
+    );
+}
+
+/// Textures over the two planes of `picture`'s buffer, which they keep.
+#[cfg(target_os = "linux")]
+fn import(device: &wgpu::Device, picture: &Arc<dyn GpuNv12>) -> anyhow::Result<Planes> {
+    let (width, height) = (picture.width(), picture.height());
+    let luma = import_plane(device, picture.as_ref(), 0, wgpu::TextureFormat::R8Unorm, width, height)?;
+    let chroma = import_plane(
+        device,
+        picture.as_ref(),
+        1,
+        wgpu::TextureFormat::Rg8Unorm,
+        width.div_ceil(2),
+        height.div_ceil(2),
+    )?;
+    Ok(Planes::Imported {
+        textures: [luma, chroma],
+        _picture: Arc::clone(picture),
+    })
+}
+
+/// A texture of `format`, `width` by `height`, over plane `index` of
+/// `picture`'s buffer. Nothing is copied: the texture reads the buffer's
+/// memory, so the caller keeps `picture` for as long as the texture is drawn.
+#[cfg(target_os = "linux")]
+fn import_plane(
+    device: &wgpu::Device,
+    picture: &dyn GpuNv12,
+    index: usize,
+    format: wgpu::TextureFormat,
+    width: u32,
+    height: u32,
+) -> anyhow::Result<wgpu::Texture> {
+    use anyhow::Context as _;
+
+    let size = wgpu::Extent3d {
+        width,
+        height,
+        depth_or_array_layers: 1,
+    };
+    let (offset, pitch) = picture.plane(index);
+    let fd = picture
+        .fd()
+        .try_clone_to_owned()
+        .context("duplicating the buffer's descriptor")?;
+    let descriptor = wgpu::hal::TextureDescriptor {
+        label: Some("video_plane_imported"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUses::RESOURCE,
+        memory_flags: wgpu::hal::MemoryFlags::empty(),
+        view_formats: Vec::new(),
+    };
+    // SAFETY: `as_hal` gives the Vulkan device only when the renderer runs on
+    // Vulkan, and `texture_from_dmabuf_fd` refuses a device without the
+    // DMA-BUF feature. `fd` is a DMA-BUF this call owns; `GpuNv12` promises
+    // the modifier, offset and pitch are the ones the buffer's exporter gave
+    // for this plane, and Vulkan checks them against the buffer's size when
+    // it binds the memory. The image only reads memory the descriptor keeps
+    // alive, so nothing here can outlive what it points at.
+    let texture = unsafe {
+        let vulkan = device
+            .as_hal::<wgpu::hal::api::Vulkan>()
+            .context("the renderer does not run on Vulkan")?;
+        vulkan.texture_from_dmabuf_fd(
+            fd,
+            &descriptor,
+            picture.modifier(),
+            u64::from(pitch),
+            u64::from(offset),
+        )
     }
+    .map_err(|error| {
+        anyhow::anyhow!(
+            "plane {index} ({format:?}, {width}x{height}, modifier {:#x}, pitch {pitch}, offset {offset}): {error:?}",
+            picture.modifier()
+        )
+    })?;
+    // SAFETY: `texture` was made by this device a moment ago with the size,
+    // format and usage the descriptor repeats. Its image is in the undefined
+    // layout, which `UNINITIALIZED` names; the buffer's exporter wrote its
+    // pixels before handing it out.
+    Ok(unsafe {
+        device.create_texture_from_hal::<wgpu::hal::api::Vulkan>(
+            texture,
+            &wgpu::TextureDescriptor {
+                label: Some("video_plane_imported"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            wgpu::TextureUses::UNINITIALIZED,
+        )
+    })
 }
 
 fn bounds(b: gpui::Bounds<ScaledPixels>) -> [f32; 4] {

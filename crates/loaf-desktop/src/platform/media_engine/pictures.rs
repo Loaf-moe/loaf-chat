@@ -4,21 +4,20 @@ use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use std::sync::Mutex;
 
-use futures_util::StreamExt as _;
-use gpui::{I420Planes, SurfaceSource, VideoFrameError, VideoStream, YuvMatrix, YuvRange};
 use livekit::Room;
 use livekit::publication::RemoteTrackPublication;
 use livekit::track::{RemoteTrack, TrackKind, TrackSource};
-#[cfg(target_os = "macos")]
-use livekit::webrtc::video_frame::native::NativeBuffer;
-use livekit::webrtc::video_frame::{BoxVideoBuffer, BoxVideoFrame, I420Buffer, VideoRotation};
-use livekit::webrtc::video_stream::native::{NativeVideoStream, NativeVideoStreamOptions};
+use livekit::webrtc::video_frame::{EncodedFrameType, EncodedVideoCodec, VideoRotation};
+use livekit::webrtc::video_stream::native::{
+    NativeEncodedVideoStream, NativeEncodedVideoStreamOptions, ReceivedEncodedFrame,
+};
 use livekit::webrtc::video_track::RtcVideoTrack;
+use loaf_codecs::{Codec, FrameKind, Timestamp};
 use loaf_core::calls::{PictureId, PictureKind};
 use loaf_core::ports::media_engine::MediaPicture;
-use tokio::task::JoinHandle;
 
 use super::lock;
+use super::picture_decoder::{PictureDecoder, ReceivedFrame, Wanted};
 use crate::ui::video::VideoFeed;
 
 /// The frames of the pictures the engine's connections carry: each
@@ -52,9 +51,16 @@ impl Pictures {
 struct Shown {
     /// The picture's newest frame.
     feed: VideoFeed,
-    /// What the picture is received through; `None` for this device's own
-    /// camera.
-    subscription: Option<Arc<dyn PictureSubscription>>,
+    /// How the picture is received; `None` for one of this device's own.
+    received: Option<Received>,
+}
+
+/// How a picture someone else sends is received.
+struct Received {
+    /// What it is received through.
+    subscription: Arc<dyn PictureSubscription>,
+    /// Whether its frames are wanted, as its decoder reads it.
+    wanted: Wanted,
 }
 
 /// What a picture someone else sends is received through.
@@ -79,33 +85,47 @@ impl PictureFrames {
     }
 
     /// Receives the pictures `drawn` and no other: the backend stops
-    /// sending the rest until they are drawn again.
+    /// sending the rest until they are drawn again. A picture that is no
+    /// longer drawn shows nothing, and the frames still on their way to
+    /// it are let go, so it starts from a new frame when it is drawn
+    /// again.
     pub fn set_drawn(&self, drawn: &[PictureId]) {
         let pictures = lock(&self.pictures);
         for (id, shown) in &pictures.shown {
-            if let Some(subscription) = &shown.subscription {
-                subscription.set_received(drawn.contains(id));
+            let Some(received) = &shown.received else {
+                continue;
+            };
+            let is_drawn = drawn.contains(id);
+            received.subscription.set_received(is_drawn);
+            if received.wanted.get() && !is_drawn {
+                received.wanted.set(false);
+                shown.feed.clear();
+            } else {
+                received.wanted.set(is_drawn);
             }
         }
     }
 
     /// A new picture someone else sends, received through `subscription`:
-    /// its id and the feed its frames go into. It isn't received until it
-    /// is drawn.
+    /// its id, the feed its frames go into, and whether its frames are
+    /// wanted, for what decodes them. It isn't received until it is drawn.
     #[must_use]
-    pub fn add_received(&self, subscription: Arc<dyn PictureSubscription>) -> (PictureId, VideoFeed) {
+    pub fn add_received(&self, subscription: Arc<dyn PictureSubscription>) -> (PictureId, VideoFeed, Wanted) {
         let mut pictures = lock(&self.pictures);
         let id = pictures.next_id();
-        let feed = VideoFeed::new();
+        let (feed, wanted) = (VideoFeed::new(), Wanted::new(false));
         subscription.set_received(false);
         pictures.shown.insert(
             id,
             Shown {
                 feed: feed.clone(),
-                subscription: Some(subscription),
+                received: Some(Received {
+                    subscription,
+                    wanted: wanted.clone(),
+                }),
             },
         );
-        (id, feed)
+        (id, feed, wanted)
     }
 
     /// A new picture of this device's own, whose frames are in `feed`.
@@ -113,13 +133,7 @@ impl PictureFrames {
     pub fn add_own(&self, feed: VideoFeed) -> PictureId {
         let mut pictures = lock(&self.pictures);
         let id = pictures.next_id();
-        pictures.shown.insert(
-            id,
-            Shown {
-                feed,
-                subscription: None,
-            },
-        );
+        pictures.shown.insert(id, Shown { feed, received: None });
         id
     }
 
@@ -175,8 +189,8 @@ impl OwnPicture {
 struct RemotePicture {
     /// Who sends what.
     picture: MediaPicture,
-    /// Reads the track's frames into the picture's feed.
-    _reader: Reader,
+    /// Decodes the track's frames into the picture's feed.
+    _decoder: Option<PictureDecoder>,
 }
 
 impl ConnectionPictures {
@@ -275,12 +289,12 @@ impl ConnectionPictures {
             if self.remote.contains_key(&track_id) {
                 continue;
             }
-            let (id, feed) = self.frames.add_received(Arc::new(publication));
+            let (id, feed, wanted) = self.frames.add_received(Arc::new(publication));
             self.remote.insert(
                 track_id,
                 RemotePicture {
                     picture: MediaPicture { identity, kind, id },
-                    _reader: Reader::start(track.rtc_track(), feed),
+                    _decoder: decoder_of(track.rtc_track(), feed, wanted),
                 },
             );
         }
@@ -313,122 +327,63 @@ impl Drop for ConnectionPictures {
     }
 }
 
-/// Reads a track's frames into a feed until it is dropped.
-struct Reader(JoinHandle<()>);
+/// How many frames may wait for a picture's decoder. Past that the stream
+/// lets them all go and asks the sender for a keyframe: about a second.
+const WAITING_FRAMES: usize = 30;
 
-impl Reader {
-    /// Reads the frames of `track` into `feed`. A frame that arrives
-    /// before the last was taken replaces it. Needs a Tokio runtime.
-    fn start(track: RtcVideoTrack, feed: VideoFeed) -> Self {
-        Self(tokio::spawn(async move {
-            let options = NativeVideoStreamOptions {
-                queue_size_frames: Some(1),
-            };
-            let mut frames = NativeVideoStream::with_options(track, options);
-            let stream = VideoStream::new();
-            let mut last_drawable = true;
-            while let Some(frame) = frames.next().await {
-                match surface_of(frame, &stream) {
-                    Ok(surface) => {
-                        last_drawable = true;
-                        feed.show(surface);
-                    }
-                    // Said once for a run of them.
-                    Err(error) => {
-                        if last_drawable {
-                            tracing::warn!(%error, "a picture's frames can't be drawn");
-                        }
-                        last_drawable = false;
-                    }
-                }
-            }
-        }))
-    }
+/// Starts decoding the frames of `track` into `feed` while they are
+/// `wanted`; `None` when the system doesn't start the decoder's thread,
+/// which leaves the picture without frames. Needs a Tokio runtime.
+fn decoder_of(track: RtcVideoTrack, feed: VideoFeed, wanted: Wanted) -> Option<PictureDecoder> {
+    let mut options = NativeEncodedVideoStreamOptions::default();
+    options.max_pending_frames = Some(WAITING_FRAMES);
+    PictureDecoder::start(NativeEncodedVideoStream::new(track, options), feed, wanted)
+        .inspect_err(|error| tracing::error!(%error, "a picture's decoder thread couldn't be started"))
+        .ok()
 }
 
-impl Drop for Reader {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
-/// `frame`, a frame of `stream`, as GPUI draws it, its pixels shared: the
-/// pixel buffer when the frame has one in the format GPUI draws, its I420
-/// planes otherwise. A frame in another format is
-/// converted to I420 first.
-///
-/// # Errors
-///
-/// Why GPUI can't draw the frame.
-fn surface_of(frame: BoxVideoFrame, stream: &VideoStream) -> Result<SurfaceSource, VideoFrameError> {
-    let rotation = turn(frame.rotation);
-    #[cfg(target_os = "macos")]
-    if let Some(surface) = frame
-        .buffer
-        .as_native()
-        .and_then(NativeBuffer::retained_pixel_buffer)
-        .and_then(|buffer| SurfaceSource::drawable(buffer, rotation))
-    {
-        return Ok(surface);
-    }
-    let planes = Planes::from(frame.buffer);
-    let frame = stream.frame(Arc::new(planes), YuvMatrix::default(), YuvRange::default(), rotation)?;
-    Ok(frame.into())
-}
-
-/// The turn that shows a frame upright, as GPUI names it.
-const fn turn(rotation: VideoRotation) -> gpui::VideoRotation {
-    match rotation {
-        VideoRotation::VideoRotation0 => gpui::VideoRotation::None,
-        VideoRotation::VideoRotation90 => gpui::VideoRotation::Quarter,
-        VideoRotation::VideoRotation180 => gpui::VideoRotation::Half,
-        VideoRotation::VideoRotation270 => gpui::VideoRotation::ThreeQuarters,
-    }
-}
-
-/// A decoded frame's I420 planes, read where `WebRTC` keeps them.
-struct Planes(BoxVideoBuffer);
-
-impl From<BoxVideoBuffer> for Planes {
-    /// The planes of `buffer`: its own when it is I420, converted
-    /// otherwise.
-    fn from(buffer: BoxVideoBuffer) -> Self {
-        if buffer.as_i420().is_some() {
-            Self(buffer)
-        } else {
-            Self(Box::new(buffer.to_i420()))
+impl ReceivedFrame for ReceivedEncodedFrame {
+    fn codec(&self) -> Option<Codec> {
+        match self.codec {
+            EncodedVideoCodec::H264 => Some(Codec::H264),
+            EncodedVideoCodec::VP8 => Some(Codec::Vp8),
+            EncodedVideoCodec::VP9 => Some(Codec::Vp9),
+            EncodedVideoCodec::AV1 => Some(Codec::Av1),
+            // H.265, and any codec the fork comes to name.
+            EncodedVideoCodec::H265 | _ => None,
         }
     }
-}
 
-impl I420Planes for Planes {
-    fn width(&self) -> u32 {
-        self.0.width()
+    fn kind(&self) -> FrameKind {
+        match self.frame_type {
+            EncodedFrameType::Key => FrameKind::Key,
+            EncodedFrameType::Delta => FrameKind::Delta,
+        }
     }
 
-    fn height(&self) -> u32 {
-        self.0.height()
+    fn rotation(&self) -> gpui::VideoRotation {
+        match self.rotation {
+            VideoRotation::VideoRotation0 => gpui::VideoRotation::None,
+            VideoRotation::VideoRotation90 => gpui::VideoRotation::Quarter,
+            VideoRotation::VideoRotation180 => gpui::VideoRotation::Half,
+            VideoRotation::VideoRotation270 => gpui::VideoRotation::ThreeQuarters,
+        }
     }
 
-    fn plane(&self, index: usize) -> (&[u8], u32) {
-        // Always I420: `from` made it so. The buffer stays boxed because
-        // taking an `I420Buffer` out of it copies the frame.
-        let Some(buffer) = self.0.as_i420() else {
-            return (&[], 0);
-        };
-        plane_of(buffer, index)
+    fn at(&self) -> Timestamp {
+        Timestamp::from_micros(self.timestamp_us)
     }
-}
 
-/// The plane `index` of `buffer` and how far apart its rows are: luma,
-/// then blue, then red.
-pub(in crate::platform) fn plane_of(buffer: &I420Buffer, index: usize) -> (&[u8], u32) {
-    let (luma, blue, red) = buffer.data();
-    let (luma_stride, blue_stride, red_stride) = buffer.strides();
-    match index {
-        0 => (luma, luma_stride),
-        1 => (blue, blue_stride),
-        _ => (red, red_stride),
+    fn follows_a_gap(&self) -> bool {
+        self.after_gap
+    }
+
+    fn data(&self) -> &[u8] {
+        self.payload()
+    }
+
+    fn request_keyframe(&self) {
+        Self::request_keyframe(self);
     }
 }
 
@@ -442,6 +397,7 @@ mod unit_tests {
 
     use super::super::lock;
     use super::{ConnectionPictures, PictureFrames, PictureSubscription, picture_kind};
+    use crate::test_support::grey_frame;
     use crate::ui::video::VideoFeed;
 
     #[test]
@@ -524,8 +480,8 @@ mod unit_tests {
     fn a_picture_is_received_only_while_it_is_drawn() {
         let frames = PictureFrames::default();
         let (camera, screen) = (FakeSubscription::default(), FakeSubscription::default());
-        let (camera_id, _) = frames.add_received(camera.subscription());
-        let (_, _) = frames.add_received(screen.subscription());
+        let (camera_id, _, _) = frames.add_received(camera.subscription());
+        let (_, _, _) = frames.add_received(screen.subscription());
 
         frames.set_drawn(&[camera_id]);
         assert_eq!((camera.received(), screen.received()), (Some(true), Some(false)));
@@ -535,12 +491,27 @@ mod unit_tests {
     }
 
     #[test]
+    fn a_picture_that_stops_being_drawn_shows_nothing_and_isnt_decoded() {
+        let frames = PictureFrames::default();
+        let (id, feed, wanted) = frames.add_received(FakeSubscription::default().subscription());
+        assert!(!wanted.get(), "nothing is decoded before the picture is drawn");
+        frames.set_drawn(&[id]);
+        assert!(wanted.get());
+        feed.show(grey_frame());
+
+        frames.set_drawn(&[]);
+
+        assert!(!feed.has_frame());
+        assert!(!wanted.get());
+    }
+
+    #[test]
     fn a_picture_that_starts_while_none_is_drawn_isnt_received() {
         let frames = PictureFrames::default();
         let camera = FakeSubscription::default();
         frames.set_drawn(&[]);
 
-        let (_, _) = frames.add_received(camera.subscription());
+        let (_, _, _) = frames.add_received(camera.subscription());
 
         assert_eq!(camera.received(), Some(false));
     }

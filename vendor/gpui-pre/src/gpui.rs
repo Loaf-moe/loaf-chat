@@ -352,4 +352,7 @@ pub struct GpuSpecs {
     pub driver_name: String,
     /// Further information about the driver, as reported by Vulkan.
     pub driver_info: String,
+    /// Whether the renderer draws a video frame from a GPU buffer
+    /// (`VideoStream::gpu_nv12_frame`). Without it such a frame draws nothing.
+    pub imports_gpu_buffers: bool,
 }

@@ -17,6 +17,7 @@ pub mod device_access;
 #[cfg(target_os = "linux")]
 pub mod loopback;
 pub mod media_engine;
+mod pixels;
 pub mod screen_capture;
 pub mod secret_store;
 

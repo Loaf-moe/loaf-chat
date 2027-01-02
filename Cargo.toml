@@ -91,10 +91,23 @@ opt-level = 1
 [patch.crates-io]
 # libwebrtc and webrtc-sys with what LiveKit's release leaves out: a
 # playout volume for each remote track, a capture gain, a report when the
-# machine's audio devices change, camera and screen capture on macOS, and a
-# decoded frame's pixel buffer. Loaf's commits sit on livekit/rust-sdks.
-libwebrtc = { git = "https://github.com/Loaf-moe/rust-sdks", rev = "febda59cea081e0606eb8042511eeca5e2b97106" }
-webrtc-sys = { git = "https://github.com/Loaf-moe/rust-sdks", rev = "febda59cea081e0606eb8042511eeca5e2b97106" }
+# machine's audio devices change, camera and screen capture on macOS, a
+# decoded frame's pixel buffer, and received video handed over encoded
+# (livekit/rust-sdks pull request 1515, without H.265, with each frame's
+# rotation). Loaf's commits sit on livekit/rust-sdks.
+libwebrtc = { git = "https://github.com/Loaf-moe/rust-sdks", rev = "5cf22d1ef378a4b980d7aef4c2f0a5945a74dab0" }
+webrtc-sys = { git = "https://github.com/Loaf-moe/rust-sdks", rev = "5cf22d1ef378a4b980d7aef4c2f0a5945a74dab0" }
+# libvpx's bindings generated with bindgen 0.72: the release's 0.68 emits
+# the structs without their fields under clang 23, and `vpx-rs` then
+# doesn't compile.
+env-libvpx-sys = { git = "https://github.com/Loaf-moe/env-libvpx-sys", rev = "310720d7b76dc956caead7df44184dc3acc30081" }
+# cros-libva 0.0.12, which cros-codecs pins, building against libva 1.23
+# and later: the release's VP9 encode struct lacks two fields libva added.
+cros-libva = { git = "https://github.com/Loaf-moe/cros-libva", rev = "2af07fc2c0ec8b91a075f825e4b6ddfde0664ffe" }
+# vpx-rs lending each decoded plane up to the last sample of its last
+# row: the release lends width times height samples, which stops short
+# when libvpx pads its rows.
+vpx-rs = { git = "https://github.com/Loaf-moe/vpx-rs", rev = "a6d7b3b6f9afc9158948b1b6de82ddd4f7e9ca13" }
 # The GPUI fork: crates.io's sources at the pinned version, with Loaf's
 # patches (docs/superpowers/specs/2026-11-21-rust-rewrite-architecture-design.md).
 gpui-pre = { path = "vendor/gpui-pre" }

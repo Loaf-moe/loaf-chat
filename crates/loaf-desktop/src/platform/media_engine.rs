@@ -4,8 +4,12 @@
 
 /// This device's camera on a connection.
 mod camera;
+/// The thread that encodes the camera's pictures.
+mod camera_encoder;
 /// The machine's audio devices and which a call uses.
 mod devices;
+/// The thread that decodes one received picture's frames.
+mod picture_decoder;
 /// The pictures a connection carries, and their frames.
 mod pictures;
 /// This device's screen share on a connection.
@@ -53,9 +57,8 @@ use tokio::sync::watch;
 
 use self::camera::{Camera, CameraStart, CameraTrack, begin_camera};
 use self::devices::{DeviceChange, InUse, Listed};
+pub use self::picture_decoder::Wanted;
 use self::pictures::ConnectionPictures;
-#[cfg(target_os = "linux")]
-pub(in crate::platform) use self::pictures::plane_of;
 pub use self::pictures::{PictureFrames, PictureSubscription};
 use self::share::{ShareOver, ShareStart, ShareSwitch, StartedShare, start_share};
 use self::voices::{Participant, capture_gain, track_volume};

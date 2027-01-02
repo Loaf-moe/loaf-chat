@@ -1025,8 +1025,10 @@ impl WgpuRenderer {
     /// Returns `None` once GPU resources have been released by `destroy` or a pending
     /// device recovery.
     pub fn gpu_specs(&self) -> Option<GpuSpecs> {
-        let adapter_info = &self.core()?.adapter_info;
+        let core = self.core()?;
+        let adapter_info = &core.adapter_info;
         Some(GpuSpecs {
+            imports_gpu_buffers: crate::wgpu_video::imports_gpu_buffers(&core.resources.device),
             is_software_emulated: adapter_info.device_type == wgpu::DeviceType::Cpu,
             device_name: adapter_info.name.clone(),
             driver_name: adapter_info.driver.clone(),

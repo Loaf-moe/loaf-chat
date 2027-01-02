@@ -255,6 +255,12 @@ pub enum CameraError {
     /// The code that captures the camera ended without reporting why.
     #[error("the camera's capture ended without reporting why")]
     CaptureLost,
+    /// The camera's pictures can't be encoded to be sent.
+    #[error("the camera's video can't be encoded: {message}")]
+    NotEncoded {
+        /// Why, in the encoder's own words.
+        message: String,
+    },
 }
 
 /// Each time this device's camera couldn't be started or stopped being

@@ -284,7 +284,7 @@ impl Subscribed {
 fn subscribe(ports: &Ports) -> (u64, Arc<Subscribed>) {
     let subscribed = Arc::new(Subscribed::default());
     let subscription: Arc<dyn PictureSubscription> = Arc::<Subscribed>::clone(&subscribed);
-    let (id, _) = ports.frames.add_received(subscription);
+    let (id, _, _) = ports.frames.add_received(subscription);
     (id.get(), subscribed)
 }
 

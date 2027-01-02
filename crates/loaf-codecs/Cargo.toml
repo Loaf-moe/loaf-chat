@@ -1,0 +1,108 @@
+[package]
+name = "loaf-codecs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+dav1d = "=0.12.1"
+# The kodecs crates come from Loaf's branch of moq-dev/kodecs, which adds
+# Constrained Baseline to the VA-API encoder and VP8 and VP9 to the NVIDIA
+# decoder. All three are taken from it so the build has one `kodecs-h264`.
+kodecs-h264 = { git = "https://github.com/Loaf-moe/kodecs", rev = "d4d250de367606152f8ce0b7ee942583eea0883d" }
+thiserror = "2.0.20"
+tracing = "0.1.44"
+vpx-rs = "=0.2.1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+anyhow = "1.0.100"
+# VP8, VP9 and AV1 decode through VA-API, from Loaf's branch: the placeholder
+# context it opens takes the driver's smallest size. Its `cros-libva` is
+# Loaf's too, through the workspace's [patch.crates-io].
+cros-codecs = { git = "https://github.com/Loaf-moe/cros-codecs", rev = "ed3ef6ed20fb1bb84737e83613d38896b2bed3f3", features = ["vaapi"] }
+# The CUDA context `kodecs-nvenc` opens is this crate's type; the features
+# are the ones `kodecs-nvenc` builds it with, which load the driver at run
+# time and need no toolkit at build time.
+cudarc = { version = "0.19", default-features = false, features = ["driver", "fallback-dynamic-loading", "cuda-12020"] }
+# NVENC encode and the NVIDIA decoder, from Loaf's branch: VP8 and VP9 are
+# among the codecs it decodes.
+kodecs-nvenc = { git = "https://github.com/Loaf-moe/kodecs", rev = "d4d250de367606152f8ce0b7ee942583eea0883d" }
+libva = { package = "cros-libva", version = "=0.0.12" }
+kodecs-vaapi = { git = "https://github.com/Loaf-moe/kodecs", rev = "d4d250de367606152f8ce0b7ee942583eea0883d" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-cf = "=0.12.0"
+objc2-core-foundation = "0.3.2"
+objc2-core-video = "0.3.2"
+videotoolbox = "=0.23.0"
+
+# The workspace's lints, written out: `unsafe_code` is "forbid" there, which
+# no module can lift, and the macOS backend's bridge to VideoToolbox needs
+# `unsafe`. Here it is "deny", lifted on that one module with `#[expect]`.
+# Keep the clippy table the same as the workspace's.
+[lints.rust]
+unsafe_code = "deny"
+linker_messages = "allow"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+restriction = { level = "warn", priority = -1 }
+blanket_clippy_restriction_lints = "allow"
+# Tail expressions, not `return`; needless_return stays on to enforce it.
+implicit_return = "allow"
+
+# The no-panic policy: a panic in the core takes down the app, and across
+# UniFFI it would only surface as an opaque error. clippy.toml lifts these
+# inside tests.
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+
+# Lints are silenced with #[expect], which flags itself once it's moot.
+allow_attributes = "deny"
+# Debugging leftovers and unfinished code never land.
+dbg_macro = "deny"
+todo = "deny"
+# Output goes through tracing.
+print_stdout = "deny"
+print_stderr = "deny"
+
+# Restriction lints that reject idiomatic code, allowed with the reason each
+# one is wrong for this workspace.
+# The shells and the core build together; there is no downstream semver to guard.
+exhaustive_structs = "allow"
+exhaustive_enums = "allow"
+# The compiler inlines within a crate and LTO handles the rest.
+missing_inline_in_public_items = "allow"
+# Short helpers called once are how a function stays readable.
+single_call_fn = "allow"
+# Modules re-export their public types so callers don't spell the file layout.
+pub_use = "allow"
+# Declaration order follows the reader's story, not the alphabet.
+arbitrary_source_item_ordering = "allow"
+# One side of a contradicting pair; named module files (ports.rs + ports/) are the layout, so mod_module_files stays on.
+self_named_module_files = "allow"
+# One side of a contradicting pair; pub(crate) is the idiom, so pub_without_shorthand stays on.
+pub_with_shorthand = "allow"
+# Port and type names carry their module's name where the spec fixes them (SecretStoreError).
+module_name_repetitions = "allow"
+# Matching on a reference with default binding modes is idiomatic.
+pattern_type_mismatch = "allow"
+# One side of a contradicting pair; naming the ignored fields (rest_pattern_accessible_field) keeps new fields from slipping past a match.
+unneeded_field_pattern = "allow"
+# `?` is how Rust propagates None and Err; the alternative is a match per call.
+question_mark_used = "allow"
+# GPUI hands every closure its own context, named `cx` by convention, over the outer one.
+shadow_reuse = "allow"
+shadow_unrelated = "allow"
+# One side of a contradicting pair; `7_u8` is the form default_numeric_fallback suggests, so unseparated_literal_suffix stays on.
+separated_literal_suffix = "allow"
+# GPUI's builders take `impl Into<SharedString>` and the like; that is the idiom the views follow.
+impl_trait_in_params = "allow"
+# Copy is written as people read it: emoji and typographic characters included.
+non_ascii_literal = "allow"
+# A screen's transitions are split by state across files (password.rs, browser.rs…), each its own impl block.
+multiple_inherent_impl = "allow"
