@@ -12,7 +12,11 @@ pub const BODY: &str = "Outfit";
 /// Small uppercase labels.
 pub const MONO: &str = "IBM Plex Mono";
 /// People's emoji, in every other family's text.
+#[cfg(not(target_os = "windows"))]
 pub const EMOJI: &str = "Noto Color Emoji";
+/// People's emoji, in every other family's text: the family Windows ships.
+#[cfg(target_os = "windows")]
+pub const EMOJI: &str = "Segoe UI Emoji";
 
 /// The font files, in the order the text system reads them.
 const FILES: [&[u8]; 7] = [
@@ -30,7 +34,7 @@ const FILES: [&[u8]; 7] = [
 #[expect(clippy::large_include_file, reason = "every emoji is in the one file")]
 const EMOJI_FILE: &[u8] = include_bytes!("../../assets/fonts/Noto-COLRv1.ttf");
 /// Noto Color Emoji as bitmaps, the form swash draws.
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 #[expect(clippy::large_include_file, reason = "every emoji is in the one file")]
 const EMOJI_FILE: &[u8] = include_bytes!("../../assets/fonts/NotoColorEmoji.ttf");
 
@@ -48,8 +52,13 @@ pub struct FontError {
 ///
 /// [`FontError`] when the text system can't read one of the files.
 pub fn register(cx: &App) -> Result<(), FontError> {
+    // Windows draws emoji with its own family, so no file of them ships.
+    #[cfg(not(target_os = "windows"))]
+    let files = FILES.iter().copied().chain([EMOJI_FILE]);
+    #[cfg(target_os = "windows")]
+    let files = FILES.iter().copied();
     cx.text_system()
-        .add_fonts(FILES.iter().copied().chain([EMOJI_FILE]).map(Cow::Borrowed).collect())
+        .add_fonts(files.map(Cow::Borrowed).collect())
         .map_err(|error| FontError {
             message: error.to_string(),
         })
@@ -59,7 +68,7 @@ pub fn register(cx: &App) -> Result<(), FontError> {
 static EMOJI_FALLBACKS: LazyLock<FontFallbacks> = LazyLock::new(|| FontFallbacks::from_fonts(vec![EMOJI.to_owned()]));
 
 /// The fonts that draw what a family lacks, in order: the emoji family, so
-/// an emoji looks the same on every platform.
+/// an emoji looks the same on macOS and Linux, and as Windows draws it there.
 #[must_use]
 pub fn emoji_fallbacks() -> FontFallbacks {
     EMOJI_FALLBACKS.clone()

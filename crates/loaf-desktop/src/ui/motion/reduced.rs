@@ -4,6 +4,10 @@
 //! changing it means visiting the system's settings, which takes focus away.
 
 use gpui::{App, Context, Window};
+#[cfg(target_os = "windows")]
+use windows::UI::ViewManagement::UISettings;
+#[cfg(target_os = "windows")]
+use windows::core::Result as WindowsResult;
 
 /// Reads the system's reduced-motion setting into the app now, and again
 /// whenever `window` becomes active, for as long as `cx`'s view lives.
@@ -54,8 +58,29 @@ fn read(cx: &mut App) {
     .detach();
 }
 
+/// Sets the app's reduced motion to Windows's. When Windows can't be asked,
+/// motion stays as it is.
+#[cfg(target_os = "windows")]
+fn read(cx: &mut App) {
+    match system_reduces_motion() {
+        Ok(reduced) => cx.set_reduce_motion(reduced),
+        Err(error) => tracing::debug!(%error, "couldn't read whether Windows shows animations"),
+    }
+}
+
+/// Whether "Animation effects" is off in the Accessibility settings.
+///
+/// # Errors
+///
+/// Windows's own error when its settings can't be read.
+#[cfg(target_os = "windows")]
+fn system_reduces_motion() -> WindowsResult<bool> {
+    let shown = UISettings::new()?.AnimationsEnabled()?;
+    Ok(!shown)
+}
+
 #[cfg(test)]
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 mod unit_tests {
     use gpui::TestAppContext;
 
@@ -63,7 +88,10 @@ mod unit_tests {
 
     #[gpui::test]
     fn reading_takes_the_system_setting(cx: &mut TestAppContext) {
+        #[cfg(target_os = "macos")]
         let system = system_reduces_motion();
+        #[cfg(target_os = "windows")]
+        let system = system_reduces_motion().unwrap();
         cx.update(|cx| {
             cx.set_reduce_motion(!system);
             read(cx);

@@ -1,7 +1,8 @@
 //! Whether the operating system lets this app use the microphone and the
 //! camera. macOS asks the person once for each and keeps the answer. On
 //! Linux the desktop's camera portal asks for the camera and keeps the
-//! answer, and nothing asks for the microphone.
+//! answer, and nothing asks for the microphone. Windows's build uses
+//! neither yet.
 
 /// A device the operating system asks the person about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,6 +14,7 @@ pub enum GuardedDevice {
 }
 
 /// Whether this app may use a device.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Access {
     /// It may.
@@ -35,7 +37,7 @@ pub enum Access {
 
 impl GuardedDevice {
     /// The page of the system's settings that lists the apps allowed the
-    /// device: macOS has one, Linux none.
+    /// device: macOS has one, Linux and Windows's build none.
     #[must_use]
     pub const fn settings(self) -> Option<&'static str> {
         if cfg!(target_os = "macos") {

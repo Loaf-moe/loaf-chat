@@ -1,9 +1,8 @@
 //! Loaf Chat's entry point; the app is the `loaf_desktop` library.
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+// A Windows app that opens no console window beside its own.
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
 fn main() {
     loaf_desktop::run();
 }
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn main() {}

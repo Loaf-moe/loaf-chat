@@ -117,3 +117,4 @@ vpx-rs = { git = "https://github.com/Loaf-moe/vpx-rs", rev = "a6d7b3b6f9afc91589
 gpui-pre = { path = "vendor/gpui-pre" }
 gpui-pre-apple = { path = "vendor/gpui-pre-apple" }
 gpui-pre-wgpu = { path = "vendor/gpui-pre-wgpu" }
+gpui-pre-windows = { path = "vendor/gpui-pre-windows" }

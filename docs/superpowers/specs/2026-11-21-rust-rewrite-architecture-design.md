@@ -221,8 +221,10 @@ fallback, draws whole keycaps, and replaces an installed font of its name.
 This part is in the tree; the video part, and `vendor/gpui-pre` with it,
 is not yet.
 
-It lives in `vendor/gpui-pre`, `vendor/gpui-pre-apple` and
-`vendor/gpui-pre-wgpu`, applied with
+It lives in `vendor/gpui-pre`, `vendor/gpui-pre-apple`,
+`vendor/gpui-pre-wgpu` and `vendor/gpui-pre-windows` (which only fills in
+the field the video patch added to `GpuSpecs`, so that it compiles), applied
+with
 `[patch.crates-io]`, and is reviewed in the same PRs as the code using it.
 Upstreaming is not a goal. Snapshots move only when gpui-component moves, all
 `gpui-pre-*` crates together, by re-vendoring and replaying the patch, gated on

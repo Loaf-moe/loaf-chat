@@ -36,6 +36,7 @@ use loaf_core::session::{Account, Ended, UserId};
 
 use crate::bridge::{Bridge, ObservedCall, ObservedProfile, ObservedRows, ObservedSync, VoicesChange};
 use crate::messages;
+use crate::platform;
 use crate::ui::banner::{Banner, BannerTone};
 use crate::ui::call_section::{CallSection, SettingsControl};
 use crate::ui::inset_panel::{Divider, InsetPanel};
@@ -633,8 +634,12 @@ impl Shell {
     }
 
     /// Joins the call of the voice channel the row keyed `key` is for,
-    /// leaving any other call; a row for anything else changes no call.
+    /// leaving any other call; a row for anything else changes no call, and
+    /// a build that carries no calls joins none.
     fn join_call(&mut self, key: &str, cx: &App) {
+        if !platform::carries_calls() {
+            return;
+        }
         if let Some(channel) = self.content.channel(key, cx)
             && channel.in_call().is_some()
         {
@@ -1214,9 +1219,14 @@ impl Shell {
             Some(menu) if in_this_call => Some(Floating::At(menu.at, self.tile_menu_anchoring(menu, cx))),
             Some(_) | None => by_volume,
         };
-        Some(match floating {
+        let pane = match floating {
             Some(floating) => pane.float(floating),
             None => pane,
+        };
+        Some(if platform::carries_calls() {
+            pane
+        } else {
+            pane.note(messages::CALLS_NOT_ON_WINDOWS)
         })
     }
 

@@ -8,24 +8,37 @@ use loaf_core::ports::auth_browser::AuthBrowserError;
 use loaf_core::ports::secret_store::SecretStoreError;
 use url::Url;
 
-use self::media_engine::PictureFrames;
-
 #[cfg(target_os = "macos")]
 pub mod auth_browser;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub mod camera;
 pub mod device_access;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 pub mod loopback;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub mod media_engine;
-#[cfg(target_os = "linux")]
-mod pipewire_video;
 #[cfg(any(target_os = "windows", test))]
 pub mod no_calls;
+#[cfg(target_os = "linux")]
+mod pipewire_video;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod pixels;
 #[cfg(target_os = "linux")]
 pub(crate) mod portal;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub mod screen_capture;
 pub mod secret_store;
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub use self::media_engine::PictureFrames;
+#[cfg(target_os = "windows")]
+pub use self::no_calls::PictureFrames;
+
+/// Whether this build carries calls. Windows's doesn't yet.
+#[must_use]
+pub const fn carries_calls() -> bool {
+    cfg!(not(target_os = "windows"))
+}
 
 /// The ports for this platform, and the frames of the pictures its media
 /// engine's calls carry.
@@ -33,6 +46,7 @@ pub mod secret_store;
 /// # Errors
 ///
 /// The keychain couldn't be opened.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn ports() -> Result<(Platform, PictureFrames), SecretStoreError> {
     let media = media_engine::LiveKitEngine::default();
     let frames = media.picture_frames();
@@ -45,6 +59,22 @@ pub fn ports() -> Result<(Platform, PictureFrames), SecretStoreError> {
         media: Arc::new(media),
     };
     Ok((platform, frames))
+}
+
+/// The ports for Windows, whose media engine carries no calls, and the
+/// frames of no pictures.
+///
+/// # Errors
+///
+/// Credential Manager couldn't be opened.
+#[cfg(target_os = "windows")]
+pub fn ports() -> Result<(Platform, PictureFrames), SecretStoreError> {
+    let platform = Platform {
+        secrets: Arc::new(secret_store::Keychain::new()?),
+        auth_browser: Arc::new(loopback::Loopback::default()),
+        media: Arc::new(no_calls::NoCalls),
+    };
+    Ok((platform, PictureFrames))
 }
 
 /// What a `frust-auth-session` session reports, as the port's result: its

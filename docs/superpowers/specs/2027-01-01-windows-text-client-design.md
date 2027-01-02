@@ -47,8 +47,11 @@ Windows users run what it builds.
   built and tested on the runner, plus what the two users report.
 - Windows 11, x64, and nothing else: Chris's call. Windows 10 is neither
   built for, tested nor worked around.
-- GPUI's Windows backend (`gpui-pre-windows` 0.3.14) is used from crates.io
-  as it is: it is not vendored and not patched.
+- GPUI's Windows backend (`gpui-pre-windows` 0.3.14) is vendored in
+  `vendor/gpui-pre-windows` as the fork's fourth crate, with one line
+  changed: its renderer fills in `GpuSpecs::imports_gpu_buffers`, a field
+  the fork added, as `false`. Crates.io's copy doesn't compile against the
+  fork's `gpui-pre` without it. Chris approved vendoring it (2027-01-01).
 - A release build compiles GPUI's shaders with `fxc.exe` from the Windows
   SDK, so it needs a Windows host. The runner has one.
 
@@ -71,9 +74,9 @@ call. Chris chose: LiveKit and `loaf-codecs` are not compiled on Windows,
 voice channels list with who is in them, and opening one joins nothing.
 
 **Emoji.** Vendor `gpui-pre-windows` as a fourth fork crate and patch
-DirectWrite to draw the embedded Noto, or draw Segoe UI Emoji on unpatched
-GPUI. Chris chose Segoe UI Emoji for this release; Noto comes when the
-calls session vendors the crate for video.
+DirectWrite to draw the embedded Noto, or draw Segoe UI Emoji with GPUI's
+text system as it is. Chris chose Segoe UI Emoji for this release; Noto
+comes when the calls session patches the crate for video.
 
 **Single instance.** A named mutex (can't tell the running copy to come
 forward, and needs `unsafe`), the `interprocess` crate (a new crate for
@@ -191,7 +194,9 @@ Before GPUI starts, as on Linux:
 
 The copy that holds the pipe waits for connections on a thread of its own
 (a current-thread tokio runtime) and brings the window forward at each,
-through the same `refocus` the other systems use. tokio gains its `net`
+through the same `refocus` the other systems use. At each connection it
+creates the pipe's next instance before it closes the connected one, so
+the name is never free while the copy runs. tokio gains its `net`
 feature; there is no new crate.
 
 `single_instance.rs` becomes a module with a file per system
@@ -291,8 +296,8 @@ whole workspace does not build on Windows (`loaf-codecs` links `dav1d` and
 | `windows:test` | `cargo nextest run -p loaf-core -p loaf-desktop --locked` |
 | `windows:check` | The lint, cross-compiled from macOS or Linux with `cargo xwin clippy --target x86_64-pc-windows-msvc` |
 
-`cargo-xwin` is a mise tool, installed as a prebuilt binary so no job
-compiles it. The Rust toolchain in `mise.toml` gains the
+`cargo-xwin` is a mise tool (`github:rust-cross/cargo-xwin`), installed as
+a prebuilt binary so no job compiles it. The Rust toolchain in `mise.toml` gains the
 `x86_64-pc-windows-msvc` target. `windows:check` downloads Microsoft's CRT
 and SDK headers the first time, under Microsoft's licence, and needs
 LLVM's `clang-cl`, `lld-link` and `llvm-rc` on the machine (GPUI's build

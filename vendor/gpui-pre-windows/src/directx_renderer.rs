@@ -876,6 +876,8 @@ impl DirectXRenderer {
             device_name,
             driver_name,
             driver_info: driver_version,
+            // Loaf: this renderer draws no video from a GPU buffer yet.
+            imports_gpu_buffers: false,
         })
     }
 

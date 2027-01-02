@@ -435,13 +435,9 @@ fn holds_a_file_open_in(dir: &Path) -> bool {
     use std::os::windows::fs::OpenOptionsExt as _;
 
     read_dir(dir).is_ok_and(|files| {
-        files.flatten().any(|file| {
-            OpenOptions::new()
-                .read(true)
-                .share_mode(0)
-                .open(file.path())
-                .is_err()
-        })
+        files
+            .flatten()
+            .any(|file| OpenOptions::new().read(true).share_mode(0).open(file.path()).is_err())
     })
 }
 

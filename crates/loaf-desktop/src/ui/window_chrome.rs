@@ -1,18 +1,22 @@
 //! The window's own chrome, where the system draws no title bar: on macOS a
-//! band that moves the window under the traffic lights; on Linux
-//! gpui-component's title bar, unpainted, with the window buttons.
+//! band that moves the window under the traffic lights; on Linux and
+//! Windows gpui-component's title bar, unpainted, with the window buttons.
 
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+mod titled;
+#[cfg(target_os = "windows")]
+mod windows;
 
 use gpui::{
     AnyElement, App, Div, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, RenderOnce,
     Styled as _, Window, div, px,
 };
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 use crate::ui::theme::SPACE_2;
 
 /// Tests set the desktop rather than read this machine's.
@@ -30,6 +34,7 @@ pub const SELECTOR: &str = "window chrome";
 /// double-click does what System Settings says a title bar's does. On Linux,
 /// gpui-component's title bar without its paint, which moves, maximises and
 /// closes the window; drawn only where the compositor and desktop draw none.
+/// On Windows the same title bar, on every window that isn't fullscreen.
 /// A control it is given sits at its trailing end on every platform, with
 /// or without a title bar.
 #[derive(IntoElement, Default)]
@@ -62,7 +67,7 @@ fn trailing_control(control: AnyElement) -> Div {
 
 /// The chrome's trailing control at the end of a band across the top of the
 /// window, `space-2` in from its edge; the band itself takes no clicks.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 fn trailing_alone(control: AnyElement) -> Div {
     div()
         .absolute()

@@ -14,6 +14,8 @@ use secret_service::Error as Service;
 #[cfg(target_os = "macos")]
 use security_framework::base::Error as Status;
 use tokio::task::spawn_blocking;
+#[cfg(target_os = "windows")]
+use windows_native_keyring_store::Store;
 #[cfg(target_os = "linux")]
 use zbus_secret_service_keyring_store::Store;
 
@@ -158,6 +160,13 @@ pub const fn service_error(error: &Service) -> Option<SecretStoreError> {
 #[cfg(target_os = "linux")]
 fn platform_error(error: &(dyn StdError + Send + Sync + 'static)) -> Option<SecretStoreError> {
     error.downcast_ref::<Service>().and_then(service_error)
+}
+
+/// No case of the port's for a Credential Manager error: the store keeps
+/// the Windows error code inside a type of its own.
+#[cfg(target_os = "windows")]
+const fn platform_error(_error: &(dyn StdError + Send + Sync + 'static)) -> Option<SecretStoreError> {
+    None
 }
 
 #[cfg(test)]

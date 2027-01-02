@@ -74,7 +74,39 @@ pub fn couldnt_create_data_folder(folder: &Path) -> String {
 }
 
 /// The heading when the keychain couldn't be opened.
+#[cfg(not(target_os = "windows"))]
 pub const COULDNT_OPEN_KEYCHAIN: &str = "couldn't open your keychain";
+/// The heading when Credential Manager couldn't be opened.
+#[cfg(target_os = "windows")]
+pub const COULDNT_OPEN_KEYCHAIN: &str = "couldn't open Credential Manager";
+
+/// A stored session that didn't restore because the keychain has no store
+/// to read.
+#[cfg(not(target_os = "windows"))]
+const KEYCHAIN_UNAVAILABLE: &str = "Your keychain is locked or not running.";
+/// A stored session that didn't restore because Credential Manager has no
+/// store to read.
+#[cfg(target_os = "windows")]
+const KEYCHAIN_UNAVAILABLE: &str = "Credential Manager has no store for this Windows session.";
+
+/// A sign-in that couldn't be kept because the keychain has no store to
+/// write.
+#[cfg(not(target_os = "windows"))]
+const SIGN_IN_NOT_SAVED_UNAVAILABLE: &str = "Couldn't save your sign-in: your keychain is locked.";
+/// A sign-in that couldn't be kept because Credential Manager has no store
+/// to write.
+#[cfg(target_os = "windows")]
+const SIGN_IN_NOT_SAVED_UNAVAILABLE: &str =
+    "Couldn't save your sign-in: Credential Manager has no store for this Windows session.";
+
+/// What keeps the session's secrets, as a sentence that says it failed
+/// starts.
+#[cfg(not(target_os = "windows"))]
+const KEYCHAIN_FAILED: &str = "Your keychain";
+/// What keeps the session's secrets, as a sentence that says it failed
+/// starts.
+#[cfg(target_os = "windows")]
+const KEYCHAIN_FAILED: &str = "Credential Manager";
 /// The heading when the app's runtime couldn't start.
 pub const LOAF_COULDNT_START: &str = "loaf couldn't start";
 
@@ -293,11 +325,11 @@ fn account_error(name: &str, error: &AccountError) -> String {
 /// Why the stored session didn't restore, as a sentence.
 fn restore_cause(error: &RestoreError) -> String {
     match error {
-        RestoreError::SecretStore(SecretStoreError::Unavailable) => {
-            "Your keychain is locked or not running.".to_owned()
-        }
+        RestoreError::SecretStore(SecretStoreError::Unavailable) => KEYCHAIN_UNAVAILABLE.to_owned(),
         RestoreError::SecretStore(SecretStoreError::Denied) => "Keychain access was denied.".to_owned(),
-        RestoreError::SecretStore(SecretStoreError::Other { message }) => format!("Your keychain failed: {message}."),
+        RestoreError::SecretStore(SecretStoreError::Other { message }) => {
+            format!("{KEYCHAIN_FAILED} failed: {message}.")
+        }
         RestoreError::SyncSetup(_) | RestoreError::SessionRefused { message: _ } => sentence(&error.to_string()),
         RestoreError::Unreadable(cause) => format!("The saved session is unreadable: {cause}."),
         RestoreError::NoPassphrase => "The saved session's passphrase is missing.".to_owned(),
@@ -318,9 +350,7 @@ fn finish_error(error: &FinishError) -> String {
     match error {
         FinishError::Sdk { message } => format!("Couldn't set up this device: {message}."),
         FinishError::SyncSetup(error) => format!("Couldn't set up this device: {error}."),
-        FinishError::Secrets(SecretStoreError::Unavailable) => {
-            "Couldn't save your sign-in: your keychain is locked.".to_owned()
-        }
+        FinishError::Secrets(SecretStoreError::Unavailable) => SIGN_IN_NOT_SAVED_UNAVAILABLE.to_owned(),
         FinishError::Secrets(SecretStoreError::Denied) => {
             "Couldn't save your sign-in: keychain access was denied.".to_owned()
         }

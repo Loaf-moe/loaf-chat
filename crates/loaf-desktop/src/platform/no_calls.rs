@@ -2,10 +2,15 @@
 //! now: it connects to nothing, and no picture has a frame.
 
 use async_trait::async_trait;
+#[cfg(target_os = "windows")]
+use loaf_core::calls::PictureId;
 use loaf_core::calls::{
     AudioDevices, AudioDevicesError, CameraChoice, Cameras, DeviceChoice, ScreenSharing, ShareQuality, Volume,
 };
 use loaf_core::ports::media_engine::{DeviceNotUsed, MediaConnection, MediaEncryption, MediaEngine, MediaError};
+
+#[cfg(target_os = "windows")]
+use crate::ui::video::VideoFeed;
 
 /// Why nothing connects, as the engine's own words.
 const NOT_BUILT: &str = "calls aren't built for Windows yet";
@@ -65,12 +70,12 @@ pub struct PictureFrames;
 impl PictureFrames {
     /// The feed of the picture `id`: there is none.
     #[must_use]
-    pub const fn feed(&self, _id: loaf_core::calls::PictureId) -> Option<crate::ui::video::VideoFeed> {
+    pub const fn feed(&self, _id: PictureId) -> Option<VideoFeed> {
         None
     }
 
     /// Receives the pictures `drawn`: there are none to receive.
-    pub const fn set_drawn(&self, _drawn: &[loaf_core::calls::PictureId]) {}
+    pub const fn set_drawn(&self, _drawn: &[PictureId]) {}
 }
 
 #[cfg(test)]
