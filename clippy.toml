@@ -12,4 +12,4 @@ disallowed-types = [
 ]
 
 # Apple's framework names, and the codec names, are written as they are.
-doc-valid-idents = ["..", "VideoToolbox", "CoreMedia", "CoreVideo", "CoreFoundation", "IOSurface", "QuickTime", "PixelBuffer"]
+doc-valid-idents = ["..", "VideoToolbox", "CoreMedia", "CoreVideo", "CoreFoundation", "IOSurface", "QuickTime", "PixelBuffer", "PipeWire", "AirPods"]
