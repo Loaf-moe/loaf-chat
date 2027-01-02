@@ -18,12 +18,24 @@ before the first Rust tag.
 
 ## Checked by hand on the Mac
 
-**Not run.** The hand test (0.2.0 finding 0.2.1 on a local feed, the quiet
-download, the popover, "restart to update", no Sparkle window, then a bad
-signature) is laid out and was not run: another debug Loaf Chat was open on
-this Mac the whole time, and two copies share one bundle id and database.
-Nothing on the Sparkle path has been seen working in the running app; it is
-owed before the first tag.
+Run 2027-01-01 on macOS 27 with two ad hoc builds from `tool/release/macos.sh`
+(0.2.0 build 1001, 0.2.1 build 1002), the first pointed at a feed served on
+this Mac and signed with a throwaway key.
+
+| What | Result |
+|---|---|
+| 0.2.0 starts with a newer release in the feed | Sparkle read the feed and downloaded the disk image with no window of its own; the app showed the accent update button at the title bar's trailing end |
+| The popover | "loaf 0.2.1 is ready" and "restart to update" |
+| "restart to update" | The app quit and came back as 0.2.1, build 1002, in the same place, signed in |
+| A feed item with `sparkle:minimumSystemVersion` 26.0 and `arm64` | Offered on this Mac (macOS 27, Apple silicon) |
+| A feed whose signature is for other bytes | The "couldn't verify loaf 0.2.1" banner above the profile card; no button; the app stayed 0.2.0 |
+
+Not seen: the downloading state (the download finished before the window
+opened), the light theme, a call being left before the restart (tests cover
+it), and a Mac older than the minimum being left alone.
+
+An ad hoc build makes macOS ask for the keychain at each launch, because its
+signature changes with every build. A Developer ID build does not.
 
 ## Checked by running the scripts here
 
