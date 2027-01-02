@@ -13,10 +13,10 @@ use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 use std::sync::mpsc::{SyncSender, sync_channel};
 
-use kodecs_pipewire::core::{CoreRc, Listener, PW_ID_CORE};
+use kodecs_pipewire::core::{CoreRc, Listener};
 use kodecs_pipewire::stream::{Direction as StreamDirection, Input, Output, StreamState};
 
-use self::connection::{Connection, LoopThread, refused};
+use self::connection::{Connection, LoopThread, is_connection_lost, refused};
 use self::devices::read_graph;
 pub use self::devices::{DeviceWatch, list_devices};
 use self::graph::{Graph, Tracking};
@@ -260,11 +260,11 @@ impl Engine {
         let listener = self
             .core
             .add_listener_local()
-            .error(move |id, _, _, message| {
+            .error(move |id, _, res, message| {
                 let Some(engine) = this.upgrade() else {
                     return;
                 };
-                if id != PW_ID_CORE {
+                if !is_connection_lost(id, res) {
                     return;
                 }
                 let error = AudioError::NoPipeWire {

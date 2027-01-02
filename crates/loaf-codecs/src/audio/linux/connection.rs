@@ -33,6 +33,17 @@ pub(super) const fn refused(operation: AudioOperation, text: String) -> AudioErr
     }
 }
 
+/// The error `PipeWire` reports on its core when the connection to its
+/// daemon broke: `EPIPE`.
+const BROKEN_PIPE: i32 = 32;
+
+/// Whether an error with the result `res` on the object `id` is the
+/// connection to `PipeWire` being lost. Any other error on the core is
+/// one request that failed.
+pub(super) const fn is_connection_lost(id: u32, res: i32) -> bool {
+    id == PW_ID_CORE && res == BROKEN_PIPE.wrapping_neg()
+}
+
 /// A connection to `PipeWire` on the thread that made it.
 pub(super) struct Connection {
     /// The loop its callbacks run on.
@@ -91,8 +102,8 @@ impl Connection {
             })
             .error({
                 let (lost, main_loop) = (Rc::clone(&lost), self.main_loop.clone());
-                move |id, _, _, message| {
-                    if id == PW_ID_CORE {
+                move |id, _, res, message| {
+                    if is_connection_lost(id, res) {
                         *lost.borrow_mut() = Some(message.to_owned());
                         main_loop.quit();
                     }
