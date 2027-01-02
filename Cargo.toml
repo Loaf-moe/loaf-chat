@@ -99,8 +99,8 @@ strip = true
 # decoded frame's pixel buffer, and received video handed over encoded
 # (livekit/rust-sdks pull request 1515, without H.265, with each frame's
 # rotation). Loaf's commits sit on livekit/rust-sdks.
-libwebrtc = { git = "https://github.com/Loaf-moe/rust-sdks", rev = "d7850e5c90330733ca86f23ce12f66371fe96b2a" }
-webrtc-sys = { git = "https://github.com/Loaf-moe/rust-sdks", rev = "d7850e5c90330733ca86f23ce12f66371fe96b2a" }
+libwebrtc = { git = "https://github.com/Loaf-moe/rust-sdks", rev = "7b3fceb67609f8ad0c1ab1477e8a5e81bd9d545d" }
+webrtc-sys = { git = "https://github.com/Loaf-moe/rust-sdks", rev = "7b3fceb67609f8ad0c1ab1477e8a5e81bd9d545d" }
 # libvpx's bindings generated with bindgen 0.72: the release's 0.68 emits
 # the structs without their fields under clang 23, and `vpx-rs` then
 # doesn't compile.
