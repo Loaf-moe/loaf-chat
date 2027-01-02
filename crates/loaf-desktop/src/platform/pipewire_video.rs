@@ -24,6 +24,7 @@ use kodecs_pipewire::spa::pod::{self, ChoiceValue, Object, PodBuf, Property, Pro
 use kodecs_pipewire::spa::utils::{Choice, ChoiceEnum, ChoiceFlags, Fraction, Rectangle, Region, SpaTypes};
 use kodecs_pipewire::stream::{Connect, Input, InputStream, Stream, StreamFlags, StreamListener, StreamState};
 use loaf_codecs::{Colour, DrmFormat, GpuPicture, GpuPlane, Matrix, Range, Size};
+use loaf_core::calls::PipeWireStep;
 
 /// The name of the thread a node's frames arrive on.
 const THREAD: &str = "pipewire-video";
@@ -96,8 +97,11 @@ pub(crate) enum Asked {
     /// A camera's: NV12, or YUY2 from a camera with no NV12, in memory at
     /// a steady rate.
     Camera {
-        /// The size asked for; a camera without it gives its nearest.
-        size: Size,
+        /// The width asked for; a camera without the size gives its
+        /// nearest.
+        width: u32,
+        /// The height asked for.
+        height: u32,
     },
 }
 
@@ -246,6 +250,16 @@ pub(crate) enum PipeWireError {
     Stream(String),
 }
 
+impl From<&PipeWireError> for PipeWireStep {
+    /// What `PipeWire` was doing when it failed with `error`.
+    fn from(error: &PipeWireError) -> Self {
+        match error {
+            PipeWireError::NotLoaded(_) | PipeWireError::NotConnected(_) => Self::Connect,
+            PipeWireError::Stream(_) => Self::Capture,
+        }
+    }
+}
+
 /// What the stream's thread is asked from other threads.
 enum Command {
     /// Take up to this many frames a second from here on.
@@ -354,9 +368,9 @@ impl Offer {
     fn formats(&self) -> Vec<Object> {
         let buffers = match &self.asked {
             Asked::Screen(buffers) => buffers,
-            Asked::Camera { size } => {
+            Asked::Camera { width, height } => {
                 return [VideoFormat::NV12, VideoFormat::YUY2]
-                    .map(|format| self.camera_format(format, *size))
+                    .map(|format| self.camera_format(format, *width, *height))
                     .into();
             }
         };
@@ -371,9 +385,10 @@ impl Offer {
         on_gpu.chain(in_memory).collect()
     }
 
-    /// One format offered to a camera: `format` in memory at `size` or the
-    /// nearest the camera has, at the offer's rate or the nearest below.
-    fn camera_format(&self, format: VideoFormat, size: Size) -> Object {
+    /// One format offered to a camera: `format` in memory at `width` by
+    /// `height` or the nearest the camera has, at the offer's rate or the
+    /// nearest below.
+    fn camera_format(&self, format: VideoFormat, width: u32, height: u32) -> Object {
         let frames = self.frames_a_second.max(1);
         pod::object!(
             SpaTypes::ObjectParamFormat,
@@ -386,10 +401,7 @@ impl Offer {
                 Value::Choice(ChoiceValue::Rectangle(Choice(
                     ChoiceFlags::empty(),
                     ChoiceEnum::Range {
-                        default: Rectangle {
-                            width: size.width(),
-                            height: size.height(),
-                        },
+                        default: Rectangle { width, height },
                         min: Rectangle { width: 1, height: 1 },
                         max: Rectangle {
                             width: LARGEST_SIDE,
@@ -996,7 +1008,7 @@ where
                 *keys::MEDIA_TYPE => "Video",
                 *keys::MEDIA_CATEGORY => "Capture",
             },
-            Asked::Camera { size: _ } => properties! {
+            Asked::Camera { width: _, height: _ } => properties! {
                 *keys::MEDIA_TYPE => "Video",
                 *keys::MEDIA_CATEGORY => "Capture",
                 *keys::MEDIA_ROLE => "Camera",
@@ -1126,7 +1138,8 @@ mod unit_tests {
     fn camera_offer() -> Offer {
         Offer {
             asked: Asked::Camera {
-                size: Size::new(1280, 720).unwrap(),
+                width: 1280,
+                height: 720,
             },
             frames_a_second: 30,
         }

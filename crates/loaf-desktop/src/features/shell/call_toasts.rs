@@ -247,14 +247,13 @@ pub fn camera_banner(why: &NotSeen, channel: &str) -> Banner {
         NotSeen::Camera(
             error @ (CameraError::AccessUnanswered
             | CameraError::AccessNotAsked { text: _ }
-            | CameraError::UnusableFrameSize {
-                camera: _,
-                width: _,
-                height: _,
-                stride: _,
-            }
             | CameraError::SessionRefused { camera: _, part: _ }
-            | CameraError::NotPermitted { path: _ }
+            | CameraError::NoPortalNorPipeWire { text: _ }
+            | CameraError::PipeWire {
+                camera: _,
+                step: _,
+                text: _,
+            }
             | CameraError::InUse { camera: _ }
             | CameraError::Disconnected { camera: _ }
             | CameraError::WrongFormat { camera: _, format: _ }
@@ -264,13 +263,7 @@ pub fn camera_banner(why: &NotSeen, channel: &str) -> Banner {
                 code: _,
                 text: _,
             }
-            | CameraError::ShortFrame {
-                camera: _,
-                bytes: _,
-                whole: _,
-            }
             | CameraError::StoppedWithoutError { camera: _ }
-            | CameraError::ThreadNotStarted { camera: _, text: _ }
             | CameraError::CaptureLost
             | CameraError::NotEncoded { message: _ }),
         ) => didnt_start(messages::camera_error(error)),

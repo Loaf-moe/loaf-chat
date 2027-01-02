@@ -504,19 +504,21 @@ pub fn camera_error(error: &CameraError) -> String {
         }
         CameraError::AccessUnanswered => CAMERA_UNANSWERED.to_owned(),
         CameraError::NoCamera => NO_CAMERA_HERE.to_owned(),
-        CameraError::NotPermitted { path } => format!("Linux denied loaf access to the camera at {path}."),
+        CameraError::NoPortalNorPipeWire { text } => format!(
+            "This desktop has no camera portal (org.freedesktop.portal.Camera), and PipeWire didn't connect: {}.",
+            text.trim_end_matches('.')
+        ),
+        CameraError::PipeWire { camera, step, text } => {
+            let (camera, text) = (camera.as_deref().unwrap_or("The camera"), text.trim_end_matches('.'));
+            match step {
+                PipeWireStep::Connect => format!("{camera} couldn't be opened: {text}."),
+                PipeWireStep::Capture => format!("{camera} stopped: {text}."),
+            }
+        }
         CameraError::InUse { camera } => format!("{camera} is in use by another app."),
         CameraError::Disconnected { camera } => format!("{camera} was disconnected."),
         CameraError::WrongFormat { camera, format } => {
             format!("{camera} gives {format} pictures, which loaf doesn't capture.")
-        }
-        CameraError::UnusableFrameSize {
-            camera,
-            width,
-            height,
-            stride,
-        } => {
-            format!("{camera} gives frames of {width} by {height} with {stride}-byte rows, which no frame has.")
         }
         CameraError::SessionRefused { camera, part } => match part {
             SessionPart::Input => format!("{camera} couldn't be set up: the capture session refused its input."),
@@ -535,16 +537,7 @@ pub fn camera_error(error: &CameraError) -> String {
                 CameraStep::Capture => format!("{camera} stopped: {text} ({code})."),
             }
         }
-        CameraError::ShortFrame { camera, bytes, whole } => {
-            format!("{camera} stopped: it gave a frame of {bytes} bytes, not {whole}.")
-        }
         CameraError::StoppedWithoutError { camera } => format!("{camera} stopped: the system gave no error."),
-        CameraError::ThreadNotStarted { camera, text } => {
-            format!(
-                "{camera} couldn't be opened: the thread that reads it didn't start ({}).",
-                text.trim_end_matches('.')
-            )
-        }
         CameraError::CaptureLost => CAMERA_CAPTURE_LOST.to_owned(),
         CameraError::NotEncoded { message } => {
             format!(

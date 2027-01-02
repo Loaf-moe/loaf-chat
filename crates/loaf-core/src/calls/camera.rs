@@ -4,6 +4,7 @@ use core::fmt;
 
 use super::CallError;
 use super::reports::Reports;
+use super::share::PipeWireStep;
 
 /// What the machine calls one of its cameras; it stays the same while the
 /// camera comes and goes.
@@ -186,11 +187,22 @@ pub enum CameraError {
     /// This machine has no camera.
     #[error("this machine has no camera")]
     NoCamera,
-    /// The system doesn't let this account open the camera at `path`.
-    #[error("the system doesn't permit opening the camera at {path}")]
-    NotPermitted {
-        /// Where the system has the camera, such as `/dev/video0`.
-        path: String,
+    /// The desktop has no camera portal, and its `PipeWire` didn't connect.
+    #[error("this desktop has no camera portal, and PipeWire didn't connect: {text}")]
+    NoPortalNorPipeWire {
+        /// `PipeWire`'s own error, whole.
+        text: String,
+    },
+    /// `PipeWire` failed the capture of `camera` at `step`.
+    #[error("PipeWire failed the camera's capture: {text}")]
+    PipeWire {
+        /// The camera's name; `None` when it failed before it listed the
+        /// cameras.
+        camera: Option<String>,
+        /// What `PipeWire` was doing.
+        step: PipeWireStep,
+        /// `PipeWire`'s own error, whole.
+        text: String,
     },
     /// Another app holds `camera` and doesn't share it.
     #[error("{camera} is in use by another app")]
@@ -212,19 +224,6 @@ pub enum CameraError {
         /// The format it gives, as the system names it.
         format: String,
     },
-    /// `camera` settled on frames `width` by `height` whose rows are
-    /// `stride` bytes apart, a size no frame has.
-    #[error("{camera} gives frames of {width} by {height} with {stride}-byte rows, which no frame has")]
-    UnusableFrameSize {
-        /// The camera's name.
-        camera: String,
-        /// A frame's width in pixels.
-        width: u32,
-        /// A frame's height in pixels.
-        height: u32,
-        /// How many bytes apart a frame's rows are.
-        stride: u32,
-    },
     /// The system's capture session refused `part` of `camera`.
     #[error("the capture session refused {camera}'s {part}")]
     SessionRefused {
@@ -245,29 +244,11 @@ pub enum CameraError {
         /// The system's own text.
         text: String,
     },
-    /// `camera` gave a frame of `bytes` bytes where a whole one has `whole`.
-    #[error("{camera} gave a frame of {bytes} bytes, not the {whole} of a whole one")]
-    ShortFrame {
-        /// The camera's name.
-        camera: String,
-        /// How many bytes the frame had.
-        bytes: usize,
-        /// How many bytes a whole frame has.
-        whole: usize,
-    },
     /// The system stopped capturing `camera` and gave no error.
     #[error("the system stopped capturing {camera} and gave no error")]
     StoppedWithoutError {
         /// The camera's name.
         camera: String,
-    },
-    /// The system couldn't start the thread that reads `camera`.
-    #[error("the thread that reads {camera} couldn't be started: {text}")]
-    ThreadNotStarted {
-        /// The camera's name.
-        camera: String,
-        /// The system's own text.
-        text: String,
     },
     /// The code that captures the camera ended without reporting why.
     #[error("the camera's capture ended without reporting why")]

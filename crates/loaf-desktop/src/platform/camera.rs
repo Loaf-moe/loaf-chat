@@ -6,7 +6,7 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::{CameraFrame, Capture, list};
 
-/// Capture through `Video4Linux`.
+/// Capture through `PipeWire`, reached through the desktop's camera portal.
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]

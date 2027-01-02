@@ -15,7 +15,7 @@ use futures_util::FutureExt as _;
 use futures_util::future::BoxFuture;
 use gpui::{SurfaceSource, VideoRotation, VideoStream};
 use loaf_codecs::{CapturedPicture, Size};
-use loaf_core::calls::{PipeWireStep, ScreenSharing, ShareError, ShareQuality};
+use loaf_core::calls::{ScreenSharing, ShareError, ShareQuality};
 use tokio::select;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
@@ -460,12 +460,8 @@ where
 
 impl From<PipeWireError> for ShareError {
     fn from(error: PipeWireError) -> Self {
-        let step = match &error {
-            PipeWireError::NotLoaded(_) | PipeWireError::NotConnected(_) => PipeWireStep::Connect,
-            PipeWireError::Stream(_) => PipeWireStep::Capture,
-        };
         Self::PipeWire {
-            step,
+            step: (&error).into(),
             text: error.to_string(),
         }
     }
@@ -492,7 +488,7 @@ mod unit_tests {
     use std::sync::mpsc::{Sender, channel};
     use std::thread;
 
-    use loaf_core::calls::{PortalStep, ShareFrameRate, ShareResolution};
+    use loaf_core::calls::{PipeWireStep, PortalStep, ShareFrameRate, ShareResolution};
     use tokio::sync::oneshot;
     use tokio::time::{sleep, timeout};
 
