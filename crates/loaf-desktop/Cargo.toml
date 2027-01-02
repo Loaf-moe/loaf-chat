@@ -57,7 +57,7 @@ macos-privacy = "=0.1.0"
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["wayland", "x11"] }
 rand = "0.10.4"
 secret-service = { version = "5.2", default-features = false }
-ashpd = { version = "0.13", default-features = false, features = ["async-io", "screencast", "settings"] }
+ashpd = { version = "0.13", default-features = false, features = ["async-io", "camera", "screencast", "settings"] }
 # PipeWire's client, from Loaf's branch of moq-dev/kodecs, the commit
 # `loaf-codecs` takes its codecs from. It loads libpipewire when a screen
 # is first shared and needs nothing of PipeWire's to build.
@@ -67,9 +67,7 @@ zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-async-i
 # labelled; the libyuv this build binds converts only in BT.601. Pinned:
 # version 0.8.24 was read.
 yuv = "=0.8.24"
-# Camera capture through Video4Linux. Pinned: version 0.14.0 was read.
-v4l = "=0.14.0"
-# Names the system's error numbers the camera's failures are told apart by.
+# Names the system's error number a closed PipeWire connection fails with.
 libc = "0.2"
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dev-dependencies]

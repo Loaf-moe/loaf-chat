@@ -15,7 +15,7 @@ use futures_util::FutureExt as _;
 use futures_util::future::BoxFuture;
 use gpui::{SurfaceSource, VideoRotation, VideoStream};
 use loaf_codecs::{CapturedPicture, Size};
-use loaf_core::calls::{PipeWireStep, ScreenSharing, ShareError, ShareQuality};
+use loaf_core::calls::{ScreenSharing, ShareError, ShareQuality};
 use tokio::select;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
@@ -23,7 +23,9 @@ use self::picture::{NotMade, PictureMaker};
 use self::portal::{NotPicked, Picked, PortalSession};
 use self::sound::{NoSound, ShareSound};
 use super::{CaptureEnd, CaptureEvent};
-use crate::platform::pipewire_video::{AfterEvent, Buffers, NodeEnd, NodeEvent, NodeFrame, NodeVideo, PipeWireError};
+use crate::platform::pipewire_video::{
+    AfterEvent, Asked, Buffers, NodeEnd, NodeEvent, NodeFrame, NodeVideo, PipeWireError, Remote,
+};
 use crate::platform::pixels::{GpuPixels, Nv12Pixels};
 use crate::ui::video::VideoFeed;
 
@@ -185,7 +187,10 @@ impl Source for Desktop {
         frames_a_second: u32,
         make_on_event: Box<dyn FnOnce() -> (Buffers, OnNodeEvent) + Send>,
     ) -> Result<NodeVideo, PipeWireError> {
-        NodeVideo::start(remote, node, frames_a_second, make_on_event)
+        NodeVideo::start(Remote::Handed(remote), node, frames_a_second, move || {
+            let (buffers, on_event) = make_on_event();
+            (Asked::Screen(buffers), on_event)
+        })
     }
 
     fn set_frame_rate(&self, video: &NodeVideo, frames_a_second: u32) {
@@ -455,12 +460,8 @@ where
 
 impl From<PipeWireError> for ShareError {
     fn from(error: PipeWireError) -> Self {
-        let step = match &error {
-            PipeWireError::NotLoaded(_) | PipeWireError::NotConnected(_) => PipeWireStep::Connect,
-            PipeWireError::Stream(_) => PipeWireStep::Capture,
-        };
         Self::PipeWire {
-            step,
+            step: (&error).into(),
             text: error.to_string(),
         }
     }
@@ -487,7 +488,7 @@ mod unit_tests {
     use std::sync::mpsc::{Sender, channel};
     use std::thread;
 
-    use loaf_core::calls::{PortalStep, ShareFrameRate, ShareResolution};
+    use loaf_core::calls::{PipeWireStep, PortalStep, ShareFrameRate, ShareResolution};
     use tokio::sync::oneshot;
     use tokio::time::{sleep, timeout};
 

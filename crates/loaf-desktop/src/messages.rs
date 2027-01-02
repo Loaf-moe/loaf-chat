@@ -459,7 +459,19 @@ pub const COULDNT_LIST_DEVICES: &str = "couldn't list audio devices";
 /// The banner's title when the operating system refused the camera.
 pub const CAMERA_BLOCKED: &str = "camera blocked";
 /// The line under [`CAMERA_BLOCKED`].
+#[cfg(target_os = "macos")]
 pub const CAMERA_REFUSED: &str = "macOS denied loaf access to the camera.";
+/// The line under [`CAMERA_BLOCKED`].
+#[cfg(not(target_os = "macos"))]
+pub const CAMERA_REFUSED: &str = "The desktop portal denied loaf access to the camera.";
+/// What is asked for the camera, as a sentence that says it couldn't be
+/// asked starts.
+#[cfg(target_os = "macos")]
+const CAMERA_ASKED_OF: &str = "macOS";
+/// What is asked for the camera, as a sentence that says it couldn't be
+/// asked starts.
+#[cfg(not(target_os = "macos"))]
+const CAMERA_ASKED_OF: &str = "The desktop's portal";
 /// The banner's title when the machine has no camera.
 pub const NO_CAMERA: &str = "no camera";
 /// The line under [`NO_CAMERA`].
@@ -486,25 +498,27 @@ pub fn camera_error(error: &CameraError) -> String {
         CameraError::AccessRefused => CAMERA_REFUSED.to_owned(),
         CameraError::AccessNotAsked { text } => {
             format!(
-                "macOS couldn't be asked for the camera: {}.",
+                "{CAMERA_ASKED_OF} couldn't be asked for the camera: {}.",
                 text.trim_end_matches('.')
             )
         }
         CameraError::AccessUnanswered => CAMERA_UNANSWERED.to_owned(),
         CameraError::NoCamera => NO_CAMERA_HERE.to_owned(),
-        CameraError::NotPermitted { path } => format!("Linux denied loaf access to the camera at {path}."),
+        CameraError::NoPortalNorPipeWire { text } => format!(
+            "This desktop has no camera portal (org.freedesktop.portal.Camera), and PipeWire didn't connect: {}.",
+            text.trim_end_matches('.')
+        ),
+        CameraError::PipeWire { camera, step, text } => {
+            let (camera, text) = (camera.as_deref().unwrap_or("The camera"), text.trim_end_matches('.'));
+            match step {
+                PipeWireStep::Connect => format!("{camera} couldn't be opened: {text}."),
+                PipeWireStep::Capture => format!("{camera} stopped: {text}."),
+            }
+        }
         CameraError::InUse { camera } => format!("{camera} is in use by another app."),
         CameraError::Disconnected { camera } => format!("{camera} was disconnected."),
         CameraError::WrongFormat { camera, format } => {
             format!("{camera} gives {format} pictures, which loaf doesn't capture.")
-        }
-        CameraError::UnusableFrameSize {
-            camera,
-            width,
-            height,
-            stride,
-        } => {
-            format!("{camera} gives frames of {width} by {height} with {stride}-byte rows, which no frame has.")
         }
         CameraError::SessionRefused { camera, part } => match part {
             SessionPart::Input => format!("{camera} couldn't be set up: the capture session refused its input."),
@@ -523,16 +537,7 @@ pub fn camera_error(error: &CameraError) -> String {
                 CameraStep::Capture => format!("{camera} stopped: {text} ({code})."),
             }
         }
-        CameraError::ShortFrame { camera, bytes, whole } => {
-            format!("{camera} stopped: it gave a frame of {bytes} bytes, not {whole}.")
-        }
         CameraError::StoppedWithoutError { camera } => format!("{camera} stopped: the system gave no error."),
-        CameraError::ThreadNotStarted { camera, text } => {
-            format!(
-                "{camera} couldn't be opened: the thread that reads it didn't start ({}).",
-                text.trim_end_matches('.')
-            )
-        }
         CameraError::CaptureLost => CAMERA_CAPTURE_LOST.to_owned(),
         CameraError::NotEncoded { message } => {
             format!(

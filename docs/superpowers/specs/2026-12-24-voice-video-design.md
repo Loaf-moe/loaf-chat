@@ -74,7 +74,8 @@ that path into the app.
 - `gpui-pre` 0.3.14, gpui-component 0.11.0.
 - Camera capture is native per platform, picked by Chris 2026-12-24 (see
   Approaches). Crates are vetted at plan time: `objc2-av-foundation` and
-  `objc2-core-video` on macOS, `v4l` on Linux.
+  `objc2-core-video` on macOS; on Linux `ashpd` for the camera portal
+  and `kodecs-pipewire` for PipeWire.
 - The filter that keeps tokens, TURN credentials and media keys out of the
   log stays as it is.
 - Only what the wires show is built.
@@ -139,9 +140,9 @@ proof of concept's patch against GPUI 0.3.14 with `git apply --check`.
    one pass more per frame than 1.
 3. **WebRTC's capturer in C++** through the `webrtc-sys` fork. More C++.
 
-On Linux `v4l` opens `/dev/video*`, which a Flatpak needs device access
-for; the camera portal with PipeWire is the sandboxed route and is not in
-this slice.
+The Linux camera moved from `v4l` to the camera portal and PipeWire on
+2027-01-01, so that it works inside the Flatpak with no device access:
+`2027-01-01-camera-portal-design.md`.
 
 ### Drawing on macOS
 
@@ -182,7 +183,7 @@ What each frame goes through, and why what stays, stays:
 |---|---|
 | Own camera to the encoder, macOS | none: VideoToolbox reads the pixel buffer. See `2026-12-27-hardware-video-codecs-design.md`, "Copies per frame", for every path since `loaf-codecs` |
 | Own camera to the screen, macOS | none: the same pixel buffer is drawn |
-| Own camera, Linux | one conversion from the camera's format (YUYV) into NV12, which the encoders take; that NV12 picture is the one encoded and the one drawn, with one upload of its planes to the GPU per frame drawn |
+| Own camera, Linux | one copy of the camera's NV12 into a packed picture, or one conversion from YUY2 into NV12, which the encoders take; that NV12 picture is the one encoded and the one drawn, with one upload of its planes to the GPU per frame drawn |
 | Received video decoded in software, both platforms | one upload of the planes to the GPU per new frame. No conversion: the shader does it |
 | Received video decoded in hardware, macOS | none: the pixel buffer is drawn, turned in the shader when the sender marked a rotation |
 | A window repainting faster than the video | nothing: a frame is uploaded once, by its generation |
@@ -267,7 +268,8 @@ The component specs are the standard for every value.
   enabled", with a Banner in the slot above the card:
   - Warning, "camera blocked" / "macOS denied loaf access to the camera."
     with "open settings" (System Settings, Privacy, Camera); it stays
-    "until the camera starts or the call ends".
+    "until the camera starts or the call ends". On Linux the line is "The
+    desktop portal denied loaf access to the camera.", with no action.
   - Warning, 5 seconds, "no camera" / "This Mac has no camera."
   - Danger, 5 seconds, "camera didn't start" / the one sentence naming
     what failed ("FaceTime HD Camera is in use by another app.",
@@ -320,11 +322,13 @@ The component specs are the standard for every value.
   couldn't be opened: <text> (<code>).", "<camera> couldn't be set up:
   <text> (<code>).", "<camera> stopped: <text> (<code>).", "<camera>
   gives <format> pictures, which loaf doesn't capture.", "<camera>
-  stopped: it gave a frame of <n> bytes, not <m>.", "Linux denied loaf
-  access to the camera at <path>.", "macOS couldn't be asked for the
-  camera: <text>.", "macOS asked for the camera and got no answer.",
-  "<camera> gives frames of <w> by <h> with <n>-byte rows, which no
-  frame has.", "<camera> couldn't be set up: the capture session refused
+  couldn't be opened: <PipeWire's text>." and "<camera> stopped:
+  <PipeWire's text>." ("The camera" when PipeWire failed before it
+  listed the cameras), "This desktop has no camera portal
+  (org.freedesktop.portal.Camera), and PipeWire didn't connect: <text>.",
+  "macOS couldn't be asked for the camera: <text>." (on Linux "The
+  desktop's portal couldn't be asked for the camera: <text>."), "macOS
+  asked for the camera and got no answer.", "<camera> couldn't be set up: the capture session refused
   its input." (or "its output."), "<camera> stopped: the system gave no
   error.", "<camera> couldn't be opened: the thread that reads it didn't
   start (<text>).", "The camera's capture ended without reporting an
@@ -466,7 +470,10 @@ impl Calls {
 
 /// `From<Option<CameraId>>`: none is the system's default.
 pub enum CameraChoice { SystemDefault, Camera(CameraId) }
-pub struct Cameras { pub cameras: Vec<Camera>, pub default: Option<CameraId> }
+pub enum Cameras {
+    Listed { cameras: Vec<Camera>, default: Option<CameraId> },
+    Unlisted, // the machine has a camera the system doesn't list yet (Linux, before the portal lets the app in)
+}
 pub struct Camera { pub id: CameraId, pub name: String }
 
 /// This device's camera in the call.
@@ -547,20 +554,18 @@ apps word differently, and what has no variant arrives whole:
 
 | Variant | When |
 |---|---|
-| `AccessRefused` | the OS refused this app the camera |
+| `AccessRefused` | the OS, or on Linux the desktop's camera portal, refused this app the camera |
 | `AccessUnanswered` | the OS asked the person and got no answer |
-| `AccessNotAsked { text }` | the OS couldn't be asked (no usage description), with its text |
+| `AccessNotAsked { text }` | the OS couldn't be asked (no usage description), or the camera portal failed otherwise than by a refusal, with its text |
 | `NoCamera` | the machine has no camera |
-| `NotPermitted { path }` | the system doesn't let this account open the camera's node (Linux) |
+| `NoPortalNorPipeWire { text }` | the desktop has no camera portal and its PipeWire didn't connect, with PipeWire's text (Linux) |
+| `PipeWire { camera, step, text }` | PipeWire failed it at `PipeWireStep::{Connect, Capture}`, with PipeWire's text; `camera` is `None` when it failed before it listed the cameras (Linux) |
 | `InUse { camera }` | another app holds it |
 | `Disconnected { camera }` | unplugged, or gone since it was listed |
 | `WrongFormat { camera, format }` | it gives no format that is captured; `format` is the format's four-character code |
-| `UnusableFrameSize { camera, width, height, stride }` | it settled on a size or row length no frame has (Linux) |
 | `SessionRefused { camera, part }` | the system's capture session refused its `SessionPart::{Input, Output}` (macOS) |
-| `ShortFrame { camera, bytes, whole }` | it gave less than a whole frame |
 | `Failed { camera, step, code, text }` | the system failed it at `CameraStep::{Open, Configure, Capture}`, with the system's code and text |
 | `StoppedWithoutError { camera }` | the system stopped capturing it and gave no error (macOS) |
-| `ThreadNotStarted { camera, text }` | the system couldn't start the thread that reads it, with the system's text (Linux) |
 | `CaptureLost` | the code that captures it ended without reporting why: a start that panicked or was cancelled (logged), or a capture whose reports ended |
 
 The adapter holds the camera of a connection as one value,
@@ -667,34 +672,30 @@ started, stopped and chosen.
 
 - `platform/camera.rs`: one type over the platform's capture: the list of
   cameras, and a capture that hands each frame on. macOS: the fork's
-  AVFoundation capture. Linux: `v4l` 0.14.0. The cameras are the
-  Video4Linux nodes that capture video, each known by its name, the first
-  the default. A camera is asked for YUYV at 1280 by 720 and 30 frames a
-  second and gives the nearest it has; a thread reads its mapped buffers
-  and converts each once into an NV12 picture with libyuv's
-  `YUY2ToNV12`, which the fork binds, and that picture is both
-  encoded and drawn. The format the camera
-  settles on is checked once, at the start: anything but YUYV is
-  `WrongFormat` (an MJPEG-only camera), and YUYV of a size no frame has
-  is `UnusableFrameSize`. Each failure is the
-  `CameraError` of the step it happened at (opening the node, setting it
-  up, reading a frame): `EBUSY` is `InUse`, `ENODEV` and a node that is
-  gone are `Disconnected`, `EACCES`/`EPERM` are `NotPermitted` with the
-  node's path, and anything else is `Failed` with the step, `os error
-  <n>` and the system's text. A machine whose only video nodes can't be
-  opened by this account says `NotPermitted`, not "no camera". A read
-  that fails, or a frame shorter than a whole one, stops the capture
-  with its reason; a frame the driver marks damaged is skipped; a wait
-  for a frame runs out every 50 ms so the thread can see it was stopped.
-  Stopping waits for the reading thread, at most those 50 ms, so the
-  node is closed before it is opened again. A capture whose thread ended
-  without a reason is `CaptureLost`, and a thread the system couldn't
-  start is `ThreadNotStarted`. Not run on a real camera in this
-  slice: it was compiled, linted and its conversion and errors tested on
-  Linux, with no camera to open.
+  AVFoundation capture. Linux: `PipeWire`, on the connection the
+  desktop's camera portal opens, or on the session's own `PipeWire` on a
+  desktop with no camera portal (`2027-01-01-camera-portal-design.md`). The
+  cameras are the `PipeWire` nodes whose role is a camera's, each known
+  by its node's name and shown by its description, the first the default. A camera is asked for NV12, or
+  YUY2 when it has none, at 1280 by 720 and 30 frames a second and gives
+  the nearest it has; `platform/pipewire_video.rs`, which the screen
+  share reads too, hands each buffer over on the stream's thread. NV12
+  is copied once into a packed NV12 picture; YUY2 is converted once into
+  one with libyuv's `YUY2ToNV12`, which the fork binds. That picture is
+  both encoded and drawn. Behind a portal that hasn't let the app in,
+  the list is `Cameras::Unlisted` when the portal says the machine has
+  a camera, and a start is `AccessRefused`. A node that goes away is
+  `Disconnected`; `PipeWire`'s own failures are `PipeWire` with the step
+  and its text, and `NoPortalNorPipeWire` on a desktop with no camera
+  portal whose `PipeWire` didn't connect. A frame shorter than its
+  picture is skipped. Not run on a real camera: it was compiled, linted
+  and its conversion, node list and errors tested on Linux, with no
+  camera to open.
 - `platform/device_access.rs`: `GuardedDevice::{Microphone, Camera}`
   asks macOS for either and gives `Access::{Allowed, Refused, Unanswered,
-  NotAsked { text }}`; Linux always allows. It takes the place of the
+  NotAsked { text }}`; Linux asks the desktop's camera portal for the
+  camera, a desktop with none being `Allowed`, and always allows the
+  microphone. It takes the place of the
   branch below's `microphone_access.rs`: the microphone is published
   through it, a refusal or no answer being `MicrophoneError::Refused` and
   a system that couldn't be asked `InputNotOpened` with its text.
@@ -708,9 +709,9 @@ started, stopped and chosen.
 - macOS: `Info.plist` gains `NSCameraUsageDescription` (the design
   system's sentence). Access goes through `macos-privacy`, as the
   microphone's does.
-- Linux: V4L2 through `v4l`; nothing asks for permission. A camera that
-  gives only MJPEG isn't captured (decoding it links libjpeg; Chris's
-  call when one turns up).
+- Linux: the camera portal and PipeWire; the portal asks the person the
+  first time the camera is turned on. A camera that gives only MJPEG or
+  UYVY isn't captured (cards 10639003824 and 10651044069).
 - The bridge carries the engine's `PictureFrames` beside the core
   (`Bridge::start(config, frames)`, `Bridge::picture_frames()`): the shell
   asks it for a picture's `VideoFeed` by `PictureId`, and tells it which
@@ -774,10 +775,10 @@ started, stopped and chosen.
   types; a picture is received only while it is drawn, one that starts
   undrawn included; a capture that stops says why, and one whose thread
   ended has stopped; macOS's answers as `Access`; each AVFoundation
-  failure as its `CameraError`. On Linux: a camera frame's format to
-  NV12, odd sizes included, each system error at each step as its `CameraError`, a format
-  that isn't YUYV, a wait that runs out against a read that fails, and
-  nodes the account can't open.
+  failure as its `CameraError`. On Linux: the portal's answers as
+  `Access`; the registry's camera nodes as the list; a camera's NV12 and
+  YUY2 frames to a packed NV12 picture, odd sizes and padded rows
+  included; a node's end and each PipeWire failure as its `CameraError`.
 - **Desktop, pure:** the grid's column count and tile size for a pane and
   a number of tiles.
 - **Desktop, `TestAppContext`, fake engine:** the camera control's three
