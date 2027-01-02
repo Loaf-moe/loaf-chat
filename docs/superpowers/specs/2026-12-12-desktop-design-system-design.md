@@ -93,8 +93,9 @@ dark variant.**
   the default, `Theme::MATCHA`, its schemes from `tokens.json`'s `light` and
   `dark` values.
 - The chosen theme is a global; applying an appearance sets the current
-  `Scheme` to that theme's light or dark variant. Only Matcha exists, and
-  there is no picker until a settings screen is wired (my call).
+  `Scheme` to that theme's light or dark variant. Only Matcha exists;
+  Settings › appearance shows it in the Theme picker
+  (`2027-01-01-appearance-settings-design.md`).
 
 Tokens that are the same in every theme and variant (spacing, radii, sizes,
 opacity, durations, curves) are constants in the same module (`SPACE_4`,
@@ -200,6 +201,8 @@ provides what its page's last line lists, and nothing else.
 | Progress | arrived of expected; 0 of 0 is empty | gpui-component's `Progress` at 6px in `ink` |
 | InsetPanel, Divider | the `surface` panel with a hairline top and leading edge and a `radius-xl` corner; hairlines across and down | |
 | TitleBarRow | the empty 44px row the window chrome sits over | |
+| Dialog | a ground of a given size over the `scrim`, which starts under the title bar; open or closed; what closing runs | gpui-base's `Dialog` covers the window, keeps Tab inside and closes on Escape or a press on the scrim. It fades in rising `space-4` and fades out in place; it doesn't grow from 0.96. The focus moves in as it opens and back as it closes |
+| ThemePicker | one tile per theme, its picture drawn in the theme's own light face, dark face, or both split corner to corner; the chosen one ringed | The picture is an SVG built from the theme's `Scheme`s, drawn by `img` |
 
 Focus everywhere is a 2px `focus` ring at a 2px offset, drawn as an outer
 rounded border. Disabled is `opacity-disabled` on the whole control.

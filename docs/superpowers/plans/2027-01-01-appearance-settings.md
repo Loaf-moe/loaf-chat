@@ -4,7 +4,7 @@
 
 **Goal:** Settings gains an appearance section that chooses the mode (light, dark, system), shows the theme, and chooses the motion (full, reduced, system), kept in `settings.json`.
 
-**Architecture:** The core holds the chosen mode and motion behind a `SettingsStore` port and publishes them with the failure that holds, if any. The desktop keeps them in `settings.json` in the data folder, wears them in one place (`appearance::wear`), and draws the section with `ui/` components, the Theme picker among them.
+**Architecture:** The core holds the chosen mode and motion behind a `SettingsStore` port and publishes them with the failure that holds, if any. The desktop keeps them in `settings.json` in the data folder, wears them in one place (`Root::wear_settings`), and draws the section with `ui/` components, the Theme picker among them.
 
 **Tech Stack:** Rust, GPUI, gpui-component, eyeball, serde_json, tempfile, ashpd (Linux).
 
@@ -58,10 +58,10 @@ Tests (unit, temp dir): no file reads as none; what is written is read back; a f
 ### Task 3: The window wears the choices
 
 **Files:**
-- Create: `crates/loaf-desktop/src/appearance.rs`
-- Modify: `crates/loaf-desktop/src/{lib.rs,startup.rs,bridge.rs,app.rs}`, `crates/loaf-desktop/src/ui/motion/reduced.rs`
+- Create: `crates/loaf-desktop/src/platform/reduced_motion.rs` (takes over from `ui/motion/reduced.rs`)
+- Modify: `crates/loaf-desktop/src/{lib.rs,startup.rs,bridge.rs,app.rs,platform.rs}`
 
-`appearance::wear(window, cx)` reads the chosen settings from the `Bridge` global (system when the core didn't start) and applies `Theme::apply` (light, dark, or `window.appearance()`) and `cx.set_reduce_motion` (off, on, or the system's). It runs when the window opens, when the window's appearance changes, when the window becomes active, and when the settings change (`Bridge::observe_settings`). On Linux the system's reduced motion is read through the settings portal; when `is_missing`, motion is full.
+`Root::wear_settings(window, cx)` reads the chosen settings the root observes (system when the core didn't start) and applies `Theme::apply` (light, dark, or `window.appearance()`) and `cx.set_reduce_motion` (off, on, or the system's). It runs when the window opens, when the window's appearance changes, when the window becomes active, and when the settings change (`Bridge::observe_settings`). On Linux the system's reduced motion is read through the settings portal; when `is_missing`, motion is full.
 
 Tests (desktop integration, fake store): a kept dark mode opens the window dark; choosing light on a dark window turns it light; motion reduced sets `cx.reduce_motion()`; motion full clears it.
 
@@ -71,15 +71,17 @@ Tests (desktop integration, fake store): a kept dark mode opens the window dark;
 - Create: `crates/loaf-desktop/src/ui/theme_picker.rs`
 - Modify: `crates/loaf-desktop/src/ui.rs`, `docs/superpowers/specs/2026-12-12-desktop-design-system-design.md`
 
-`ThemePicker::new(id, faces: ThemeFaces)`, `ThemeFaces::{Light, Dark, Both}`; one tile per registered theme (matcha), 132 wide, picture 76 tall, `radius-md`, 1px `border` ring; chosen: 2px `ink` ring 2px off the picture, name `ink` 600. Faces are drawn from the theme's own `Scheme`s.
+`ThemePicker::new(id, themes, chosen: &Theme, faces: ThemeFaces)`, `ThemeFaces::{Light, Dark, Both}`; one tile per theme given (matcha), 132 wide, picture 76 tall, `radius-md`, 1px `border` ring; chosen: 2px `ink` ring 2px off the picture, name `ink` 600. Faces are drawn from the theme's own `Scheme`s.
 
 ### Task 5: The appearance section and its shell
 
-Scope of the shell (gear, dialog, section list) is decided by Chris; see the spec once answered.
+The shell: the title bar's gear and the settings shortcut open a `SettingsDialog` the `Shell` owns, so it is there once signed in and synced; its section list holds "appearance".
 
 **Files:**
-- Create: `crates/loaf-desktop/src/features/settings.rs`, `crates/loaf-desktop/src/features/settings/appearance.rs`, `crates/loaf-desktop/tests/integration/settings.rs`
-- Modify: `crates/loaf-desktop/src/{features.rs,messages.rs,app.rs}`, `crates/loaf-desktop/tests/integration/{main.rs,support.rs}`
+- Create: `crates/loaf-desktop/src/ui/dialog.rs`, `crates/loaf-desktop/src/features/settings.rs`, `crates/loaf-desktop/src/features/settings/appearance.rs`
+- Modify: `crates/loaf-desktop/src/{features.rs,messages.rs,app.rs,startup.rs,lib.rs}`, `crates/loaf-desktop/src/features/shell.rs`, `crates/loaf-desktop/src/ui/{theme.rs,icon.rs,window_chrome.rs}`, `crates/loaf-desktop/design/tokens.json` (the `scrim` token), `crates/loaf-desktop/tests/integration/{settings.rs,support.rs}`
+
+`ui::dialog::Dialog` is the design system's Dialog on gpui-base's `Dialog`: the scrim from under the title bar, the ground, the arrival, Escape and a press on the scrim, the focus in and back.
 
 Section, top to bottom: Danger Banner while a failure holds ("couldn't read settings.json" / "couldn't save settings.json", body the cause as a sentence); "mode" with "System follows your desktop." and Segmented light / dark / system; "theme" with the Theme picker; "motion" with "Reduced shows changes at once, without movement." and Segmented full / reduced / system.
 

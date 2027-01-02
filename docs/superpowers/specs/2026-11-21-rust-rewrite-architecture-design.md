@@ -302,6 +302,7 @@ shell.
 |---|---|---|
 | `SecretStore` | `get`, `set`, `delete` | sign-in |
 | `AuthBrowser` | `redirect_uri()`, `authenticate(url) -> Result<Url, AuthBrowserError>` | sign-in |
+| `SettingsStore` | `read() -> Result<Option<AppSettings>, SettingsReadError>`, `write(AppSettings) -> Result<(), SettingsWriteError>` | appearance settings |
 | `Notifications` | `permission() -> Granted / Denied / NotApplicable`, `show(Notice)`, `withdraw(room)`, `open_settings()` | notifications |
 | `Sound` | `chime()` | notifications |
 | `PushRegistration` | `register() -> Option<PushToken>`, `unregister()` | iOS push |
