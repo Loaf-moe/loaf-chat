@@ -2,6 +2,7 @@
 //! a device with in-memory platform ports, and the waits and checks they share.
 
 use alloc::sync::Arc;
+use core::panic::Location;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use core::time::Duration;
 use std::fs::read_dir;
@@ -481,15 +482,23 @@ fn open_files() -> Vec<PathBuf> {
         .collect()
 }
 
-/// Waits until `condition` holds, failing the test after five seconds.
-pub async fn wait_until(mut condition: impl AsyncFnMut() -> bool) {
-    timeout(Duration::from_secs(5), async {
-        while !condition().await {
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+/// Waits until `condition` holds, failing the test after five seconds and
+/// naming the line that waited.
+#[track_caller]
+pub fn wait_until(mut condition: impl AsyncFnMut() -> bool) -> impl Future<Output = ()> {
+    let waiting = Location::caller();
+    async move {
+        let held = timeout(Duration::from_secs(5), async {
+            while !condition().await {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(
+            held.is_ok(),
+            "what {waiting} waited for didn't happen within five seconds"
+        );
+    }
 }
 
 /// The callback a provider sends back to `page`'s redirect with `query` and its `state`.
