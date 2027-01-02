@@ -17,6 +17,73 @@ const CAMERA_ROLE: &str = "Camera";
 /// A node as the registry announces it: its id and its properties.
 type Global = (u32, Vec<(String, String)>);
 
+/// Whether a node with `properties` is a camera.
+fn is_camera(properties: &[(String, String)]) -> bool {
+    let role = properties.iter().find(|(key, _)| *key == *keys::MEDIA_ROLE);
+    role.is_some_and(|(_, role)| role == CAMERA_ROLE)
+}
+
+/// What a read of a connection's nodes waits for next.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Awaited {
+    /// A camera's announcement.
+    Camera,
+    /// The answer to a round trip: everything the core had to announce
+    /// when it was asked has been by then.
+    #[default]
+    Answer,
+}
+
+/// What a read does after a node's announcement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AfterAnnouncement {
+    /// Goes on listening.
+    GoOn,
+    /// Asks the core for a round trip: the first camera is here, and the
+    /// ones shown with it are by the answer.
+    AskRoundTrip,
+}
+
+/// The nodes a connection has announced so far, and what the read waits
+/// for.
+#[derive(Debug, Default)]
+struct Listing {
+    /// The nodes, as announced.
+    globals: Vec<Global>,
+    /// What comes next.
+    awaited: Awaited,
+}
+
+impl Listing {
+    /// A read of `remote` that has heard nothing yet. The session's own
+    /// `PipeWire` has announced its cameras by its first answer; a
+    /// connection a portal handed over is shown them later, so a camera is
+    /// waited for.
+    fn on(remote: &Remote) -> Self {
+        let awaited = match *remote {
+            Remote::Session => Awaited::Answer,
+            Remote::Handed(_) => Awaited::Camera,
+        };
+        Self {
+            globals: Vec::new(),
+            awaited,
+        }
+    }
+
+    /// Takes a node's announcement. The first camera a read was waiting
+    /// for has it ask for a round trip.
+    fn announce(&mut self, global: Global) -> AfterAnnouncement {
+        let shows_awaited_camera = self.awaited == Awaited::Camera && is_camera(&global.1);
+        self.globals.push(global);
+        if shows_awaited_camera {
+            self.awaited = Awaited::Answer;
+            AfterAnnouncement::AskRoundTrip
+        } else {
+            AfterAnnouncement::GoOn
+        }
+    }
+}
+
 /// A camera's node.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Node {
@@ -36,41 +103,59 @@ pub(super) struct Node {
 pub(super) struct Nodes(Vec<Node>);
 
 impl Nodes {
-    /// The camera nodes at `remote` as they are now: what the registry
-    /// announces until it has answered a round trip.
+    /// The camera nodes at `remote`. The session's own `PipeWire` announces
+    /// them all before it answers a round trip. A connection a portal
+    /// handed over is shown its cameras a moment after it opens, when the
+    /// session manager lets it see them, so there the read lasts until a
+    /// camera is announced: it is for a machine the portal says has one.
     ///
     /// # Errors
     ///
     /// [`PipeWireError::NotLoaded`] when the `PipeWire` library didn't load,
     /// [`PipeWireError::NotConnected`] when the connection wasn't made, and
-    /// [`PipeWireError::Stream`] when it failed before the registry
-    /// answered.
+    /// [`PipeWireError::Stream`] when it failed before the cameras were
+    /// announced.
     pub(super) fn read(remote: &Remote) -> Result<Self, PipeWireError> {
         kodecs_pipewire::load().map_err(|error| PipeWireError::NotLoaded(error.to_string()))?;
         let main_loop = MainLoopRc::new(None).map_err(|error| not_connected(&error))?;
         let core = remote.try_clone()?.connect(&main_loop)?;
         let registry = core.get_registry_rc().map_err(|error| not_connected(&error))?;
-        let globals = Rc::new(RefCell::new(Vec::<Global>::new()));
+        let listing = Rc::new(RefCell::new(Listing::on(remote)));
+        let answer = Rc::new(RefCell::new(None));
         let failure = Rc::new(RefCell::new(None));
+        // Asks the core for a round trip; its answer ends the read.
+        let ask_round_trip = {
+            let (core, main_loop) = (core.clone(), main_loop.clone());
+            let (answer, failure) = (Rc::clone(&answer), Rc::clone(&failure));
+            move || match core.sync(0) {
+                Ok(sequence) => *answer.borrow_mut() = Some(sequence),
+                Err(error) => {
+                    *failure.borrow_mut() = Some(not_connected(&error));
+                    main_loop.quit();
+                }
+            }
+        };
         let _announced = registry
             .add_listener_local()
             .global({
-                let globals = Rc::clone(&globals);
+                let (listing, ask_round_trip) = (Rc::clone(&listing), ask_round_trip.clone());
                 move |global| {
                     if let (ObjectType::Node, Some(properties)) = (&global.type_, global.props) {
                         let properties = properties.iter().map(|(key, value)| (key.to_owned(), value.to_owned()));
-                        globals.borrow_mut().push((global.id, properties.collect()));
+                        let announced = (global.id, properties.collect());
+                        if listing.borrow_mut().announce(announced) == AfterAnnouncement::AskRoundTrip {
+                            ask_round_trip();
+                        }
                     }
                 }
             })
             .register();
-        let answered = core.sync(0).map_err(|error| not_connected(&error))?;
         let _answers = core
             .add_listener_local()
             .done({
-                let main_loop = main_loop.clone();
+                let (main_loop, answer) = (main_loop.clone(), Rc::clone(&answer));
                 move |object, sequence| {
-                    if object == PW_ID_CORE && sequence == answered {
+                    if object == PW_ID_CORE && answer.borrow().as_ref() == Some(&sequence) {
                         main_loop.quit();
                     }
                 }
@@ -85,10 +170,13 @@ impl Nodes {
                 }
             })
             .register();
+        if listing.borrow().awaited == Awaited::Answer {
+            ask_round_trip();
+        }
         main_loop.run();
         match failure.take() {
             Some(error) => Err(error),
-            None => Ok(Self::of(globals.take())),
+            None => Ok(Self::of(listing.take().globals)),
         }
     }
 
@@ -108,7 +196,7 @@ impl Nodes {
                 .or_else(|| property(&keys::NODE_NICK))
                 .or(node_name);
             let is_new = nodes.iter().all(|node| node.id != id);
-            if let (Some(CAMERA_ROLE), Some(name), true) = (property(&keys::MEDIA_ROLE), name, is_new) {
+            if let (true, Some(name), true) = (is_camera(&properties), name, is_new) {
                 nodes.push(Node {
                     id,
                     camera: CameraId::from(node_name.unwrap_or(name)),
@@ -147,6 +235,8 @@ impl Nodes {
 
 #[cfg(test)]
 mod unit_tests {
+    use std::io;
+
     use super::*;
 
     /// A node's announcement: its id and its properties.
@@ -180,6 +270,53 @@ mod unit_tests {
         nodes
             .chosen(&CameraChoice::Camera(CameraId::from(name)))
             .map(|node| node.id)
+    }
+
+    /// A connection a portal handed over: one end of a pipe stands in.
+    fn handed() -> Remote {
+        let (end, _other) = io::pipe().unwrap();
+        Remote::Handed(end.into())
+    }
+
+    #[test]
+    fn the_sessions_own_pipewire_is_read_until_its_first_answer() {
+        let mut listing = Listing::on(&Remote::Session);
+
+        assert_eq!(listing.awaited, Awaited::Answer);
+        assert_eq!(
+            listing.announce(camera(1, "v4l2_input.usb-1", "HD Webcam")),
+            AfterAnnouncement::GoOn
+        );
+    }
+
+    #[test]
+    fn a_portals_connection_is_read_until_a_camera_is_announced() {
+        let mut listing = Listing::on(&handed());
+
+        assert_eq!(listing.awaited, Awaited::Camera);
+        let microphone = global(40, &[("media.class", "Audio/Source")]);
+        assert_eq!(listing.announce(microphone), AfterAnnouncement::GoOn);
+        assert_eq!(listing.awaited, Awaited::Camera);
+        assert_eq!(
+            listing.announce(camera(73, "v4l2_input.usb-1", "HD Webcam")),
+            AfterAnnouncement::AskRoundTrip
+        );
+        assert_eq!(listing.awaited, Awaited::Answer);
+    }
+
+    #[test]
+    fn a_second_camera_on_a_portals_connection_asks_no_second_round_trip() {
+        let mut listing = Listing::on(&handed());
+        let _first = listing.announce(camera(73, "v4l2_input.usb-1", "HD Webcam"));
+
+        assert_eq!(
+            listing.announce(camera(74, "v4l2_input.usb-2", "HD Webcam")),
+            AfterAnnouncement::GoOn
+        );
+        assert_eq!(
+            named(&Nodes::of(listing.globals)),
+            [(73, "HD Webcam"), (74, "HD Webcam")]
+        );
     }
 
     #[test]

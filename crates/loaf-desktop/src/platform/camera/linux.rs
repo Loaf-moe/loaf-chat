@@ -26,8 +26,7 @@ use crate::platform::pixels::Nv12Pixels;
 const FRAMES_A_SECOND: u32 = 30;
 
 /// The machine's cameras, the first being the default. Behind a portal
-/// that hasn't let this app in, they are unlisted when it says the machine
-/// has one.
+/// that hasn't let this app in, they are unlisted.
 #[must_use]
 pub fn list() -> Cameras {
     match portal::find_cameras() {
@@ -38,7 +37,8 @@ pub fn list() -> Cameras {
                 Cameras::default()
             }
         },
-        Reach::Closed { has_camera } => NotLetIn { has_camera }.into(),
+        Reach::NoCamera => Cameras::default(),
+        Reach::Refused => Cameras::Unlisted,
         Reach::Failed { text } => {
             tracing::warn!(error = text, "the camera portal failed: no camera is listed");
             Cameras::default()
@@ -97,7 +97,8 @@ impl Capture {
     ) -> Result<Self, CameraError> {
         let remote = match portal::find_cameras() {
             Reach::Open(remote) => remote,
-            Reach::Closed { has_camera } => return Err(NotLetIn { has_camera }.into()),
+            Reach::NoCamera => return Err(CameraError::NoCamera),
+            Reach::Refused => return Err(CameraError::AccessRefused),
             Reach::Failed { text } => return Err(CameraError::AccessNotAsked { text }),
         };
         let nodes = Nodes::read(&remote).map_err(|error| Unread { remote: &remote, error })?;
@@ -132,35 +133,6 @@ impl Capture {
             error,
         })?;
         Ok(Self { video })
-    }
-}
-
-/// A portal that hasn't let this app in.
-struct NotLetIn {
-    /// Whether it says the machine has a camera.
-    has_camera: bool,
-}
-
-impl From<NotLetIn> for Cameras {
-    /// The cameras the app sees: unlisted ones, or none.
-    fn from(portal: NotLetIn) -> Self {
-        if portal.has_camera {
-            Self::Unlisted
-        } else {
-            Self::default()
-        }
-    }
-}
-
-impl From<NotLetIn> for CameraError {
-    /// Why no camera is captured: the portal refuses the one the machine
-    /// has, or the machine has none.
-    fn from(portal: NotLetIn) -> Self {
-        if portal.has_camera {
-            Self::AccessRefused
-        } else {
-            Self::NoCamera
-        }
     }
 }
 
@@ -503,25 +475,6 @@ mod unit_tests {
                 text: "no such node".to_owned(),
             }
         );
-    }
-
-    #[test]
-    fn a_closed_remote_is_refused_or_no_camera() {
-        assert_eq!(
-            CameraError::from(NotLetIn { has_camera: true }),
-            CameraError::AccessRefused
-        );
-        assert_eq!(CameraError::from(NotLetIn { has_camera: false }), CameraError::NoCamera);
-    }
-
-    #[test]
-    fn a_closed_remote_with_a_camera_lists_the_default_alone() {
-        assert_eq!(Cameras::from(NotLetIn { has_camera: true }), Cameras::Unlisted);
-    }
-
-    #[test]
-    fn a_closed_remote_with_none_lists_nothing() {
-        assert_eq!(Cameras::from(NotLetIn { has_camera: false }), Cameras::default());
     }
 
     #[test]

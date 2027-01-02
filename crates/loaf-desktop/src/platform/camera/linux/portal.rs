@@ -3,6 +3,7 @@
 //! on the session's own `PipeWire` on a desktop with no camera portal.
 
 use std::io;
+use std::os::fd::OwnedFd;
 use std::thread;
 
 use ashpd::PortalError;
@@ -15,14 +16,15 @@ use crate::platform::portal::is_missing;
 /// Where the cameras are, as far as this app may see.
 #[derive(Debug)]
 pub(super) enum Reach {
-    /// On `PipeWire`, here.
+    /// On `PipeWire`, here: the connection the portal opened on a machine
+    /// it says has a camera, or the session's own on a desktop with no
+    /// camera portal.
     Open(Remote),
-    /// Behind a portal that hasn't let this app in: it says only whether
-    /// the machine has a camera.
-    Closed {
-        /// Whether it has one.
-        has_camera: bool,
-    },
+    /// Nowhere: the portal says the machine has no camera.
+    NoCamera,
+    /// Behind a portal that hasn't let this app in, on a machine it says
+    /// has a camera.
+    Refused,
     /// The portal failed, or couldn't be asked.
     Failed {
         /// Its own error, whole.
@@ -32,19 +34,20 @@ pub(super) enum Reach {
 
 impl Reach {
     /// Where the cameras are when the portal answered a request for its
-    /// connection with `error`, on a machine that has a camera or not as
+    /// connection with `answer`, on a machine that has a camera or not as
     /// `has_camera` says. A desktop with no camera portal has them on the
-    /// session's own `PipeWire`; a portal that says the app isn't allowed
-    /// hasn't let it in; any other error is the portal's failure.
-    fn from_refusal(error: &ashpd::Error, has_camera: bool) -> Self {
-        if is_missing(error) {
-            Self::Open(Remote::Session)
-        } else if matches!(error, ashpd::Error::Portal(PortalError::NotAllowed(_))) {
-            Self::Closed { has_camera }
-        } else {
-            Self::Failed {
+    /// session's own `PipeWire`; a portal that opened its connection, or
+    /// says the app isn't allowed, has them there or behind itself when
+    /// the machine has one; any other error is the portal's failure.
+    fn from_answer(answer: Result<OwnedFd, ashpd::Error>, has_camera: bool) -> Self {
+        match answer {
+            Ok(connection) if has_camera => Self::Open(Remote::Handed(connection)),
+            Err(error) if is_missing(&error) => Self::Open(Remote::Session),
+            Err(ashpd::Error::Portal(PortalError::NotAllowed(_))) if has_camera => Self::Refused,
+            Ok(_) | Err(ashpd::Error::Portal(PortalError::NotAllowed(_))) => Self::NoCamera,
+            Err(error) => Self::Failed {
                 text: error.to_string(),
-            }
+            },
         }
     }
 
@@ -52,18 +55,14 @@ impl Reach {
     async fn ask() -> Self {
         let portal = match Camera::new().await {
             Ok(portal) => portal,
-            Err(error) => return Self::from_refusal(&error, false),
+            Err(error) => return Self::from_answer(Err(error), false),
         };
-        match portal.open_pipe_wire_remote(OpenPipeWireRemoteOptions::default()).await {
-            Ok(connection) => Self::Open(Remote::Handed(connection)),
-            Err(error) => {
-                let has_camera = portal.is_present().await.unwrap_or_else(|error| {
-                    tracing::warn!(%error, "the camera portal didn't say whether there is a camera");
-                    false
-                });
-                Self::from_refusal(&error, has_camera)
-            }
-        }
+        let answer = portal.open_pipe_wire_remote(OpenPipeWireRemoteOptions::default()).await;
+        let has_camera = portal.is_present().await.unwrap_or_else(|error| {
+            tracing::warn!(%error, "the camera portal didn't say whether there is a camera");
+            false
+        });
+        Self::from_answer(answer, has_camera)
     }
 }
 
@@ -87,39 +86,63 @@ pub(super) fn find_cameras() -> Reach {
 
 #[cfg(test)]
 mod unit_tests {
-    use ashpd::PortalError;
     use ashpd::zbus::names::OwnedInterfaceName;
 
     use super::*;
+
+    /// A connection a portal opened: one end of a pipe stands in.
+    fn connection() -> OwnedFd {
+        let (end, _other) = io::pipe().unwrap();
+        end.into()
+    }
+
+    /// The portal's answer that the app isn't allowed.
+    fn not_allowed() -> Result<OwnedFd, ashpd::Error> {
+        Err(ashpd::Error::Portal(PortalError::NotAllowed("not allowed".to_owned())))
+    }
 
     #[test]
     fn with_no_portal_the_cameras_are_on_the_sessions_pipewire() {
         let no_camera = OwnedInterfaceName::try_from("org.freedesktop.portal.Camera").unwrap();
 
-        let reach = Reach::from_refusal(&ashpd::Error::PortalNotFound(no_camera), true);
+        let reach = Reach::from_answer(Err(ashpd::Error::PortalNotFound(no_camera)), false);
 
         assert!(matches!(reach, Reach::Open(Remote::Session)), "{reach:?}");
     }
 
     #[test]
-    fn a_portal_that_hasnt_let_the_app_in_says_only_whether_there_is_a_camera() {
-        let not_allowed = ashpd::Error::Portal(PortalError::NotAllowed("not allowed".to_owned()));
+    fn a_portals_connection_has_the_cameras_of_a_machine_with_one() {
+        let reach = Reach::from_answer(Ok(connection()), true);
 
-        for has_camera in [true, false] {
-            let reach = Reach::from_refusal(&not_allowed, has_camera);
+        assert!(matches!(reach, Reach::Open(Remote::Handed(_))), "{reach:?}");
+    }
 
-            assert!(
-                matches!(reach, Reach::Closed { has_camera: said } if said == has_camera),
-                "{reach:?}"
-            );
-        }
+    #[test]
+    fn a_portals_connection_on_a_machine_with_no_camera_is_no_camera() {
+        let reach = Reach::from_answer(Ok(connection()), false);
+
+        assert!(matches!(reach, Reach::NoCamera), "{reach:?}");
+    }
+
+    #[test]
+    fn a_portal_that_hasnt_let_the_app_in_refuses_the_camera_the_machine_has() {
+        let reach = Reach::from_answer(not_allowed(), true);
+
+        assert!(matches!(reach, Reach::Refused), "{reach:?}");
+    }
+
+    #[test]
+    fn a_portal_that_hasnt_let_the_app_in_on_a_machine_with_no_camera_is_no_camera() {
+        let reach = Reach::from_answer(not_allowed(), false);
+
+        assert!(matches!(reach, Reach::NoCamera), "{reach:?}");
     }
 
     #[test]
     fn a_portal_that_fails_otherwise_keeps_its_text() {
         let failed = ashpd::Error::Portal(PortalError::Failed("PipeWire isn't running".to_owned()));
 
-        let reach = Reach::from_refusal(&failed, true);
+        let reach = Reach::from_answer(Err(failed), true);
 
         assert!(
             matches!(&reach, Reach::Failed { text } if text.contains("PipeWire isn't running")),

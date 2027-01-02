@@ -110,7 +110,17 @@ portal's behaviour, not ours.
 - `linux/nodes.rs`: the camera nodes on that connection, read once
   through `kodecs-pipewire`'s registry (the nodes whose `media.role` is
   `Camera`, each with its id and `node.description`, or its `node.nick`
-  or `node.name` when it has none), ending on the connection's `done`.
+  or `node.name` when it has none). On the session's own PipeWire the
+  read ends on the connection's first `done`. On the portal's connection
+  the cameras are announced a moment after it opens, when the session
+  manager lets the connection see them (measured on chris-pc: the first
+  `done` at 0.3 ms with no camera, the camera at 1.3 to 1.6 ms), so
+  there the read lasts until a camera is announced and then one round
+  trip more, for the cameras shown with it. The portal's connection is
+  only read on a machine the portal says has a camera
+  (`IsCameraPresent`): with none, there is no camera without a read. No
+  timer of ours ends the read; a camera the portal reports and PipeWire
+  never shows leaves it waiting.
 - `list()`: the nodes as `Cameras`, each known by its `node.name` (which
   PipeWire keeps apart for two cameras of one description) and shown by
   its description, the first the default. No state of ours says whether access was granted:
@@ -176,6 +186,12 @@ In CI (Linux runner, no camera, no portal), as unit tests:
 - registry entries become the camera list: only `media.role = Camera`,
   named by description, first is default, a chosen camera that is gone
   falls to the first, none is `NoCamera`;
+- a read of the session's own PipeWire waits for its first answer, and
+  a read of a portal's connection for a camera's announcement, then one
+  answer;
+- each answer of the portal's becomes where the cameras are: its
+  connection on a machine with a camera, no camera on one without, and
+  refused when it doesn't let the app in on a machine with one;
 - the camera offer names NV12 and YUY2 in memory and no GPU buffers;
 - an NV12 buffer and a YUY2 buffer become frames of their size; a buffer
   shorter than its picture gives none;
