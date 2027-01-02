@@ -238,7 +238,10 @@ mod unit_tests {
 
         let both = picture(&theme, ThemeFaces::Both);
 
-        assert!(both.contains(&theme.light.accent.to_hex()));
-        assert!(both.contains(&theme.dark.accent.to_hex()));
+        // The light face whole, then the dark one inside the corner's clip.
+        let (whole, clipped) = both.split_once(r#"clip-path="url(#bottom-right)""#).unwrap();
+        let (light, dark) = (theme.light.accent.to_hex(), theme.dark.accent.to_hex());
+        assert!(whole.contains(&light) && !whole.contains(&dark));
+        assert!(clipped.contains(&dark) && !clipped.contains(&light));
     }
 }

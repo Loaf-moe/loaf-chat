@@ -356,12 +356,17 @@ fn a_failure_is_still_named_when_settings_opens_again(cx: &mut TestAppContext) {
 const DIALOG: &str = "dialog Settings";
 
 /// Whether what is labelled `label` is drawn inside the Settings dialog.
-fn is_in_settings(cx: &mut VisualTestContext, label: &str) -> bool {
+fn is_in_settings(cx: &mut VisualTestContext, label: &'static str) -> bool {
     let within = cx.debug_bounds(DIALOG);
-    let found = cx.debug_bounds(Box::leak(label.to_owned().into_boxed_str()));
+    let found = cx.debug_bounds(label);
     within
         .zip(found)
         .is_some_and(|(within, found)| within.contains(&found.center()))
+}
+
+/// `label` kept for the rest of the test run, as `debug_bounds` asks.
+fn lasting(label: String) -> &'static str {
+    Box::leak(label.into_boxed_str())
 }
 
 /// Settings open on its updates section, in an app whose updater a test
@@ -386,8 +391,8 @@ fn settings_names_whose_they_are(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let cx = open_settings(cx, &ports);
 
-    assert!(is_in_settings(cx, &text("@alice:example.org")));
-    assert!(is_in_settings(cx, &text("alice")));
+    assert!(is_in_settings(cx, lasting(text("@alice:example.org"))));
+    assert!(is_in_settings(cx, lasting(text("alice"))));
 }
 
 #[gpui::test]
@@ -448,6 +453,18 @@ fn nothing_newer_says_up_to_date_and_when_it_looked(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_release_found_since_takes_up_to_date_away(cx: &mut TestAppContext) {
+    let ports = Ports::new();
+    let (cx, updates) = open_updates(cx, &ports, UpdateBackend::Sparkle);
+    updates.emit(cx, DriverEvent::UpToDate);
+    wait_for(cx, &text("Up to date. Checked just now."));
+
+    updates.find(cx, "0.2.1");
+
+    wait_until_gone(cx, &text("Up to date. Checked just now."));
+}
+
+#[gpui::test]
 fn a_flatpak_offers_no_check(cx: &mut TestAppContext) {
     let ports = Ports::new();
     let (cx, _updates) = open_updates(cx, &ports, UpdateBackend::Flatpak);
@@ -470,7 +487,7 @@ fn a_download_shows_its_release_and_its_share(cx: &mut TestAppContext) {
     );
 
     wait_for(cx, &text("downloading · 42%"));
-    assert!(is_in_settings(cx, &text("loaf 0.2.1")));
+    assert!(is_in_settings(cx, lasting(text("loaf 0.2.1"))));
     assert!(is_in_settings(cx, "progress 42"));
     assert!(!is_shown(cx, &button(messages::CHECK_NOW)));
 }
@@ -527,10 +544,10 @@ fn a_failed_update_is_named_in_settings(cx: &mut TestAppContext) {
 
     updates.fail(cx, ErrorKind::Verification);
 
-    let banner = error_banner(
+    let banner = lasting(error_banner(
         "couldn't verify loaf 0.2.1",
         "The download didn't match its signature, so loaf didn't install it.",
-    );
-    wait_until(cx, |cx| is_in_settings(cx, &banner));
+    ));
+    wait_until(cx, |cx| is_in_settings(cx, banner));
     assert!(!is_shown(cx, &button(messages::CHECK_NOW)));
 }

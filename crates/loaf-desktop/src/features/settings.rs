@@ -169,6 +169,15 @@ impl SettingsDialog {
             .chain(cx.has_global::<Updates>().then_some(Section::Updates))
     }
 
+    /// The section on show: appearance where the one chosen isn't listed.
+    fn shown_section(&self, cx: &App) -> Section {
+        if Self::sections(cx).any(|section| section == self.section) {
+            self.section
+        } else {
+            Section::Appearance
+        }
+    }
+
     /// Whose settings these are: the avatar beside the name and the user id.
     fn draw_profile(&self, scheme: &Scheme, cx: &App) -> impl IntoElement + use<> {
         let user: SharedString = self.user.as_str().to_owned().into();
@@ -202,7 +211,7 @@ impl SettingsDialog {
 
     /// The list of sections, the one on show selected.
     fn draw_sections(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let shown = self.section;
+        let shown = self.shown_section(cx);
         let rows = Self::sections(cx).map(|section| {
             ListRow::new(section.name(), section.name())
                 .lead(Lead::Icon(section.icon()))
@@ -229,6 +238,7 @@ impl SettingsDialog {
 impl Render for SettingsDialog {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let scheme = *cx.global::<Scheme>();
+        let shown = self.shown_section(cx);
         let side = div()
             .flex_none()
             .w(SECTIONS_WIDTH)
@@ -253,18 +263,20 @@ impl Render for SettingsDialog {
             .pr(SPACE_3)
             .border_b(LINE_HAIRLINE)
             .border_color(scheme.border)
-            .child(div().flex_1().child(Text::new(TextStyle::TitleMd, self.section.name())))
+            .child(div().flex_1().child(Text::new(TextStyle::TitleMd, shown.name())))
             .child(
                 IconButton::new("close settings", IconName::Close, messages::CLOSE_SETTINGS)
                     .size(button::Size::Sm)
                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             );
-        let section = match (self.section, cx.try_global::<Updates>()) {
-            (Section::Updates, Some(updates)) => UpdatesSection::new(updates, cx).into_any_element(),
-            (Section::Appearance | Section::Updates, _) => {
+        let section = match shown {
+            Section::Updates => cx
+                .try_global::<Updates>()
+                .map(|updates| UpdatesSection::new(updates, cx).into_any_element()),
+            Section::Appearance => Some(
                 AppearanceSection::new(self.settings.read(cx).state().clone(), Arc::clone(&self.kept))
-                    .into_any_element()
-            }
+                    .into_any_element(),
+            ),
         };
         let content = div().flex_1().min_w_0().h_full().flex().flex_col().child(header).child(
             div()
@@ -272,7 +284,7 @@ impl Render for SettingsDialog {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .child(section),
+                .children(section),
         );
         let dialog = cx.entity().downgrade();
         Dialog::new(

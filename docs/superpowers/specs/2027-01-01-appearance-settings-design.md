@@ -26,8 +26,9 @@ app needs its own choice.
   it has no choosing until there is a second.
 - The "Edit your profile" pencil the wires draw beside the name (Chris,
   2027-01-02: "The pencil was not part of it.").
-- Settings › updates in a build that doesn't update itself (one made by
-  hand, with no release stamped in): the section isn't listed there.
+- Settings › updates where the app has no updater: a build made by hand
+  with no release stamped in, a Mac where Sparkle didn't load, and a
+  Flatpak whose portal hasn't answered. The section isn't listed there.
 - Display servers or portals as build features: what the desktop offers is
   found out at run time.
 
@@ -122,11 +123,13 @@ title bar.
   bottom, `space-6` apart:
   - "loaf 0.2.0", the release this build is.
   - With no update and no failure: under the name, "Up to date. Checked 5
-    minutes ago." once the updater has found nothing newer ("just now"
+    minutes ago." while the updater's last look found nothing newer ("just now"
     under a minute, then minutes, then hours, as of when the section was
     last drawn), and an outline "check now" at the end, which asks the
-    updater to look and is disabled while it is looking. A Flatpak has no
-    "check now": the portal tells it of a release and takes no asking.
+    updater to look and is disabled while it is looking. Sparkle looks as
+    it does on its own schedule (`check_in_background`), which shows none
+    of its own windows. A Flatpak has no "check now": the portal tells it
+    of a release and takes no asking.
   - A failure the shell also toasts: the danger Banner with the same title
     and line.
   - An update, on a `neutral-soft` panel: "loaf 0.2.1" with "downloading ·
@@ -144,7 +147,9 @@ The sections draw with `ui/` components only: `Dialog`, `ListRow`,
 The Dialog is laid out inside the window's frame: on Linux the viewport
 also holds the room the frame's shadow is drawn in, which the scrim, the
 dismiss line under the title bar and the ground's largest size leave out.
-While it fades out it takes no presses and no Escape.
+While it fades out a press on it does nothing, one beside it goes to what
+is under the scrim, and Escape does nothing. Enter, which gpui-base takes
+as a dialog's confirming, doesn't close it.
 
 ## Tests
 
@@ -168,10 +173,10 @@ While it fades out it takes no presses and no Escape.
 - Settings, with a scripted updater: the header names the account; a build
   with no updater lists no updates; the rows change the section; "check
   now" asks the updater once and not while it is looking; nothing newer
-  says so and when; a Flatpak offers no check; a download, with and
+  says so and when, until a release is found; a Flatpak offers no check; a download, with and
   without its size; an update in place and its restart; an update Flatpak
   holds back; a failure.
 - `ui::dialog`: Escape and a press on the scrim ask to close; a press on
   the ground or above the scrim doesn't; a press or Escape while it fades
-  out asks for nothing; the focus goes back.
+  out asks for nothing; Enter leaves it open; the focus goes back.
 - `ui::theme_picker`: each face, the chosen ring, the name.

@@ -183,7 +183,8 @@ impl RenderOnce for Dialog {
             .pt(self.top)
             .close_on_escape(open);
         if !open {
-            // Leaving, it is only a picture: presses go to what is under it.
+            // Leaving, it is only a picture: a press on it does nothing, and
+            // one beside it goes to what is under the scrim.
             return host
                 .popup(
                     div()
@@ -193,13 +194,19 @@ impl RenderOnce for Dialog {
                         .items_center()
                         .justify_center()
                         .child(scrim.top_0().bg(shade))
-                        .child(ground),
+                        .child(ground.child(div().absolute().inset_0().occlude())),
                 )
                 .into_any_element();
         }
         host.dismiss_below_y(paddings.top + self.top)
-            .on_open_change(move |now_open, _, window, cx| {
-                if let Some(close) = on_close.as_ref().filter(|_| !now_open) {
+            .on_open_change(move |_, reason, window, cx| {
+                // Enter, which gpui-base takes as a dialog's confirming, is
+                // no way out of this one.
+                let leaving = matches!(
+                    reason,
+                    gpui_base::DialogChangeReason::Cancel | gpui_base::DialogChangeReason::BackdropPress
+                );
+                if let Some(close) = on_close.as_ref().filter(|_| leaving) {
                     close(window, cx);
                 }
             })
@@ -305,6 +312,15 @@ mod unit_tests {
 
         cx.simulate_click(gpui::point(px(10.0), px(100.0)), gpui::Modifiers::none());
         cx.simulate_keystrokes("escape");
+
+        assert_eq!(closes.get(), 0);
+    }
+
+    #[gpui::test]
+    fn enter_leaves_it_open(cx: &mut TestAppContext) {
+        let (_view, cx, closes) = open_dialog(cx);
+
+        cx.simulate_keystrokes("enter");
 
         assert_eq!(closes.get(), 0);
     }

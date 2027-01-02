@@ -14,7 +14,7 @@ use core::str::FromStr;
 use core::time::Duration;
 use std::env;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::SystemTime;
 
 use gpui::{App, AppContext as _, BorrowAppContext as _, Entity, Global, Subscription};
 use gpui_updater::{AppcastSource, EngineConfig, UpdateStatus, Updater, Verification};
@@ -40,7 +40,7 @@ pub struct Updates {
     /// The release this build is.
     current: Version,
     /// When the updater last found nothing newer.
-    checked: Option<Instant>,
+    checked: Option<SystemTime>,
     /// The newest release the updater has named.
     version: Option<Version>,
     /// The step a failure would be in.
@@ -112,17 +112,19 @@ impl Updates {
             // Nothing newer, so nothing failed either.
             UpdateStatus::UpToDate => {
                 self.failure = None;
-                self.checked = Some(Instant::now());
+                self.checked = Some(SystemTime::now());
             }
-            UpdateStatus::Idle
-            | UpdateStatus::Checking
-            | UpdateStatus::Available(_)
+            // Looking again doesn't undo what the last look found.
+            UpdateStatus::Idle | UpdateStatus::Checking => {}
+            UpdateStatus::Available(_)
             | UpdateStatus::Downloading {
                 downloaded: _,
                 total: _,
             }
             | UpdateStatus::Installing
-            | _ => {}
+            // Something newer was found, or the look failed: the build is
+            // no longer known to be up to date.
+            | _ => self.checked = None,
         }
         if !matches!(*status, UpdateStatus::Staged(_) | UpdateStatus::Errored(_)) {
             self.step = FailedStep::Downloading;
@@ -144,7 +146,7 @@ impl Updates {
 
     /// When the updater last found nothing newer than this build.
     #[must_use]
-    pub const fn checked(&self) -> Option<Instant> {
+    pub const fn checked(&self) -> Option<SystemTime> {
         self.checked
     }
 
@@ -161,12 +163,20 @@ impl Updates {
         self.backend != UpdateBackend::Flatpak
     }
 
-    /// Looks for a newer release now.
+    /// Looks for a newer release now. Sparkle looks as it does on its own
+    /// schedule, which shows none of its own windows.
     pub fn check(cx: &mut App) {
         let Some(updater) = cx.try_global::<Self>().map(|known| known.updater.clone()) else {
             return;
         };
-        updater.update(cx, Updater::check);
+        updater.update(cx, |updater, cx| {
+            #[cfg(target_os = "macos")]
+            if let Some(sparkle) = updater.driver_mut::<gpui_updater_sparkle::SparkleDriver>() {
+                sparkle.check_in_background();
+                return;
+            }
+            updater.check(cx);
+        });
     }
 
     /// The failure the person should know of, and the release it is of.

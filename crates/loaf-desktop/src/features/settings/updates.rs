@@ -2,7 +2,7 @@
 //! to say: nothing newer and when it last looked, a download, an update in
 //! place, one Flatpak has to install, or what went wrong.
 
-use std::time::Instant;
+use std::time::SystemTime;
 
 use gpui::{App, Div, IntoElement, ParentElement as _, RenderOnce, Styled as _, Window, div};
 use semver::Version;
@@ -22,20 +22,26 @@ use crate::updates::notice::{DownloadProgress, UpdateFailure, UpdateNotice};
 pub struct UpdatesSection {
     /// The release this build is.
     current: Version,
-    /// The update that is downloading, in place or held back.
-    notice: Option<UpdateNotice>,
-    /// What went wrong, and the release it is of.
-    failure: Option<(UpdateFailure, Version)>,
-    /// What there is to say when there is no update and no failure.
-    quiet: Quiet,
+    /// What the updater has to say.
+    standing: Standing,
 }
 
-/// What the section says of an updater with no update and no failure.
-struct Quiet {
-    /// When it last found nothing newer.
-    checked: Option<Instant>,
-    /// Whether "check now" is offered, and whether a check is running.
-    check: Option<Check>,
+/// What the updater has to say.
+enum Standing {
+    /// No update and no failure.
+    Quiet {
+        /// When it last found nothing newer, if that still holds.
+        checked: Option<SystemTime>,
+        /// The check the person can ask for, in a build that takes asking.
+        check: Option<Check>,
+    },
+    /// An update, a failure, or both.
+    Update {
+        /// What went wrong, and the release it is of.
+        failure: Option<(UpdateFailure, Version)>,
+        /// The update that is downloading, in place or held back.
+        notice: Option<UpdateNotice>,
+    },
 }
 
 /// Where a check the person can ask for stands.
@@ -47,9 +53,13 @@ enum Check {
     Running,
 }
 
-impl UpdatesSection {
-    /// The section for `updates` as it stands.
-    pub fn new(updates: &Updates, cx: &App) -> Self {
+impl Standing {
+    /// How `updates` stands now.
+    fn new(updates: &Updates, cx: &App) -> Self {
+        let (failure, notice) = (updates.failure().cloned(), updates.notice(cx));
+        if failure.is_some() || notice.is_some() {
+            return Self::Update { failure, notice };
+        }
         let check = updates.checks_when_asked().then(|| {
             if updates.is_checking(cx) {
                 Check::Running
@@ -57,24 +67,31 @@ impl UpdatesSection {
                 Check::Ready
             }
         });
+        Self::Quiet {
+            checked: updates.checked(),
+            check,
+        }
+    }
+}
+
+impl UpdatesSection {
+    /// The section for `updates` as it stands.
+    pub fn new(updates: &Updates, cx: &App) -> Self {
         Self {
             current: updates.current().clone(),
-            notice: updates.notice(cx),
-            failure: updates.failure().cloned(),
-            quiet: Quiet {
-                checked: updates.checked(),
-                check,
-            },
+            standing: Standing::new(updates, cx),
         }
     }
 
     /// This build's name over when the updater last found nothing newer,
     /// with "check now" at the end.
-    fn draw_quiet(name: String, quiet: &Quiet) -> Div {
-        let checked = quiet
-            .checked
-            .map(|checked| Text::new(TextStyle::BodySm, messages::up_to_date(checked.elapsed())).tone(Tone::Muted));
-        let check = quiet.check.map(|check| {
+    fn draw_quiet(name: String, checked: Option<SystemTime>, check: Option<Check>) -> Div {
+        let checked = checked.map(|checked| {
+            // A clock set back since the check reads as just now.
+            let since = checked.elapsed().unwrap_or_default();
+            Text::new(TextStyle::BodySm, messages::up_to_date(since)).tone(Tone::Muted)
+        });
+        let check = check.map(|check| {
             Button::new("check-now", messages::CHECK_NOW)
                 .variant(Variant::Outline)
                 .size(button::Size::Sm)
@@ -154,15 +171,15 @@ impl RenderOnce for UpdatesSection {
         let scheme = *cx.global::<Scheme>();
         let name = messages::update_name(&self.current);
         let section = div().flex().flex_col().gap(SPACE_6).p(SPACE_6);
-        if self.notice.is_none() && self.failure.is_none() {
-            return section.child(Self::draw_quiet(name, &self.quiet));
+        match self.standing {
+            Standing::Quiet { checked, check } => section.child(Self::draw_quiet(name, checked, check)),
+            Standing::Update { failure, notice } => section
+                .child(Text::new(TextStyle::TitleSm, name))
+                .children(failure.map(|(failure, version)| {
+                    Banner::new(BannerTone::Danger, messages::update_failure_title(failure, &version))
+                        .body(messages::update_failure_body(failure))
+                }))
+                .children(notice.map(|notice| Self::draw_notice(notice, &scheme))),
         }
-        section
-            .child(Text::new(TextStyle::TitleSm, name))
-            .children(self.failure.map(|(failure, version)| {
-                Banner::new(BannerTone::Danger, messages::update_failure_title(failure, &version))
-                    .body(messages::update_failure_body(failure))
-            }))
-            .children(self.notice.map(|notice| Self::draw_notice(notice, &scheme)))
     }
 }
