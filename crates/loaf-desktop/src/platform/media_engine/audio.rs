@@ -8,6 +8,7 @@ use alloc::sync::Arc;
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use super::super::device_access::GuardedDevice;
 use futures_util::FutureExt as _;
 use livekit::webrtc::audio_frame::AudioFrame;
 use livekit::webrtc::audio_source::native::NativeAudioSource;
@@ -55,6 +56,9 @@ pub(super) trait Backend: Send + Sync + 'static {
 
     /// Has `changed` called each time the machine's devices change.
     fn watch(&self, changed: Box<dyn Fn() + Send + Sync>) -> Result<Self::Watch, AudioError>;
+
+    /// Whether the microphone may be captured now, with nobody asked.
+    fn is_microphone_allowed(&self) -> bool;
 }
 
 /// A call's audio that is open.
@@ -95,6 +99,10 @@ impl Backend for SystemAudio {
 
     fn watch(&self, changed: Box<dyn Fn() + Send + Sync>) -> Result<DeviceWatch, AudioError> {
         DeviceWatch::start(changed)
+    }
+
+    fn is_microphone_allowed(&self) -> bool {
+        GuardedDevice::Microphone.is_allowed_already()
     }
 }
 
@@ -366,31 +374,52 @@ impl<B: Backend> EngineAudio<B> {
         };
         let mut call = lock(&self.call);
         if call.is_none() {
-            let (running, output) = self.open_call().map_err(|unusable| MediaError::NoAudioOutput {
+            let (running, output, input) = self.open_call().map_err(|unusable| MediaError::NoAudioOutput {
                 message: unusable.into_message(AudioDirection::Output),
             })?;
             *call = Some(running);
-            *self.state().in_use(AudioDirection::Output) = Some(output);
+            let mut state = self.state();
+            state.output_in_use = Some(output);
+            state.input_in_use = input;
         }
         drop(call);
         Ok(connection)
     }
 
-    /// Opens the call's audio on the chosen output, capturing nothing yet,
-    /// and starts watching the machine's devices.
-    fn open_call(&self) -> Result<(Running<B>, InUse), DeviceUnusable> {
-        let choice = self.state().output.clone();
+    /// Opens the call's audio on the chosen output and starts watching the
+    /// machine's devices. It captures the chosen input from the start when
+    /// the microphone is allowed already and the machine has one, so the
+    /// call's audio isn't opened a second time as the microphone is
+    /// published; nothing is captured yet otherwise. Returns the output
+    /// and the input in use.
+    fn open_call(&self) -> Result<(Running<B>, InUse, Option<InUse>), DeviceUnusable> {
+        let (output_choice, input_choice) = {
+            let state = self.state();
+            (state.output.clone(), state.input.clone())
+        };
         let output = self
             .listed(AudioDirection::Output)?
-            .select(&choice)
+            .select(&output_choice)
             .ok_or(DeviceUnusable::NoDevice)?;
-        let call = self.backend.open(None, codecs_choice(&output.choice), self.sinks())?;
+        let input = if self.backend.is_microphone_allowed() {
+            // An input list that can't be read is found out at publishing.
+            self.listed(AudioDirection::Input)
+                .ok()
+                .and_then(|listed| listed.select(&input_choice))
+        } else {
+            None
+        };
+        let call = self.backend.open(
+            input.as_ref().map(|input| codecs_choice(&input.choice)),
+            codecs_choice(&output.choice),
+            self.sinks(),
+        )?;
         let devices_changed = self.devices_changed.clone();
         // Called on a thread of the system's, which is not made to wait.
         let watch = self.backend.watch(Box::new(move || {
             devices_changed.send_replace(());
         }))?;
-        Ok((Running { call, _watch: watch }, output))
+        Ok((Running { call, _watch: watch }, output, input))
     }
 
     /// What the call's audio calls as it runs.
@@ -666,6 +695,8 @@ mod unit_tests {
         playback_opened: Option<OpenedSink>,
         /// Whether its input can't be opened.
         refuses_input: bool,
+        /// Whether the microphone may be captured without asking anyone.
+        is_microphone_allowed: bool,
     }
 
     /// The backend a test's engine audio runs on.
@@ -736,6 +767,10 @@ mod unit_tests {
         fn watch(&self, _changed: Box<dyn Fn() + Send + Sync>) -> Result<(), AudioError> {
             Ok(())
         }
+
+        fn is_microphone_allowed(&self) -> bool {
+            lock(&self.0).is_microphone_allowed
+        }
     }
 
     impl OpenCall for FakeCall {
@@ -791,6 +826,41 @@ mod unit_tests {
 
         assert_eq!(lock(&fake.0).opened, [(None, codecs::DeviceChoice::SystemDefault)]);
         assert_eq!(audio.state().output_in_use, Some(default_in_use("Speakers")));
+    }
+
+    #[test]
+    fn a_join_with_the_microphone_allowed_already_captures_from_the_start() {
+        let fake = Fake::with_speakers_and_microphone();
+        lock(&fake.0).is_microphone_allowed = true;
+        let audio = audio_on(&fake);
+
+        let _connection = audio.open().unwrap();
+
+        assert_eq!(
+            lock(&fake.0).opened,
+            [(
+                Some(codecs::DeviceChoice::SystemDefault),
+                codecs::DeviceChoice::SystemDefault
+            )]
+        );
+        assert_eq!(audio.state().input_in_use, Some(default_in_use("Microphone")));
+    }
+
+    #[test]
+    fn a_join_on_a_machine_with_no_input_plays_all_the_same() {
+        let fake = Fake::with_speakers_and_microphone();
+        {
+            let mut machine = lock(&fake.0);
+            machine.is_microphone_allowed = true;
+            machine.devices.inputs.clear();
+            machine.devices.default_input = None;
+        }
+        let audio = audio_on(&fake);
+
+        let _connection = audio.open().unwrap();
+
+        assert_eq!(lock(&fake.0).opened, [(None, codecs::DeviceChoice::SystemDefault)]);
+        assert_eq!(audio.state().input_in_use, None);
     }
 
     #[test]

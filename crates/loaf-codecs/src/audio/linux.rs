@@ -234,8 +234,12 @@ impl Engine {
         // Whoever asked waits for the answer, or has gone.
         match message {
             Message::MoveInput(input, answer) => {
-                *self.input.borrow_mut() = input;
-                self.open_capture_or_say();
+                // The input already being captured goes on as it is.
+                let is_captured = *self.input.borrow() == input && self.capturing.borrow().is_some();
+                if !is_captured {
+                    *self.input.borrow_mut() = input;
+                    self.open_capture_or_say();
+                }
                 let _told = answer.send(Ok(()));
             }
             Message::MoveOutput(output, answer) => {
