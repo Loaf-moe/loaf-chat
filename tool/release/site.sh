@@ -24,6 +24,9 @@ if grep -n '{{' "$out/index.html"; then
 	exit 1
 fi
 
+# The design system's tokens and component styles, and the app icon.
+cp "$site/tokens.css" "$site/bundle.css" "$site/icon.svg" "$out/"
+
 # Plain names: brackets in a URL are asking for trouble. The OFL wants its
 # licence to travel with the fonts.
 cp "$fonts/Lora[wght].ttf" "$out/fonts/Lora.ttf"
