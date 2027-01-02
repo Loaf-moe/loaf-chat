@@ -243,6 +243,25 @@ fn a_dismissed_banner_stays_away_for_that_version(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_failed_flatpak_restart_says_to_reopen_loaf(cx: &mut TestAppContext) {
+    let (cx, updates) = open(cx, UpdateBackend::Flatpak);
+    updates.find(cx, "0.2.1");
+    updates.emit(cx, DriverEvent::ReadyToRelaunch(version()));
+    click(cx, &icon_button(messages::UPDATE_READY));
+    cx.run_until_parked();
+    click(cx, &button("restart to update"));
+    cx.run_until_parked();
+    updates.fail(cx, ErrorKind::Install);
+    wait_for(
+        cx,
+        &error_banner(
+            "couldn't restart into loaf 0.2.1",
+            "Quit and reopen loaf to get the update.",
+        ),
+    );
+}
+
+#[gpui::test]
 fn a_failed_restart_shows_the_install_banner(cx: &mut TestAppContext) {
     let (cx, updates) = open(cx, appimage());
     updates.find(cx, "0.2.1");

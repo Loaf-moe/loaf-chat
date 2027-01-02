@@ -93,9 +93,6 @@ signature changes with every build. A Developer ID build does not.
   lower deployment target.
 - **A Flatpak update whose version could not be read gets no notice** in
   that run unless the portal signals again. It is there at the next launch.
-- **A failed relaunch under Flatpak reads "Flatpak reported an error
-  installing it"**, though the update is installed and the next launch runs
-  it. Its own line needs copy.
 - **Inline code does not select in full on the first click**, as the design
   system's Code spec asks: gpui-component's text selection has no way to do
   it.

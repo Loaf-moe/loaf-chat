@@ -1035,6 +1035,7 @@ pub fn update_failure_title(failure: UpdateFailure, version: &Version) -> String
         UpdateFailure::NotVerified => format!("couldn't verify loaf {version}"),
         UpdateFailure::FolderNotWritable => format!("couldn't download loaf {version}"),
         UpdateFailure::NotInstalled | UpdateFailure::FlatpakFailed => format!("couldn't install loaf {version}"),
+        UpdateFailure::NotRestarted => format!("couldn't restart into loaf {version}"),
     }
 }
 
@@ -1046,6 +1047,7 @@ pub const fn update_failure_body(failure: UpdateFailure) -> &'static str {
         UpdateFailure::FolderNotWritable => "loaf can't write to the folder its AppImage is in.",
         UpdateFailure::NotInstalled => "loaf will try again the next time it quits.",
         UpdateFailure::FlatpakFailed => "Flatpak reported an error installing it.",
+        UpdateFailure::NotRestarted => "Quit and reopen loaf to get the update.",
     }
 }
 

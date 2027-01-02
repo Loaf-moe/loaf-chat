@@ -367,6 +367,7 @@ packages and clones gh-pages runs without it.
 | The Flatpak portal is missing or older than version 2 | No updater. The software centre updates the app |
 | The portal refuses a release with a new permission | The `flatpak update` popover |
 | Restart is asked for and the install fails | The old build keeps running; the banner shows |
+| Under Flatpak the restart fails | The update is already installed: the banner reads "couldn't restart into loaf 0.2.1", "Quit and reopen loaf to get the update." *(Chris: show that loaf needs a restart.)* |
 | The feed offers the same build or an older one | Ignored |
 | A release job fails | Nothing is published: the feeds move last |
 | A tag that is already published is run again | `publish` refuses: its files are what installed apps are downloading |

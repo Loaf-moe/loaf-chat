@@ -104,6 +104,8 @@ pub enum UpdateFailure {
     NotInstalled,
     /// Flatpak reported an error installing it.
     FlatpakFailed,
+    /// Flatpak installed it and could not start the app again.
+    NotRestarted,
 }
 
 impl UpdateFailure {
@@ -117,9 +119,9 @@ impl UpdateFailure {
         match (error.kind(), backend, step) {
             (ErrorKind::Network, _, _) => None,
             (ErrorKind::Verification, _, _) => Some(Self::NotVerified),
-            (ErrorKind::Install, &UpdateBackend::Flatpak, _) | (_, &UpdateBackend::Flatpak, FailedStep::Restarting) => {
-                Some(Self::FlatpakFailed)
-            }
+            // Under Flatpak the update is in place before the restart is offered.
+            (_, &UpdateBackend::Flatpak, FailedStep::Restarting) => Some(Self::NotRestarted),
+            (ErrorKind::Install, &UpdateBackend::Flatpak, FailedStep::Downloading) => Some(Self::FlatpakFailed),
             (_, _, FailedStep::Restarting) => Some(Self::NotInstalled),
             (
                 ErrorKind::Permission | ErrorKind::Location,
@@ -311,11 +313,23 @@ mod unit_tests {
     }
 
     #[test]
-    fn a_flatpak_failure_is_flatpaks() {
-        for step in [FailedStep::Downloading, FailedStep::Restarting] {
+    fn a_failed_flatpak_install_is_flatpaks() {
+        assert_eq!(
+            UpdateFailure::of(
+                &UpdateBackend::Flatpak,
+                &errored(ErrorKind::Install),
+                FailedStep::Downloading
+            ),
+            Some(UpdateFailure::FlatpakFailed)
+        );
+    }
+
+    #[test]
+    fn a_failed_flatpak_restart_leaves_the_update_installed() {
+        for kind in [ErrorKind::Install, ErrorKind::Other] {
             assert_eq!(
-                UpdateFailure::of(&UpdateBackend::Flatpak, &errored(ErrorKind::Install), step),
-                Some(UpdateFailure::FlatpakFailed)
+                UpdateFailure::of(&UpdateBackend::Flatpak, &errored(kind), FailedStep::Restarting),
+                Some(UpdateFailure::NotRestarted)
             );
         }
     }
