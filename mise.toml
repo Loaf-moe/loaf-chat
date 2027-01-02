@@ -87,7 +87,8 @@ run = "cargo nextest run -p loaf-core -p loaf-desktop --locked --no-fail-fast"
 
 [tasks."windows:test:keychain"]
 description = "Keep, read and delete a secret in the real Credential Manager (on Windows)"
-run = "cargo nextest run -p loaf-desktop --locked --run-ignored ignored-only round_trip_in_login_keychain"
+# Both crates are named, as windows:test names them, so its build is reused.
+run = "cargo nextest run -p loaf-core -p loaf-desktop --locked --run-ignored ignored-only round_trip_in_login_keychain"
 
 [tasks."windows:check"]
 description = "Run the Windows lint from macOS or Linux, cross-compiled; needs LLVM's clang-cl, lld-link and llvm-rc"
