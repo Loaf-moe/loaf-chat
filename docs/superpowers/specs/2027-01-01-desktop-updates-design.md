@@ -21,7 +21,7 @@ Both slices are this one, and the port is dropped (see "No core port").
 | Mac sandbox | Unsandboxed: Developer ID, hardened runtime, notarised |
 | Linux outside Flatpak | An AppImage that replaces itself |
 | Linux under Flatpak | The Flatpak portal installs the update, then Loaf offers the restart |
-| Settings › updates | Not in this slice. Settings has its appearance section (`2027-01-01-appearance-settings-design.md`); updates is not listed there yet |
+| Settings › updates | The release the build is, "check now", and the update or failure the title bar and toast show, in Settings (`2027-01-01-appearance-settings-design.md`) |
 | How it is built | The `gpui-updater` crates (approach A below) |
 
 ## Goals
@@ -37,7 +37,6 @@ Both slices are this one, and the port is dropped (see "No core port").
 
 | Left out | Why |
 |---|---|
-| Settings › updates, and "check now" | Not in this slice |
 | Windows | The Rust app has no Windows build. Dart installs on Windows stay on their last Dart build |
 | Intel Macs | Decided above. An Intel Mac on the Dart app is offered nothing newer |
 | Delta updates, channels, rollback, a forced minimum version | Nothing uses them |

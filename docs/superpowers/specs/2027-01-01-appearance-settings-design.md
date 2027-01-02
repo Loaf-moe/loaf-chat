@@ -1,4 +1,4 @@
-# Appearance settings
+# Settings: the dialog, appearance and updates
 
 Status: built to Chris's rulings on PR 53 (`claude/linux-xorg`) and the
 approved wires (Loaf wires canvas: Settings › appearance, its mode, motion
@@ -24,8 +24,10 @@ app needs its own choice.
 
 - More themes than matcha. The Theme picker shows the one theme, chosen;
   it has no choosing until there is a second.
-- Settings › updates, and the profile header the wires draw over the list
-  of sections (name, user id, "Edit your profile").
+- The "Edit your profile" pencil the wires draw beside the name (Chris,
+  2027-01-02: "The pencil was not part of it.").
+- Settings › updates in a build that doesn't update itself (one made by
+  hand, with no release stamped in): the section isn't listed there.
 - Display servers or portals as build features: what the desktop offers is
   found out at run time.
 
@@ -47,8 +49,8 @@ app needs its own choice.
 - `Settings::set_mode` and `Settings::set_motion` publish the choice at
   once, then write all the settings. A write that works clears the
   failure, a read failure included; one that fails publishes `Write` and
-  leaves the choice in use. Choices are written one at a time, in the
-  order made.
+  leaves the choice in use. Choices are written one at a time, each
+  over the one before it, so two choices end with both kept.
 
 The port is `SettingsStore`: `read() -> Result<Option<AppSettings>,
 SettingsReadError>` (`None` when nothing was kept) and `write(AppSettings)
@@ -101,8 +103,10 @@ title bar.
 - **Closing.** Escape, the "Close settings" button in the section's
   header, a press on the scrim, or the gear again. The focus goes back to
   what had it.
-- **Sections.** A list down the leading side, 248 wide on `bg`; it holds
-  "appearance".
+- **Sections.** A list down the leading side, 248 wide on `bg`, under the
+  account's avatar, shown name and user id in a 64 tall header. It holds
+  "appearance", and "updates" in a build that updates itself. The header
+  over the content names the section on show.
 - **Appearance**, top to bottom, `space-6` apart:
   - A danger Banner while a failure holds: "couldn't read settings.json"
     or "couldn't save settings.json", over the cause as a sentence
@@ -114,16 +118,41 @@ title bar.
   - "motion", "Reduced shows changes at once, without movement.", and a
     Segmented of full, reduced, system.
 
-The section draws with `ui/` components only: `Dialog`, `ListRow`,
-`IconButton`, `Banner`, `Segmented`, `ThemePicker`, `Text`.
+- **Updates**, from `Updates` (the desktop-updates spec's global), top to
+  bottom, `space-6` apart:
+  - "loaf 0.2.0", the release this build is.
+  - With no update and no failure: under the name, "Up to date. Checked 5
+    minutes ago." once the updater has found nothing newer ("just now"
+    under a minute, then minutes, then hours, as of when the section was
+    last drawn), and an outline "check now" at the end, which asks the
+    updater to look and is disabled while it is looking. A Flatpak has no
+    "check now": the portal tells it of a release and takes no asking.
+  - A failure the shell also toasts: the danger Banner with the same title
+    and line.
+  - An update, on a `neutral-soft` panel: "loaf 0.2.1" with "downloading ·
+    42%" (or "downloading" where the size isn't known) over the Progress
+    bar; "loaf 0.2.1 is ready" with a primary "restart to update"; or
+    "loaf 0.2.1 is available" over the `flatpak update` line.
+
+`Updates` keeps the release the build is and when the updater last reported
+nothing newer; `Updates::check` forwards to the updater's own check.
+
+The sections draw with `ui/` components only: `Dialog`, `ListRow`,
+`Avatar`, `IconButton`, `Button`, `Banner`, `Segmented`, `ThemePicker`,
+`Progress`, `CodeSentence`, `Text`.
+
+The Dialog is laid out inside the window's frame: on Linux the viewport
+also holds the room the frame's shadow is drawn in, which the scrim, the
+dismiss line under the title bar and the ground's largest size leave out.
+While it fades out it takes no presses and no Escape.
 
 ## Tests
 
 - Core, on the fake store: the kept settings are the ones in use at
-  start; a choice is published before it is written and kept after; a
+  start; a choice is published and kept; a
   failed read starts from system with the failure; a failed write keeps
   the choice in use with the failure; the next write that works clears
-  either failure; two choices end with both kept.
+  either failure; two choices, one after the other, end with both kept.
 - The file, in a temp folder: no file; what is written is read back;
   not JSON; an unknown value; an unknown field; a setting left out; a
   folder that can't be written keeps the old file; a missing folder.
@@ -134,7 +163,15 @@ The section draws with `ui/` components only: `Dialog`, `ListRow`,
   choices, and system with nothing kept; a choice is worn and kept; a
   read failure and a save failure are each named with their cause, the
   choice staying in use; the next save that works takes the banner away;
-  the banner is still there when Settings opens again.
+  the banner is still there when Settings opens again; motion system
+  takes the Mac's own setting.
+- Settings, with a scripted updater: the header names the account; a build
+  with no updater lists no updates; the rows change the section; "check
+  now" asks the updater once and not while it is looking; nothing newer
+  says so and when; a Flatpak offers no check; a download, with and
+  without its size; an update in place and its restart; an update Flatpak
+  holds back; a failure.
 - `ui::dialog`: Escape and a press on the scrim ask to close; a press on
-  the ground or above the scrim doesn't; the focus goes back.
+  the ground or above the scrim doesn't; a press or Escape while it fades
+  out asks for nothing; the focus goes back.
 - `ui::theme_picker`: each face, the chosen ring, the name.
