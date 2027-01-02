@@ -101,10 +101,10 @@ impl SecretStore for Keychain {
 )]
 pub fn store_error(error: Error) -> SecretStoreError {
     match error {
-        Error::NoStorageAccess(platform) => platform_error(&*platform).unwrap_or(SecretStoreError::Locked),
-        Error::PlatformFailure(platform) => platform_error(&*platform).unwrap_or_else(|| SecretStoreError::Other {
-            message: platform.to_string(),
-        }),
+        Error::NoStorageAccess(platform) | Error::PlatformFailure(platform) => platform_error(&*platform)
+            .unwrap_or_else(|| SecretStoreError::Other {
+                message: platform.to_string(),
+            }),
         other => SecretStoreError::Other {
             message: other.to_string(),
         },
@@ -243,9 +243,14 @@ mod unit_tests {
     }
 
     #[test]
-    fn storage_access_without_a_platform_error_is_locked() {
-        let error = Error::NoStorageAccess(Box::new(io::Error::other("locked")));
-        assert_eq!(store_error(error), SecretStoreError::Locked);
+    fn storage_access_without_a_platform_error_keeps_its_text() {
+        let error = Error::NoStorageAccess(Box::new(io::Error::other("no access")));
+        assert_eq!(
+            store_error(error),
+            SecretStoreError::Other {
+                message: "no access".to_owned()
+            }
+        );
     }
 
     #[test]
