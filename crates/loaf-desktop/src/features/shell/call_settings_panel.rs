@@ -313,9 +313,15 @@ mod unit_tests {
         let chosen_before = Choices::of_cameras(&unlisted, &CameraChoice::Camera(CameraId::from("HD Webcam")));
 
         assert_eq!(by_default.rows, [SharedString::from("System default")]);
-        assert_eq!((by_default.chosen, by_default.label.as_ref()), (Some(0), "System default"));
+        assert_eq!(
+            (by_default.chosen, by_default.label.as_ref()),
+            (Some(0), "System default")
+        );
         assert_eq!(chosen_before.rows, [SharedString::from("System default")]);
-        assert_eq!((chosen_before.chosen, chosen_before.label.as_ref()), (None, "HD Webcam"));
+        assert_eq!(
+            (chosen_before.chosen, chosen_before.label.as_ref()),
+            (None, "HD Webcam")
+        );
         assert_eq!(Choices::device_at(&by_default.devices, 0), None);
     }
 

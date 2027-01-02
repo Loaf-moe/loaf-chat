@@ -1068,8 +1068,10 @@ where
                     // The buffer goes back before the stream is changed.
                     drop(buffer);
                     // Asked once: frames in GPU buffers may still be on their way.
-                    let takes_gpu_buffers =
-                        matches!(shared.offer.borrow().asked, Asked::Screen(Buffers::Gpu { modifiers: _ }));
+                    let takes_gpu_buffers = matches!(
+                        shared.offer.borrow().asked,
+                        Asked::Screen(Buffers::Gpu { modifiers: _ })
+                    );
                     if after == AfterEvent::TakeMemoryBuffers && takes_gpu_buffers {
                         shared.offer.borrow_mut().asked = Asked::Screen(Buffers::Memory);
                         shared.offer_again(process);
@@ -1478,22 +1480,21 @@ mod unit_tests {
 
         let frame = frame_of(format, None, &[in_memory(&bytes, 8)]).unwrap();
 
-        match frame {
-            NodeFrame::Nv12 {
-                size,
-                colour,
-                luma_stride,
-                chroma_stride,
-                luma,
-                chroma,
-            } => {
-                assert_eq!((size.width(), size.height(), colour), (4, 2, BT601_LIMITED));
-                assert_eq!((luma_stride, chroma_stride), (8, 8));
-                assert_eq!(luma, &bytes[..12]);
-                assert_eq!(chroma, &bytes[16..20]);
-            }
-            other => panic!("expected NV12, got {other:?}"),
-        }
+        let NodeFrame::Nv12 {
+            size,
+            colour,
+            luma_stride,
+            chroma_stride,
+            luma,
+            chroma,
+        } = frame
+        else {
+            panic!("expected NV12, got {frame:?}");
+        };
+        assert_eq!((size.width(), size.height(), colour), (4, 2, BT601_LIMITED));
+        assert_eq!((luma_stride, chroma_stride), (8, 8));
+        assert_eq!(luma, &bytes[..12]);
+        assert_eq!(chroma, &bytes[16..20]);
     }
 
     #[test]
@@ -1503,19 +1504,19 @@ mod unit_tests {
 
         let frame = frame_of(format, None, &[in_memory(&luma_bytes, 8), in_memory(&chroma_bytes, 6)]).unwrap();
 
-        match frame {
-            NodeFrame::Nv12 {
-                luma_stride,
-                chroma_stride,
-                luma,
-                chroma,
-                ..
-            } => {
-                assert_eq!((luma_stride, chroma_stride), (8, 6));
-                assert_eq!((luma, chroma), (&[1_u8; 12][..], &[2_u8; 4][..]));
-            }
-            other => panic!("expected NV12, got {other:?}"),
-        }
+        let NodeFrame::Nv12 {
+            size: _,
+            colour: _,
+            luma_stride,
+            chroma_stride,
+            luma,
+            chroma,
+        } = frame
+        else {
+            panic!("expected NV12, got {frame:?}");
+        };
+        assert_eq!((luma_stride, chroma_stride), (8, 6));
+        assert_eq!((luma, chroma), (&[1_u8; 12][..], &[2_u8; 4][..]));
     }
 
     #[test]
@@ -1526,10 +1527,18 @@ mod unit_tests {
 
         let frame = frame_of(format, None, &[in_memory(&bytes, 4)]).unwrap();
 
-        match frame {
-            NodeFrame::Nv12 { luma, chroma, .. } => assert_eq!((luma.len(), chroma.len()), (4 * 2 + 3, 4 + 4)),
-            other => panic!("expected NV12, got {other:?}"),
-        }
+        let NodeFrame::Nv12 {
+            size: _,
+            colour: _,
+            luma_stride: _,
+            chroma_stride: _,
+            luma,
+            chroma,
+        } = frame
+        else {
+            panic!("expected NV12, got {frame:?}");
+        };
+        assert_eq!((luma.len(), chroma.len()), (4 * 2 + 3, 4 + 4));
     }
 
     #[test]
@@ -1539,18 +1548,17 @@ mod unit_tests {
 
         let frame = frame_of(format, None, &[in_memory(&bytes, 10)]).unwrap();
 
-        match frame {
-            NodeFrame::Yuy2 {
-                size,
-                colour,
-                stride,
-                pixels,
-            } => {
-                assert_eq!((size.width(), size.height(), colour, stride), (4, 2, BT601_LIMITED, 10));
-                assert_eq!(pixels.len(), 10 + 8);
-            }
-            other => panic!("expected YUY2, got {other:?}"),
-        }
+        let NodeFrame::Yuy2 {
+            size,
+            colour,
+            stride,
+            pixels,
+        } = frame
+        else {
+            panic!("expected YUY2, got {frame:?}");
+        };
+        assert_eq!((size.width(), size.height(), colour, stride), (4, 2, BT601_LIMITED, 10));
+        assert_eq!(pixels.len(), 10 + 8);
     }
 
     #[test]

@@ -14,11 +14,8 @@ const MISSING: [&str; 4] = [
 /// Whether `error` says that nothing answers as the portal that was asked:
 /// the desktop runs no portal, or none with that interface.
 pub(crate) fn is_missing(error: &ashpd::Error) -> bool {
-    match error {
-        ashpd::Error::PortalNotFound(_) => true,
-        ashpd::Error::Zbus(bus) => is_missing_on_bus(bus),
-        _ => false,
-    }
+    matches!(error, ashpd::Error::PortalNotFound(_))
+        || matches!(error, ashpd::Error::Zbus(bus) if is_missing_on_bus(bus))
 }
 
 /// Whether `error` is the bus saying that nothing answers as the portal.

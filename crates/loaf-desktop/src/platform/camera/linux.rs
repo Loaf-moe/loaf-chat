@@ -8,7 +8,7 @@ use alloc::sync::Arc;
 
 use gpui::{SurfaceSource, VideoRotation, VideoStream};
 use livekit::webrtc::native::yuv_helper::yuy2_to_nv12;
-use loaf_codecs::{CapturedPicture, Nv12Picture};
+use loaf_codecs::{CapturedPicture, Nv12Picture, Size};
 use loaf_core::calls::{CameraChoice, CameraError, Cameras};
 
 mod nodes;
@@ -17,7 +17,9 @@ mod portal;
 use self::nodes::Nodes;
 use self::portal::Reach;
 use super::{CAPTURE_HEIGHT, CAPTURE_WIDTH, Captured};
-use crate::platform::pipewire_video::{AfterEvent, Asked, NodeEnd, NodeEvent, NodeFrame, NodeVideo, PipeWireError, Remote};
+use crate::platform::pipewire_video::{
+    AfterEvent, Asked, NodeEnd, NodeEvent, NodeFrame, NodeVideo, PipeWireError, Remote,
+};
 use crate::platform::pixels::Nv12Pixels;
 
 /// The frames a second a camera is asked for.
@@ -103,13 +105,16 @@ impl Capture {
             };
             let hand_over = move |event: NodeEvent<'_>| {
                 match event {
-                    NodeEvent::Frame(frame) => match picture_of(&frame) {
-                        Some(picture) => on_event(Captured::Frame(CameraFrame {
-                            picture,
-                            stream: Arc::clone(&stream),
-                        })),
-                        None => tracing::debug!(?frame, "a camera's frame that is no picture was skipped"),
-                    },
+                    NodeEvent::Frame(frame) => {
+                        if let Some(picture) = picture_of(&frame) {
+                            on_event(Captured::Frame(CameraFrame {
+                                picture,
+                                stream: Arc::clone(&stream),
+                            }));
+                        } else {
+                            tracing::debug!(?frame, "a camera's frame that is no picture was skipped");
+                        }
+                    }
                     NodeEvent::Ended(end) => on_event(Captured::Stopped(Ended { camera: &camera, end }.into())),
                 }
                 AfterEvent::GoOn
@@ -225,58 +230,105 @@ impl From<Ended<'_>> for CameraError {
 /// mean of the two rows' samples. `None` for a frame shorter than its
 /// picture, and for one that isn't a camera's.
 fn picture_of(frame: &NodeFrame<'_>) -> Option<Nv12Picture> {
-    let (size, colour) = match frame {
-        NodeFrame::Nv12 { size, colour, .. } | NodeFrame::Yuy2 { size, colour, .. } => (*size, *colour),
-        NodeFrame::Gpu(_) | NodeFrame::Memory { .. } => return None,
-    };
-    let (width, height) = (usize::try_from(size.width()).ok()?, usize::try_from(size.height()).ok()?);
-    // A row of chroma holds one pair for every two pixels.
-    let (chroma_row, chroma_rows) = (width.div_ceil(2).checked_mul(2)?, height.div_ceil(2));
-    let luma_bytes = width.checked_mul(height)?;
-    let packed_bytes = luma_bytes.checked_add(chroma_row.checked_mul(chroma_rows)?)?;
-    let packed = match *frame {
+    match *frame {
         NodeFrame::Nv12 {
+            size,
+            colour,
             luma_stride,
             chroma_stride,
             luma,
             chroma,
-            ..
         } => {
-            let mut packed = Vec::with_capacity(packed_bytes);
-            append_rows(&mut packed, luma, usize::try_from(luma_stride).ok()?, width, height)?;
+            let rows = PackedRows::of(size)?;
+            let mut packed = Vec::with_capacity(rows.bytes);
+            append_rows(
+                &mut packed,
+                luma,
+                usize::try_from(luma_stride).ok()?,
+                rows.width,
+                rows.height,
+            )?;
             append_rows(
                 &mut packed,
                 chroma,
                 usize::try_from(chroma_stride).ok()?,
-                chroma_row,
-                chroma_rows,
+                rows.chroma_row,
+                rows.chroma_rows,
             )?;
-            packed
+            Nv12Picture::from_packed(packed, size, colour)
         }
-        NodeFrame::Yuy2 { stride, pixels, .. } => {
-            let row = width.div_ceil(2).checked_mul(4)?;
+        NodeFrame::Yuy2 {
+            size,
+            colour,
+            stride,
+            pixels,
+        } => {
+            let rows = PackedRows::of(size)?;
+            let row = rows.width.div_ceil(2).checked_mul(4)?;
             let apart = usize::try_from(stride).ok()?;
-            let whole = apart.checked_mul(height.checked_sub(1)?)?.checked_add(row)?;
+            let whole = apart.checked_mul(rows.height.checked_sub(1)?)?.checked_add(row)?;
             if apart < row || pixels.len() < whole {
                 return None;
             }
-            let mut packed = vec![0; packed_bytes];
-            let (luma, chroma) = packed.split_at_mut(luma_bytes);
+            let mut packed = vec![0; rows.bytes];
+            let (luma, chroma) = packed.split_at_mut(rows.luma_bytes);
             yuy2_to_nv12(
                 pixels,
                 stride,
                 luma,
                 size.width(),
                 chroma,
-                u32::try_from(chroma_row).ok()?,
+                u32::try_from(rows.chroma_row).ok()?,
                 i32::try_from(size.width()).ok()?,
                 i32::try_from(size.height()).ok()?,
             );
-            packed
+            Nv12Picture::from_packed(packed, size, colour)
         }
-        NodeFrame::Gpu(_) | NodeFrame::Memory { .. } => return None,
-    };
-    Nv12Picture::from_packed(packed, size, colour)
+        NodeFrame::Gpu(_)
+        | NodeFrame::Memory {
+            layout: _,
+            size: _,
+            stride: _,
+            pixels: _,
+        } => None,
+    }
+}
+
+/// How the rows of an NV12 picture lie packed in one piece of memory.
+struct PackedRows {
+    /// The bytes of a luma row: the picture's width.
+    width: usize,
+    /// The luma rows: the picture's height.
+    height: usize,
+    /// The bytes of a chroma row: one pair for every two pixels.
+    chroma_row: usize,
+    /// The chroma rows: one for every two of luma.
+    chroma_rows: usize,
+    /// The bytes of every luma row.
+    luma_bytes: usize,
+    /// The bytes of every row.
+    bytes: usize,
+}
+
+impl PackedRows {
+    /// The rows of a picture of `size`; `None` for a size whose rows this
+    /// machine can't count.
+    fn of(size: Size) -> Option<Self> {
+        let (width, height) = (
+            usize::try_from(size.width()).ok()?,
+            usize::try_from(size.height()).ok()?,
+        );
+        let (chroma_row, chroma_rows) = (width.div_ceil(2).checked_mul(2)?, height.div_ceil(2));
+        let luma_bytes = width.checked_mul(height)?;
+        Some(Self {
+            width,
+            height,
+            chroma_row,
+            chroma_rows,
+            luma_bytes,
+            bytes: luma_bytes.checked_add(chroma_row.checked_mul(chroma_rows)?)?,
+        })
+    }
 }
 
 /// Appends to `packed` the first `row` bytes of each of `count` rows that
@@ -294,10 +346,11 @@ fn append_rows(packed: &mut Vec<u8>, rows: &[u8], stride: usize, row: usize, cou
 mod unit_tests {
     use std::fs::File;
 
-    use loaf_codecs::{Colour, Matrix, Range, Size};
+    use loaf_codecs::{Colour, Matrix, Range};
     use loaf_core::calls::PipeWireStep;
 
     use super::*;
+    use crate::platform::pipewire_video::RgbLayout;
 
     /// What a webcam that says nothing of its colour gives.
     const BT601: Colour = Colour::new(Matrix::Bt601, Range::Limited);
@@ -383,14 +436,17 @@ mod unit_tests {
         };
 
         assert!(picture_of(&yuy2(2, 2, 6, &[0; 9])).is_none());
-        assert!(picture_of(&yuy2(2, 2, 3, &[0; 10])).is_none(), "rows closer than their pixels");
+        assert!(
+            picture_of(&yuy2(2, 2, 3, &[0; 10])).is_none(),
+            "rows closer than their pixels"
+        );
         assert!(picture_of(&short_luma).is_none());
     }
 
     #[test]
     fn a_screens_frame_is_no_picture() {
         let frame = NodeFrame::Memory {
-            layout: crate::platform::pipewire_video::RgbLayout::Bgrx,
+            layout: RgbLayout::Bgrx,
             size: Size::new(1, 1).unwrap(),
             stride: 4,
             pixels: &[0; 4],

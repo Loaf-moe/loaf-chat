@@ -97,10 +97,7 @@ async fn ask_camera_portal() -> Result<(), ashpd::Error> {
     use ashpd::desktop::camera::{Camera, CameraAccessOptions};
 
     let portal = Camera::new().await?;
-    portal
-        .request_access(CameraAccessOptions::default())
-        .await?
-        .response()
+    portal.request_access(CameraAccessOptions::default()).await?.response()
 }
 
 #[cfg(target_os = "linux")]
@@ -191,9 +188,11 @@ mod unit_tests {
     fn any_other_portal_error_keeps_its_text() {
         let failed = ashpd::Error::Portal(PortalError::NotAllowed("no camera for this app".to_owned()));
 
-        match Access::from(Err(failed)) {
-            Access::NotAsked { text } => assert!(text.contains("no camera for this app"), "{text}"),
-            other => panic!("expected a portal that couldn't be asked, got {other:?}"),
-        }
+        let access = Access::from(Err(failed));
+
+        let Access::NotAsked { text } = &access else {
+            panic!("expected a portal that couldn't be asked, got {access:?}");
+        };
+        assert!(text.contains("no camera for this app"), "{text}");
     }
 }

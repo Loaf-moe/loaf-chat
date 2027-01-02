@@ -144,7 +144,9 @@ mod unit_tests {
 
     /// A node's announcement: its id and its properties.
     fn global(id: u32, properties: &[(&str, &str)]) -> (u32, Vec<(String, String)>) {
-        let properties = properties.iter().map(|&(key, value)| (key.to_owned(), value.to_owned()));
+        let properties = properties
+            .iter()
+            .map(|&(key, value)| (key.to_owned(), value.to_owned()));
         (id, properties.collect())
     }
 
@@ -161,7 +163,10 @@ mod unit_tests {
     #[test]
     fn only_camera_nodes_are_listed() {
         let nodes = Nodes::of([
-            global(40, &[("media.class", "Audio/Source"), ("node.description", "Microphone")]),
+            global(
+                40,
+                &[("media.class", "Audio/Source"), ("node.description", "Microphone")],
+            ),
             camera(41, "Integrated Camera"),
             global(42, &[("media.role", "Screen"), ("node.description", "A window")]),
         ]);
@@ -183,7 +188,11 @@ mod unit_tests {
             ),
             global(
                 2,
-                &[("media.role", "Camera"), ("node.name", "v4l2_input.usb-1"), ("node.nick", "C920")],
+                &[
+                    ("media.role", "Camera"),
+                    ("node.name", "v4l2_input.usb-1"),
+                    ("node.nick", "C920"),
+                ],
             ),
             global(3, &[("media.role", "Camera"), ("node.name", "v4l2_input.usb-2")]),
         ]);
