@@ -37,6 +37,7 @@ pub use bridge::{
 };
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use features::settings::SETTINGS_KEYSTROKE;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use features::sign_in::LOAF_MOE;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use platform::media_engine::{PictureFrames, PictureSubscription, Wanted};
