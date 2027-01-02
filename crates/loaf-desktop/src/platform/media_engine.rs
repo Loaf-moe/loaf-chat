@@ -1,6 +1,6 @@
 //! A call's media over `LiveKit`: connects to an SFU, plays what its
-//! participants send through `WebRTC`'s own audio device, and decrypts with
-//! the keys the core hands over.
+//! participants send through the call's audio of `loaf-codecs`, and
+//! decrypts with the keys the core hands over.
 
 /// The audio every connection of a call shares.
 mod audio;

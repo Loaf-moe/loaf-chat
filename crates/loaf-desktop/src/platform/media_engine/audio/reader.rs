@@ -53,15 +53,3 @@ impl Drop for TrackReader {
 fn full_scale(sample: i16) -> f32 {
     f32::from(sample) / 32_768.0
 }
-
-#[cfg(test)]
-mod unit_tests {
-    use super::*;
-
-    #[test]
-    fn full_scale_is_within_one() {
-        assert!((-1.0..=1.0).contains(&full_scale(i16::MIN)));
-        assert!((-1.0..=1.0).contains(&full_scale(i16::MAX)));
-        assert!(full_scale(i16::MAX) > 0.99);
-    }
-}

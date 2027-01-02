@@ -526,6 +526,7 @@ mod unit_tests {
     }
 
     #[test]
+    #[ignore = "opens Apple's voice processing on the Mac's devices, which a headset switches modes for"]
     fn the_device_list_is_the_same_while_the_call_is_open() {
         let before = list_devices().unwrap();
         let Some((_audio, _frames)) = open_on_defaults() else {
@@ -535,6 +536,7 @@ mod unit_tests {
     }
 
     #[test]
+    #[ignore = "opens Apple's voice processing on the Mac's devices, which a headset switches modes for"]
     fn the_microphones_frames_arrive_while_the_call_is_open() {
         let before = list_devices().unwrap();
         let Some((audio, frames)) = open_on_defaults() else {
@@ -548,6 +550,7 @@ mod unit_tests {
     }
 
     #[test]
+    #[ignore = "opens Apple's voice processing on the Mac's devices, which a headset switches modes for"]
     fn a_call_that_stops_capturing_still_plays() {
         let Some((audio, _frames)) = open_on_defaults() else {
             return;

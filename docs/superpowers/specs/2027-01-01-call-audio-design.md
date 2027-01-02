@@ -185,8 +185,9 @@ Names are the builder's; the shape is this.
   48000 Hz.
 
 `loaf-desktop` keeps what it has for choosing: which device was picked,
-falling back to the default when a device goes and returning when it is
-back (`media_engine/devices.rs`), now fed by this crate's watch.
+falling back to the default when a device goes and staying there for
+the rest of the call; the choice itself is kept for the next call
+(`media_engine/devices.rs`), now fed by this crate's watch.
 
 ### macOS
 

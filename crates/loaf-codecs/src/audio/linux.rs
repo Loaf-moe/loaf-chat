@@ -22,6 +22,7 @@ pub use self::devices::{DeviceWatch, list_devices};
 use self::graph::{Graph, Tracking};
 use self::streams::{Running, capture, play, stop_reason};
 use super::devices::Direction;
+use super::frames::sixteen_bit;
 use super::sinks::{CallAudioSinks, MicrophoneSink, OpenedSink, Stopped, StoppedSink};
 use super::{AudioError, AudioOperation, Cleaner, DeviceChoice, FRAME_SAMPLES, FrameCutter, Mix, PLAYED_CHANNELS};
 
@@ -453,17 +454,6 @@ fn keep_played(played: &mut VecDeque<i16>, out: &[f32]) {
     played.extend(out.iter().copied().map(sixteen_bit));
     let over = played.len().saturating_sub(MOST_PLAYED_KEPT);
     drop(played.drain(..over));
-}
-
-/// `sample`, where 1 is full scale, as a 16-bit sample.
-#[expect(
-    clippy::float_arithmetic,
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    reason = "a sample held within full scale, times an i16's range"
-)]
-fn sixteen_bit(sample: f32) -> i16 {
-    (sample.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16
 }
 
 #[cfg(test)]

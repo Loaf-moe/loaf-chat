@@ -68,7 +68,7 @@ pub fn first_channel(interleaved: &[f32], channels: usize, out: &mut Vec<i16>) {
     clippy::cast_possible_truncation,
     reason = "a sample held within -1..=1 times 32767 is within an i16"
 )]
-fn sixteen_bit(sample: f32) -> i16 {
+pub(super) fn sixteen_bit(sample: f32) -> i16 {
     (sample.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16
 }
 

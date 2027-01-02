@@ -59,8 +59,8 @@ description = "Run the codec tests that need an NVIDIA card, which CI has none o
 run = "cargo nextest run -p loaf-codecs --locked --run-ignored ignored-only -E 'test(linux::nvidia) - test(without_the_driver)'"
 
 [tasks."test:audio"]
-description = "Run the call audio tests that need sound devices, which CI has none of: PipeWire with an output and a microphone on Linux, and on a Mac a tone played while the microphone records"
-run = "cargo nextest run -p loaf-codecs --locked --run-ignored ignored-only -E 'test(audio::linux) | test(audio::macos)'"
+description = "Run the call audio tests that need sound devices, which CI has none of, one at a time: PipeWire with an output and a microphone on Linux; on a Mac they open Apple's voice processing, and one plays a tone for ten seconds while the microphone records (LOAF_TONE_LEVEL=0 for silence)"
+run = "cargo nextest run -p loaf-codecs --locked --test-threads 1 --run-ignored ignored-only -E 'test(audio::linux) | test(audio::macos)'"
 
 [tasks."test:integration"]
 description = "Run the integration tests: each crate's tests/integration, through its public API"
