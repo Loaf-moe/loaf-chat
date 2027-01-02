@@ -33,6 +33,8 @@ libva = { package = "cros-libva", version = "=0.0.12" }
 kodecs-vaapi = { git = "https://github.com/Loaf-moe/kodecs", rev = "d4d250de367606152f8ce0b7ee942583eea0883d" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+coreaudio-rs = { version = "=0.14.2", default-features = false, features = ["audio_unit", "core_audio"] }
+objc2-audio-toolbox = { version = "0.3.2", default-features = false, features = ["std", "AUComponent", "AudioUnitProperties"] }
 apple-cf = "=0.12.0"
 objc2-core-foundation = "0.3.2"
 objc2-core-video = "0.3.2"

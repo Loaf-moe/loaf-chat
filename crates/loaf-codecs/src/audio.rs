@@ -6,6 +6,8 @@ mod cleaner;
 mod devices;
 mod error;
 mod frames;
+#[cfg(target_os = "macos")]
+mod macos;
 mod mix;
 
 pub use cleaner::Cleaner;
