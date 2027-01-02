@@ -1,24 +1,40 @@
 //! Startup: logging, the core, the window.
 
-#[cfg(target_os = "linux")]
-use core::time::Duration;
-use std::env::home_dir;
-#[cfg(any(target_os = "linux", target_os = "windows"))]
-use std::env::var_os;
-#[cfg(any(target_os = "linux", target_os = "windows", test))]
-use std::ffi::OsString;
-#[cfg(any(target_os = "linux", target_os = "windows"))]
-use std::io;
-use std::path::{Path, PathBuf};
+/// Startup on macOS.
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos::{
+    OS_NAME, activate_app, choose_tls_backend, claim_launches, data_dir, refocus_on_launch, refocus_on_reopen,
+    window_options,
+};
 
+/// Startup on Linux.
 #[cfg(target_os = "linux")]
-use gpui::WindowDecorations;
-use gpui::{App, AppContext as _, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
-use loaf_core::core::{CoreConfig, StartError};
-#[cfg(any(target_os = "windows", test))]
-use rustls::crypto::aws_lc_rs;
+mod linux;
+#[cfg(target_os = "linux")]
+use linux::{
+    OS_NAME, activate_app, choose_tls_backend, claim_launches, data_dir, refocus_on_launch, refocus_on_reopen,
+    window_options,
+};
+
+/// Startup on Windows.
+#[cfg(target_os = "windows")]
+mod windows;
+#[cfg(target_os = "windows")]
+use windows::{
+    OS_NAME, activate_app, choose_tls_backend, claim_launches, data_dir, refocus_on_launch, refocus_on_reopen,
+    window_options,
+};
+
+/// Later launches where the running copy listens for them itself.
 #[cfg(any(target_os = "linux", target_os = "windows"))]
-use tokio::sync::mpsc::UnboundedReceiver;
+mod launches;
+
+use std::path::Path;
+
+use gpui::{App, AppContext as _, Bounds, WindowBounds, WindowOptions, px, size};
+use loaf_core::core::{CoreConfig, StartError};
 use tracing::Level;
 use tracing_appender::non_blocking::NonBlocking;
 use tracing_appender::non_blocking::WorkerGuard;
@@ -32,92 +48,12 @@ use crate::app::{Home, Root};
 use crate::bridge::{Bridge, BridgeError};
 use crate::features::settings;
 use crate::features::sign_in::LOAF_MOE;
-use crate::identity::{APP_NAME, BUNDLE_ID};
+use crate::identity::APP_NAME;
 use crate::messages;
-#[cfg(any(target_os = "linux", target_os = "windows"))]
-use crate::single_instance::{self, Claim};
 use crate::ui::assets::Assets;
 use crate::ui::fonts;
 use crate::ui::theme::Theme;
 use crate::{platform, quit, updates};
-
-/// The OS in the name the session's device gets on the homeserver.
-#[cfg(target_os = "macos")]
-const OS_NAME: &str = "macOS";
-/// The OS in the name the session's device gets on the homeserver.
-#[cfg(target_os = "linux")]
-const OS_NAME: &str = "Linux";
-/// The OS in the name the session's device gets on the homeserver.
-#[cfg(target_os = "windows")]
-const OS_NAME: &str = "Windows";
-
-/// Where the app keeps the Matrix store and its logs.
-#[cfg(target_os = "macos")]
-fn data_dir() -> PathBuf {
-    home_dir()
-        .unwrap_or_default()
-        .join("Library/Application Support")
-        .join(BUNDLE_ID)
-}
-
-/// Where the app keeps the Matrix store and its logs.
-#[cfg(target_os = "linux")]
-fn data_dir() -> PathBuf {
-    linux_data_dir(var_os("XDG_DATA_HOME"), home_dir())
-}
-
-/// Where the app keeps the Matrix store and its logs.
-#[cfg(target_os = "windows")]
-fn data_dir() -> PathBuf {
-    windows_data_dir(var_os("APPDATA"), home_dir())
-}
-
-/// `$XDG_DATA_HOME/moe.loaf.chat`, or `~/.local/share/moe.loaf.chat` when
-/// it's unset or relative (the XDG spec says to ignore a relative one).
-#[cfg(target_os = "linux")]
-fn linux_data_dir(xdg_data_home: Option<OsString>, home: Option<PathBuf>) -> PathBuf {
-    xdg_data_home
-        .map(PathBuf::from)
-        .filter(|dir| dir.is_absolute())
-        .or_else(|| home.map(|home| home.join(".local/share")))
-        .unwrap_or_default()
-        .join(BUNDLE_ID)
-}
-
-/// `%APPDATA%\moe.loaf.chat`, or `AppData\Roaming\moe.loaf.chat` under the
-/// home folder when `APPDATA` is unset.
-#[cfg(any(target_os = "windows", test))]
-fn windows_data_dir(appdata: Option<OsString>, home: Option<PathBuf>) -> PathBuf {
-    appdata
-        .map(PathBuf::from)
-        .or_else(|| home.map(|home| home.join("AppData").join("Roaming")))
-        .unwrap_or_default()
-        .join(BUNDLE_ID)
-}
-
-/// Where the running copy listens for later launches: `$XDG_RUNTIME_DIR`,
-/// or the data folder when that's unset or relative. Each run of a Flatpak
-/// has a runtime folder of its own, and the runs of one app share the
-/// folder `app/<its id>` inside it.
-#[cfg(target_os = "linux")]
-fn socket_path(runtime_dir: Option<OsString>, flatpak_id: Option<OsString>, data_dir: &Path) -> PathBuf {
-    runtime_dir
-        .map(PathBuf::from)
-        .filter(|dir| dir.is_absolute())
-        .map_or_else(
-            || data_dir.join("instance.sock"),
-            |dir| {
-                flatpak_id
-                    .map_or(dir.clone(), |id| dir.join("app").join(id))
-                    .join(format!("{BUNDLE_ID}.sock"))
-            },
-        )
-}
-
-/// How long the app the Flatpak portal starts after an update waits for the
-/// copy it replaces to quit.
-#[cfg(target_os = "linux")]
-const RELAUNCH_PATIENCE: Duration = Duration::from_secs(10);
 
 /// Opens the platform ports and starts the core on them.
 ///
@@ -209,33 +145,18 @@ fn start_logging() -> Option<WorkerGuard> {
 /// Starts the core, then runs the app until its window closes.
 pub fn run() {
     let _logs = start_logging();
-    #[cfg(target_os = "windows")]
     choose_tls_backend();
     // Before gpui connects to the display, so a second copy opens nothing.
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
-    let launches = match claim_instance() {
-        Ok(Claim::Running) => {
-            tracing::info!("loaf is already running; told it about this launch");
-            return;
-        }
-        Ok(Claim::First(instance)) => Some(instance.listen_for_launches()),
-        Err(error) => {
-            tracing::error!(%error, "couldn't claim the running copy's place; running without single instance");
-            None
-        }
+    let Some(launches) = claim_launches() else {
+        return;
     };
     let application = gpui_platform::application();
-    // macOS hands a second launch to the running app.
-    #[cfg(target_os = "macos")]
-    application.on_reopen(refocus);
+    refocus_on_reopen(&application);
     // The logo's cat, and gpui-component's icons: the kit's, and the window controls' on Linux.
     let application = application.with_assets(Assets);
     application.run(move |cx: &mut App| {
         init(cx);
-        #[cfg(any(target_os = "linux", target_os = "windows"))]
-        if let Some(launches) = launches {
-            refocus_on_launch(launches, cx);
-        }
+        refocus_on_launch(launches, cx);
         quit::install(cx, |cx| cx.quit());
         updates::start(cx);
         // Restore is offline and quick; the window opens on the right screen.
@@ -247,51 +168,6 @@ pub fn run() {
     });
 }
 
-/// Claims the app's socket, or tells the running copy about this launch.
-///
-/// # Errors
-///
-/// No copy answered and the socket couldn't be bound.
-#[cfg(target_os = "linux")]
-fn claim_instance() -> io::Result<Claim> {
-    let path = socket_path(var_os("XDG_RUNTIME_DIR"), var_os("FLATPAK_ID"), &data_dir());
-    if var_os(updates::flatpak::RELAUNCHED).is_some() {
-        single_instance::claim_once_free(&path, RELAUNCH_PATIENCE)
-    } else {
-        single_instance::claim(&path)
-    }
-}
-
-/// Claims the app's named pipe, or tells the running copy about this launch.
-///
-/// # Errors
-///
-/// No copy answered and the pipe couldn't be created.
-#[cfg(target_os = "windows")]
-fn claim_instance() -> io::Result<Claim> {
-    single_instance::claim(&single_instance::pipe_name(var_os("USERNAME")))
-}
-
-/// Makes AWS-LC the TLS backend of every rustls connection that names none.
-/// The build holds two backends (AWS-LC and ring), and rustls panics when
-/// asked to pick between them. On macOS and Linux the calls engine names it.
-#[cfg(any(target_os = "windows", test))]
-fn choose_tls_backend() {
-    // Fails when a backend is chosen already, which then stays.
-    drop(aws_lc_rs::default_provider().install_default());
-}
-
-/// Brings the window forward at each later launch.
-#[cfg(any(target_os = "linux", target_os = "windows"))]
-fn refocus_on_launch(mut launches: UnboundedReceiver<()>, cx: &mut App) {
-    cx.spawn(async move |cx| {
-        while launches.recv().await.is_some() {
-            cx.update(refocus);
-        }
-    })
-    .detach();
-}
-
 /// Brings the app and its window to the front, a minimised window included.
 ///
 /// ponytail: on Wayland the compositor wants a token from a recent input to
@@ -300,44 +176,11 @@ fn refocus_on_launch(mut launches: UnboundedReceiver<()>, cx: &mut App) {
 /// instead. Raising it needs gpui to accept an `XDG_ACTIVATION_TOKEN` from
 /// outside.
 pub fn refocus(cx: &mut App) {
-    // Linux and Windows have no app to activate, only its window.
-    #[cfg(target_os = "macos")]
-    cx.activate(true);
+    activate_app(cx);
     if let Some(window) = cx.windows().first()
         && let Err(error) = window.update(cx, |_, window, _| window.activate_window())
     {
         tracing::error!(%error, "couldn't bring the window forward");
-    }
-}
-
-/// The title bar: the window's name, nothing drawn, and the traffic lights
-/// over the page.
-#[cfg(target_os = "macos")]
-fn titlebar() -> TitlebarOptions {
-    TitlebarOptions {
-        title: Some(APP_NAME.into()),
-        appears_transparent: true,
-        traffic_light_position: Some(gpui::point(px(16.0), px(16.0))),
-    }
-}
-
-/// The title bar: the window's name.
-#[cfg(target_os = "linux")]
-fn titlebar() -> TitlebarOptions {
-    TitlebarOptions {
-        title: Some(APP_NAME.into()),
-        ..TitlebarOptions::default()
-    }
-}
-
-/// The title bar: the window's name, nothing drawn; Loaf draws the bar and
-/// its window buttons (`ui::window_chrome::WindowChrome`).
-#[cfg(target_os = "windows")]
-fn titlebar() -> TitlebarOptions {
-    TitlebarOptions {
-        title: Some(APP_NAME.into()),
-        appears_transparent: true,
-        ..TitlebarOptions::default()
     }
 }
 
@@ -363,15 +206,7 @@ pub fn open_window(started: Result<Bridge, Failure>, home: String, cx: &mut App)
             cx,
         ))),
         window_min_size: Some(size(px(760.0), px(520.0))),
-        titlebar: Some(titlebar()),
-        // The Wayland app id and X11 class, which the desktop entry
-        // `moe.loaf.chat.desktop` is named after.
-        #[cfg(target_os = "linux")]
-        app_id: Some(BUNDLE_ID.to_owned()),
-        // What the compositor grants decides the chrome (`ui::window_chrome::WindowChrome`).
-        #[cfg(target_os = "linux")]
-        window_decorations: Some(WindowDecorations::Client),
-        ..WindowOptions::default()
+        ..window_options()
     };
     let opened = cx.open_window(options, |window, cx| {
         let view = cx.new(|cx| {
@@ -398,87 +233,11 @@ pub fn open_window(started: Result<Bridge, Failure>, home: String, cx: &mut App)
 #[cfg(test)]
 mod unit_tests {
     use std::fs::write;
-    use std::path::Path;
-    #[cfg(target_os = "linux")]
-    use std::path::PathBuf;
 
-    use rustls::crypto::CryptoProvider;
     use tempfile::TempDir;
     use tracing::Level;
 
     use super::{is_withheld, log_writer};
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn xdg_data_home_holds_the_data() {
-        let dir = super::linux_data_dir(Some("/data".into()), Some("/home/me".into()));
-        assert_eq!(dir, PathBuf::from("/data/moe.loaf.chat"));
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_relative_xdg_data_home_is_ignored() {
-        let dir = super::linux_data_dir(Some("data".into()), Some("/home/me".into()));
-        assert_eq!(dir, PathBuf::from("/home/me/.local/share/moe.loaf.chat"));
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn without_xdg_data_home_the_data_is_in_local_share() {
-        let dir = super::linux_data_dir(None, Some("/home/me".into()));
-        assert_eq!(dir, PathBuf::from("/home/me/.local/share/moe.loaf.chat"));
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn the_socket_is_in_the_runtime_dir() {
-        let path = super::socket_path(Some("/run/user/1000".into()), None, Path::new("/data"));
-        assert_eq!(path, PathBuf::from("/run/user/1000/moe.loaf.chat.sock"));
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_flatpaks_socket_is_in_the_folder_its_instances_share() {
-        let path = super::socket_path(
-            Some("/run/user/1000".into()),
-            Some("moe.loaf.chat".into()),
-            Path::new("/data"),
-        );
-        assert_eq!(
-            path,
-            PathBuf::from("/run/user/1000/app/moe.loaf.chat/moe.loaf.chat.sock")
-        );
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn without_an_absolute_runtime_dir_the_socket_is_in_the_data_folder() {
-        for runtime_dir in [None, Some("run".into())] {
-            let path = super::socket_path(runtime_dir, None, Path::new("/data"));
-            assert_eq!(path, PathBuf::from("/data/instance.sock"));
-        }
-    }
-
-    #[test]
-    fn startup_names_the_tls_backend() {
-        super::choose_tls_backend();
-        assert!(CryptoProvider::get_default().is_some());
-    }
-
-    #[test]
-    fn appdata_holds_the_data() {
-        let dir = super::windows_data_dir(Some("roaming".into()), Some("home".into()));
-        assert_eq!(dir, Path::new("roaming").join("moe.loaf.chat"));
-    }
-
-    #[test]
-    fn without_appdata_the_data_is_in_the_homes_roaming_folder() {
-        let dir = super::windows_data_dir(None, Some("home".into()));
-        assert_eq!(
-            dir,
-            Path::new("home").join("AppData").join("Roaming").join("moe.loaf.chat")
-        );
-    }
 
     #[test]
     fn the_calls_engine_is_never_logged() {

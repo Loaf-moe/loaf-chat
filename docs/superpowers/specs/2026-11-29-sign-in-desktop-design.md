@@ -298,7 +298,10 @@ Every error face keeps a way forward: the form or buttons it sits above,
 ## SecretStore
 
 `platform/secret_store.rs`, one type over `keyring-core` with
-`apple-native-keyring-store`'s Keychain store. Entries use the service `moe.loaf.chat` and
+`apple-native-keyring-store`'s Keychain store. Each platform's store and
+the errors it maps are in a module of its own: `secret_store/macos.rs`
+(the Keychain), `secret_store/linux.rs` (the Secret Service) and
+`secret_store/windows.rs` (Credential Manager). Entries use the service `moe.loaf.chat` and
 Core's keys (`session`, `store-passphrase`) as the account. Each call runs
 on `spawn_blocking`.
 

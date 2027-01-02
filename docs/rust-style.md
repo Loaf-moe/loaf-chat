@@ -79,7 +79,9 @@ name the app's text through it.
 
 Constants sit at the top of their file or module, after the `use` lines and
 before any other item. `messages.rs` groups its constants and functions by
-where they show.
+where they show. Wording that differs by platform is in `messages/macos.rs`,
+`messages/linux.rs` and `messages/windows.rs` under the same names, and
+`messages` gives out the one that is built.
 
 ## No `unsafe`
 

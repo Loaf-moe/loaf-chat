@@ -27,6 +27,12 @@ title and the app menu (`identity::APP_NAME`).
   everywhere (the retry button, a banner's dismiss tooltip, the menu's quit
   item), the brand panel, a person's status, then one per screen in the
   order the app shows them: start failure, sign-in, first sync, shell.
+- Wording that differs by platform (the keychain's, the Secret Service's
+  or Credential Manager's causes, "This Mac" or "This computer") is in
+  `messages/macos.rs`, `messages/linux.rs` and `messages/windows.rs` under
+  the same names. `messages.rs` declares each behind its `cfg` and gives
+  out the one that is built, so a caller reads `messages::NO_CAMERA_HERE`
+  on every platform.
 - A message with nothing filled in is a `pub const`. A message that names
   something (a server, a provider, a count) is a `pub fn` taking it and
   returning the `String`.
