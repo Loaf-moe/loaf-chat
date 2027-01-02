@@ -87,7 +87,7 @@ Everything here is the Updates page of the wires. Nothing new is drawn.
 | Downloading | Update button, active | "loaf 0.2.1", "downloading", a Progress bar with the percentage (indeterminate on macOS) |
 | Ready | Update button, accent | "loaf 0.2.1 is ready", primary button "restart to update" |
 | Flatpak cannot install it from inside the app | Update button, accent | "loaf 0.2.1 is available", "loaf is installed with Flatpak. Use `flatpak update` to update it." |
-| A failure the person should know of | No change to the button | A danger Banner (see "Failures are quiet") |
+| A failure the person should know of | No change to the button | A danger Banner above the profile card (see "Failures are quiet") |
 
 - **Flatpak reading of the wires.** When the portal installs the update,
   Flatpak shows the same "is ready / restart to update" popover as every other
@@ -100,6 +100,18 @@ Everything here is the Updates page of the wires. Nothing new is drawn.
   downloading state is built once that lands.
 - **Restart leaves the call first**, the way quitting does, then installs and
   relaunches. *(My call.)*
+- **A download of unknown size** shows "downloading" with no percentage and
+  no bar, until Progress has an indeterminate state.
+- **Where the button sits.** It is the chrome's trailing control
+  (`WindowChrome::trailing`), shown on the signed-in shell only. On Linux it
+  sits in the title bar before a 1px divider and the window buttons, as the
+  wire draws it; where the desktop draws no buttons at the right, and on
+  macOS, it sits `space-2` from the trailing edge. There is no Mac wire for
+  it. *(My call; Chris to confirm from a screenshot.)*
+- **`flatpak update` is inline code** (`ui/code.rs`), built to the design
+  system's Code spec. "Selects in full on the first click" is not built:
+  the text selection gpui-component ships has no way to do it.
+
 ### Failures are quiet
 
 Chris: be quiet about it; people can be offline and the offline banner
@@ -109,8 +121,12 @@ are different things and are not treated alike.
 - **Silent, logged, retried at the next check:** the feed or the download
   cannot be reached, or the server answers with an error. The drawn "The
   update server had a problem" banner is not built.
-- **A danger Banner at the top of the main pane**, dismissible, shown once
-  per version, for the rest *(split and copy proposed; Chris to approve)*:
+- **A danger Banner in the toast stack above the profile card**, where the
+  wire draws it and where the shell's other banners show, for the rest.
+  It stays until it is dismissed, or until the update is in place (staged,
+  or the app is up to date), so an hourly re-check does not pop it again;
+  once dismissed it does not return for that version. *(Split and copy
+  approved by Chris.)*
 
 | What happened | Title | Body |
 |---|---|---|
@@ -150,6 +166,14 @@ nothing, and the title bar reads it.
 - **Feed and key** are constants in the app: `https://get.loaf.moe/appcast.xml`
   and the Sparkle public key from `tool/release/keys/sparkle.pub`. On macOS
   Sparkle reads the same two from `Info.plist`.
+- **The AppImage is verified by its signature** (`Verification::Signature`):
+  the appcast carries an Ed25519 signature for each download and no separate
+  hash, which the engine's strict mode would also ask for.
+- **One copy at a time, across an update.** Under Flatpak the single-instance
+  socket lives in `$XDG_RUNTIME_DIR/app/moe.loaf.chat/`, the one runtime
+  folder the sandbox shares between the old copy and the new. The copy the
+  portal starts after an update (`LOAF_RELAUNCHED=1`) waits up to 10 seconds
+  for the old one to quit.
 
 ### When it checks
 
@@ -166,26 +190,34 @@ An `UpdateDriver` over `ashpd::flatpak`:
 - `start`: create an update monitor and listen for `UpdateAvailable`.
   - `local-commit` differs from `running-commit`: the system already
     installed it. Report ready.
-  - `remote-commit` differs from `local-commit`: report found, call
-    `Update()`, follow `Progress` (running: downloading with the portal's
-    percentage; done: ready; failed: failed).
+  - `remote-commit` differs from `local-commit`: report found and, at
+    once, downloading with no size yet, so the wait for the portal's first
+    progress does not read as "use `flatpak update`". Call `Update()` and
+    follow `Progress` (running: downloading with the portal's percentage;
+    done: ready; failed: failed; ended with nothing to install: up to
+    date).
   - `Update()` refused with `org.freedesktop.DBus.Error.NotSupported` (the
     release asks for a new permission): stay at "available", which the UI
     draws as the `flatpak update` popover.
 - `relaunch`: the portal's `Spawn` with the latest-version flag, then quit.
 - `check`: nothing. The portal keeps its own schedule.
 - **The version** comes from the feed, because the portal speaks in commits.
-  If the feed cannot be read the update still installs, and the notice waits
-  until a later try reads the version. *(My call: no versionless copy.)*
+  If the feed cannot be read the update still installs with no notice. The
+  version is read again only when the portal next signals, which may not
+  happen in that run: the update is then simply there at the next launch.
+  *(My call: no versionless copy, and no timer of ours to read it again.)*
 - The driver talks to the portal through a small trait so tests can stand in
   a fake: there is no session bus on the Mac or in CI.
 
 ### UI
 
-- `features/shell`: an update button in the title bar row and its popover,
+- `features/shell`: an update button in the window chrome and its popover,
   drawn with `ui/` components only (`IconButton`, `Popover`, `Progress`,
-  `LoadingLoaf`, `Button`, `Banner`). The Lucide `refresh-cw` icon joins the
-  icon set.
+  `Button`, `Banner`, `CodeSentence`). The Lucide `rotate-cw` icon, the one
+  the wire draws, joins the icon set.
+- The app's `Updates` global follows the updater and holds what the UI
+  reads: the notice, the failure to show, and which version's banner was
+  dismissed. The UI observes the global only.
 - The feature maps `(backend, UpdateStatus)` into its own small enum of the
   five rows in "What the person sees", so the view never matches on raw
   status.
@@ -206,9 +238,11 @@ this change. *(My call.)*
 `main`'s does for `origin/main`. The first Rust tag is `v0.2.0`.
 
 - **The tag is the version name.** A tag that is not on `rust` fails the run.
-- **The build number is 1000 plus the commit count on `rust`.** Sparkle and
+- **The build number is 1000 plus the commit count on `rust`.** It is the
+  bundle's `CFBundleVersion` and the feed's `sparkle:version`; the version
+  name is shown to people. Sparkle and
   the Dart AppImage updater compare build numbers, the last Dart build is 550
-  and `rust` (an unrelated history) is at about 430. The offset keeps every
+  and `rust` (an unrelated history of squash merges) counts far fewer. The offset keeps every
   Rust build above every Dart build, for good. *(My call.)*
 - There are no more Dart builds, so `main` and its release workflow are left
   alone. *(Decided by Chris.)* A `v*` tag pushed on `main` after this would
@@ -231,7 +265,10 @@ hooks on this branch are. *(Bash approved by Chris for these.)* The feed is
 written by Rust: the `gpui-updater-release` command cannot put the DMG and
 the AppImage in one appcast, its library can, so a small workspace binary
 (`crates/loaf-release`, never linked into the app) writes `appcast.xml` and
-`latest.json` and signs both.
+`latest.json` and signs both (`loaf-release feeds`). The same binary embeds,
+configures, signs and checks Sparkle in the bundle (`embed-sparkle`,
+`verify-sparkle`) through that library, which is already in `Cargo.lock`:
+a `cargo:` tool in `mise.toml` would be compiled by every CI run.
 
 ### Jobs
 
@@ -239,36 +276,47 @@ the AppImage in one appcast, its library can, so a small workspace binary
 |---|---|---|
 | `version` | `ubuntu-latest` | Checks the tag; prints the version name and build number |
 | `macos` | `macos-latest` (Apple silicon) | Release build; bundle; embed and sign Sparkle; sign the app with Developer ID and the hardened runtime; DMG; notarise and staple |
-| `linux` | `ubuntu-24.04` | Release build; one app folder with the binary and the libraries it needs; the AppImage from that folder |
+| `linux` | `ubuntu-24.04` | Release build; one app folder (`bin/`, `lib/`, `share/`) with the binary and the libraries a desktop lacks; the AppImage from that folder. Reads no secret |
 | `flatpak` | `ubuntu-latest`, Flatpak container | Commits the same app folder to the signed Flatpak repo, on top of what gh-pages holds |
-| `publish` | `ubuntu-latest` | Only if all passed: the feed, the GitHub Release, then gh-pages |
+| `publish` | `ubuntu-latest` | Only if all passed: writes and signs both feeds (the only job that reads `SPARKLE_PRIVATE_KEY` and `APPIMAGE_PRIVATE_KEY`), the GitHub Release, then gh-pages |
 
 - **The macOS runner** is used by this workflow only, on tags. `ci.yml` is
   untouched: tests only, one Linux runner.
 - **A cold release build** takes 20 to 40 minutes per platform; nothing is
   cached between tags.
-- **The bundle carries every library that is not the system's** (libvpx and
-  dav1d on both platforms), signed on macOS.
+- **The bundle carries every library that is not the system's.** On macOS
+  that is libvpx and dav1d from Homebrew, copied into `Contents/Frameworks`
+  and signed; the bundle's `LSMinimumSystemVersion` is the newest macOS any
+  of its code was built for, which is the runner's. The appcast's macOS
+  item carries the same version as `sparkle:minimumSystemVersion`, so
+  Sparkle leaves a Mac on an older macOS on the build it has. On Linux both codecs are
+  linked statically, and the binary looks in `$ORIGIN/../lib` for anything a
+  later build adds.
 - **The AppImage needs glibc 2.39** (Ubuntu 24.04, Fedora 40, current Arch),
   because the build needs libraries Ubuntu 22.04 does not have. *(My call.)*
 
 ### macOS
 
 - `Info.plist` is stamped with the version and build, and
-  `gpui-updater-release sparkle embed` writes `SUFeedURL`, `SUPublicEDKey`
-  and the three checking keys and copies the pinned, checksummed
-  `Sparkle.framework` in.
-- Signed inside out: Sparkle's helpers and framework
-  (`sparkle codesign`), the bundled libraries, then the app with
-  `--options runtime` and the entitlements file. No provisioning profile.
-- `sparkle verify` and `codesign --verify --strict` gate the DMG; the gates
-  also check the version, the build, Developer ID and the hardened runtime.
+  `loaf-release embed-sparkle` writes `SUFeedURL`, `SUPublicEDKey`,
+  `SUEnableAutomaticChecks`, `SUAllowsAutomaticUpdates`,
+  `SUAutomaticallyUpdate` and `SUScheduledCheckInterval` and copies the
+  pinned, checksummed `Sparkle.framework` (2.10.0) in.
+- Signed inside out: Sparkle's helpers and framework, the bundled
+  libraries, then the app with `--options runtime` and the entitlements
+  file. No provisioning profile.
+- `loaf-release verify-sparkle` (which runs `codesign --verify --deep
+  --strict`) gates the DMG; the gates also check the version, the build,
+  Developer ID, the hardened runtime, the two entitlements, and that no
+  code in the bundle links outside it.
+- `APPLE_SIGNING_IDENTITY=-` makes an ad hoc signed bundle and an unsigned
+  DMG with no secret, for trying the updater on one Mac.
 - The DMG is signed, notarised with the App Store Connect key, and stapled.
 
 ### Linux
 
 - **Flatpak** (`moe.loaf.chat`, branch `stable`, the same remote): packages
-  the folder CI built, on `org.freedesktop.Platform`. Its permissions are
+  the folder CI built, on `org.freedesktop.Platform` 26.08. Its permissions are
   declared once, up front: network, IPC, Wayland with X11 fallback, DRI,
   PulseAudio, all devices (as the Dart build has), plus the Secret Service
   and PipeWire, which the Rust app needs.
@@ -283,7 +331,7 @@ the AppImage in one appcast, its library can, so a small workspace binary
 | Where | What |
 |---|---|
 | GitHub Release `v0.2.0` | `Loaf-Chat-0.2.0.dmg`, `Loaf-Chat-0.2.0-x86_64.AppImage` |
-| `get.loaf.moe/appcast.xml` | One feed, signed with the Sparkle key: the DMG for macOS, marked `sparkle:hardwareRequirements` `arm64`, and the AppImage marked `sparkle:os="linux"`, which Sparkle skips |
+| `get.loaf.moe/appcast.xml` | One feed, signed with the Sparkle key: the DMG for macOS, marked `sparkle:hardwareRequirements` `arm64` and `sparkle:minimumSystemVersion`, and the AppImage marked `sparkle:os="linux"`, which Sparkle skips |
 | `get.loaf.moe/latest.json` | For Dart AppImage installs only: the version, the build and the Rust AppImage, signed the way the Dart app checks |
 | `get.loaf.moe/repo/`, `loaf-chat.flatpakref`, the download page, `CNAME` | As today, without the Windows link |
 
@@ -301,7 +349,11 @@ AppImage installs only accept a `latest.json` signed with it, so reading it
 is what moves them onto Rust. Rust's own AppImage updates never use it.
 
 Each script takes a secret from the environment, unsets it before anything
-downloaded runs, and deletes any file it wrote it to, as `main`'s do.
+downloaded runs, and deletes any file it wrote it to, as `main`'s do. On
+macOS both cargo builds run before the certificate reaches a keychain or
+the notary key a file. The Flatpak key is imported into a keyring of the
+script's own that is deleted when it ends, and the step that installs
+packages and clones gh-pages runs without it.
 
 ## Failures
 
@@ -317,6 +369,8 @@ downloaded runs, and deletes any file it wrote it to, as `main`'s do.
 | Restart is asked for and the install fails | The old build keeps running; the banner shows |
 | The feed offers the same build or an older one | Ignored |
 | A release job fails | Nothing is published: the feeds move last |
+| A tag that is already published is run again | `publish` refuses: its files are what installed apps are downloading |
+| "restart to update" is pressed twice | The second press does nothing |
 | A bad release | Publish a higher version |
 
 ## Testing
@@ -354,9 +408,9 @@ downloaded runs, and deletes any file it wrote it to, as `main`'s do.
 The first tag is the test, as releases are tested here. If the macOS handover
 fails, Dart Macs stay on Dart and the fix is a second tag.
 
-## Left to the builder
+## Settled while building
 
-- How the app folder gathers its libraries on each platform.
-- The shape of the portal trait and the feature's state enum.
-- Where in the title bar row the button sits at each window width, following
-  the wire.
+What was left to the builder (how the app folder gathers its libraries, the
+shape of the portal trait and the state enum, where the button sits) is
+written into the sections above. What was and was not checked by hand is in
+`desktop-updates-findings.md`.

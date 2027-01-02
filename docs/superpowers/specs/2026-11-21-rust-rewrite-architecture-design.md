@@ -292,7 +292,6 @@ shell.
 | `Sound` | `chime()` | notifications |
 | `PushRegistration` | `register() -> Option<PushToken>`, `unregister()` | iOS push |
 | `CallSystem` | `report_incoming`, `report_connected`, `report_ended`, `set_audio_route` | calls |
-| `Updater` | `check()`, `apply(update)` | desktop updates |
 
 - **The core decides; adapters execute.** No policy lives in an adapter. `Notice`
   is finished text and a route.
