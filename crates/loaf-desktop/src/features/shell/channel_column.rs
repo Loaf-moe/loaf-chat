@@ -6,6 +6,7 @@ use alloc::rc::Rc;
 use gpui::{App, Entity, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div, px};
 use loaf_core::rooms::{Channel, ConversationKind, DirectRow, RoomId, SpaceRow};
 
+use super::room::RoomKind;
 use crate::messages;
 use crate::ui::avatar::Avatar;
 use crate::ui::heading::Heading;
@@ -62,26 +63,30 @@ impl RenderOnce for ChannelColumn {
     }
 }
 
-/// The room the row keyed `key` opens, among a space's `rows`.
-pub fn space_room(rows: &[SpaceRow], key: &str) -> Option<RoomId> {
+/// The room the row keyed `key` opens, among a space's `rows`: a channel.
+pub fn space_room(rows: &[SpaceRow], key: &str) -> Option<(RoomId, RoomKind)> {
     rows.iter().zip(category_keys(rows)).find_map(|(row, category)| {
         let SpaceRow::Channel(channel) = row else {
             return None;
         };
-        (channel_row(channel, category.as_deref()).key().as_ref() == key).then(|| channel.id.clone())
+        (channel_row(channel, category.as_deref()).key().as_ref() == key)
+            .then(|| (channel.id.clone(), RoomKind::Channel))
     })
 }
 
-/// The room the row keyed `key` opens, among Home's direct rows and rooms.
-pub fn home_room(direct: &[DirectRow], rooms: &[Channel], key: &str) -> Option<RoomId> {
+/// The room the row keyed `key` opens, among Home's direct rows and
+/// rooms, and which of the two it is.
+pub fn home_room(direct: &[DirectRow], rooms: &[Channel], key: &str) -> Option<(RoomId, RoomKind)> {
     let conversations = direct.iter().filter_map(|row| match row {
-        DirectRow::Conversation { room, name: _, kind: _ } | DirectRow::Nested { room, name: _ } => Some(room),
+        DirectRow::Conversation { room, name: _, kind: _ } | DirectRow::Nested { room, name: _ } => {
+            Some((room, RoomKind::Conversation))
+        }
         DirectRow::Person { user: _, name: _ } => None,
     });
     conversations
-        .chain(rooms.iter().map(|room| &room.id))
-        .find(|room| room.as_str() == key)
-        .cloned()
+        .chain(rooms.iter().map(|room| (&room.id, RoomKind::Channel)))
+        .find(|(room, _)| room.as_str() == key)
+        .map(|(room, kind)| (room.clone(), kind))
 }
 
 /// A space's rows as the column lists them: each category a section

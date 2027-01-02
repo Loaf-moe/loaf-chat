@@ -4,26 +4,25 @@
 use std::time::Instant;
 
 use gpui::{
-    App, Div, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce,
-    SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    App, Div, Entity, EntityId, Focusable as _, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    RenderOnce, SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{Input as Editor, InputState};
 use gpui_component::{Colorize as _, Icon, IconName, Sizable as _, Size as EditorSize};
 
+use crate::ui::alert_line::alert_line;
 pub use crate::ui::button::Size;
-use crate::ui::focus_ring::focus_ring;
 use crate::ui::motion::{Curve, DURATION_QUICK, Timing, Transition, mix};
-use crate::ui::selectable_text::SelectableText;
 use crate::ui::text::{Text, TextStyle, Tone};
 use crate::ui::theme::{ICON_SM, LINE_CONTROL, OPACITY_DISABLED, RADIUS_LG, SPACE_1, SPACE_2, SPACE_3, Scheme};
 
 /// gpui-component's own padding each side of a single-line input at
 /// [`EDITOR_SIZE`]; the editor is pulled out by it so typed text starts
 /// `space-3` inside the edge, where the field box puts it.
-const EDITOR_PAD: Pixels = px(8.0);
+pub(crate) const EDITOR_PAD: Pixels = px(8.0);
 /// The editor's size: gpui-component sets its text at 0.875 of it, which
 /// makes `body`'s 15px.
-const EDITOR_SIZE: f32 = 17.142_857;
+pub(crate) const EDITOR_SIZE: f32 = 17.142_857;
 
 /// A labelled field over an input state the view owns.
 #[derive(IntoElement)]
@@ -100,24 +99,13 @@ impl RenderOnce for Input {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = *cx.global::<Scheme>();
         let focused = self.state.read(cx).focus_handle(cx).is_focused(window);
-        let focus = window.use_keyed_state(("field focus", self.state.entity_id()), cx, |_, _| Transition::at(0.0));
-        let target = if focused { 1.0 } else { 0.0 };
-        let now = Instant::now();
-        let reduce = cx.reduce_motion();
-        focus.update(cx, |focus, _| {
-            let quick = Timing::new(DURATION_QUICK, Curve::Out);
-            focus.set_target(target, quick, quick, now);
+        let validity = Validity::of(self.error.as_ref());
+        let focus = FieldFocus::new(self.state.entity_id(), focused, validity, window, cx);
+        let edge = focus.edge();
+        let glow = focus.glow(RADIUS_LG).map(|glow| {
+            let label = self.label.clone();
+            glow.debug_selector(move || format!("field {label} glow"))
         });
-        let focus = *focus.read(cx);
-        if focus.running(now, reduce) {
-            window.request_animation_frame();
-        }
-        let edge = match self.error {
-            Some(_) => scheme.danger,
-            None => mix(scheme.border_strong, scheme.focus, focus.value(now, reduce)),
-        };
-        let mut shadows = if focused { focus_ring(&scheme) } else { Vec::new() };
-        shadows.push(scheme.shadow_inset.into());
 
         let label = self.label.clone();
         let value = self.state.read(cx).value();
@@ -129,21 +117,7 @@ impl RenderOnce for Input {
             label.clone(),
         );
         let below = match (self.error, self.hint) {
-            (Some(error), _) => {
-                let name = error.clone();
-                Some(
-                    div()
-                        .debug_selector(move || format!("error: {name}"))
-                        .flex()
-                        .gap(SPACE_1)
-                        .items_center()
-                        .child(Icon::new(IconName::CircleAlert).size(ICON_SM).text_color(scheme.danger))
-                        .child(
-                            SelectableText::new(("field error", self.state.entity_id()), TextStyle::BodySm, error)
-                                .tone(Tone::Danger),
-                        ),
-                )
-            }
+            (Some(error), _) => Some(field_error(self.state.entity_id(), error, &scheme)),
             (None, Some(hint)) => {
                 let name = hint.clone();
                 Some(
@@ -183,9 +157,10 @@ impl RenderOnce for Input {
                     })
                     .border(LINE_CONTROL)
                     .border_color(edge)
-                    .shadow(shadows)
+                    .shadow(vec![scheme.shadow_inset.into()])
                     .text_color(scheme.ink)
                     .when(self.disabled, |field| field.opacity(OPACITY_DISABLED))
+                    .children(glow)
                     .child(marker(move || format!("field {value_name}: {value}")))
                     .child(marker(move || format!("field {edge_name} edge {}", edge.to_hex())))
                     .when_some(self.icon, |field, icon| {
@@ -201,6 +176,95 @@ impl RenderOnce for Input {
 /// field's value and edge by.
 fn marker(name: impl FnOnce() -> String + 'static) -> Div {
     div().debug_selector(name).absolute().inset_0()
+}
+
+/// The line under the field named `field` that says what went wrong:
+/// an alert icon, then `error`.
+pub(crate) fn field_error(field: EntityId, error: SharedString, scheme: &Scheme) -> Div {
+    let named = error.clone();
+    alert_line(("field error", field), error, SPACE_1, scheme).debug_selector(move || format!("error: {named}"))
+}
+
+/// Whether a field's value stands or has an error under it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Validity {
+    /// Nothing is wrong with it.
+    Valid,
+    /// An error is shown under it.
+    Invalid,
+}
+
+impl Validity {
+    /// Invalid when the field shows `error`.
+    pub(crate) const fn of(error: Option<&SharedString>) -> Self {
+        match error {
+            Some(_) => Self::Invalid,
+            None => Self::Valid,
+        }
+    }
+}
+
+/// How far a focused field's glow reaches past its edge.
+const GLOW_REACH: Pixels = px(3.0);
+/// How much of `focus` the glow is.
+const GLOW_OPACITY: f32 = 0.22;
+
+/// How a field shows that it has the focus: its edge's colour, and the
+/// glow around it.
+pub(crate) struct FieldFocus {
+    /// The edge's colour.
+    edge: Hsla,
+    /// The glow's colour: `focus`, clear on a field without the focus.
+    glow: Hsla,
+}
+
+impl FieldFocus {
+    /// The look of the field named `field`: its edge `danger` while it is
+    /// invalid, and otherwise `border-strong` turning `focus` as it gains
+    /// the focus, the glow coming with it.
+    pub(crate) fn new(field: EntityId, focused: bool, validity: Validity, window: &mut Window, cx: &mut App) -> Self {
+        let scheme = *cx.global::<Scheme>();
+        let focus = window.use_keyed_state(("field focus", field), cx, |_, _| Transition::at(0.0));
+        let target = if focused { 1.0 } else { 0.0 };
+        let now = Instant::now();
+        let reduce = cx.reduce_motion();
+        focus.update(cx, |focus, _| {
+            let quick = Timing::new(DURATION_QUICK, Curve::Out);
+            focus.set_target(target, quick, quick, now);
+        });
+        let focus = *focus.read(cx);
+        if focus.running(now, reduce) {
+            window.request_animation_frame();
+        }
+        let gained = focus.value(now, reduce);
+        Self {
+            edge: match validity {
+                Validity::Invalid => scheme.danger,
+                Validity::Valid => mix(scheme.border_strong, scheme.focus, gained),
+            },
+            glow: mix(scheme.focus.opacity(0.0), scheme.focus.opacity(GLOW_OPACITY), gained),
+        }
+    }
+
+    /// The edge's colour.
+    pub(crate) const fn edge(&self) -> Hsla {
+        self.edge
+    }
+
+    /// The glow, as a child of a field whose corner is `corner`: it
+    /// touches the field's edge and follows its shape, its own corner
+    /// wider by its reach. Nothing on a field without the focus.
+    #[expect(clippy::arithmetic_side_effects, reason = "three small pixel lengths")]
+    pub(crate) fn glow(&self, corner: Pixels) -> Option<Div> {
+        (self.glow.a > 0.0).then(|| {
+            div()
+                .absolute()
+                .inset(-(LINE_CONTROL + GLOW_REACH))
+                .rounded(corner + GLOW_REACH)
+                .border(GLOW_REACH)
+                .border_color(self.glow)
+        })
+    }
 }
 
 /// gpui-component's editor at `body` size, pulled out by its own padding;
@@ -325,5 +389,21 @@ mod unit_tests {
         let focused = cx.update(|window, cx| fields.read(cx).plain.focus_handle(cx).is_focused(window));
         assert!(focused, "focus didn't land");
         assert!(shown(cx, format!("field plain edge {}", scheme.focus.to_hex())));
+    }
+
+    #[gpui::test]
+    #[expect(clippy::arithmetic_side_effects, reason = "pixel positions are small")]
+    fn focus_puts_a_glow_around_the_field_touching_its_edge(cx: &mut TestAppContext) {
+        let (fields, cx) = open(cx);
+        assert!(!shown(cx, "field plain glow".to_owned()));
+        cx.update(|window, cx| {
+            let handle = fields.read(cx).plain.focus_handle(cx);
+            window.focus(&handle, cx);
+        });
+        cx.run_until_parked();
+        let field = cx.debug_bounds("field plain").unwrap();
+        let glow = cx.debug_bounds("field plain glow").unwrap();
+        assert_eq!(field.left() - glow.left(), px(3.0), "{field:?} {glow:?}");
+        assert_eq!(glow.bottom() - field.bottom(), px(3.0), "{field:?} {glow:?}");
     }
 }

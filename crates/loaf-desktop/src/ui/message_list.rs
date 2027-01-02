@@ -192,6 +192,12 @@ impl MessageListState {
         }
     }
 
+    /// Scrolls to the newest row, where the list then stays as rows
+    /// arrive.
+    pub fn scroll_to_end(&mut self, cx: &mut Context<Self>) {
+        self.scroller.update(cx, MessageScrollerState::scroll_to_end);
+    }
+
     /// Whether the list is near its top: less than its own height of rows
     /// is above what it shows. A list no taller than its rows' room is.
     /// Observers are notified when this changes.
@@ -502,6 +508,20 @@ mod unit_tests {
         }
         chat.draw();
         assert_eq!(chat.top_of(number), Some(top));
+    }
+
+    #[gpui::test]
+    #[expect(clippy::arithmetic_side_effects, reason = "pixel positions are small")]
+    fn scrolling_to_the_end_shows_the_last_row_and_the_ones_that_arrive(cx: &mut TestAppContext) {
+        let mut chat = open(cx, 200);
+        chat.scroll_up(2000.0);
+        assert_eq!(chat.top_of(199), None);
+
+        chat.list.update(chat.cx, MessageListState::scroll_to_end);
+        chat.insert(200, 500);
+        chat.draw();
+
+        assert_eq!(chat.top_of(500).unwrap() + height(500), px(VIEWPORT) - SPACE_4);
     }
 
     #[gpui::test]
