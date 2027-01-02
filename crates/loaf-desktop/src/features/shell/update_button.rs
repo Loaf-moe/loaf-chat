@@ -56,6 +56,19 @@ impl UpdateButton {
         }
     }
 
+    /// The button's icon for `notice`: the download while an update
+    /// arrives or waits on Flatpak, the restart once one is in place.
+    const fn icon(notice: &UpdateNotice) -> IconName {
+        match notice {
+            UpdateNotice::Downloading {
+                version: _,
+                progress: _,
+            }
+            | UpdateNotice::ThroughFlatpak { version: _ } => IconName::Download,
+            UpdateNotice::Ready { version: _ } => IconName::RotateCw,
+        }
+    }
+
     /// The popover's title for `notice`.
     fn title(notice: &UpdateNotice) -> String {
         match notice {
@@ -65,8 +78,8 @@ impl UpdateButton {
         }
     }
 
-    /// The word "downloading", and beside it how much has arrived, over its
-    /// bar, where the download says how big it is.
+    /// The word "downloading" over its bar, with how much has arrived beside
+    /// the word where the download says how big it is.
     fn draw_download(progress: DownloadProgress) -> impl IntoElement {
         let words = Text::new(TextStyle::BodySm, messages::DOWNLOADING).tone(Tone::Body);
         let line = div().flex().justify_between().child(words);
@@ -75,7 +88,7 @@ impl UpdateButton {
             DownloadProgress::Known { percent } => column
                 .child(line.child(Text::new(TextStyle::BodySm, messages::update_share(percent)).tone(Tone::Muted)))
                 .child(Progress::new(percent, 100)),
-            DownloadProgress::Unknown => column.child(line),
+            DownloadProgress::Unknown => column.child(line).child(Progress::indeterminate()),
         }
     }
 }
@@ -92,7 +105,7 @@ impl Render for UpdateButton {
                 progress: _
             }
         );
-        let button = IconButton::new("update", IconName::RotateCw, Self::label(&notice))
+        let button = IconButton::new("update", Self::icon(&notice), Self::label(&notice))
             .size(Size::Sm)
             .variant(if downloading {
                 IconVariant::Ghost
@@ -129,5 +142,43 @@ impl Render for UpdateButton {
             )),
         }
         .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use gpui::{
+        Context, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, Window, WindowAppearance, div,
+        px,
+    };
+
+    use super::UpdateButton;
+    use crate::test_support::themed_window;
+    use crate::updates::notice::DownloadProgress;
+
+    /// The popover's download lines for one state of a download.
+    struct Download(DownloadProgress);
+
+    impl Render for Download {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(280.0)).child(UpdateButton::draw_download(self.0))
+        }
+    }
+
+    #[gpui::test]
+    fn a_download_of_unknown_size_shows_the_indeterminate_bar(cx: &mut TestAppContext) {
+        let (_, cx) = themed_window(cx, WindowAppearance::Light, |_, _| Download(DownloadProgress::Unknown));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("progress indeterminate").is_some());
+    }
+
+    #[gpui::test]
+    fn a_download_of_known_size_shows_its_share_on_the_bar(cx: &mut TestAppContext) {
+        let (_, cx) = themed_window(cx, WindowAppearance::Light, |_, _| {
+            Download(DownloadProgress::Known { percent: 42 })
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("progress 42").is_some());
+        assert!(cx.debug_bounds("progress indeterminate").is_none());
     }
 }

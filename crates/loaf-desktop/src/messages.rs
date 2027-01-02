@@ -3,6 +3,7 @@
 //! in the window title and the app menu is `identity::APP_NAME`. Labels and
 //! headers are lowercase; sentences are capitalised and punctuated.
 
+use core::time::Duration;
 use std::path::Path;
 
 use chrono::{NaiveDate, Timelike as _};
@@ -15,10 +16,11 @@ use loaf_core::session::{
     AccountError, BrowserError, DiscoverError, EmptyFields, FinishError, NotStarted, PasswordError, Refusal,
     RestoreError, Unreachable,
 };
+use loaf_core::settings::SettingsFailure;
 use loaf_core::timeline::{Date, LoadError, SendError, Timestamp};
 use semver::Version;
 
-use crate::updates::notice::UpdateFailure;
+use crate::updates::notice::{DownloadProgress, UpdateFailure};
 
 // Everywhere.
 
@@ -73,40 +75,15 @@ pub fn couldnt_create_data_folder(folder: &Path) -> String {
     format!("couldn't create the data folder at {}", folder.display())
 }
 
+/// The heading when the Secret Service couldn't be reached.
+#[cfg(target_os = "linux")]
+pub const COULDNT_OPEN_SECRET_STORE: &str = "couldn't reach the Secret Service";
 /// The heading when the keychain couldn't be opened.
-#[cfg(not(target_os = "windows"))]
-pub const COULDNT_OPEN_KEYCHAIN: &str = "couldn't open your keychain";
+#[cfg(target_os = "macos")]
+pub const COULDNT_OPEN_SECRET_STORE: &str = "couldn't open your keychain";
 /// The heading when Credential Manager couldn't be opened.
 #[cfg(target_os = "windows")]
-pub const COULDNT_OPEN_KEYCHAIN: &str = "couldn't open Credential Manager";
-
-/// A stored session that didn't restore because the keychain has no store
-/// to read.
-#[cfg(not(target_os = "windows"))]
-const KEYCHAIN_UNAVAILABLE: &str = "Your keychain is locked or not running.";
-/// A stored session that didn't restore because Credential Manager has no
-/// store to read.
-#[cfg(target_os = "windows")]
-const KEYCHAIN_UNAVAILABLE: &str = "Credential Manager has no store for this Windows session.";
-
-/// A sign-in that couldn't be kept because the keychain has no store to
-/// write.
-#[cfg(not(target_os = "windows"))]
-const SIGN_IN_NOT_SAVED_UNAVAILABLE: &str = "Couldn't save your sign-in: your keychain is locked.";
-/// A sign-in that couldn't be kept because Credential Manager has no store
-/// to write.
-#[cfg(target_os = "windows")]
-const SIGN_IN_NOT_SAVED_UNAVAILABLE: &str =
-    "Couldn't save your sign-in: Credential Manager has no store for this Windows session.";
-
-/// What keeps the session's secrets, as a sentence that says it failed
-/// starts.
-#[cfg(not(target_os = "windows"))]
-const SECRET_STORE_NAME: &str = "Your keychain";
-/// What keeps the session's secrets, as a sentence that says it failed
-/// starts.
-#[cfg(target_os = "windows")]
-const SECRET_STORE_NAME: &str = "Credential Manager";
+pub const COULDNT_OPEN_SECRET_STORE: &str = "couldn't open Credential Manager";
 /// The heading when the app's runtime couldn't start.
 pub const LOAF_COULDNT_START: &str = "loaf couldn't start";
 
@@ -325,11 +302,7 @@ fn account_error(name: &str, error: &AccountError) -> String {
 /// Why the stored session didn't restore, as a sentence.
 fn restore_cause(error: &RestoreError) -> String {
     match error {
-        RestoreError::SecretStore(SecretStoreError::Unavailable) => KEYCHAIN_UNAVAILABLE.to_owned(),
-        RestoreError::SecretStore(SecretStoreError::Denied) => "Keychain access was denied.".to_owned(),
-        RestoreError::SecretStore(SecretStoreError::Other { message }) => {
-            format!("{SECRET_STORE_NAME} failed: {message}.")
-        }
+        RestoreError::SecretStore(error) => sentence(&secret_store_cause(error)),
         RestoreError::SyncSetup(_) | RestoreError::SessionRefused { message: _ } => sentence(&error.to_string()),
         RestoreError::Unreadable(cause) => format!("The saved session is unreadable: {cause}."),
         RestoreError::NoPassphrase => "The saved session's passphrase is missing.".to_owned(),
@@ -350,11 +323,50 @@ fn finish_error(error: &FinishError) -> String {
     match error {
         FinishError::Sdk { message } => format!("Couldn't set up this device: {message}."),
         FinishError::SyncSetup(error) => format!("Couldn't set up this device: {error}."),
-        FinishError::Secrets(SecretStoreError::Unavailable) => SIGN_IN_NOT_SAVED_UNAVAILABLE.to_owned(),
-        FinishError::Secrets(SecretStoreError::Denied) => {
-            "Couldn't save your sign-in: keychain access was denied.".to_owned()
-        }
-        FinishError::Secrets(SecretStoreError::Other { message }) => format!("Couldn't save your sign-in: {message}."),
+        FinishError::Secrets(error) => format!("Couldn't save your sign-in: {}.", secret_store_cause(error)),
+    }
+}
+
+/// Why the Secret Service couldn't be used, as a clause a sentence takes.
+#[cfg(target_os = "linux")]
+#[must_use]
+pub fn secret_store_cause(error: &SecretStoreError) -> String {
+    match error {
+        SecretStoreError::NotRunning => "no Secret Service is running (org.freedesktop.secrets)".to_owned(),
+        SecretStoreError::NoDefault => "the Secret Service has no default collection".to_owned(),
+        SecretStoreError::Locked => "the Secret Service's default collection is locked".to_owned(),
+        SecretStoreError::Denied => "the Secret Service's unlock prompt was dismissed".to_owned(),
+        SecretStoreError::PromptFailed => "the Secret Service's unlock prompt closed before it was answered".to_owned(),
+        SecretStoreError::Other { message } => format!("the Secret Service failed: {message}"),
+    }
+}
+
+/// Why Credential Manager couldn't be used, as a clause a sentence takes.
+/// Its errors all arrive as `Other`, with Windows's own words.
+#[cfg(target_os = "windows")]
+#[must_use]
+pub fn secret_store_cause(error: &SecretStoreError) -> String {
+    match error {
+        SecretStoreError::Other { message } => format!("Credential Manager failed: {message}"),
+        SecretStoreError::NotRunning
+        | SecretStoreError::NoDefault
+        | SecretStoreError::Locked
+        | SecretStoreError::Denied
+        | SecretStoreError::PromptFailed => format!("Credential Manager failed: {error}"),
+    }
+}
+
+/// Why the keychain couldn't be used, as a clause a sentence takes.
+#[cfg(target_os = "macos")]
+#[must_use]
+pub fn secret_store_cause(error: &SecretStoreError) -> String {
+    match error {
+        SecretStoreError::NotRunning => "no keychain is available".to_owned(),
+        SecretStoreError::NoDefault => "there's no default keychain".to_owned(),
+        SecretStoreError::Locked => "your keychain is locked".to_owned(),
+        SecretStoreError::Denied => "keychain access was denied".to_owned(),
+        SecretStoreError::PromptFailed => "the keychain's unlock prompt closed before it was answered".to_owned(),
+        SecretStoreError::Other { message } => format!("your keychain failed: {message}"),
     }
 }
 
@@ -1017,6 +1029,49 @@ fn request_cause<'error>(server: &str, cause: impl Into<RequestCause<'error>>) -
     }
 }
 
+// Settings.
+
+/// The title bar's button that opens and closes Settings, and the dialog's
+/// name.
+pub const SETTINGS: &str = "Settings";
+/// The button that closes Settings.
+pub const CLOSE_SETTINGS: &str = "Close settings";
+/// The appearance section, in the list and as its header.
+pub const APPEARANCE: &str = "appearance";
+/// The choice of light or dark.
+pub const MODE: &str = "mode";
+/// Mode light.
+pub const LIGHT: &str = "light";
+/// Mode dark.
+pub const DARK: &str = "dark";
+/// The mode and the motion that follow the desktop.
+pub const SYSTEM: &str = "system";
+/// The line under "mode".
+pub const MODE_LINE: &str = "System follows your desktop.";
+/// The choice of theme.
+pub const THEME: &str = "theme";
+/// The choice of how much moves.
+pub const MOTION: &str = "motion";
+/// Motion full.
+pub const FULL: &str = "full";
+/// Motion reduced.
+pub const REDUCED: &str = "reduced";
+/// The line under "motion".
+pub const MOTION_LINE: &str = "Reduced shows changes at once, without movement.";
+/// The banner's title when settings.json couldn't be read.
+pub const COULDNT_READ_SETTINGS: &str = "couldn't read settings.json";
+/// The banner's title when settings.json couldn't be saved.
+pub const COULDNT_SAVE_SETTINGS: &str = "couldn't save settings.json";
+
+/// The banner for `failure`: its title, and the cause as a sentence.
+#[must_use]
+pub fn settings_failure(failure: &SettingsFailure) -> (&'static str, String) {
+    match failure {
+        SettingsFailure::Read(error) => (COULDNT_READ_SETTINGS, sentence(&error.cause)),
+        SettingsFailure::Write(error) => (COULDNT_SAVE_SETTINGS, sentence(&error.cause)),
+    }
+}
+
 // Updates.
 
 /// The title bar button's label while an update downloads.
@@ -1036,6 +1091,37 @@ pub const FLATPAK_UPDATE_COMMAND: &str = "flatpak update";
 pub const FLATPAK_UPDATE_BEFORE: &str = "loaf is installed with Flatpak. Use ";
 /// The Flatpak popover's line, after the command.
 pub const FLATPAK_UPDATE_AFTER: &str = " to update it.";
+
+/// The updates section of Settings, in its list and over its content.
+pub const UPDATES: &str = "updates";
+/// The button that looks for a newer release.
+pub const CHECK_NOW: &str = "check now";
+
+/// The line under this build's name when nothing newer was found,
+/// `since` ago.
+#[must_use]
+pub fn up_to_date(since: Duration) -> String {
+    let minutes = since.as_secs().div_euclid(60);
+    let hours = minutes.div_euclid(60);
+    let checked = match (hours, minutes) {
+        (0, 0) => "just now".to_owned(),
+        (0, 1) => "1 minute ago".to_owned(),
+        (0, minutes) => format!("{minutes} minutes ago"),
+        (1, _) => "1 hour ago".to_owned(),
+        (hours, _) => format!("{hours} hours ago"),
+    };
+    format!("Up to date. Checked {checked}.")
+}
+
+/// Beside a downloading update's name in Settings: the word, and how much
+/// has arrived where the download says how big it is.
+#[must_use]
+pub fn update_download(progress: DownloadProgress) -> String {
+    match progress {
+        DownloadProgress::Known { percent } => format!("{DOWNLOADING} · {}", update_share(percent)),
+        DownloadProgress::Unknown => DOWNLOADING.to_owned(),
+    }
+}
 
 /// The update popover's title while `version` downloads.
 #[must_use]
@@ -1112,6 +1198,16 @@ mod unit_tests {
             failed_to(CameraStep::Capture),
             "FaceTime HD Camera stopped: Input/output error (os error 5)."
         );
+    }
+
+    #[test]
+    fn a_check_is_dated_in_minutes_then_hours() {
+        let ago = |seconds| up_to_date(Duration::from_secs(seconds));
+        assert_eq!(ago(59), "Up to date. Checked just now.");
+        assert_eq!(ago(60), "Up to date. Checked 1 minute ago.");
+        assert_eq!(ago(5 * 60), "Up to date. Checked 5 minutes ago.");
+        assert_eq!(ago(60 * 60), "Up to date. Checked 1 hour ago.");
+        assert_eq!(ago(3 * 60 * 60), "Up to date. Checked 3 hours ago.");
     }
 
     #[test]

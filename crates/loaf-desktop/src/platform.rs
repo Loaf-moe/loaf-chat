@@ -1,6 +1,7 @@
 //! The desktop's implementations of the core's platform ports.
 
 use alloc::sync::Arc;
+use std::path::Path;
 
 use frust_auth_session::{AuthSessionError, AuthSessionOutcome};
 use loaf_core::core::Platform;
@@ -25,9 +26,11 @@ mod pipewire_video;
 mod pixels;
 #[cfg(target_os = "linux")]
 pub(crate) mod portal;
+pub mod reduced_motion;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub mod screen_capture;
 pub mod secret_store;
+pub mod settings_store;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use self::media_engine::PictureFrames;
@@ -40,14 +43,14 @@ pub const fn carries_calls() -> bool {
     cfg!(not(target_os = "windows"))
 }
 
-/// The ports for this platform, and the frames of the pictures its media
-/// engine's calls carry.
+/// The ports for this platform, its settings kept in `data_dir`, and the
+/// frames of the pictures its media engine's calls carry.
 ///
 /// # Errors
 ///
-/// The keychain couldn't be opened.
+/// The secret store couldn't be opened.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-pub fn ports() -> Result<(Platform, PictureFrames), SecretStoreError> {
+pub fn ports(data_dir: &Path) -> Result<(Platform, PictureFrames), SecretStoreError> {
     let media = media_engine::LiveKitEngine::default();
     let frames = media.picture_frames();
     let platform = Platform {
@@ -57,6 +60,7 @@ pub fn ports() -> Result<(Platform, PictureFrames), SecretStoreError> {
         #[cfg(target_os = "linux")]
         auth_browser: Arc::new(loopback::Loopback::default()),
         media: Arc::new(media),
+        settings: Arc::new(settings_store::SettingsFile::new(data_dir)),
     };
     Ok((platform, frames))
 }
@@ -68,11 +72,12 @@ pub fn ports() -> Result<(Platform, PictureFrames), SecretStoreError> {
 ///
 /// Credential Manager couldn't be opened.
 #[cfg(target_os = "windows")]
-pub fn ports() -> Result<(Platform, PictureFrames), SecretStoreError> {
+pub fn ports(data_dir: &Path) -> Result<(Platform, PictureFrames), SecretStoreError> {
     let platform = Platform {
         secrets: Arc::new(secret_store::Keychain::new()?),
         auth_browser: Arc::new(loopback::Loopback::default()),
         media: Arc::new(no_calls::NoCalls),
+        settings: Arc::new(settings_store::SettingsFile::new(data_dir)),
     };
     Ok((platform, PictureFrames))
 }

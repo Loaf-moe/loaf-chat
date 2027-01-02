@@ -188,7 +188,7 @@ async fn a_session_write_the_secret_store_refuses_keeps_the_old_store() {
     assert_eq!(
         refused,
         Err(PasswordError::CouldntFinish(FinishError::Secrets(
-            SecretStoreError::Unavailable
+            SecretStoreError::Locked
         )))
     );
     assert_relaunch_restores(core, &device, &key).await;

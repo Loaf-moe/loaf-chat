@@ -13,6 +13,7 @@ pub mod call_section;
 pub mod card;
 pub mod checkbox;
 pub mod code;
+pub mod dialog;
 pub mod focus_ring;
 pub mod fonts;
 pub mod heading;
@@ -43,6 +44,7 @@ pub mod switch;
 pub mod tabs;
 pub mod text;
 pub mod theme;
+pub mod theme_picker;
 pub mod tooltip;
 pub mod video;
 pub mod video_grid;
@@ -170,7 +172,13 @@ mod unit_tests {
                                             .child(div().h_32().child(RowList::new(&self.rows))),
                                     )
                                     .child(Divider::Down)
-                                    .child(div().flex_1().child(Divider::Across).child(Progress::new(130, 310))),
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .child(Divider::Across)
+                                            .child(Progress::new(130, 310))
+                                            .child(Progress::indeterminate()),
+                                    ),
                             )),
                     )
                     .child(

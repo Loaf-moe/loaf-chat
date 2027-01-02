@@ -21,7 +21,7 @@ Both slices are this one, and the port is dropped (see "No core port").
 | Mac sandbox | Unsandboxed: Developer ID, hardened runtime, notarised |
 | Linux outside Flatpak | An AppImage that replaces itself |
 | Linux under Flatpak | The Flatpak portal installs the update, then Loaf offers the restart |
-| Settings › updates | Not in this slice. It arrives with the settings screen |
+| Settings › updates | The release the build is, "check now", and the update or failure the title bar and toast show, in Settings (`2027-01-01-appearance-settings-design.md`) |
 | How it is built | The `gpui-updater` crates (approach A below) |
 
 ## Goals
@@ -37,7 +37,6 @@ Both slices are this one, and the port is dropped (see "No core port").
 
 | Left out | Why |
 |---|---|
-| Settings › updates, and "check now" | No settings screen yet |
 | Windows | The Rust app has no Windows build. Dart installs on Windows stay on their last Dart build |
 | Intel Macs | Decided above. An Intel Mac on the Dart app is offered nothing newer |
 | Delta updates, channels, rollback, a forced minimum version | Nothing uses them |
@@ -95,13 +94,15 @@ Everything here is the Updates page of the wires. Nothing new is drawn.
   refuses (a release that adds a permission). *(Confirmed by Chris.)*
 - **macOS has no percentage.** Sparkle does not report download progress,
   so on macOS the downloading popover shows an indeterminate progress bar.
-  *(Decided by Chris.)* Progress has no such state today; the design system
-  session was briefed on 2027-01-01 and specs and draws it. The Mac's
-  downloading state is built once that lands.
+  *(Decided by Chris.)* The design system's Progress has the indeterminate
+  form (a fill a third of the track wide that crosses it once every
+  `duration-proof`, holding in the middle under reduced motion), and the
+  UpdateDownloadingMac boards draw this state.
 - **Restart leaves the call first**, the way quitting does, then installs and
   relaunches. *(My call.)*
-- **A download of unknown size** shows "downloading" with no percentage and
-  no bar, until Progress has an indeterminate state.
+- **A download of unknown size** shows "downloading" with no percentage over
+  the indeterminate bar, on every backend: macOS throughout, and Linux
+  until the first progress arrives and while the update installs.
 - **Where the button sits.** It is the chrome's trailing control
   (`WindowChrome::trailing`), shown on the signed-in shell only. On Linux it
   sits in the title bar before a 1px divider and the window buttons, as the
@@ -196,9 +197,15 @@ An `UpdateDriver` over `ashpd::flatpak`:
     follow `Progress` (running: downloading with the portal's percentage;
     done: ready; failed: failed; ended with nothing to install: up to
     date).
-  - `Update()` refused with `org.freedesktop.DBus.Error.NotSupported` (the
-    release asks for a new permission): stay at "available", which the UI
-    draws as the `flatpak update` popover.
+  - `Update()` refused: stay at "available", which the UI draws as the
+    `flatpak update` popover, with no failure shown. The portal's errors
+    that count as refused are `org.freedesktop.DBus.Error.NotSupported`
+    (the release asks for a new permission, or the desktop has no Access
+    portal), `AccessDenied` (the person said no to Flatpak's "Update loaf?"
+    dialog) and `ServiceUnknown` (the desktop service Flatpak asked to draw
+    that dialog can't, as on a desktop Flatpak doesn't know that has the
+    GNOME portal backend installed). *(Decided by Chris: a desktop that
+    can't ask is configuration, not an error.)*
 - `relaunch`: the portal's `Spawn` with the latest-version flag, then quit.
 - `check`: nothing. The portal keeps its own schedule.
 - **The version** comes from the feed, because the portal speaks in commits.
@@ -213,8 +220,10 @@ An `UpdateDriver` over `ashpd::flatpak`:
 
 - `features/shell`: an update button in the window chrome and its popover,
   drawn with `ui/` components only (`IconButton`, `Popover`, `Progress`,
-  `Button`, `Banner`, `CodeSentence`). The Lucide `rotate-cw` icon, the one
-  the wire draws, joins the icon set.
+  `Button`, `Banner`, `CodeSentence`). The button's icon follows its
+  state, as the wires draw it: Lucide `download` while an update downloads
+  or waits on Flatpak, and `rotate-cw`, the restart, once one is in place.
+  `download` is also the icon of Settings › updates.
 - The app's `Updates` global follows the updater and holds what the UI
   reads: the notice, the failure to show, and which version's banner was
   dismissed. The UI observes the global only.

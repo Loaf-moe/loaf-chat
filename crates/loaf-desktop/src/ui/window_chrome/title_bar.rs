@@ -82,7 +82,7 @@ impl RenderOnce for TitleBar {
             .flex_col()
             .child(
                 gpui_component::TitleBar::new()
-                    .h(px(HEIGHT))
+                    .h(HEIGHT)
                     .bg(gpui::transparent_black())
                     .border_0()
                     .children(trailing),

@@ -14,6 +14,7 @@ use core::str::FromStr;
 use core::time::Duration;
 use std::env;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use gpui::{App, AppContext as _, BorrowAppContext as _, Entity, Global, Subscription};
 use gpui_updater::{AppcastSource, EngineConfig, UpdateStatus, Updater, Verification};
@@ -36,6 +37,10 @@ pub struct Updates {
     updater: Entity<Updater>,
     /// How this build updates.
     backend: UpdateBackend,
+    /// The release this build is.
+    current: Version,
+    /// When the updater last found nothing newer.
+    checked: Option<SystemTime>,
     /// The newest release the updater has named.
     version: Option<Version>,
     /// The step a failure would be in.
@@ -51,9 +56,9 @@ pub struct Updates {
 impl Global for Updates {}
 
 impl Updates {
-    /// Keeps `updater` as the app's, for a build that updates through
-    /// `backend`, and follows what it does.
-    pub fn follow(updater: Entity<Updater>, backend: UpdateBackend, cx: &mut App) {
+    /// Keeps `updater` as the app's, for a build of `release` that updates
+    /// through `backend`, and follows what it does.
+    pub fn follow(updater: Entity<Updater>, backend: UpdateBackend, release: &ReleaseVersion, cx: &mut App) {
         let following = cx.observe(&updater, |_, cx| {
             // Every change of the updater is a change of this global, so
             // what draws from it observes one thing.
@@ -62,6 +67,8 @@ impl Updates {
         cx.set_global(Self {
             updater,
             backend,
+            current: release.version().clone(),
+            checked: None,
             version: None,
             step: FailedStep::Downloading,
             failure: None,
@@ -100,17 +107,24 @@ impl Updates {
                     self.failure = Some((failure, version));
                 }
             }
-            // In place, or nothing newer: what failed no longer matters.
-            UpdateStatus::Staged(_) | UpdateStatus::UpToDate => self.failure = None,
-            UpdateStatus::Idle
-            | UpdateStatus::Checking
-            | UpdateStatus::Available(_)
+            // In place: what failed no longer matters.
+            UpdateStatus::Staged(_) => self.failure = None,
+            // Nothing newer, so nothing failed either.
+            UpdateStatus::UpToDate => {
+                self.failure = None;
+                self.checked = Some(SystemTime::now());
+            }
+            // Looking again doesn't undo what the last look found.
+            UpdateStatus::Idle | UpdateStatus::Checking => {}
+            UpdateStatus::Available(_)
             | UpdateStatus::Downloading {
                 downloaded: _,
                 total: _,
             }
             | UpdateStatus::Installing
-            | _ => {}
+            // Something newer was found, or the look failed: the build is
+            // no longer known to be up to date.
+            | _ => self.checked = None,
         }
         if !matches!(*status, UpdateStatus::Staged(_) | UpdateStatus::Errored(_)) {
             self.step = FailedStep::Downloading;
@@ -122,6 +136,47 @@ impl Updates {
     pub fn notice(&self, cx: &App) -> Option<UpdateNotice> {
         let updater = self.updater.read(cx);
         UpdateNotice::of(&self.backend, updater.status(), self.version.as_ref())
+    }
+
+    /// The release this build is.
+    #[must_use]
+    pub const fn current(&self) -> &Version {
+        &self.current
+    }
+
+    /// When the updater last found nothing newer than this build.
+    #[must_use]
+    pub const fn checked(&self) -> Option<SystemTime> {
+        self.checked
+    }
+
+    /// Whether the updater is looking for a newer release now.
+    #[must_use]
+    pub fn is_checking(&self, cx: &App) -> bool {
+        matches!(*self.updater.read(cx).status(), UpdateStatus::Checking)
+    }
+
+    /// Whether this build looks for a release when asked to. A Flatpak is
+    /// told of one by the portal, which takes no asking.
+    #[must_use]
+    pub fn checks_when_asked(&self) -> bool {
+        self.backend != UpdateBackend::Flatpak
+    }
+
+    /// Looks for a newer release now. Sparkle looks as it does on its own
+    /// schedule, which shows none of its own windows.
+    pub fn check(cx: &mut App) {
+        let Some(updater) = cx.try_global::<Self>().map(|known| known.updater.clone()) else {
+            return;
+        };
+        updater.update(cx, |updater, cx| {
+            #[cfg(target_os = "macos")]
+            if let Some(sparkle) = updater.driver_mut::<gpui_updater_sparkle::SparkleDriver>() {
+                sparkle.check_in_background();
+                return;
+            }
+            updater.check(cx);
+        });
     }
 
     /// The failure the person should know of, and the release it is of.
@@ -171,13 +226,13 @@ pub fn start(cx: &mut App) {
     match backend {
         UpdateBackend::Sparkle => {
             if let Some(updater) = sparkle_updater(cx) {
-                Updates::follow(updater, backend, cx);
+                Updates::follow(updater, backend, &release, cx);
             }
         }
         UpdateBackend::Flatpak => start_flatpak_updater(release, cx),
         UpdateBackend::AppImage { file } => {
             let updater = engine_updater(FEED_URL, SPARKLE_PUBLIC_KEY, &release, &file, cx);
-            Updates::follow(updater, UpdateBackend::AppImage { file }, cx);
+            Updates::follow(updater, UpdateBackend::AppImage { file }, &release, cx);
         }
     }
 }
@@ -293,7 +348,7 @@ fn start_flatpak_updater(release: ReleaseVersion, cx: &mut App) {
         let driver = FlatpakDriver::new(portal, read_version, quit_app, executor);
         cx.update(|cx| {
             let updater = cx.new(|cx| Updater::with_driver(driver, cx));
-            Updates::follow(updater, UpdateBackend::Flatpak, cx);
+            Updates::follow(updater, UpdateBackend::Flatpak, &release, cx);
         });
         // The portal has started the new app: this one makes way for it.
         if quits.recv().await.is_some() {

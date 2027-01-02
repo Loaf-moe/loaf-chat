@@ -6,3 +6,5 @@ pub mod auth_browser;
 pub mod media_engine;
 /// Where the platform keeps secrets.
 pub mod secret_store;
+/// Where the app's own settings are kept.
+pub mod settings_store;

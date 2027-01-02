@@ -13,7 +13,9 @@ use tokio::task::{JoinError, JoinHandle};
 use crate::ports::auth_browser::AuthBrowser;
 use crate::ports::media_engine::MediaEngine;
 use crate::ports::secret_store::SecretStore;
+use crate::ports::settings_store::SettingsStore;
 use crate::session::Session;
+use crate::settings::Settings;
 
 /// What the core needs from the shell to start.
 pub struct CoreConfig {
@@ -29,6 +31,7 @@ pub struct Platform {
     pub secrets: Arc<dyn SecretStore>,
     pub auth_browser: Arc<dyn AuthBrowser>,
     pub media: Arc<dyn MediaEngine>,
+    pub settings: Arc<dyn SettingsStore>,
 }
 
 /// Whether the app is on screen, as the shell reports it.
@@ -47,6 +50,8 @@ pub enum AppState {
 pub struct Core {
     /// Signing in, the session's state and signing out.
     session: Arc<Session>,
+    /// The app's own settings.
+    settings: Arc<Settings>,
 }
 
 /// The core couldn't start.
@@ -70,9 +75,11 @@ impl Core {
     pub async fn start(config: CoreConfig) -> Result<Arc<Self>, StartError> {
         let runtime = Arc::new(CoreRuntime::new().map_err(StartError::Runtime)?);
         let session_runtime = Arc::clone(&runtime);
+        let settings_runtime = Arc::clone(&runtime);
         runtime
             .run_to_end(async move {
                 create_dir_all(&config.data_dir).await.map_err(StartError::DataDir)?;
+                let settings = Arc::new(Settings::read(settings_runtime, Arc::clone(&config.platform.settings)).await);
                 let session = Arc::new(Session::new(
                     session_runtime,
                     config.platform,
@@ -80,7 +87,7 @@ impl Core {
                     config.data_dir,
                 ));
                 session.restore_stored_session().await;
-                Ok(Arc::new(Self { session }))
+                Ok(Arc::new(Self { session, settings }))
             })
             .await
     }
@@ -90,6 +97,12 @@ impl Core {
     #[must_use]
     pub const fn session(&self) -> &Arc<Session> {
         &self.session
+    }
+
+    /// The app's own settings, kept apart from any account.
+    #[must_use]
+    pub const fn settings(&self) -> &Arc<Settings> {
+        &self.settings
     }
 }
 

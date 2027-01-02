@@ -4018,6 +4018,7 @@ dependencies = [
  "unicode-segmentation",
  "web-sys",
  "wgpu",
+ "yeslogic-fontconfig-sys",
  "zed-font-kit",
 ]
 
@@ -5656,6 +5657,7 @@ dependencies = [
  "secret-service",
  "security-framework",
  "semver",
+ "serde",
  "serde_json",
  "sync_wrapper",
  "tempfile",
@@ -5670,6 +5672,7 @@ dependencies = [
  "windows-native-keyring-store",
  "wiremock",
  "yuv",
+ "zbus 5.19.0",
  "zbus-secret-service-keyring-store",
 ]
 

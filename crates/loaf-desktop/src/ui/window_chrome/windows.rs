@@ -64,7 +64,7 @@ mod unit_tests {
         let window = cx.update(|window, _| window.viewport_size());
         // The window buttons come after it.
         assert!(control.right() <= window.width - SPACE_2);
-        assert!(control.bottom() <= px(HEIGHT));
+        assert!(control.bottom() <= HEIGHT);
         cx.simulate_click(control.center(), Modifiers::none());
         assert_eq!(page.read_with(cx, |page, _| page.clicks), 1);
     }

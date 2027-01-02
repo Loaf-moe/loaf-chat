@@ -20,18 +20,17 @@ mod password;
 #[cfg(test)]
 mod restore_error;
 #[cfg(test)]
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-mod share;
-// The updater the tests script: only the call stack's systems update.
+mod scripted_updates;
+#[cfg(test)]
+mod settings;
 #[cfg(test)]
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-mod scripted_updates;
+mod share;
 #[cfg(test)]
 mod sign_in;
 #[cfg(test)]
 mod support;
 #[cfg(test)]
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod updates;
 #[cfg(test)]
 #[cfg(any(target_os = "macos", target_os = "linux"))]

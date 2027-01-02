@@ -205,21 +205,32 @@ GPUI's wgpu renderer (Linux) declared a video pipeline but never drew it, and
 
 - adds `VideoStream`, `VideoFrame` and `I420Planes` to `gpui-pre`. A frame
   wraps the decoder's buffer without copying and is validated when made, so the
-  renderer cannot read out of bounds. `surface(frame)` and
-  `Window::paint_video_frame` work off Apple platforms;
-- implements the draw in `gpui-pre-wgpu` (`wgpu_video.rs`): three `R8Unorm`
-  textures per stream, re-uploaded only on a new frame generation, the
-  decoder's stride passed to `write_texture` as it is; per-draw bounds, clip
-  and colour matrix in a dynamic-offset uniform; streams not painted in a frame
-  evicted; YUV→RGB in the shader for BT.601 or BT.709, limited or full range.
+  renderer cannot read out of bounds. `surface()` takes a `SurfaceSource`: a
+  `CVPixelBuffer` on Apple platforms, or a `VideoFrame` on every platform,
+  drawn through `Window::paint_surface_source`. A surface can be mirrored and
+  has rounded corners; a frame carries the `VideoRotation` that shows it
+  upright;
+- draws frames in `gpui-pre-wgpu` (`wgpu_video.rs`) and `gpui-pre-apple`
+  (`metal_video.rs`): three `R8Unorm` textures per stream, refilled only on a
+  new frame generation, streams not painted in a frame freed; YUV→RGB in the
+  shader for BT.601 or BT.709, limited or full range. On wgpu the decoder's
+  stride goes to `write_texture` as it is, and per-draw bounds, clip and colour
+  matrix sit in a dynamic-offset uniform.
 
 It also has the text systems draw emoji with a colour font the app embeds
 (`docs/superpowers/specs/2026-12-22-emoji-appearance-design.md`): in
 `gpui-pre-apple`, an embedded font can be a fallback and any colour font is
 painted in its colours; in `gpui-pre-wgpu`, an emoji font is kept as a
 fallback, draws whole keycaps, and replaces an installed font of its name.
-This part is in the tree; the video part, and `vendor/gpui-pre` with it,
-is not yet.
+
+On Linux, `gpui-pre-wgpu`'s text system also follows the fonts and the
+machine: a variable font is laid out and drawn at the weight asked for, held
+to its weight axis; a fallback family draws in its face nearest the text's
+weight; `.SystemUIFont` is the family fontconfig picks for `sans-serif`; and
+antialiasing (off, grayscale, or subpixel in rgb or bgr order) and hinting are
+what fontconfig's rules give the default pattern. The text system rasterises
+subpixel masks in that order, so the renderer ignores the order GPUI's Linux
+backends report (`Xft.rgba` on X11, the output's subpixel on Wayland).
 
 It lives in `vendor/gpui-pre`, `vendor/gpui-pre-apple`,
 `vendor/gpui-pre-wgpu` and `vendor/gpui-pre-windows` (which only fills in
@@ -233,9 +244,12 @@ same primitive as part of the calls feature.
 
 The vendored crates' own test targets cannot build outside Zed's monorepo
 (they read its assets and dev-dependencies), so the fork's tests live in a
-workspace crate of ours, `crates/gpui-fork-tests`: the emoji tests against
-each text system, and frame validation and naga validation of the shaders the
-renderer compiles, ported from the PoC's `tests/patch.rs`. The PoC's measurement scripts stay in the PoC.
+workspace crate of ours, `crates/gpui-fork-tests`: the text-system tests
+(emoji against each text system; on Linux weights, the system UI font and
+fontconfig's rendering), frame validation and naga validation of the shaders
+the wgpu renderer compiles, ported from the PoC's `tests/patch.rs`, and, on
+macOS, colour-bar frames drawn by both renderers. The PoC's measurement
+scripts stay in the PoC.
 
 ## 4. iOS
 
@@ -290,6 +304,7 @@ shell.
 |---|---|---|
 | `SecretStore` | `get`, `set`, `delete` | sign-in |
 | `AuthBrowser` | `redirect_uri()`, `authenticate(url) -> Result<Url, AuthBrowserError>` | sign-in |
+| `SettingsStore` | `read() -> Result<Option<AppSettings>, SettingsReadError>`, `write(AppSettings) -> Result<(), SettingsWriteError>` | appearance settings |
 | `Notifications` | `permission() -> Granted / Denied / NotApplicable`, `show(Notice)`, `withdraw(room)`, `open_settings()` | notifications |
 | `Sound` | `chime()` | notifications |
 | `PushRegistration` | `register() -> Option<PushToken>`, `unregister()` | iOS push |

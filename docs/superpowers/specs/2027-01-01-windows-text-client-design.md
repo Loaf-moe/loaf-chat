@@ -57,6 +57,13 @@ Windows users run what it builds.
   closed. So on Windows the core tries a store's delete up to 20 times,
   50 ms apart (`delete_store` in `loaf-core`'s `session/lifecycle.rs`).
   The first run on the runner showed it: a failed sign-in left its store.
+- Settings (merged from `rust`, 2027-01-02) work on Windows: the settings
+  file is in the data folder, the shortcut is `ctrl-,`, and with no
+  updater the screen lists no updates. Reduced motion is read in
+  `platform/reduced_motion.rs` beside the other systems' reads. Every
+  Credential Manager error arrives as `Other`, so its sentence is
+  "Credential Manager failed: <Windows's words>". The scripted-updater
+  tests run on Windows too.
 - `windows:test` runs past a failing test, so one cold run shows every
   failure.
 - The Windows exe links Microsoft's C runtime statically (`+crt-static`

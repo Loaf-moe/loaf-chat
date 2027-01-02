@@ -21,7 +21,10 @@ mod test_support;
 pub mod ui;
 mod updates;
 
-pub use bridge::{Bridge, BridgeError, Latest, ObservedCall, ObservedProfile, ObservedRows, ObservedSync};
+pub use bridge::{
+    Bridge, BridgeError, Latest, ObservedCall, ObservedProfile, ObservedRows, ObservedSettings, ObservedSync,
+};
+pub use features::settings::SETTINGS_KEYSTROKE;
 pub use features::sign_in::LOAF_MOE;
 pub use platform::PictureFrames;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
