@@ -78,7 +78,10 @@ signature changes with every build. A Developer ID build does not.
      `flatpak update` popover;
    - the monitor's first signal: is an update that was already pending at
      launch reported, or only ones that arrive later.
-3. **The title bar button on Linux**, on a desktop with buttons at the right
+3. **A call joined from inside the Flatpak.** A call's sound goes through
+   PipeWire, which the manifest's `--filesystem=xdg-run/pipewire-0` lets in.
+   Nobody has joined a call from the sandboxed build.
+4. **The title bar button on Linux**, on a desktop with buttons at the right
    (GNOME, KDE), one with none, and a tiler with no title bar.
 
 ## Limits worth knowing
