@@ -56,6 +56,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/rust' }}
+          # A cold run is an hour of building: a failing test keeps the cache.
+          cache-on-failure: true
       - run: mise run dependencies
       - run: mise run windows:lint
       - if: ${{ !cancelled() }}
