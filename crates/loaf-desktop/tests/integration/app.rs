@@ -9,7 +9,7 @@ use loaf_core::session::SessionState;
 use loaf_desktop::Bridge;
 use loaf_desktop::messages;
 use loaf_desktop::refocus;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 use loaf_desktop::{Failure, init, open_window};
 
 use crate::support::{Homeserver, Ports, button, click, error_banner, is_shown, open_app, wait_for};
@@ -79,7 +79,7 @@ fn the_window_follows_a_session_changed_outside_it(cx: &mut TestAppContext) {
     wait_for(cx, &button(messages::USE_A_PASSWORD));
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 #[gpui::test]
 fn the_sign_in_page_has_the_window_chrome(cx: &mut TestAppContext) {
     let ports = Ports::new();
@@ -89,7 +89,7 @@ fn the_sign_in_page_has_the_window_chrome(cx: &mut TestAppContext) {
     assert!(is_shown(cx, "window chrome"));
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 #[gpui::test]
 fn the_failure_face_has_the_window_chrome(cx: &mut TestAppContext) {
     let failure = Failure {

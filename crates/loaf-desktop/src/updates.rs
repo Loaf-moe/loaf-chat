@@ -215,8 +215,11 @@ impl Updates {
     }
 }
 
-/// Starts the updater this build has, if it has one.
+/// Starts the updater this build has, if it has one. Windows's has none.
 pub fn start(cx: &mut App) {
+    if cfg!(target_os = "windows") {
+        return;
+    }
     let Some((release, backend)) = UpdateBackend::for_build(&Surroundings::read()) else {
         return;
     };

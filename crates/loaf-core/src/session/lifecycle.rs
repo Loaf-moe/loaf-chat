@@ -13,7 +13,7 @@ use rand::distr::{Alphanumeric, SampleString as _};
 use tokio::fs::{read_dir, remove_dir_all};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinHandle;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 use url::Url;
 
 use super::error::{DiscoverError, Ended, FinishError, NotStarted, RestoreError};
@@ -727,19 +727,33 @@ impl Session {
     }
 
     /// Deletes the store `name`; one that isn't there is already deleted.
+    ///
+    /// Windows refuses to delete a file that is open, and matrix-sdk closes
+    /// each SQLite connection on a blocking thread a moment after
+    /// [`MatrixClient::close_stores`] returns. So there a failed delete is
+    /// tried [`DELETE_TRIES`] times, [`DELETE_RETRY_WAIT`] apart. What is
+    /// left after the last try goes at the next launch or accepted sign-in.
     async fn delete_store(&self, name: &StoreName) {
-        // ponytail: one try. A store closed just before can hold a file
-        // open for a moment more, which fails the delete on Windows; the
-        // next launch or accepted sign-in deletes what is left. Retry here if
-        // Windows shows it.
-        match remove_dir_all(self.store_path(name)).await {
-            Err(error) if error.kind() != ErrorKind::NotFound => {
-                tracing::warn!(%error, store = name.as_str(), "couldn't delete a Matrix store");
+        let path = self.store_path(name);
+        for tries_left in (0..DELETE_TRIES).rev() {
+            match remove_dir_all(&path).await {
+                Ok(()) => return,
+                Err(error) if error.kind() == ErrorKind::NotFound => return,
+                Err(_) if tries_left > 0 => sleep(DELETE_RETRY_WAIT).await,
+                Err(error) => {
+                    tracing::warn!(%error, store = name.as_str(), "couldn't delete a Matrix store");
+                }
             }
-            Ok(()) | Err(_) => {}
         }
     }
 }
+
+/// How many times a store's delete is tried: more than once only on
+/// Windows, where a file that is still open fails it.
+const DELETE_TRIES: u32 = if cfg!(target_os = "windows") { 20 } else { 1 };
+
+/// The wait between two tries of a store's delete.
+const DELETE_RETRY_WAIT: Duration = Duration::from_millis(50);
 
 /// Follows the client's token changes for as long as it is kept: writes
 /// refreshed tokens, trying again until the secret store takes them, and

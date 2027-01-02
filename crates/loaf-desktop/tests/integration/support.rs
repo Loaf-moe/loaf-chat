@@ -1,9 +1,7 @@
 //! What every integration test starts from: a homeserver on a local port,
 //! the core's fake ports, and the app's window opened on them.
 
-use alloc::rc::Rc;
 use alloc::sync::Arc;
-use core::cell::{Cell, RefCell};
 use core::future::Future;
 use core::net::Ipv4Addr;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -12,11 +10,7 @@ use std::sync::Mutex;
 use std::thread::sleep;
 use std::time::Instant;
 
-use gpui::{
-    AppContext as _, Bounds, Modifiers, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
-    point, px,
-};
-use gpui_updater::{Asset, DriverEvent, DriverEvents, ErrorKind, Release, UpdateDriver, UpdateError, Updater};
+use gpui::{Bounds, Modifiers, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px};
 use loaf_core::core::{AppState, CoreConfig, Platform};
 use loaf_core::fakes::{FakeMediaEngine, FakeSecretStore, FakeSettingsStore, ScriptedAuthBrowser};
 use loaf_core::ports::secret_store::SecretStore as _;
@@ -26,7 +20,7 @@ use loaf_core::test_support::{
     HeldResponse, RoomListAnswer, SLIDING_SYNC_PATH, SyncedRoom, break_sync_setup, mount_sliding_sync,
     room_list_answer, room_list_sync,
 };
-use loaf_desktop::{Bridge, PictureFrames, UpdateBackend, Updates, init, open_window};
+use loaf_desktop::{Bridge, PictureFrames, init, open_window};
 use matrix_sdk::test_utils::mocks::MatrixMockServer;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -372,7 +366,11 @@ impl Ports {
             settings: Arc::new(FakeSettingsStore::new()),
             browser: ScriptedAuthBrowser::new(Url::parse(REDIRECT).unwrap()),
             media: FakeMediaEngine::new(),
+            #[cfg(not(target_os = "windows"))]
             frames: PictureFrames::default(),
+            // Windows's build has no pictures, and its frames nothing to make.
+            #[cfg(target_os = "windows")]
+            frames: PictureFrames,
             data_dir: TempDir::new().unwrap(),
             runtime: Runtime::new().unwrap(),
         }
@@ -674,7 +672,7 @@ fn scroll_down(cx: &mut VisualTestContext, position: Point<Pixels>) {
 #[cfg(target_os = "macos")]
 const CLEAR_FIELD: &str = "cmd-a backspace";
 /// Select all, then delete, as gpui-component binds it on each OS.
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 const CLEAR_FIELD: &str = "ctrl-a backspace";
 
 /// Replaces the text of the field named `field` the way a person does:
@@ -683,91 +681,4 @@ pub fn type_into(cx: &mut VisualTestContext, field: &str, text: &str) {
     click(cx, &self::field(field));
     cx.simulate_keystrokes(CLEAR_FIELD);
     cx.simulate_input(text);
-}
-
-/// What a test runs when the app asks the driver to relaunch.
-type AtRelaunch = Box<dyn Fn()>;
-
-/// The release the app under test runs as.
-pub const RUNNING_RELEASE: &str = "0.2.0";
-
-/// An updater whose driver does what a test says: the test emits the
-/// driver's events and reads what the app asked of it.
-#[derive(Clone, Default)]
-pub struct ScriptedUpdates {
-    /// Where the driver's events go, once the updater has started it.
-    events: Rc<RefCell<Option<DriverEvents>>>,
-    /// How many times the app asked the driver to check.
-    checks: Rc<Cell<usize>>,
-    /// How many times the app asked the driver to relaunch.
-    relaunches: Rc<Cell<usize>>,
-    /// Run at each relaunch.
-    at_relaunch: Rc<RefCell<Option<AtRelaunch>>>,
-}
-
-impl UpdateDriver for ScriptedUpdates {
-    fn start(&mut self, events: DriverEvents) {
-        *self.events.borrow_mut() = Some(events);
-    }
-
-    fn check(&mut self) {
-        self.checks.set(self.checks.get().saturating_add(1));
-    }
-
-    fn install(&mut self) {}
-
-    fn relaunch(&mut self) {
-        self.relaunches.set(self.relaunches.get().saturating_add(1));
-        if let Some(act) = self.at_relaunch.borrow().as_ref() {
-            act();
-        }
-    }
-
-    fn cancel(&mut self) {}
-}
-
-impl ScriptedUpdates {
-    /// Gives the app an updater for a build that updates through `backend`.
-    pub fn give_the_app(cx: &mut VisualTestContext, backend: UpdateBackend) -> Self {
-        let script = Self::default();
-        let driver = script.clone();
-        cx.update(|_, cx| {
-            let updater = cx.new(|cx| Updater::with_driver(driver, cx));
-            Updates::follow(updater, backend, &RUNNING_RELEASE.parse().unwrap(), cx);
-        });
-        cx.run_until_parked();
-        script
-    }
-
-    /// Has the driver report `event`.
-    pub fn emit(&self, cx: &mut VisualTestContext, event: DriverEvent) {
-        self.events.borrow().as_ref().unwrap().emit(event);
-        cx.run_until_parked();
-    }
-
-    /// Has the driver find release `version`.
-    pub fn find(&self, cx: &mut VisualTestContext, version: &str) {
-        let asset = Asset::new("Loaf-Chat.AppImage", "https://example.org/Loaf-Chat.AppImage", 100);
-        self.emit(cx, DriverEvent::Found(Release::new(version.parse().unwrap(), asset)));
-    }
-
-    /// Has the driver fail with an error of `kind`.
-    pub fn fail(&self, cx: &mut VisualTestContext, kind: ErrorKind) {
-        self.emit(cx, DriverEvent::Failed(UpdateError::new(kind, "scripted")));
-    }
-
-    /// How many times the app asked the driver to check.
-    pub fn checks(&self) -> usize {
-        self.checks.get()
-    }
-
-    /// How many times the app asked the driver to relaunch.
-    pub fn relaunches(&self) -> usize {
-        self.relaunches.get()
-    }
-
-    /// Runs `act` each time the app asks the driver to relaunch.
-    pub fn at_relaunch(&self, act: impl Fn() + 'static) {
-        *self.at_relaunch.borrow_mut() = Some(Box::new(act));
-    }
 }

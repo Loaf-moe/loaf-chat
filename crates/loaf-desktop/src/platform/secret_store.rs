@@ -1,5 +1,5 @@
-//! The session's secrets in the OS keychain: the macOS Keychain, or the
-//! Secret Service on Linux.
+//! The session's secrets in the OS keychain: the macOS Keychain, the
+//! Secret Service on Linux, or Credential Manager on Windows.
 
 use alloc::sync::Arc;
 use core::error::Error as StdError;
@@ -14,6 +14,8 @@ use secret_service::Error as Service;
 #[cfg(target_os = "macos")]
 use security_framework::base::Error as Status;
 use tokio::task::spawn_blocking;
+#[cfg(target_os = "windows")]
+use windows_native_keyring_store::Store;
 #[cfg(target_os = "linux")]
 use zbus::fdo;
 #[cfg(target_os = "linux")]
@@ -25,7 +27,7 @@ use crate::identity::BUNDLE_ID;
 const SERVICE: &str = BUNDLE_ID;
 
 /// Generic passwords in the login keychain (or the default Secret Service
-/// collection), one per key, under one service.
+/// collection, or Credential Manager), one per key, under one service.
 pub struct Keychain {
     /// The OS keychain.
     store: Arc<CredentialStore>,
@@ -163,6 +165,13 @@ pub fn service_error(error: &Service) -> Option<SecretStoreError> {
 #[cfg(target_os = "linux")]
 fn platform_error(error: &(dyn StdError + Send + Sync + 'static)) -> Option<SecretStoreError> {
     error.downcast_ref::<Service>().and_then(service_error)
+}
+
+/// No case of the port's for a Credential Manager error: the store keeps
+/// the Windows error code inside a type of its own.
+#[cfg(target_os = "windows")]
+const fn platform_error(_error: &(dyn StdError + Send + Sync + 'static)) -> Option<SecretStoreError> {
+    None
 }
 
 #[cfg(test)]

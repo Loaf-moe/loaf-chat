@@ -1,5 +1,6 @@
 # Every pull request and every push to rust: lints and tests on one Linux
-# runner. Each step is a mise task and runs the same on your machine.
+# runner, and the Windows build, lints and tests on one Windows runner. Each
+# step is a mise task and runs the same on your machine.
 name: ci
 
 on:
@@ -39,3 +40,33 @@ jobs:
         run: mise run build
       - if: ${{ !cancelled() }}
         run: mise run test
+
+  windows:
+    runs-on: windows-latest
+    # No cache is saved until this lands on rust, so every run is cold: lint
+    # 6 minutes, the release build 19, and over 22 for the tests.
+    timeout-minutes: 90
+    env:
+      # AWS-LC's assembly comes assembled, so the runner needs no NASM.
+      AWS_LC_SYS_PREBUILT_NASM: 1
+    steps:
+      - uses: actions/checkout@v4
+      # v2 unpacks mise with unzip, which the Windows runner doesn't have.
+      - uses: jdx/mise-action@v5
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/rust' }}
+      - run: mise run dependencies
+      - run: mise run windows:lint
+      - if: ${{ !cancelled() }}
+        run: mise run windows:build
+      - if: ${{ !cancelled() }}
+        run: mise run windows:test
+      - if: ${{ !cancelled() }}
+        run: mise run windows:test:keychain
+      # The build the Windows testers run.
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: loaf-chat-windows
+          path: target/release/loaf-desktop.exe

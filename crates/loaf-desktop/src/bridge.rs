@@ -19,7 +19,7 @@ use loaf_core::session::{Account, Ended, Profile, SessionState, UserId};
 use loaf_core::settings::{Settings, SettingsState};
 use loaf_core::timeline::{QueueError, Timeline, TimelineRow, TimelineState, Unsent};
 
-use crate::platform::media_engine::PictureFrames;
+use crate::platform::PictureFrames;
 use crate::ui::message_list::ListChange;
 
 /// The running core.

@@ -79,8 +79,11 @@ pub fn couldnt_create_data_folder(folder: &Path) -> String {
 #[cfg(target_os = "linux")]
 pub const COULDNT_OPEN_SECRET_STORE: &str = "couldn't reach the Secret Service";
 /// The heading when the keychain couldn't be opened.
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 pub const COULDNT_OPEN_SECRET_STORE: &str = "couldn't open your keychain";
+/// The heading when Credential Manager couldn't be opened.
+#[cfg(target_os = "windows")]
+pub const COULDNT_OPEN_SECRET_STORE: &str = "couldn't open Credential Manager";
 /// The heading when the app's runtime couldn't start.
 pub const LOAF_COULDNT_START: &str = "loaf couldn't start";
 
@@ -338,8 +341,23 @@ pub fn secret_store_cause(error: &SecretStoreError) -> String {
     }
 }
 
+/// Why Credential Manager couldn't be used, as a clause a sentence takes.
+/// Its errors all arrive as `Other`, with Windows's own words.
+#[cfg(target_os = "windows")]
+#[must_use]
+pub fn secret_store_cause(error: &SecretStoreError) -> String {
+    match error {
+        SecretStoreError::Other { message } => format!("Credential Manager failed: {message}"),
+        SecretStoreError::NotRunning
+        | SecretStoreError::NoDefault
+        | SecretStoreError::Locked
+        | SecretStoreError::Denied
+        | SecretStoreError::PromptFailed => format!("Credential Manager failed: {error}"),
+    }
+}
+
 /// Why the keychain couldn't be used, as a clause a sentence takes.
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 #[must_use]
 pub fn secret_store_cause(error: &SecretStoreError) -> String {
     match error {
@@ -413,6 +431,9 @@ pub fn join_unavailable(name: &str) -> String {
 
 /// A voice channel's pane with nobody in its call.
 pub const NOBODY_IN_CALL: &str = "Nobody is in this call.";
+
+/// A voice channel's pane in a build that carries no calls.
+pub const CALLS_NOT_ON_WINDOWS: &str = "Calls aren't on Windows yet.";
 
 /// Under the first people in a voice channel's call: how many more are in
 /// it.

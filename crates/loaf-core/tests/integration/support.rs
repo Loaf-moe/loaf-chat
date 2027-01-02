@@ -7,7 +7,7 @@ use core::time::Duration;
 use std::fs::read_dir;
 #[cfg(target_os = "linux")]
 use std::fs::read_link;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 #[cfg(target_os = "macos")]
 use std::process::{self, Command};
 use std::sync::Mutex;
@@ -292,7 +292,7 @@ impl TestDevice {
             .canonicalize()
             .unwrap()
             .join(self.store_dir().file_name().unwrap());
-        open_files().iter().any(|open_file| open_file.starts_with(&store_dir))
+        holds_a_file_open_in(&store_dir)
     }
 
     /// The store and the session are still on the device.
@@ -357,8 +357,10 @@ pub async fn launch_and_discover_oauth(homeserver: &MockHomeserver, device: &Tes
 /// `device` launched and signed in as alice by password on `homeserver`.
 pub async fn launch_signed_in(homeserver: &MockHomeserver, device: &TestDevice) -> Arc<Core> {
     homeserver.mount_password_login().await;
-    let (core, password) = launch_and_discover_password(homeserver, device).await;
-    password.sign_in("alice", PASSWORD).await.unwrap();
+    // Launching and signing in are large futures; boxed, they stay out of
+    // every test's own.
+    let (core, password) = Box::pin(launch_and_discover_password(homeserver, device)).await;
+    Box::pin(password.sign_in("alice", PASSWORD)).await.unwrap();
     core
 }
 
@@ -420,6 +422,37 @@ pub fn is_signed_out(core: &Core) -> bool {
 /// signed in, or signed out with no such reason.
 pub fn restore_error(core: &Core) -> Option<RestoreError> {
     signed_out_state(core)?.restore_error()
+}
+
+/// Whether this process holds a file in `dir` open.
+#[cfg(not(target_os = "windows"))]
+fn holds_a_file_open_in(dir: &Path) -> bool {
+    open_files().iter().any(|open_file| open_file.starts_with(dir))
+}
+
+/// Whether a file in `dir` is held open. Windows opens a file that nobody
+/// else may read or write only when nobody holds it, and fails with a
+/// sharing violation when somebody does. The open leaves the file free to
+/// delete, so it never stands in the way of a store's removal.
+#[cfg(target_os = "windows")]
+fn holds_a_file_open_in(dir: &Path) -> bool {
+    use std::fs::OpenOptions;
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    /// `FILE_SHARE_DELETE`.
+    const SHARE_DELETE: u32 = 0x4;
+    /// `ERROR_SHARING_VIOLATION`.
+    const SHARING_VIOLATION: i32 = 32;
+
+    read_dir(dir).is_ok_and(|files| {
+        files.flatten().any(|file| {
+            OpenOptions::new()
+                .read(true)
+                .share_mode(SHARE_DELETE)
+                .open(file.path())
+                .is_err_and(|error| error.raw_os_error() == Some(SHARING_VIOLATION))
+        })
+    })
 }
 
 /// The real paths of the files this process holds open, from `/proc`.

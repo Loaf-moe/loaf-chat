@@ -147,16 +147,22 @@ impl From<FileSettings> for AppSettings {
 
 #[cfg(test)]
 mod unit_tests {
-    use std::fs::{self, Permissions};
+    use std::fs;
+    #[cfg(unix)]
+    use std::fs::Permissions;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt as _;
 
-    use loaf_core::ports::settings_store::{SettingsReadError, SettingsStore as _, SettingsWriteError};
+    #[cfg(unix)]
+    use loaf_core::ports::settings_store::SettingsWriteError;
+    use loaf_core::ports::settings_store::{SettingsReadError, SettingsStore as _};
     use loaf_core::settings::{AppSettings, Mode, Motion};
     use tempfile::TempDir;
 
     use super::SettingsFile;
 
     /// What the system says of a file or folder this user may not use.
+    #[cfg(unix)]
     const DENIED: &str = "Permission denied (os error 13)";
 
     fn dark_and_reduced() -> AppSettings {
@@ -242,6 +248,8 @@ mod unit_tests {
         assert!(cause.contains("unknown variant `sepia`"), "{cause}");
     }
 
+    // Taking a file's permissions away is how Unix refuses its owner.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_file_that_cant_be_opened_fails_with_the_systems_cause() {
         let folder = folder_holding("{}");
@@ -257,6 +265,7 @@ mod unit_tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_folder_that_cant_be_written_fails_with_the_systems_cause_and_keeps_the_file() {
         let folder = TempDir::new().unwrap();
@@ -283,6 +292,12 @@ mod unit_tests {
 
         let cause = file.write(AppSettings::default()).await.unwrap_err().cause;
 
-        assert!(cause.contains("No such file or directory"), "{cause}");
+        // The system's own words for a folder that isn't there.
+        let missing = if cfg!(target_os = "windows") {
+            "cannot find the path"
+        } else {
+            "No such file or directory"
+        };
+        assert!(cause.contains(missing), "{cause}");
     }
 }

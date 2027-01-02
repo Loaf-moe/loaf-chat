@@ -2,3 +2,8 @@
 # Build aws-lc-sys's own AWS-LC. Some distros (Arch, CachyOS) ship one under
 # /usr whose symbols the crate's bindings don't match, which fails the link.
 AWS_LC_SYS_USE_SYSTEM = "0"
+
+# The Windows exe carries Microsoft's C runtime inside it, so it opens on a
+# PC where the Visual C++ redistributable was never installed.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

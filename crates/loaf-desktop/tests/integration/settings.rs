@@ -13,9 +13,10 @@ use loaf_desktop::UpdateBackend;
 use loaf_desktop::messages;
 use loaf_desktop::ui::theme::{Scheme, Theme};
 
+use crate::scripted_updates::{RUNNING_RELEASE, ScriptedUpdates};
 use crate::support::{
-    Homeserver, Ports, RUNNING_RELEASE, ScriptedUpdates, button, click, error_banner, icon_button, is_shown, list_row,
-    open_app, text, wait_for, wait_until, wait_until_gone,
+    Homeserver, Ports, button, click, error_banner, icon_button, is_shown, list_row, open_app, text, wait_for,
+    wait_until, wait_until_gone,
 };
 
 /// A server address no test reaches: these tests stay on the sign-in page.

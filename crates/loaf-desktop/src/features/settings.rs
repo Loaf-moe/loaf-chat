@@ -38,7 +38,7 @@ actions!(loaf, [OpenSettings]);
 #[cfg(target_os = "macos")]
 pub const SETTINGS_KEYSTROKE: &str = "cmd-,";
 /// The settings shortcut.
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 pub const SETTINGS_KEYSTROKE: &str = "ctrl-,";
 
 /// How big the dialog is, where the window has the room.

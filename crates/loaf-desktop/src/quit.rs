@@ -17,7 +17,7 @@ actions!(loaf, [Quit]);
 #[cfg(target_os = "macos")]
 pub const QUIT_KEYSTROKE: &str = "cmd-q";
 /// The quit shortcut.
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 pub const QUIT_KEYSTROKE: &str = "ctrl-q";
 
 /// Quits through `quit`, once any call is left, when the last window closes

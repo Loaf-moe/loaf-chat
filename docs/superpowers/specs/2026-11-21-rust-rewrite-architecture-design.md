@@ -232,8 +232,10 @@ what fontconfig's rules give the default pattern. The text system rasterises
 subpixel masks in that order, so the renderer ignores the order GPUI's Linux
 backends report (`Xft.rgba` on X11, the output's subpixel on Wayland).
 
-It lives in `vendor/gpui-pre`, `vendor/gpui-pre-apple` and
-`vendor/gpui-pre-wgpu`, applied with
+It lives in `vendor/gpui-pre`, `vendor/gpui-pre-apple`,
+`vendor/gpui-pre-wgpu` and `vendor/gpui-pre-windows` (which only fills in
+the field the video patch added to `GpuSpecs`, so that it compiles), applied
+with
 `[patch.crates-io]`, and is reviewed in the same PRs as the code using it.
 Upstreaming is not a goal. Snapshots move only when gpui-component moves, all
 `gpui-pre-*` crates together, by re-vendoring and replaying the patch, gated on

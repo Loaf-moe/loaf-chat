@@ -2,6 +2,10 @@
 //! itself.
 
 use gpui::{App, Task};
+#[cfg(target_os = "windows")]
+use windows::UI::ViewManagement::UISettings;
+#[cfg(target_os = "windows")]
+use windows::core::Result as WindowsResult;
 
 /// Whether "Reduce motion" is on in the Accessibility settings.
 #[cfg(target_os = "macos")]
@@ -32,4 +36,36 @@ pub fn system_reduces_motion(cx: &App) -> Task<bool> {
             }
         }
     })
+}
+
+/// Whether "Animation effects" is off in the Accessibility settings. When
+/// Windows can't be asked, motion is full.
+#[cfg(target_os = "windows")]
+pub fn system_reduces_motion(_cx: &App) -> Task<bool> {
+    Task::ready(animations_are_off().unwrap_or_else(|error| {
+        tracing::debug!(%error, "couldn't read whether Windows shows animations");
+        false
+    }))
+}
+
+/// Whether Windows has its animations turned off.
+///
+/// # Errors
+///
+/// Windows's own error when its settings can't be read.
+#[cfg(target_os = "windows")]
+fn animations_are_off() -> WindowsResult<bool> {
+    let shown = UISettings::new()?.AnimationsEnabled()?;
+    Ok(!shown)
+}
+
+#[cfg(test)]
+#[cfg(target_os = "windows")]
+mod unit_tests {
+    use super::animations_are_off;
+
+    #[test]
+    fn windows_answers_whether_it_shows_animations() {
+        animations_are_off().unwrap();
+    }
 }

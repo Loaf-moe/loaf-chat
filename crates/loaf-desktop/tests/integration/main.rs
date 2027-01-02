@@ -3,8 +3,6 @@
 //! only the library's public API and find what is on screen by its debug
 //! labels: `button <label>`, `field <name>: <text>`, `error: <words>`,
 //! `text <words>`, `list-row <name>`, `person <name>`.
-#![cfg(any(target_os = "macos", target_os = "linux"))]
-
 extern crate alloc;
 
 #[cfg(test)]
@@ -22,8 +20,11 @@ mod password;
 #[cfg(test)]
 mod restore_error;
 #[cfg(test)]
+mod scripted_updates;
+#[cfg(test)]
 mod settings;
 #[cfg(test)]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod share;
 #[cfg(test)]
 mod sign_in;
@@ -32,6 +33,11 @@ mod support;
 #[cfg(test)]
 mod updates;
 #[cfg(test)]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod video;
 #[cfg(test)]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod voice;
+#[cfg(test)]
+#[cfg(target_os = "windows")]
+mod voice_without_calls;

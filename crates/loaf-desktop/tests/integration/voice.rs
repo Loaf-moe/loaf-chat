@@ -19,9 +19,10 @@ use loaf_core::test_support::{
 use loaf_desktop::{QUIT_KEYSTROKE, UpdateBackend, install_quit, messages};
 use serde_json::{Value, json};
 
+use crate::scripted_updates::ScriptedUpdates;
 use crate::support::{
-    Homeserver, Ports, ScriptedUpdates, banner, bounds, button, click, error_banner, icon_button, is_shown, list_row,
-    open_app, pane_header, person, scroll_to_end, sign_in, text, wait_for, wait_until, wait_until_gone,
+    Homeserver, Ports, banner, bounds, button, click, error_banner, icon_button, is_shown, list_row, open_app,
+    pane_header, person, scroll_to_end, sign_in, text, wait_for, wait_until, wait_until_gone,
 };
 
 /// The space the voice channels are in.
