@@ -4,20 +4,25 @@ use alloc::borrow::Cow;
 
 use gpui::{AssetSource, Result, SharedString};
 
-/// Loaf's own files, by the path they're served at.
-const LOAF: [(&str, &[u8]); 1] = [("logo/cat.svg", include_bytes!("../../assets/logo/cat.svg"))];
+/// Loaf's own files, by the path they're served at: the logo, and the
+/// Lucide icons gpui-component's default set leaves out.
+const LOAF: [(&str, &[u8]); 3] = [
+    ("logo/cat.svg", include_bytes!("../../assets/logo/cat.svg")),
+    ("icons/hash.svg", include_bytes!("../../assets/icons/hash.svg")),
+    ("icons/house.svg", include_bytes!("../../assets/icons/house.svg")),
+];
 
-/// Serves `logo/*` from Loaf's own files and everything else from
-/// gpui-component's icon set.
+/// Serves Loaf's own files, then everything else from gpui-component's icon
+/// set.
 pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if let Some((_, bytes)) = LOAF.iter().find(|(name, _)| *name == path) {
+            return Ok(Some(Cow::Borrowed(*bytes)));
+        }
         if path.starts_with("logo/") {
-            return Ok(LOAF
-                .iter()
-                .find(|(name, _)| *name == path)
-                .map(|(_, bytes)| Cow::Borrowed(*bytes)));
+            return Ok(None);
         }
         gpui_kit_assets::Assets.load(path)
     }
@@ -41,6 +46,8 @@ mod unit_tests {
     fn the_cat_and_the_icons_load() {
         assert!(Assets.load("logo/cat.svg").unwrap().is_some());
         assert!(Assets.load("icons/check.svg").unwrap().is_some());
+        assert!(Assets.load("icons/house.svg").unwrap().is_some());
+        assert!(Assets.load("icons/hash.svg").unwrap().is_some());
         assert!(Assets.load("logo/nothing.svg").unwrap().is_none());
     }
 }

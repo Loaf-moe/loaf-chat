@@ -92,7 +92,7 @@ impl RenderOnce for Tabs {
                 let selected = index == self.selected;
                 let key = ElementId::NamedChild(Arc::new(self.id.clone()), SharedString::from(format!("tab {index}")));
                 let coverage = use_toggle(key.clone(), selected, rising, sinking, window, cx);
-                let name = format!("tab {}", tab.label);
+                let name = tab.label.clone();
                 let focused = focus_ring(&scheme);
                 let shadow = if selected {
                     vec![scheme.shadow_sm.into()]
@@ -103,7 +103,7 @@ impl RenderOnce for Tabs {
                 TextStyle::Label
                     .apply(div())
                     .id(key)
-                    .debug_selector(move || name)
+                    .debug_selector(move || format!("tab {name}"))
                     .relative()
                     .flex()
                     .items_center()

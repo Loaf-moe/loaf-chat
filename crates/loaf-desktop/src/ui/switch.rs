@@ -79,7 +79,7 @@ impl RenderOnce for Switch {
         let knob = use_toggle(part_key(&self.id, "knob"), self.on, spring, spring, window, cx);
         let live = !self.disabled;
         let next = !self.on;
-        let (track_name, knob_name) = (format!("switch {} track", self.id), format!("switch {} knob", self.id));
+        let (track_name, knob_name) = (self.id.clone(), self.id.clone());
         let focused = focus_ring(&scheme);
         div()
             .id(self.id)
@@ -95,7 +95,7 @@ impl RenderOnce for Switch {
             })
             .child(
                 div()
-                    .debug_selector(move || track_name)
+                    .debug_selector(move || format!("switch {track_name} track"))
                     .relative()
                     .flex_none()
                     .w(px(TRACK_WIDTH))
@@ -104,7 +104,7 @@ impl RenderOnce for Switch {
                     .child(RiseFill::new(scheme.border_strong, scheme.accent, fill, RADIUS_FULL))
                     .child(
                         div()
-                            .debug_selector(move || knob_name)
+                            .debug_selector(move || format!("switch {knob_name} knob"))
                             .absolute()
                             .top(px(GAP))
                             .left(along(px(GAP), px(KNOB_ON), knob))
