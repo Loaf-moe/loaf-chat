@@ -17,6 +17,19 @@ system (https://claude.ai/artifact/VLqWvdRRxLSKTmU7Gy7Bkx), version
 Card: https://app.basecamp.com/6302925/buckets/49261264/card_tables/cards/10635663313
 Builds on: [joining a voice channel's call](2026-12-23-voice-join-design.md)
 
+## Changed since: who captures and plays
+
+Since 2027-01-01 the call's sound is captured and played by Loaf, not by
+WebRTC's audio device module: see
+[a call's audio, captured and played by Loaf](2027-01-01-call-audio-design.md). Where
+this document says `PlatformAudio`, the audio device module,
+`switch_*_device` or the fork's `set_volume`, that document is what is
+built: the microphone is pushed through a `NativeAudioSource`, each
+person's track is read and mixed by Loaf at their volume, devices are
+listed and followed by `loaf-codecs`, and the microphone's volume is a
+gain applied to each frame. What the person sees, and core's interface,
+are as written here.
+
 ## Why
 
 A call on the desktop app is listen-only: the device publishes nothing and
