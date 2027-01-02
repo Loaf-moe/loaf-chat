@@ -13,7 +13,7 @@ use alloc::rc::Rc;
 
 use gpui::{
     AnyElement, App, Context, ElementId, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    RenderOnce, SharedString, Styled as _, Window, div, px,
+    RenderOnce, SharedString, Styled as _, Window, div, px, size,
 };
 
 use crate::ui::motion::{Curve, DURATION_BASE, DURATION_SLOW, Timing, part_key, use_toggle};
@@ -144,7 +144,14 @@ impl RenderOnce for Dialog {
         // through the fading ground: it comes in last.
         let mut shadow = scheme.shadow_xl;
         shadow.color = shadow.color.opacity(arrival * arrival * arrival);
+        // The window's frame: on Linux the viewport also holds the room
+        // around the frame that its shadow is drawn in.
+        let paddings = gpui_component::window_paddings(window);
         let viewport = window.viewport_size();
+        let frame = size(
+            viewport.width - paddings.left - paddings.right,
+            viewport.height - paddings.top - paddings.bottom,
+        );
         let name = self.name.clone();
         let ground = div()
             .debug_selector(move || format!("dialog {name}"))
@@ -152,8 +159,8 @@ impl RenderOnce for Dialog {
             .top(rise)
             .w(self.size.width)
             .h(self.size.height)
-            .max_w(viewport.width - SPACE_4 - SPACE_4)
-            .max_h(viewport.height - self.top - SPACE_4 - SPACE_4)
+            .max_w(frame.width - SPACE_4 - SPACE_4)
+            .max_h(frame.height - self.top - SPACE_4 - SPACE_4)
             .flex()
             .overflow_hidden()
             .bg(scheme.surface)
@@ -162,29 +169,43 @@ impl RenderOnce for Dialog {
             .rounded(RADIUS_XL)
             .shadow(vec![shadow.into()])
             .opacity(arrival)
-            // A press on the ground is no press on the scrim behind it.
-            .occlude()
             .child(self.content);
-        let scrim = div()
-            .absolute()
-            .top(self.top)
-            .left_0()
-            .right_0()
-            .bottom_0()
-            .bg(scheme.scrim.opacity(arrival));
+        let scrim = div().absolute().left_0().right_0().bottom_0();
+        let shade = scheme.scrim.opacity(arrival);
         let on_close = self.on_close;
-        gpui_base::Dialog::new(cx)
+        let host = gpui_base::Dialog::new(cx)
             .focus_handle(focus)
             .accessibility_label(self.name)
-            .dismiss_below_y(self.top)
+            .top(paddings.top)
+            .left(paddings.left)
+            .w(frame.width)
+            .h(frame.height)
             .pt(self.top)
+            .close_on_escape(open);
+        if !open {
+            // Leaving, it is only a picture: presses go to what is under it.
+            return host
+                .popup(
+                    div()
+                        .relative()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(scrim.top_0().bg(shade))
+                        .child(ground),
+                )
+                .into_any_element();
+        }
+        host.dismiss_below_y(paddings.top + self.top)
             .on_open_change(move |now_open, _, window, cx| {
                 if let Some(close) = on_close.as_ref().filter(|_| !now_open) {
                     close(window, cx);
                 }
             })
-            .backdrop(scrim)
-            .popup(ground)
+            .backdrop(scrim.top(self.top).bg(shade))
+            // A press on the ground is no press on the scrim behind it.
+            .popup(ground.occlude())
             .into_any_element()
     }
 }
@@ -267,6 +288,23 @@ mod unit_tests {
         cx.simulate_click(ground.center(), gpui::Modifiers::none());
         // The title bar's row, which the scrim starts under.
         cx.simulate_click(gpui::point(px(200.0), px(20.0)), gpui::Modifiers::none());
+
+        assert_eq!(closes.get(), 0);
+    }
+
+    #[gpui::test]
+    fn a_press_while_it_leaves_asks_for_nothing(cx: &mut TestAppContext) {
+        let (view, cx, closes) = open_dialog(cx);
+        view.update(cx, |fixture, cx| {
+            fixture.open = false;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        // No frame has passed, so it is still drawn, fading.
+        assert!(cx.debug_bounds("dialog test").is_some());
+
+        cx.simulate_click(gpui::point(px(10.0), px(100.0)), gpui::Modifiers::none());
+        cx.simulate_keystrokes("escape");
 
         assert_eq!(closes.get(), 0);
     }
