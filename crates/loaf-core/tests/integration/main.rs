@@ -33,4 +33,6 @@ mod sync;
 #[cfg(test)]
 mod timeline;
 #[cfg(test)]
+mod timings;
+#[cfg(test)]
 mod voice;
