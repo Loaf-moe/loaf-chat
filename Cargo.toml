@@ -88,6 +88,10 @@ multiple_inherent_impl = "allow"
 [profile.dev.package."*"]
 opt-level = 1
 
+# What ships carries no symbol table.
+[profile.release]
+strip = true
+
 [patch.crates-io]
 # libwebrtc and webrtc-sys with what LiveKit's release leaves out: a
 # playout volume for each remote track, a capture gain, a report when the
