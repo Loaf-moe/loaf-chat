@@ -161,8 +161,8 @@ a Windows-subsystem program, so no console window opens beside the app.
 ### Startup
 
 - **Data folder:** `%APPDATA%\moe.loaf.chat`, from the `APPDATA` variable;
-  `AppData\Roaming` under the home folder when it is unset or relative.
-  The sign-in spec set this.
+  `AppData\Roaming` under the home folder when it is unset. The sign-in
+  spec set this.
 - **Device name:** "Loaf Chat on Windows".
 - **Window:** the title "Loaf Chat" and `appears_transparent`, which on
   Windows makes GPUI hide the system's title bar and leave the top of the
@@ -345,8 +345,8 @@ windows:
 
 Written first, each failing before its code.
 
-- **Data folder:** `APPDATA` holds the data; a relative or missing
-  `APPDATA` falls back to `AppData\Roaming` under home.
+- **Data folder:** `APPDATA` holds the data; without it the data is in
+  `AppData\Roaming` under home.
 - **Secrets:** the existing `store_error` tests, now run on Windows too
   (`NoStorageAccess` is `Unavailable`, anything else keeps its words); the
   existing round trip through the real store, tried against Credential

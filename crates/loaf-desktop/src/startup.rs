@@ -5,7 +5,7 @@ use core::time::Duration;
 use std::env::home_dir;
 #[cfg(target_os = "linux")]
 use std::env::var_os;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows", test))]
 use std::ffi::OsString;
 #[cfg(target_os = "linux")]
 use std::io;
@@ -68,6 +68,17 @@ fn linux_data_dir(xdg_data_home: Option<OsString>, home: Option<PathBuf>) -> Pat
         .map(PathBuf::from)
         .filter(|dir| dir.is_absolute())
         .or_else(|| home.map(|home| home.join(".local/share")))
+        .unwrap_or_default()
+        .join(BUNDLE_ID)
+}
+
+/// `%APPDATA%\moe.loaf.chat`, or `AppData\Roaming\moe.loaf.chat` under the
+/// home folder when `APPDATA` is unset.
+#[cfg(any(target_os = "windows", test))]
+fn windows_data_dir(appdata: Option<OsString>, home: Option<PathBuf>) -> PathBuf {
+    appdata
+        .map(PathBuf::from)
+        .or_else(|| home.map(|home| home.join("AppData").join("Roaming")))
         .unwrap_or_default()
         .join(BUNDLE_ID)
 }
@@ -335,8 +346,9 @@ fn apply_appearance(window: &mut Window, cx: &mut App) {
 #[cfg(test)]
 mod unit_tests {
     use std::fs::write;
+    use std::path::Path;
     #[cfg(target_os = "linux")]
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     use tempfile::TempDir;
     use tracing::Level;
@@ -392,6 +404,21 @@ mod unit_tests {
             let path = super::socket_path(runtime_dir, None, Path::new("/data"));
             assert_eq!(path, PathBuf::from("/data/instance.sock"));
         }
+    }
+
+    #[test]
+    fn appdata_holds_the_data() {
+        let dir = super::windows_data_dir(Some("roaming".into()), Some("home".into()));
+        assert_eq!(dir, Path::new("roaming").join("moe.loaf.chat"));
+    }
+
+    #[test]
+    fn without_appdata_the_data_is_in_the_homes_roaming_folder() {
+        let dir = super::windows_data_dir(None, Some("home".into()));
+        assert_eq!(
+            dir,
+            Path::new("home").join("AppData").join("Roaming").join("moe.loaf.chat")
+        );
     }
 
     #[test]
