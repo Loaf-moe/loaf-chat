@@ -51,6 +51,15 @@ jobs:
       AWS_LC_SYS_PREBUILT_NASM: 1
     steps:
       - uses: actions/checkout@v4
+      # The runner's own drives are slow at many small writes
+      # (actions/runner-images#7320): a test that creates a Matrix store takes
+      # seconds there. The tests' temp folder goes on a Dev Drive.
+      - uses: samypr100/setup-dev-drive@v4
+        with:
+          drive-size: 4GB
+          env-mapping: |
+            TMP,{{ DEV_DRIVE }}
+            TEMP,{{ DEV_DRIVE }}
       # v2 unpacks mise with unzip, which the Windows runner doesn't have.
       - uses: jdx/mise-action@v5
       - uses: Swatinem/rust-cache@v2
