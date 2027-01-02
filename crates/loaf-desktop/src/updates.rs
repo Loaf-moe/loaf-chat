@@ -1,6 +1,8 @@
 //! Updates: which release this build is, and how a build like it gets onto
 //! a newer one.
 
+pub mod notice;
+
 use core::str::FromStr;
 use std::env;
 use std::path::PathBuf;
