@@ -155,12 +155,26 @@ pub fn list_devices() -> Result<AudioDevices, AudioError> {
 }
 
 /// The Core Audio id of the device named `name` that goes in `direction`.
+/// Two devices can carry one name: the system's default is the one found
+/// when it is among them.
 pub(super) fn device_id(name: &str, direction: Direction) -> Option<u32> {
-    devices()
-        .ok()?
-        .into_iter()
-        .find(|device| device.name == name && device.goes(direction))
-        .map(|device| device.id)
+    id_named(&devices().ok()?, default_id(direction), name, direction)
+}
+
+/// The id of the device among `devices` named `name` that goes in
+/// `direction`: the one with the id `default` when it is so named, else
+/// the first.
+fn id_named(devices: &[Device], default: Option<u32>, name: &str, direction: Direction) -> Option<u32> {
+    let mut named = devices
+        .iter()
+        .filter(|device| device.name == name && device.goes(direction))
+        .map(|device| device.id);
+    let first = named.next()?;
+    Some(if default == Some(first) {
+        first
+    } else {
+        named.find(|id| default == Some(*id)).unwrap_or(first)
+    })
 }
 
 /// The Core Audio id of the device the system uses by default in
@@ -399,6 +413,31 @@ mod unit_tests {
         if let Some(default) = &devices.default_output {
             assert!(devices.outputs.contains(default), "{devices:?}");
         }
+    }
+
+    /// A device that plays.
+    fn output(id: u32, name: &str) -> Device {
+        Device {
+            id,
+            name: name.to_owned(),
+            captures: false,
+            plays: true,
+        }
+    }
+
+    #[test]
+    fn of_two_devices_with_one_name_the_default_is_the_one_found() {
+        let displays = [output(40, "Studio Display"), output(41, "Studio Display")];
+
+        assert_eq!(
+            id_named(&displays, Some(41), "Studio Display", Direction::Output),
+            Some(41)
+        );
+        assert_eq!(
+            id_named(&displays, Some(7), "Studio Display", Direction::Output),
+            Some(40)
+        );
+        assert_eq!(id_named(&displays, Some(41), "Studio Display", Direction::Input), None);
     }
 
     #[test]

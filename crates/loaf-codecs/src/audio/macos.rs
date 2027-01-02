@@ -6,8 +6,8 @@ use alloc::borrow::ToOwned as _;
 use alloc::string::{String, ToString as _};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::iter;
 use core::sync::atomic::{AtomicBool, Ordering};
+use core::{iter, mem};
 use std::io;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::thread::{self, JoinHandle};
@@ -250,6 +250,7 @@ impl Worker {
         while let Ok(first) = messages.recv() {
             let mut told = Vec::new();
             let mut answers = Vec::new();
+            let mut playing_before = None;
             // Everything that arrived while the last step ran is one step.
             for message in iter::once(first).chain(messages.try_iter()) {
                 match message {
@@ -261,13 +262,26 @@ impl Worker {
                         answers.push(answer);
                     }
                     Message::MoveOutput(output, answer) => {
-                        self.output = output;
+                        let was = mem::replace(&mut self.output, output);
+                        // The first of several moves taken at once holds
+                        // the output that was playing.
+                        playing_before.get_or_insert(was);
                         told.push(Told::Chosen);
                         answers.push(answer);
                     }
                 }
             }
             let followed = self.follow(&told);
+            if followed.is_err()
+                && let Some(was) = playing_before
+            {
+                // The output moved to doesn't play: the call goes back to
+                // the one that did. Whoever asked hears of the failure.
+                self.output = was;
+                if let Err(error) = self.follow(&[Told::Chosen]) {
+                    tracing::error!(%error, "the call's sound didn't go back to the output it was on");
+                }
+            }
             for answer in answers {
                 // Whoever asked may have stopped waiting.
                 let _answered = answer.send(followed.clone());
