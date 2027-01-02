@@ -9,6 +9,7 @@ pub mod badge;
 pub mod banner;
 pub mod brand_panel;
 pub mod button;
+pub mod call_section;
 pub mod card;
 pub mod checkbox;
 pub mod focus_ring;
@@ -54,6 +55,7 @@ mod unit_tests {
     use super::avatar::Avatar;
     use super::brand_panel::BrandPanel;
     use super::button::{Button, Variant};
+    use super::call_section::{CallSection, CallStage};
     use super::heading::Heading;
     use super::input::Input;
     use super::inset_panel::{Divider, InsetPanel};
@@ -68,7 +70,7 @@ mod unit_tests {
     use crate::test_support::themed_window;
 
     /// What the gallery draws that tests find by name.
-    const DRAWN: [&str; 18] = [
+    const DRAWN: [&str; 19] = [
         "title-bar-row",
         "list-section Channels",
         "space-rail",
@@ -87,6 +89,7 @@ mod unit_tests {
         "message-text raw",
         "message-text emote",
         "loading-loaf",
+        "call-section hangout",
     ];
 
     /// Every component, with a counter behind two buttons.
@@ -178,7 +181,8 @@ mod unit_tests {
                                         .disabled(true)
                                         .on_click(move |_, _, _| dead.set(dead.get().saturating_add(1))),
                                 )
-                                .child(Button::new("back", "back").variant(Variant::Ghost)),
+                                .child(Button::new("back", "back").variant(Variant::Ghost))
+                                .child(CallSection::new("hangout", CallStage::Joined, |_, _| {}).encrypted(true)),
                         ),
                     ),
             )

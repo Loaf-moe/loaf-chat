@@ -27,6 +27,7 @@ use super::stored::{PASSPHRASE_KEY, SESSION_KEY, StoreName, StoredSession};
 use super::{DeviceId, UserId, sdk, server};
 use crate::core::{AppState, CoreRuntime, Platform};
 use crate::ports::auth_browser::AuthBrowser;
+use crate::ports::media_engine::MediaEngine;
 use crate::ports::secret_store::{SecretStore, SecretStoreError};
 use crate::retry::next_retry;
 use crate::rooms::{RoomsService, SyncSetupError};
@@ -45,6 +46,8 @@ pub struct Session {
     secrets: Arc<dyn SecretStore>,
     /// The system browser for browser sign-ins.
     auth_browser: Arc<dyn AuthBrowser>,
+    /// Carries the media of the account's calls.
+    media: Arc<dyn MediaEngine>,
     /// The name other sessions see for this device.
     device_name: String,
     /// The app's data directory. Each Matrix store is a directory in it,
@@ -163,6 +166,7 @@ impl Session {
             state: SharedObservable::new(LoginState::SignedOut(None)),
             secrets: platform.secrets,
             auth_browser: platform.auth_browser,
+            media: platform.media,
             device_name,
             data_dir,
             signing_in: Arc::new(AsyncMutex::new(())),
@@ -463,7 +467,7 @@ impl Session {
         #[cfg(any(test, feature = "test-support"))]
         client.fail_if_broken(Seam::SyncSetup).await?;
         let profile = AccountProfile::load(client).await;
-        let rooms = RoomsService::new(client, user, &self.runtime, profile.clone()).await?;
+        let rooms = RoomsService::new(client, user, Arc::clone(&self.media), &self.runtime, profile.clone()).await?;
         Ok(AccountServices { rooms, profile })
     }
 
