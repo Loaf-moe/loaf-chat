@@ -427,17 +427,25 @@ fn holds_a_file_open_in(dir: &Path) -> bool {
     open_files().iter().any(|open_file| open_file.starts_with(dir))
 }
 
-/// Whether a file in `dir` is held open. Windows opens a file for one
-/// holder alone only when nobody else holds it.
+/// Whether a file in `dir` is held open. Windows opens a file that nobody
+/// else may read or write only when nobody holds it. The open leaves the
+/// file free to delete, so it never stands in the way of a store's removal.
 #[cfg(target_os = "windows")]
 fn holds_a_file_open_in(dir: &Path) -> bool {
     use std::fs::OpenOptions;
     use std::os::windows::fs::OpenOptionsExt as _;
 
+    /// `FILE_SHARE_DELETE`.
+    const SHARE_DELETE: u32 = 0x4;
+
     read_dir(dir).is_ok_and(|files| {
-        files
-            .flatten()
-            .any(|file| OpenOptions::new().read(true).share_mode(0).open(file.path()).is_err())
+        files.flatten().any(|file| {
+            OpenOptions::new()
+                .read(true)
+                .share_mode(SHARE_DELETE)
+                .open(file.path())
+                .is_err()
+        })
     })
 }
 

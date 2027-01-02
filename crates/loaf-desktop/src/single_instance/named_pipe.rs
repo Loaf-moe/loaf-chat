@@ -17,6 +17,10 @@ use crate::identity::BUNDLE_ID;
 /// (`ERROR_PIPE_BUSY`).
 const PIPE_BUSY: i32 = 231;
 
+/// The Windows error for a pipe whose launch connected and left before the
+/// holder waited for it (`ERROR_NO_DATA`).
+const NO_DATA: i32 = 232;
+
 /// The pipe of the running copy, and what its connections are awaited on.
 pub struct Instance {
     /// The pipe's name.
@@ -98,7 +102,12 @@ impl Instance {
                 loop {
                     // The pipe the next launch connects to is there before
                     // this launch's is closed, so the name is never free.
-                    let heard = server.connect().await.and_then(|()| ServerOptions::new().create(&name));
+                    let connected = match server.connect().await {
+                        // A launch that left already was still a launch.
+                        Err(error) if error.raw_os_error() == Some(NO_DATA) => Ok(()),
+                        waited => waited,
+                    };
+                    let heard = connected.and_then(|()| ServerOptions::new().create(&name));
                     match heard {
                         Ok(next) => server = next,
                         Err(error) => {

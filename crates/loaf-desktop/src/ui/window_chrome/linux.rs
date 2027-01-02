@@ -169,7 +169,7 @@ mod unit_tests {
         px,
     };
 
-    use super::super::SELECTOR;
+    use super::super::{HEIGHT, SELECTOR};
     use super::{Chrome, Desktop, WindowChrome, WindowState, has_tiler_name};
     use crate::test_support::{bounds, themed_window};
     use crate::ui::theme::SPACE_2;
@@ -237,7 +237,7 @@ mod unit_tests {
         let control = bounds(cx, "control");
         let window = cx.update(|window, _| window.viewport_size());
         assert_eq!(control.right(), window.width - SPACE_2);
-        assert!(control.bottom() <= px(super::HEIGHT));
+        assert!(control.bottom() <= px(HEIGHT));
         cx.simulate_click(control.center(), Modifiers::none());
         assert_eq!(page.read_with(cx, |page, _| page.clicks), 1);
     }
@@ -252,7 +252,7 @@ mod unit_tests {
         let window = cx.update(|window, _| window.viewport_size());
         // The window buttons, or `space-2`, come after it.
         assert!(control.right() <= window.width - SPACE_2);
-        assert!(control.bottom() <= px(super::HEIGHT));
+        assert!(control.bottom() <= px(HEIGHT));
         cx.simulate_click(control.center(), Modifiers::none());
         assert_eq!(page.read_with(cx, |page, _| page.clicks), 1);
     }
