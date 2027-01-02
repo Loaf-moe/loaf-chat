@@ -192,12 +192,21 @@ category you haven't joined is on Home, and also shows in the space under
 that muted category.
 
 - **Direct messages**, most recent activity first.
-  - A person with one direct room is one row: their name.
+  - A room is a person's when `m.direct` names it a direct message with
+    exactly one user, or when it has no name, `m.direct` doesn't name it,
+    and its only members (joined or invited) are you and one other person.
+    The second case covers a room the other side created, which `m.direct`
+    lists only if the client that joined it wrote it there. Core reads the
+    SDK's `active_members_count()` and `heroes()` for it and writes no
+    `m.direct`. The count includes service members (MSC4171 member hints),
+    so a room holding you, one person and a service member is a group
+    chat.
+  - A person with one such room is one row: their name.
   - A person with several is their name as a label row, then each room
     nested under it, labelled with the room's name, or "direct message"
     when it has none.
-  - A room with no name that isn't a direct message is a group chat: one
-    row labelled with the people in it.
+  - Any other room with no name is a group chat: one row labelled with the
+    people in it.
 - **Rooms**: named rooms, by name.
 
 ## Core

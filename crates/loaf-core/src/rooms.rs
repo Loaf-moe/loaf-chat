@@ -231,7 +231,7 @@ pub enum SpaceRow {
 /// One row of Home's direct messages.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DirectRow {
-    /// A person's only direct room, or a group chat.
+    /// A person's only room, or a group chat.
     Conversation {
         /// The room.
         room: RoomId,
@@ -240,7 +240,7 @@ pub enum DirectRow {
         /// Whether it is with one person or several.
         kind: ConversationKind,
     },
-    /// The label over a person's several direct rooms.
+    /// The label over a person's several rooms.
     Person {
         /// The person.
         user: UserId,
@@ -259,12 +259,13 @@ pub enum DirectRow {
 /// Whether a conversation is with one person or several.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConversationKind {
-    /// A direct room with one person.
+    /// A room with one person: a direct message with them, or a room
+    /// holding only them and the account.
     Person {
         /// The person.
         user: UserId,
     },
-    /// A room with several people, or with none named as direct.
+    /// Any other room: several people, or nobody else.
     Group,
 }
 
