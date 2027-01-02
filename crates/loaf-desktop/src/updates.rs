@@ -1,14 +1,180 @@
 //! Updates: which release this build is, and how a build like it gets onto
 //! a newer one.
 
+// The engine installs an AppImage only on Linux.
+#[cfg(all(test, target_os = "linux"))]
+mod feed_tests;
 pub mod flatpak;
 pub mod notice;
 
 use core::str::FromStr;
+use core::time::Duration;
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use gpui::{App, AppContext as _, Entity, Global};
+use gpui_updater::{AppcastSource, EngineConfig, UpdateStatus, Updater, Verification};
 use semver::Version;
+
+/// The feed every release is listed in.
+pub const FEED_URL: &str = "https://get.loaf.moe/appcast.xml";
+/// The public half of the key every release is signed with.
+pub const SPARKLE_PUBLIC_KEY: &str = include_str!("../../../tool/release/keys/sparkle.pub").trim_ascii();
+/// How long an AppImage waits between looks at the feed.
+const CHECK_EVERY: Duration = Duration::from_secs(60 * 60);
+
+/// The app's updater, and how this build updates. Set only in a build that
+/// can update itself.
+pub struct Updates {
+    /// The updater.
+    pub updater: Entity<Updater>,
+    /// How this build updates.
+    pub backend: UpdateBackend,
+}
+
+impl Global for Updates {}
+
+/// Starts the updater this build has, if it has one.
+pub fn install(cx: &mut App) {
+    let Some((release, backend)) = UpdateBackend::for_build(&Surroundings::read()) else {
+        return;
+    };
+    match backend {
+        UpdateBackend::Sparkle => {
+            if let Some(updater) = sparkle_updater(cx) {
+                cx.set_global(Updates { updater, backend });
+            }
+        }
+        UpdateBackend::Flatpak => start_flatpak_updater(release, cx),
+        UpdateBackend::AppImage { ref file } => {
+            let updater = engine_updater(FEED_URL, SPARKLE_PUBLIC_KEY, &release, file, cx);
+            cx.set_global(Updates { updater, backend });
+        }
+    }
+}
+
+/// The feed's entries for Linux.
+fn linux_feed(feed: &str) -> AppcastSource {
+    AppcastSource::new(feed).os("linux")
+}
+
+/// An engine for `current` that takes only releases signed with `key`. The
+/// feed carries no hash beside a release, so its signature is what is
+/// required.
+fn signed_releases(current: &ReleaseVersion, key: &str) -> EngineConfig {
+    EngineConfig::new(current.version().clone())
+        .ed25519_public_key(key)
+        .verification(Verification::Signature)
+}
+
+/// The updater of an AppImage: it looks at `feed` now and every hour,
+/// downloads a newer release signed with `key` as soon as it finds one, and
+/// puts it in place of `file` when the app quits or restarts.
+pub fn engine_updater(feed: &str, key: &str, current: &ReleaseVersion, file: &Path, cx: &mut App) -> Entity<Updater> {
+    let config = signed_releases(current, key).install_root(file);
+    let updater = cx.new(|cx| Updater::new(linux_feed(feed), config, cx));
+    cx.observe(&updater, |updater, cx| {
+        if matches!(*updater.read(cx).status(), UpdateStatus::Available(_)) {
+            updater.update(cx, |updater, cx| updater.download_and_install_on_quit(cx));
+        }
+    })
+    .detach();
+    let checked = updater.downgrade();
+    cx.spawn(async move |cx| {
+        loop {
+            let looked = checked.update(cx, |updater, cx| {
+                if !matches!(*updater.status(), UpdateStatus::Staged(_)) {
+                    updater.check(cx);
+                }
+            });
+            if looked.is_err() {
+                return;
+            }
+            cx.background_executor().timer(CHECK_EVERY).await;
+        }
+    })
+    .detach();
+    updater
+}
+
+/// The updater over the Sparkle framework in the app bundle.
+#[cfg(target_os = "macos")]
+fn sparkle_updater(cx: &mut App) -> Option<Entity<Updater>> {
+    use gpui_updater_sparkle::{SparkleDriver, SparkleOptions, StagedUpdatePolicy};
+
+    // Sparkle checks, downloads and stages on its own schedule; the restart
+    // into a staged update is the app's, from the title bar.
+    let options = SparkleOptions::new().staged_updates(StagedUpdatePolicy::HostRelaunches);
+    match SparkleDriver::load(options) {
+        Ok(driver) => driver.map(|driver| cx.new(|cx| Updater::with_driver(driver, cx))),
+        Err(error) => {
+            tracing::error!(%error, "couldn't load Sparkle; this build won't update itself");
+            None
+        }
+    }
+}
+
+/// Sparkle is macOS's.
+#[cfg(not(target_os = "macos"))]
+fn sparkle_updater(_: &mut App) -> Option<Entity<Updater>> {
+    None
+}
+
+/// Starts the updater over the Flatpak portal, once the portal answers.
+#[cfg(target_os = "linux")]
+fn start_flatpak_updater(release: ReleaseVersion, cx: &mut App) {
+    use std::sync::Arc;
+
+    use futures_util::FutureExt as _;
+    use gpui_updater::UpdateEngine;
+    use tokio::sync::mpsc::unbounded_channel;
+
+    use self::flatpak::FlatpakDriver;
+
+    let executor = cx.background_executor().clone();
+    cx.spawn(async move |cx| {
+        let Some(portal) = flatpak::portal::connect(executor.clone()).await else {
+            return;
+        };
+        // The portal reports commits, so the version to name comes from the feed.
+        let engine = Arc::new(UpdateEngine::new(
+            linux_feed(FEED_URL),
+            signed_releases(&release, SPARKLE_PUBLIC_KEY),
+        ));
+        let reader = executor.clone();
+        let read_version = move || {
+            let engine = Arc::clone(&engine);
+            reader
+                .spawn(async move {
+                    engine
+                        .check()
+                        .inspect_err(|error| tracing::warn!(%error, "couldn't read the newest release from the feed"))
+                        .ok()
+                        .flatten()
+                        .map(|newest| newest.version)
+                })
+                .boxed()
+        };
+        let (quit, mut quits) = unbounded_channel();
+        let driver = FlatpakDriver::new(portal, read_version, move || drop(quit.send(())), executor);
+        cx.update(|cx| {
+            let updater = cx.new(|cx| Updater::with_driver(driver, cx));
+            cx.set_global(Updates {
+                updater,
+                backend: UpdateBackend::Flatpak,
+            });
+        });
+        // The portal has started the new app: this one makes way for it.
+        if quits.recv().await.is_some() {
+            cx.update(|cx| cx.quit());
+        }
+    })
+    .detach();
+}
+
+/// The Flatpak portal is Linux's.
+#[cfg(not(target_os = "linux"))]
+fn start_flatpak_updater(_: ReleaseVersion, _: &mut App) {}
 
 /// The release a build was made as.
 #[derive(Debug, Clone, PartialEq, Eq)]

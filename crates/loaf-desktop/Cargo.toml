@@ -89,3 +89,5 @@ serde_json = "1.0.151"
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
 wiremock = "0.6.5"
+# Signs the feed the updater's tests serve, with a key made for the test.
+gpui-updater-release = "=0.5.4"

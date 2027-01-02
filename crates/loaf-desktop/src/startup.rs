@@ -34,7 +34,7 @@ use crate::single_instance::{self, Claim};
 use crate::ui::assets::Assets;
 use crate::ui::theme::Theme;
 use crate::ui::{fonts, motion};
-use crate::{platform, quit};
+use crate::{platform, quit, updates};
 
 /// The OS in the name the session's device gets on the homeserver.
 #[cfg(target_os = "macos")]
@@ -71,17 +71,28 @@ fn linux_data_dir(xdg_data_home: Option<OsString>, home: Option<PathBuf>) -> Pat
 }
 
 /// Where the running copy listens for later launches: `$XDG_RUNTIME_DIR`,
-/// or the data folder when that's unset or relative.
+/// or the data folder when that's unset or relative. Each run of a Flatpak
+/// has a runtime folder of its own, and the runs of one app share the
+/// folder `app/<its id>` inside it.
 #[cfg(target_os = "linux")]
-fn socket_path(runtime_dir: Option<OsString>, data_dir: &Path) -> PathBuf {
+fn socket_path(runtime_dir: Option<OsString>, flatpak_id: Option<OsString>, data_dir: &Path) -> PathBuf {
     runtime_dir
         .map(PathBuf::from)
         .filter(|dir| dir.is_absolute())
         .map_or_else(
             || data_dir.join("instance.sock"),
-            |dir| dir.join(format!("{BUNDLE_ID}.sock")),
+            |dir| {
+                flatpak_id
+                    .map_or(dir.clone(), |id| dir.join("app").join(id))
+                    .join(format!("{BUNDLE_ID}.sock"))
+            },
         )
 }
+
+/// How long the app the Flatpak portal starts after an update waits for the
+/// copy it replaces to quit.
+#[cfg(target_os = "linux")]
+const RELAUNCH_PATIENCE: core::time::Duration = core::time::Duration::from_secs(10);
 
 /// Opens the platform ports and starts the core on them.
 ///
@@ -193,6 +204,7 @@ pub fn run() {
             refocus_on_launch(launches, cx);
         }
         quit::install(cx, |cx| cx.quit());
+        updates::install(cx);
         // Restore is offline and quick; the window opens on the right screen.
         cx.spawn(async move |cx| {
             let started = start().await;
@@ -209,7 +221,12 @@ pub fn run() {
 /// No copy answered and the socket couldn't be bound.
 #[cfg(target_os = "linux")]
 fn claim_instance() -> io::Result<Claim> {
-    single_instance::claim(&socket_path(var_os("XDG_RUNTIME_DIR"), &data_dir()))
+    let path = socket_path(var_os("XDG_RUNTIME_DIR"), var_os("FLATPAK_ID"), &data_dir());
+    if var_os(updates::flatpak::RELAUNCHED).is_some() {
+        single_instance::claim_once_free(&path, RELAUNCH_PATIENCE)
+    } else {
+        single_instance::claim(&path)
+    }
 }
 
 /// Brings the window forward at each later launch.
@@ -348,15 +365,26 @@ mod unit_tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn the_socket_is_in_the_runtime_dir() {
-        let path = super::socket_path(Some("/run/user/1000".into()), Path::new("/data"));
+        let path = super::socket_path(Some("/run/user/1000".into()), None, Path::new("/data"));
         assert_eq!(path, PathBuf::from("/run/user/1000/moe.loaf.chat.sock"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_flatpaks_socket_is_in_the_folder_its_instances_share() {
+        let path = super::socket_path(
+            Some("/run/user/1000".into()),
+            Some("moe.loaf.chat".into()),
+            Path::new("/data"),
+        );
+        assert_eq!(path, PathBuf::from("/run/user/1000/app/moe.loaf.chat/moe.loaf.chat.sock"));
     }
 
     #[cfg(target_os = "linux")]
     #[test]
     fn without_an_absolute_runtime_dir_the_socket_is_in_the_data_folder() {
         for runtime_dir in [None, Some("run".into())] {
-            let path = super::socket_path(runtime_dir, Path::new("/data"));
+            let path = super::socket_path(runtime_dir, None, Path::new("/data"));
             assert_eq!(path, PathBuf::from("/data/instance.sock"));
         }
     }
