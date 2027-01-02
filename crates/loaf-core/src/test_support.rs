@@ -8,6 +8,7 @@ use core::time::Duration;
 use std::hash::DefaultHasher;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use matrix_sdk::StoreError;
 use matrix_sdk::test_utils::mocks::MatrixMockServer;
@@ -32,6 +33,9 @@ const ENCRYPTION_CONNECTION: &str = "encryption";
 /// tests sign in as.
 const SENDER: &str = "@alice:example.org";
 
+/// The type of a call member event, under MSC3401's name.
+const CALL_MEMBER: &str = "org.matrix.msc3401.call.member";
+
 /// The token a synced room gives for the events before its `timeline`.
 const OLDER_EVENTS: &str = "older";
 
@@ -46,8 +50,9 @@ pub struct SyncedRoom {
     id: String,
     /// The room's `m.room.name`; empty for a room with none.
     name: String,
-    /// Whether the room is a space.
-    is_space: bool,
+    /// The room's type in its `m.room.create` event; `None` for a room
+    /// with none.
+    room_type: Option<&'static str>,
     /// The rooms a space lists as its children, in its `m.space.child`
     /// events.
     children: Vec<String>,
@@ -75,6 +80,45 @@ pub struct SyncedRoom {
     /// Whether the sync says events came between the ones the client
     /// has and the ones `timeline` carries.
     limited: bool,
+    /// The room's call member events (MSC3401), one per device that is in
+    /// its call or has left it.
+    call_members: Vec<Value>,
+}
+
+/// A device in a room's call.
+#[derive(Debug, Clone, Copy)]
+pub struct CallDevice<'names> {
+    /// Whose device it is.
+    pub user: &'names str,
+    /// The device's id.
+    pub device: &'names str,
+    /// When it joined, in milliseconds after the Unix epoch.
+    pub joined_ms: u64,
+    /// How long after joining its membership runs out, in milliseconds.
+    pub expires_ms: u64,
+}
+
+impl<'names> CallDevice<'names> {
+    /// `user`'s device `device`, in a call since `ago_ms` milliseconds ago
+    /// on a membership that lasts an hour.
+    #[must_use]
+    pub fn joined_ago(user: &'names str, device: &'names str, ago_ms: u64) -> Self {
+        Self {
+            user,
+            device,
+            joined_ms: now_ms().saturating_sub(ago_ms),
+            expires_ms: 3_600_000,
+        }
+    }
+}
+
+/// Now, in milliseconds after the Unix epoch; 0 on a clock that reads
+/// before it.
+#[must_use]
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// An event in a room, as the mock homeserver sends it in a sync's
@@ -126,7 +170,7 @@ impl SyncedRoom {
         Self {
             id: id.to_owned(),
             name: name.to_owned(),
-            is_space: false,
+            room_type: None,
             children: Vec::new(),
             removed_children: Vec::new(),
             direct_with: Vec::new(),
@@ -137,6 +181,7 @@ impl SyncedRoom {
             members: Vec::new(),
             events: Vec::new(),
             limited: false,
+            call_members: Vec::new(),
         }
     }
 
@@ -144,7 +189,16 @@ impl SyncedRoom {
     #[must_use]
     pub fn space(id: &str, name: &str) -> Self {
         Self {
-            is_space: true,
+            room_type: Some("m.space"),
+            ..Self::room(id, name)
+        }
+    }
+
+    /// A joined voice channel named `name`: a call room (MSC3417).
+    #[must_use]
+    pub fn voice(id: &str, name: &str) -> Self {
+        Self {
+            room_type: Some("org.matrix.msc3417.call"),
             ..Self::room(id, name)
         }
     }
@@ -250,13 +304,32 @@ impl SyncedRoom {
         self
     }
 
+    /// `devices` are in the room's call: each holds a call membership
+    /// (MSC4143, with MSC3401's member event) for the room's call.
+    #[must_use]
+    pub fn in_call(mut self, devices: &[CallDevice<'_>]) -> Self {
+        self.call_members
+            .extend(devices.iter().map(|device| call_member_event(&self.id, device)));
+        self
+    }
+
+    /// `user`'s `device` has left the room's call: its call member event
+    /// is empty.
+    #[must_use]
+    pub fn left_call(mut self, user: &str, device: &str) -> Self {
+        let state_key = call_member_key(user, device);
+        self.call_members
+            .retain(|event| event.get("state_key") != Some(&json!(state_key)));
+        self.call_members
+            .push(sent_state_event(&self.id, CALL_MEMBER, &state_key, &json!({}), user, 0));
+        self
+    }
+
     /// The room's state events, as `required_state` carries them.
     fn state_events(&self) -> Vec<Value> {
         let mut create = json!({ "room_version": "11" });
-        if self.is_space
-            && let Some(content) = create.as_object_mut()
-        {
-            content.insert("type".to_owned(), json!("m.space"));
+        if let (Some(room_type), Some(content)) = (self.room_type, create.as_object_mut()) {
+            content.insert("type".to_owned(), json!(room_type));
         }
         let mut events = vec![state_event(&self.id, "m.room.create", "", &create)];
         if !self.name.is_empty() {
@@ -283,6 +356,7 @@ impl SyncedRoom {
             }
             events.push(member);
         }
+        events.extend(self.call_members.iter().cloned());
         events
     }
 
@@ -324,18 +398,49 @@ impl SyncedRoom {
             if !self.name.is_empty() {
                 fields.insert("name".to_owned(), json!(self.name));
             }
-            if self.is_space {
-                fields.insert("room_type".to_owned(), json!("m.space"));
+            if let Some(room_type) = self.room_type {
+                fields.insert("room_type".to_owned(), json!(room_type));
             }
         }
         summary
     }
 }
 
+/// The state key of `user`'s `device`'s call member event.
+fn call_member_key(user: &str, device: &str) -> String {
+    format!("_{user}_{device}")
+}
+
+/// The call member event that puts `device` in `room`'s call, sent by its
+/// user when it joined.
+fn call_member_event(room: &str, device: &CallDevice<'_>) -> Value {
+    let content = json!({
+        "application": "m.call",
+        "call_id": "",
+        "scope": "m.room",
+        "device_id": device.device,
+        "expires": device.expires_ms,
+        "focus_active": { "type": "livekit", "focus_selection": "oldest_membership" },
+        "foci_preferred": [{
+            "type": "livekit",
+            "livekit_alias": room,
+            "livekit_service_url": "https://livekit.example.org",
+        }],
+    });
+    let state_key = call_member_key(device.user, device.device);
+    sent_state_event(room, CALL_MEMBER, &state_key, &content, device.user, device.joined_ms)
+}
+
 /// A state event in `room`, sent by the account. Its id is a hash of the
 /// room, the type, the state key and the content, so a changed event is a
 /// new event and an unchanged one keeps its id.
 fn state_event(room: &str, kind: &str, state_key: &str, content: &Value) -> Value {
+    sent_state_event(room, kind, state_key, content, SENDER, 0)
+}
+
+/// A state event in `room`, sent by `sender` at `sent_ms` milliseconds
+/// after the Unix epoch, with its id as [`state_event`] makes it.
+fn sent_state_event(room: &str, kind: &str, state_key: &str, content: &Value, sender: &str, sent_ms: u64) -> Value {
     let mut hasher = DefaultHasher::new();
     (room, kind, state_key, content.to_string()).hash(&mut hasher);
     json!({
@@ -343,8 +448,8 @@ fn state_event(room: &str, kind: &str, state_key: &str, content: &Value) -> Valu
         "state_key": state_key,
         "event_id": format!("${:016x}", hasher.finish()),
         "content": content,
-        "sender": SENDER,
-        "origin_server_ts": 0,
+        "sender": sender,
+        "origin_server_ts": sent_ms,
     })
 }
 
@@ -639,6 +744,88 @@ pub async fn mount_hierarchy(server: &MatrixMockServer, space: &str, children: &
             "^/_matrix/client/v1/rooms/{}/hierarchy$",
             room_id_pattern(space)
         )))
+        .respond_with(answer.clone())
+        .mount(server.server())
+        .await;
+    answer
+}
+
+/// What the mock homeserver answers a room's `/members` with, which a test
+/// changes while the client runs.
+#[derive(Clone)]
+pub struct MembersAnswer {
+    /// The room whose members it lists.
+    room: String,
+    /// The answer every request gets now.
+    answer: Arc<Mutex<ResponseTemplate>>,
+    /// How many requests have been answered.
+    answered: Arc<AtomicUsize>,
+}
+
+impl MembersAnswer {
+    /// Answers every later request with `members`: user id and display
+    /// name, each joined.
+    pub fn set(&self, members: &[(&str, &str)]) {
+        *self.answer.lock().unwrap_or_else(PoisonError::into_inner) = members_answer(&self.room, members);
+    }
+
+    /// Refuses every later request with `M_FORBIDDEN`.
+    pub fn refuse(&self) {
+        *self.answer.lock().unwrap_or_else(PoisonError::into_inner) = ResponseTemplate::new(403)
+            .set_body_json(json!({ "errcode": "M_FORBIDDEN", "error": "You may not list this room's members" }));
+    }
+
+    /// How many requests the server has answered.
+    #[must_use]
+    pub fn answered(&self) -> usize {
+        self.answered.load(Ordering::SeqCst)
+    }
+}
+
+impl Respond for MembersAnswer {
+    fn respond(&self, _request: &Request) -> ResponseTemplate {
+        let answer = self.answer.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        self.answered.fetch_add(1, Ordering::SeqCst);
+        answer
+    }
+}
+
+/// The `/members` answer for `room` listing `members`: user id and display
+/// name, each joined.
+#[must_use]
+pub fn members_answer(room: &str, members: &[(&str, &str)]) -> ResponseTemplate {
+    let chunk: Vec<Value> = members
+        .iter()
+        .map(|(user, name)| {
+            let content = json!({ "membership": "join", "displayname": name });
+            let mut member = sent_state_event(room, "m.room.member", user, &content, user, 0);
+            if let Some(fields) = member.as_object_mut() {
+                fields.insert("room_id".to_owned(), json!(room));
+            }
+            member
+        })
+        .collect();
+    ResponseTemplate::new(200).set_body_json(json!({ "chunk": chunk }))
+}
+
+/// Every request for the members of `room`.
+#[must_use]
+pub fn members_requests(room: &str) -> MockBuilder {
+    Mock::given(method("GET")).and(path_regex(format!(
+        "^/_matrix/client/v3/rooms/{}/members$",
+        room_id_pattern(room)
+    )))
+}
+
+/// Mounts the `/members` answer for `room` listing `members`. Returns the
+/// answer, for the test to change or refuse later.
+pub async fn mount_members(server: &MatrixMockServer, room: &str, members: &[(&str, &str)]) -> MembersAnswer {
+    let answer = MembersAnswer {
+        room: room.to_owned(),
+        answer: Arc::new(Mutex::new(members_answer(room, members))),
+        answered: Arc::new(AtomicUsize::new(0)),
+    };
+    members_requests(room)
         .respond_with(answer.clone())
         .mount(server.server())
         .await;
