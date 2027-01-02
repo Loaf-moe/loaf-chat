@@ -23,7 +23,9 @@ use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
 use wiremock::ResponseTemplate;
 
-use crate::support::{MockHomeserver, TestDevice, account, empty_ok, launch_signed_in, quit, wait_until};
+use crate::support::{
+    MockHomeserver, TestDevice, account, empty_ok, launch_signed_in, quit, wait_until, wait_until_or_say,
+};
 
 /// The room every test opens.
 const ROOM: &str = "!general:example.org";
@@ -495,12 +497,6 @@ async fn subscriptions(homeserver: &MockHomeserver) -> Vec<Vec<String>> {
         .collect()
 }
 
-// On the Windows runner a wait in here times out every run (2 of 2), and
-// on macOS never (0 of 3,400). Off on Windows until the cause is fixed.
-#[cfg_attr(
-    target_os = "windows",
-    ignore = "a wait times out on the Windows runner; cause not yet found"
-)]
 #[tokio::test]
 async fn sync_keeps_the_five_rooms_opened_last() {
     let homeserver = MockHomeserver::new().await;
@@ -510,8 +506,18 @@ async fn sync_keeps_the_five_rooms_opened_last() {
     let _answer = mount_sliding_sync(&homeserver.mock, &synced, 6).await;
     let core = launch_signed_in(&homeserver, &device).await;
     let rooms = account(&core).unwrap().rooms();
-    let states = rooms.sync().unwrap();
-    wait_until(async || matches!(states.get(), SyncState::Ready { reachable: _ })).await;
+    let sync = rooms.sync().unwrap();
+    wait_until(async || matches!(sync.get(), SyncState::Ready { reachable: _ })).await;
+    // What sync was last asked for and how it stands, for a wait that fails.
+    let asked = async || {
+        let asked = subscriptions(&homeserver).await;
+        format!(
+            "sync {:?}, {} requests with rooms, the last {:?}",
+            sync.get(),
+            asked.len(),
+            asked.last()
+        )
+    };
 
     // Each room is opened, seen by sync and built, then closed, the first
     // one twice.
@@ -520,15 +526,22 @@ async fn sync_keeps_the_five_rooms_opened_last() {
             .timeline(&RoomId::try_from(id.as_str()).unwrap())
             .unwrap()
             .unwrap();
-        wait_until(async || {
-            subscriptions(&homeserver)
-                .await
-                .last()
-                .is_some_and(|rooms| rooms.contains(id))
-        })
+        wait_until_or_say(
+            async || {
+                subscriptions(&homeserver)
+                    .await
+                    .last()
+                    .is_some_and(|rooms| rooms.contains(id))
+            },
+            async || format!("opening {id}: {}", asked().await),
+        )
         .await;
         let states = timeline.states();
-        wait_until(async || states.get().newest != Load::Loading).await;
+        wait_until_or_say(
+            async || states.get().newest != Load::Loading,
+            async || format!("building {id}: timeline {:?}, {}", states.get(), asked().await),
+        )
+        .await;
     }
     assert_eq!(subscriptions(&homeserver).await.last(), Some(&ids[..5].to_vec()));
 
@@ -538,7 +551,11 @@ async fn sync_keeps_the_five_rooms_opened_last() {
         .unwrap()
         .unwrap();
     let kept: Vec<String> = [0, 2, 3, 4, 5].into_iter().map(|index| ids[index].clone()).collect();
-    wait_until(async || subscriptions(&homeserver).await.last() == Some(&kept)).await;
+    wait_until_or_say(
+        async || subscriptions(&homeserver).await.last() == Some(&kept),
+        async || format!("opening the sixth: {}", asked().await),
+    )
+    .await;
 }
 
 #[tokio::test]

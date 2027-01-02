@@ -347,6 +347,7 @@ async fn secrets_left_without_their_store_say_keys_missing_at_every_launch() {
     let homeserver = MockHomeserver::new().await;
     let device = TestDevice::new();
     quit(launch_signed_in(&homeserver, &device).await).await;
+    device.wait_for_closed_store().await;
     remove_dir_all(device.store_dir()).unwrap();
 
     assert_keys_missing_at_two_launches(&device).await;

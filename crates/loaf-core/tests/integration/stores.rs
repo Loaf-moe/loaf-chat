@@ -57,6 +57,7 @@ async fn sign_in_on(core: &Core, homeserver: &MockHomeserver) -> Result<(), Pass
 /// in `matrix`, its passphrase under a key of its own, and a session naming
 /// neither.
 async fn keep_as_before_store_names(device: &TestDevice) {
+    device.wait_for_closed_store().await;
     rename(device.store_dir(), device.data_dir.path().join("matrix")).unwrap();
     let mut stored = device.stored_session().await.unwrap();
     let passphrase = stored["passphrase"].as_str().unwrap().to_owned();

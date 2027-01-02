@@ -296,6 +296,12 @@ impl TestDevice {
         holds_a_file_open_in(&store_dir)
     }
 
+    /// Waits until the store that was just closed holds no file open.
+    /// Windows refuses to move or delete a folder while one is.
+    pub async fn wait_for_closed_store(&self) {
+        wait_until(async || !self.has_open_store()).await;
+    }
+
     /// The store and the session are still on the device.
     pub async fn keeps_session_data(&self) -> bool {
         self.store_dir().exists() && self.secret(SESSION_KEY).await.is_some()
@@ -498,6 +504,28 @@ pub fn wait_until(mut condition: impl AsyncFnMut() -> bool) -> impl Future<Outpu
             held.is_ok(),
             "what {waiting} waited for didn't happen within five seconds"
         );
+    }
+}
+
+/// Waits as [`wait_until`] does, and on failure also says what `seen`
+/// reports: the state the test was watching.
+#[track_caller]
+pub fn wait_until_or_say(
+    mut condition: impl AsyncFnMut() -> bool,
+    seen: impl AsyncFnOnce() -> String,
+) -> impl Future<Output = ()> {
+    let waiting = Location::caller();
+    async move {
+        let held = timeout(Duration::from_secs(5), async {
+            while !condition().await {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        if held.is_err() {
+            let seen = seen().await;
+            panic!("what {waiting} waited for didn't happen within five seconds; seen: {seen}");
+        }
     }
 }
 
