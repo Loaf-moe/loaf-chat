@@ -9,9 +9,10 @@ use loaf_core::test_support::SyncedRoom;
 use loaf_desktop::UpdateBackend;
 use loaf_desktop::messages;
 
+use crate::scripted_updates::ScriptedUpdates;
 use crate::support::{
-    Homeserver, Ports, ScriptedUpdates, button, click, error_banner, icon_button, is_shown, list_row, open_app,
-    sign_in, text, wait_for, wait_until_gone,
+    Homeserver, Ports, button, click, error_banner, icon_button, is_shown, list_row, open_app, sign_in, text, wait_for,
+    wait_until_gone,
 };
 
 /// The release the tests find.
