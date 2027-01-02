@@ -19,6 +19,8 @@ pub mod loopback;
 pub mod media_engine;
 #[cfg(target_os = "linux")]
 mod pipewire_video;
+#[cfg(any(target_os = "windows", test))]
+pub mod no_calls;
 mod pixels;
 #[cfg(target_os = "linux")]
 pub(crate) mod portal;
